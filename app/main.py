@@ -229,6 +229,8 @@ class H(BaseHTTPRequestHandler):
                                         "tasks": cfg.get("tasks") or [],
                                         "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120),
                                         "enabled": (cfg.get("engine") or {}).get("enabled", True)})
+            if path == "/api/mount/mirror/status":
+                return self._send(200, {"ok": True, **STATE.get("mirror", {})})
             if path == "/api/channels":
                 cfg = C.load()
                 bb = (cfg.get("sources") or {}).get("bilibili") or {}
@@ -440,6 +442,37 @@ class H(BaseHTTPRequestHandler):
                     cfg2["tasks"] = cfg0.get("tasks") or cfg2.get("tasks") or []
                     C.save(cfg2)
                     log(f"引擎返回 {r}")
+                threading.Thread(target=_bg, daemon=True).start()
+                return self._send(200, {"ok": True, "started": True})
+            if path == "/api/mount/mirror":
+                cfg = C.load()
+                m = M.find(cfg, body.get("id"))
+                if not m:
+                    return self._send(200, {"ok": False, "error": "挂载不存在"})
+                lib = (body.get("library") or "动漫").strip()
+                start = body.get("path") or ""
+                if STATE.get("mirror", {}).get("running"):
+                    return self._send(200, {"ok": False, "error": "已有镜像任务在运行"})
+                STATE["mirror"] = {"running": True, "started": int(time.time())}
+
+                def _bg():
+                    try:
+                        st = M.mirror(m, start, cfg.get("meta_dir") or "/data/meta", lib,
+                                      cfg.get("public_base") or "", log=log,
+                                      label=(body.get("label") or None))
+                        STATE["mirror"] = {"running": False, "ended": int(time.time()),
+                                           "stats": st, "mount": m.get("name"), "library": lib}
+                        log(f"挂载镜像完成 {m.get('name')}/{lib}: {st}")
+                        jf = cfg.get("jellyfin") or {}
+                        if st.get("strm") and jf.get("url") and jf.get("api_key"):
+                            try:
+                                jelly.refresh_all(jf["url"], jf["api_key"])
+                                log("已触发 Jellyfin 刷新")
+                            except Exception as e:  # noqa: BLE001
+                                log(f"Jellyfin 刷新失败 {str(e)[:80]}")
+                    except Exception as e:          # noqa: BLE001
+                        STATE["mirror"] = {"running": False, "error": str(e)[:160]}
+                        log(f"挂载镜像失败 {e}")
                 threading.Thread(target=_bg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
             if path == "/api/mount/add":

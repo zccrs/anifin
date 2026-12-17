@@ -259,6 +259,21 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
   </div>
 </div>
 
+<div class="modal hidden" id="mirrorModal">
+  <div class="mbox">
+    <div class="mhead"><b id="mmTitle">镜像到媒体库</b><button class="iconbtn" id="mmClose">关闭</button></div>
+    <div class="mbody">
+      <div style="color:var(--muted);font-size:12px;margin-bottom:6px">选择要镜像的目录（点选节点）</div>
+      <div class="tree" id="mmTree" style="max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px"></div>
+      <div id="mmSel" class="tag" style="margin-top:8px">未选择</div>
+      <div class="field" style="margin-top:10px"><label>镜像到媒体库</label>
+        <select id="mmLib"><option>动漫</option><option>新番点播</option><option>电影</option><option>电视剧</option></select></div>
+      <div id="mmStatus" style="color:var(--muted);font-size:12px;margin-top:8px"></div>
+    </div>
+    <div class="mfoot"><button class="btn pri" id="mmGo">开始镜像</button></div>
+  </div>
+</div>
+
 <div class="modal hidden" id="wiz">
   <div class="mbox">
     <div class="mhead"><b>添加存储挂载</b><button class="iconbtn" id="wizClose">关闭</button></div>
@@ -502,8 +517,10 @@ async function loadMounts(){
     const row=document.createElement('div'); row.className='mrow2';
     row.innerHTML=`<div class="meta"><b>${m.name} <span class="tag">${(d.types||{})[m.type]||m.type}</span></b>
       <span>根目录 ${m.root||'-'}</span></div>
+      <button class="btn ghost small" data-mirror="1">镜像…</button>
       <button class="btn ghost small" data-test="1">测试</button>
       <button class="btn ghost small" data-del="1">删除</button>`;
+    row.querySelector('[data-mirror]').onclick=()=>openMirror(m);
     row.querySelector('[data-test]').onclick=async()=>{ const r=await api('/api/mount/test',{method:'POST',body:JSON.stringify({type:m.type,cookies:m.cookies,access_token:m.access_token,url:m.url,username:m.username,password:m.password,root:m.root})}); alert(r.ok?('✅ 连接正常 '+ (r.count!==undefined?r.count+' 项':'OK')):('❌ '+r.error)); };
     row.querySelector('[data-del]').onclick=async()=>{ if(confirm('删除挂载 '+m.name+'?')){ await api('/api/mount/remove',{method:'POST',body:JSON.stringify({id:m.id})}); loadMounts(); } };
     l.appendChild(row);
@@ -537,6 +554,50 @@ async function loadTree(mid,path,container){
     t.appendChild(n);
   });
 }
+
+/* ---------- 挂载镜像 ---------- */
+let MM={id:'',path:'',name:''};
+function openMirror(m){ MM={id:m.id,path:'',name:m.name};
+  $('#mmTitle').textContent='镜像到媒体库 · '+m.name; $('#mmSel').textContent='未选择（表示整个挂载根目录）';
+  $('#mirrorModal').classList.remove('hidden'); mmTree('');
+  $('#mmStatus').textContent=''; }
+$('#mmClose').onclick=()=>$('#mirrorModal').classList.add('hidden');
+async function mmTree(path){
+  const t=$('#mmTree'); t.innerHTML='加载中…';
+  const d=await api('/api/mount/tree?id='+encodeURIComponent(MM.id)+'&path='+encodeURIComponent(path||''));
+  t.innerHTML='';
+  if(!d.ok){ t.innerHTML='<span class="err">'+(d.error||'')+'</span>'; return; }
+  if(!(d.items||[]).length){ t.innerHTML='<span style="color:var(--muted)">（空目录）</span>'; }
+  (d.items||[]).forEach(it=>{
+    const n=document.createElement('div'); n.className='tnode';
+    n.innerHTML='<div class="lab">📁 <span>'+it.name+'</span></div><div class="kids"></div>';
+    n.querySelector('.lab').onclick=async(ev)=>{ ev.stopPropagation(); MM.path=it.id; MM.name=it.name;
+      $('#mmSel').textContent='已选：'+it.name;
+      if(n.classList.contains('open')){ n.classList.remove('open'); return; }
+      n.classList.add('open');
+      const kids=n.querySelector('.kids');
+      if(kids.dataset.loaded) return; kids.dataset.loaded='1';
+      const sub=await api('/api/mount/tree?id='+encodeURIComponent(MM.id)+'&path='+encodeURIComponent(it.id));
+      (sub.items||[]).forEach(x=>{ const e=document.createElement('div'); e.className='tnode';
+        e.innerHTML='<div class="lab">📁 '+x.name+'</div>';
+        e.querySelector('.lab').onclick=(ev2)=>{ ev2.stopPropagation(); MM.path=x.id; MM.name=x.name; $('#mmSel').textContent='已选：'+x.name; };
+        kids.appendChild(e); });
+    };
+    t.appendChild(n);
+  });
+}
+$('#mmGo').onclick=async()=>{
+  const r=await api('/api/mount/mirror',{method:'POST',body:JSON.stringify({id:MM.id,path:MM.path,label:MM.name,library:$('#mmLib').value})});
+  if(!r.ok){ $('#mmStatus').textContent='❌ '+(r.error||''); return; }
+  $('#mmStatus').textContent='⏳ 镜像中…';
+  const t=setInterval(async()=>{
+    const s=await api('/api/mount/mirror/status');
+    if(s.running){ $('#mmStatus').textContent='⏳ 镜像中…'; return; }
+    clearInterval(t);
+    $('#mmStatus').textContent = s.error? ('❌ '+s.error) : ('✅ 完成：'+JSON.stringify(s.stats||{}));
+    WORKS=[]; loadLibrary(true);
+  }, 2500);
+};
 
 $('#btnAddMount').onclick=()=>{ WIZ={step:1,type:'',name:'',cred:{},mountId:'',root:'',loginApp:'web'}; $('#wiz').classList.remove('hidden'); renderWiz(); };
 $('#wizClose').onclick=()=>$('#wiz').classList.add('hidden');
