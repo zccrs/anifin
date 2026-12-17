@@ -196,21 +196,22 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
   </section>
 
   <section id="pg-storage" class="hidden">
-    <h2 class="sec">存储挂载
-      <span class="spacer"></span>
-      <button class="btn pri small" id="btnAddMount">添加挂载</button>
-    </h2>
-    <div id="mountList"></div>
-    <h2 class="sec">目录树</h2>
+    <h2 class="sec">存储目录</h2>
     <div class="grid2">
       <div class="field"><label>选择挂载</label><select id="treeMountSel"></select>
         <div style="margin-top:10px" class="tree" id="treeRoot"></div>
       </div>
       <div class="field"><label>当前节点</label><div id="treePath" style="color:var(--muted);font-size:12px">-</div></div>
     </div>
+    <p class="hint" style="margin-top:10px">挂载的添加 / 删除 / 镜像 / 测试在「设置」页。</p>
   </section>
 
   <section id="pg-settings" class="hidden">
+    <h2 class="sec">存储挂载
+      <span class="spacer"></span>
+      <button class="btn pri small" id="btnAddMount">添加挂载</button>
+    </h2>
+    <div id="mountList"></div>
     <h2 class="sec">基础</h2>
     <div class="grid2">
       <div class="field"><label>元数据目录</label>
@@ -346,6 +347,7 @@ async function loadSettings(){
   const bb=(CFG.sources&&CFG.sources.bilibili)||{};
   $('#bilimsg').textContent = bb.has_cookies ? '✅ 已登录哔哩哔哩' : '未登录';
   loadJfUsers();
+  loadMounts();
   (async()=>{
     const st=await api('/api/state');
     const box=$('#jfEmbedInfo'); if(!box) return;
