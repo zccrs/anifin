@@ -208,13 +208,8 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 
   <section id="pg-storage" class="hidden">
     <h2 class="sec">存储目录</h2>
-    <div class="grid2">
-      <div class="field"><label>选择挂载</label><select id="treeMountSel"></select>
-        <div style="margin-top:10px" class="tree" id="treeRoot"></div>
-      </div>
-      <div class="field"><label>当前节点</label><div id="treePath" style="color:var(--muted);font-size:12px">-</div></div>
-    </div>
-    <p class="hint" style="margin-top:10px">挂载的添加 / 删除 / 镜像 / 测试在「设置」页。</p>
+    <div class="field"><div class="tree" id="treeRoot"></div></div>
+    <p class="hint" style="margin-top:10px">所有挂载以名字列在根上，点文件夹逐级展开。挂载的添加 / 删除 / 镜像 / 测试在「设置」页。</p>
   </section>
 
   <section id="pg-settings" class="hidden">
@@ -397,7 +392,7 @@ $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-
 
 function go(page){ Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
   ['home','detail','follow','downloads','storage','settings','logs','help','about'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
-  if(page==='storage') loadMounts();
+  if(page==='storage') loadStorageTree();
   if(page==='follow'){ loadFollow(); loadEngine(); }
   if(page==='downloads') loadDownloads();
   if(page==='settings') loadSettings();
@@ -690,33 +685,36 @@ async function loadMounts(){
     row.querySelector('[data-del]').onclick=async()=>{ if(confirm('删除挂载 '+m.name+'?')){ await api('/api/mount/remove',{method:'POST',body:JSON.stringify({id:m.id})}); loadMounts(); } };
     l.appendChild(row);
   });
-  const sel=$('#treeMountSel'); sel.innerHTML='';
-  ms.forEach(m=>{ const o=document.createElement('option'); o.value=m.id; o.textContent=m.name; sel.appendChild(o); });
-  sel.onchange=()=>loadTree(sel.value,'');
-  if(ms.length) loadTree(sel.value,'');
 }
-async function loadTree(mid,path,container){
-  const t=container||$('#treeRoot'); t.innerHTML='';
-  const d=await api('/api/mount/tree?id='+encodeURIComponent(mid)+'&path='+encodeURIComponent(path||''));
-  $('#treePath').textContent=path||'(根目录)';
-  if(!d.ok){ t.innerHTML='<div class="err">'+(d.error||'')+'</div>'; return; }
-  const items=d.items||[];
-  if(!items.length){ t.innerHTML='<div style="color:var(--muted)">（空目录）</div>'; return; }
-  items.forEach(it=>{
-    const n=document.createElement('div'); n.className='tnode';
-    n.innerHTML=`<div class="lab">📁 <span>${it.name||it.id}</span></div><div class="kids"></div>`;
-    n.querySelector('.lab').onclick=async(ev)=>{ ev.stopPropagation();
-      if(n.classList.contains('open')){ n.classList.remove('open'); return; }
-      n.classList.add('open');
-      const kids=n.querySelector('.kids');
-      if(kids.dataset.loaded) return;
-      kids.dataset.loaded='1';
-      const sub=await api('/api/mount/tree?id='+encodeURIComponent(mid)+'&path='+encodeURIComponent(it.id));
-      const ddiv=document.createElement('div');
-      (sub.items||[]).forEach(s=>{ const e=document.createElement('div'); e.className='tnode'; e.innerHTML='📁 '+s.name; ddiv.appendChild(e); });
-      kids.appendChild(ddiv);
-    };
-    t.appendChild(n);
+function mkNode(mid, name, path){
+  const n=document.createElement('div'); n.className='tnode';
+  const lab=document.createElement('div'); lab.className='lab';
+  lab.innerHTML='📁 <span>'+name+'</span>';
+  const kids=document.createElement('div'); kids.className='kids';
+  n.appendChild(lab); n.appendChild(kids);
+  lab.onclick=async(ev)=>{ ev.stopPropagation();
+    if(n.classList.contains('open')){ n.classList.remove('open'); return; }
+    n.classList.add('open');
+    if(kids.dataset.loaded) return; kids.dataset.loaded='1';
+    kids.innerHTML='<span style="color:var(--muted);font-size:12px">加载中…</span>';
+    const sub=await api('/api/mount/tree?id='+encodeURIComponent(mid)+'&path='+encodeURIComponent(path));
+    kids.innerHTML='';
+    if(!sub.ok){ kids.innerHTML='<div class="err">'+(sub.error||'')+'</div>'; return; }
+    const items=sub.items||[];
+    if(!items.length){ kids.innerHTML='<div style="color:var(--muted);font-size:12px">（空目录）</div>'; return; }
+    items.forEach(it=> kids.appendChild(mkNode(mid, it.name||it.id, it.id)));
+  };
+  return n;
+}
+async function loadStorageTree(){
+  const t=$('#treeRoot'); if(!t) return;
+  t.innerHTML='<span style="color:var(--muted);font-size:12px">加载中…</span>';
+  const d=await api('/api/mounts');
+  const ms=d.mounts||[]; t.innerHTML='';
+  if(!ms.length){ t.innerHTML='<div style="color:var(--muted);font-size:13px">还没有挂载，去「设置 → 存储挂载」添加。</div>'; return; }
+  ms.forEach(m=>{
+    const tag=((d.types||{})[m.type])||m.type;
+    t.appendChild(mkNode(m.id, m.name+' <span class="tag">'+tag+'</span>', ''));
   });
 }
 
