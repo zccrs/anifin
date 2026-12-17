@@ -4,10 +4,13 @@
 import gzip, hashlib, json, os, re, threading, time
 import xml.etree.ElementTree as ET
 
-_CACHE = {"ts": 0, "data": None, "dir": ""}
+_CACHE = {"ts": 0, "data": None, "dir": "", "stale": False}
 _SCAN = {"on": False, "t0": 0}
 _LOCK = threading.Lock()
-TTL = 900           # 缓存有效期（秒）
+# 不再按时间自动重扫本地库（太折腾 FUSE）：缓存常驻，只有事件（写完 strm / 手动刷新 /
+# 首次无缓存）才失效重扫
+def invalidate():
+    _CACHE.update(ts=0, data=None, stale=True)
 CACHE_NAME = ".chaseanime_library_cache.json"
 
 
@@ -191,7 +194,7 @@ def _cache_file(meta_dir):
 def _worker(meta_dir):
     try:
         works = _scan_all(meta_dir)
-        _CACHE.update(ts=time.time(), data=works, dir=meta_dir)
+        _CACHE.update(ts=time.time(), data=works, dir=meta_dir, stale=False)
         try:
             json.dump({"ts": _CACHE["ts"], "works": works},
                       open(_cache_file(meta_dir), "w", encoding="utf-8"), ensure_ascii=False)
@@ -207,16 +210,15 @@ def ensure(meta_dir, force=False):
     """返回 (works, scanning)。缓存过期/为空时后台扫描。"""
     now = time.time()
     if _CACHE.get("dir") != meta_dir:
-        _CACHE.update(ts=0, data=None, dir=meta_dir)
-    if not force and _CACHE["data"] is not None and now - _CACHE["ts"] < TTL:
+        _CACHE.update(ts=0, data=None, dir=meta_dir, stale=False)
+    if not force and _CACHE["data"] is not None:
         return _CACHE["data"], _SCAN["on"]
-    if not force and _CACHE["data"] is None:
+    if not force and _CACHE["data"] is None and not _CACHE.get("stale"):
         try:
             d = json.load(open(_cache_file(meta_dir), encoding="utf-8"))
             if d.get("works"):
                 _CACHE.update(ts=d.get("ts") or 0, data=d["works"])
-                if now - _CACHE["ts"] < TTL:
-                    return _CACHE["data"], False
+                return _CACHE["data"], False
         except Exception:
             pass
     with _LOCK:

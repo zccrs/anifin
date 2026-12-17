@@ -368,6 +368,10 @@ def _write_strm(cfg, work, title, fid, fname=""):
     url = f"{base}/v/115/{fid}/{urllib.parse.quote(fname or (safe + '.mkv'))}"
     with open(dst, "w", encoding="utf-8") as fh:
         fh.write(url)
+    try:
+        library.invalidate()        # 新集写入 → 让本地库缓存失效（事件驱动重扫）
+    except Exception:
+        pass
     return dst
 
 

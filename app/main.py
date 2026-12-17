@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, strmgen, jelly, bgm, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
+import v115, jelly, bgm, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -306,7 +306,12 @@ class H(BaseHTTPRequestHandler):
                     sess["state"] = {"ok": True, "state": 0}
 
                     def _qr_loop(uid=uid, sess=sess):
+                        t0 = time.time()
                         while True:
+                            if time.time() - t0 > 300:
+                                _QR[uid]["state"] = {"ok": True, "state": -1,
+                                                      "msg": "二维码会话超时，请重新获取"}
+                                return
                             try:
                                 r = v115.qr_poll(uid, sess["time"], sess["sign"], sess.get("app", "web"))
                             except Exception as e:      # noqa: BLE001
