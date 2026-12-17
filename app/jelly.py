@@ -1,5 +1,5 @@
 """Jellyfin 极简客户端：连通性测试 / 全库刷新 / 按名刷新"""
-import json, urllib.parse, urllib.request
+import json, os, urllib.parse, urllib.request
 
 
 def _req(url, token, method="GET", body=None, timeout=40):
@@ -173,16 +173,26 @@ def setup_wizard(url, ui_culture="zh-CN", country="CN", language="zh",
 
 
 def book_library(url, token, name, path, collection_type="tvshows"):
-    """创建媒体库（已存在则跳过）"""
+    """创建/校正媒体库。path 可以是 str 或 list（多路径：按年份分组时每个分组一条 path）"""
     base = url.rstrip("/")
+    paths = [path] if isinstance(path, str) else list(path)
     c, libs = _req(base + "/Library/VirtualFolders", token)
     for lib in (libs or []):
-        if (lib.get("Name") or "") == name:
+        if (lib.get("Name") or "") != name:
+            continue
+        old = [os.path.normpath(x) for x in (lib.get("Locations") or [])]
+        want = [os.path.normpath(x) for x in paths]
+        if old == want:
             return {"ok": True, "existed": True}
-    q = urllib.parse.urlencode({"name": name, "collectionType": collection_type,
-                               "paths": path, "refreshLibrary": "true"})
+        # 路径不一致（例如老版本用单路径）→ 删掉重建
+        qq = urllib.parse.urlencode({"name": name, "refreshLibrary": "false"})
+        _req(base + "/Library/VirtualFolders?" + qq, token, method="DELETE")
+        break
+    pairs = [("name", name), ("collectionType", collection_type), ("refreshLibrary", "true")]
+    pairs += [("paths", x) for x in paths]
+    q = urllib.parse.urlencode(pairs)
     c, _ = _req(base + "/Library/VirtualFolders?" + q, token, method="POST", body={})
-    return {"ok": c in (200, 204), "code": c}
+    return {"ok": c in (200, 204), "code": c, "paths": len(paths)}
 
 
 def set_base_url(url, token, base_path="/jellyfin"):

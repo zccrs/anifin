@@ -145,16 +145,44 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 .field b{display:block;margin-bottom:4px}
 .field .hint,.hint{line-height:1.75;word-break:break-word}
 .tip{overflow-wrap:anywhere}
-@media (max-width:720px){
+.menu-btn{display:none;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;
+  width:38px;height:34px;font-size:18px;line-height:1;cursor:pointer;padding:0}
+.navmask{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:65}
+.tabs button[data-p="home"]::before{content:"📺 "}
+.tabs button[data-p="follow"]::before{content:"⭐ "}
+.tabs button[data-p="downloads"]::before{content:"⬇️ "}
+.tabs button[data-p="storage"]::before{content:"🗂 "}
+.tabs button[data-p="settings"]::before{content:"⚙️ "}
+.tabs button[data-p="logs"]::before{content:"📜 "}
+.tabs button[data-p="help"]::before{content:"❓ "}
+.tabs button[data-p="about"]::before{content:"ℹ️ "}
+@media (max-width:768px){
+  /* 移动端：顶部汉堡菜单 + 抽屉式导航（不再横向滚动） */
+  .menu-btn{display:inline-flex;align-items:center;justify-content:center;order:-1;flex:0 0 auto}
+  .brand{font-size:16px;margin-right:auto}
   .top{padding:10px 12px;gap:8px}
-  .brand{font-size:15px}
-  .tabs{overflow-x:auto;white-space:nowrap;scrollbar-width:none;margin-left:4px}
-  .tabs::-webkit-scrollbar{display:none}
-  .tabs button{padding:6px 10px;font-size:12px;flex:0 0 auto}
-  main{padding:14px 14px 50px}
-  .panel{padding:16px 16px;font-size:13px}
-  .hero .inner{padding:22px 18px 20px}
-  .hero h1{font-size:22px}
+  .top .spacer{display:none}
+  .tabs{position:fixed;top:0;left:0;bottom:0;width:min(78vw,290px);margin:0;padding:20px 12px 30px;
+    display:flex;flex-direction:column;gap:4px;background:var(--card);border-right:1px solid var(--line);
+    transform:translateX(-104%);transition:transform .22s ease;z-index:70;box-shadow:var(--shadow);overflow:auto}
+  .tabs.open{transform:translateX(0)}
+  .tabs button{text-align:left;font-size:14px;padding:12px 14px;border-radius:10px;flex:none}
+  main{padding:12px 12px 50px}
+  .panel{padding:15px 15px;font-size:13px}
+  .hero{border-radius:14px;min-height:auto;margin-bottom:16px}
+  .hero .inner{padding:18px 16px 16px}
+  .hero h1{font-size:21px}
+  .hero .plot{font-size:12.5px;margin-bottom:14px}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+  .card .info{padding:8px 9px 10px}
+  .card .t{font-size:12.5px}
+  .card .s{font-size:11px}
+  .field{padding:12px 13px}
+  h2.sec{font-size:16px;margin:20px 0 10px}
+  /* 触屏：去掉 hover 位移 */
+  .card:hover{transform:none}
+  .btn{padding:9px 15px}
+  .epoch-h{font-size:13px}
 }
 .field .row{flex-wrap:wrap}
 @media (max-width:640px){
@@ -170,8 +198,9 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 </head>
 <body>
 <div class="top">
+  <button class="menu-btn" id="btnMenu" aria-label="菜单">☰</button>
   <span class="brand">Anifin</span>
-  <div class="tabs">
+  <div class="tabs" id="tabsNav">
     <button data-p="home" class="on">媒体库</button>
     <button data-p="follow">追番</button>
     <button data-p="downloads">下载</button>
@@ -185,6 +214,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
   <button class="iconbtn" id="btnTheme" title="切换明暗">🌙</button>
   <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库">⟳</button>
 </div>
+<div class="navmask hidden" id="navMask"></div>
 <main>
   <section id="pg-home">
     <div class="hero hidden" id="hero">
@@ -248,57 +278,71 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
   <section id="pg-storage" class="hidden">
     <h2 class="sec">存储目录</h2>
     <div class="field"><div class="tree" id="treeRoot"></div></div>
-    <p class="hint" style="margin-top:10px">所有挂载以名字列在根上，点文件夹逐级展开。挂载的添加 / 删除 / 镜像 / 测试在「设置」页。</p>
+    <p class="hint" style="margin-top:10px">所有挂载以名字列在根上，点文件夹逐级展开。挂载的添加 / 删除 / 镜像 / 测试在「设置 → ① 存储与下载」。</p>
   </section>
 
   <section id="pg-settings" class="hidden">
-    <h2 class="sec">存储挂载
-      <span class="spacer"></span>
-      <button class="btn pri small" id="btnAddMount">添加挂载</button>
-    </h2>
+    <h2 class="sec">① 存储与下载</h2>
+    <p class="hint" style="margin:-6px 0 10px">网盘既做存储也做离线下载（115 / 夸克 / WebDAV，可挂多个）。</p>
     <div id="mountList"></div>
-    <h2 class="sec">基础</h2>
-    <div class="grid2">
-      <div class="field"><label>元数据目录</label>
-        <div class="row"><input id="s_meta" readonly/><button class="btn ghost small" id="btnPickMeta">选择…</button></div>
-      </div>
-      <div class="field"><label>对外访问地址（播放器可见）</label><input id="s_public" placeholder="http://...:8787"/></div>
-    </div>
-    <h2 class="sec">Jellyfin</h2>
+    <div style="margin-top:8px"><button class="btn pri small" id="btnAddMount">＋ 添加挂载</button></div>
+
+    <h2 class="sec">② 媒体服务：Jellyfin</h2>
     <div class="grid2">
       <div class="field"><label>服务地址</label><input id="s_jf_url" placeholder="http://jellyfin:8096"/></div>
       <div class="field"><label>API Key</label><input id="s_jf_key" placeholder="留空=不修改"/></div>
       <div class="field"><label>UserId（可选）</label><input id="s_jf_uid"/></div>
-      <div class="field"><label>&nbsp;</label><button class="btn ghost small" id="btnJfTest">测试连接</button>
-        <button class="btn ghost small" id="btnJfSeg">扫描片头片尾</button> <span id="jfmsg" class="tag"></span></div>
+      <div class="field"><label>&nbsp;</label>
+        <div class="row" style="gap:8px"><button class="btn ghost small" id="btnJfTest">测试连接</button>
+        <button class="btn ghost small" id="btnJfSeg">扫描片头片尾</button></div> <span id="jfmsg" class="tag"></span></div>
     </div>
-    <div class="field" style="margin-top:12px"><label>Jellyfin 账号（仅新建 / 删除）</label>
+    <div class="field" style="margin-top:12px">
+      <label>Jellyfin 账号</label>
       <div id="jfEmbedInfo" style="color:var(--muted);font-size:12px;margin-bottom:8px"></div>
       <div id="jfUsers" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
       <div class="row">
-        <input id="jfNewName" placeholder="新用户名"/>
-        <input id="jfNewPass" placeholder="密码（可留空）" type="password"/>
-        <button class="btn pri small" id="btnJfUserAdd">新建用户</button>
+        <button class="btn ghost small" id="btnJfUserToggle">＋ 新建用户</button>
+      </div>
+      <div id="jfUserForm" class="hidden" style="margin-top:10px">
+        <div class="row">
+          <input id="jfNewName" placeholder="新用户名" style="flex:1"/>
+          <input id="jfNewPass" placeholder="密码（可留空）" type="password" style="flex:1"/>
+          <button class="btn pri small" id="btnJfUserAdd">创建</button>
+        </div>
       </div>
       <div id="jfUsersMsg" class="tag"></div>
     </div>
-    <h2 class="sec">元数据评分源</h2>
-    <div class="grid2">
-      <div class="field"><label>TMDB API Key（免费）</label><input id="s_tmdb" placeholder="themoviedb.org 申请"/><div class="hint">用于详情页补充简介、演员、评分</div></div>
-      <div class="field"><label>OMDb API Key（免费）</label><input id="s_omdb" placeholder="omdbapi.com 申请"/><div class="hint">用于取 IMDb 评分</div></div>
-      <div class="field"><label>Bangumi Token（可不填）</label><input id="s_bgm" placeholder="公开查询不需要 token"/></div>
-    </div>
-    <h2 class="sec">视频来源：哔哩哔哩</h2>
+
+    <h2 class="sec">③ 视频来源</h2>
     <div class="field">
       <div class="row" style="display:flex;gap:8px;align-items:center">
-        <button class="btn pri small" id="btnBili">扫码登录</button>
+        <button class="btn pri small" id="btnBili">扫码登录哔哩哔哩</button>
         <button class="btn ghost small" id="btnBiliTest">验证登录</button>
         <span id="bilimsg" class="tag"></span>
       </div>
       <div id="qbilibox" class="qrbox hidden"><img id="qbiliimg" class="qr"/>
         <div style="margin-top:6px"><a class="btn ghost small" id="qbiliDl" download="bilibili-qr.png">下载二维码</a></div>
         <div class="hint">手机端也可长按图片保存</div></div>
+      <div class="hint" style="margin-top:8px">追番默认用蜜柑 / Nyaa 找种（内置，无需登录）；登录 B 站后可补充 B 站源。</div>
     </div>
+
+    <h2 class="sec">基础设置</h2>
+    <div class="grid2">
+      <div class="field"><label>元数据目录（本地）</label>
+        <div class="row"><input id="s_meta" readonly/><button class="btn ghost small" id="btnPickMeta">选择…</button></div>
+        <div class="hint">nfo / strm / 海报都存这里</div>
+      </div>
+      <div class="field"><label>对外访问地址（播放器可见）</label><input id="s_public" placeholder="http://...:8787"/>
+        <div class="hint">strm 里的取流地址用它拼</div></div>
+    </div>
+
+    <h2 class="sec">元数据与评分源（可选）</h2>
+    <div class="grid2">
+      <div class="field"><label>TMDB API Key（免费）</label><input id="s_tmdb" placeholder="themoviedb.org 申请"/><div class="hint">用于详情页补充简介、演员、评分</div></div>
+      <div class="field"><label>OMDb API Key（免费）</label><input id="s_omdb" placeholder="omdbapi.com 申请"/><div class="hint">用于取 IMDb 评分</div></div>
+      <div class="field"><label>Bangumi Token（可不填）</label><input id="s_bgm" placeholder="公开查询不需要 token"/></div>
+    </div>
+
     <div style="margin-top:18px;display:flex;gap:10px;align-items:center">
       <button class="btn pri" id="btnSaveSettings">保存设置</button><span id="savemsg" class="tag"></span>
     </div>
@@ -309,8 +353,8 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
     <div class="panel">
       <ol style="padding-left:20px;margin:0">
         <li><b style="color:var(--fg)">选 Jellyfin 模式</b>：安装时若勾选「同时部署 Jellyfin（全托管）」，会自带一个 Jellyfin（入口 <code>/jellyfin/</code>，管理员 <b>anifin</b>，密码见「设置 → Jellyfin 账号」）；否则用你自己的 Jellyfin，在「设置 → Jellyfin」里填地址和 API Key。</li>
-        <li><b style="color:var(--fg)">登录网盘</b>：「设置 → 存储挂载 → 添加挂载」：115 网盘（可选 10 种设备端扫码 / 粘贴 cookies）、夸克（扫码）、WebDAV（地址+账号密码）。可加多个。</li>
-        <li><b style="color:var(--fg)">选元数据目录</b>：「设置 → 基础 → 元数据目录」选本地目录（nfo / strm / 海报都在这里）。</li>
+        <li><b style="color:var(--fg)">登录网盘</b>：「设置 → ① 存储与下载 → 添加挂载」：115 网盘（可选 10 种设备端扫码 / 粘贴 cookies）、夸克（扫码）、WebDAV（地址+账号密码）。可加多个。</li>
+        <li><b style="color:var(--fg)">选元数据目录</b>：「设置 → 基础设置 → 元数据目录」选本地目录（nfo / strm / 海报都在这里）。</li>
         <li><b style="color:var(--fg)">镜像 / 追番</b>：挂载上点「镜像…」把网盘某个目录的视频批量生成本地 strm；或在「媒体库」里点进作品点「开始追番」，选下载渠道（推荐渠道已默认勾选）。</li>
         <li><b style="color:var(--fg)">自动运行</b>：追番引擎每 120 分钟自动检查，发现新集自动离线下载并写 strm；「追番」页可「立即检查更新」看引擎日志。</li>
       </ol>
@@ -320,7 +364,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
       <div class="field"><b>媒体库</b><div class="hint">顶部大海报 + 作品网格（封面评分 / 悬停简介 / 右键菜单）。点击进详情：演员、视频信息（画质/字幕组/季集/最近更新）、每集简介与片头片尾时间点。</div></div>
       <div class="field"><b>追番</b><div class="hint">在追清单（可继续添加渠道形成多版本）、搜索媒体库添加追番、引擎状态与日志。</div></div>
       <div class="field"><b>存储</b><div class="hint">网盘目录树浏览（只读展示）；挂载的添加/删除/镜像/测试都在「设置」里。</div></div>
-      <div class="field"><b>设置</b><div class="hint">存储挂载、基础（元数据目录/对外地址）、Jellyfin（含账号新建删除）、评分源（TMDB/OMDb/Bangumi）、视频来源（哔哩哔哩扫码）。</div></div>
+      <div class="field"><b>设置</b><div class="hint">按三大角色分组：① 存储与下载（网盘挂载）② 媒体服务 Jellyfin（连接、账号）③ 视频来源（哔哩哔哩）；另含基础设置与评分源。</div></div>
       <div class="field"><b>日志</b><div class="hint">应用运行日志，排错用。</div></div>
       <div class="field"><b>取流地址</b><div class="hint">strm 指向本服务的反代：<code>/v/115/&lt;fid&gt;/&lt;文件名&gt;</code>、<code>/v/quark/&lt;fid&gt;/&lt;文件名&gt;</code>；所以「对外地址」必须是播放器能访问到的地址。</div></div>
     </div>
@@ -431,7 +475,7 @@ function setTheme(t){ document.documentElement.setAttribute('data-theme',t); loc
 setTheme(localStorage.getItem('ca-theme') || (matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'));
 $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');
 
-function go(page){ Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
+function go(page){ if(window.closeNav) closeNav(); Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
   ['home','detail','follow','downloads','storage','settings','logs','help','about'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
   if(page==='storage') loadStorageTree();
   if(page==='follow'){ loadFollow(); loadEngine(); }
@@ -439,7 +483,11 @@ function go(page){ Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.t
   if(page==='settings') loadSettings();
   if(page==='logs') loadState();
 }
-$$('.top .tabs button').forEach(b=>b.onclick=()=>go(b.dataset.p));
+$$('.top .tabs button').forEach(b=>b.onclick=()=>{ closeNav(); go(b.dataset.p); });
+function openNav(){ $('#tabsNav').classList.add('open'); $('#navMask').classList.remove('hidden'); }
+function closeNav(){ $('#tabsNav').classList.remove('open'); $('#navMask').classList.add('hidden'); }
+$('#btnMenu').onclick=()=>{ $('#tabsNav').classList.contains('open') ? closeNav() : openNav(); };
+$('#navMask').onclick=closeNav;
 
 async function api(path,opt){ const r=await fetch(path,Object.assign({headers:{'Content-Type':'application/json'}},opt));
   try{return await r.json()}catch(e){return {ok:false,error:'HTTP '+r.status}} }
@@ -506,12 +554,13 @@ async function loadJfUsers(){
   });
   if(!(d.users||[]).length) box.innerHTML='<span style="color:var(--muted);font-size:12px">暂无用户</span>';
 }
+$('#btnJfUserToggle').onclick=()=>{ const f=$('#jfUserForm'); f.classList.toggle('hidden'); if(!f.classList.contains('hidden')) $('#jfNewName').focus(); };
 $('#btnJfUserAdd').onclick=async()=>{
   const n=$('#jfNewName').value.trim(), p=$('#jfNewPass').value;
   if(!n){ $('#jfUsersMsg').textContent='请输入用户名'; return; }
   const r=await api('/api/jellyfin/users/create',{method:'POST',body:JSON.stringify({name:n,password:p})});
   $('#jfUsersMsg').textContent = r.ok? '✅ 已新建用户 '+n : '❌ '+(r.error||'');
-  if(r.ok){ $('#jfNewName').value=''; $('#jfNewPass').value=''; loadJfUsers(); }
+  if(r.ok){ $('#jfNewName').value=''; $('#jfNewPass').value=''; $('#jfUserForm').classList.add('hidden'); loadJfUsers(); }
 };
 $('#btnJfSeg').onclick=async()=>{ const r=await api('/api/jellyfin/segments/scan',{method:'POST',body:'{}'});
   $('#jfmsg').textContent = r.ok? ('✅ 已触发：'+(r.task||'媒体分段扫描')) : ('❌ '+(r.error||'')); };

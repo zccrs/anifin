@@ -838,18 +838,21 @@ def jelly_autosetup():
         cfg = C.load()
         jf = cfg.get("jellyfin") or {}
         meta_dir = cfg.get("meta_dir") or "/data/meta"
-        rel = os.path.relpath(meta_dir, "/data") if meta_dir.startswith("/data") else "meta"
-        jf_base = "/media/anif/" + rel.replace(os.sep, "/")
         if jf.get("url") and jf.get("api_key"):
             for name, ct in (("动漫", "tvshows"), ("新番点播", "tvshows"),
                              ("电视剧", "tvshows"), ("电影", "movies")):
+                libdir = os.path.join(meta_dir, name)
                 try:
-                    os.makedirs(os.path.join(meta_dir, name), exist_ok=True)
+                    os.makedirs(libdir, exist_ok=True)
                 except Exception:
                     pass
+                # Jellyfin 只把「库根/作品/Season」当剧集；我们中间还有一层年份分组，
+                # 所以把每个分组目录都作为该库的路径（多路径库）
                 try:
-                    jelly.book_library(jf["url"], jf["api_key"], name,
-                                       f"{jf_base}/{name}", ct)
+                    subs = sorted(os.path.join(libdir, x) for x in os.listdir(libdir)
+                                  if os.path.isdir(os.path.join(libdir, x)) and not x.startswith("."))
+                    paths = subs if subs else [libdir]
+                    jelly.book_library(jf["url"], jf["api_key"], name, paths, ct)
                 except Exception as e:          # noqa: BLE001
                     log(f"建媒体库失败 {name}: {str(e)[:80]}")
     except Exception as e:                      # noqa: BLE001
