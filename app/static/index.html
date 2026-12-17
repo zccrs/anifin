@@ -47,15 +47,15 @@ h2.sec{font-size:17px;margin:26px 0 14px;display:flex;align-items:center;gap:10p
 .chip.on{background:var(--pri);border-color:var(--pri);color:#fff}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;cursor:pointer;transition:.18s;box-shadow:0 2px 10px rgba(0,0,0,.12)}
-.card:hover{transform:translateY(-4px);box-shadow:var(--shadow);border-color:color-mix(in srgb,var(--pri) 45%,var(--line))}
+@media (hover:hover) and (pointer:fine){.card:hover{transform:translateY(-4px);box-shadow:var(--shadow);border-color:color-mix(in srgb,var(--pri) 45%,var(--line))}}
 .card .poster{position:relative;aspect-ratio:2/3;background:var(--card2)}
 .card .poster img{width:100%;height:100%;object-fit:cover;display:block}
 .card .r{position:absolute;top:8px;right:8px}
 .card .info{padding:10px 12px 12px}
 .card .t{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .s{color:var(--muted);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.card .hov{position:absolute;inset:0;background:linear-gradient(180deg,rgba(6,10,20,.2),rgba(6,10,20,.92) 72%);color:#fff;padding:12px;font-size:12px;line-height:1.6;opacity:0;transition:.18s;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden}
-.card:hover .hov{opacity:1}
+
+
 .dtop{display:flex;gap:22px;align-items:flex-start;margin-bottom:22px}
 .dtop .p{width:200px;flex:0 0 200px;border-radius:14px;overflow:hidden;box-shadow:var(--shadow);background:var(--card2);aspect-ratio:2/3}
 .dtop .p img{width:100%;height:100%;object-fit:cover;display:block}
@@ -97,6 +97,13 @@ h2.sec{font-size:17px;margin:26px 0 14px;display:flex;align-items:center;gap:10p
 .field textarea{min-height:60px;font-family:ui-monospace,Menlo,monospace}
 .field .row{display:flex;gap:8px;align-items:center}
 .field .hint{color:var(--muted);font-size:12px;margin-top:6px}
+.card .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:#fff;text-align:center;padding:10px;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--pri) 65%,#1b2236),color-mix(in srgb,var(--pri2) 65%,#1b2236))}
+.card .ph b{font-size:30px;font-weight:800;line-height:1}
+.card .ph span{font-size:11px;opacity:.85;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tip{position:fixed;z-index:95;max-width:280px;background:rgba(14,18,28,.96);color:#e8ecf5;border:1px solid var(--line);border-radius:10px;padding:8px 10px;
+  font-size:12px;line-height:1.65;pointer-events:none;box-shadow:var(--shadow);display:none;white-space:pre-wrap}
+html[data-theme="light"] .tip{background:#fff;color:#161d2b}
 .hidden{display:none!important}
 .modal{position:fixed;inset:0;background:rgba(4,8,16,.66);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;z-index:60}
 .mbox{background:var(--card);border:1px solid var(--line);border-radius:16px;width:min(560px,94vw);max-height:86vh;display:flex;flex-direction:column;box-shadow:var(--shadow)}
@@ -505,7 +512,11 @@ function renderGrid(){
   const list=WORKS.filter(w=>LIB==='ALL'||w.library===LIB);
   const g=$('#grid'); g.innerHTML='';
   const hero=list[0]||WORKS[0];
-  if(hero){ $('#hero').classList.remove('hidden'); $('#heroBg').style.backgroundImage='url('+('/api/img?path='+encodeURIComponent(hero.path+'/fanart.jpg'))+')';
+  if(hero){ $('#hero').classList.remove('hidden');
+    $('#heroBg').style.backgroundImage = hero.has_fanart
+      ? 'url('+('/api/img?path='+encodeURIComponent(hero.path+'/fanart.jpg'))+')' : '';
+    $('#heroBg').style.background = hero.has_fanart ? $('#heroBg').style.background
+      : 'linear-gradient(135deg,color-mix(in srgb,var(--pri) 45%,transparent),color-mix(in srgb,var(--pri2) 45%,transparent))';
     $('#heroTitle').textContent=hero.title||'';
     $('#heroMeta').innerHTML=(hero.year?hero.year+' · ':'')+(hero.rating?'<span class="badge-rating">★ '+hero.rating+'</span>':'')+(hero.episodes?' · '+hero.episodes+' 集':'')+(hero.quality&&hero.quality.length?' · '+hero.quality.join(' / '):'');
     $('#heroPlot').textContent=hero.plot||'';
@@ -514,10 +525,13 @@ function renderGrid(){
   }
   list.forEach(w=>{
     const c=document.createElement('div'); c.className='card';
-    c.innerHTML=`<div class="poster"><img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>
-      ${w.rating?`<span class="badge-rating r">★ ${w.rating}</span>`:''}
-      <div class="hov">${(w.plot||'暂无简介').replace(/</g,'&lt;')}</div></div>
+    const ph = w.has_poster
+      ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
+      : `<div class="ph"><b>${(w.title||'?').slice(0,1)}</b><span>${(w.title||'').slice(0,18)}</span></div>`;
+    c.innerHTML=`<div class="poster">${ph}
+      ${w.rating?`<span class="badge-rating r">★ ${w.rating}</span>`:''}</div>
       <div class="info"><div class="t">${w.title}</div><div class="s">${w.year||''} · ${w.episodes||0} 集${w.quality&&w.quality.length?' · '+w.quality[0]:''}${w.local===false?' · 目录':''}</div></div>`;
+    c.dataset.plot=w.plot||'';
     c.onclick=()=>openDetail(w.id);
     c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
       {t:'查看详情',f:()=>openDetail(w.id)},
@@ -537,7 +551,11 @@ async function openDetail(id){
   const d=await api('/api/work?id='+encodeURIComponent(id));
   if(!d.ok){ $('#dTitle').textContent='加载失败：'+(d.error||''); return; }
   const w=d.work; CUR=w;
-  $('#dPoster').src=posterUrl(w);
+  if(w.has_poster){ $('#dPoster').style.display=''; $('#dPoster').src=posterUrl(w); }
+  else { $('#dPoster').style.display='none';
+    const bp=$('#dPoster').parentElement;
+    let ph=bp.querySelector('.ph'); if(!ph){ ph=document.createElement('div'); ph.className='ph'; bp.appendChild(ph); }
+    ph.innerHTML='<b>'+((w.title||'?').slice(0,1))+'</b><span>'+((w.title||'').slice(0,20))+'</span>'; }
   $('#dTitle').textContent=w.title;
   $('#dMeta').innerHTML=(w.year?w.year+' · ':'')+(w.rating?`<span class="badge-rating">★ ${w.rating}</span>`:'')+
     (w.episodes?' · '+w.episodes+' 集':'')+(w.genres&&w.genres.length?' · '+w.genres.join(' / '):'');
@@ -931,6 +949,23 @@ async function loadDownloads(){
 $('#btnDlRefresh').onclick=()=>loadDownloads();
 $('#btnDlRun').onclick=async()=>{ const r=await api('/api/engine/run',{method:'POST',body:'{}'});
   $('#dlStatus').textContent = r.ok?'⏳ 已启动检查…':('失败：'+(r.error||'')); setTimeout(loadDownloads, 3000); };
+
+
+/* ---------- 桌面端 hover 提示（仅鼠标设备；触屏不显示） ---------- */
+(()=>{
+  if(!(window.matchMedia && matchMedia('(hover:hover) and (pointer:fine)').matches)) return;
+  const tip=document.createElement('div'); tip.className='tip'; document.body.appendChild(tip);
+  document.addEventListener('mousemove',(e)=>{
+    const card = e.target && e.target.closest ? e.target.closest('.card') : null;
+    if(!card || !card.dataset.plot){ tip.style.display='none'; return; }
+    tip.textContent = card.dataset.plot;
+    tip.style.display='block';
+    const w=280, h=120;
+    tip.style.left = Math.min(e.clientX+14, innerWidth-w-8)+'px';
+    tip.style.top  = Math.min(e.clientY+16, innerHeight-h-8)+'px';
+  });
+  document.addEventListener('scroll',()=>{ tip.style.display='none'; }, true);
+})();
 
 (async()=>{ await loadState(); await loadLibrary(); })();
 </script>
