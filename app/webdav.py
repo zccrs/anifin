@@ -23,7 +23,7 @@ def _propfind(url, user, password, depth="1", timeout=25):
 def list_dir(url, user, password, path="/"):
     base = url.rstrip("/")
     p = "/" + (path or "/").lstrip("/")
-    target = base + (p if p != "/" else "/")
+    target = base + urllib.parse.quote(p, safe="/")
     raw = _propfind(target, user, password)
     root = ET.fromstring(raw)
     ns = {"d": "DAV:"}
