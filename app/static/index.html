@@ -180,8 +180,19 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
   </section>
 
   <section id="pg-follow" class="hidden">
-    <h2 class="sec">我在追的</h2>
+    <h2 class="sec">我在追的
+      <span class="spacer"></span>
+      <button class="btn pri small" id="btnEngineRun">立即检查更新</button>
+    </h2>
+    <div id="engineMsg" style="color:var(--muted);font-size:12px;margin-bottom:10px"></div>
     <div id="followList"></div>
+    <h2 class="sec">添加追番</h2>
+    <div class="field">
+      <div class="row"><input id="folq" placeholder="搜索媒体库里的作品名"/><button class="btn pri small" id="btnFolSearch">搜索</button></div>
+      <div id="folres" style="margin-top:10px"></div>
+    </div>
+    <h2 class="sec">下载引擎</h2>
+    <pre class="log" id="engineLog"></pre>
   </section>
 
   <section id="pg-storage" class="hidden">
@@ -286,7 +297,7 @@ $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-
 function go(page){ Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
   ['home','detail','follow','storage','settings','logs'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
   if(page==='storage') loadMounts();
-  if(page==='follow') loadFollow();
+  if(page==='follow'){ loadFollow(); loadEngine(); }
   if(page==='settings') loadSettings();
   if(page==='logs') loadState();
 }
@@ -652,6 +663,35 @@ async function loadFs(){
     row.onclick=()=>{ FS.cur=(FS.cur.replace(/\/$/,'')+'/'+n); loadFs(); };
     l.appendChild(row);
   });
+}
+$('#btnFolSearch').onclick=()=>{
+  const kw=$('#folq').value.trim().toLowerCase();
+  const box=$('#folres'); box.innerHTML='';
+  if(!kw){ box.innerHTML='<span style="color:var(--muted);font-size:12px">输入关键词搜索</span>'; return; }
+  const list=WORKS.filter(w=>(w.title||'').toLowerCase().includes(kw)).slice(0, 30);
+  if(!list.length){ box.innerHTML='<span style="color:var(--muted);font-size:12px">没找到</span>'; return; }
+  list.forEach(w=>{
+    const el=document.createElement('div'); el.className='frow';
+    el.innerHTML=`<img src="${posterUrl(w)}" style="width:36px;height:50px;object-fit:cover;border-radius:6px"/>
+      <div class="ttl"><b>${w.title}</b><span>${w.year||''} · ${w.episodes||0} 集 · ${w.library||''}</span></div>
+      <button class="btn ghost small">追番…</button>`;
+    el.querySelector('button').onclick=()=>openChannel(w.id,w.title);
+    box.appendChild(el);
+  });
+};
+$('#btnEngineRun').onclick=async()=>{
+  const r=await api('/api/engine/run',{method:'POST',body:'{}'});
+  $('#engineMsg').textContent = r.ok?'⏳ 已启动检查…':('失败：'+(r.error||''));
+  setTimeout(loadEngine, 3000);
+};
+async function loadEngine(){
+  const d=await api('/api/engine/status');
+  if(!d.ok) return;
+  $('#engineMsg').textContent = (d.running?'⏳ 正在运行… ':'')+
+    (d.last_run?('上次运行 '+new Date(d.last_run*1000).toLocaleString()+' '):'尚未运行 ')+
+    (d.last_result?JSON.stringify(d.last_result):'')+
+    ((d.tasks&&d.tasks.length)?(' · 待收尾 '+d.tasks.length+' 个'):'');
+  $('#engineLog').textContent=(d.log||[]).join('\n');
 }
 (async()=>{ await loadState(); await loadLibrary(); })();
 </script>

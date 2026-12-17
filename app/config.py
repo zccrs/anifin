@@ -24,6 +24,8 @@ DEFAULTS = {
         "bilibili": {"enabled": False, "cookies": ""},
     },
     "follow": [],                       # [{id, name, channels:[...]}]
+    "tasks": [],                        # 离线下载中/待收尾任务
+    "engine": {"enabled": True, "interval_minutes": 120},
     "auto_refresh_hours": 6,
 }
 

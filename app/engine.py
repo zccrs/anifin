@@ -1,0 +1,452 @@
+"""追番下载引擎：找源（蜜柑 / Nyaa）→ 115 离线下载 → 生成 strm → 刷 Jellyfin"""
+import hashlib, json, os, re, time, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
+
+import library
+
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
+VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
+
+STATE = {"running": False, "last_run": 0, "last_result": None, "log": []}
+
+
+def _log(msg):
+    line = f"[{time.strftime('%F %T')}] {msg}"
+    STATE["log"].append(line)
+    del STATE["log"][:-100]
+    print(line, flush=True)
+
+
+def _get(url, timeout=30, headers=None):
+    h = {"User-Agent": UA, "Accept": "*/*"}
+    if headers:
+        h.update(headers)
+    rq = urllib.request.Request(url, headers=h)
+    return urllib.request.urlopen(rq, timeout=timeout).read()
+
+
+# ---------------- 种子 / infohash ----------------
+def _bdecode(data, i=0):
+    c = data[i:i + 1]
+    if c == b"i":
+        j = data.index(b"e", i)
+        return int(data[i + 1:j]), j + 1
+    if c == b"l":
+        out, i = [], i + 1
+        while data[i:i + 1] != b"e":
+            v, i = _bdecode(data, i)
+            out.append(v)
+        return out, i + 1
+    if c == b"d":
+        out, i = {}, i + 1
+        while data[i:i + 1] != b"e":
+            k, i = _bdecode(data, i)
+            v, i = _bdecode(data, i)
+            out[k] = v
+        return out, i + 1
+    if c.isdigit():
+        j = data.index(b":", i)
+        n = int(data[i:j])
+        return data[j + 1:j + 1 + n], j + 1 + n
+    raise ValueError("bad bencode")
+
+
+def infohash_of_torrent(raw: bytes) -> str:
+    """从 .torrent 字节算 btih（sha1 of bencoded info dict）"""
+    try:
+        # 找到 info 字典的原始字节范围
+        i = raw.index(b"4:info") + 6
+        depth, j = 0, i
+        if raw[j:j + 1] == b"d":
+            depth, j = 1, j + 1
+            while depth > 0:
+                ch = raw[j:j + 1]
+                if ch == b"d" or ch == b"l":
+                    depth += 1
+                    j += 1
+                elif ch == b"e":
+                    depth -= 1
+                    j += 1
+                elif ch == b"i":
+                    j = raw.index(b"e", j) + 1
+                elif ch.isdigit():
+                    k = raw.index(b":", j)
+                    n = int(raw[j:k])
+                    j = k + 1 + n
+                else:
+                    return ""
+        info_bytes = raw[i:j]
+        return hashlib.sha1(info_bytes).hexdigest()
+    except Exception:
+        try:
+            d, _ = _bdecode(raw)
+            info = d.get(b"info")
+            if isinstance(info, dict):
+                return hashlib.sha1(b"d" + b"".join(
+                    _bencode(k) + _bencode(v) for k, v in sorted(info.items())) + b"e").hexdigest()
+        except Exception:
+            pass
+        return ""
+
+
+def _bencode(v):
+    if isinstance(v, int):
+        return b"i" + str(v).encode() + b"e"
+    if isinstance(v, bytes):
+        return str(len(v)).encode() + b":" + v
+    if isinstance(v, str):
+        b = v.encode()
+        return str(len(b)).encode() + b":" + b
+    if isinstance(v, list):
+        return b"l" + b"".join(_bencode(x) for x in v) + b"e"
+    if isinstance(v, dict):
+        return b"d" + b"".join(_bencode(k) + _bencode(x) for k, x in sorted(v.items())) + b"e"
+    return b""
+
+
+# ---------------- 解析标题 ----------------
+BAD_TOKENS = ("剧场版", "總集篇", "总集篇", "OVA", "OAD", "SP", "特典", "Movie", "映画", "合集", "全集")
+
+
+def parse_ep(title: str):
+    """从发布标题里猜集号"""
+    if any(b.lower() in title.lower() for b in BAD_TOKENS):
+        return None
+    m = re.search(r"S\d+E(\d+)", title, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"第\s*(\d{1,4})\s*[话集話]", title)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"[-–—]\s*(\d{1,4})\s*(?:[\[\(（]|$)", title)
+    if m:
+        return int(m.group(1))
+    ms = re.findall(r"[\[\(（【](\d{1,4})[\]\)）】]", title)
+    for x in reversed(ms):
+        n = int(x)
+        if 1 <= n <= 400:
+            return n
+    return None
+
+
+QUAL_ORDER = ["2160p", "4K", "1080p", "1080P", "720p", "BDRip", "WebRip", "WEB-DL",
+              "Hi10", "10bit", "HEVC", "x265", "AVC", "x264", "FLAC", "AAC"]
+
+
+def score(title: str):
+    """质量打分：分辨率 >> 10bit/编码 > 字幕等"""
+    low = title.lower()
+    sc = 0
+    if "2160p" in low or "4k" in low:
+        sc += 100
+    if "1080p" in low:
+        sc += 60
+    if "720p" in low:
+        sc += 10
+    if "10bit" in low or "hi10" in low or "ma10" in low:
+        sc += 15
+    if "hevc" in low or "x265" in low:
+        sc += 8
+    if "bdrip" in low:
+        sc += 20
+    elif "webrip" in low or "web-dl" in low or "webdl" in low:
+        sc += 12
+    if "简" in title or "繁" in title or "中字" in title or "内嵌" in title or "内封" in title:
+        sc += 10
+    if "双语" in title or "简日" in title or "简繁" in title:
+        sc += 4
+    return sc
+
+
+def group_of(title: str) -> str:
+    m = re.match(r"[\[【]([^\]】]{1,24})[\]】]", title)
+    if m:
+        return m.group(1)
+    if "/" in title:
+        return title.split("/")[0][:24].strip()
+    return ""
+
+
+# ---------------- 源 ----------------
+def _rss_items(xml_bytes):
+    try:
+        root = ET.fromstring(xml_bytes)
+    except Exception:
+        return []
+    out = []
+    for it in root.iter("item"):
+        t = (it.findtext("title") or "").strip()
+        enc = it.find("enclosure")
+        torrent = enc.get("url") if enc is not None else ""
+        infohash = ""
+        for child in it:
+            if child.tag.endswith("infoHash") and child.text:
+                infohash = child.text.strip()
+        link = (it.findtext("link") or "").strip()
+        if link.endswith(".torrent") and not torrent:
+            torrent = link
+        pub = (it.findtext("pubDate") or "").strip()
+        out.append({"title": t, "torrent": torrent, "infohash": infohash, "pub": pub})
+    return out
+
+
+def mikan_search(name, log=_log):
+    url = "https://mikanani.me/RSS/Search?searchstr=" + urllib.parse.quote(name)
+    try:
+        return _rss_items(_get(url, timeout=25))
+    except Exception as e:                          # noqa: BLE001
+        log(f"蜜柑搜索失败 {name}: {str(e)[:60]}")
+        return []
+
+
+def nyaa_search(name, log=_log):
+    url = "https://nyaa.si/?page=rss&q=" + urllib.parse.quote(name) + "&c=1_2"
+    try:
+        return _rss_items(_get(url, timeout=25))
+    except Exception as e:                          # noqa: BLE001
+        log(f"Nyaa 搜索失败 {name}: {str(e)[:60]}")
+        return []
+
+
+# ---------------- 115 离线 ----------------
+def _client(cookies):
+    from p115client import P115Client
+    return P115Client(cookies)
+
+
+def _magnet(infohash, name):
+    dn = urllib.parse.quote(name)
+    return f"magnet:?xt=urn:btih:{infohash}&dn={dn}"
+
+
+def _resolve_infohash(item):
+    """RSS 里没直接给 infohash 时，下 .torrent 自己算"""
+    if item.get("infohash"):
+        return item["infohash"]
+    if item.get("torrent"):
+        try:
+            raw = _get(item["torrent"], timeout=25)
+            return infohash_of_torrent(raw)
+        except Exception:
+            return ""
+    return ""
+
+
+def offline_add(cookies, name, infohash, log=_log):
+    c = _client(cookies)
+    r = c.clouddownload_task_add_url({"url": _magnet(infohash, name)})
+    ok = isinstance(r, dict) and (r.get("state") or r.get("errno") == 0 or r.get("data"))
+    if not ok:
+        log(f"离线添加失败 {name[:40]}: {str(r)[:120]}")
+    else:
+        log(f"已加入 115 离线：{name[:60]}")
+    return bool(ok)
+
+
+def offline_tasks(cookies):
+    try:
+        c = _client(cookies)
+        r = c.clouddownload_task_list({"page": 1, "page_size": 50}) or {}
+        return r.get("tasks") or []
+    except Exception:
+        return []
+
+
+def offline_dir_cid(cookies):
+    try:
+        c = _client(cookies)
+        r = c.clouddownload_downpath() or {}
+        dirs = (r.get("data") or {})
+        if isinstance(dirs, dict):
+            dirs = dirs.get("list") or dirs.get("paths") or []
+        for d in dirs or []:
+            if str(d.get("is_selected")) == "1":
+                return str(d.get("file_id") or d.get("cid") or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _find_file_fid(cookies, dir_cid, name_hint, depth=0):
+    """在离线下载目录里递归找名字相似的视频文件"""
+    import v115
+    try:
+        items = v115.list_dir(cookies, dir_cid)
+    except Exception:
+        return None
+    key = re.sub(r"\W+", "", name_hint.lower())[:24]
+    for it in items:
+        n = it.get("n") or ""
+        if it.get("fid") and n.lower().endswith(VIDEO_EXT):
+            if key and re.sub(r"\W+", "", n.lower())[:24] == key:
+                return {"fid": str(it["fid"]), "name": n, "size": it.get("s")}
+    for it in items:
+        n = it.get("n") or ""
+        if it.get("fid") and n.lower().endswith(VIDEO_EXT):
+            return {"fid": str(it["fid"]), "name": n, "size": it.get("s")}
+    if depth < 2:
+        for it in items:
+            if it.get("cid") and not it.get("fid"):
+                got = _find_file_fid(cookies, str(it["cid"]), name_hint, depth + 1)
+                if got:
+                    return got
+    return None
+
+
+def locate_downloaded(cookies, task):
+    """离线任务完成后定位到实际视频文件：优先用 task.file_id 列子目录"""
+    tid = str(task.get("file_id") or task.get("delete_file_id") or "")
+    if tid:
+        for depth in range(3):
+            try:
+                items = __import__("v115").list_dir(cookies, tid)
+            except Exception:
+                break
+            vids = [it for it in items if it.get("fid") and str(it.get("n", "")).lower().endswith(VIDEO_EXT)]
+            if vids:
+                v = max(vids, key=lambda x: int(x.get("s") or 0))
+                return {"fid": str(v["fid"]), "name": v.get("n") or ""}
+            subs = [it for it in items if it.get("cid") and not it.get("fid")]
+            if not subs:
+                break
+            tid = str(subs[0]["cid"])
+    dl_cid = offline_dir_cid(cookies)
+    if dl_cid:
+        return _find_file_fid(cookies, dl_cid, task.get("name") or task.get("title") or "")
+    return None
+
+
+# ---------------- 主流程 ----------------
+def _have_episodes(meta_dir, wid):
+    w = library.get(meta_dir, wid)
+    if not w:
+        return set(), None
+    eps = set()
+    for s in w.get("seasons") or []:
+        for e in s.get("episodes") or []:
+            try:
+                eps.add(int(e["ep"]))
+            except Exception:
+                pass
+    return eps, w
+
+
+def _write_strm(cfg, work, title, fid, fname=""):
+    """把新下的集写成 strm，放进媒体库对应季目录（strm 名用发布名，Jellyfin 才能识别集号）"""
+    meta_dir = cfg.get("meta_dir") or "/data/meta"
+    base = (cfg.get("public_base") or "").rstrip("/")
+    if not base:
+        return None
+    root = os.path.join(meta_dir, work["path"])
+    seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
+    season = seasons[-1]
+    sdir = os.path.join(root, f"Season {int(season):02d}")
+    os.makedirs(sdir, exist_ok=True)
+    base_name = os.path.splitext(fname)[0] if fname else title
+    safe = re.sub(r'[\\/:*?"<>|]', "_", base_name).strip()[:150]
+    dst = os.path.join(sdir, safe + ".strm")
+    url = f"{base}/v/115/{fid}/{urllib.parse.quote(fname or (safe + '.mkv'))}"
+    with open(dst, "w", encoding="utf-8") as fh:
+        fh.write(url)
+    return dst
+
+
+def run(cfg, log=_log, jf_refresh=None):
+    """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线"""
+    if STATE["running"]:
+        return {"ok": False, "error": "引擎已在运行"}
+    STATE["running"] = True
+    try:
+        meta_dir = cfg.get("meta_dir") or "/data/meta"
+        cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
+        tasks = cfg.get("tasks") or []
+        result = {"queued": 0, "done": 0, "works": 0}
+
+        # ---- 1) 收尾 ----
+        if cookies and tasks:
+            otasks = {t.get("info_hash"): t for t in offline_tasks(cookies)}
+            dl_cid = offline_dir_cid(cookies)
+            pending = []
+            for tk in tasks:
+                ih = tk.get("hash")
+                ot = otasks.get(ih)
+                if ot and (ot.get("percentDone") == 100 or str(ot.get("status")) == "2"
+                           or "完成" in str(ot.get("status_text", ""))):
+                    fid_info = locate_downloaded(cookies, ot)
+                    if fid_info:
+                        work = library.get(meta_dir, tk.get("work"))
+                        if work:
+                            dst = _write_strm(cfg, work, tk.get("title", ""),
+                                              fid_info["fid"], fid_info.get("name", ""))
+                            log(f"已收尾 {str(tk.get('title',''))[:50]} → {'strm ok' if dst else 'strm fail'}")
+                            result["done"] += 1
+                            continue
+                    pending.append(tk)          # 文件还没找到，留着下次
+                elif ot and str(ot.get("status")) == "-1":
+                    log(f"离线任务失败 {tk.get('title','')[:40]}")
+                else:
+                    pending.append(tk)          # 还在下
+            tasks = pending
+
+        # ---- 2) 找缺集 ----
+        for f in cfg.get("follow") or []:
+            wid = str(f.get("id") or "")
+            name = f.get("name") or ""
+            if not wid or not name:
+                continue
+            have, work = _have_episodes(meta_dir, wid)
+            if work is None:
+                log(f"追番 {name}: 媒体库里找不到该作品，跳过")
+                continue
+            result["works"] += 1
+            chans = f.get("channels") or []
+            items = []
+            if any(c in ("mikan", "bilibili") for c in chans) or not chans:
+                items += mikan_search(name, log=log)
+            if "nyaa" in chans:
+                items += nyaa_search(name, log=log)
+            if not items:
+                log(f"追番 {name}: 没找到发布源")
+                continue
+            # 每个集号挑一个最高分
+            best = {}
+            for it in items:
+                ep = parse_ep(it.get("title", ""))
+                if not ep or ep in have:
+                    continue
+                sc = score(it.get("title", ""))
+                if ep not in best or sc > best[ep][1]:
+                    best[ep] = (it, sc)
+            if not best:
+                log(f"追番 {name}: 没有新集")
+                continue
+            for ep in sorted(best):
+                it, sc = best[ep]
+                ih = _resolve_infohash(it)
+                if not ih:
+                    continue
+                if any(t.get("hash") == ih for t in tasks):
+                    continue
+                if not cookies:
+                    log(f"追番 {name}: 未配置 115，无法离线")
+                    break
+                if offline_add(cookies, it.get("title", ""), ih, log=log):
+                    tasks.append({"hash": ih, "title": it.get("title", ""), "work": wid,
+                                  "ep": ep, "added": int(time.time())})
+                    result["queued"] += 1
+
+        STATE["last_run"] = int(time.time())
+        STATE["last_result"] = result
+        cfg["tasks"] = tasks
+        log(f"引擎一轮结束 {result}，待收尾任务 {len(tasks)}")
+        if result["done"] and jf_refresh:
+            try:
+                jf_refresh()
+            except Exception:
+                pass
+        return {"ok": True, **result}
+    except Exception as e:                          # noqa: BLE001
+        log(f"引擎异常 {str(e)[:160]}")
+        return {"ok": False, "error": str(e)[:200]}
+    finally:
+        STATE["running"] = False

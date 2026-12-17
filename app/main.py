@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, strmgen, jelly, bgm, proxy, vquark, vbili, library, mounts as M, tmdb, webdav
+import v115, strmgen, jelly, bgm, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -84,9 +84,26 @@ def do_mirror():
 
 
 def scheduler_loop():
+    last_engine = 0
     while True:
         try:
             cfg = C.load()
+            eng = cfg.get("engine") or {}
+            if eng.get("enabled", True) and cfg.get("follow"):
+                iv = max(10, int(eng.get("interval_minutes") or 120)) * 60
+                if time.time() - last_engine >= iv:
+                    last_engine = time.time()
+                    jf = cfg.get("jellyfin") or {}
+
+                    def _jf():
+                        if jf.get("url") and jf.get("api_key"):
+                            return jelly.refresh_all(jf["url"], jf["api_key"])
+                    cfg0 = C.load()
+                    r = engine.run(cfg0, log=log, jf_refresh=_jf)
+                    cfg2 = C.load()
+                    cfg2["tasks"] = cfg0.get("tasks") or cfg2.get("tasks") or []
+                    C.save(cfg2)
+                    log(f"定时引擎 {r}")
             hours = float(cfg.get("auto_refresh_hours") or 0)
             if hours > 0 and cfg["storage"]["115"]["cookies"] and cfg.get("public_base"):
                 time.sleep(hours * 3600)
@@ -203,6 +220,15 @@ class H(BaseHTTPRequestHandler):
                                             "path": (q.get("path") or [""])[0] or m.get("root") or "/"})
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/engine/status":
+                cfg = C.load()
+                return self._send(200, {"ok": True, "running": engine.STATE["running"],
+                                        "last_run": engine.STATE["last_run"],
+                                        "last_result": engine.STATE["last_result"],
+                                        "log": engine.STATE["log"][-30:],
+                                        "tasks": cfg.get("tasks") or [],
+                                        "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120),
+                                        "enabled": (cfg.get("engine") or {}).get("enabled", True)})
             if path == "/api/channels":
                 cfg = C.load()
                 bb = (cfg.get("sources") or {}).get("bilibili") or {}
@@ -400,6 +426,22 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/bili/qr":
                 r = vbili.qr_start()
                 return self._send(200, {"ok": True, **r})
+            if path == "/api/engine/run":
+                cfg = C.load()
+                jf = cfg.get("jellyfin") or {}
+
+                def _jf():
+                    if jf.get("url") and jf.get("api_key"):
+                        return jelly.refresh_all(jf["url"], jf["api_key"])
+                def _bg():
+                    cfg0 = C.load()
+                    r = engine.run(cfg0, log=log, jf_refresh=_jf)
+                    cfg2 = C.load()
+                    cfg2["tasks"] = cfg0.get("tasks") or cfg2.get("tasks") or []
+                    C.save(cfg2)
+                    log(f"引擎返回 {r}")
+                threading.Thread(target=_bg, daemon=True).start()
+                return self._send(200, {"ok": True, "started": True})
             if path == "/api/mount/add":
                 cfg = C.load()
                 if body.get("type") == "quark" and not body.get("access_token"):
