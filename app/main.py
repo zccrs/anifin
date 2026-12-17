@@ -383,6 +383,14 @@ class H(BaseHTTPRequestHandler):
                 if not (jf.get("url") and jf.get("api_key")):
                     return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
                 return self._send(200, jelly.ping(jf["url"], jf["api_key"]))
+            if path == "/api/jellyfin/users":
+                cfg = C.load(); jf = cfg["jellyfin"]
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                try:
+                    return self._send(200, jelly.list_users(jf["url"], jf["api_key"]))
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/jellyfin/libraries":
                 cfg = C.load(); jf = cfg["jellyfin"]
                 return self._send(200, jelly.libraries(jf["url"], jf["api_key"], jf.get("user_id", "")))
@@ -565,6 +573,29 @@ class H(BaseHTTPRequestHandler):
                 t = threading.Thread(target=do_mirror, daemon=True)
                 t.start()
                 return self._send(200, {"ok": True, "started": True})
+            if path == "/api/jellyfin/users/create":
+                cfg = C.load(); jf = cfg["jellyfin"]
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                try:
+                    r = jelly.create_user(jf["url"], jf["api_key"],
+                                          body.get("name") or "", body.get("password") or "")
+                    if r.get("ok"):
+                        log(f"Jellyfin 新建用户 {body.get('name')}")
+                    return self._send(200, r)
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/jellyfin/users/delete":
+                cfg = C.load(); jf = cfg["jellyfin"]
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                try:
+                    r = jelly.delete_user(jf["url"], jf["api_key"], body.get("id") or "")
+                    if r.get("ok"):
+                        log(f"Jellyfin 删除用户 {body.get('name') or body.get('id')}")
+                    return self._send(200, r)
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/jellyfin/segments/scan":
                 cfg = C.load(); jf = cfg.get("jellyfin") or {}
                 if not (jf.get("url") and jf.get("api_key")):

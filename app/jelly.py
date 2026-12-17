@@ -106,3 +106,33 @@ def run_task(url, token, task_id):
     base = url.rstrip("/")
     c, _ = _req(base + f"/ScheduledTasks/Running/{task_id}", token, method="POST", body={})
     return {"ok": c in (200, 204), "code": c}
+
+
+# ---------------- 账号管理（仅新建 / 删除） ----------------
+def list_users(url, token):
+    base = url.rstrip("/")
+    c, d = _req(base + "/Users", token)
+    out = []
+    for u in (d or []):
+        pol = u.get("Policy") or {}
+        out.append({"id": u.get("Id"), "name": u.get("Name"),
+                    "admin": bool(pol.get("IsAdministrator")),
+                    "disabled": bool(pol.get("IsDisabled"))})
+    return {"ok": True, "users": out}
+
+
+def create_user(url, token, name, password=""):
+    base = url.rstrip("/")
+    if not (name or "").strip():
+        return {"ok": False, "error": "用户名不能为空"}
+    c, d = _req(base + "/Users/New", token, method="POST",
+                body={"Name": name.strip(), "Password": password or ""})
+    return {"ok": True, "user": {"id": (d or {}).get("Id"), "name": (d or {}).get("Name")}}
+
+
+def delete_user(url, token, user_id):
+    base = url.rstrip("/")
+    if not user_id:
+        return {"ok": False, "error": "缺少用户 ID"}
+    c, _ = _req(base + f"/Users/{user_id}", token, method="DELETE")
+    return {"ok": c in (200, 204), "code": c}

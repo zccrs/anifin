@@ -226,7 +226,7 @@ def step_write_manifest(temp_dir, result):
             "subdomain": sub,
             "multi_instance": False,
             "gpu_accel": FULL,
-            "routes": [f"/=http://chaseanime.cloud.lazycat.app.{PACKAGE}.lzcapp:8787/"],
+            "routes": [f"/=http://chaseanime.{PACKAGE}.lzcapp:8787/"],
         },
         "services": {
             "chaseanime": {
