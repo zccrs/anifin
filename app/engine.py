@@ -316,6 +316,18 @@ def locate_downloaded(cookies, task):
     return None
 
 
+def _cookies_for(cfg, chans, default_cookies):
+    """渠道里有 mount:<id> 且该挂载是 115 → 用它的 cookies；否则用默认 115"""
+    for c in chans:
+        c = str(c)
+        if c.startswith("mount:"):
+            mid = c.split(":", 1)[1]
+            for m in (cfg.get("mounts") or []):
+                if m.get("id") == mid and m.get("type") == "115" and m.get("cookies"):
+                    return m["cookies"]
+    return default_cookies
+
+
 # ---------------- 主流程 ----------------
 def _have_episodes(meta_dir, wid):
     w = library.get(meta_dir, wid)
@@ -401,7 +413,13 @@ def run(cfg, log=_log, jf_refresh=None):
             result["works"] += 1
             chans = f.get("channels") or []
             items = []
-            if any(c in ("mikan", "bilibili") for c in chans) or not chans:
+            # 渠道 → 下载源映射：bilibili 目前走蜜柑源兜底（B站直下未接），mount:* 用该挂载账号离线
+            if chans and "bilibili" in chans:
+                bb = ((cfg.get("sources") or {}).get("bilibili") or {})
+                if not bb.get("cookies"):
+                    log(f"追番 {name}: 未登录哔哩哔哩，改用蜜柑源")
+            if not chans or any(c in ("mikan", "bilibili") for c in chans) or \
+                    any(str(c).startswith("mount:") for c in chans):
                 items += mikan_search(name, log=log)
             if "nyaa" in chans:
                 items += nyaa_search(name, log=log)
@@ -427,10 +445,11 @@ def run(cfg, log=_log, jf_refresh=None):
                     continue
                 if any(t.get("hash") == ih for t in tasks):
                     continue
-                if not cookies:
-                    log(f"追番 {name}: 未配置 115，无法离线")
+                chan_cookies = _cookies_for(cfg, chans, cookies)
+                if not chan_cookies:
+                    log(f"追番 {name}: 配置的渠道没有可用的 115 账号，无法离线")
                     break
-                if offline_add(cookies, it.get("title", ""), ih, log=log):
+                if offline_add(chan_cookies, it.get("title", ""), ih, log=log):
                     tasks.append({"hash": ih, "title": it.get("title", ""), "work": wid,
                                   "ep": ep, "added": int(time.time())})
                     result["queued"] += 1
