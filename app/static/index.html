@@ -130,6 +130,8 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
     <button data-p="storage">存储</button>
     <button data-p="settings">设置</button>
     <button data-p="logs">日志</button>
+    <button data-p="help">帮助</button>
+    <button data-p="about">关于</button>
   </div>
   <span class="spacer"></span>
   <button class="iconbtn" id="btnTheme" title="切换明暗">🌙</button>
@@ -257,6 +259,55 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
     </div>
   </section>
 
+  <section id="pg-help" class="hidden">
+    <h2 class="sec">快速上手</h2>
+    <div class="card" style="line-height:1.9;font-size:13px;color:var(--muted)">
+      <ol style="padding-left:20px;margin:0">
+        <li><b style="color:var(--fg)">选 Jellyfin 模式</b>：安装时若勾选「同时部署 Jellyfin（全托管）」，会自带一个 Jellyfin（入口 <code>/jellyfin/</code>，管理员 <b>anifin</b>，密码见「设置 → Jellyfin 账号」）；否则用你自己的 Jellyfin，在「设置 → Jellyfin」里填地址和 API Key。</li>
+        <li><b style="color:var(--fg)">登录网盘</b>：「设置 → 存储挂载 → 添加挂载」：115 网盘（可选 10 种设备端扫码 / 粘贴 cookies）、夸克（扫码）、WebDAV（地址+账号密码）。可加多个。</li>
+        <li><b style="color:var(--fg)">选元数据目录</b>：「设置 → 基础 → 元数据目录」选本地目录（nfo / strm / 海报都在这里）。</li>
+        <li><b style="color:var(--fg)">镜像 / 追番</b>：挂载上点「镜像…」把网盘某个目录的视频批量生成本地 strm；或在「媒体库」里点进作品点「开始追番」，选下载渠道（推荐渠道已默认勾选）。</li>
+        <li><b style="color:var(--fg)">自动运行</b>：追番引擎每 120 分钟自动检查，发现新集自动离线下载并写 strm；「追番」页可「立即检查更新」看引擎日志。</li>
+      </ol>
+    </div>
+    <h2 class="sec">页面说明</h2>
+    <div class="grid2">
+      <div class="field"><b>媒体库</b><div class="hint">顶部大海报 + 作品网格（封面评分 / 悬停简介 / 右键菜单）。点击进详情：演员、视频信息（画质/字幕组/季集/最近更新）、每集简介与片头片尾时间点。</div></div>
+      <div class="field"><b>追番</b><div class="hint">在追清单（可继续添加渠道形成多版本）、搜索媒体库添加追番、引擎状态与日志。</div></div>
+      <div class="field"><b>存储</b><div class="hint">网盘目录树浏览（只读展示）；挂载的添加/删除/镜像/测试都在「设置」里。</div></div>
+      <div class="field"><b>设置</b><div class="hint">存储挂载、基础（元数据目录/对外地址）、Jellyfin（含账号新建删除）、评分源（TMDB/OMDb/Bangumi）、视频来源（哔哩哔哩扫码）。</div></div>
+      <div class="field"><b>日志</b><div class="hint">应用运行日志，排错用。</div></div>
+      <div class="field"><b>取流地址</b><div class="hint">strm 指向本服务的反代：<code>/v/115/&lt;fid&gt;/&lt;文件名&gt;</code>、<code>/v/quark/&lt;fid&gt;/&lt;文件名&gt;</code>；所以「对外地址」必须是播放器能访问到的地址。</div></div>
+    </div>
+    <h2 class="sec">常见问题</h2>
+    <div class="card" style="line-height:1.9;font-size:13px;color:var(--muted)">
+      <p><b style="color:var(--fg)">115 扫码后列目录报 405？</b> 115 有频率限制，稍等一会再点，或换一个时段。</p>
+      <p><b style="color:var(--fg)">全托管的 Jellyfin 怎么进？</b> 主域名后面加 <code>/jellyfin/</code>（例如 <code>https://anifin.xxx.heiyu.space/jellyfin/</code>），账号 anifin。</p>
+      <p><b style="color:var(--fg)">片头片尾没显示？</b> 需要 Jellyfin 那侧跑过「媒体分段扫描」：在「设置 → Jellyfin」点「扫描片头片尾」。</p>
+      <p><b style="color:var(--fg)">追番一直没下新集？</b> 先确认「设置 → 存储挂载」里有 115 账号；再看「追番」页的引擎日志；B站 渠道目前走蜜柑源兜底。</p>
+      <p><b style="color:var(--fg)">元数据来源？</b> 应用自带一份近年番剧目录作为兜底，本地扫到的优先；联网时可补 TMDB / OMDb（需填免费 key）。</p>
+    </div>
+  </section>
+
+  <section id="pg-about" class="hidden">
+    <h2 class="sec">关于</h2>
+    <div class="card">
+      <div style="font-size:22px;font-weight:700">追番盒 <span class="tag">anifin</span></div>
+      <p class="hint" style="margin:4px 0 12px">版本 1.0.0 · MIT License · 作者 zccrs</p>
+      <p style="color:var(--muted);line-height:1.9;font-size:13px">
+        懒猫微服上的追番 / 老剧自动化应用：自带番剧目录、媒体库首页与详情、追番引擎（蜜柑 / Nyaa → 115 离线 → strm）、
+        多存储挂载（115 / 夸克 / WebDAV）、内置取流反代、片头片尾（Jellyfin MediaSegments）、可选内嵌 Jellyfin 全托管。
+      </p>
+      <div class="grid2" style="margin-top:12px">
+        <div class="field"><label>后端</label><div>Python 3.12 标准库（http.server），第三方依赖仅 p115client</div></div>
+        <div class="field"><label>前端</label><div>单文件原生 HTML/CSS/JS，无框架</div></div>
+        <div class="field"><label>打包</label><div>build_lpk.py（LPK v2）+ Dockerfile，全托管时附加 nginx / jellyfin 服务（Go 模板条件渲染）</div></div>
+        <div class="field"><label>源码</label><div><a href="https://github.com/zccrs/chaseanime" target="_blank">github.com/zccrs/chaseanime</a></div></div>
+      </div>
+      <p class="hint" style="margin-top:12px">数据都在你自己的微服与网盘里；应用不上传任何统计。</p>
+    </div>
+  </section>
+
   <section id="pg-logs" class="hidden">
     <h2 class="sec">日志</h2>
     <pre class="log" id="logbox"></pre>
@@ -322,7 +373,7 @@ setTheme(localStorage.getItem('ca-theme') || (matchMedia('(prefers-color-scheme:
 $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');
 
 function go(page){ Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
-  ['home','detail','follow','storage','settings','logs'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
+  ['home','detail','follow','storage','settings','logs','help','about'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
   if(page==='storage') loadMounts();
   if(page==='follow'){ loadFollow(); loadEngine(); }
   if(page==='settings') loadSettings();
