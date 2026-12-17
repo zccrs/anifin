@@ -18,13 +18,7 @@ def upstream():
 
 
 def fwd_path(p):
-    """/jellyfin/xxx -> /xxx；/jellyfin -> /（内嵌 Jellyfin 挂在根路径）"""
-    if p == "/jellyfin":
-        return "/"
-    if p.startswith("/jellyfin/"):
-        return p[len("/jellyfin"):]
-    if p.startswith("/jellyfin?"):
-        return "/" + p[len("/jellyfin"):]
+    """内嵌 Jellyfin 已设 BaseUrl=/jellyfin，请求路径原样转发即可"""
     return p
 
 
@@ -130,8 +124,6 @@ def proxy(handler):
         lk = k.lower()
         if lk in HOP:
             continue
-        if lk == "location" and v.startswith("/"):
-            v = "/jellyfin" + v
         handler.send_header(k, _safe_hdr(v))
     if cl is None:
         handler.send_header("Transfer-Encoding", "chunked")

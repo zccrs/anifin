@@ -755,19 +755,26 @@ def jelly_autosetup():
         return
     hint = hint.rstrip("/")
 
-    # 1) 首次启动向导
-    info = _wait_jellyfin(hint)
+    # 1) 探测内嵌 Jellyfin（已设 BaseUrl=/jellyfin → 优先试 /jellyfin 路径）
+    base = hint
+    if not hint.endswith("/jellyfin"):
+        cand = hint + "/jellyfin"
+        if _wait_jellyfin(cand, timeout=120) is not None:
+            base = cand
+    info = _wait_jellyfin(base, timeout=90)
+    wiz_ok = True
     if info is not None and not info.get("StartupWizardCompleted"):
         cfg = C.load()
         jf = cfg.get("jellyfin") or {}
         admin = jf.get("admin_user") or "anifin"
         pwd = jf.get("admin_password") or secrets.token_urlsafe(9)
         try:
-            r = jelly.setup_wizard(hint, ui_culture="zh-CN", country="CN", language="zh",
+            r = jelly.setup_wizard(base, ui_culture="zh-CN", country="CN", language="zh",
                                    admin_name=admin, admin_password=pwd)
             C.patch({"jellyfin": {"admin_user": admin, "admin_password": pwd}})
             log(f"内嵌 Jellyfin 初始化完成 管理员={admin} 结果={r}")
         except Exception as e:                  # noqa: BLE001
+            wiz_ok = False
             log(f"内嵌 Jellyfin 初始化失败 {str(e)[:120]}")
 
     # 2) BaseUrl 设为 /jellyfin（用主域名的 /jellyfin 路径访问，不再用前缀域名）
@@ -775,20 +782,15 @@ def jelly_autosetup():
     jf = cfg.get("jellyfin") or {}
     key = jf.get("api_key") or ""
     url = (jf.get("url") or hint).rstrip("/")
-    if not url.endswith("/jellyfin"):
+    if not base.endswith("/jellyfin") and wiz_ok:
         try:
-            r = jelly.set_base_url(hint, key, "/jellyfin")
+            r = jelly.set_base_url(base, key, "/jellyfin")
             log(f"设置 Jellyfin BaseUrl=/jellyfin → {r}")
             if r.get("changed"):
-                jelly.restart(hint, key)
+                jelly.restart(base, key)
                 time.sleep(6)
         except Exception as e:                  # noqa: BLE001
             log(f"设 BaseUrl 失败 {str(e)[:100]}")
-        if _wait_jellyfin(hint + "/jellyfin", timeout=240) is not None:
-            C.patch({"jellyfin": {"url": hint + "/jellyfin"}})
-            log("内嵌 Jellyfin 已切到 /jellyfin 路径")
-        else:
-            log("内嵌 Jellyfin /jellyfin 路径未就绪，保持直连地址")
 
     # 3) 建媒体库
     try:
