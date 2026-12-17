@@ -17,9 +17,7 @@ from pathlib import Path
 WORKSPACE = Path("/home/abc/.hermes/workspace/chaseanime")
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
-VARIANT = (os.environ.get("CHASEANIME_VARIANT") or "").strip().lower()   # "" | "full"
-FULL = VARIANT == "full"
-PACKAGE = "cloud.lazycat.app.chaseanimefull" if FULL else "cloud.lazycat.app.chaseanime"
+PACKAGE = "cloud.lazycat.app.chaseanime"
 VERSION = "1.0.0"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
@@ -226,13 +224,10 @@ server {
 
 
 def step_prepare_content():
-    """full 变体：写 nginx 配置到 content 目录（挂载到 /lzcapp/pkg/content）"""
+    """写 nginx 配置到 content 目录（全托管模式下挂载到 nginx 服务）"""
     nginx_conf = CONTENT_DIR / "nginx.conf"
-    if FULL:
-        nginx_conf.write_text(NGINX_CONF_TMPL.replace("{pkg}", PACKAGE))
-        print("  wrote content/nginx.conf")
-    elif nginx_conf.exists():
-        nginx_conf.unlink()
+    nginx_conf.write_text(NGINX_CONF_TMPL.replace("{pkg}", PACKAGE))
+    print("  wrote content/nginx.conf")
 
 
 def step_content_tar_gz(temp_dir):
@@ -262,47 +257,72 @@ def step_write_images_lock(temp_dir, result):
     print("\n[5.5] images.lock written")
 
 
+MANIFEST_TPL = """lzc-sdk-version: '0.1'
+images:
+  chaseanime: '__IMG__'
+application:
+  subdomain: chaseanime
+  multi_instance: false
+  gpu_accel: __IF_INLINE__true__ELSE_INLINE__false__END_INLINE__
+  routes:
+    - __IF_INLINE__/=http://nginx.__PKG__.lzcapp:80/__ELSE_INLINE__/=http://chaseanime.__PKG__.lzcapp:8787/__END_INLINE__
+services:
+  chaseanime:
+    image: embed:chaseanime@__IMG__
+    environment:
+      - CHASEANIME_PORT=8787
+      - TZ=Asia/Shanghai
+__IF__
+      - CHASEANIME_JELLYFIN_HINT=http://jellyfin.__PKG__.lzcapp:8096
+      - CHASEANIME_JELLYFIN_DB=/jellyfin-config/data/jellyfin.db
+__END__
+    binds:
+      - /lzcapp/var/chaseanime:/data
+__IF__
+      - /lzcapp/var/jellyfin-config:/jellyfin-config
+  nginx:
+    image: registry.lazycat.cloud/nginx:1.27.3
+    environment:
+      - TZ=Asia/Shanghai
+    binds:
+      - /lzcapp/pkg/content/nginx.conf:/etc/nginx/conf.d/default.conf
+  jellyfin:
+    image: registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2
+    environment:
+      - TZ=Asia/Shanghai
+    binds:
+      - /lzcapp/var/jellyfin-config:/config
+      - /lzcapp/var/jellyfin-cache:/cache
+      - /lzcapp/var/chaseanime:/media/anif
+    healthcheck:
+      disable: true
+__END__
+"""
+
+DEPLOY_PARAMS_YML = """params:
+  - id: jellyfin
+    type: bool
+    name: "同时部署 Jellyfin（全托管）"
+    description: "开启：本应用会一并部署内嵌 Jellyfin 并自动完成初始化（首次部署需拉取 Jellyfin 镜像）。关闭：使用你已有的 Jellyfin，在 设置 里填地址与 API Key。"
+    default_value: "false"
+    optional: false
+"""
+
+
 def step_write_manifest(temp_dir, result):
-    """Write manifest.yml (V2: runtime config - images + application)."""
-    print("\n[5] Writing manifest.yml...")
-    sub = "chaseanimefull" if FULL else "chaseanime"
-    manifest = {
-        "lzc-sdk-version": "0.1",
-        "images": {"chaseanime": result["image_id"]},
-        "application": {
-            "subdomain": sub,
-            "multi_instance": False,
-            "gpu_accel": FULL,
-            "routes": [(f"/=http://nginx.{PACKAGE}.lzcapp:80/" if FULL
-                        else f"/=http://chaseanime.{PACKAGE}.lzcapp:8787/")],
-        },
-        "services": {
-            "chaseanime": {
-                "image": f"embed:chaseanime@{result['image_id']}",
-                "environment": ["CHASEANIME_PORT=8787", "TZ=Asia/Shanghai"] +
-                               ([f"CHASEANIME_JELLYFIN_HINT=http://jellyfin.{PACKAGE}.lzcapp:8096",
-                                 "CHASEANIME_JELLYFIN_DB=/jellyfin-config/data/jellyfin.db"] if FULL else []),
-                "binds": ["/lzcapp/var/chaseanime:/data"] +
-                         (["/lzcapp/var/jellyfin-config:/jellyfin-config"] if FULL else []),
-            },
-        },
-    }
-    if FULL:
-        manifest["services"]["nginx"] = {
-            "image": "registry.lazycat.cloud/nginx:1.27.3",
-            "environment": ["TZ=Asia/Shanghai"],
-            "binds": ["/lzcapp/pkg/content/nginx.conf:/etc/nginx/conf.d/default.conf"],
-        }
-        manifest["services"]["jellyfin"] = {
-            "image": "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2",
-            "environment": ["TZ=Asia/Shanghai"],
-            "binds": ["/lzcapp/var/jellyfin-config:/config",
-                      "/lzcapp/var/jellyfin-cache:/cache",
-                      "/lzcapp/var/chaseanime:/media/anif"],
-            "healthcheck": {"disable": True},
-        }
-    text = to_yaml(manifest)
+    """写 manifest.yml（Go 模板：按部署参数 .U.jellyfin 决定是否启用内嵌 Jellyfin 全家桶）"""
+    print("\n[5] Writing manifest.yml (template)...")
+    cond = '{{ if eq (printf "%v" .U.jellyfin) "true" }}'
+    text = (MANIFEST_TPL
+            .replace("__IMG__", result["image_id"])
+            .replace("__PKG__", PACKAGE)
+            .replace("__IF_INLINE__", cond)
+            .replace("__ELSE_INLINE__", "{{ else }}")
+            .replace("__END_INLINE__", "{{ end }}")
+            .replace("__IF__", "{{- " + cond[3:])
+            .replace("__END__", '{{- end }}'))
     (temp_dir / "manifest.yml").write_text(text)
+    (temp_dir / "deploy_params.yml").write_text(DEPLOY_PARAMS_YML)
     print(text)
 
 
@@ -312,15 +332,15 @@ def step_write_package_yml(temp_dir):
     pkg = {
         "package": PACKAGE,
         "version": VERSION,
-        "name": "anifin（全托管）" if FULL else "anifin",
+        "name": "anifin",
         "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成",
         "author": "zccrs",
         "license": "MIT",
         "homepage": "https://lazycat.cloud/",
         "min_os_version": "1.5.0",
         "locales": {
-            "zh": {"name": "anifin（全托管）" if FULL else "anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
-            "zh-CN": {"name": "anifin（全托管）" if FULL else "anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "zh": {"name": "anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "zh-CN": {"name": "anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
             "en": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
             "en-US": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
         },

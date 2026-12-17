@@ -19,12 +19,14 @@
 - **内置取流代理**：`/v/115/<fid>/<name>`、`/v/quark/<fid>/<name>`，strm 指向本服务，无需 Alist。
 - **明暗主题**：右上角切换，记住偏好。
 
-## 两种发布形态
-- **标准版** `cloud.lazycat.app.chaseanime`：只装追番管家，Jellyfin 用你已有的（在设置里填地址 + API Key）。
-- **全托管版** `cloud.lazycat.app.chaseanimefull`：同一 LPK 里多带一个 Jellyfin（镜像用社区现成的 `registry.lazycat.cloud/zccrs/jellyfin/jellyfin:...`），
-  应用会自动发现它（`CHASEANIME_JELLYFIN_HINT`）并从它的库自动创建/读取 API Key，装完即用；
-  入口：同一域名下的 `/jellyfin/` 路径（应用内置反代 /jellyfin → jellyfin:8096，含 WebSocket），Jellyfin 的 BaseUrl 自动设为 /jellyfin；首次启动自动走完向导（zh-CN/CN、管理员 anifin）并建好 4 个媒体库。
-  打包：`CHASEANIME_VARIANT=full python3 build_lpk.py`。
+## 安装选项（部署参数）
+只有一个应用包 `cloud.lazycat.app.chaseanime`。安装 / 重新配置时有一个开关：
+
+- **同时部署 Jellyfin（全托管）**（默认关）
+  - 开：同包再拉起 `jellyfin` + `nginx` 两个服务，入口 `/jellyfin/` 走 nginx 反代，应用启动时自动完成 Jellyfin 初始化（管理员 anifin、建 4 个媒体库、BaseUrl=/jellyfin）
+  - 关：只跑应用本身，Jellyfin 用你已有的（设置页填地址 + API Key）
+
+实现：`lzc-deploy-params.yml`（打包为 `deploy_params.yml`）+ `manifest.yml` 用 Go 模板按 `{{ .U.jellyfin }}` 条件渲染（路由 / nginx / jellyfin 服务 / 环境变量 / binds）。
 
 ## 运行
 
