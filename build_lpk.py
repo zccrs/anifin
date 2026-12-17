@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""
+Manual LPK builder for LazyCat applications (V2 format).
+Creates LPK tar archive from a pre-built Docker image.
+No external dependencies (PyYAML) required.
+"""
+import gzip
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tarfile
+import tempfile
+from pathlib import Path
+
+WORKSPACE = Path("/home/abc/.hermes/workspace/chaseanime")
+OUTPUT_DIR = WORKSPACE / "release"
+IMAGE_NAME = "lzcapp-chaseanime:latest"
+PACKAGE = "cloud.lazycat.app.chaseanime"
+VERSION = "1.0.0"
+LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
+CONTENT_DIR = WORKSPACE / "content"
+
+
+def run(cmd, **kwargs):
+    print(f"  Running: {' '.join(cmd)}")
+    result = subprocess.run(cmd, capture_output=True, text=True, **kwargs)
+    if result.returncode != 0:
+        print(f"  STDERR: {result.stderr}")
+        raise RuntimeError(f"Command failed: {' '.join(cmd)}")
+    return result.stdout.strip()
+
+
+def to_yaml_val(val, indent=0):
+    """Serialize a single YAML value."""
+    p = "  " * indent
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    s = str(val)
+    if "\n" in s:
+        lines = s.split("\n")
+        return "|\n" + "\n".join(f"{p}  {l}" for l in lines)
+    if ":" in s or s.startswith((" ", "#", "'", '"')):
+        return repr(s)
+    return s
+
+
+def to_yaml(data, indent=0):
+    """Convert nested dict/list to YAML string."""
+    p = "  " * indent
+    lines = []
+    if isinstance(data, dict):
+        for k, v in data.items():
+            if isinstance(v, dict):
+                lines.append(f"{p}{k}:")
+                lines.append(to_yaml(v, indent + 1))
+            elif isinstance(v, list):
+                lines.append(f"{p}{k}:")
+                for item in v:
+                    if isinstance(item, dict):
+                        lines.append(f"{p}  -")
+                        for ik, iv in item.items():
+                            lines.append(f"{p}    {ik}: {to_yaml_val(iv, indent + 2)}")
+                    else:
+                        lines.append(f"{p}  - {to_yaml_val(item, indent + 1)}")
+            else:
+                lines.append(f"{p}{k}: {to_yaml_val(v, indent)}")
+    elif isinstance(data, list):
+        for item in data:
+            lines.append(f"{p}- {to_yaml_val(item, indent)}")
+    return "\n".join(lines)
+
+
+# ─── Steps ─────────────────────────────────────────────────────
+
+
+def step_save_docker_image():
+    """Save the Docker image to a temp tar file."""
+    print("\n[1] Saving Docker image...")
+    image_tar = tempfile.mktemp(suffix=".tar")
+    run(["sudo", "docker", "save", IMAGE_NAME, "-o", image_tar])
+    # Docker save with sudo creates root-owned file, make it readable
+    subprocess.run(["sudo", "chmod", "644", image_tar], check=True)
+    print(f"  Saved to: {image_tar}")
+    return image_tar
+
+
+def step_parse_docker_tar(image_tar_path):
+    """Parse Docker tar and return image metadata."""
+    print("\n[2] Parsing Docker tar...")
+    with tarfile.open(image_tar_path, "r") as tar:
+        manifests = json.loads(tar.extractfile("manifest.json").read())
+        if not manifests:
+            raise RuntimeError("Empty manifest in docker tar")
+
+        m = manifests[0]
+        config_path = m["Config"]
+        layers = m.get("Layers", [])
+        repoTags = m.get("RepoTags", [])
+
+        config_raw = tar.extractfile(config_path).read()
+        config_digest = hashlib.sha256(config_raw).hexdigest()
+        config = json.loads(config_raw)
+        diff_ids = config.get("rootfs", {}).get("diff_ids", [])
+
+        print(f"  Config: {config_path}")
+        print(f"  Image ID: sha256:{config_digest}")
+        print(f"  Layers: {len(layers)}")
+        print(f"  Tags: {repoTags}")
+
+        return {
+            "config_raw": config_raw,
+            "config_digest": config_digest,
+            "layers": layers,
+            "diff_ids": diff_ids,
+        }
+
+
+def step_make_oci_layout(temp_dir, image_tar_path, info):
+    """Convert Docker tar layers to OCI blobs + write index.json/manifest."""
+    print("\n[3] Creating OCI layout...")
+    blobs_dir = temp_dir / "images" / "blobs" / "sha256"
+    blobs_dir.mkdir(parents=True)
+
+    # Write config blob
+    config = info["config_raw"]
+    with open(blobs_dir / info["config_digest"], "wb") as f:
+        f.write(config)
+
+    # Extract + gzip layers
+    layer_descs = []
+    total_bytes = 0
+    with tarfile.open(image_tar_path, "r") as tar:
+        for i, (layer_path, diff_id) in enumerate(zip(info["layers"], info["diff_ids"])):
+            raw = tar.extractfile(tar.getmember(layer_path)).read()
+            # Docker 29 的 docker save 已是 OCI 格式：层 blob 本身就是 gzip，再压一次会 invalid tar header
+            compressed = raw if raw[:2] == b"\x1f\x8b" else gzip.compress(raw)
+            cd = hashlib.sha256(compressed).hexdigest()
+            with open(blobs_dir / cd, "wb") as f:
+                f.write(compressed)
+            layer_descs.append({
+                "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                "digest": f"sha256:{cd}",
+                "size": len(compressed),
+            })
+            total_bytes += len(compressed)
+            print(f"  Layer {i}: sha256:{cd} ({len(compressed)/1024/1024:.1f} MB)")
+
+    # Write manifest blob
+    manifest = {
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": f"sha256:{info['config_digest']}",
+            "size": len(config),
+        },
+        "layers": layer_descs,
+    }
+    manifest_raw = json.dumps(manifest, separators=(",", ":")).encode()
+    man_digest = hashlib.sha256(manifest_raw).hexdigest()
+    with open(blobs_dir / man_digest, "wb") as f:
+        f.write(manifest_raw)
+    print(f"  Manifest: sha256:{man_digest}")
+
+    # oci-layout
+    with open(temp_dir / "images" / "oci-layout", "w") as f:
+        json.dump({"imageLayoutVersion": "1.0.0"}, f)
+
+    # index.json
+    index = {
+        "schemaVersion": 2,
+        "manifests": [{
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": f"sha256:{man_digest}",
+            "size": len(manifest_raw),
+        }],
+    }
+    with open(temp_dir / "images" / "index.json", "w") as f:
+        json.dump(index, f, indent=2)
+
+    print(f"  Total embedded: {len(layer_descs)} layers, {total_bytes/1024/1024:.1f} MB")
+    return {"image_id": f"sha256:{info['config_digest']}", "layers": [d["digest"] for d in layer_descs]}
+
+
+def step_content_tar_gz(temp_dir):
+    """Create content.tar.gz from the content directory."""
+    print("\n[4] Packaging content...")
+    if not CONTENT_DIR.exists():
+        print("  (no content dir)")
+        return
+    content_tar = temp_dir / "content.tar"
+    with tarfile.open(content_tar, "w") as tar:
+        for f in sorted(CONTENT_DIR.iterdir()):
+            tar.add(f, arcname=f.name)
+    with open(content_tar, "rb") as fin:
+        with gzip.open(temp_dir / "content.tar.gz", "wb") as fout:
+            shutil.copyfileobj(fin, fout)
+    content_tar.unlink()
+    print(f"  content.tar.gz: {(temp_dir / 'content.tar.gz').stat().st_size/1024:.1f} KB")
+
+
+def step_write_images_lock(temp_dir, result):
+    """写入 images.lock（嵌入镜像必需）"""
+    lines = ["version: 1", "images:", "  chaseanime:", f"    image_id: '{result['image_id']}'", "    upstream: ''", "    layers:"]
+    for d in result.get("layers", []):
+        lines.append(f"      - digest: '{d}'")
+        lines.append("        source: embed")
+    (temp_dir / "images.lock").write_text("\n".join(lines) + "\n")
+    print("\n[5.5] images.lock written")
+
+
+def step_write_manifest(temp_dir, result):
+    """Write manifest.yml (V2: runtime config - images + application)."""
+    print("\n[5] Writing manifest.yml...")
+    manifest = {
+        "lzc-sdk-version": "0.1",
+        "images": {"chaseanime": result["image_id"]},
+        "application": {
+            "subdomain": "chaseanime",
+            "multi_instance": False,
+            "gpu_accel": False,
+            "routes": ["/=http://chaseanime.cloud.lazycat.app.chaseanime.lzcapp:8787/"],
+        },
+        "services": {
+            "chaseanime": {
+                "image": f"embed:chaseanime@{result['image_id']}",
+                "environment": ["CHASEANIME_PORT=8787", "TZ=Asia/Shanghai"],
+                "binds": ["/lzcapp/var/chaseanime:/data"],
+            },
+        },
+    }
+    text = to_yaml(manifest)
+    (temp_dir / "manifest.yml").write_text(text)
+    print(text)
+
+
+def step_write_package_yml(temp_dir):
+    """Write package.yml (V2: only package-level metadata, permissions, locales)."""
+    print("\n[6] Writing package.yml...")
+    pkg = {
+        "package": PACKAGE,
+        "version": VERSION,
+        "name": "追番管家",
+        "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成",
+        "author": "zccrs",
+        "license": "MIT",
+        "homepage": "https://lazycat.cloud/",
+        "min_os_version": "1.5.0",
+        "locales": {
+            "zh": {"name": "追番管家", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "zh-CN": {"name": "追番管家", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "en": {"name": "ChaseAnime", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
+            "en-US": {"name": "ChaseAnime", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
+        },
+        "permissions": {
+            "required": ["net.internet", "document.private"],
+            "optional": ["net.lan"],
+        },
+    }
+    text = to_yaml(pkg)
+    (temp_dir / "package.yml").write_text(text)
+    print(text)
+
+
+def step_assemble_lpk(temp_dir):
+    """Tar everything into the final LPK file."""
+    print("\n[7] Assembling LPK...")
+    output_dir = Path(OUTPUT_DIR)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    lpk_path = output_dir / LPK_NAME
+
+    with tarfile.open(lpk_path, "w") as lpk:
+        for root, dirs, files in os.walk(temp_dir):
+            for f in files:
+                fp = Path(root) / f
+                arcname = str(fp.relative_to(temp_dir))
+                lpk.add(fp, arcname=arcname)
+                sz = fp.stat().st_size
+                hs = f"{sz/1024/1024:.1f} MB" if sz > 1e6 else f"{sz/1024:.1f} KB"
+                print(f"  [{hs}] {arcname}")
+
+    print(f"\n  ✅ LPK: {lpk_path} ({lpk_path.stat().st_size/1024/1024:.1f} MB)")
+
+
+def step_verify(lpk_path):
+    """Verify LPK structure."""
+    print("\n[8] Verification:")
+    with tarfile.open(lpk_path, "r") as lpk:
+        names = lpk.getnames()
+        print(f"  Entries: {len(names)}")
+        for n in names:
+            print(f"    {n}")
+
+
+# ─── Main ──────────────────────────────────────────────────────
+
+def main():
+    print("=" * 56)
+    print(f"  LPK Builder: {PACKAGE} v{VERSION}")
+    print("=" * 56)
+
+    image_tar = step_save_docker_image()
+    try:
+        info = step_parse_docker_tar(image_tar)
+
+        with tempfile.TemporaryDirectory(prefix="lpk-") as tmp:
+            td = Path(tmp)
+            result = step_make_oci_layout(td, image_tar, info)
+            step_content_tar_gz(td)
+            import shutil as _sh
+            _sh.copyfile(WORKSPACE / "icon.png", td / "icon.png")
+            step_write_images_lock(td, result)
+            step_write_manifest(td, result)
+            step_write_package_yml(td)
+            step_assemble_lpk(td)
+
+        lpk = OUTPUT_DIR / LPK_NAME
+        step_verify(lpk)
+
+        print("\n" + "=" * 56)
+        print(f"  ✅ COMPLETE: {lpk}")
+        print("=" * 56)
+    finally:
+        if os.path.exists(image_tar):
+            subprocess.run(["sudo", "rm", "-f", image_tar], check=False)
+
+
+if __name__ == "__main__":
+    main()

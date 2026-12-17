@@ -1,0 +1,12 @@
+buildscript: |
+  docker build --network host -t lzcapp-chaseanime:latest .
+manifest: lzc-manifest.yml
+contentdir: content
+pkgout: ./release
+icon: icon.png
+
+images:
+  chaseanime:
+    dockerfile: Dockerfile
+    context: .
+    builder: local

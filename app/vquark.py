@@ -1,0 +1,155 @@
+"""夸克网盘（QuarkTV 接口，流程参考 OpenList drivers/quark_uc_tv）
+- 扫码登录：/oauth/authorize(qrcode=1) → qr_data + query_token
+            → 轮询 /oauth/code 拿 code → POST codeApi/token 换 access_token/refresh_token
+- 列目录  ：GET /file?method=list&parent_fid=...
+- 直链    ：GET /file?method=download&fid=...
+"""
+import hashlib, io, json, time, urllib.parse, urllib.request, urllib.error, base64
+
+API = "https://open-api-drive.quark.cn"
+CODE_API = "http://api.extscreen.com/quarkdrive"
+CLIENT_ID = "d3194e61504e493eb6222857bccfed94"
+SIGN_KEY = "kw2dvtd7p4t3pjl2d9ed9yc8yej8kw2d"
+APP_VER = "1.8.2.2"
+CHANNEL = "GENERAL"
+UA = ("Mozilla/5.0 (Linux; U; Android 13; zh-cn; M2004J7AC Build/UKQ1.231108.001) "
+      "AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1")
+COMMON_Q = {
+    "device_brand": "Xiaomi", "platform": "tv", "device_name": "M2004J7AC",
+    "device_model": "M2004J7AC", "build_device": "M2004J7AC",
+    "build_product": "M2004J7AC", "device_gpu": "Adreno (TM) 550",
+    "activity_rect": "{}", "channel": CHANNEL, "app_ver": APP_VER,
+}
+
+
+def new_device_id():
+    return hashlib.md5(str(int(time.time() * 1000)).encode()).hexdigest()
+
+
+def _sign(method, path, device_id):
+    tm = str(int(time.time() * 1000))
+    token = hashlib.sha256(f"{method}&{path}&{tm}&{SIGN_KEY}".encode()).hexdigest()
+    req_id = hashlib.md5((device_id + tm).encode()).hexdigest()
+    return tm, token, req_id
+
+
+def _req(path, method="GET", params=None, body=None, token="", device_id=""):
+    q = dict(COMMON_Q)
+    q["device_id"] = device_id
+    tm, sig, req_id = _sign(method, path, device_id)
+    q["req_id"] = req_id
+    if token:
+        q["access_token"] = token
+    q.update(params or {})
+    url = API + path + "?" + urllib.parse.urlencode(q)
+    data = json.dumps(body).encode() if body is not None else None
+    hdr = {"Accept": "application/json, text/plain, */*", "User-Agent": UA,
+           "x-pan-tm": tm, "x-pan-token": sig, "x-pan-client-id": CLIENT_ID}
+    if data:
+        hdr["Content-Type"] = "application/json"
+    rq = urllib.request.Request(url, data=data, headers=hdr, method=method)
+    raw = urllib.request.urlopen(rq, timeout=40).read()
+    d = json.loads(raw or b"{}")
+    if d.get("status", 200) >= 400 or d.get("errno", 0) not in (0, None):
+        raise RuntimeError(f"{d.get('error_info') or d.get('message') or d}")
+    return d
+
+
+# ---------- 登录 ----------
+def qr_start(device_id):
+    d = _req("/oauth/authorize", params={"auth_type": "code", "client_id": CLIENT_ID,
+                                          "scope": "netdisk", "qrcode": "1",
+                                          "qr_width": "460", "qr_height": "460"},
+             device_id=device_id)
+    return {"qr_data": d.get("qr_data") or "", "query_token": d.get("query_token") or ""}
+
+
+def qr_png(qr_data: str) -> str:
+    """qr_data 通常已是 base64 PNG；否则用 segno 渲染"""
+    if not qr_data:
+        return ""
+    if qr_data.startswith("iVBORw0KGgo"):
+        return "data:image/png;base64," + qr_data
+    try:
+        import segno
+    except ImportError:
+        return ""
+    buf = io.BytesIO()
+    segno.make(qr_data, error="m").save(buf, kind="png", scale=6, border=2)
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def qr_poll(query_token, device_id):
+    """返回 {state: 0待扫 / 2成功(token) / -1过期}"""
+    q = dict(COMMON_Q)
+    q["device_id"] = device_id
+    tm, sig, req_id = _sign("GET", "/oauth/code", device_id)
+    q.update({"req_id": req_id, "client_id": CLIENT_ID, "scope": "netdisk",
+              "query_token": query_token})
+    url = API + "/oauth/code?" + urllib.parse.urlencode(q)
+    rq = urllib.request.Request(url, headers={
+        "Accept": "application/json, text/plain, */*", "User-Agent": UA,
+        "x-pan-tm": tm, "x-pan-token": sig, "x-pan-client-id": CLIENT_ID})
+    try:
+        d = json.loads(urllib.request.urlopen(rq, timeout=40).read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            d = json.loads(e.read() or b"{}")
+        except Exception:                       # noqa: BLE001
+            d = {"errno": 0, "error_info": f"HTTP {e.code}"}
+    errno = d.get("errno") or 0
+    info = (d.get("error_info") or d.get("message") or "").lower()
+    if errno in (11003, 11001, 11002) or "未确认" in info or "未扫描" in info:
+        return {"state": 0}
+    if "过期" in info or "expired" in info:
+        return {"state": -1, "msg": "二维码已过期，请刷新"}
+    code = d.get("code") or ""
+    if not code:
+        return {"state": 0, "msg": (d.get("error_info") or "")[:120]}
+    # code → token
+    tm, sig, req_id = _sign("POST", "/token", device_id)
+    body = {"req_id": req_id, **COMMON_Q, "device_id": device_id, "code": code}
+    rq = urllib.request.Request(CODE_API + "/token", data=json.dumps(body).encode(),
+                               headers={"Content-Type": "application/json", "User-Agent": UA},
+                               method="POST")
+    t = json.loads(urllib.request.urlopen(rq, timeout=40).read() or b"{}")
+    if t.get("code") != 200:
+        return {"state": 0, "msg": (t.get("message") or "换 token 失败")[:120]}
+    dd = t.get("data") or {}
+    if not dd.get("access_token"):
+        return {"state": 0, "msg": "access_token 为空"}
+    return {"state": 2, "access_token": dd.get("access_token", ""),
+            "refresh_token": dd.get("refresh_token", "")}
+
+
+def refresh_token(rt, device_id):
+    body = {"req_id": _sign("POST", "/token", device_id)[2], **COMMON_Q,
+            "device_id": device_id, "refresh_token": rt}
+    rq = urllib.request.Request(CODE_API + "/token", data=json.dumps(body).encode(),
+                               headers={"Content-Type": "application/json", "User-Agent": UA},
+                               method="POST")
+    t = json.loads(urllib.request.urlopen(rq, timeout=40).read() or b"{}")
+    if t.get("code") != 200:
+        raise RuntimeError(t.get("message") or "刷新 token 失败")
+    dd = t.get("data") or {}
+    return dd.get("access_token", ""), dd.get("refresh_token", rt)
+
+
+# ---------- 文件 ----------
+def list_dir(token, device_id, parent_fid="0", page=1, page_size=100):
+    d = _req("/file", params={"method": "list", "parent_fid": parent_fid, "order_by": "3",
+                              "desc": "1", "category": "", "source": "", "ex_source": "",
+                              "list_all": "0", "page_size": str(page_size),
+                              "page_index": str(page - 1)},
+             token=token, device_id=device_id)
+    data = d.get("data") or {}
+    files = data.get("files") or []
+    return {"files": files, "total": data.get("total_count", len(files))}
+
+
+def download_url(token, device_id, fid):
+    d = _req("/file", params={"method": "download", "group_by": "source", "fid": fid,
+                              "resolution": "low,normal,high,super,2k,4k",
+                              "support": "dolby_vision"},
+             token=token, device_id=device_id)
+    return (d.get("data") or {}).get("download_url") or ""

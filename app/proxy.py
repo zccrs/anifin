@@ -1,0 +1,114 @@
+"""取流代理：/v/115/{fid}/{name} —— 解析直链并按 115 能接受的 UA 转发，支持 Range。"""
+import http.server, socketserver, threading, urllib.request, urllib.parse, sys, os
+
+sys.path.insert(0, os.path.dirname(__file__))
+import config as C
+import v115
+import vquark
+
+CHUNK = 1 << 18
+UA_CANDIDATES = [v115.DL_UA]
+
+
+def open_stream(cookies: str, fid: str, rng=None):
+    ua = UA_CANDIDATES[0]
+    """返回 (response, used_ua)；依次尝试不同 UA 直到拿到 200/206。"""
+    url = v115.download_url(cookies, fid, ua)
+    if not url:
+        raise RuntimeError("解析直链失败")
+    # 直链里的文件名可能是未转义的中文，http.client 只能用 latin-1 → 必须转义
+    if any(ord(ch) > 127 for ch in url):
+        url = urllib.parse.quote(url, safe=":/?&=%+-_.~@!,;()[]")
+    last = None
+    for ua in UA_CANDIDATES:
+        try:
+            hdr = {"Referer": "https://115.com/"}
+            if rng:
+                hdr["Range"] = rng
+            if ua:
+                hdr["User-Agent"] = ua
+            rq = urllib.request.Request(url, headers=hdr)
+            r = urllib.request.urlopen(rq, timeout=40)
+            if r.status in (200, 206):
+                return r, ua
+            last = f"HTTP {r.status}"
+        except Exception as e:                      # noqa: BLE001
+            last = str(e)[:80]
+    raise RuntimeError(f"取流失败: {last}")
+
+
+def open_stream_quark(cfg, fid, rng=None):
+    """夸克：解析直链后用网盘 UA 转发"""
+    qk = cfg["storage"]["quark"]
+    tok = qk.get("access_token") or ""
+    if not tok:
+        raise RuntimeError("夸克未登录")
+    url = vquark.download_url(tok, qk.get("device_id") or "", fid)
+    if not url:
+        raise RuntimeError("夸克直链解析失败")
+    ua = vquark.UA
+    hdr = {"User-Agent": ua, "Referer": "https://pan.quark.cn/"}
+    if rng:
+        hdr["Range"] = rng
+    rq = urllib.request.Request(url, headers=hdr)
+    r = urllib.request.urlopen(rq, timeout=40)
+    if r.status not in (200, 206):
+        raise RuntimeError(f"夸克取流 HTTP {r.status}")
+    return r, ua
+
+
+def handle_request(handler, path):
+    """/v/115/<fid>/<name>"""
+    parts = path.split("/")
+    if len(parts) < 3:
+        handler.send_error(400); return
+    kind, fid = parts[0], parts[1]
+    if kind not in ("115", "quark"):
+        handler.send_error(404); return
+    cfg = C.load()
+    rng = handler.headers.get("Range")
+    try:
+        if kind == "quark":
+            r, ua = open_stream_quark(cfg, fid, rng)
+        else:
+            cookies = cfg["storage"]["115"]["cookies"]
+            if not cookies:
+                handler.send_error(503, "115 not configured"); return
+            r, ua = open_stream(cookies, fid, rng)
+    except Exception as e:                          # noqa: BLE001
+        handler.send_error(502, str(e)[:60]); return
+    try:
+        handler.send_response(r.status)
+        for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+            v = r.headers.get(k)
+            if v:
+                handler.send_header(k, v)
+        handler.end_headers()
+        while True:
+            b = r.read(CHUNK)
+            if not b:
+                break
+            handler.wfile.write(b)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        try:
+            r.close()
+        except Exception:
+            pass
+
+
+class ProxyHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        if self.path.startswith("/v/"):
+            handle_request(self, self.path[3:].split("/", 1)[1] if self.path.count("/") >= 3 else "")
+        else:
+            self.send_error(404)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def log_message(self, *a):
+        pass

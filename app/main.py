@@ -1,0 +1,494 @@
+#!/usr/bin/env python3
+"""追番管家 —— 单文件 HTTP 服务（标准库 + p115client）
+路由：/ 界面；/api/* 配置与操作；/v/115/<fid>/<name> 取流代理
+"""
+import json, os, sys, threading, time, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import config as C
+import v115, strmgen, jelly, bgm, proxy, vquark, vbili, library, mounts as M, tmdb, webdav
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOGS = []
+_QR = {}            # uid -> {time, sign}
+_TMDB_CACHE = {}
+_QKQ = {}           # query_token -> device_id
+_MIRROR_LOCK = threading.Lock()
+STATE = {"mirroring": False, "last_mirror": None, "last_stats": None}
+
+
+def log(msg):
+    line = f"[{time.strftime('%F %T')}] {msg}"
+    LOGS.append(line)
+    del LOGS[:-200]
+    print(line, flush=True)
+
+
+def mask(cfg):
+    out = json.loads(json.dumps(cfg))
+    st = out.get("storage", {})
+    for k in ("115",):
+        if st.get(k, {}).get("cookies"):
+            st[k]["cookies"] = "***已配置***"
+            st[k]["has_cookies"] = True
+    qk = st.get("quark", {})
+    for f in ("access_token", "refresh_token"):
+        if qk.get(f):
+            qk[f] = "***已配置***"
+    if qk.get("access_token") or qk.get("refresh_token"):
+        qk["has_token"] = True
+    src = out.get("sources", {})
+    bb = src.get("bilibili", {})
+    if bb.get("cookies"):
+        bb["cookies"] = "***已配置***"
+        bb["has_cookies"] = True
+    j = out.get("jellyfin", {})
+    if j.get("api_key"):
+        j["api_key"] = "***已配置***"
+        j["has_key"] = True
+    h = out.get("hermes", {})
+    if h.get("api_key"):
+        h["api_key"] = "***已配置***"
+        h["has_key"] = True
+    out.pop("storage", None)
+    out["storage"] = st
+    return out
+
+
+def do_mirror():
+    with _MIRROR_LOCK:
+        if STATE["mirroring"]:
+            return {"ok": False, "error": "已有镜像任务在跑"}
+        STATE["mirroring"] = True
+    try:
+        cfg = C.load()
+        ck = cfg["storage"]["115"]["cookies"]
+        root = cfg["storage"]["115"].get("root_cid") or "0"
+        if not ck:
+            return {"ok": False, "error": "未配置 115"}
+        base = cfg.get("public_base") or ""
+        if not base:
+            return {"ok": False, "error": "请先在设置里填「对外访问地址」"}
+        stats = strmgen.mirror_115(ck, root, cfg["meta_dir"], cfg["storage"]["115"].get("library", "动漫"),
+                                   base, log=log)
+        STATE["last_mirror"] = time.strftime("%F %T")
+        STATE["last_stats"] = stats
+        log(f"镜像完成 {stats}")
+        return {"ok": True, "stats": stats}
+    except Exception as e:                          # noqa: BLE001
+        log(f"镜像失败 {e}")
+        return {"ok": False, "error": str(e)[:200]}
+    finally:
+        STATE["mirroring"] = False
+
+
+def scheduler_loop():
+    while True:
+        try:
+            cfg = C.load()
+            hours = float(cfg.get("auto_refresh_hours") or 0)
+            if hours > 0 and cfg["storage"]["115"]["cookies"] and cfg.get("public_base"):
+                time.sleep(hours * 3600)
+                do_mirror()
+                jf = cfg.get("jellyfin", {})
+                if jf.get("url") and jf.get("api_key"):
+                    r = jelly.refresh_all(jf["url"], jf["api_key"])
+                    log(f"Jellyfin 刷新 {r}")
+            else:
+                time.sleep(300)
+        except Exception as e:                      # noqa: BLE001
+            log(f"scheduler err {e}")
+            time.sleep(60)
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    # ---------- 工具 ----------
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body, ensure_ascii=False).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json_body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b"{}"
+        try:
+            return json.loads(raw or b"{}")
+        except Exception:
+            return {}
+
+    # ---------- GET ----------
+    def do_GET(self):
+        p = urllib.parse.urlparse(self.path)
+        path, q = p.path, urllib.parse.parse_qs(p.query)
+        try:
+            if path.startswith("/v/"):
+                return proxy.handle_request(self, path[3:])
+            if path in ("/", "/index.html"):
+                html = open(os.path.join(HERE, "static", "index.html"), "rb").read()
+                return self._send(200, html, "text/html; charset=utf-8")
+            if path == "/api/state":
+                cfg = C.load()
+                return self._send(200, {"ok": True, "config": mask(cfg), "state": STATE,
+                                        "logs": LOGS[-40:], "cwd": os.getcwd()})
+            if path == "/api/library":
+                cfg = C.load()
+                force = (q.get("force") or [""])[0] == "1"
+                works, scanning = library.ensure(cfg.get("meta_dir") or "/data/meta", force=force)
+                light = [{"id": w["id"], "title": w["title"], "year": w["year"],
+                          "rating": w["rating"], "plot": (w["plot"] or "")[:200],
+                          "episodes": w["episodes"], "library": w.get("library", ""),
+                          "updated": w["updated"], "quality": w["quality"],
+                          "groups": w["groups"], "has_poster": w["has_poster"],
+                          "has_fanart": w["has_fanart"], "tmdb": w["tmdb"],
+                          "path": w["path"]} for w in works]
+                return self._send(200, {"ok": True, "works": light, "scanning": scanning,
+                                        "meta_dir": cfg.get("meta_dir")})
+            if path == "/api/work":
+                wid = (q.get("id") or [""])[0]
+                cfg = C.load()
+                w = library.get(cfg.get("meta_dir") or "/data/meta", wid)
+                if not w:
+                    return self._send(200, {"ok": False, "error": "找不到这个作品"})
+                # 可选 TMDB 补充（有 key 才查）
+                key = (cfg.get("tmdb") or {}).get("api_key") or ""
+                if key and w.get("tmdb") and wid not in _TMDB_CACHE:
+                    _TMDB_CACHE[wid] = tmdb.tmdb_detail(key, "tv", w["tmdb"])
+                if key and w.get("tmdb"):
+                    info = _TMDB_CACHE.get(wid) or {}
+                    if info.get("ok"):
+                        w["tmdb_info"] = info
+                        if not w.get("plot"):
+                            w["plot"] = info.get("overview", "")
+                        if not w.get("rating") and info.get("vote"):
+                            w["rating"] = str(info["vote"])
+                        if not w.get("actors"):
+                            w["actors"] = [{"name": c["name"], "role": c.get("role") or ""}
+                                           for c in info.get("cast", [])]
+                return self._send(200, {"ok": True, "work": w})
+            if path == "/api/img":
+                cfg = C.load()
+                rel = (q.get("path") or [""])[0]
+                root = os.path.abspath(cfg.get("meta_dir") or "/data/meta")
+                fp = os.path.abspath(os.path.join(root, rel))
+                if not fp.startswith(root + os.sep) or not os.path.isfile(fp):
+                    return self.send_error(404)
+                ctype = "image/jpeg"
+                if fp.lower().endswith(".png"):
+                    ctype = "image/png"
+                return self._send(200, open(fp, "rb").read(), ctype)
+            if path == "/api/mounts":
+                cfg = C.load()
+                return self._send(200, {"ok": True,
+                                        "mounts": [M.masked(m) for m in (cfg.get("mounts") or [])],
+                                        "types": M.TYPE_LABEL})
+            if path == "/api/mount/tree":
+                cfg = C.load()
+                mid = (q.get("id") or [""])[0]
+                m = M.find(cfg, mid)
+                if not m:
+                    return self._send(200, {"ok": False, "error": "挂载不存在"})
+                try:
+                    items = M.list_children(m, (q.get("path") or [""])[0] or None)
+                    return self._send(200, {"ok": True, "items": items,
+                                            "path": (q.get("path") or [""])[0] or m.get("root") or "/"})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/channels":
+                cfg = C.load()
+                bb = (cfg.get("sources") or {}).get("bilibili") or {}
+                chans = []
+                chans.append({"id": "bilibili", "name": "哔哩哔哩（大会员）",
+                              "available": bool(bb.get("cookies")),
+                              "note": "最高 4K，自带弹幕；需登录 B 站",
+                              "recommended": bool(bb.get("cookies"))})
+                for m in (cfg.get("mounts") or []):
+                    chans.append({"id": "mount:" + m["id"],
+                                  "name": ("115 离线 · " if m["type"] == "115" else
+                                           "夸克 · " if m["type"] == "quark" else "WebDAV · ") + m["name"],
+                                  "available": True,
+                                  "note": "离线/直连到该网盘", "recommended": False})
+                chans.append({"id": "mikan", "name": "蜜柑计划（BT 字幕组）",
+                              "available": True, "note": "新番字幕组资源", "recommended": False})
+                chans.append({"id": "nyaa", "name": "Nyaa（BT）",
+                              "available": True, "note": "BD/字幕组资源", "recommended": False})
+                if not any(c["recommended"] for c in chans) and chans:
+                    first = next((c for c in chans if c["available"]), chans[0])
+                    first["recommended"] = True
+                return self._send(200, {"ok": True, "channels": chans})
+            if path == "/api/tmdb/test":
+                cfg = C.load()
+                key = (cfg.get("tmdb") or {}).get("api_key") or ""
+                if not key:
+                    return self._send(200, {"ok": False, "error": "未配置 TMDB key"})
+                info = tmdb.tmdb_detail(key, "tv", "1399")   # GoT 测试
+                return self._send(200, info)
+            if path == "/api/115/qr/status":
+                uid = (q.get("uid") or [""])[0]
+                sess = _QR.get(uid)
+                if not sess:
+                    return self._send(200, {"ok": False, "error": "二维码会话不存在"})
+                r = v115.qr_poll(uid, sess["time"], sess["sign"], sess.get("app", "web"))
+                if r.get("state") == 2 and r.get("cookies"):
+                    C.patch({"storage": {"115": {"cookies": r["cookies"], "enabled": True}}})
+                    log("115 登录成功")
+                return self._send(200, {"ok": True, **r})
+            if path == "/api/quark/qr/status":
+                qt = (q.get("query_token") or [""])[0]
+                dev = _QKQ.get(qt) or (cfg_st := C.load()["storage"]["quark"]).get("device_id") or ""
+                if not qt or not dev:
+                    return self._send(200, {"ok": False, "error": "扫码会话不存在"})
+                r = vquark.qr_poll(qt, dev)
+                if r.get("state") == 2:
+                    C.patch({"storage": {"quark": {
+                        "access_token": r["access_token"], "refresh_token": r["refresh_token"],
+                        "device_id": dev, "enabled": True}}})
+                    log("夸克 登录成功")
+                return self._send(200, {"ok": True, **r})
+            if path == "/api/quark/test":
+                qk = C.load()["storage"]["quark"]
+                if not qk.get("access_token"):
+                    return self._send(200, {"ok": False, "error": "未登录夸克"})
+                try:
+                    r = vquark.list_dir(qk["access_token"], qk.get("device_id") or
+                                        "", qk.get("root_fid") or "0", page=1, page_size=5)
+                    return self._send(200, {"ok": True, "total": r["total"],
+                                            "sample": [f.get("filename") for f in r["files"]]})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/quark/list":
+                qk = C.load()["storage"]["quark"]
+                fid = (q.get("fid") or ["0"])[0]
+                try:
+                    r = vquark.list_dir(qk["access_token"], qk.get("device_id") or "", fid,
+                                        page=int((q.get("page") or ["1"])[0] or 1))
+                    return self._send(200, {"ok": True, **r})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/fs":
+                root_ok = ("/data", "/lzcapp/document", "/lzcapp/documents", "/lzcapp")
+                want = (q.get("path") or ["/data"])[0]
+                want = os.path.normpath(want)
+                if not any(want == r or want.startswith(r + "/") for r in root_ok):
+                    return self._send(200, {"ok": False, "error": "路径不在允许范围"})
+                dirs = []
+                try:
+                    for n in sorted(os.listdir(want)):
+                        fp = os.path.join(want, n)
+                        if os.path.isdir(fp) and not os.path.islink(fp):
+                            dirs.append(n)
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:120]})
+                up = os.path.dirname(want.rstrip("/")) if want not in root_ok else ""
+                return self._send(200, {"ok": True, "path": want, "dirs": dirs, "up": up})
+            if path == "/api/115/dirs":
+                ck = C.load()["storage"]["115"].get("cookies") or ""
+                if not ck:
+                    return self._send(200, {"ok": False, "error": "未登录 115"})
+                cid = (q.get("cid") or ["0"])[0]
+                try:
+                    items = v115.list_dir(ck, cid)
+                    dirs = [{"name": x.get("n"), "id": str(x.get("cid"))}
+                            for x in items if x.get("cid") and not x.get("fid")]
+                    return self._send(200, {"ok": True, "dirs": dirs, "count": len(items)})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/quark/dirs":
+                qk = C.load()["storage"]["quark"]
+                if not qk.get("access_token"):
+                    return self._send(200, {"ok": False, "error": "未登录夸克"})
+                fid = (q.get("fid") or ["0"])[0]
+                try:
+                    r = vquark.list_dir(qk["access_token"], qk.get("device_id") or "", fid,
+                                        page=1, page_size=200)
+                    dirs = [{"name": f.get("filename"), "id": str(f.get("fid"))}
+                            for f in r["files"] if f.get("isdir") == 1]
+                    return self._send(200, {"ok": True, "dirs": dirs})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/bili/nav":
+                bb = C.load()["sources"]["bilibili"]
+                if not bb.get("cookies"):
+                    return self._send(200, {"ok": False, "error": "未登录哔哩哔哩"})
+                return self._send(200, vbili.nav(bb["cookies"]))
+            if path == "/api/bili/qr/status":
+                key = (q.get("key") or [""])[0]
+                if not key:
+                    return self._send(200, {"ok": False, "error": "缺少 key"})
+                r = vbili.qr_poll(key)
+                if r.get("state") == 2:
+                    C.patch({"sources": {"bilibili": {"cookies": r["cookies"], "enabled": True}}})
+                    log("哔哩哔哩 登录成功")
+                    return self._send(200, {"ok": True, "state": 2})
+                return self._send(200, {"ok": True, **r})
+            if path == "/api/jellyfin/test":
+                cfg = C.load(); jf = cfg["jellyfin"]
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                return self._send(200, jelly.ping(jf["url"], jf["api_key"]))
+            if path == "/api/jellyfin/libraries":
+                cfg = C.load(); jf = cfg["jellyfin"]
+                return self._send(200, jelly.libraries(jf["url"], jf["api_key"], jf.get("user_id", "")))
+            if path == "/api/bgm/search":
+                kw = (q.get("q") or [""])[0].strip()
+                if not kw:
+                    return self._send(200, {"ok": True, "items": []})
+                try:
+                    return self._send(200, {"ok": True, "items": bgm.search(kw)})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160], "items": []})
+            if path == "/api/bgm/subject":
+                bid = (q.get("id") or [""])[0]
+                try:
+                    return self._send(200, {"ok": True, "subject": bgm.subject(bid), "episodes": bgm.episodes(bid)})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+            self.send_error(404)
+        except Exception as e:                      # noqa: BLE001
+            log(f"GET {path} err {e}")
+            self._send(500, {"ok": False, "error": str(e)[:200]})
+
+    # ---------- POST ----------
+    def do_POST(self):
+        p = urllib.parse.urlparse(self.path)
+        path = p.path
+        body = self._json_body()
+        try:
+            if path == "/api/config":
+                # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
+                patch = body.get("config") if isinstance(body.get("config"), dict) else body
+                patch = json.loads(json.dumps(patch))
+                for sect in ("115", "quark"):
+                    st = (patch.get("storage") or {}).get(sect)
+                    if isinstance(st, dict):
+                        for f in ("cookies", "token", "access_token", "refresh_token"):
+                            if st.get(f) == "***已配置***":
+                                st.pop(f, None)
+                jf = patch.get("jellyfin") or {}
+                if jf.get("api_key") == "***已配置***":
+                    jf.pop("api_key")
+                hm = patch.get("hermes") or {}
+                if hm.get("api_key") == "***已配置***":
+                    hm.pop("api_key")
+                bb = (patch.get("sources") or {}).get("bilibili")
+                if isinstance(bb, dict) and bb.get("cookies") == "***已配置***":
+                    bb.pop("cookies", None)
+                cfg = C.patch(patch)
+                log("配置已保存")
+                return self._send(200, {"ok": True, "config": mask(cfg)})
+            if path == "/api/115/qr":
+                app = body.get("app") or "web"
+                r = v115.qr_start(app)
+                _QR[r["uid"]] = {"time": r["time"], "sign": r["sign"], "app": r.get("app", "web")}
+                return self._send(200, {"ok": True, **r})
+            if path == "/api/quark/qr":
+                dev = vquark.new_device_id()
+                r = vquark.qr_start(dev)
+                _QKQ[r["query_token"]] = dev
+                return self._send(200, {"ok": True, "query_token": r["query_token"],
+                                        "qr_data": r.get("qr_data", ""),
+                                        "qr_png": vquark.qr_png(r.get("qr_data", ""))})
+            if path == "/api/bili/qr":
+                r = vbili.qr_start()
+                return self._send(200, {"ok": True, **r})
+            if path == "/api/mount/add":
+                cfg = C.load()
+                r = M.add(cfg, body)
+                if not r.get("ok"):
+                    return self._send(200, r)
+                C.save(dict(cfg, mounts=r["mounts"]))
+                log(f"新增挂载 {body.get('name')} ({body.get('type')})")
+                return self._send(200, {"ok": True, "mounts": [M.masked(x) for x in r["mounts"]]})
+            if path == "/api/mount/update":
+                cfg = C.load()
+                ms = cfg.get("mounts") or []
+                m = next((x for x in ms if x.get("id") == body.get("id")), None)
+                if not m:
+                    return self._send(200, {"ok": False, "error": "挂载不存在"})
+                for k in ("name", "root", "video_dir", "video_dir_path"):
+                    if k in body:
+                        m[k] = body[k]
+                C.save(dict(cfg, mounts=ms))
+                return self._send(200, {"ok": True, "mount": M.masked(m)})
+            if path == "/api/mount/test":
+                return self._send(200, M.test_conn(body))
+            if path == "/api/mount/remove":
+                cfg = C.load()
+                r = M.remove(cfg, body.get("id"))
+                C.save(dict(cfg, mounts=r["mounts"]))
+                return self._send(200, {"ok": True, "mounts": [M.masked(x) for x in r["mounts"]]})
+            if path == "/api/follow/start":
+                cfg = C.load()
+                f = cfg.get("follow") or []
+                wid = str(body.get("id") or "")
+                chans = body.get("channels") or []
+                if not wid:
+                    return self._send(200, {"ok": False, "error": "缺 id"})
+                ex = next((x for x in f if str(x.get("id")) == wid), None)
+                if ex:
+                    ex["channels"] = list(dict.fromkeys((ex.get("channels") or []) + chans))
+                else:
+                    f.append({"id": wid, "name": body.get("name") or "", "channels": chans,
+                              "added": int(time.time())})
+                C.patch({"follow": f})
+                log(f"开始追番 {body.get('name') or wid} 渠道={chans}")
+                return self._send(200, {"ok": True, "follow": f})
+            if path == "/api/follow/channel/add":
+                cfg = C.load()
+                f = cfg.get("follow") or []
+                wid = str(body.get("id") or "")
+                ch = body.get("channel") or ""
+                it = next((x for x in f if str(x.get("id")) == wid), None)
+                if not it or not ch:
+                    return self._send(200, {"ok": False, "error": "找不到追番或渠道为空"})
+                it["channels"] = list(dict.fromkeys((it.get("channels") or []) + [ch]))
+                C.patch({"follow": f})
+                log(f"追番 {it.get('name') or wid} 追加渠道 {ch}")
+                return self._send(200, {"ok": True, "follow": f})
+            if path == "/api/mirror":
+                t = threading.Thread(target=do_mirror, daemon=True)
+                t.start()
+                return self._send(200, {"ok": True, "started": True})
+            if path == "/api/jellyfin/refresh":
+                cfg = C.load(); jf = cfg["jellyfin"]
+                return self._send(200, jelly.refresh_all(jf["url"], jf["api_key"]))
+            if path == "/api/follow":
+                cfg = C.load()
+                f = cfg.get("follow") or []
+                item = body.get("item") or body
+                if item.get("id") and not any(str(x.get("id")) == str(item["id"]) for x in f):
+                    f.append(item)
+                C.patch({"follow": f})
+                return self._send(200, {"ok": True, "follow": f})
+            if path == "/api/follow/remove":
+                cfg = C.load()
+                f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != str(body.get("id"))]
+                C.patch({"follow": f})
+                return self._send(200, {"ok": True, "follow": f})
+            self.send_error(404)
+        except Exception as e:                      # noqa: BLE001
+            log(f"POST {path} err {e}")
+            self._send(500, {"ok": False, "error": str(e)[:200]})
+
+    def log_message(self, *a):
+        pass
+
+
+def main():
+    port = int(os.environ.get("CHASEANIME_PORT", "8787"))
+    threading.Thread(target=scheduler_loop, daemon=True).start()
+    log(f"追番管家 启动 → http://0.0.0.0:{port}")
+    ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()
+
+
+if __name__ == "__main__":
+    main()
