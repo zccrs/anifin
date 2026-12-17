@@ -57,6 +57,14 @@ def open_stream_quark(cfg, fid, rng=None):
     return r, ua
 
 
+def _safe_hdr(v):
+    try:
+        v.encode("latin-1")
+        return v
+    except Exception:                               # noqa: BLE001
+        return v.encode("utf-8", "replace").decode("latin-1")
+
+
 def handle_request(handler, path):
     """/v/115/<fid>/<name>"""
     parts = path.split("/")
@@ -82,7 +90,7 @@ def handle_request(handler, path):
         for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
             v = r.headers.get(k)
             if v:
-                handler.send_header(k, v)
+                handler.send_header(k, _safe_hdr(v))
         handler.end_headers()
         while True:
             b = r.read(CHUNK)

@@ -17,6 +17,26 @@ def upstream():
     return (u.hostname, u.port or (443 if u.scheme == "https" else 80))
 
 
+def fwd_path(p):
+    """/jellyfin/xxx -> /xxx；/jellyfin -> /（内嵌 Jellyfin 挂在根路径）"""
+    if p == "/jellyfin":
+        return "/"
+    if p.startswith("/jellyfin/"):
+        return p[len("/jellyfin"):]
+    if p.startswith("/jellyfin?"):
+        return "/" + p[len("/jellyfin"):]
+    return p
+
+
+def _safe_hdr(v):
+    """header 值里可能有非 latin-1 字符（中文文件名等），避免 send_header 抛错"""
+    try:
+        v.encode("latin-1")
+        return v
+    except Exception:                               # noqa: BLE001
+        return v.encode("utf-8", "replace").decode("latin-1")
+
+
 def _is_ws(handler):
     return (handler.headers.get("Upgrade") or "").lower() == "websocket"
 
@@ -27,7 +47,7 @@ def _ws_tunnel(handler, host, port):
     except Exception:
         handler.send_error(502)
         return
-    lines = [f"{handler.command} {handler.path} {handler.request_version}"]
+    lines = [f"{handler.command} {fwd_path(handler.path)} {handler.request_version}"]
     for k, v in handler.headers.items():
         if k.lower() == "host":
             v = host
@@ -98,7 +118,7 @@ def proxy(handler):
 
     conn = http.client.HTTPConnection(host, port, timeout=600)
     try:
-        conn.request(handler.command, handler.path, body=body, headers=headers)
+        conn.request(handler.command, fwd_path(handler.path), body=body, headers=headers)
         r = conn.getresponse()
     except Exception:
         handler.send_error(502)
@@ -110,7 +130,9 @@ def proxy(handler):
         lk = k.lower()
         if lk in HOP:
             continue
-        handler.send_header(k, v)
+        if lk == "location" and v.startswith("/"):
+            v = "/jellyfin" + v
+        handler.send_header(k, _safe_hdr(v))
     if cl is None:
         handler.send_header("Transfer-Encoding", "chunked")
     handler.end_headers()

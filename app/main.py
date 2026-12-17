@@ -50,6 +50,15 @@ def mask(cfg):
     if j.get("api_key"):
         j["api_key"] = "***已配置***"
         j["has_key"] = True
+    for sec in ("tmdb", "omdb"):
+        o = out.get(sec) or {}
+        if o.get("api_key"):
+            o["api_key"] = "***已配置***"
+            o["has_key"] = True
+    bg = out.get("bangumi") or {}
+    if bg.get("token"):
+        bg["token"] = "***已配置***"
+        bg["has_token"] = True
     h = out.get("hermes", {})
     if h.get("api_key"):
         h["api_key"] = "***已配置***"
@@ -177,7 +186,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "config": mask(cfg), "state": STATE,
                                         "logs": LOGS[-40:], "cwd": os.getcwd(), "jellyfin_web": jfweb,
                                         "jellyfin_admin": (cfg.get("jellyfin") or {}).get("admin_user") or "",
-                                        "jellyfin_admin_pass": (cfg.get("jellyfin") or {}).get("admin_password") or ""})
+                                        # 仅在「全托管内嵌 Jellyfin」模式下回显管理员密码（用户需要用它登录）
+                                        "jellyfin_admin_pass": ((cfg.get("jellyfin") or {}).get("admin_password") or "")
+                                        if os.environ.get("CHASEANIME_JELLYFIN_HINT") else ""})
             if path == "/api/library":
                 cfg = C.load()
                 force = (q.get("force") or [""])[0] == "1"
@@ -452,7 +463,9 @@ class H(BaseHTTPRequestHandler):
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160], "items": []})
             if path == "/api/bgm/subject":
-                bid = (q.get("id") or [""])[0]
+                bid = (q.get("id") or [""])[0].strip()
+                if not bid.isdigit():
+                    return self._send(200, {"ok": False, "error": "id 必须是数字的 Bangumi 条目 ID"})
                 try:
                     return self._send(200, {"ok": True, "subject": bgm.subject(bid), "episodes": bgm.episodes(bid)})
                 except Exception as e:              # noqa: BLE001
@@ -481,8 +494,18 @@ class H(BaseHTTPRequestHandler):
                             if st.get(f) == "***已配置***":
                                 st.pop(f, None)
                 jf = patch.get("jellyfin") or {}
-                if jf.get("api_key") == "***已配置***":
-                    jf.pop("api_key")
+                if str(jf.get("api_key", "")).strip() in ("", "***已配置***"):
+                    jf.pop("api_key", None)
+                for sec in ("tmdb", "omdb"):
+                    o = patch.get(sec)
+                    if isinstance(o, dict) and str(o.get("api_key", "")).strip() in ("", "***已配置***"):
+                        o.pop("api_key", None)
+                bg = patch.get("bangumi")
+                if isinstance(bg, dict) and str(bg.get("token", "")).strip() in ("", "***已配置***"):
+                    bg.pop("token", None)
+                apw = patch.get("app")
+                if isinstance(apw, dict) and str(apw.get("password", "")).strip() in ("", "***已配置***"):
+                    apw.pop("password", None)
                 hm = patch.get("hermes") or {}
                 if hm.get("api_key") == "***已配置***":
                     hm.pop("api_key")
