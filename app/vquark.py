@@ -4,7 +4,7 @@
 - 列目录  ：GET /file?method=list&parent_fid=...
 - 直链    ：GET /file?method=download&fid=...
 """
-import hashlib, io, json, time, urllib.parse, urllib.request, urllib.error, base64
+import base64, hashlib, io, json, time, urllib.error, urllib.parse, urllib.request, uuid
 
 API = "https://open-api-drive.quark.cn"
 CODE_API = "http://api.extscreen.com/quarkdrive"
@@ -153,3 +153,97 @@ def download_url(token, device_id, fid):
                               "support": "dolby_vision"},
              token=token, device_id=device_id)
     return (d.get("data") or {}).get("download_url") or ""
+
+
+# ================= 官方开放接口（Agent/third_party_agent）=================
+# 与官方 CLI 相同的签名方式：x-pan-token = sha256("METHOD&path&timestampMillis&signKey")
+# access_token 过期（errno 10001/11001）时用 refresh_token 自动轮换并回写配置。
+OFF_API = "https://open-api-drive.quark.cn"
+OFF_CLIENT_ID = "third_party_agent"
+OFF_SIGN_KEY = "cf134812e2de4032bd1cb7c3727e84b3"
+
+
+class TokenExpired(Exception):
+    pass
+
+
+def _off_call(path, body=None, token=None, method="POST"):
+    rid = str(uuid.uuid4())
+    tm = str(int(time.time() * 1000))
+    sig = hashlib.sha256(f"{method}&{path}&{tm}&{OFF_SIGN_KEY}".encode()).hexdigest()
+    hdr = {"x-pan-client-id": OFF_CLIENT_ID, "x-pan-tm": tm, "x-pan-token": sig,
+           "Accept": "application/json", "Content-Type": "application/json"}
+    if token:
+        hdr["Authorization"] = "Bearer " + token
+    data = json.dumps(body).encode() if body is not None else None
+    rq = urllib.request.Request(OFF_API + path + "?req_id=" + rid, data=data,
+                                headers=hdr, method=method)
+    try:
+        raw = urllib.request.urlopen(rq, timeout=40).read()
+    except urllib.error.HTTPError as e:
+        raw = e.read()
+    d = json.loads(raw or b"{}")
+    errno = d.get("errno") or 0
+    info = str(d.get("error_info") or "")
+    if errno in (10001, 11001) or "access token" in info.lower() or "token无效" in info:
+        raise TokenExpired(info or str(errno))
+    if d.get("status") not in (0, None):
+        raise RuntimeError(info or str(d.get("errno")))
+    return d
+
+
+def _qcfg():
+    try:
+        import config as C
+        return (C.load().get("storage") or {}).get("quark") or {}
+    except Exception:                                   # noqa: BLE001
+        return {}
+
+
+def _save_tokens(at, rt):
+    try:
+        import config as C
+        C.patch({"storage": {"quark": {"access_token": at, "refresh_token": rt}}})
+    except Exception:                                   # noqa: BLE001
+        pass
+
+
+def rotate(refresh, device_id=""):
+    d = _off_call("/agent/v1/oauth/access_token/rotate",
+                  {"refresh_token": refresh, "device_id": device_id}, token=None)
+    dd = d.get("data") or {}
+    if not dd.get("access_token"):
+        raise RuntimeError("刷新 access_token 失败")
+    nt, nr = dd["access_token"], dd.get("refresh_token") or refresh
+    _save_tokens(nt, nr)
+    return nt, nr
+
+
+def _call(fn, token, device_id=""):
+    try:
+        return fn(token)
+    except TokenExpired:
+        q = _qcfg()
+        rt = q.get("refresh_token") or ""
+        if not rt:
+            raise
+        nt, _ = rotate(rt, device_id or q.get("device_id") or "")
+        return fn(nt)
+
+
+def list_dir(token, device_id="", parent_fid="0", page=1, page_size=100):   # noqa: F811
+    pf = str(parent_fid or "0")
+    body = {"parent_fid": pf, "size": int(min(max(page_size, 1), 100))}
+    d = _call(lambda tk: _off_call("/open/v1/file/list", body, token=tk), token, device_id)
+    fl = (d.get("data") or {}).get("file_list") or []
+    files = [{"filename": f.get("filename"), "fid": f.get("fid"),
+              "isdir": 1 if str(f.get("file_type")) == "0" else 0,
+              "size": f.get("size") or 0} for f in fl]
+    return {"files": files, "total": len(files)}
+
+
+def download_url(token, device_id, fid):            # noqa: F811
+    def _go(tk):
+        d = _off_call("/open/v1/file/get_download_url", {"fid": fid}, token=tk)
+        return (d.get("data") or {}).get("download_url") or ""
+    return _call(_go, token, device_id)
