@@ -160,20 +160,25 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/library":
                 cfg = C.load()
                 force = (q.get("force") or [""])[0] == "1"
-                works, scanning = library.ensure(cfg.get("meta_dir") or "/data/meta", force=force)
+                works, scanning = library.merged(cfg.get("meta_dir") or "/data/meta", force=force)
                 light = [{"id": w["id"], "title": w["title"], "year": w["year"],
                           "rating": w["rating"], "plot": (w["plot"] or "")[:200],
                           "episodes": w["episodes"], "library": w.get("library", ""),
                           "updated": w["updated"], "quality": w["quality"],
                           "groups": w["groups"], "has_poster": w["has_poster"],
                           "has_fanart": w["has_fanart"], "tmdb": w["tmdb"],
-                          "path": w["path"]} for w in works]
+                          "path": w["path"], "local": w.get("local", True)} for w in works]
                 return self._send(200, {"ok": True, "works": light, "scanning": scanning,
                                         "meta_dir": cfg.get("meta_dir")})
             if path == "/api/work":
                 wid = (q.get("id") or [""])[0]
                 cfg = C.load()
                 w = library.get(cfg.get("meta_dir") or "/data/meta", wid)
+                if not w:
+                    w = library.catalog_entry(wid)
+                    if w:
+                        w = dict(w)
+                        w["local"] = False
                 if not w:
                     return self._send(200, {"ok": False, "error": "找不到这个作品"})
                 # 可选 TMDB 补充（有 key 才查）
@@ -218,6 +223,21 @@ class H(BaseHTTPRequestHandler):
                     items = M.list_children(m, (q.get("path") or [""])[0] or None)
                     return self._send(200, {"ok": True, "items": items,
                                             "path": (q.get("path") or [""])[0] or m.get("root") or "/"})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/skip":
+                cfg = C.load()
+                wid = (q.get("id") or [""])[0]
+                w = library.get(cfg.get("meta_dir") or "/data/meta", wid)
+                if not w:
+                    return self._send(200, {"ok": False, "error": "作品不存在"})
+                jf = cfg.get("jellyfin") or {}
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                try:
+                    r = jelly.work_segments(jf["url"], jf["api_key"], w.get("title", ""),
+                                            w.get("year", ""))
+                    return self._send(200, r)
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/engine/status":
@@ -545,6 +565,16 @@ class H(BaseHTTPRequestHandler):
                 t = threading.Thread(target=do_mirror, daemon=True)
                 t.start()
                 return self._send(200, {"ok": True, "started": True})
+            if path == "/api/jellyfin/segments/scan":
+                cfg = C.load(); jf = cfg.get("jellyfin") or {}
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                t = jelly.task_by_key(jf["url"], jf["api_key"], "MediaSegments")
+                if not t:
+                    return self._send(200, {"ok": False, "error": "找不到媒体分段扫描任务"})
+                r = jelly.run_task(jf["url"], jf["api_key"], t["Id"])
+                log(f"触发媒体分段扫描 {t.get('Name')} → {r}")
+                return self._send(200, {"ok": r.get("ok"), "task": t.get("Name"), **r})
             if path == "/api/jellyfin/refresh":
                 cfg = C.load(); jf = cfg["jellyfin"]
                 return self._send(200, jelly.refresh_all(jf["url"], jf["api_key"]))

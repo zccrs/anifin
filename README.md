@@ -13,7 +13,9 @@
 - **登录**：115 支持 10 种设备端扫码（web / android / ios / windows / mac / linux / tv / wechatmini / alipaymini / qandroid）或粘贴 cookies；夸克使用 QuarkTV 授权（参考 OpenList 实现）；WebDAV 用户名密码。
 - **视频来源**：哔哩哔哩扫码登录。
 - **元数据源**：Bangumi（免 key）、TMDB（免费 key）、OMDb（免费 key）。
-- **Jellyfin 集成**：连通性测试、库刷新。
+- **Jellyfin 集成**：连通性测试、库刷新、**片头片尾（媒体分段）**：详情页每集显示 OP/ED 时间点（读可 Jellyfin MediaSegments），设置页可触发「扫描片头片尾」。
+- **内置番剧目录**：`app/data/catalog.json.gz` 自带 1775 部近年番剧元数据（标题/年份/评分/简介/TMDB/集数/剧集），本地没有媒体库也能直接浏览；本地扫到的优先。
+- **内置目录数据清洗**：去掉无剧集空壳、同名同年去重、被去重挪走的作品恢复原目录（`tools/export_catalog.py`）。
 - **内置取流代理**：`/v/115/<fid>/<name>`、`/v/quark/<fid>/<name>`，strm 指向本服务，无需 Alist。
 - **明暗主题**：右上角切换，记住偏好。
 

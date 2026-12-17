@@ -223,7 +223,8 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
       <div class="field"><label>服务地址</label><input id="s_jf_url" placeholder="http://jellyfin:8096"/></div>
       <div class="field"><label>API Key</label><input id="s_jf_key" placeholder="留空=不修改"/></div>
       <div class="field"><label>UserId（可选）</label><input id="s_jf_uid"/></div>
-      <div class="field"><label>&nbsp;</label><button class="btn ghost small" id="btnJfTest">测试连接</button> <span id="jfmsg" class="tag"></span></div>
+      <div class="field"><label>&nbsp;</label><button class="btn ghost small" id="btnJfTest">测试连接</button>
+        <button class="btn ghost small" id="btnJfSeg">扫描片头片尾</button> <span id="jfmsg" class="tag"></span></div>
     </div>
     <h2 class="sec">元数据评分源</h2>
     <div class="grid2">
@@ -343,6 +344,8 @@ $('#btnSaveSettings').onclick=async()=>{
   $('#savemsg').textContent = r.ok?'✅ 已保存':'❌ 保存失败';
   if(r.ok){CFG=r.config;WORKS=[];}
 };
+$('#btnJfSeg').onclick=async()=>{ const r=await api('/api/jellyfin/segments/scan',{method:'POST',body:'{}'});
+  $('#jfmsg').textContent = r.ok? ('✅ 已触发：'+(r.task||'媒体分段扫描')) : ('❌ '+(r.error||'')); };
 $('#btnJfTest').onclick=async()=>{
   await api('/api/config',{method:'POST',body:JSON.stringify({jellyfin:{url:$('#s_jf_url').value.trim(),api_key:$('#s_jf_key').value.trim()}})});
   const r=await api('/api/jellyfin/test'); $('#jfmsg').textContent=r.ok?('✅ '+(r.server||'')+' '+(r.version||'')):('❌ '+(r.error||''));
@@ -397,7 +400,7 @@ function renderGrid(){
     c.innerHTML=`<div class="poster"><img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>
       ${w.rating?`<span class="badge-rating r">★ ${w.rating}</span>`:''}
       <div class="hov">${(w.plot||'暂无简介').replace(/</g,'&lt;')}</div></div>
-      <div class="info"><div class="t">${w.title}</div><div class="s">${w.year||''} · ${w.episodes||0} 集${w.quality&&w.quality.length?' · '+w.quality[0]:''}</div></div>`;
+      <div class="info"><div class="t">${w.title}</div><div class="s">${w.year||''} · ${w.episodes||0} 集${w.quality&&w.quality.length?' · '+w.quality[0]:''}${w.local===false?' · 目录':''}</div></div>`;
     c.onclick=()=>openDetail(w.id);
     c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
       {t:'查看详情',f:()=>openDetail(w.id)},
@@ -440,7 +443,7 @@ async function openDetail(id){
     const h=document.createElement('div'); h.style.cssText='color:var(--muted);font-size:12px;margin:12px 0 6px'; h.textContent='第 '+s.season+' 季';
     de.appendChild(h);
     (s.episodes||[]).forEach(e=>{
-      const el=document.createElement('div'); el.className='ep';
+      const el=document.createElement('div'); el.className='ep'; el.dataset.season=s.season; el.dataset.ep=e.ep;
       el.innerHTML=`<div class="h"><div class="num">E${String(e.ep).padStart(2,'0')}</div>
         <div class="ttl">${e.name||''}</div><div class="date">${e.aired||''}</div>
         <div class="tagline">${(e.groups||[]).map(g=>`<span class="tag">${g}</span>`).join('')}</div></div>
@@ -451,6 +454,22 @@ async function openDetail(id){
   });
   if(!(w.seasons||[]).length) de.innerHTML='<span style="color:var(--muted);font-size:12px">暂无剧集</span>';
   renderDetailChannels();
+  loadSkip(w.id);
+}
+async function loadSkip(wid){
+  const d=await api('/api/skip?id='+encodeURIComponent(wid));
+  if(!d.ok) return;
+  const f=t=>{const m=Math.floor(t/60); return m+':'+String(Math.round(t%60)).padStart(2,'0');};
+  (d.episodes||[]).forEach(x=>{
+    const el=document.querySelector('.ep[data-season="'+x.season+'"][data-ep="'+x.ep+'"]');
+    if(!el) return;
+    const parts=(x.segments||[]).map(sg=>{
+      const lab=sg.type==='Intro'?'OP':(sg.type==='Outro'?'ED':sg.type);
+      return lab+' '+f(sg.start)+'-'+f(sg.end);
+    });
+    if(parts.length){ const dt=el.querySelector('.date');
+      dt.innerHTML += ' <span class="tag">'+parts.join(' · ')+'</span>'; }
+  });
 }
 function renderDetailChannels(){
   const f=((CFG&&CFG.follow)||[]).find(x=>String(x.id)===String(CUR&&CUR.id));

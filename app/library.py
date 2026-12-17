@@ -1,7 +1,7 @@
 """元数据/媒体库：扫描 meta_dir 下的作品，解析 nfo，供首页与详情页使用。
 扫描在后台线程进行并落盘缓存（FUSE 上全量扫描较慢）。
 """
-import hashlib, json, os, re, threading, time
+import gzip, hashlib, json, os, re, threading, time
 import xml.etree.ElementTree as ET
 
 _CACHE = {"ts": 0, "data": None, "dir": ""}
@@ -236,4 +236,46 @@ def get(meta_dir, wid):
                 full.update(library=w.get("library", ""))
                 return full
             return w
+    return None
+
+
+# ---------------- 内置目录（应用自带的番剧元数据） ----------------
+_CATALOG = {"data": None}
+_CAT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "catalog.json.gz")
+
+
+def catalog():
+    """应用内置番剧目录（来自项目自带数据）。"""
+    if _CATALOG["data"] is None:
+        try:
+            with gzip.open(_CAT_FILE, "rb") as fh:
+                _CATALOG["data"] = json.loads(fh.read()).get("works") or []
+        except Exception:
+            _CATALOG["data"] = []
+    return _CATALOG["data"]
+
+
+def merged(meta_dir, force=False):
+    """本地扫描结果 + 内置目录（本地没有的用目录补上）"""
+    works, scanning = ensure(meta_dir, force=force)
+    out = []
+    ids = set()
+    for w in works:
+        w = dict(w)
+        w["local"] = True
+        ids.add(w["id"])
+        out.append(w)
+    for c in catalog():
+        if c.get("id") in ids:
+            continue
+        c = dict(c)
+        c["local"] = False
+        out.append(c)
+    return out, scanning
+
+
+def catalog_entry(wid):
+    for c in catalog():
+        if c.get("id") == wid:
+            return c
     return None
