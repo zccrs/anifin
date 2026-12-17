@@ -1,11 +1,12 @@
 """115 网盘：扫码登录 + 目录浏览 + 直链解析（供代理取流）"""
 import base64, io, json, time, urllib.parse, urllib.request
 
-APPS = ["web", "android", "ios", "windows", "mac", "tv", "wechatmini", "alipaymini", "qandroid"]
+# 115 已下架电脑端（windows/mac/linux 会提示「电脑端已下架」）
+APPS = ["web", "android", "ios", "tv", "wechatmini", "alipaymini", "qandroid"]
 QR_TOKEN = "https://qrcodeapi.115.com/api/1.0/{app}/1.0/token/"
 QR_STATUS = "https://qrcodeapi.115.com/get/status/?uid={uid}&time={time}&sign={sign}"
 QR_IMAGE = "https://qrcodeapi.115.com/api/1.0/{app}/1.0/qrcode?uid={uid}"
-QR_LOGIN = "https://passportapi.115.com/app/1.0/{app}/1.0/login/qrcode/?app={app}&account={uid}"
+QR_LOGIN = "https://passportapi.115.com/app/1.0/{app}/1.0/login/qrcode/"
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36 115Browser/27.0.0.1")
 
@@ -22,6 +23,14 @@ def _get(url, retries=3, timeout=30):
     raise last
 
 
+def _post_form(url, data, timeout=30):
+    body = urllib.parse.urlencode(data).encode()
+    rq = urllib.request.Request(url, data=body, headers={
+        "User-Agent": UA, "Referer": "https://115.com/",
+        "Content-Type": "application/x-www-form-urlencoded"})
+    return urllib.request.urlopen(rq, timeout=timeout).read()
+
+
 def qr_start(app="web"):
     """申请二维码，返回 uid/time/sign 与 PNG(base64)。app 为设备端：web/android/ios/tv/..."""
     app = app if app in APPS else "web"
@@ -36,7 +45,8 @@ def qr_start(app="web"):
 def qr_poll(uid, ts, sign, app="web"):
     """返回 {state:0待扫/1已扫待确认/2成功, cookies?}"""
     app = app if app in APPS else "web"
-    d = json.loads(_get(QR_STATUS.format(uid=uid, time=ts, sign=sign)).decode())
+    # 115 的 /get/status/ 是长轮询（服务端 hold ~30s），超时必须给足
+    d = json.loads(_get(QR_STATUS.format(uid=uid, time=ts, sign=sign), retries=2, timeout=55).decode())
     code = d.get("code", 0)
     data = d.get("data") or {}
     if code in (40199002,):
@@ -47,12 +57,13 @@ def qr_poll(uid, ts, sign, app="web"):
     if status == 2:
         cookie = data.get("cookie") or {}
         if not cookie:
-            # App 端 login/qrcode 接口取 cookie
+            # App 端：POST form 到 login/qrcode 拿 cookie（GET 是不行的）
             try:
-                r2 = json.loads(_get(QR_LOGIN.format(app=app, uid=uid)).decode())
+                raw2 = _post_form(QR_LOGIN.format(app=app), {"app": app, "account": uid})
+                r2 = json.loads(raw2.decode())
                 cookie = ((r2.get("data") or {}).get("cookie")) or {}
-            except Exception:                   # noqa: BLE001
-                cookie = {}
+            except Exception as e:              # noqa: BLE001
+                return {"state": 0, "msg": f"换 cookie 出错: {str(e)[:80]}"}
         pairs = [f"{k}={cookie[k]}" for k in ("UID", "CID", "SEID", "KID") if cookie.get(k)]
         if not pairs:
             return {"state": 0, "msg": "已确认但没拿到 cookie，请重试"}

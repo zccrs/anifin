@@ -2,6 +2,7 @@
 import hashlib, time
 import uuid
 
+import config as C
 import v115, vquark, webdav
 
 TYPE_LABEL = {"115": "115 网盘", "quark": "夸克网盘", "webdav": "WebDAV"}
@@ -20,8 +21,24 @@ def masked(m):
     return out
 
 
+def _fill(m):
+    """挂载没带凭据时，回落到设置页已登录的全局账号（115/夸克）"""
+    m = dict(m)
+    st = (C.load().get("storage") or {})
+    if m.get("type") == "115" and not m.get("cookies"):
+        m["cookies"] = (st.get("115") or {}).get("cookies") or ""
+    if m.get("type") == "quark":
+        q = st.get("quark") or {}
+        if not m.get("access_token"):
+            m["access_token"] = q.get("access_token") or ""
+        if not m.get("device_id"):
+            m["device_id"] = q.get("device_id") or ""
+    return m
+
+
 def test_conn(m):
     """连通性测试：115/夸克 列目录，webdav PROPFIND"""
+    m = _fill(m)
     t = m.get("type")
     try:
         if t == "115":
@@ -40,6 +57,7 @@ def test_conn(m):
 
 def list_children(m, path=None):
     """列某个挂载路径下的一级子目录"""
+    m = _fill(m)
     t = m.get("type")
     p = path if path not in (None, "") else (m.get("root") or ("/" if t == "webdav" else "0"))
     if t == "115":

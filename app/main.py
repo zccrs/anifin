@@ -315,11 +315,30 @@ class H(BaseHTTPRequestHandler):
                 sess = _QR.get(uid)
                 if not sess:
                     return self._send(200, {"ok": False, "error": "二维码会话不存在"})
-                r = v115.qr_poll(uid, sess["time"], sess["sign"], sess.get("app", "web"))
-                if r.get("state") == 2 and r.get("cookies"):
-                    C.patch({"storage": {"115": {"cookies": r["cookies"], "enabled": True}}})
-                    log("115 登录成功")
-                return self._send(200, {"ok": True, **r})
+                # 115 的 status 是长轮询（服务端 hold ~30s），直接在这条 HTTP 请求里等
+                # 会被懒猫网关 60s 超时掐断 → 后台线程轮询，接口只回最新状态
+                if "state" not in sess:
+                    sess["state"] = {"ok": True, "state": 0}
+
+                    def _qr_loop(uid=uid, sess=sess):
+                        while True:
+                            try:
+                                r = v115.qr_poll(uid, sess["time"], sess["sign"], sess.get("app", "web"))
+                            except Exception as e:      # noqa: BLE001
+                                r = {"state": 0, "msg": "状态查询出错: " + str(e)[:80]}
+                            if r.get("state") == 2 and r.get("cookies"):
+                                C.patch({"storage": {"115": {"cookies": r["cookies"], "enabled": True}}})
+                                log("115 登录成功")
+                                _QR[uid]["state"] = {"ok": True, **r}
+                                return
+                            if r.get("state") == -1:
+                                _QR[uid]["state"] = {"ok": True, **r}
+                                return
+                            _QR[uid]["state"] = {"ok": True, **r}
+                            time.sleep(1)
+
+                    threading.Thread(target=_qr_loop, daemon=True).start()
+                return self._send(200, _QR[uid]["state"])
             if path == "/api/quark/qr/status":
                 qt = (q.get("query_token") or [""])[0]
                 dev = _QKQ.get(qt) or (cfg_st := C.load()["storage"]["quark"]).get("device_id") or ""

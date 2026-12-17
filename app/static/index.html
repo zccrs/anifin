@@ -783,25 +783,45 @@ function renderWiz(){
   } else if(s===3){
     if(WIZ.type==='115'){
       b.innerHTML=`<div class="field"><label>登录端</label>
-        <select id="w_app">${['web','android','ios','windows','mac','linux','tv','wechatmini','alipaymini','qandroid'].map(a=>`<option ${WIZ.loginApp===a?'selected':''}>${a}</option>`).join('')}</select>
+        <select id="w_app">${[['web','网页版'],['android','安卓 App'],['ios','iOS App'],['tv','TV 版'],['wechatmini','微信小程序'],['alipaymini','支付宝小程序'],['qandroid','115 青春版']].map(([a,t])=>`<option value="${a}" ${WIZ.loginApp===a?'selected':''}>${t}</option>`).join('')}</select>
+        <div class="hint" style="margin-top:6px">电脑端（Windows/Mac）115 已下架，请用安卓/iOS App 扫码</div>
         <div class="row" style="margin-top:10px"><button class="btn pri small" id="w_qr">获取二维码</button><span id="w_msg" class="tag"></span></div>
         <div id="w_qrbox" class="qrbox hidden"><img id="w_qrimg" class="qr"/>
           <div style="margin-top:6px"><a class="btn ghost small" id="w_qrdl" download="115-qr.png">下载二维码</a></div>
           <div class="hint">手机端也可长按图片保存</div></div>
+        <div class="row" style="margin-top:8px"><button class="btn ghost small" id="w_use115">使用设置页已登录的 115 账号</button></div>
         <label style="margin-top:10px">或直接粘贴 cookies</label>
         <textarea id="w_cookies" placeholder="UID=...; CID=...; SEID=...">${WIZ.cred.cookies||''}</textarea></div>`;
-      $('#w_app').onchange=e=>WIZ.loginApp=e.target.value;
+      $('#w_use115').onclick=async()=>{
+        const st=await api('/api/state'); const c=((st.config||{}).storage||{})['115']||{};
+        if(c.has_cookies||c.cookies==='***已配置***'){ WIZ.logged=true; WIZ.cred.cookies='';
+          $('#w_msg').textContent='✅ 将使用已登录的 115 账号'; $('#wizNext').disabled=false; }
+        else $('#w_msg').textContent='设置页还没登录 115，请扫码或粘贴 cookies';
+      };
+      $('#w_app').onchange=e=>{
+        WIZ.loginApp=e.target.value; WIZ.cred.cookies=''; WIZ.logged=false;
+        if($('#w_cookies')) $('#w_cookies').value='';
+        $('#w_qrbox').classList.add('hidden');
+        $('#w_msg').textContent='已切换登录端，请重新获取二维码';
+        if(WIZ.timer){clearInterval(WIZ.timer);WIZ.timer=null;}
+        renderWiz();
+      };
       $('#w_qr').onclick=async()=>{
         const app=WIZ.loginApp; $('#w_msg').textContent='获取中…';
+        if(WIZ.timer){clearInterval(WIZ.timer);WIZ.timer=null;}
         const d=await api('/api/115/qr',{method:'POST',body:JSON.stringify({app:app})});
         if(!d.ok){$('#w_msg').textContent='失败：'+(d.error||'');return;}
         $('#w_qrbox').classList.remove('hidden'); $('#w_qrimg').src=d.qr_png; const dl=$('#w_qrdl'); if(dl) dl.href=d.qr_png;
-        const t=setInterval(async()=>{
+        $('#w_msg').textContent='请用 115 App 扫描二维码';
+        WIZ.timer=setInterval(async()=>{
           const s=await api('/api/115/qr/status?uid='+encodeURIComponent(d.uid));
           if(s.state===1) $('#w_msg').textContent='已扫码，请在手机上确认…';
-          if(s.state===2){clearInterval(t);$('#w_msg').textContent='✅ 登录成功';$('#w_qrbox').classList.add('hidden');
-            WIZ.cred.cookies=s.cookies||''; if($('#w_cookies')) $('#w_cookies').value=WIZ.cred.cookies; }
-          if(s.state===-1){clearInterval(t);$('#w_msg').textContent='二维码已过期';}
+          if(s.state===0 && s.msg) $('#w_msg').textContent=s.msg;
+          if(s.state===2){clearInterval(WIZ.timer);WIZ.timer=null;WIZ.logged=true;
+            $('#w_msg').textContent='✅ 登录成功';$('#w_qrbox').classList.add('hidden');
+            WIZ.cred.cookies=s.cookies||''; if($('#w_cookies')) $('#w_cookies').value=WIZ.cred.cookies;
+            $('#wizNext').disabled=false; }
+          if(s.state===-1){clearInterval(WIZ.timer);WIZ.timer=null;$('#w_msg').textContent='二维码已过期，请重新获取';}
         },2500);
       };
       $('#w_cookies').oninput=e=>WIZ.cred.cookies=e.target.value.trim();
@@ -818,9 +838,9 @@ function renderWiz(){
         $('#w_qrbox').classList.remove('hidden'); $('#w_qrimg').src=d.qr_png; const dl=$('#w_qrdl'); if(dl) dl.href=d.qr_png;
         const t=setInterval(async()=>{
           const s=await api('/api/quark/qr/status?query_token='+encodeURIComponent(d.query_token));
-          if(s.state===2){clearInterval(t);$('#w_msg').textContent='✅ 登录成功';$('#w_qrbox').classList.add('hidden');
+          if(s.state===2){clearInterval(t);WIZ.logged=true;$('#w_msg').textContent='✅ 登录成功';$('#w_qrbox').classList.add('hidden');
             const st=await api('/api/state'); const qk=(st.config.storage||{}).quark||{};
-            WIZ.cred.access_token=qk._plain_token||'';
+            WIZ.cred.access_token=qk._plain_token||''; $('#wizNext').disabled=false;
           }
         },2500);
       };
@@ -855,21 +875,32 @@ function renderWiz(){
     $('#w_pickroot').onclick=()=>{ if(WIZ.root) $('#w_selmsg').textContent='已选根目录：'+WIZ.root; else $('#w_selmsg').textContent='请先点一个目录'; };
   }
   $('#wizNext').textContent = s>=5 ? '完成' : '下一步';
+  $('#wizNext').disabled = (s===3 && !wizCredOk());
   $('#wizBack').style.display = s>1 ? '' : 'none';
+}
+function wizCredOk(){
+  if(WIZ.logged) return true;
+  if(WIZ.type==='115') return !!WIZ.cred.cookies;
+  if(WIZ.type==='quark') return !!WIZ.cred.access_token;
+  return !!(WIZ.cred.url||'').startsWith('http');
 }
 async function wizNext(){
   const s=WIZ.step;
   if(s===1){ if(!WIZ.type){alert('请选择类型');return;} WIZ.step=2; renderWiz(); return; }
   if(s===2){ if(!WIZ.name.trim()){alert('请输入挂载名称');return;} WIZ.step=3; renderWiz(); return; }
-  if(s===3){ WIZ.step=4; renderWiz();
+  if(s===3){
+    if(!wizCredOk()){ alert('请先完成扫码登录或填写凭据'); return; }
     const m={type:WIZ.type,name:WIZ.name,root:'0',...WIZ.cred};
+    const nb=$('#wizNext'); nb.disabled=true; nb.textContent='测试中…';
     const t=await api('/api/mount/test',{method:'POST',body:JSON.stringify(m)});
-    const msg=$('#w_testmsg');
-    if(!t.ok){ msg.innerHTML='<span class="err">❌ 连接失败：'+(t.error||'')+'</span>'; return; }
+    if(!t.ok){ nb.disabled=false; nb.textContent='下一步';
+      alert('❌ 连接失败：'+(t.error||'请检查凭据')); return; }
     const a=await api('/api/mount/add',{method:'POST',body:JSON.stringify(m)});
-    if(!a.ok){ msg.innerHTML='<span class="err">❌ 保存失败：'+(a.error||'')+'</span>'; return; }
+    nb.disabled=false;
+    if(!a.ok){ alert('❌ 保存失败：'+(a.error||'')); return; }
     WIZ.mountId=a.mount&&a.mount.id;
-    msg.innerHTML='<span class="ok">✅ 连接成功并已创建挂载</span>';
+    WIZ.step=4; renderWiz();
+    $('#w_testmsg').innerHTML='<span class="ok">✅ 连接成功并已创建挂载</span>';
     return; }
   if(s===4){ WIZ.step=5; renderWiz(); return; }
   if(s===5){
