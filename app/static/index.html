@@ -127,6 +127,35 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 .ok{color:var(--ok)}.err{color:var(--err)}.warn{color:var(--warn)}
 .qr{width:200px;height:200px;background:#fff;border-radius:12px;padding:6px}
 .qrbox{text-align:center;margin:10px 0}
+
+/* ---- 文本面板（帮助/关于等正文卡片）：有内边距、行高舒展、不吸边不溢出 ---- */
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 24px;box-shadow:0 2px 10px rgba(0,0,0,.12);
+  line-height:1.95;font-size:13.5px;color:var(--muted);cursor:default;word-break:break-word;overflow-wrap:anywhere}
+.panel p{margin:0 0 12px}
+.panel p:last-child{margin-bottom:0}
+.panel ol,.panel ul{margin:0;padding-left:22px}
+.panel li{margin-bottom:10px}
+.panel li:last-child{margin-bottom:0}
+.panel b,.panel strong{color:var(--fg)}
+.panel h3{margin:0 0 10px;font-size:15px;color:var(--fg)}
+.panel code{background:var(--bg2);border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12px;color:var(--fg);
+  font-family:ui-monospace,Menlo,monospace}
+.panel + .panel{margin-top:14px}
+.field{line-height:1.8}
+.field b{display:block;margin-bottom:4px}
+.field .hint,.hint{line-height:1.75;word-break:break-word}
+.tip{overflow-wrap:anywhere}
+@media (max-width:720px){
+  .top{padding:10px 12px;gap:8px}
+  .brand{font-size:15px}
+  .tabs{overflow-x:auto;white-space:nowrap;scrollbar-width:none;margin-left:4px}
+  .tabs::-webkit-scrollbar{display:none}
+  .tabs button{padding:6px 10px;font-size:12px;flex:0 0 auto}
+  main{padding:14px 14px 50px}
+  .panel{padding:16px 16px;font-size:13px}
+  .hero .inner{padding:22px 18px 20px}
+  .hero h1{font-size:22px}
+}
 </style>
 </head>
 <body>
@@ -267,7 +296,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 
   <section id="pg-help" class="hidden">
     <h2 class="sec">快速上手</h2>
-    <div class="card" style="line-height:1.9;font-size:13px;color:var(--muted)">
+    <div class="panel">
       <ol style="padding-left:20px;margin:0">
         <li><b style="color:var(--fg)">选 Jellyfin 模式</b>：安装时若勾选「同时部署 Jellyfin（全托管）」，会自带一个 Jellyfin（入口 <code>/jellyfin/</code>，管理员 <b>anifin</b>，密码见「设置 → Jellyfin 账号」）；否则用你自己的 Jellyfin，在「设置 → Jellyfin」里填地址和 API Key。</li>
         <li><b style="color:var(--fg)">登录网盘</b>：「设置 → 存储挂载 → 添加挂载」：115 网盘（可选 10 种设备端扫码 / 粘贴 cookies）、夸克（扫码）、WebDAV（地址+账号密码）。可加多个。</li>
@@ -286,7 +315,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
       <div class="field"><b>取流地址</b><div class="hint">strm 指向本服务的反代：<code>/v/115/&lt;fid&gt;/&lt;文件名&gt;</code>、<code>/v/quark/&lt;fid&gt;/&lt;文件名&gt;</code>；所以「对外地址」必须是播放器能访问到的地址。</div></div>
     </div>
     <h2 class="sec">常见问题</h2>
-    <div class="card" style="line-height:1.9;font-size:13px;color:var(--muted)">
+    <div class="panel">
       <p><b style="color:var(--fg)">115 扫码后列目录报 405？</b> 115 有频率限制，稍等一会再点，或换一个时段。</p>
       <p><b style="color:var(--fg)">全托管的 Jellyfin 怎么进？</b> 主域名后面加 <code>/jellyfin/</code>（例如 <code>https://anifin.xxx.heiyu.space/jellyfin/</code>），账号 anifin。</p>
       <p><b style="color:var(--fg)">片头片尾没显示？</b> 需要 Jellyfin 那侧跑过「媒体分段扫描」：在「设置 → Jellyfin」点「扫描片头片尾」。</p>
@@ -297,10 +326,10 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 
   <section id="pg-about" class="hidden">
     <h2 class="sec">关于</h2>
-    <div class="card">
-      <div style="font-size:22px;font-weight:700">Anifin</div>
+    <div class="panel">
+      <div style="font-size:22px;font-weight:700;color:var(--fg)">Anifin</div>
       <p class="hint" style="margin:4px 0 12px">版本 1.0.0 · MIT License · 作者 zccrs</p>
-      <p style="color:var(--muted);line-height:1.9;font-size:13px">
+      <p style="margin-top:6px">
         懒猫微服上的追番 / 老剧自动化应用：自带番剧目录、媒体库首页与详情、追番引擎（蜜柑 / Nyaa → 115 离线 → strm）、
         多存储挂载（115 / 夸克 / WebDAV）、内置取流反代、片头片尾（Jellyfin MediaSegments）、可选内嵌 Jellyfin 全托管。
       </p>
