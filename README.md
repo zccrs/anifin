@@ -19,6 +19,13 @@
 - **内置取流代理**：`/v/115/<fid>/<name>`、`/v/quark/<fid>/<name>`，strm 指向本服务，无需 Alist。
 - **明暗主题**：右上角切换，记住偏好。
 
+## 两种发布形态
+- **标准版** `cloud.lazycat.app.chaseanime`：只装追番管家，Jellyfin 用你已有的（在设置里填地址 + API Key）。
+- **全托管版** `cloud.lazycat.app.chaseanimefull`：同一 LPK 里多带一个 Jellyfin（镜像用社区现成的 `registry.lazycat.cloud/zccrs/jellyfin/jellyfin:...`），
+  应用会自动发现它（`CHASEANIME_JELLYFIN_HINT`）并从它的库自动创建/读取 API Key，装完即用；
+  入口：主域名 `chaseanimefull`，Jellyfin 用前缀域名 `jf-<subdomain>`（`upstreams.domain_prefix`）。
+  打包：`CHASEANIME_VARIANT=full python3 build_lpk.py`。
+
 ## 运行
 
 ```bash

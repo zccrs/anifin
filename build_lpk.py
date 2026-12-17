@@ -17,7 +17,9 @@ from pathlib import Path
 WORKSPACE = Path("/home/abc/.hermes/workspace/chaseanime")
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
-PACKAGE = "cloud.lazycat.app.chaseanime"
+VARIANT = (os.environ.get("CHASEANIME_VARIANT") or "").strip().lower()   # "" | "full"
+FULL = VARIANT == "full"
+PACKAGE = "cloud.lazycat.app.chaseanimefull" if FULL else "cloud.lazycat.app.chaseanime"
 VERSION = "1.0.0"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
@@ -216,23 +218,46 @@ def step_write_images_lock(temp_dir, result):
 def step_write_manifest(temp_dir, result):
     """Write manifest.yml (V2: runtime config - images + application)."""
     print("\n[5] Writing manifest.yml...")
+    sub = "chaseanimefull" if FULL else "chaseanime"
     manifest = {
         "lzc-sdk-version": "0.1",
         "images": {"chaseanime": result["image_id"]},
         "application": {
-            "subdomain": "chaseanime",
+            "subdomain": sub,
             "multi_instance": False,
-            "gpu_accel": False,
-            "routes": ["/=http://chaseanime.cloud.lazycat.app.chaseanime.lzcapp:8787/"],
+            "gpu_accel": FULL,
+            "routes": [f"/=http://chaseanime.cloud.lazycat.app.{PACKAGE}.lzcapp:8787/"],
         },
         "services": {
             "chaseanime": {
                 "image": f"embed:chaseanime@{result['image_id']}",
-                "environment": ["CHASEANIME_PORT=8787", "TZ=Asia/Shanghai"],
-                "binds": ["/lzcapp/var/chaseanime:/data"],
+                "environment": ["CHASEANIME_PORT=8787", "TZ=Asia/Shanghai"] +
+                               ([f"CHASEANIME_JELLYFIN_HINT=http://jellyfin.{PACKAGE}.lzcapp:8096",
+                                 "CHASEANIME_JELLYFIN_DB=/jellyfin-config/data/jellyfin.db"] if FULL else []),
+                "binds": ["/lzcapp/var/chaseanime:/data"] +
+                         (["/lzcapp/var/jellyfin-config:/jellyfin-config"] if FULL else []),
             },
         },
     }
+    if FULL:
+        manifest["application"]["upstreams"] = [{
+            "location": "/",
+            "domain_prefix": "jf",
+            "backend": f"http://jellyfin.{PACKAGE}.lzcapp:8096",
+        }]
+        manifest["application"]["entries"] = [{
+            "id": "jellyfin",
+            "title": "Jellyfin",
+            "path": "/",
+            "prefix_domain": "jf",
+        }]
+        manifest["services"]["jellyfin"] = {
+            "image": "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2",
+            "environment": ["TZ=Asia/Shanghai"],
+            "binds": ["/lzcapp/var/jellyfin-config:/config",
+                      "/lzcapp/var/jellyfin-cache:/cache"],
+            "healthcheck": {"disable": True},
+        }
     text = to_yaml(manifest)
     (temp_dir / "manifest.yml").write_text(text)
     print(text)
@@ -244,7 +269,7 @@ def step_write_package_yml(temp_dir):
     pkg = {
         "package": PACKAGE,
         "version": VERSION,
-        "name": "追番管家",
+        "name": "追番管家（全托管）" if FULL else "追番管家",
         "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成",
         "author": "zccrs",
         "license": "MIT",
