@@ -278,7 +278,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
   <section id="pg-storage" class="hidden">
     <h2 class="sec">存储目录</h2>
     <div class="field"><div class="tree" id="treeRoot"></div></div>
-    <p class="hint" style="margin-top:10px">所有挂载以名字列在根上，点文件夹逐级展开。挂载的添加 / 删除 / 镜像 / 测试在「设置 → ① 存储与下载」。</p>
+    <p class="hint" style="margin-top:10px">所有挂载以名字列在根上，点文件夹逐级展开。挂载的添加 / 删除 / 测试在「设置 → ① 存储与下载」。</p>
   </section>
 
   <section id="pg-settings" class="hidden">
@@ -355,7 +355,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
         <li><b style="color:var(--fg)">选 Jellyfin 模式</b>：安装时若勾选「同时部署 Jellyfin（全托管）」，会自带一个 Jellyfin（入口 <code>/jellyfin/</code>，管理员 <b>anifin</b>，密码见「设置 → Jellyfin 账号」）；否则用你自己的 Jellyfin，在「设置 → Jellyfin」里填地址和 API Key。</li>
         <li><b style="color:var(--fg)">登录网盘</b>：「设置 → ① 存储与下载 → 添加挂载」：115 网盘（可选 10 种设备端扫码 / 粘贴 cookies）、夸克（扫码）、WebDAV（地址+账号密码）。可加多个。</li>
         <li><b style="color:var(--fg)">选元数据目录</b>：「设置 → 基础设置 → 元数据目录」选本地目录（nfo / strm / 海报都在这里）。</li>
-        <li><b style="color:var(--fg)">镜像 / 追番</b>：挂载上点「镜像…」把网盘某个目录的视频批量生成本地 strm；或在「媒体库」里点进作品点「开始追番」，选下载渠道（推荐渠道已默认勾选）。</li>
+        <li><b style="color:var(--fg)">追番</b>：在「媒体库」里点进作品点「开始追番」，选下载渠道（推荐渠道已默认勾选）。追番引擎会从视频来源找到片源 → 115 离线下载 → 自动把这一集写成本地 strm 并刷新 Jellyfin，全程不需要扫描网盘。</li>
         <li><b style="color:var(--fg)">自动运行</b>：追番引擎每 120 分钟自动检查，发现新集自动离线下载并写 strm；「追番」页可「立即检查更新」看引擎日志。</li>
       </ol>
     </div>
@@ -363,7 +363,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
     <div class="grid2">
       <div class="field"><b>媒体库</b><div class="hint">顶部大海报 + 作品网格（封面评分 / 悬停简介 / 右键菜单）。点击进详情：演员、视频信息（画质/字幕组/季集/最近更新）、每集简介与片头片尾时间点。</div></div>
       <div class="field"><b>追番</b><div class="hint">在追清单（可继续添加渠道形成多版本）、搜索媒体库添加追番、引擎状态与日志。</div></div>
-      <div class="field"><b>存储</b><div class="hint">网盘目录树浏览（只读展示）；挂载的添加/删除/镜像/测试都在「设置」里。</div></div>
+      <div class="field"><b>存储</b><div class="hint">网盘目录树浏览（只读展示）；挂载的添加 / 删除 / 测试都在「设置 → ① 存储与下载」。</div></div>
       <div class="field"><b>设置</b><div class="hint">按三大角色分组：① 存储与下载（网盘挂载）② 媒体服务 Jellyfin（连接、账号）③ 视频来源（哔哩哔哩）；另含基础设置与评分源。</div></div>
       <div class="field"><b>日志</b><div class="hint">应用运行日志，排错用。</div></div>
       <div class="field"><b>取流地址</b><div class="hint">strm 指向本服务的反代：<code>/v/115/&lt;fid&gt;/&lt;文件名&gt;</code>、<code>/v/quark/&lt;fid&gt;/&lt;文件名&gt;</code>；所以「对外地址」必须是播放器能访问到的地址。</div></div>
@@ -422,21 +422,6 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
     <div class="mhead"><b id="chTitle">选择下载渠道</b><button class="iconbtn" id="chClose">关闭</button></div>
     <div class="mbody" id="chBody"></div>
     <div class="mfoot"><button class="btn pri" id="chOk">开始追番</button></div>
-  </div>
-</div>
-
-<div class="modal hidden" id="mirrorModal">
-  <div class="mbox">
-    <div class="mhead"><b id="mmTitle">镜像到媒体库</b><button class="iconbtn" id="mmClose">关闭</button></div>
-    <div class="mbody">
-      <div style="color:var(--muted);font-size:12px;margin-bottom:6px">选择要镜像的目录（点选节点）</div>
-      <div class="tree" id="mmTree" style="max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:8px"></div>
-      <div id="mmSel" class="tag" style="margin-top:8px">未选择</div>
-      <div class="field" style="margin-top:10px"><label>镜像到媒体库</label>
-        <select id="mmLib"><option>动漫</option><option>新番点播</option><option>电影</option><option>电视剧</option></select></div>
-      <div id="mmStatus" style="color:var(--muted);font-size:12px;margin-top:8px"></div>
-    </div>
-    <div class="mfoot"><button class="btn pri" id="mmGo">开始镜像</button></div>
   </div>
 </div>
 
@@ -782,10 +767,8 @@ async function loadMounts(){
     const row=document.createElement('div'); row.className='mrow2';
     row.innerHTML=`<div class="meta"><b>${esc(m.name)} <span class="tag">${esc((d.types||{})[m.type]||m.type)}</span></b>
       <span>根目录 ${esc(m.root||'-')}</span></div>
-      <button class="btn ghost small" data-mirror="1">镜像…</button>
       <button class="btn ghost small" data-test="1">测试</button>
       <button class="btn ghost small" data-del="1">删除</button>`;
-    row.querySelector('[data-mirror]').onclick=()=>openMirror(m);
     row.querySelector('[data-test]').onclick=async()=>{ const r=await api('/api/mount/test',{method:'POST',body:JSON.stringify({type:m.type,cookies:m.cookies,access_token:m.access_token,url:m.url,username:m.username,password:m.password,root:m.root})}); alert(r.ok?('✅ 连接正常 '+ (r.count!==undefined?r.count+' 项':'OK')):('❌ '+r.error)); };
     row.querySelector('[data-del]').onclick=async()=>{ if(confirm('删除挂载 '+m.name+'?')){ await api('/api/mount/remove',{method:'POST',body:JSON.stringify({id:m.id})}); loadMounts(); } };
     l.appendChild(row);
@@ -822,50 +805,6 @@ async function loadStorageTree(){
     t.appendChild(mkNode(m.id, m.name, '', tag));
   });
 }
-
-/* ---------- 挂载镜像 ---------- */
-let MM={id:'',path:'',name:''};
-function openMirror(m){ MM={id:m.id,path:'',name:m.name};
-  $('#mmTitle').textContent='镜像到媒体库 · '+m.name; $('#mmSel').textContent='未选择（表示整个挂载根目录）';
-  $('#mirrorModal').classList.remove('hidden'); mmTree('');
-  $('#mmStatus').textContent=''; }
-$('#mmClose').onclick=()=>$('#mirrorModal').classList.add('hidden');
-async function mmTree(path){
-  const t=$('#mmTree'); t.innerHTML='加载中…';
-  const d=await api('/api/mount/tree?id='+encodeURIComponent(MM.id)+'&path='+encodeURIComponent(path||''));
-  t.innerHTML='';
-  if(!d.ok){ t.innerHTML='<span class="err">'+esc(d.error||'')+'</span>'; return; }
-  if(!(d.items||[]).length){ t.innerHTML='<span style="color:var(--muted)">（空目录）</span>'; }
-  (d.items||[]).forEach(it=>{
-    const n=document.createElement('div'); n.className='tnode';
-    n.innerHTML='<div class="lab">📁 <span>'+esc(it.name)+'</span></div><div class="kids"></div>';
-    n.querySelector('.lab').onclick=async(ev)=>{ ev.stopPropagation(); MM.path=it.id; MM.name=it.name;
-      $('#mmSel').textContent='已选：'+it.name;
-      if(n.classList.contains('open')){ n.classList.remove('open'); return; }
-      n.classList.add('open');
-      const kids=n.querySelector('.kids');
-      if(kids.dataset.loaded) return; kids.dataset.loaded='1';
-      const sub=await api('/api/mount/tree?id='+encodeURIComponent(MM.id)+'&path='+encodeURIComponent(it.id));
-      (sub.items||[]).forEach(x=>{ const e=document.createElement('div'); e.className='tnode';
-        e.innerHTML='<div class="lab">📁 '+esc(x.name)+'</div>';
-        e.querySelector('.lab').onclick=(ev2)=>{ ev2.stopPropagation(); MM.path=x.id; MM.name=x.name; $('#mmSel').textContent='已选：'+x.name; };
-        kids.appendChild(e); });
-    };
-    t.appendChild(n);
-  });
-}
-$('#mmGo').onclick=async()=>{
-  const r=await api('/api/mount/mirror',{method:'POST',body:JSON.stringify({id:MM.id,path:MM.path,label:MM.name,library:$('#mmLib').value})});
-  if(!r.ok){ $('#mmStatus').textContent='❌ '+(r.error||''); return; }
-  $('#mmStatus').textContent='⏳ 镜像中…';
-  const t=setInterval(async()=>{
-    const s=await api('/api/mount/mirror/status');
-    if(s.running){ $('#mmStatus').textContent='⏳ 镜像中…'; return; }
-    clearInterval(t);
-    $('#mmStatus').textContent = s.error? ('❌ '+s.error) : ('✅ 完成：'+JSON.stringify(s.stats||{}));
-    WORKS=[]; loadLibrary(true);
-  }, 2500);
-};
 
 $('#btnAddMount').onclick=()=>{ WIZ={step:1,type:'',name:'',cred:{},mountId:'',root:'',loginApp:'web'}; $('#wiz').classList.remove('hidden'); renderWiz(); };
 $('#wizClose').onclick=()=>$('#wiz').classList.add('hidden');

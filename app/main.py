@@ -15,7 +15,7 @@ _QR = {}            # uid -> {time, sign}
 _TMDB_CACHE = {}
 _QKQ = {}           # query_token -> device_id
 _MIRROR_LOCK = threading.Lock()
-STATE = {"mirroring": False, "last_mirror": None, "last_stats": None}
+STATE = {}
 
 
 def _merge_engine_save(before, after):
@@ -83,33 +83,6 @@ def mask(cfg):
     return out
 
 
-def do_mirror():
-    with _MIRROR_LOCK:
-        if STATE["mirroring"]:
-            return {"ok": False, "error": "已有镜像任务在跑"}
-        STATE["mirroring"] = True
-    try:
-        cfg = C.load()
-        ck = cfg["storage"]["115"]["cookies"]
-        root = cfg["storage"]["115"].get("root_cid") or "0"
-        if not ck:
-            return {"ok": False, "error": "未配置 115"}
-        base = cfg.get("public_base") or ""
-        if not base:
-            return {"ok": False, "error": "请先在设置里填「对外访问地址」"}
-        stats = strmgen.mirror_115(ck, root, cfg["meta_dir"], cfg["storage"]["115"].get("library", "动漫"),
-                                   base, log=log)
-        STATE["last_mirror"] = time.strftime("%F %T")
-        STATE["last_stats"] = stats
-        log(f"镜像完成 {stats}")
-        return {"ok": True, "stats": stats}
-    except Exception as e:                          # noqa: BLE001
-        log(f"镜像失败 {e}")
-        return {"ok": False, "error": str(e)[:200]}
-    finally:
-        STATE["mirroring"] = False
-
-
 def engine_loop():
     """追番引擎调度：每 60 秒看一次，各追番按自己的检测频率到期才查"""
     while True:
@@ -134,25 +107,6 @@ def engine_loop():
                 log(f"定时引擎 {r}")
         except Exception as e:                  # noqa: BLE001
             log(f"engine_loop err {str(e)[:120]}")
-
-
-def scheduler_loop():
-    while True:
-        try:
-            cfg = C.load()
-            hours = float(cfg.get("auto_refresh_hours") or 0)
-            if hours > 0 and cfg["storage"]["115"]["cookies"] and cfg.get("public_base"):
-                time.sleep(hours * 3600)
-                do_mirror()
-                jf = cfg.get("jellyfin", {})
-                if jf.get("url") and jf.get("api_key"):
-                    r = jelly.refresh_all(jf["url"], jf["api_key"])
-                    log(f"Jellyfin 刷新 {r}")
-            else:
-                time.sleep(300)
-        except Exception as e:                      # noqa: BLE001
-            log(f"scheduler err {e}")
-            time.sleep(60)
 
 
 class H(BaseHTTPRequestHandler):
@@ -309,8 +263,6 @@ class H(BaseHTTPRequestHandler):
                                         "tasks": cfg.get("tasks") or [],
                                         "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120),
                                         "enabled": (cfg.get("engine") or {}).get("enabled", True)})
-            if path == "/api/mount/mirror/status":
-                return self._send(200, {"ok": True, "running": False, "stats": None, "mount": None, "library": None, **STATE.get("mirror", {})})
             if path == "/api/follow":
                 cfg = C.load()
                 return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
@@ -573,37 +525,6 @@ class H(BaseHTTPRequestHandler):
                     log(f"引擎返回 {r}")
                 threading.Thread(target=_bg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
-            if path == "/api/mount/mirror":
-                cfg = C.load()
-                m = M.find(cfg, body.get("id"))
-                if not m:
-                    return self._send(200, {"ok": False, "error": "挂载不存在"})
-                lib = (body.get("library") or "动漫").strip()
-                start = body.get("path") or ""
-                if STATE.get("mirror", {}).get("running"):
-                    return self._send(200, {"ok": False, "error": "已有镜像任务在运行"})
-                STATE["mirror"] = {"running": True, "started": int(time.time())}
-
-                def _bg():
-                    try:
-                        st = M.mirror(m, start, cfg.get("meta_dir") or "/data/meta", lib,
-                                      cfg.get("public_base") or "", log=log,
-                                      label=(body.get("label") or None))
-                        STATE["mirror"] = {"running": False, "ended": int(time.time()),
-                                           "stats": st, "mount": m.get("name"), "library": lib}
-                        log(f"挂载镜像完成 {m.get('name')}/{lib}: {st}")
-                        jf = cfg.get("jellyfin") or {}
-                        if st.get("strm") and jf.get("url") and jf.get("api_key"):
-                            try:
-                                jelly.refresh_all(jf["url"], jf["api_key"])
-                                log("已触发 Jellyfin 刷新")
-                            except Exception as e:  # noqa: BLE001
-                                log(f"Jellyfin 刷新失败 {str(e)[:80]}")
-                    except Exception as e:          # noqa: BLE001
-                        STATE["mirror"] = {"running": False, "error": str(e)[:160]}
-                        log(f"挂载镜像失败 {e}")
-                threading.Thread(target=_bg, daemon=True).start()
-                return self._send(200, {"ok": True, "started": True})
             if path == "/api/mount/add":
                 cfg = C.load()
                 if body.get("type") == "quark" and not body.get("access_token"):
@@ -690,10 +611,6 @@ class H(BaseHTTPRequestHandler):
                 C.patch({"follow": f})
                 log(f"追番 {it.get('name') or wid} 追加渠道 {ch}")
                 return self._send(200, {"ok": True, "follow": f})
-            if path == "/api/mirror":
-                t = threading.Thread(target=do_mirror, daemon=True)
-                t.start()
-                return self._send(200, {"ok": True, "started": True})
             if path == "/api/jellyfin/users/create":
                 cfg = C.load(); jf = cfg["jellyfin"]
                 if not (jf.get("url") and jf.get("api_key")):
@@ -862,7 +779,6 @@ def jelly_autosetup():
 def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
     threading.Thread(target=jelly_autosetup, daemon=True).start()
-    threading.Thread(target=scheduler_loop, daemon=True).start()
     threading.Thread(target=engine_loop, daemon=True).start()
     log(f"anifin 启动 → http://0.0.0.0:{port}")
     ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()
