@@ -162,12 +162,12 @@ class H(BaseHTTPRequestHandler):
                 force = (q.get("force") or [""])[0] == "1"
                 works, scanning = library.merged(cfg.get("meta_dir") or "/data/meta", force=force)
                 light = [{"id": w["id"], "title": w["title"], "year": w["year"],
-                          "rating": w["rating"], "plot": (w["plot"] or "")[:200],
-                          "episodes": w["episodes"], "library": w.get("library", ""),
-                          "updated": w["updated"], "quality": w["quality"],
-                          "groups": w["groups"], "has_poster": w["has_poster"],
-                          "has_fanart": w["has_fanart"], "tmdb": w["tmdb"],
-                          "path": w["path"], "local": w.get("local", True)} for w in works]
+                          "rating": w.get("rating", ""), "plot": (w.get("plot") or "")[:200],
+                          "episodes": w.get("episodes", 0), "library": w.get("library", ""),
+                          "updated": w.get("updated", 0), "quality": w.get("quality", []),
+                          "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),
+                          "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
+                          "path": w.get("path", ""), "local": w.get("local", True)} for w in works]
                 return self._send(200, {"ok": True, "works": light, "scanning": scanning,
                                         "meta_dir": cfg.get("meta_dir")})
             if path == "/api/work":

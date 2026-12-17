@@ -178,7 +178,14 @@ def _scan_all(meta_dir):
 
 
 def _cache_file(meta_dir):
-    return os.path.join(meta_dir, CACHE_NAME)
+    """缓存放应用自己的数据目录，不往用户媒体库写文件"""
+    cfg = os.environ.get("CHASEANIME_CFG", "/data/config.json")
+    d = os.path.dirname(cfg) or "/data"
+    try:
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, "library_cache.json")
+    except Exception:
+        return os.path.join(meta_dir, CACHE_NAME)
 
 
 def _worker(meta_dir):
@@ -270,7 +277,9 @@ def merged(meta_dir, force=False):
             continue
         c = dict(c)
         c["local"] = False
+        c.setdefault("updated", 0)
         out.append(c)
+    out.sort(key=lambda w: (w.get("updated") or 0), reverse=True)
     return out, scanning
 
 
