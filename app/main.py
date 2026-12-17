@@ -402,6 +402,12 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, **r})
             if path == "/api/mount/add":
                 cfg = C.load()
+                if body.get("type") == "quark" and not body.get("access_token"):
+                    qk = (cfg.get("storage") or {}).get("quark") or {}
+                    body = dict(body)
+                    for k in ("access_token", "refresh_token", "device_id"):
+                        if qk.get(k):
+                            body[k] = qk[k]
                 r = M.add(cfg, body)
                 if not r.get("ok"):
                     return self._send(200, r)
@@ -420,7 +426,13 @@ class H(BaseHTTPRequestHandler):
                 C.save(dict(cfg, mounts=ms))
                 return self._send(200, {"ok": True, "mount": M.masked(m)})
             if path == "/api/mount/test":
-                return self._send(200, M.test_conn(body))
+                tb = dict(body)
+                if tb.get("type") == "quark" and not tb.get("access_token"):
+                    qk = (C.load().get("storage") or {}).get("quark") or {}
+                    for k in ("access_token", "device_id"):
+                        if qk.get(k):
+                            tb[k] = qk[k]
+                return self._send(200, M.test_conn(tb))
             if path == "/api/mount/remove":
                 cfg = C.load()
                 r = M.remove(cfg, body.get("id"))
