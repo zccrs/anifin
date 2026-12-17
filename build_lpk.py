@@ -212,7 +212,7 @@ server {
     }
 
     location / {
-        proxy_pass http://chaseanime.{pkg}.lzcapp:8787;
+        proxy_pass http://anifin.{pkg}.lzcapp:8787;
         proxy_set_header Host $host;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
@@ -249,7 +249,7 @@ def step_content_tar_gz(temp_dir):
 
 def step_write_images_lock(temp_dir, result):
     """写入 images.lock（嵌入镜像必需）"""
-    lines = ["version: 1", "images:", "  chaseanime:", f"    image_id: '{result['image_id']}'", "    upstream: ''", "    layers:"]
+    lines = ["version: 1", "images:", "  anifin:", f"    image_id: '{result['image_id']}'", "    upstream: ''", "    layers:"]
     for d in result.get("layers", []):
         lines.append(f"      - digest: '{d}'")
         lines.append("        source: embed")
@@ -259,16 +259,16 @@ def step_write_images_lock(temp_dir, result):
 
 MANIFEST_TPL = """lzc-sdk-version: '0.1'
 images:
-  chaseanime: '__IMG__'
+  anifin: '__IMG__'
 application:
   subdomain: anifin
   multi_instance: false
   gpu_accel: __IF_INLINE__true__ELSE_INLINE__false__END_INLINE__
   routes:
-    - __IF_INLINE__/=http://nginx.__PKG__.lzcapp:80/__ELSE_INLINE__/=http://chaseanime.__PKG__.lzcapp:8787/__END_INLINE__
+    - __IF_INLINE__/=http://nginx.__PKG__.lzcapp:80/__ELSE_INLINE__/=http://anifin.__PKG__.lzcapp:8787/__END_INLINE__
 services:
-  chaseanime:
-    image: embed:chaseanime@__IMG__
+  anifin:
+    image: embed:anifin@__IMG__
     environment:
       - CHASEANIME_PORT=8787
       - TZ=Asia/Shanghai
@@ -277,7 +277,7 @@ __IF__
       - CHASEANIME_JELLYFIN_DB=/jellyfin-config/data/jellyfin.db
 __END__
     binds:
-      - /lzcapp/var/chaseanime:/data
+      - /lzcapp/var/anifin:/data
 __IF__
       - /lzcapp/var/jellyfin-config:/jellyfin-config
   nginx:
@@ -293,7 +293,7 @@ __IF__
     binds:
       - /lzcapp/var/jellyfin-config:/config
       - /lzcapp/var/jellyfin-cache:/cache
-      - /lzcapp/var/chaseanime:/media/anif
+      - /lzcapp/var/anifin:/media/anif
     healthcheck:
       disable: true
 __END__

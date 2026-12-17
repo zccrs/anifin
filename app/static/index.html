@@ -256,7 +256,9 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
         <button class="btn ghost small" id="btnBiliTest">验证登录</button>
         <span id="bilimsg" class="tag"></span>
       </div>
-      <div id="qbilibox" class="qrbox hidden"><img id="qbiliimg" class="qr"/></div>
+      <div id="qbilibox" class="qrbox hidden"><img id="qbiliimg" class="qr"/>
+        <div style="margin-top:6px"><a class="btn ghost small" id="qbiliDl" download="bilibili-qr.png">下载二维码</a></div>
+        <div class="hint">手机端也可长按图片保存</div></div>
     </div>
     <div style="margin-top:18px;display:flex;gap:10px;align-items:center">
       <button class="btn pri" id="btnSaveSettings">保存设置</button><span id="savemsg" class="tag"></span>
@@ -473,7 +475,7 @@ $('#btnBili').onclick=async()=>{
   $('#bilimsg').textContent='获取中…';
   const d=await api('/api/bili/qr',{method:'POST',body:'{}'});
   if(!d.ok){$('#bilimsg').textContent='❌ '+(d.error||'');return;}
-  if(d.qr_png){$('#qbilibox').classList.remove('hidden'); $('#qbiliimg').src=d.qr_png;}
+  if(d.qr_png){$('#qbilibox').classList.remove('hidden'); $('#qbiliimg').src=d.qr_png; $('#qbiliDl').href=d.qr_png;}
   $('#bilimsg').textContent='请用哔哩哔哩 App 扫码';
   const t=setInterval(async()=>{
     const s=await api('/api/bili/qr/status?key='+encodeURIComponent(d.qrcode_key));
@@ -783,7 +785,9 @@ function renderWiz(){
       b.innerHTML=`<div class="field"><label>登录端</label>
         <select id="w_app">${['web','android','ios','windows','mac','linux','tv','wechatmini','alipaymini','qandroid'].map(a=>`<option ${WIZ.loginApp===a?'selected':''}>${a}</option>`).join('')}</select>
         <div class="row" style="margin-top:10px"><button class="btn pri small" id="w_qr">获取二维码</button><span id="w_msg" class="tag"></span></div>
-        <div id="w_qrbox" class="qrbox hidden"><img id="w_qrimg" class="qr"/></div>
+        <div id="w_qrbox" class="qrbox hidden"><img id="w_qrimg" class="qr"/>
+          <div style="margin-top:6px"><a class="btn ghost small" id="w_qrdl" download="115-qr.png">下载二维码</a></div>
+          <div class="hint">手机端也可长按图片保存</div></div>
         <label style="margin-top:10px">或直接粘贴 cookies</label>
         <textarea id="w_cookies" placeholder="UID=...; CID=...; SEID=...">${WIZ.cred.cookies||''}</textarea></div>`;
       $('#w_app').onchange=e=>WIZ.loginApp=e.target.value;
@@ -791,7 +795,7 @@ function renderWiz(){
         const app=WIZ.loginApp; $('#w_msg').textContent='获取中…';
         const d=await api('/api/115/qr',{method:'POST',body:JSON.stringify({app:app})});
         if(!d.ok){$('#w_msg').textContent='失败：'+(d.error||'');return;}
-        $('#w_qrbox').classList.remove('hidden'); $('#w_qrimg').src=d.qr_png;
+        $('#w_qrbox').classList.remove('hidden'); $('#w_qrimg').src=d.qr_png; const dl=$('#w_qrdl'); if(dl) dl.href=d.qr_png;
         const t=setInterval(async()=>{
           const s=await api('/api/115/qr/status?uid='+encodeURIComponent(d.uid));
           if(s.state===1) $('#w_msg').textContent='已扫码，请在手机上确认…';
@@ -803,13 +807,15 @@ function renderWiz(){
       $('#w_cookies').oninput=e=>WIZ.cred.cookies=e.target.value.trim();
     } else if(WIZ.type==='quark'){
       b.innerHTML=`<div class="field"><div class="row"><button class="btn pri small" id="w_qkqr">夸克扫码登录</button><span id="w_msg" class="tag"></span></div>
-        <div id="w_qrbox" class="qrbox hidden"><img id="w_qrimg" class="qr"/></div>
+        <div id="w_qrbox" class="qrbox hidden"><img id="w_qrimg" class="qr"/>
+          <div style="margin-top:6px"><a class="btn ghost small" id="w_qrdl" download="quark-qr.png">下载二维码</a></div>
+          <div class="hint">手机端也可长按图片保存</div></div>
         <label style="margin-top:10px">或粘贴 access_token</label><textarea id="w_at">${WIZ.cred.access_token||''}</textarea></div>`;
       $('#w_qkqr').onclick=async()=>{
         $('#w_msg').textContent='获取中…';
         const d=await api('/api/quark/qr',{method:'POST',body:'{}'});
         if(!d.ok){$('#w_msg').textContent='失败：'+(d.error||'');return;}
-        $('#w_qrbox').classList.remove('hidden'); $('#w_qrimg').src=d.qr_png;
+        $('#w_qrbox').classList.remove('hidden'); $('#w_qrimg').src=d.qr_png; const dl=$('#w_qrdl'); if(dl) dl.href=d.qr_png;
         const t=setInterval(async()=>{
           const s=await api('/api/quark/qr/status?query_token='+encodeURIComponent(d.query_token));
           if(s.state===2){clearInterval(t);$('#w_msg').textContent='✅ 登录成功';$('#w_qrbox').classList.add('hidden');

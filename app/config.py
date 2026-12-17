@@ -85,6 +85,16 @@ def _read_jf_api_key():
     return key
 
 
+def apply_auto_public(cfg):
+    """对外访问地址：默认用懒猫应用域名 https://<LAZYCAT_APP_DOMAIN>
+    仅当为空或存的是旧的内部 *.lzcapp 地址时才覆盖（用户手动填的其它地址保留）"""
+    dom = (os.environ.get("LAZYCAT_APP_DOMAIN") or "").strip()
+    pb = (cfg.get("public_base") or "").strip()
+    if dom and (not pb or ".lzcapp" in pb):
+        cfg["public_base"] = "https://" + dom
+    return cfg
+
+
 def apply_auto_jellyfin(cfg):
     """全托管模式：自动发现同包内嵌的 Jellyfin（URL 提示 + 直接从它的库读/建 API Key）"""
     jf = cfg.setdefault("jellyfin", {})
@@ -105,12 +115,12 @@ def load():
             os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
             json.dump(DEFAULTS, open(CFG_PATH, "w", encoding="utf-8"),
                       ensure_ascii=False, indent=1)
-            return apply_auto_jellyfin(json.loads(json.dumps(DEFAULTS)))
+            return apply_auto_public(apply_auto_jellyfin(json.loads(json.dumps(DEFAULTS))))
         try:
             cur = json.load(open(CFG_PATH, encoding="utf-8"))
         except Exception:
             cur = {}
-        return apply_auto_jellyfin(_merge(json.loads(json.dumps(DEFAULTS)), cur))
+        return apply_auto_public(apply_auto_jellyfin(_merge(json.loads(json.dumps(DEFAULTS)), cur)))
 
 
 def save(cfg):
