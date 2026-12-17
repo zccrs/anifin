@@ -47,7 +47,9 @@ def open_stream_quark(cfg, fid, rng=None):
     if not url:
         raise RuntimeError("夸克直链解析失败")
     ua = vquark.UA
-    hdr = {"User-Agent": ua, "Referer": "https://pan.quark.cn/"}
+    # 夸克 CDN 要求带 Cookie（缺了会 412 Precondition Failed）
+    hdr = {"User-Agent": ua, "Referer": "https://pan.quark.cn/",
+           "Cookie": f"x_pan_client_id=third_party_agent;x_pan_access_token={tok}"}
     if rng:
         hdr["Range"] = rng
     rq = urllib.request.Request(url, headers=hdr)
