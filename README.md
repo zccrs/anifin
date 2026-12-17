@@ -20,7 +20,7 @@
 - **明暗主题**：右上角切换，记住偏好。
 
 ## 安装选项（部署参数）
-只有一个应用包 `cloud.lazycat.app.chaseanime`。安装 / 重新配置时有一个开关：
+只有一个应用包 `cloud.lazycat.app.anifin`。安装 / 重新配置时有一个开关：
 
 - **同时部署 Jellyfin（全托管）**（默认关）
   - 开：同包再拉起 `jellyfin` + `nginx` 两个服务，入口 `/jellyfin/` 走 nginx 反代，应用启动时自动完成 Jellyfin 初始化（管理员 anifin、建 4 个媒体库、BaseUrl=/jellyfin）

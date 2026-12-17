@@ -17,7 +17,7 @@ from pathlib import Path
 WORKSPACE = Path("/home/abc/.hermes/workspace/chaseanime")
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
-PACKAGE = "cloud.lazycat.app.chaseanime"
+PACKAGE = "cloud.lazycat.app.anifin"
 VERSION = "1.0.0"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
@@ -261,7 +261,7 @@ MANIFEST_TPL = """lzc-sdk-version: '0.1'
 images:
   chaseanime: '__IMG__'
 application:
-  subdomain: chaseanime
+  subdomain: anifin
   multi_instance: false
   gpu_accel: __IF_INLINE__true__ELSE_INLINE__false__END_INLINE__
   routes:
