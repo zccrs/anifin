@@ -17,12 +17,20 @@ def _log(msg):
     print(line, flush=True)
 
 
-def _get(url, timeout=30, headers=None):
+def _get(url, timeout=30, headers=None, retries=3):
+    """带重试：蜜柑/nyaa 偶发 SSL EOF / 连接重置，不重试会误判“没找到发布源”"""
     h = {"User-Agent": UA, "Accept": "*/*"}
     if headers:
         h.update(headers)
-    rq = urllib.request.Request(url, headers=h)
-    return urllib.request.urlopen(rq, timeout=timeout).read()
+    last = None
+    for i in range(retries):
+        try:
+            rq = urllib.request.Request(url, headers=h)
+            return urllib.request.urlopen(rq, timeout=timeout).read()
+        except Exception as e:                      # noqa: BLE001
+            last = e
+            time.sleep(1.2 * (i + 1))
+    raise last
 
 
 # ---------------- 种子 / infohash ----------------
