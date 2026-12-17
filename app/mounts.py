@@ -88,10 +88,12 @@ def add(cfg, data):
             m[k] = data[k]
     if t == "webdav" and not m.get("url"):
         return {"ok": False, "error": "WebDAV 需要 URL"}
-    if t == "115" and not m.get("cookies"):
-        return {"ok": False, "error": "115 需要 cookies"}
-    if t == "quark" and not m.get("access_token"):
-        return {"ok": False, "error": "夸克需要 access_token"}
+    # 挂载可以不带凭据：使用设置页已登录的全局账号（test/tree 时由 _fill 回落）
+    _st = C.load().get("storage") or {}
+    if t == "115" and not m.get("cookies") and not (_st.get("115") or {}).get("cookies"):
+        return {"ok": False, "error": "115 未登录：请先扫码/粘贴 cookies，或在设置页登录 115"}
+    if t == "quark" and not m.get("access_token") and not (_st.get("quark") or {}).get("access_token"):
+        return {"ok": False, "error": "夸克未登录：请先扫码或填写 token"}
     ms = cfg.get("mounts") or []
     ms.append(m)
     return {"ok": True, "mount": m, "mounts": ms}
