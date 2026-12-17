@@ -18,6 +18,21 @@ _MIRROR_LOCK = threading.Lock()
 STATE = {"mirroring": False, "last_mirror": None, "last_stats": None}
 
 
+def _merge_engine_save(before, after):
+    """引擎跑完后只回写它改过的字段，避免覆盖期间用户改的配置"""
+    try:
+        cur = C.load()
+        changed = {k: v for k, v in after.items()
+                   if k not in ("follow", "tasks", "history") and before.get(k) != v}
+        for k in ("follow", "tasks", "history"):
+            if before.get(k) != after.get(k):
+                cur[k] = after.get(k)
+        cur.update(changed)
+        C.save(cur)
+    except Exception as e:                      # noqa: BLE001
+        log(f"引擎配置合并保存失败 {str(e)[:120]}")
+
+
 def log(msg):
     line = f"[{time.strftime('%F %T')}] {msg}"
     LOGS.append(line)
@@ -112,8 +127,9 @@ def engine_loop():
                 if jf.get("url") and jf.get("api_key"):
                     return jelly.refresh_all(jf["url"], jf["api_key"])
             cfg0 = C.load()
+            before = json.loads(json.dumps(cfg0))
             r = engine.run(cfg0, log=log, jf_refresh=_jf, force=False)
-            C.save(cfg0)
+            _merge_engine_save(before, cfg0)
             if r.get("queued") or r.get("done") or r.get("failed"):
                 log(f"定时引擎 {r}")
         except Exception as e:                  # noqa: BLE001
@@ -234,12 +250,15 @@ class H(BaseHTTPRequestHandler):
                 rel = (q.get("path") or [""])[0]
                 root = os.path.abspath(cfg.get("meta_dir") or "/data/meta")
                 fp = os.path.abspath(os.path.join(root, rel))
-                if not fp.startswith(root + os.sep) or not os.path.isfile(fp):
-                    return self.send_error(404)
-                ctype = "image/jpeg"
-                if fp.lower().endswith(".png"):
-                    ctype = "image/png"
-                return self._send(200, open(fp, "rb").read(), ctype)
+                if not fp.startswith(root + os.sep) or os.path.splitext(fp)[1].lower() not in (
+                        ".jpg", ".jpeg", ".png", ".webp", ".gif"):
+                    return self._send(404, {"ok": False, "error": "not found"})
+                rp, rr = os.path.realpath(fp), os.path.realpath(root)
+                if not rp.startswith(rr + os.sep) or not os.path.isfile(rp):
+                    return self._send(404, {"ok": False, "error": "not found"})
+                ctype = {"png": "image/png", "webp": "image/webp",
+                         "gif": "image/gif"}.get(rp.rsplit(".", 1)[-1].lower(), "image/jpeg")
+                return self._send(200, open(rp, "rb").read(), ctype)
             if path == "/api/mounts":
                 cfg = C.load()
                 return self._send(200, {"ok": True,
@@ -291,7 +310,10 @@ class H(BaseHTTPRequestHandler):
                                         "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120),
                                         "enabled": (cfg.get("engine") or {}).get("enabled", True)})
             if path == "/api/mount/mirror/status":
-                return self._send(200, {"ok": True, **STATE.get("mirror", {})})
+                return self._send(200, {"ok": True, "running": False, "stats": None, "mount": None, "library": None, **STATE.get("mirror", {})})
+            if path == "/api/follow":
+                cfg = C.load()
+                return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
             if path == "/api/channels":
                 cfg = C.load()
                 bb = (cfg.get("sources") or {}).get("bilibili") or {}
@@ -352,7 +374,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, _QR[uid]["state"])
             if path == "/api/quark/qr/status":
                 qt = (q.get("query_token") or [""])[0]
-                dev = _QKQ.get(qt) or (cfg_st := C.load()["storage"]["quark"]).get("device_id") or ""
+                dev = _QKQ.get(qt) or ""
                 if not qt or not dev:
                     return self._send(200, {"ok": False, "error": "扫码会话不存在"})
                 r = vquark.qr_poll(qt, dev)
@@ -377,8 +399,10 @@ class H(BaseHTTPRequestHandler):
                 qk = C.load()["storage"]["quark"]
                 fid = (q.get("fid") or ["0"])[0]
                 try:
-                    r = vquark.list_dir(qk["access_token"], qk.get("device_id") or "", fid,
-                                        page=int((q.get("page") or ["1"])[0] or 1))
+                    pg = (q.get("page") or ["1"])[0] or 1
+                    if not str(pg).isdigit():
+                        return self._send(200, {"ok": False, "error": "page 参数无效"})
+                    r = vquark.list_dir(qk["access_token"], qk.get("device_id") or "", fid, page=int(pg))
                     return self._send(200, {"ok": True, **r})
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
@@ -403,6 +427,8 @@ class H(BaseHTTPRequestHandler):
                 if not ck:
                     return self._send(200, {"ok": False, "error": "未登录 115"})
                 cid = (q.get("cid") or ["0"])[0]
+                if not str(cid).isdigit():
+                    return self._send(200, {"ok": False, "error": "cid 参数无效"})
                 try:
                     items = v115.list_dir(ck, cid)
                     dirs = [{"name": x.get("n"), "id": str(x.get("cid"))}
@@ -541,8 +567,9 @@ class H(BaseHTTPRequestHandler):
                         return jelly.refresh_all(jf["url"], jf["api_key"])
                 def _bg():
                     cfg0 = C.load()
+                    before = json.loads(json.dumps(cfg0))
                     r = engine.run(cfg0, log=log, jf_refresh=_jf, force=True)
-                    C.save(cfg0)
+                    _merge_engine_save(before, cfg0)
                     log(f"引擎返回 {r}")
                 threading.Thread(target=_bg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
@@ -590,7 +617,8 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, r)
                 C.save(dict(cfg, mounts=r["mounts"]))
                 log(f"新增挂载 {body.get('name')} ({body.get('type')})")
-                return self._send(200, {"ok": True, "mounts": [M.masked(x) for x in r["mounts"]]})
+                return self._send(200, {"ok": True, "mount": M.masked(r["mount"]),
+                                        "mounts": [M.masked(x) for x in r["mounts"]]})
             if path == "/api/mount/update":
                 cfg = C.load()
                 ms = cfg.get("mounts") or []
