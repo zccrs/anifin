@@ -166,6 +166,10 @@ class H(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 html = open(os.path.join(HERE, "static", "index.html"), "rb").read()
                 return self._send(200, html, "text/html; charset=utf-8")
+            if path in ("/icon.png", "/favicon.ico"):
+                fp = os.path.join(HERE, "static", "icon.png")
+                if os.path.exists(fp):
+                    return self._send(200, open(fp, "rb").read(), "image/png")
             if path == "/api/state":
                 cfg = C.load()
                 dom = os.environ.get("LAZYCAT_APP_DOMAIN", "")
