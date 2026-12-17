@@ -2,7 +2,7 @@
 """追番管家 —— 单文件 HTTP 服务（标准库 + p115client）
 路由：/ 界面；/api/* 配置与操作；/v/115/<fid>/<name> 取流代理
 """
-import json, os, sys, threading, time, urllib.parse
+import json, os, secrets, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -44,6 +44,9 @@ def mask(cfg):
         bb["cookies"] = "***已配置***"
         bb["has_cookies"] = True
     j = out.get("jellyfin", {})
+    if j.get("admin_password"):
+        j["admin_password"] = "***已配置***"
+        j["has_admin_password"] = True
     if j.get("api_key"):
         j["api_key"] = "***已配置***"
         j["has_key"] = True
@@ -155,8 +158,12 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, html, "text/html; charset=utf-8")
             if path == "/api/state":
                 cfg = C.load()
+                dom = os.environ.get("LAZYCAT_APP_DOMAIN", "")
+                jfweb = ("https://jf-" + dom + "/") if dom and os.environ.get("CHASEANIME_JELLYFIN_HINT") else ""
                 return self._send(200, {"ok": True, "config": mask(cfg), "state": STATE,
-                                        "logs": LOGS[-40:], "cwd": os.getcwd()})
+                                        "logs": LOGS[-40:], "cwd": os.getcwd(), "jellyfin_web": jfweb,
+                                        "jellyfin_admin": (cfg.get("jellyfin") or {}).get("admin_user") or "",
+                                        "jellyfin_admin_pass": (cfg.get("jellyfin") or {}).get("admin_password") or ""})
             if path == "/api/library":
                 cfg = C.load()
                 force = (q.get("force") or [""])[0] == "1"
@@ -631,10 +638,59 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
+def jelly_autosetup():
+    """全托管内嵌 Jellyfin：自动完成初始化（语言地区/管理员）+ 建媒体库"""
+    hint = os.environ.get("CHASEANIME_JELLYFIN_HINT", "").strip()
+    if not hint:
+        return
+    for _ in range(60):
+        try:
+            info = jelly.public_info(hint)
+        except Exception:
+            time.sleep(5)
+            continue
+        if not info.get("StartupWizardCompleted"):
+            cfg = C.load()
+            jf = cfg.get("jellyfin") or {}
+            admin = jf.get("admin_user") or "anifin"
+            pwd = jf.get("admin_password") or secrets.token_urlsafe(9)
+            try:
+                r = jelly.setup_wizard(hint, ui_culture="zh-CN", country="CN", language="zh",
+                                       admin_name=admin, admin_password=pwd)
+                C.patch({"jellyfin": {"admin_user": admin, "admin_password": pwd}})
+                log(f"内嵌 Jellyfin 初始化完成 管理员={admin} 结果={r}")
+            except Exception as e:              # noqa: BLE001
+                log(f"内嵌 Jellyfin 初始化失败 {str(e)[:120]}")
+                time.sleep(5)
+                continue
+        break
+    try:
+        cfg = C.load()
+        jf = cfg.get("jellyfin") or {}
+        meta_dir = cfg.get("meta_dir") or "/data/meta"
+        rel = os.path.relpath(meta_dir, "/data") if meta_dir.startswith("/data") else "meta"
+        jf_base = "/media/anif/" + rel.replace(os.sep, "/")
+        if jf.get("url") and jf.get("api_key"):
+            for name, ct in (("动漫", "tvshows"), ("新番点播", "tvshows"),
+                             ("电视剧", "tvshows"), ("电影", "movies")):
+                try:
+                    os.makedirs(os.path.join(meta_dir, name), exist_ok=True)
+                except Exception:
+                    pass
+                try:
+                    jelly.book_library(jf["url"], jf["api_key"], name,
+                                       f"{jf_base}/{name}", ct)
+                except Exception as e:          # noqa: BLE001
+                    log(f"建媒体库失败 {name}: {str(e)[:80]}")
+    except Exception as e:                      # noqa: BLE001
+        log(f"建库异常 {str(e)[:80]}")
+
+
 def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
+    threading.Thread(target=jelly_autosetup, daemon=True).start()
     threading.Thread(target=scheduler_loop, daemon=True).start()
-    log(f"追番管家 启动 → http://0.0.0.0:{port}")
+    log(f"anifin 启动 → http://0.0.0.0:{port}")
     ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()
 
 

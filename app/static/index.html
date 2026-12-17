@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>anif</title>
+<title>anifin</title>
 <style>
 :root{
   --bg:#0a0c12;--bg2:#101420;--card:#141927;--card2:#1a2032;--line:#232b3d;--fg:#e8ecf5;--muted:#8b95ab;
@@ -123,7 +123,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 </head>
 <body>
 <div class="top">
-  <span class="brand">anif</span>
+  <span class="brand">anifin</span>
   <div class="tabs">
     <button data-p="home" class="on">媒体库</button>
     <button data-p="follow">追番</button>
@@ -227,6 +227,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
         <button class="btn ghost small" id="btnJfSeg">扫描片头片尾</button> <span id="jfmsg" class="tag"></span></div>
     </div>
     <div class="field" style="margin-top:12px"><label>Jellyfin 账号（仅新建 / 删除）</label>
+      <div id="jfEmbedInfo" style="color:var(--muted);font-size:12px;margin-bottom:8px"></div>
       <div id="jfUsers" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
       <div class="row">
         <input id="jfNewName" placeholder="新用户名"/>
@@ -345,6 +346,15 @@ async function loadSettings(){
   const bb=(CFG.sources&&CFG.sources.bilibili)||{};
   $('#bilimsg').textContent = bb.has_cookies ? '✅ 已登录哔哩哔哩' : '未登录';
   loadJfUsers();
+  (async()=>{
+    const st=await api('/api/state');
+    const box=$('#jfEmbedInfo'); if(!box) return;
+    if(st && st.jellyfin_web){
+      box.innerHTML='内嵌 Jellyfin：<a href="'+st.jellyfin_web+'" target="_blank">'+st.jellyfin_web+'</a>'+
+        ' ｜ 管理员 <b>'+(st.jellyfin_admin||'-')+'</b>'+
+        (st.jellyfin_admin_pass?(' / 密码 <code>'+st.jellyfin_admin_pass+'</code>'):'');
+    } else { box.textContent=''; }
+  })();
 }
 $('#btnSaveSettings').onclick=async()=>{
   const p={meta_dir:$('#s_meta').value.trim(),public_base:$('#s_public').value.trim(),

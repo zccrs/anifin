@@ -136,3 +136,48 @@ def delete_user(url, token, user_id):
         return {"ok": False, "error": "缺少用户 ID"}
     c, _ = _req(base + f"/Users/{user_id}", token, method="DELETE")
     return {"ok": c in (200, 204), "code": c}
+
+
+# ---------------- 内嵌 Jellyfin 自动初始化 ----------------
+def public_info(url):
+    base = url.rstrip("/")
+    rq = urllib.request.Request(base + "/System/Info/Public",
+                                headers={"Accept": "application/json"})
+    return json.loads(urllib.request.urlopen(rq, timeout=15).read() or b"{}")
+
+
+def _post(url, body=None):
+    data = json.dumps(body or {}).encode()
+    rq = urllib.request.Request(url, data=data, method="POST",
+                                headers={"Content-Type": "application/json",
+                                         "Accept": "application/json"})
+    with urllib.request.urlopen(rq, timeout=30) as r:
+        raw = r.read()
+        return r.status, (json.loads(raw) if raw[:1] in (b"{", b"[") else raw)
+
+
+def setup_wizard(url, ui_culture="zh-CN", country="CN", language="zh",
+                 admin_name="anifin", admin_password=""):
+    """走完 Jellyfin 首次启动向导：配置语言地区 → 建管理员 → 完成"""
+    base = url.rstrip("/")
+    c1, _ = _post(base + "/Startup/Configuration",
+                  {"UICulture": ui_culture, "MetadataCountryCode": country,
+                   "PreferredMetadataLanguage": language})
+    c2, u = _post(base + "/Startup/User", {"Name": admin_name, "Password": admin_password})
+    c3, _ = _post(base + "/Startup/Complete")
+    return {"ok": all(c in (200, 204) for c in (c1, c2, c3)),
+            "codes": [c1, c2, c3],
+            "user": (u or {}).get("Name") if isinstance(u, dict) else None}
+
+
+def book_library(url, token, name, path, collection_type="tvshows"):
+    """创建媒体库（已存在则跳过）"""
+    base = url.rstrip("/")
+    c, libs = _req(base + "/Library/VirtualFolders", token)
+    for lib in (libs or []):
+        if (lib.get("Name") or "") == name:
+            return {"ok": True, "existed": True}
+    q = urllib.parse.urlencode({"name": name, "collectionType": collection_type,
+                               "paths": path, "refreshLibrary": "true"})
+    c, _ = _req(base + "/Library/VirtualFolders?" + q, token, method="POST", body={})
+    return {"ok": c in (200, 204), "code": c}

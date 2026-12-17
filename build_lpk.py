@@ -245,17 +245,12 @@ def step_write_manifest(temp_dir, result):
             "domain_prefix": "jf",
             "backend": f"http://jellyfin.{PACKAGE}.lzcapp:8096",
         }]
-        manifest["application"]["entries"] = [{
-            "id": "jellyfin",
-            "title": "Jellyfin",
-            "path": "/",
-            "prefix_domain": "jf",
-        }]
         manifest["services"]["jellyfin"] = {
             "image": "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2",
             "environment": ["TZ=Asia/Shanghai"],
             "binds": ["/lzcapp/var/jellyfin-config:/config",
-                      "/lzcapp/var/jellyfin-cache:/cache"],
+                      "/lzcapp/var/jellyfin-cache:/cache",
+                      "/lzcapp/var/chaseanime:/media/anif"],
             "healthcheck": {"disable": True},
         }
     text = to_yaml(manifest)
@@ -269,17 +264,17 @@ def step_write_package_yml(temp_dir):
     pkg = {
         "package": PACKAGE,
         "version": VERSION,
-        "name": "anif（全托管）" if FULL else "anif",
+        "name": "anifin（全托管）" if FULL else "anifin",
         "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成",
         "author": "zccrs",
         "license": "MIT",
         "homepage": "https://lazycat.cloud/",
         "min_os_version": "1.5.0",
         "locales": {
-            "zh": {"name": "anif（全托管）" if FULL else "anif", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
-            "zh-CN": {"name": "anif（全托管）" if FULL else "anif", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
-            "en": {"name": "anif", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
-            "en-US": {"name": "anif", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
+            "zh": {"name": "anifin（全托管）" if FULL else "anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "zh-CN": {"name": "anifin（全托管）" if FULL else "anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "en": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
+            "en-US": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
         },
         "permissions": {
             "required": ["net.internet", "document.private"],
