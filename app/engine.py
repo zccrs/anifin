@@ -363,8 +363,9 @@ def _write_strm(cfg, work, title, fid, fname=""):
     return dst
 
 
-def run(cfg, log=_log, jf_refresh=None):
-    """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线"""
+def run(cfg, log=_log, jf_refresh=None, force=False):
+    """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线
+    force=False 时按每个追番自己的 interval_minutes 判定是否到期（到期才查）"""
     if STATE["running"]:
         return {"ok": False, "error": "引擎已在运行"}
     STATE["running"] = True
@@ -372,7 +373,15 @@ def run(cfg, log=_log, jf_refresh=None):
         meta_dir = cfg.get("meta_dir") or "/data/meta"
         cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
         tasks = cfg.get("tasks") or []
-        result = {"queued": 0, "done": 0, "works": 0}
+        hist = cfg.get("history")
+        if not isinstance(hist, list):
+            hist = []
+        result = {"queued": 0, "done": 0, "works": 0, "failed": 0}
+
+        def _record(entry):
+            entry["at"] = int(time.time())
+            hist.append(entry)
+            del hist[:-300]
 
         # ---- 1) 收尾 ----
         if cookies and tasks:
@@ -392,20 +401,34 @@ def run(cfg, log=_log, jf_refresh=None):
                                               fid_info["fid"], fid_info.get("name", ""))
                             log(f"已收尾 {str(tk.get('title',''))[:50]} → {'strm ok' if dst else 'strm fail'}")
                             result["done"] += 1
+                            _record({"status": "done" if dst else "strm_fail",
+                                     "title": tk.get("title", ""), "ep": tk.get("ep"),
+                                     "work": tk.get("work"), "work_name": work.get("title", ""),
+                                     "name": fid_info.get("name", ""), "strm": dst or ""})
                             continue
                     pending.append(tk)          # 文件还没找到，留着下次
                 elif ot and str(ot.get("status")) == "-1":
                     log(f"离线任务失败 {tk.get('title','')[:40]}")
+                    result["failed"] += 1
+                    _record({"status": "failed", "title": tk.get("title", ""),
+                             "ep": tk.get("ep"), "work": tk.get("work")})
                 else:
                     pending.append(tk)          # 还在下
             tasks = pending
 
         # ---- 2) 找缺集 ----
+        now = int(time.time())
+        gdef = int(((cfg.get("engine") or {}).get("interval_minutes") or 120))
         for f in cfg.get("follow") or []:
             wid = str(f.get("id") or "")
             name = f.get("name") or ""
             if not wid or not name:
                 continue
+            iv = int(f.get("interval_minutes") or gdef) * 60
+            last = int(f.get("last_check") or 0)
+            if not force and last and (now - last) < iv:
+                continue            # 还没到检查时间
+            f["last_check"] = now
             have, work = _have_episodes(meta_dir, wid)
             if work is None:
                 log(f"追番 {name}: 媒体库里找不到该作品，跳过")
@@ -457,6 +480,7 @@ def run(cfg, log=_log, jf_refresh=None):
         STATE["last_run"] = int(time.time())
         STATE["last_result"] = result
         cfg["tasks"] = tasks
+        cfg["history"] = hist
         log(f"引擎一轮结束 {result}，待收尾任务 {len(tasks)}")
         if result["done"] and jf_refresh:
             try:

@@ -86,27 +86,35 @@ def do_mirror():
         STATE["mirroring"] = False
 
 
-def scheduler_loop():
-    last_engine = 0
+def engine_loop():
+    """追番引擎调度：每 60 秒看一次，各追番按自己的检测频率到期才查"""
     while True:
+        time.sleep(60)
         try:
             cfg = C.load()
             eng = cfg.get("engine") or {}
-            if eng.get("enabled", True) and cfg.get("follow"):
-                iv = max(10, int(eng.get("interval_minutes") or 120)) * 60
-                if time.time() - last_engine >= iv:
-                    last_engine = time.time()
-                    jf = cfg.get("jellyfin") or {}
+            if not eng.get("enabled", True) or not (cfg.get("follow") or []):
+                continue
+            if engine.STATE["running"]:
+                continue
+            jf = cfg.get("jellyfin") or {}
 
-                    def _jf():
-                        if jf.get("url") and jf.get("api_key"):
-                            return jelly.refresh_all(jf["url"], jf["api_key"])
-                    cfg0 = C.load()
-                    r = engine.run(cfg0, log=log, jf_refresh=_jf)
-                    cfg2 = C.load()
-                    cfg2["tasks"] = cfg0.get("tasks") or cfg2.get("tasks") or []
-                    C.save(cfg2)
-                    log(f"定时引擎 {r}")
+            def _jf():
+                if jf.get("url") and jf.get("api_key"):
+                    return jelly.refresh_all(jf["url"], jf["api_key"])
+            cfg0 = C.load()
+            r = engine.run(cfg0, log=log, jf_refresh=_jf, force=False)
+            C.save(cfg0)
+            if r.get("queued") or r.get("done") or r.get("failed"):
+                log(f"定时引擎 {r}")
+        except Exception as e:                  # noqa: BLE001
+            log(f"engine_loop err {str(e)[:120]}")
+
+
+def scheduler_loop():
+    while True:
+        try:
+            cfg = C.load()
             hours = float(cfg.get("auto_refresh_hours") or 0)
             if hours > 0 and cfg["storage"]["115"]["cookies"] and cfg.get("public_base"):
                 time.sleep(hours * 3600)
@@ -249,6 +257,15 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, r)
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/downloads":
+                cfg = C.load()
+                hist = list(cfg.get("history") or [])
+                hist.reverse()
+                return self._send(200, {"ok": True, "tasks": cfg.get("tasks") or [],
+                                        "history": hist[:200],
+                                        "engine": {"running": engine.STATE["running"],
+                                                   "last_run": engine.STATE["last_run"],
+                                                   "last_result": engine.STATE["last_result"]}})
             if path == "/api/engine/status":
                 cfg = C.load()
                 return self._send(200, {"ok": True, "running": engine.STATE["running"],
@@ -476,10 +493,8 @@ class H(BaseHTTPRequestHandler):
                         return jelly.refresh_all(jf["url"], jf["api_key"])
                 def _bg():
                     cfg0 = C.load()
-                    r = engine.run(cfg0, log=log, jf_refresh=_jf)
-                    cfg2 = C.load()
-                    cfg2["tasks"] = cfg0.get("tasks") or cfg2.get("tasks") or []
-                    C.save(cfg2)
+                    r = engine.run(cfg0, log=log, jf_refresh=_jf, force=True)
+                    C.save(cfg0)
                     log(f"引擎返回 {r}")
                 threading.Thread(target=_bg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
@@ -567,6 +582,25 @@ class H(BaseHTTPRequestHandler):
                               "added": int(time.time())})
                 C.patch({"follow": f})
                 log(f"开始追番 {body.get('name') or wid} 渠道={chans}")
+                return self._send(200, {"ok": True, "follow": f})
+            if path == "/api/follow/update":
+                cfg = C.load()
+                f = cfg.get("follow") or []
+                it = next((x for x in f if str(x.get("id")) == str(body.get("id"))), None)
+                if not it:
+                    return self._send(200, {"ok": False, "error": "找不到追番"})
+                if "interval_minutes" in body:
+                    try:
+                        iv = int(body.get("interval_minutes") or 0)
+                    except Exception:
+                        iv = 0
+                    if iv > 0:
+                        it["interval_minutes"] = iv
+                    else:
+                        it.pop("interval_minutes", None)
+                if "channels" in body and isinstance(body.get("channels"), list):
+                    it["channels"] = body["channels"]
+                C.patch({"follow": f})
                 return self._send(200, {"ok": True, "follow": f})
             if path == "/api/follow/channel/add":
                 cfg = C.load()
@@ -737,6 +771,7 @@ def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
     threading.Thread(target=jelly_autosetup, daemon=True).start()
     threading.Thread(target=scheduler_loop, daemon=True).start()
+    threading.Thread(target=engine_loop, daemon=True).start()
     log(f"anifin 启动 → http://0.0.0.0:{port}")
     ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()
 

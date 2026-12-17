@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>追番盒</title>
+<title>Anifin</title>
 <style>
 :root{
   --bg:#0a0c12;--bg2:#101420;--card:#141927;--card2:#1a2032;--line:#232b3d;--fg:#e8ecf5;--muted:#8b95ab;
@@ -123,10 +123,11 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 </head>
 <body>
 <div class="top">
-  <span class="brand">追番盒</span>
+  <span class="brand">Anifin</span>
   <div class="tabs">
     <button data-p="home" class="on">媒体库</button>
     <button data-p="follow">追番</button>
+    <button data-p="downloads">下载</button>
     <button data-p="storage">存储</button>
     <button data-p="settings">设置</button>
     <button data-p="logs">日志</button>
@@ -292,7 +293,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
   <section id="pg-about" class="hidden">
     <h2 class="sec">关于</h2>
     <div class="card">
-      <div style="font-size:22px;font-weight:700">追番盒 <span class="tag">anifin</span></div>
+      <div style="font-size:22px;font-weight:700">Anifin</div>
       <p class="hint" style="margin:4px 0 12px">版本 1.0.0 · MIT License · 作者 zccrs</p>
       <p style="color:var(--muted);line-height:1.9;font-size:13px">
         懒猫微服上的追番 / 老剧自动化应用：自带番剧目录、媒体库首页与详情、追番引擎（蜜柑 / Nyaa → 115 离线 → strm）、
@@ -308,9 +309,23 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
     </div>
   </section>
 
+  <section id="pg-downloads" class="hidden">
+    <h2 class="sec">下载状态
+      <span class="spacer"></span>
+      <button class="btn ghost small" id="btnDlRefresh">刷新</button>
+      <button class="btn pri small" id="btnDlRun">立即检查更新</button>
+    </h2>
+    <div id="dlStatus" style="color:var(--muted);font-size:12px;margin-bottom:8px"></div>
+    <div id="dlTasks"></div>
+    <h2 class="sec">下载历史</h2>
+    <div id="dlHistory"></div>
+  </section>
+
   <section id="pg-logs" class="hidden">
-    <h2 class="sec">日志</h2>
+    <h2 class="sec">应用日志</h2>
     <pre class="log" id="logbox"></pre>
+    <h2 class="sec">下载引擎日志</h2>
+    <pre class="log" id="logbox2"></pre>
   </section>
 </main>
 
@@ -373,9 +388,10 @@ setTheme(localStorage.getItem('ca-theme') || (matchMedia('(prefers-color-scheme:
 $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');
 
 function go(page){ Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
-  ['home','detail','follow','storage','settings','logs','help','about'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
+  ['home','detail','follow','downloads','storage','settings','logs','help','about'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
   if(page==='storage') loadMounts();
   if(page==='follow'){ loadFollow(); loadEngine(); }
+  if(page==='downloads') loadDownloads();
   if(page==='settings') loadSettings();
   if(page==='logs') loadState();
 }
@@ -387,6 +403,11 @@ async function api(path,opt){ const r=await fetch(path,Object.assign({headers:{'
 async function loadState(){
   const d=await api('/api/state'); if(!d.ok) return; CFG=d.config;
   $('#logbox').textContent=(d.logs||[]).join('\n');
+  loadEngineLog();
+}
+async function loadEngineLog(){
+  const e=await api('/api/engine/status');
+  if($('#logbox2')) $('#logbox2').textContent=(e.log||[]).join('\n');
 }
 async function loadSettings(){
   const d=await api('/api/state'); CFG=d.config;
@@ -602,12 +623,23 @@ async function loadFollow(){
   const l=$('#followList'); l.innerHTML='';
   const f=CFG.follow||[];
   if(!f.length){ l.innerHTML='<div style="color:var(--muted);font-size:13px">还没有追番。去媒体库点击作品开始追番吧。</div>'; return; }
+  const gdef=(CFG.engine&&CFG.engine.interval_minutes)||120;
   f.forEach(it=>{
+    const iv=it.interval_minutes||gdef;
+    const last=it.last_check?new Date(it.last_check*1000).toLocaleString():'未检查';
     const row=document.createElement('div'); row.className='frow';
-    row.innerHTML=`<div class="ttl"><b>${it.name||it.id}</b><span>渠道：${(it.channels||[]).join(' / ')||'-'}</span></div>
-      <button class="btn ghost small" data-add="1">添加渠道</button>
+    row.innerHTML=`<div class="ttl"><b>${it.name||it.id}</b>
+      <span>版本/渠道：${(it.channels||[]).join(' / ')||'-'} ｜ 每 ${iv} 分钟检测 ｜ 上次：${last}</span></div>
+      <button class="btn ghost small" data-iv="1">改检测频率</button>
+      <button class="btn ghost small" data-add="1">添加版本</button>
       <button class="btn ghost small" data-rm="1">移除</button>`;
-    row.querySelector('[data-add]').onclick=()=>addChannelFlow(it);
+    row.querySelector('[data-iv]').onclick=async()=>{
+      const v=prompt('检测频率（分钟，留空=用全局 '+gdef+' 分钟）', it.interval_minutes||'');
+      if(v===null) return;
+      const r=await api('/api/follow/update',{method:'POST',body:JSON.stringify({id:it.id,interval_minutes:parseInt(v)||0})});
+      if(!r.ok) alert('失败：'+(r.error||'')); loadFollow();
+    };
+    row.querySelector('[data-add]').onclick=()=>openChannel(it.id, it.name||it.id);
     row.querySelector('[data-rm]').onclick=async()=>{ await api('/api/follow/remove',{method:'POST',body:JSON.stringify({id:it.id})}); loadFollow(); };
     l.appendChild(row);
   });
@@ -868,6 +900,37 @@ async function loadEngine(){
     ((d.tasks&&d.tasks.length)?(' · 待收尾 '+d.tasks.length+' 个'):'');
   $('#engineLog').textContent=(d.log||[]).join('\n');
 }
+async function loadDownloads(){
+  const d=await api('/api/downloads');
+  if(!d.ok) return;
+  const e=d.engine||{};
+  $('#dlStatus').textContent = (e.running?'⏳ 引擎运行中  ':'') +
+    (e.last_run?('上次检查 '+new Date(e.last_run*1000).toLocaleString()+' '):'尚未检查 ')+
+    (e.last_result?JSON.stringify(e.last_result):'');
+  const t=$('#dlTasks'); t.innerHTML='';
+  const tasks=d.tasks||[];
+  if(!tasks.length) t.innerHTML='<div style="color:var(--muted);font-size:13px">当前没有进行中的下载。</div>';
+  tasks.forEach(x=>{
+    const row=document.createElement('div'); row.className='frow';
+    row.innerHTML='<div class="ttl"><b>'+ (x.title||'') +'</b><span>EP '+(x.ep||'?')+' · 加入 '+new Date((x.added||0)*1000).toLocaleString()+' · 115 离线下载中</span></div>';
+    t.appendChild(row);
+  });
+  const h=$('#dlHistory'); h.innerHTML='';
+  const hist=d.history||[];
+  if(!hist.length) h.innerHTML='<div style="color:var(--muted);font-size:13px">还没有下载记录。</div>';
+  hist.forEach(x=>{
+    const ok=x.status==='done';
+    const row=document.createElement('div'); row.className='frow';
+    row.innerHTML='<div class="ttl"><b>'+(ok?'✅ ':'❌ ')+(x.title||'')+'</b><span>'+
+      (x.work_name?x.work_name+' · ':'')+'EP '+(x.ep||'?')+' · '+new Date((x.at||0)*1000).toLocaleString()+
+      (x.name?' · '+x.name:'')+'</span></div>';
+    h.appendChild(row);
+  });
+}
+$('#btnDlRefresh').onclick=()=>loadDownloads();
+$('#btnDlRun').onclick=async()=>{ const r=await api('/api/engine/run',{method:'POST',body:'{}'});
+  $('#dlStatus').textContent = r.ok?'⏳ 已启动检查…':('失败：'+(r.error||'')); setTimeout(loadDownloads, 3000); };
+
 (async()=>{ await loadState(); await loadLibrary(); })();
 </script>
 </body>
