@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, strmgen, jelly, bgm, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine
+import v115, strmgen, jelly, bgm, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -153,13 +153,15 @@ class H(BaseHTTPRequestHandler):
         try:
             if path.startswith("/v/"):
                 return proxy.handle_request(self, path[3:])
+            if path.startswith("/jellyfin"):
+                return jfproxy.proxy(self)
             if path in ("/", "/index.html"):
                 html = open(os.path.join(HERE, "static", "index.html"), "rb").read()
                 return self._send(200, html, "text/html; charset=utf-8")
             if path == "/api/state":
                 cfg = C.load()
                 dom = os.environ.get("LAZYCAT_APP_DOMAIN", "")
-                jfweb = ("https://jf-" + dom + "/") if dom and os.environ.get("CHASEANIME_JELLYFIN_HINT") else ""
+                jfweb = ("https://" + dom + "/jellyfin/") if dom and os.environ.get("CHASEANIME_JELLYFIN_HINT") else ""
                 return self._send(200, {"ok": True, "config": mask(cfg), "state": STATE,
                                         "logs": LOGS[-40:], "cwd": os.getcwd(), "jellyfin_web": jfweb,
                                         "jellyfin_admin": (cfg.get("jellyfin") or {}).get("admin_user") or "",
@@ -424,6 +426,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         p = urllib.parse.urlparse(self.path)
         path = p.path
+        if path.startswith("/jellyfin"):
+            return jfproxy.proxy(self)
         body = self._json_body()
         try:
             if path == "/api/config":
@@ -634,36 +638,79 @@ class H(BaseHTTPRequestHandler):
             log(f"POST {path} err {e}")
             self._send(500, {"ok": False, "error": str(e)[:200]})
 
+    def do_HEAD(self):
+        if self.path.startswith("/jellyfin"):
+            return jfproxy.proxy(self)
+        self.send_error(404)
+
+    def do_PUT(self):
+        if self.path.startswith("/jellyfin"):
+            return jfproxy.proxy(self)
+        self.send_error(404)
+
+    def do_DELETE(self):
+        if self.path.startswith("/jellyfin"):
+            return jfproxy.proxy(self)
+        self.send_error(404)
+
     def log_message(self, *a):
         pass
 
 
+def _wait_jellyfin(url, timeout=300):
+    """等 Jellyfin 某地址可用"""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            return jelly.public_info(url)
+        except Exception:
+            time.sleep(4)
+    return None
+
+
 def jelly_autosetup():
-    """全托管内嵌 Jellyfin：自动完成初始化（语言地区/管理员）+ 建媒体库"""
+    """全托管内嵌 Jellyfin：自动初始化（向导/管理员/BaseUrl=/jellyfin/媒体库）"""
     hint = os.environ.get("CHASEANIME_JELLYFIN_HINT", "").strip()
     if not hint:
         return
-    for _ in range(60):
+    hint = hint.rstrip("/")
+
+    # 1) 首次启动向导
+    info = _wait_jellyfin(hint)
+    if info is not None and not info.get("StartupWizardCompleted"):
+        cfg = C.load()
+        jf = cfg.get("jellyfin") or {}
+        admin = jf.get("admin_user") or "anifin"
+        pwd = jf.get("admin_password") or secrets.token_urlsafe(9)
         try:
-            info = jelly.public_info(hint)
-        except Exception:
-            time.sleep(5)
-            continue
-        if not info.get("StartupWizardCompleted"):
-            cfg = C.load()
-            jf = cfg.get("jellyfin") or {}
-            admin = jf.get("admin_user") or "anifin"
-            pwd = jf.get("admin_password") or secrets.token_urlsafe(9)
-            try:
-                r = jelly.setup_wizard(hint, ui_culture="zh-CN", country="CN", language="zh",
-                                       admin_name=admin, admin_password=pwd)
-                C.patch({"jellyfin": {"admin_user": admin, "admin_password": pwd}})
-                log(f"内嵌 Jellyfin 初始化完成 管理员={admin} 结果={r}")
-            except Exception as e:              # noqa: BLE001
-                log(f"内嵌 Jellyfin 初始化失败 {str(e)[:120]}")
-                time.sleep(5)
-                continue
-        break
+            r = jelly.setup_wizard(hint, ui_culture="zh-CN", country="CN", language="zh",
+                                   admin_name=admin, admin_password=pwd)
+            C.patch({"jellyfin": {"admin_user": admin, "admin_password": pwd}})
+            log(f"内嵌 Jellyfin 初始化完成 管理员={admin} 结果={r}")
+        except Exception as e:                  # noqa: BLE001
+            log(f"内嵌 Jellyfin 初始化失败 {str(e)[:120]}")
+
+    # 2) BaseUrl 设为 /jellyfin（用主域名的 /jellyfin 路径访问，不再用前缀域名）
+    cfg = C.load()
+    jf = cfg.get("jellyfin") or {}
+    key = jf.get("api_key") or ""
+    url = (jf.get("url") or hint).rstrip("/")
+    if not url.endswith("/jellyfin"):
+        try:
+            r = jelly.set_base_url(hint, key, "/jellyfin")
+            log(f"设置 Jellyfin BaseUrl=/jellyfin → {r}")
+            if r.get("changed"):
+                jelly.restart(hint, key)
+                time.sleep(6)
+        except Exception as e:                  # noqa: BLE001
+            log(f"设 BaseUrl 失败 {str(e)[:100]}")
+        if _wait_jellyfin(hint + "/jellyfin", timeout=240) is not None:
+            C.patch({"jellyfin": {"url": hint + "/jellyfin"}})
+            log("内嵌 Jellyfin 已切到 /jellyfin 路径")
+        else:
+            log("内嵌 Jellyfin /jellyfin 路径未就绪，保持直连地址")
+
+    # 3) 建媒体库
     try:
         cfg = C.load()
         jf = cfg.get("jellyfin") or {}

@@ -240,11 +240,6 @@ def step_write_manifest(temp_dir, result):
         },
     }
     if FULL:
-        manifest["application"]["upstreams"] = [{
-            "location": "/",
-            "domain_prefix": "jf",
-            "backend": f"http://jellyfin.{PACKAGE}.lzcapp:8096",
-        }]
         manifest["services"]["jellyfin"] = {
             "image": "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2",
             "environment": ["TZ=Asia/Shanghai"],

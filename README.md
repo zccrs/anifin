@@ -23,7 +23,7 @@
 - **标准版** `cloud.lazycat.app.chaseanime`：只装追番管家，Jellyfin 用你已有的（在设置里填地址 + API Key）。
 - **全托管版** `cloud.lazycat.app.chaseanimefull`：同一 LPK 里多带一个 Jellyfin（镜像用社区现成的 `registry.lazycat.cloud/zccrs/jellyfin/jellyfin:...`），
   应用会自动发现它（`CHASEANIME_JELLYFIN_HINT`）并从它的库自动创建/读取 API Key，装完即用；
-  入口：主域名 `chaseanimefull`，Jellyfin 用前缀域名 `jf-<subdomain>`（`upstreams.domain_prefix`）。
+  入口：同一域名下的 `/jellyfin/` 路径（应用内置反代 /jellyfin → jellyfin:8096，含 WebSocket），Jellyfin 的 BaseUrl 自动设为 /jellyfin；首次启动自动走完向导（zh-CN/CN、管理员 anifin）并建好 4 个媒体库。
   打包：`CHASEANIME_VARIANT=full python3 build_lpk.py`。
 
 ## 运行

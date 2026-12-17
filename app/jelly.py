@@ -181,3 +181,24 @@ def book_library(url, token, name, path, collection_type="tvshows"):
                                "paths": path, "refreshLibrary": "true"})
     c, _ = _req(base + "/Library/VirtualFolders?" + q, token, method="POST", body={})
     return {"ok": c in (200, 204), "code": c}
+
+
+def set_base_url(url, token, base_path="/jellyfin"):
+    base = url.rstrip("/")
+    c, cfg = _req(f"{base}/System/Configuration/network", token)
+    if not isinstance(cfg, dict):
+        return {"ok": False, "error": "读不到网络配置"}
+    if (cfg.get("BaseUrl") or "").rstrip("/") == base_path.rstrip("/"):
+        return {"ok": True, "changed": False}
+    cfg["BaseUrl"] = base_path
+    c2, _ = _req(f"{base}/System/Configuration/network", token, method="POST", body=cfg)
+    return {"ok": c2 in (200, 204), "changed": True, "code": c2}
+
+
+def restart(url, token):
+    base = url.rstrip("/")
+    try:
+        c, _ = _req(base + "/System/Restart", token, method="POST", body={})
+        return {"ok": c in (200, 204), "code": c}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": str(e)[:100]}
