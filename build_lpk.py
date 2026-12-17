@@ -269,17 +269,17 @@ def step_write_package_yml(temp_dir):
     pkg = {
         "package": PACKAGE,
         "version": VERSION,
-        "name": "追番管家（全托管）" if FULL else "追番管家",
+        "name": "anif（全托管）" if FULL else "anif",
         "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成",
         "author": "zccrs",
         "license": "MIT",
         "homepage": "https://lazycat.cloud/",
         "min_os_version": "1.5.0",
         "locales": {
-            "zh": {"name": "追番管家", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
-            "zh-CN": {"name": "追番管家", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
-            "en": {"name": "ChaseAnime", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
-            "en-US": {"name": "ChaseAnime", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
+            "zh": {"name": "anif（全托管）" if FULL else "anif", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "zh-CN": {"name": "anif（全托管）" if FULL else "anif", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "en": {"name": "anif", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
+            "en-US": {"name": "anif", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
         },
         "permissions": {
             "required": ["net.internet", "document.private"],
