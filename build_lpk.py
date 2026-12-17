@@ -188,6 +188,53 @@ def step_make_oci_layout(temp_dir, image_tar_path, info):
     return {"image_id": f"sha256:{info['config_digest']}", "layers": [d["digest"] for d in layer_descs]}
 
 
+NGINX_CONF_TMPL = """map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 80;
+    server_name _;
+    client_max_body_size 0;
+
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+
+    location /jellyfin/ {
+        proxy_pass http://jellyfin.{pkg}.lzcapp:8096;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        proxy_pass http://chaseanime.{pkg}.lzcapp:8787;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+"""
+
+
+def step_prepare_content():
+    """full 变体：写 nginx 配置到 content 目录（挂载到 /lzcapp/pkg/content）"""
+    nginx_conf = CONTENT_DIR / "nginx.conf"
+    if FULL:
+        nginx_conf.write_text(NGINX_CONF_TMPL.replace("{pkg}", PACKAGE))
+        print("  wrote content/nginx.conf")
+    elif nginx_conf.exists():
+        nginx_conf.unlink()
+
+
 def step_content_tar_gz(temp_dir):
     """Create content.tar.gz from the content directory."""
     print("\n[4] Packaging content...")
@@ -226,7 +273,8 @@ def step_write_manifest(temp_dir, result):
             "subdomain": sub,
             "multi_instance": False,
             "gpu_accel": FULL,
-            "routes": [f"/=http://chaseanime.{PACKAGE}.lzcapp:8787/"],
+            "routes": [(f"/=http://nginx.{PACKAGE}.lzcapp:80/" if FULL
+                        else f"/=http://chaseanime.{PACKAGE}.lzcapp:8787/")],
         },
         "services": {
             "chaseanime": {
@@ -240,6 +288,11 @@ def step_write_manifest(temp_dir, result):
         },
     }
     if FULL:
+        manifest["services"]["nginx"] = {
+            "image": "registry.lazycat.cloud/nginx:1.27.3",
+            "environment": ["TZ=Asia/Shanghai"],
+            "binds": ["/lzcapp/pkg/content/nginx.conf:/etc/nginx/conf.d/default.conf"],
+        }
         manifest["services"]["jellyfin"] = {
             "image": "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2",
             "environment": ["TZ=Asia/Shanghai"],
@@ -325,6 +378,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="lpk-") as tmp:
             td = Path(tmp)
             result = step_make_oci_layout(td, image_tar, info)
+            step_prepare_content()
             step_content_tar_gz(td)
             import shutil as _sh
             _sh.copyfile(WORKSPACE / "icon.png", td / "icon.png")
