@@ -332,15 +332,15 @@ def step_write_package_yml(temp_dir):
     pkg = {
         "package": PACKAGE,
         "version": VERSION,
-        "name": "anifin",
+        "name": "追番",
         "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成",
         "author": "zccrs",
         "license": "MIT",
         "homepage": "https://lazycat.cloud/",
         "min_os_version": "1.5.0",
         "locales": {
-            "zh": {"name": "anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
-            "zh-CN": {"name": "anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "zh": {"name": "追番", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "zh-CN": {"name": "追番", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
             "en": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
             "en-US": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
         },
