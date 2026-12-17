@@ -22,16 +22,21 @@ def masked(m):
 
 
 def _fill(m):
-    """挂载没带凭据时，回落到设置页已登录的全局账号（115/夸克）"""
+    """挂载没带凭据（或带了掩码串 ***已配置***）时，回落到全局账号（115/夸克）"""
     m = dict(m)
     st = (C.load().get("storage") or {})
-    if m.get("type") == "115" and not m.get("cookies"):
+    MASK = "***已配置***"
+
+    def _empty(v):
+        return v in (None, "", MASK)
+
+    if m.get("type") == "115" and _empty(m.get("cookies")):
         m["cookies"] = (st.get("115") or {}).get("cookies") or ""
     if m.get("type") == "quark":
         q = st.get("quark") or {}
-        if not m.get("access_token"):
+        if _empty(m.get("access_token")):
             m["access_token"] = q.get("access_token") or ""
-        if not m.get("device_id"):
+        if _empty(m.get("device_id")):
             m["device_id"] = q.get("device_id") or ""
     return m
 

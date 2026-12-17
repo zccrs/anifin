@@ -33,7 +33,7 @@ def libraries(url, token, user_id=""):
         else:
             c, d = _req(base + "/Library/VirtualFolders", token)
         arr = d.get("Items") if isinstance(d, dict) else (d or [])
-        return {"ok": True, "items": [{"Name": x.get("Name"), "Id": x.get("Id")}
+        return {"ok": True, "items": [{"Name": x.get("Name"), "Id": x.get("Id") or x.get("ItemId")}
                                       for x in (arr or []) if isinstance(x, dict)]}
     except Exception as e:                          # noqa: BLE001
         return {"ok": False, "error": str(e)[:120]}

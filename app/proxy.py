@@ -1,5 +1,5 @@
 """取流代理：/v/115/{fid}/{name} —— 解析直链并按 115 能接受的 UA 转发，支持 Range。"""
-import http.server, socketserver, threading, urllib.request, urllib.parse, sys, os
+import http.server, json, socketserver, threading, urllib.request, urllib.parse, sys, os
 
 sys.path.insert(0, os.path.dirname(__file__))
 import config as C
@@ -59,6 +59,18 @@ def open_stream_quark(cfg, fid, rng=None):
     return r, ua
 
 
+def _jerr(handler, code, msg=""):
+    body = json.dumps({"ok": False, "error": msg}).encode()
+    try:
+        handler.send_response(code)
+        handler.send_header("Content-Type", "application/json; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+    except Exception:                               # noqa: BLE001
+        pass
+
+
 def _safe_hdr(v):
     try:
         v.encode("latin-1")
@@ -71,10 +83,10 @@ def handle_request(handler, path):
     """/v/115/<fid>/<name>"""
     parts = path.split("/")
     if len(parts) < 3:
-        handler.send_error(400); return
+        _jerr(handler, 400, "路径应为 /v/<115|quark>/<fid>/<文件名>"); return
     kind, fid = parts[0], parts[1]
     if kind not in ("115", "quark"):
-        handler.send_error(404); return
+        _jerr(handler, 404, "未知取流类型"); return
     cfg = C.load()
     rng = handler.headers.get("Range")
     try:
@@ -83,10 +95,10 @@ def handle_request(handler, path):
         else:
             cookies = cfg["storage"]["115"]["cookies"]
             if not cookies:
-                handler.send_error(503, "115 not configured"); return
+                _jerr(handler, 503, "115 未登录"); return
             r, ua = open_stream(cookies, fid, rng)
     except Exception as e:                          # noqa: BLE001
-        handler.send_error(502, str(e)[:60]); return
+        _jerr(handler, 502, str(e)[:160]); return
     try:
         handler.send_response(r.status)
         for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):

@@ -494,10 +494,10 @@ $('#btnSaveSettings').onclick=async()=>{
 async function loadJfUsers(){
   const box=$('#jfUsers'); box.innerHTML='';
   const d=await api('/api/jellyfin/users');
-  if(!d.ok){ box.innerHTML='<span style="color:var(--muted);font-size:12px">'+(d.error||'加载失败')+'</span>'; return; }
+  if(!d.ok){ box.innerHTML='<span style="color:var(--muted);font-size:12px">'+esc(d.error||'加载失败')+'</span>'; return; }
   (d.users||[]).forEach(u=>{
     const row=document.createElement('div'); row.className='mrowitem';
-    row.innerHTML='<span style="flex:1">'+u.name+(u.admin?' <span class="tag">管理员</span>':'')+'</span>';
+    row.innerHTML='<span style="flex:1">'+esc(u.name)+(u.admin?' <span class="tag">管理员</span>':'')+'</span>';
     const b=document.createElement('button'); b.className='btn ghost small'; b.textContent='删除';
     b.onclick=async()=>{ if(!confirm('删除用户 '+u.name+' ?')) return;
       const r=await api('/api/jellyfin/users/delete',{method:'POST',body:JSON.stringify({id:u.id,name:u.name})});
@@ -553,6 +553,7 @@ function renderChips(){
     b.onclick=()=>{LIB=k;renderChips();renderGrid();}; el.appendChild(b);
   });
 }
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function posterUrl(w){ return '/api/img?path='+encodeURIComponent(w.path+'/poster.jpg'); }
 function renderGrid(){
   const list=WORKS.filter(w=>LIB==='ALL'||w.library===LIB);
@@ -564,7 +565,7 @@ function renderGrid(){
     $('#heroBg').style.background = hero.has_fanart ? $('#heroBg').style.background
       : 'linear-gradient(135deg,color-mix(in srgb,var(--pri) 45%,transparent),color-mix(in srgb,var(--pri2) 45%,transparent))';
     $('#heroTitle').textContent=hero.title||'';
-    $('#heroMeta').innerHTML=(hero.year?hero.year+' · ':'')+(hero.rating?'<span class="badge-rating">★ '+hero.rating+'</span>':'')+(hero.episodes?' · '+hero.episodes+' 集':'')+(hero.quality&&hero.quality.length?' · '+hero.quality.join(' / '):'');
+    $('#heroMeta').innerHTML=(hero.year?hero.year+' · ':'')+(hero.rating?'<span class="badge-rating">★ '+esc(hero.rating)+'</span>':'')+(hero.episodes?' · '+hero.episodes+' 集':'')+(hero.quality&&hero.quality.length?' · '+esc(hero.quality.join(' / ')):'');
     $('#heroPlot').textContent=hero.plot||'';
     $('#heroDetail').onclick=()=>openDetail(hero.id);
     $('#heroFollow').onclick=()=>openChannel(hero.id,hero.title);
@@ -573,10 +574,10 @@ function renderGrid(){
     const c=document.createElement('div'); c.className='card';
     const ph = w.has_poster
       ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
-      : `<div class="ph"><b>${(w.title||'?').slice(0,1)}</b><span>${(w.title||'').slice(0,18)}</span></div>`;
+      : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
     c.innerHTML=`<div class="poster">${ph}
-      ${w.rating?`<span class="badge-rating r">★ ${w.rating}</span>`:''}</div>
-      <div class="info"><div class="t">${w.title}</div><div class="s">${w.year||''} · ${w.episodes||0} 集${w.quality&&w.quality.length?' · '+w.quality[0]:''}${w.local===false?' · 目录':''}</div></div>`;
+      ${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
+      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.year||'')} · ${w.episodes||0} 集${w.quality&&w.quality.length?' · '+esc(w.quality[0]):''}${w.local===false?' · 目录':''}</div></div>`;
     c.dataset.plot=w.plot||'';
     c.onclick=()=>openDetail(w.id);
     c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
@@ -597,24 +598,25 @@ async function openDetail(id){
   const d=await api('/api/work?id='+encodeURIComponent(id));
   if(!d.ok){ $('#dTitle').textContent='加载失败：'+(d.error||''); return; }
   const w=d.work; CUR=w;
-  if(w.has_poster){ $('#dPoster').style.display=''; $('#dPoster').src=posterUrl(w); }
+  const bp0=$('#dPoster').parentElement;
+  if(w.has_poster){ const old=bp0.querySelector('.ph'); if(old) old.remove();
+    $('#dPoster').style.display=''; $('#dPoster').src=posterUrl(w); }
   else { $('#dPoster').style.display='none';
-    const bp=$('#dPoster').parentElement;
-    let ph=bp.querySelector('.ph'); if(!ph){ ph=document.createElement('div'); ph.className='ph'; bp.appendChild(ph); }
-    ph.innerHTML='<b>'+((w.title||'?').slice(0,1))+'</b><span>'+((w.title||'').slice(0,20))+'</span>'; }
+    let ph=bp0.querySelector('.ph'); if(!ph){ ph=document.createElement('div'); ph.className='ph'; bp0.appendChild(ph); }
+    ph.innerHTML='<b>'+esc((w.title||'?').slice(0,1))+'</b><span>'+esc((w.title||'').slice(0,20))+'</span>'; }
   $('#dTitle').textContent=w.title;
-  $('#dMeta').innerHTML=(w.year?w.year+' · ':'')+(w.rating?`<span class="badge-rating">★ ${w.rating}</span>`:'')+
-    (w.episodes?' · '+w.episodes+' 集':'')+(w.genres&&w.genres.length?' · '+w.genres.join(' / '):'');
-  $('#dTags').innerHTML=(w.quality||[]).map(q=>`<span class="tag">${q}</span>`).join('')+
-    (w.groups||[]).slice(0,8).map(g=>`<span class="tag">${g}</span>`).join('');
+  $('#dMeta').innerHTML=(w.year?esc(w.year)+' · ':'')+(w.rating?`<span class="badge-rating">★ ${esc(w.rating)}</span>`:'')+
+    (w.episodes?' · '+w.episodes+' 集':'')+(w.genres&&w.genres.length?' · '+esc(w.genres.join(' / ')):'');
+  $('#dTags').innerHTML=(w.quality||[]).map(q=>`<span class="tag">${esc(q)}</span>`).join('')+
+    (w.groups||[]).slice(0,8).map(g=>`<span class="tag">${esc(g)}</span>`).join('');
   $('#dPlot').textContent=w.plot||'暂无简介';
   const ac=$('#dActors'); ac.innerHTML='';
   (w.actors||[]).forEach(a=>{ const el=document.createElement('div'); el.className='actor';
-    el.innerHTML=`<div class="av">${(a.name||'?').slice(0,1)}</div><div class="n">${a.name}</div><div class="rr">${a.role||''}</div>`; ac.appendChild(el); });
+    el.innerHTML=`<div class="av">${esc((a.name||'?').slice(0,1))}</div><div class="n">${esc(a.name)}</div><div class="rr">${esc(a.role||'')}</div>`; ac.appendChild(el); });
   if(!(w.actors||[]).length) ac.innerHTML='<span style="color:var(--muted);font-size:12px">暂无演员信息</span>';
   $('#dInfo').innerHTML=`
-    <div class="field"><label>画质</label><div>${(w.quality||[]).join(' / ')||'-'}</div></div>
-    <div class="field"><label>字幕组</label><div>${(w.groups||[]).join(' / ')||'-'}</div></div>
+    <div class="field"><label>画质</label><div>${esc((w.quality||[]).join(' / '))||'-'}</div></div>
+    <div class="field"><label>字幕组</label><div>${esc((w.groups||[]).join(' / '))||'-'}</div></div>
     <div class="field"><label>季 / 集</label><div>${(w.seasons||[]).length} 季 · ${w.episodes||0} 集</div></div>
     <div class="field"><label>最近更新</label><div>${w.updated?new Date(w.updated*1000).toLocaleString():'-'}</div></div>
     <div class="field"><label>TMDB</label><div>${w.tmdb?('tmdb-'+w.tmdb):'-'}</div></div>
@@ -623,12 +625,13 @@ async function openDetail(id){
   (w.seasons||[]).forEach(s=>{
     const h=document.createElement('div'); h.style.cssText='color:var(--muted);font-size:12px;margin:12px 0 6px'; h.textContent='第 '+s.season+' 季';
     de.appendChild(h);
-    (s.episodes||[]).forEach(e=>{
+    const eps = s.episodes || (s.eps||[]).map(x=>Array.isArray(x)?{ep:x[0],name:x[1]||''}:{ep:x.ep,name:x.name||''});
+    eps.forEach(e=>{
       const el=document.createElement('div'); el.className='ep'; el.dataset.season=s.season; el.dataset.ep=e.ep;
       el.innerHTML=`<div class="h"><div class="num">E${String(e.ep).padStart(2,'0')}</div>
-        <div class="ttl">${e.name||''}</div><div class="date">${e.aired||''}</div>
-        <div class="tagline">${(e.groups||[]).map(g=>`<span class="tag">${g}</span>`).join('')}</div></div>
-        <div class="plot">${(e.plot||'暂无简介').replace(/</g,'&lt;')}</div>`;
+        <div class="ttl">${esc(e.name||'')}</div><div class="date">${esc(e.aired||'')}</div>
+        <div class="tagline">${(e.groups||[]).map(g=>`<span class="tag">${esc(g)}</span>`).join('')}</div></div>
+        <div class="plot">${esc(e.plot||'暂无简介')}</div>`;
       el.querySelector('.h').onclick=()=>el.classList.toggle('open');
       de.appendChild(el);
     });
@@ -654,31 +657,33 @@ async function loadSkip(wid){
 }
 function renderDetailChannels(){
   const f=((CFG&&CFG.follow)||[]).find(x=>String(x.id)===String(CUR&&CUR.id));
-  const el=$('#dChannels'); el.innerHTML = f&&f.channels&&f.channels.length ? '追番渠道：'+f.channels.map(c=>`<span class="tag">${c}</span>`).join('') : '';
+  const el=$('#dChannels'); el.innerHTML = f&&f.channels&&f.channels.length ? '追番渠道：'+f.channels.map(c=>`<span class="tag">${esc(c)}</span>`).join('') : '';
 }
 $('#dFollow').onclick=()=>CUR&&openChannel(CUR.id,CUR.title);
 $('#dAddChannel').onclick=()=>CUR&&openChannel(CUR.id,CUR.title);
 $('#btnBack').onclick=()=>go('home');
 
 async function openChannel(id,name){
-  CH={workId:id,workName:name,selected:[]};
+  const ex=((CFG&&CFG.follow)||[]).find(x=>String(x.id)===String(id));
+  CH={workId:id,workName:name,selected:(ex&&ex.channels)?ex.channels.slice():[]};
   $('#chTitle').textContent='追番 · '+(name||'');
   const d=await api('/api/channels');
   const body=$('#chBody'); body.innerHTML='';
   (d.channels||[]).forEach(c=>{
     const el=document.createElement('label'); el.className='opt';
-    el.innerHTML=`<input type="checkbox" ${c.recommended?'checked':''} value="${c.id}" style="width:auto"/>
-      <div><div class="o-t">${c.name} ${c.recommended?'<span class="tag">推荐</span>':''} ${c.available?'':'<span class="tag">未登录</span>'}</div>
-      <div class="o-s">${c.note||''}</div></div>`;
-    el.querySelector('input').onchange=(ev)=>{ if(ev.target.checked) CH.selected.push(c.id); else CH.selected=CH.selected.filter(x=>x!==c.id); };
-    if(c.recommended) CH.selected.push(c.id);
+    const checked = CH.selected.includes(c.id) || (c.recommended && !CH.selected.length);
+    el.innerHTML=`<input type="checkbox" ${checked?'checked':''} value="${esc(c.id)}" style="width:auto"/>
+      <div><div class="o-t">${esc(c.name)} ${c.recommended?'<span class="tag">推荐</span>':''} ${c.available?'':'<span class="tag">未登录</span>'}</div>
+      <div class="o-s">${esc(c.note||'')}</div></div>`;
+    el.querySelector('input').onchange=(ev)=>{ if(ev.target.checked){ if(!CH.selected.includes(c.id)) CH.selected.push(c.id); } else CH.selected=CH.selected.filter(x=>x!==c.id); };
+    if(checked && !CH.selected.includes(c.id)) CH.selected.push(c.id);
     body.appendChild(el);
   });
   $('#chModal').classList.remove('hidden');
 }
 $('#chClose').onclick=()=>$('#chModal').classList.add('hidden');
 $('#chOk').onclick=async()=>{
-  if(!CH.selected.length) CH.selected=['bilibili'];
+  if(!CH.selected.length){ alert('请至少选择一个渠道'); return; }
   const r=await api('/api/follow/start',{method:'POST',body:JSON.stringify({id:CH.workId,name:CH.workName,channels:CH.selected})});
   if(r.ok){ $('#chModal').classList.add('hidden'); await loadFollow(); alert('已开始追番：'+CH.workName+'\n渠道：'+CH.selected.join(', ')); }
   else alert('失败：'+(r.error||''));
@@ -693,8 +698,8 @@ async function loadFollow(){
     const iv=it.interval_minutes||gdef;
     const last=it.last_check?new Date(it.last_check*1000).toLocaleString():'未检查';
     const row=document.createElement('div'); row.className='frow';
-    row.innerHTML=`<div class="ttl"><b>${it.name||it.id}</b>
-      <span>版本/渠道：${(it.channels||[]).join(' / ')||'-'} ｜ 每 ${iv} 分钟检测 ｜ 上次：${last}</span></div>
+    row.innerHTML=`<div class="ttl"><b>${esc(it.name||it.id)}</b>
+      <span>版本/渠道：${esc((it.channels||[]).join(' / '))||'-'} ｜ 每 ${iv} 分钟检测 ｜ 上次：${last}</span></div>
       <button class="btn ghost small" data-iv="1">改检测频率</button>
       <button class="btn ghost small" data-add="1">添加版本</button>
       <button class="btn ghost small" data-rm="1">移除</button>`;
@@ -726,8 +731,8 @@ async function loadMounts(){
   if(!ms.length){ l.innerHTML='<div style="color:var(--muted);font-size:13px">还没有挂载，点右上角「添加挂载」。</div>'; }
   ms.forEach(m=>{
     const row=document.createElement('div'); row.className='mrow2';
-    row.innerHTML=`<div class="meta"><b>${m.name} <span class="tag">${(d.types||{})[m.type]||m.type}</span></b>
-      <span>根目录 ${m.root||'-'}</span></div>
+    row.innerHTML=`<div class="meta"><b>${esc(m.name)} <span class="tag">${esc((d.types||{})[m.type]||m.type)}</span></b>
+      <span>根目录 ${esc(m.root||'-')}</span></div>
       <button class="btn ghost small" data-mirror="1">镜像…</button>
       <button class="btn ghost small" data-test="1">测试</button>
       <button class="btn ghost small" data-del="1">删除</button>`;
@@ -737,10 +742,10 @@ async function loadMounts(){
     l.appendChild(row);
   });
 }
-function mkNode(mid, name, path){
+function mkNode(mid, name, path, tag){
   const n=document.createElement('div'); n.className='tnode';
   const lab=document.createElement('div'); lab.className='lab';
-  lab.innerHTML='📁 <span>'+name+'</span>';
+  lab.innerHTML='📁 <span>'+esc(name)+'</span>'+(tag?' <span class="tag">'+esc(tag)+'</span>':'');
   const kids=document.createElement('div'); kids.className='kids';
   n.appendChild(lab); n.appendChild(kids);
   lab.onclick=async(ev)=>{ ev.stopPropagation();
@@ -750,7 +755,7 @@ function mkNode(mid, name, path){
     kids.innerHTML='<span style="color:var(--muted);font-size:12px">加载中…</span>';
     const sub=await api('/api/mount/tree?id='+encodeURIComponent(mid)+'&path='+encodeURIComponent(path));
     kids.innerHTML='';
-    if(!sub.ok){ kids.innerHTML='<div class="err">'+(sub.error||'')+'</div>'; return; }
+    if(!sub.ok){ kids.innerHTML='<div class="err">'+esc(sub.error||'')+'</div>'; return; }
     const items=sub.items||[];
     if(!items.length){ kids.innerHTML='<div style="color:var(--muted);font-size:12px">（空目录）</div>'; return; }
     items.forEach(it=> kids.appendChild(mkNode(mid, it.name||it.id, it.id)));
@@ -765,7 +770,7 @@ async function loadStorageTree(){
   if(!ms.length){ t.innerHTML='<div style="color:var(--muted);font-size:13px">还没有挂载，去「设置 → 存储挂载」添加。</div>'; return; }
   ms.forEach(m=>{
     const tag=((d.types||{})[m.type])||m.type;
-    t.appendChild(mkNode(m.id, m.name+' <span class="tag">'+tag+'</span>', ''));
+    t.appendChild(mkNode(m.id, m.name, '', tag));
   });
 }
 
@@ -780,11 +785,11 @@ async function mmTree(path){
   const t=$('#mmTree'); t.innerHTML='加载中…';
   const d=await api('/api/mount/tree?id='+encodeURIComponent(MM.id)+'&path='+encodeURIComponent(path||''));
   t.innerHTML='';
-  if(!d.ok){ t.innerHTML='<span class="err">'+(d.error||'')+'</span>'; return; }
+  if(!d.ok){ t.innerHTML='<span class="err">'+esc(d.error||'')+'</span>'; return; }
   if(!(d.items||[]).length){ t.innerHTML='<span style="color:var(--muted)">（空目录）</span>'; }
   (d.items||[]).forEach(it=>{
     const n=document.createElement('div'); n.className='tnode';
-    n.innerHTML='<div class="lab">📁 <span>'+it.name+'</span></div><div class="kids"></div>';
+    n.innerHTML='<div class="lab">📁 <span>'+esc(it.name)+'</span></div><div class="kids"></div>';
     n.querySelector('.lab').onclick=async(ev)=>{ ev.stopPropagation(); MM.path=it.id; MM.name=it.name;
       $('#mmSel').textContent='已选：'+it.name;
       if(n.classList.contains('open')){ n.classList.remove('open'); return; }
@@ -793,7 +798,7 @@ async function mmTree(path){
       if(kids.dataset.loaded) return; kids.dataset.loaded='1';
       const sub=await api('/api/mount/tree?id='+encodeURIComponent(MM.id)+'&path='+encodeURIComponent(it.id));
       (sub.items||[]).forEach(x=>{ const e=document.createElement('div'); e.className='tnode';
-        e.innerHTML='<div class="lab">📁 '+x.name+'</div>';
+        e.innerHTML='<div class="lab">📁 '+esc(x.name)+'</div>';
         e.querySelector('.lab').onclick=(ev2)=>{ ev2.stopPropagation(); MM.path=x.id; MM.name=x.name; $('#mmSel').textContent='已选：'+x.name; };
         kids.appendChild(e); });
     };
@@ -974,7 +979,7 @@ async function loadFs(){
   const d=await api('/api/fs?path='+encodeURIComponent(FS.cur));
   $('#fsPath').textContent=d.ok?d.path:FS.cur;
   const l=$('#fsList'); l.innerHTML='';
-  if(!d.ok){ l.innerHTML='<span class="err">'+(d.error||'')+'</span>'; return; }
+  if(!d.ok){ l.innerHTML='<span class="err">'+esc(d.error||'')+'</span>'; return; }
   (d.dirs||[]).forEach(n=>{
     const row=document.createElement('div'); row.className='mrowitem'; row.textContent='📁 '+n;
     row.onclick=()=>{ FS.cur=(FS.cur.replace(/\/$/,'')+'/'+n); loadFs(); };
@@ -990,7 +995,7 @@ $('#btnFolSearch').onclick=()=>{
   list.forEach(w=>{
     const el=document.createElement('div'); el.className='frow';
     el.innerHTML=`<img src="${posterUrl(w)}" style="width:36px;height:50px;object-fit:cover;border-radius:6px"/>
-      <div class="ttl"><b>${w.title}</b><span>${w.year||''} · ${w.episodes||0} 集 · ${w.library||''}</span></div>
+      <div class="ttl"><b>${esc(w.title)}</b><span>${esc(w.year||'')} · ${w.episodes||0} 集 · ${esc(w.library||'')}</span></div>
       <button class="btn ghost small">追番…</button>`;
     el.querySelector('button').onclick=()=>openChannel(w.id,w.title);
     box.appendChild(el);
@@ -1022,7 +1027,7 @@ async function loadDownloads(){
   if(!tasks.length) t.innerHTML='<div style="color:var(--muted);font-size:13px">当前没有进行中的下载。</div>';
   tasks.forEach(x=>{
     const row=document.createElement('div'); row.className='frow';
-    row.innerHTML='<div class="ttl"><b>'+ (x.title||'') +'</b><span>EP '+(x.ep||'?')+' · 加入 '+new Date((x.added||0)*1000).toLocaleString()+' · 115 离线下载中</span></div>';
+    row.innerHTML='<div class="ttl"><b>'+ esc(x.title||'') +'</b><span>EP '+esc(x.ep||'?')+' · 加入 '+new Date((x.added||0)*1000).toLocaleString()+' · 115 离线下载中</span></div>';
     t.appendChild(row);
   });
   const h=$('#dlHistory'); h.innerHTML='';
@@ -1031,9 +1036,9 @@ async function loadDownloads(){
   hist.forEach(x=>{
     const ok=x.status==='done';
     const row=document.createElement('div'); row.className='frow';
-    row.innerHTML='<div class="ttl"><b>'+(ok?'✅ ':'❌ ')+(x.title||'')+'</b><span>'+
-      (x.work_name?x.work_name+' · ':'')+'EP '+(x.ep||'?')+' · '+new Date((x.at||0)*1000).toLocaleString()+
-      (x.name?' · '+x.name:'')+'</span></div>';
+    row.innerHTML='<div class="ttl"><b>'+(ok?'✅ ':'❌ ')+esc(x.title||'')+'</b><span>'+
+      (x.work_name?esc(x.work_name)+' · ':'')+'EP '+esc(x.ep||'?')+' · '+new Date((x.at||0)*1000).toLocaleString()+
+      (x.name?' · '+esc(x.name):'')+'</span></div>';
     h.appendChild(row);
   });
 }

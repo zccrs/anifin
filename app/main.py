@@ -470,6 +470,8 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, "subject": bgm.subject(bid), "episodes": bgm.episodes(bid)})
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path.startswith("/api/"):
+                return self._send(404, {"ok": False, "error": "no such api"})
             self.send_error(404)
         except Exception as e:                      # noqa: BLE001
             log(f"GET {path} err {e}")
@@ -713,6 +715,8 @@ class H(BaseHTTPRequestHandler):
                 f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != str(body.get("id"))]
                 C.patch({"follow": f})
                 return self._send(200, {"ok": True, "follow": f})
+            if path.startswith("/api/"):
+                return self._send(404, {"ok": False, "error": "no such api"})
             self.send_error(404)
         except Exception as e:                      # noqa: BLE001
             log(f"POST {path} err {e}")
@@ -721,6 +725,15 @@ class H(BaseHTTPRequestHandler):
     def do_HEAD(self):
         if self.path.startswith("/jellyfin"):
             return jfproxy.proxy(self)
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/", "/index.html", "/icon.png", "/favicon.ico", "/api/state"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8" if path in ("/", "/index.html")
+                             else ("image/png" if path in ("/icon.png", "/favicon.ico")
+                                   else "application/json; charset=utf-8"))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_error(404)
 
     def do_PUT(self):
