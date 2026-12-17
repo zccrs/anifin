@@ -11,6 +11,7 @@ import gzip
 import json
 import os
 import re
+import sys
 
 SRC = "/lzcapp/document/小龙猫放文件/媒体库/.chaseanime_library_cache.json"
 MOVED_DIR = "/lzcapp/document/小龙猫放文件/_点播库去重_已并入动漫_20261216"
@@ -61,6 +62,31 @@ def main():
                 w["path"] = path
                 restored += 1
     print("恢复原始目录", restored)
+
+    # 2.5) 挪走但没匹配上的（季度合并进总条目），从原目录单独扫一份补进目录
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app"))
+    try:
+        import library as _lib
+    except Exception:
+        _lib = None
+    if _lib:
+        have_keys = {((w.get("title") or "").strip(), (w.get("year") or "").strip()) for w in cleaned}
+        added = 0
+        for (title, year), (lib_name, path) in moved.items():
+            if (title, year) in have_keys:
+                continue
+            folder = os.path.join(MOVED_DIR, path.split("/", 1)[1])
+            if not os.path.isdir(folder):
+                continue
+            try:
+                w = _lib._scan_work(folder, path)
+            except Exception:
+                w = None
+            if w and (w.get("episodes") or 0) > 0:
+                w["library"] = lib_name
+                cleaned.append(w)
+                added += 1
+        print("补扫未匹配的挪走作品", added)
 
     # 3) 同名同年去重（保留集数多的）
     best = {}
