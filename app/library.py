@@ -4,7 +4,7 @@
 import hashlib, json, os, re, threading, time
 import xml.etree.ElementTree as ET
 
-_CACHE = {"ts": 0, "data": None}
+_CACHE = {"ts": 0, "data": None, "dir": ""}
 _SCAN = {"on": False, "t0": 0}
 _LOCK = threading.Lock()
 TTL = 900           # 缓存有效期（秒）
@@ -184,7 +184,7 @@ def _cache_file(meta_dir):
 def _worker(meta_dir):
     try:
         works = _scan_all(meta_dir)
-        _CACHE.update(ts=time.time(), data=works)
+        _CACHE.update(ts=time.time(), data=works, dir=meta_dir)
         try:
             json.dump({"ts": _CACHE["ts"], "works": works},
                       open(_cache_file(meta_dir), "w", encoding="utf-8"), ensure_ascii=False)
@@ -199,6 +199,8 @@ def _worker(meta_dir):
 def ensure(meta_dir, force=False):
     """返回 (works, scanning)。缓存过期/为空时后台扫描。"""
     now = time.time()
+    if _CACHE.get("dir") != meta_dir:
+        _CACHE.update(ts=0, data=None, dir=meta_dir)
     if not force and _CACHE["data"] is not None and now - _CACHE["ts"] < TTL:
         return _CACHE["data"], _SCAN["on"]
     if not force and _CACHE["data"] is None:
