@@ -5,6 +5,25 @@
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>Anifin</title>
 <link rel="icon" type="image/png" href="/icon.png"/>
+
+<script>
+/* 移动端判定：User-Agent + 宽高比(竖屏) + 指针类型，而不是绝对宽度 */
+(function(){
+  function calc(){
+    try{
+      var ua = navigator.userAgent || '';
+      var uaMob = /Android|iPhone|iPod|Mobile|HarmonyOS|Windows Phone|MicroMessenger/i.test(ua);
+      var coarse = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+      var portrait = window.innerHeight > window.innerWidth;
+      var mob = uaMob || coarse || portrait;
+      document.documentElement.classList.toggle('mob', !!mob);
+    }catch(e){}
+  }
+  calc();
+  window.addEventListener('resize', calc);
+  window.addEventListener('orientationchange', function(){ setTimeout(calc, 120); });
+})();
+</script>
 <style>
 :root{
   --bg:#0a0c12;--bg2:#101420;--card:#141927;--card2:#1a2032;--line:#232b3d;--fg:#e8ecf5;--muted:#8b95ab;
@@ -156,44 +175,36 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 .tabs button[data-p="logs"]::before{content:"📜 "}
 .tabs button[data-p="help"]::before{content:"❓ "}
 .tabs button[data-p="about"]::before{content:"ℹ️ "}
-@media (max-width:768px){
-  /* 移动端：顶部汉堡菜单 + 抽屉式导航（不再横向滚动） */
-  .menu-btn{display:inline-flex;align-items:center;justify-content:center;order:-1;flex:0 0 auto}
-  .brand{font-size:16px;margin-right:auto}
-  .top{padding:10px 12px;gap:8px}
-  .top .spacer{display:none}
-  .tabs{position:fixed;top:0;left:0;bottom:0;width:min(78vw,290px);margin:0;padding:20px 12px 30px;
-    display:flex;flex-direction:column;gap:4px;background:var(--card);border-right:1px solid var(--line);
-    transform:translateX(-104%);transition:transform .22s ease;z-index:70;box-shadow:var(--shadow);overflow:auto}
-  .tabs.open{transform:translateX(0)}
-  .tabs button{text-align:left;font-size:14px;padding:12px 14px;border-radius:10px;flex:none}
-  main{padding:12px 12px 50px}
-  .panel{padding:15px 15px;font-size:13px}
-  .hero{border-radius:14px;min-height:auto;margin-bottom:16px}
-  .hero .inner{padding:18px 16px 16px}
-  .hero h1{font-size:21px}
-  .hero .plot{font-size:12.5px;margin-bottom:14px}
-  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
-  .card .info{padding:8px 9px 10px}
-  .card .t{font-size:12.5px}
-  .card .s{font-size:11px}
-  .field{padding:12px 13px}
-  h2.sec{font-size:16px;margin:20px 0 10px}
-  /* 触屏：去掉 hover 位移 */
-  .card:hover{transform:none}
-  .btn{padding:9px 15px}
-  .epoch-h{font-size:13px}
-}
+html.mob .menu-btn{display:inline-flex;align-items:center;justify-content:center;order:-1;flex:0 0 auto}
+html.mob .brand{font-size:16px;margin-right:auto}
+html.mob .top{padding:10px 12px;gap:8px}
+html.mob .top .spacer{display:none}
+html.mob .tabs{position:fixed;top:0;left:0;bottom:0;width:min(78vw,290px);margin:0;padding:20px 12px 30px; display:flex;flex-direction:column;gap:4px;background:var(--card);border-right:1px solid var(--line); transform:translateX(-104%);transition:transform .22s ease;z-index:70;box-shadow:var(--shadow);overflow:auto}
+html.mob .tabs.open{transform:translateX(0)}
+html.mob .tabs button{text-align:left;font-size:14px;padding:12px 14px;border-radius:10px;flex:none}
+html.mob main{padding:12px 12px 50px}
+html.mob .panel{padding:15px 15px;font-size:13px}
+html.mob .hero{border-radius:14px;min-height:auto;margin-bottom:16px}
+html.mob .hero .inner{padding:18px 16px 16px}
+html.mob .hero h1{font-size:21px}
+html.mob .hero .plot{font-size:12.5px;margin-bottom:14px}
+html.mob .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
+html.mob .card .info{padding:8px 9px 10px}
+html.mob .card .t{font-size:12.5px}
+html.mob .card .s{font-size:11px}
+html.mob .field{padding:12px 13px}
+html.mob h2.sec{font-size:16px;margin:20px 0 10px}
+html.mob .card:hover{transform:none}
+html.mob .btn{padding:9px 15px}
+html.mob .epoch-h{font-size:13px}
 .field .row{flex-wrap:wrap}
-@media (max-width:640px){
-  .dtop{flex-wrap:wrap;gap:14px}
-  .dtop .p{width:132px;flex:0 0 132px}
-  .dtop h1{font-size:21px}
-  .mrow2,.frow{flex-wrap:wrap}
-  .btn{padding:8px 14px}
-  .modal .mbox{width:96vw;max-height:90vh}
-  .mbody{padding:14px 14px}
-}
+html.mob .dtop{flex-wrap:wrap;gap:14px}
+html.mob .dtop .p{width:132px;flex:0 0 132px}
+html.mob .dtop h1{font-size:21px}
+html.mob .mrow2, html.mob .frow{flex-wrap:wrap}
+html.mob .btn{padding:8px 14px}
+html.mob .modal .mbox{width:96vw;max-height:90vh}
+html.mob .mbody{padding:14px 14px}
 </style>
 </head>
 <body>
