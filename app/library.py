@@ -124,10 +124,15 @@ def _scan_work(root, rel, episode_detail=False):
                 p = os.path.join(sp, base + ".nfo")
                 if os.path.exists(p):
                     en = _parse_nfo(p)
+                thumb = ""
+                for suf in ("-thumb.jpg", "-thumb.jpeg", "-thumb.png", "-thumb.webp"):
+                    if os.path.exists(os.path.join(sp, base + suf)):
+                        thumb = os.path.join(e, base + suf)      # 相对作品目录
+                        break
                 episodes.append({"ep": ep, "name": en.get("title") or base,
                                  "plot": en.get("plot") or "", "aired": en.get("aired") or "",
                                  "rating": en.get("rating") or "", "groups": g[:3],
-                                 "quality": q, "file": f})
+                                 "quality": q, "file": f, "thumb": thumb})
             else:
                 episodes.append({"ep": ep, "name": base, "groups": g[:3], "quality": q})
         episodes.sort(key=lambda x: x["ep"])

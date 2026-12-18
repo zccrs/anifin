@@ -89,6 +89,10 @@ h2.sec{font-size:17px;margin:26px 0 14px;display:flex;align-items:center;gap:10p
 .ep{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:8px;background:var(--card)}
 .ep .h{display:flex;gap:10px;align-items:center;cursor:pointer}
 .ep .num{font-weight:700;color:var(--pri);min-width:52px}
+.ep .epthumb{width:96px;height:54px;flex:0 0 96px;object-fit:cover;border-radius:8px;background:var(--card2)}
+.ep .h{align-items:center}
+html.mob .ep .epthumb{width:74px;height:42px;flex:0 0 74px}
+html.mob .ep .num{min-width:40px}
 .ep .ttl{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ep .date{color:var(--muted);font-size:12px}
 .ep .plot{display:none;color:var(--muted);font-size:12.5px;line-height:1.8;margin-top:8px;border-top:1px dashed var(--line);padding-top:8px}
@@ -498,7 +502,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218h';
+const BUILD='20261218i';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   checkVersion();
@@ -691,7 +695,8 @@ async function openDetail(id){
     const eps = s.episodes || (s.eps||[]).map(x=>Array.isArray(x)?{ep:x[0],name:x[1]||''}:{ep:x.ep,name:x.name||''});
     eps.forEach(e=>{
       const el=document.createElement('div'); el.className='ep'; el.dataset.season=s.season; el.dataset.ep=e.ep;
-      el.innerHTML=`<div class="h"><div class="num">E${String(e.ep).padStart(2,'0')}</div>
+      const th = e.thumb ? `<img class="epthumb" loading="lazy" src="/api/img?path=${encodeURIComponent((w.path||'')+'/'+e.thumb)}" onerror="this.remove()"/>` : '';
+      el.innerHTML=`<div class="h">${th}<div class="num">E${String(e.ep).padStart(2,'0')}</div>
         <div class="ttl">${esc(e.name||'')}</div><div class="date">${esc(e.aired||'')}</div>
         <div class="tagline">${(e.groups||[]).map(g=>`<span class="tag">${esc(g)}</span>`).join('')}</div></div>
         <div class="plot">${esc(e.plot||'暂无简介')}</div>`;
