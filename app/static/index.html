@@ -229,7 +229,7 @@ html.mob .upcard{flex:0 0 124px}
 .nitem b{display:block;font-size:13px;font-weight:600}
 .nitem span{font-size:11.5px;color:var(--muted)}
 .nhead{display:flex;align-items:center;gap:8px;padding:4px 6px 8px;font-size:13px;font-weight:600}
-.updbar{position:fixed;left:50%;transform:translateX(-50%);top:8px;z-index:99;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;border-radius:999px;padding:8px 16px;font-size:13px;box-shadow:var(--shadow);cursor:pointer;white-space:nowrap}
+.updbar{position:fixed;left:50%;transform:translateX(-50%);top:calc(8px + env(safe-area-inset-top,0px));z-index:99;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;border-radius:999px;padding:8px 16px;font-size:13px;box-shadow:var(--shadow);cursor:pointer;white-space:nowrap}
 .tabs button[data-p="home"]::before{content:"📺 "}
 .tabs button[data-p="follow"]::before{content:"⭐ "}
 .tabs button[data-p="downloads"]::before{content:"⬇️ "}
@@ -616,7 +616,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219B';
+const BUILD='20261219C';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
