@@ -10,6 +10,8 @@ import {
 } from './components/liquid-glass/glass-dropdown-menu'
 import { GlassPopover, GlassPopoverTrigger, GlassPopoverContent, GlassPopoverTitle, GlassPopoverClose } from './components/liquid-glass/glass-popover'
 import { GlassToaster, toast } from './components/liquid-glass/glass-toast'
+import { GlassSearch } from './components/liquid-glass/glass-search'
+import { sweepPage } from './components/liquid-glass/glass-sweep'
 import { Checkbox } from './components/liquid-glass/controls/Checkbox'
 import { Switch } from './components/liquid-glass/controls/Switch'
 
@@ -133,6 +135,11 @@ export default function App() {
   const [addSeason, setAddSeason] = useState<string | null>('冬季番')
   const [qr, setQr] = useState<Any>(null)
   const [mountForm, setMountForm] = useState<Any>({ type: 'webdav', name: '', url: '', username: '', password: '' })
+  const [metaHist, setMetaHist] = useState<Any[]>([])
+  const [metaLabels, setMetaLabels] = useState<Any>({})
+  const [skip, setSkip] = useState<Any>({})
+  const [epOpen, setEpOpen] = useState<string>('')
+  const [wiz, setWiz] = useState<Any>({ open: false })
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -145,7 +152,7 @@ export default function App() {
   const loadMounts = () => api('/api/mounts').then((d) => d.ok && setMounts(d.mounts || []))
   const loadQList = () => api('/api/quarters').then((d) => d.ok && setQList(d.quarters || []))
   const loadJfUsers = () => api('/api/jellyfin/users').then((d) => { if (d.ok) setJfUsers(d.users || []) })
-  const loadMetaJob = () => api('/api/meta/job').then((d) => d.ok && setMetaJob(d.current || null))
+  const loadMetaJob = () => api('/api/meta/job').then((d) => { if (d.ok) { setMetaJob(d.current || null); setMetaHist(d.history || []); setMetaLabels(d.labels || {}) } })
 
   useEffect(() => {
     (async () => {
@@ -208,6 +215,8 @@ export default function App() {
     setPage('detail'); setCur(null)
     const d = await api('/api/work?id=' + encodeURIComponent(id))
     if (d && d.ok) setCur(d.work)
+    const sk = await api('/api/skip?id=' + encodeURIComponent(id))
+    if (sk && sk.ok) { const m: Any = {}; (sk.episodes || []).forEach((x: Any) => { m[x.season + '-' + x.ep] = x.segments || [] }); setSkip(m) } else setSkip({})
   }
   const siblingsOf = (w: Any) => {
     if (!w) return []
@@ -298,6 +307,22 @@ export default function App() {
     if (r.ok) { toast('已删除用户 ' + u.name); loadJfUsers() } else toast.error('失败：' + (r.error || ''))
   }
 
+  const toggleTheme = (e: Any) => {
+    const el = e && e.currentTarget ? e.currentTarget : null
+    const r = el ? el.getBoundingClientRect() : null
+    const next = theme === 'dark' ? 'light' : 'dark'
+    let played = false
+    try {
+      played = sweepPage({ at: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: window.innerWidth / 2, y: window.innerHeight / 2 }, keep: el || undefined, work: () => new Promise((res) => setTimeout(res, 240)), change: () => setTheme(next) })
+    } catch (err) { played = false }
+    if (!played) setTheme(next)
+  }
+
+  const searchLayers = useMemo(() => ([
+    { value: 'library', label: '番剧', icon: I.follow, items: works.map((w) => ({ value: w.id, label: w.title || w.id, description: [w.year, quarterOf(w).replace('年-', '年 '), (parseInt(w.episodes, 10) || 0) > 0 ? w.episodes + ' 集' : ''].filter(Boolean).join(' · '), keywords: [w.year || '', quarterOf(w)] })) },
+    { value: 'quarters', label: '季度', icon: I.storage, items: quarters.map((q) => ({ value: q, label: q.replace('年-', '年 ') })) },
+  ]), [works, quarters])
+
   const tabs = [
     { value: 'home', label: '首页', icon: I.home },
     { value: 'follow', label: '追番', icon: I.follow },
@@ -362,7 +387,7 @@ export default function App() {
           {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
             <GlassButton size="sm" className="size-9 !px-0" aria-label="打开 Jellyfin" onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}>{I.jf}</GlassButton>
           ) : null}
-          <GlassButton size="sm" className="size-9 !px-0" aria-label="切换主题" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{I.theme}</GlassButton>
+          <GlassButton size="sm" className="size-9 !px-0" aria-label="切换主题" onClick={toggleTheme}>{I.theme}</GlassButton>
           <GlassButton size="sm" className="size-9 !px-0" aria-label="刷新媒体库" onClick={() => { loadLibrary(true); toast('正在刷新媒体库…') }}>{I.refresh}</GlassButton>
         </div>
       </header>
@@ -370,6 +395,15 @@ export default function App() {
       <main className="mx-auto w-full max-w-[1080px] px-4 pb-28 pt-16 md:px-6">
         {page === 'home' && (
           <>
+            <div className="mb-3 flex justify-center">
+              <GlassSearch
+                label="搜索媒体库"
+                placeholder="搜索番剧、季度…"
+                layers={searchLayers as Any}
+                className="w-full max-w-xl"
+                onAction={(item: Any, layer: Any) => { if (layer.value === 'library') openDetail(item.value); else setQuarter(item.value) }}
+              />
+            </div>
             {hero && (
               <div className="relative mb-4 h-[58vh] max-h-[540px] w-full overflow-hidden rounded-3xl" onClick={() => openDetail(hero.id)}>
                 <img src={posterUrl(hero)} alt="" className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} />
@@ -451,12 +485,22 @@ export default function App() {
                 <div className="flex flex-col gap-1.5">
                   {(cur.seasons || []).flatMap((s: Any) => {
                     const eps = s.episodes || (s.eps || []).map((x: Any) => ({ ep: Array.isArray(x) ? x[0] : x.ep, name: Array.isArray(x) ? x[1] : x.name }))
-                    return eps.map((e: Any) => (
-                      <div key={s.season + '-' + e.ep} className="flex items-center gap-3 rounded-xl bg-white/5 px-3 py-2 text-sm">
-                        <span className="w-10 font-bold text-sky-400">{'E' + String(e.ep).padStart(2, '0')}</span>
-                        <span className="truncate">{e.name || ''}</span>
-                      </div>
-                    ))
+                    return eps.map((e: Any) => {
+                      const key = s.season + '-' + e.ep
+                      const segs = skip[key] || []
+                      const fmt = (t: number) => Math.floor(t / 60) + ':' + String(Math.round(t % 60)).padStart(2, '0')
+                      const open = epOpen === key
+                      return (
+                        <div key={key} className="rounded-xl bg-current/5 text-sm">
+                          <button className="flex w-full items-center gap-3 px-3 py-2 text-left" onClick={() => setEpOpen(open ? '' : key)}>
+                            <span className="w-10 font-bold tabular-nums text-sky-400">{'E' + String(e.ep).padStart(2, '0')}</span>
+                            <span className="min-w-0 flex-1 truncate">{e.name || ''}</span>
+                            {segs.length > 0 && <span className="shrink-0 rounded-full bg-current/10 px-2 py-0.5 text-[10px] opacity-70">{segs.map((sg: Any) => (sg.type === 'Intro' ? 'OP ' : sg.type === 'Outro' ? 'ED ' : sg.type + ' ') + fmt(sg.start) + '-' + fmt(sg.end)).join(' · ')}</span>}
+                          </button>
+                          {open && <div className="px-3 pb-2 text-xs leading-6 opacity-70">{e.plot || '暂无简介'}</div>}
+                        </div>
+                      )
+                    })
                   })}
                 </div>
               </Panel>
@@ -477,9 +521,12 @@ export default function App() {
                       {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold opacity-60">{(w.title || '?').slice(0, 1)}</div>}
                       <CardMenu w={w} />
                     </div>
-                    <div className="flex items-center gap-1 px-2 py-1.5">
-                      <div className="min-w-0 flex-1 truncate text-xs font-semibold">{w.title}</div>
-                      <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => removeFollow(f.id)}>移除</GlassButton>
+                    <div className="px-2 py-1.5">
+                      <div className="truncate text-[13px] font-semibold tracking-[-0.01em]">{w.title}</div>
+                      <div className="mt-0.5 flex items-center gap-1">
+                        <div className="min-w-0 flex-1 truncate text-[10px] opacity-60">{(f.channels || []).join(' / ') || '默认渠道'}</div>
+                        <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => removeFollow(f.id)}>移除</GlassButton>
+                      </div>
                     </div>
                   </Panel>
                 )
@@ -508,6 +555,18 @@ export default function App() {
                   ))}
                 </div>
               ) : <div className="text-xs opacity-60">暂无元数据任务</div>}
+              {metaHist.length > 0 && (
+                <div className="mt-3 border-t border-current/10 pt-2">
+                  <div className="mb-1 text-xs font-semibold opacity-70">历史任务</div>
+                  {metaHist.slice(0, 6).map((j: Any, i: number) => (
+                    <div key={i} className="flex items-center gap-2 py-1 text-xs opacity-75">
+                      <span className="flex-1 truncate">{metaLabels[j.kind] || j.kind} {j.title || ''}</span>
+                      <span className="tabular-nums">{j.done || 0}/{j.total || 0}</span>
+                      <span>{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </Panel>
             <Panel className="p-4">
               <div className="mb-2 text-sm font-semibold">下载历史</div>
@@ -538,7 +597,8 @@ export default function App() {
         {page === 'settings' && cfg && (
           <Settings
             cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
-            metaJob={metaJob} qList={qList} jfUsers={jfUsers}
+            metaJob={metaJob} metaHist={metaHist} metaLabels={metaLabels} qList={qList} jfUsers={jfUsers}
+            wiz={wiz} setWiz={setWiz}
             addYear={addYear} setAddYear={setAddYear} addSeason={addSeason} setAddSeason={setAddSeason}
             addQuarter={addQuarter} refreshQuarter={refreshQuarter} removeQuarter={removeQuarter}
             jfNewName={jfNewName} setJfNewName={setJfNewName} jfNewPass={jfNewPass} setJfNewPass={setJfNewPass}
@@ -738,7 +798,9 @@ function Settings(p: Any) {
           {p.mountForm.type === '115' && <GlassButton size="sm" onClick={() => p.startQR('115')}>115 扫码登录</GlassButton>}
           {p.mountForm.type === 'quark' && <GlassButton size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</GlassButton>}
           <GlassButton size="sm" material="tinted" className="bg-sky-500 text-white" onClick={p.addMount}>添加挂载</GlassButton>
+          <GlassButton size="sm" onClick={() => p.setWiz({ open: true, step: 1, type: '115', name: '', cred: {}, loginApp: 'web', mountId: '', root: '', msg: '' })}>挂载向导…</GlassButton>
         </div>
+        <MountWizard p={p} />
       </Panel>
 
       <Panel className="p-4">
@@ -757,12 +819,24 @@ function Settings(p: Any) {
         <div className="mt-3 max-h-56 overflow-auto">
           {p.qList.map((q: Any) => (
             <div key={q.name} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
-              <span className="flex-1">{q.name} <span className="text-xs opacity-60">{q.count} 部</span></span>
+              <span className="flex-1">{q.name} <span className="text-xs tabular-nums opacity-60">{q.count} 部</span></span>
               <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</GlassButton>
               <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => p.removeQuarter(q)}>删除</GlassButton>
             </div>
           ))}
         </div>
+        {(p.metaHist || []).length > 0 && (
+          <div className="mt-3 border-t border-current/10 pt-2">
+            <div className="mb-1 text-xs font-semibold opacity-70">最近元数据任务</div>
+            {(p.metaHist || []).slice(0, 5).map((j: Any, i: number) => (
+              <div key={i} className="flex items-center gap-2 py-1 text-xs opacity-75">
+                <span className="flex-1 truncate">{(p.metaLabels || {})[j.kind] || j.kind} {j.title || ''}</span>
+                <span className="tabular-nums">{j.done || 0}/{j.total || 0}</span>
+                <span>{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
+              </div>
+            ))}
+          </div>
+        )}
       </Panel>
 
       <Panel className="p-4">
@@ -827,5 +901,108 @@ function Settings(p: Any) {
         </GlassDialogContent>
       </GlassDialog>
     </div>
+  )
+}
+
+
+function MountWizard({ p }: Any) {
+  const wiz = p.wiz || { open: false }
+  const set = (patch: Any) => p.setWiz((w: Any) => ({ ...w, ...patch }))
+  const step = wiz.step || 1
+  const cred = wiz.cred || {}
+  const setCred = (patch: Any) => p.setWiz((w: Any) => ({ ...w, cred: { ...(w.cred || {}), ...patch } }))
+  const stepNames = ['类型', '名称', '登录', '测试', '根目录']
+  const testAndCreate = async () => {
+    const payload: Any = { type: wiz.type, name: wiz.name || undefined, ...cred }
+    set({ msg: '测试连接中…' })
+    const t = await post('/api/mount/test', payload)
+    if (!t.ok) { set({ msg: '连接失败：' + (t.error || '') }); return }
+    set({ msg: '连接正常，创建挂载中…' })
+    const a = await post('/api/mount/add', payload)
+    if (!a.ok) { set({ msg: '创建失败：' + (a.error || '') }); return }
+    const mid = (a.mount || {}).id || ''
+    set({ mountId: mid, msg: '已创建，请选择根目录（可跳过）' })
+    if (p.loadMounts) p.loadMounts()
+    if (mid) {
+      const d = await api('/api/mount/tree?id=' + encodeURIComponent(mid) + '&path=')
+      set({ step: 5, items: (d && d.items) || [], msg: '' })
+    } else { set({ open: false }); toast.success('已添加挂载') }
+  }
+  const finish = async (root: string) => {
+    if (wiz.mountId && root) await post('/api/mount/update', { id: wiz.mountId, root })
+    set({ open: false })
+    toast.success('挂载已添加')
+    if (p.loadMounts) p.loadMounts()
+  }
+  const back = async () => {
+    if (step === 4 && wiz.mountId) { await post('/api/mount/remove', { id: wiz.mountId }); set({ mountId: '' }); if (p.loadMounts) p.loadMounts() }
+    set({ step: Math.max(1, step - 1), msg: '' })
+  }
+  return (
+    <GlassDialog open={!!wiz.open} onOpenChange={(o: boolean) => set({ open: o })}>
+      <GlassDialogContent>
+        <GlassDialogTitle>添加挂载（{step}/5 · {stepNames[step - 1]}）</GlassDialogTitle>
+        <GlassDialogDescription>{wiz.msg || '按步骤配置一个存储挂载'}</GlassDialogDescription>
+        <div className="mt-3 flex min-h-0 flex-col gap-3 overflow-y-auto">
+          {step === 1 && (
+            <div className="flex flex-col gap-2">
+              {[['115', '115 网盘', '扫码登录后挂载'], ['quark', '夸克网盘', '扫码授权后挂载'], ['webdav', 'WebDAV', '任何支持 WebDAV 的服务']].map(([k, t, d]) => (
+                <button key={k} className={'rounded-2xl border px-4 py-3 text-left text-sm ' + (wiz.type === k ? 'border-sky-400 bg-sky-400/10' : 'border-current/10')} onClick={() => set({ type: k })}>
+                  <div className="font-semibold">{t}</div>
+                  <div className="text-xs opacity-60">{d}</div>
+                </button>
+              ))}
+            </div>
+          )}
+          {step === 2 && (
+            <GlassInput placeholder="挂载名称（显示为根目录名）" value={wiz.name || ''} onValueChange={(v: string) => set({ name: v })} clearable={false} />
+          )}
+          {step === 3 && (
+            wiz.type === 'webdav' ? (
+              <>
+                <GlassInput placeholder="WebDAV 地址 https://..." value={cred.url || ''} onValueChange={(v: string) => setCred({ url: v })} clearable={false} />
+                <GlassInput placeholder="用户名" value={cred.username || ''} onValueChange={(v: string) => setCred({ username: v })} clearable={false} />
+                <GlassInput placeholder="密码" value={cred.password || ''} onValueChange={(v: string) => setCred({ password: v })} clearable={false} />
+              </>
+            ) : (
+              <>
+                {wiz.type === '115' ? (
+                  <>
+                    <GlassSelect label="登录端" value={wiz.loginApp} onValueChange={(v: string) => set({ loginApp: v })}
+                      options={[{ value: 'web', label: '网页版' }, { value: 'android', label: '安卓 App' }, { value: 'ios', label: 'iOS App' }, { value: 'tv', label: 'TV 版' }, { value: 'wechatmini', label: '微信小程序' }, { value: 'alipaymini', label: '支付宝小程序' }, { value: 'qandroid', label: '115 青春版' }]} className="!w-full" />
+                    <GlassButton size="sm" onClick={() => p.startQR('115')}>115 扫码登录</GlassButton>
+                  </>
+                ) : (
+                  <GlassButton size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</GlassButton>
+                )}
+                <div className="text-xs opacity-60">扫码成功后点「下一步」；也可使用设置页已登录的账号直接继续。</div>
+              </>
+            )
+          )}
+          {step === 4 && (
+            <div className="text-sm opacity-80">
+              {wiz.type === 'webdav' ? `WebDAV：${cred.url || '-'}（${cred.username || '无认证'}）` : (wiz.type === '115' ? '115 网盘（使用已登录账号）' : '夸克网盘（使用已登录账号）')}
+              <div className="mt-1 text-xs opacity-60">将先测试连接，成功后创建挂载。</div>
+            </div>
+          )}
+          {step === 5 && (
+            <div className="flex flex-col gap-1">
+              <div className="text-xs opacity-60">选择挂载根目录（不选 = 网盘根目录）</div>
+              {(wiz.items || []).map((it: Any) => (
+                <button key={it.id || it.name} className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={() => finish(it.id || it.name)}>{it.name || it.id}</button>
+              ))}
+              {!(wiz.items || []).length && <div className="text-xs opacity-60">（根目录为空）</div>}
+              <GlassButton size="sm" onClick={() => finish('')}>使用网盘根目录</GlassButton>
+            </div>
+          )}
+        </div>
+        <GlassDialogFooter>
+          {step > 1 ? <GlassButton size="sm" onClick={back}>上一步</GlassButton> : null}
+          {step < 4 && <GlassButton material="tinted" className="bg-sky-500 text-white" onClick={() => set({ step: step + 1, msg: '' })}>下一步</GlassButton>}
+          {step === 4 && <GlassButton material="tinted" className="bg-sky-500 text-white" onClick={testAndCreate}>测试并创建</GlassButton>}
+          <GlassDialogClose>取消</GlassDialogClose>
+        </GlassDialogFooter>
+      </GlassDialogContent>
+    </GlassDialog>
   )
 }
