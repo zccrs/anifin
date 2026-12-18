@@ -616,7 +616,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219H';
+const BUILD='20261219J';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1686,7 +1686,9 @@ html.mob .botnav{
 <script>
 (function(){
   try{
-    var ok = (window.CSS && CSS.supports && (CSS.supports('backdrop-filter','url(#lgFilter)') || CSS.supports('-webkit-backdrop-filter','url(#lgFilter)')));
+    var ua = navigator.userAgent || '';
+    var isChromium = /Chrome\//.test(ua) && !/CriOS|EdgiOS|FxiOS|OPiOS|iPhone|iPad|iPod/.test(ua);
+    var ok = isChromium && window.CSS && CSS.supports && (CSS.supports('backdrop-filter','url(#lgFilter)') || CSS.supports('-webkit-backdrop-filter','url(#lgFilter)'));
     if(!ok) document.documentElement.classList.add('nolg');
   }catch(e){ document.documentElement.classList.add('nolg'); }
 })();
@@ -1889,15 +1891,21 @@ html.mob.nolg .botnav{
     var inClient = !!(window.android || (window.webkit && window.webkit.messageHandlers) || window.LzcClientBridgeHarmony || /Lazycat|LazyCat|Lazycat_Client/i.test(ua));
     if(!inClient) return;
     document.documentElement.classList.add('inclient');
-    if(/Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers)){
-      return;  // iOS：用宿主自带的关闭按钮
-    }
     var b = document.getElementById('btnExit');
     if(b){
       b.classList.remove('hidden');
       if(!b.__bound){
         b.__bound = true;
-        b.addEventListener('click', function(){ window.__lzcCloseWindow(); });
+        b.addEventListener('click', function(){
+          var isIOS = /Lazycat_103/.test(navigator.userAgent || '') || !!(window.webkit && window.webkit.messageHandlers);
+          if(isIOS && typeof window.__lzcCallNative === 'function'){
+            window.__lzcCallNative('CloseWindow', []).then(function(ok){
+              if(!ok && typeof window.__lzcShowNativeClose === 'function') window.__lzcShowNativeClose();
+            });
+          } else {
+            window.__lzcCloseWindow();
+          }
+        });
       }
     }
   }
@@ -1945,20 +1953,46 @@ img.brand{filter:drop-shadow(0 1px 2px rgba(0,0,0,.25))}
   var ua = navigator.userAgent || '';
   var isIOS = /Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers);
   if(!isIOS) return;
-  function applyCloseStyle(){
+  window.__lzcHideNativeClose = function(){
     try{
-      if(typeof window.__lzcCallNative !== 'function') return;
-      window.__lzcCallNative('SetCloseButtonColors', [{
-        iconTintColor: '#ffffff', backgroundColor: '#141822', alpha: 0.42,
-        borderColor: '#ffffff', borderWidth: 0.5
-      }]);
-      window.__lzcCallNative('SetCloseButtonLayout', [{
-        top: 8, trailing: 10, width: 34, height: 34, cornerRadius: 17, animated: false
-      }]);
+      var mh = window.webkit && window.webkit.messageHandlers;
+      if(mh && mh.SetCloseBtnShowStatus && typeof mh.SetCloseBtnShowStatus.postMessage === 'function'){
+        mh.SetCloseBtnShowStatus.postMessage({ params: [false] });
+      }
     }catch(e){}
-  }
-  [500, 1500, 3000, 5000].forEach(function(ms){ setTimeout(applyCloseStyle, ms); });
+  };
+  window.__lzcShowNativeClose = function(){
+    try{
+      var mh = window.webkit && window.webkit.messageHandlers;
+      if(mh && mh.SetCloseBtnShowStatus && typeof mh.SetCloseBtnShowStatus.postMessage === 'function'){
+        mh.SetCloseBtnShowStatus.postMessage({ params: [true] });
+      }
+    }catch(e){}
+  };
+  [200, 800, 2000, 4000].forEach(function(ms){ setTimeout(window.__lzcHideNativeClose, ms); });
 })();
 </script>
+<style>
+/* 彩色猫娘头像：不反色 */
+body.onhome #brandLogo, html[data-theme="dark"] #brandLogo, img.brand{filter:drop-shadow(0 1px 3px rgba(0,0,0,.35))}
+/* iOS：隐藏宿主关闭按钮 → 显示我们自己的 X；顶栏不再为宿主按钮留位 */
+.iosclient .exitbtn{display:flex!important}
+.iosclient .top{padding-right:22px!important}
+html.mob.iosclient .top{padding-right:12px!important}
+</style>
+<style>
+/* 非 Chromium（iOS/WebKit 等不支持 backdrop-filter:url 折射）：明显的毛玻璃玻璃质感兜底 */
+html.mob.nolg .botnav{
+  background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.28) 42%,rgba(255,255,255,.46));
+  backdrop-filter:blur(20px) saturate(190%) brightness(1.06);
+  -webkit-backdrop-filter:blur(20px) saturate(190%) brightness(1.06);
+  border:1.2px solid rgba(255,255,255,.62);
+  box-shadow:0 14px 36px rgba(0,0,0,.34), 0 2px 6px rgba(0,0,0,.16),
+    inset 0 2px 1px rgba(255,255,255,.92), inset 0 -2px 4px rgba(0,0,0,.20),
+    inset 3px 0 9px rgba(120,200,255,.35), inset -3px 0 9px rgba(255,150,220,.30),
+    inset 0 0 16px rgba(255,255,255,.18)}
+html.mob.nolg[data-theme="dark"] .botnav{
+  background:linear-gradient(180deg,rgba(30,36,52,.60),rgba(30,36,52,.36) 42%,rgba(30,36,52,.52))}
+</style>
 </body>
 </html>
