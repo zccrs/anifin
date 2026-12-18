@@ -47,7 +47,11 @@ a{color:var(--pri)}
 .iconbtn:hover{border-color:var(--pri)}
 main{max-width:1240px;margin:0 auto;padding:18px 22px 60px}
 .hero{position:relative;border-radius:18px;overflow:hidden;min-height:300px;margin-bottom:22px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
-.hero .bg{position:absolute;inset:0;background-size:cover;background-position:center;opacity:.55}
+.hero .bg{position:absolute;inset:0;background-size:cover;background-position:center;opacity:.55;transition:opacity .3s}
+.hero-dots{position:absolute;right:18px;bottom:14px;display:flex;gap:6px;z-index:3}
+.hero-dots i{width:8px;height:8px;border-radius:50%;background:rgba(255,255,255,.35);cursor:pointer;transition:.2s}
+.hero-dots i.on{background:#fff;width:18px;border-radius:4px}
+html.mob .hero-dots{right:12px;bottom:10px}
 .hero .mask{position:absolute;inset:0;background:linear-gradient(90deg,var(--bg) 8%,color-mix(in srgb,var(--bg) 45%,transparent) 55%,transparent)}
 html[data-theme="light"] .hero .mask{background:linear-gradient(90deg,#fff 8%,rgba(255,255,255,.72) 55%,rgba(255,255,255,.2))}
 .hero .inner{position:relative;padding:34px 34px 30px;max-width:720px}
@@ -249,6 +253,7 @@ html.mob .mbody{padding:14px 14px}
           <button class="btn ghost" id="heroFollow">开始追番</button>
         </div>
       </div>
+      <div class="hero-dots" id="heroDots"></div>
     </div>
     <div class="chips" id="libChips"></div>
     <div class="grid" id="grid"></div>
@@ -521,7 +526,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218k';
+const BUILD='20261218l';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   checkVersion();
@@ -703,18 +708,38 @@ function posterUrl(w){ if(w.poster_cache) return '/api/poster?id='+encodeURIComp
 function renderGrid(){
   const list=WORKS.filter(w=>LIB==='ALL'||w.library===LIB);
   const g=$('#grid'); g.innerHTML='';
-  const hero=list[0]||WORKS[0];
-  if(hero){ $('#hero').classList.remove('hidden');
-    $('#heroBg').style.backgroundImage = hero.has_fanart
-      ? 'url('+('/api/img?path='+encodeURIComponent(hero.path+'/fanart.jpg'))+')' : '';
-    $('#heroBg').style.background = hero.has_fanart ? $('#heroBg').style.background
-      : 'linear-gradient(135deg,color-mix(in srgb,var(--pri) 45%,transparent),color-mix(in srgb,var(--pri2) 45%,transparent))';
-    $('#heroTitle').textContent=hero.title||'';
-    $('#heroMeta').innerHTML=(hero.year?hero.year+' · ':'')+(hero.rating?'<span class="badge-rating">★ '+esc(hero.rating)+'</span>':'')+(hero.episodes?' · '+hero.episodes+' 集':'')+(hero.quality&&hero.quality.length?' · '+esc(hero.quality.join(' / ')):'');
-    $('#heroPlot').textContent=hero.plot||'';
-    $('#heroDetail').onclick=()=>openDetail(hero.id);
-    $('#heroFollow').onclick=()=>openChannel(hero.id,hero.title);
-  }
+  const hero=$('#hero');
+  const pool=list.filter(w=>w.has_fanart).concat(list.filter(w=>!w.has_fanart&&w.has_poster)).slice(0,8);
+  if(pool.length){
+    hero.classList.remove('hidden');
+    let hi=0;
+    const dots=$('#heroDots');
+    const imgOf=w=> w.has_fanart ? '/api/img?path='+encodeURIComponent(w.path+'/fanart.jpg')
+                  : (w.has_poster ? posterUrl(w) : '');
+    const show=(i)=>{
+      hi=((i % pool.length)+pool.length)%pool.length;
+      const w=pool[hi], bg=$('#heroBg'), img=imgOf(w);
+      if(img){ bg.style.background=''; bg.style.backgroundImage='url("'+img+'")'; }
+      else { bg.style.backgroundImage=''; bg.style.background='linear-gradient(135deg,color-mix(in srgb,var(--pri) 45%,transparent),color-mix(in srgb,var(--pri2) 45%,transparent))'; }
+      $('#heroTitle').textContent=w.title||'';
+      $('#heroMeta').innerHTML=(w.year?esc(w.year)+' · ':'')+(w.rating?'<span class="badge-rating">★ '+esc(w.rating)+'</span>':'')+(w.episodes?' · '+w.episodes+' 集':'')+(w.quality&&w.quality.length?' · '+esc(w.quality.join(' / ')):'');
+      $('#heroPlot').textContent=w.plot||'';
+      $('#heroDetail').onclick=()=>openDetail(w.id);
+      $('#heroFollow').onclick=()=>openChannel(w.id,w.title);
+      if(dots) Array.from(dots.children).forEach((d,idx)=>d.classList.toggle('on',idx===hi));
+    };
+    if(dots){
+      dots.innerHTML='';
+      pool.forEach((_,idx)=>{ const d=document.createElement('i'); d.title='切换'; d.onclick=(e)=>{ e.stopPropagation(); show(idx); }; dots.appendChild(d); });
+      dots.style.display = pool.length>1 ? '' : 'none';
+    }
+    show(0);
+    if(window.__heroTimer) clearInterval(window.__heroTimer);
+    if(pool.length>1) window.__heroTimer=setInterval(()=>{ if(!document.hidden) show(hi+1); }, 6000);
+    hero.ontouchstart=(e)=>{ hero._tx=(e.touches&&e.touches[0])?e.touches[0].clientX:null; };
+    hero.ontouchend=(e)=>{ if(hero._tx==null) return; const t=e.changedTouches&&e.changedTouches[0];
+      if(t){ const dx=t.clientX-hero._tx; if(Math.abs(dx)>40) show(hi+(dx<0?1:-1)); } hero._tx=null; };
+  } else { hero.classList.add('hidden'); }
   list.forEach(w=>{
     const c=document.createElement('div'); c.className='card';
     const ph = w.has_poster
