@@ -1,7 +1,50 @@
-"""新集下载完成通知：站内通知列表（config.notifications）+ 可选 Webhook 推送"""
-import json, time, urllib.request
+"""新集下载完成通知：站内通知列表（config.notifications）+ 可选 Webhook / Bark / Telegram 推送"""
+import json, time, urllib.parse, urllib.request
 
 import config as C
+
+
+def _post_json(url, payload, timeout=8):
+    rq = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode(),
+                                headers={"Content-Type": "application/json"}, method="POST")
+    return urllib.request.urlopen(rq, timeout=timeout).read()
+
+
+def _send_external(nt, title, body, kind):
+    results = {}
+    if not nt.get("enabled", True):
+        return results
+    payload = {"title": title, "body": body, "kind": kind, "time": int(time.time())}
+    hook = (nt.get("webhook") or "").strip()
+    if hook:
+        try:
+            _post_json(hook, payload); results["webhook"] = True
+        except Exception as e:            # noqa: BLE001
+            results["webhook"] = str(e)[:120]
+    bark = (nt.get("bark") or "").strip()
+    if bark:
+        try:
+            base = bark.rstrip("/")
+            if base.endswith("/push"):
+                _post_json(base, {"title": title, "body": body, "group": "Anifin"})
+            else:
+                u = "%s/%s/%s?group=Anifin" % (base, urllib.parse.quote(title, safe=""),
+                                              urllib.parse.quote(body or title, safe=""))
+                urllib.request.urlopen(u, timeout=8).read()
+            results["bark"] = True
+        except Exception as e:            # noqa: BLE001
+            results["bark"] = str(e)[:120]
+    tok = (nt.get("telegram_token") or "").strip()
+    chat = (nt.get("telegram_chat") or "").strip()
+    if tok and chat:
+        try:
+            _post_json("https://api.telegram.org/bot%s/sendMessage" % tok,
+                       {"chat_id": chat, "text": (title + "\n" + body).strip() if body else title,
+                        "disable_web_page_preview": True})
+            results["telegram"] = True
+        except Exception as e:            # noqa: BLE001
+            results["telegram"] = str(e)[:120]
+    return results
 
 
 def push(title, body="", kind="download", extra=None):
@@ -16,15 +59,7 @@ def push(title, body="", kind="download", extra=None):
     except Exception:
         pass
     try:
-        nt = (C.load().get("notify") or {})
-        hook = (nt.get("webhook") or "").strip()
-        if hook and nt.get("enabled", True):
-            payload = {"title": title, "body": body, "kind": kind, "time": int(time.time())}
-            rq = urllib.request.Request(hook,
-                                        data=json.dumps(payload, ensure_ascii=False).encode(),
-                                        headers={"Content-Type": "application/json"},
-                                        method="POST")
-            urllib.request.urlopen(rq, timeout=8).read()
+        _send_external(C.load().get("notify") or {}, title, body, kind)
     except Exception:
         pass
     return entry

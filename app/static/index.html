@@ -403,10 +403,18 @@ html.mob .mbody{padding:14px 14px}
 
     <h2 class="sec">通知</h2>
     <div class="field">
-      <label>下载完成 Webhook（可选）</label>
-      <div class="row"><input id="s_hook" placeholder="https://..." style="flex:1"/>
-        <button class="btn ghost small" id="btnNoteTest">发送测试</button></div>
-      <div class="hint">新集下载完成时：站内通知（顶栏 🔔）+ 向该地址 POST JSON（{title, body, kind, time}）；可填 Bark / 企业微信机器人 / 自建服务等</div>
+      <label>推送渠道（新集下载完成时，站内 🔔 之外额外推送）</label>
+      <div class="hint" style="margin-bottom:8px">支持 Webhook / Bark / Telegram，可同时配多个，留空表示不启用</div>
+      <div class="field" style="margin-bottom:8px"><label style="font-weight:500">Webhook（可选）</label>
+        <input id="s_hook" placeholder="https://example.com/hook / 企业微信机器人 URL"/></div>
+      <div class="field" style="margin-bottom:8px"><label style="font-weight:500">Bark（可选）</label>
+        <input id="s_bark" placeholder="https://api.day.app/你的设备key"/></div>
+      <div class="field" style="margin-bottom:8px"><label style="font-weight:500">Telegram Bot Token（可选）</label>
+        <input id="s_tgtok" placeholder="123456:ABC-DEF..."/></div>
+      <div class="field" style="margin-bottom:8px"><label style="font-weight:500">Telegram Chat ID（可选）</label>
+        <input id="s_tgchat" placeholder="123456789"/></div>
+      <div class="row"><button class="btn ghost small" id="btnNoteTest">发送测试</button>
+      <span class="hint" style="margin:0">测试会同时发到已填的渠道</span></div>
     </div>
 
     <h2 class="sec">基础设置</h2>
@@ -594,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218v';
+const BUILD='20261218x';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -681,6 +689,9 @@ async function loadSettings(){
   const bb=(CFG.sources&&CFG.sources.bilibili)||{};
   $('#bilimsg').textContent = bb.has_cookies ? '✅ 已登录哔哩哔哩' : '未登录';
   if($('#s_hook')) $('#s_hook').value=((CFG.notify||{}).webhook)||'';
+  if($('#s_bark')) $('#s_bark').value=((CFG.notify||{}).bark)||'';
+  if($('#s_tgtok')) $('#s_tgtok').value=((CFG.notify||{}).telegram_token)||'';
+  if($('#s_tgchat')) $('#s_tgchat').value=((CFG.notify||{}).telegram_chat)||'';
   loadJfUsers();
   loadMounts();
   loadQuarters();
@@ -694,8 +705,12 @@ async function loadSettings(){
     } else { box.textContent=''; }
   })();
 }
+function collectNotify(){
+  return {enabled:true, webhook:$('#s_hook').value.trim(), bark:$('#s_bark').value.trim(),
+    telegram_token:$('#s_tgtok').value.trim(), telegram_chat:$('#s_tgchat').value.trim()};
+}
 $('#btnNoteTest').onclick=async()=>{
-  await api('/api/config',{method:'POST',body:JSON.stringify({notify:{webhook:$('#s_hook').value.trim(), enabled:true}})});
+  await api('/api/config',{method:'POST',body:JSON.stringify({notify:collectNotify()})});
   const r=await api('/api/notifications/test',{method:'POST',body:'{}'});
   $('#savemsg').textContent = r.ok? '✅ 已发送一条测试通知（看顶栏 🔔）' : ('❌ '+(r.error||''));
   loadNotes();
@@ -708,7 +723,7 @@ $('#btnSaveSettings').onclick=async()=>{
   const tm=$('#s_tmdb').value.trim(); if(tm) p.tmdb={api_key:tm};
   const om=$('#s_omdb').value.trim(); if(om) p.omdb={api_key:om};
   const bg=$('#s_bgm').value.trim(); if(bg) p.bangumi={token:bg};
-  if($('#s_hook')) p.notify={webhook:$('#s_hook').value.trim(), enabled:true};
+  if($('#s_hook')) p.notify=collectNotify();
   const r=await api('/api/config',{method:'POST',body:JSON.stringify(p)});
   $('#savemsg').textContent = r.ok?'✅ 已保存':'❌ 保存失败';
   if(r.ok){CFG=r.config;WORKS=[];}
@@ -1408,5 +1423,47 @@ $('#btnDlRun').onclick=async()=>{ const r=await api('/api/engine/run',{method:'P
 
 (async()=>{ await loadState(); await loadLibrary(); })();
 </script>
+<style>
+/* ===== 沉浸式全屏海报 + 玻璃顶栏 / 悬浮玻璃底栏（v2 覆盖层） ===== */
+:root{--topH:58px}
+html.mob{--topH:52px}
+.top{position:fixed;top:0;left:0;right:0;z-index:20;
+  background:color-mix(in srgb,var(--bg) 62%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border-bottom:1px solid color-mix(in srgb,var(--line) 55%,transparent)}
+main{padding:calc(var(--topH) + 18px) 22px 60px}
+html.mob main{padding:calc(var(--topH) + 12px) 12px calc(118px + env(safe-area-inset-bottom))}
+/* 首页：海报铺满到边、顶栏透明压在海报上 */
+body.onhome main{max-width:none;padding:0 0 60px}
+html.mob body.onhome main{padding:0 0 calc(118px + env(safe-area-inset-bottom))}
+body.onhome #pg-home > .row,body.onhome #pg-home > .grid,body.onhome #pg-home > #gridHint{max-width:1240px;margin-left:auto;margin-right:auto;padding-left:22px;padding-right:22px}
+html.mob body.onhome #pg-home > .row,html.mob body.onhome #pg-home > .grid,html.mob body.onhome #pg-home > #gridHint{padding-left:12px;padding-right:12px}
+body.onhome .top{background:transparent;border-bottom-color:transparent}
+body.onhome .top > .brand{background:none;-webkit-background-clip:border-box;background-clip:border-box;color:#fff;-webkit-text-fill-color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.55)}
+body.onhome .top > .iconbtn,body.onhome .top > .menu-btn{background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.24)}
+html:not(.mob) body.onhome .tabs button{color:rgba(255,255,255,.85)}
+html:not(.mob) body.onhome .tabs button.on{background:rgba(255,255,255,.18);color:#fff;border-color:rgba(255,255,255,.28)}
+.hero{border-radius:0!important;height:clamp(360px,68vh,620px)!important;min-height:0!important;margin:0 0 18px!important;border:none!important;box-shadow:none!important;width:100%}
+html.mob .hero{height:min(68vh,540px)!important;margin-bottom:14px!important}
+/* 移动端顶栏透明 blur（用 ::before 避免 backdrop-filter 破坏抽屉/固定定位） */
+html.mob .top{background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;border-bottom-color:transparent;z-index:80}
+html.mob .top::before{content:"";position:absolute;inset:0;z-index:-1;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  background:color-mix(in srgb,var(--bg) 40%,transparent)}
+html.mob body.onhome .top::before{background:transparent}
+/* Jellyfin 图标居中 */
+#btnJfOpen{display:inline-flex;align-items:center;justify-content:center;line-height:0;vertical-align:middle}
+#btnJfOpen img{display:block;margin:0}
+/* 手机：已有底部导航 → 移除汉堡菜单/抽屉 */
+html.mob .menu-btn{display:none!important}
+html.mob .navmask{display:none!important}
+html.mob .tabs{display:none!important}
+/* 悬浮玻璃底栏 */
+html.mob .botnav{display:flex;position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:60;
+  justify-content:space-around;align-items:center;padding:6px 6px;border-radius:28px;
+  background:rgba(120,130,150,.18);backdrop-filter:blur(24px) saturate(180%);-webkit-backdrop-filter:blur(24px) saturate(180%);
+  border:1px solid rgba(255,255,255,.18);
+  box-shadow:0 12px 34px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.22)}
+html.mob .botnav button{border-radius:20px;padding:7px 4px;transition:background .18s}
+html.mob .botnav button.on{background:rgba(255,255,255,.20)}
+</style>
 </body>
 </html>
