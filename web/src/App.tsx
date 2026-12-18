@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { GlassButton, GlassTabs, GlassCard } from './components/liquid-glass'
 import { GlassSelect } from './components/liquid-glass/glass-select'
 import { GlassInput } from './components/liquid-glass/glass-input'
@@ -141,6 +141,8 @@ export default function App() {
   const [epOpen, setEpOpen] = useState<string>('')
   const [wiz, setWiz] = useState<Any>({ open: false })
   const [confirmDlg, setConfirmDlg] = useState<Any>(null)
+  const [newVer, setNewVer] = useState(false)
+  const verRef = useRef<string>('')
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -154,6 +156,20 @@ export default function App() {
   const loadQList = () => api('/api/quarters').then((d) => d.ok && setQList(d.quarters || []))
   const loadJfUsers = () => api('/api/jellyfin/users').then((d) => { if (d.ok) setJfUsers(d.users || []) })
   const loadMetaJob = () => api('/api/meta/job').then((d) => { if (d.ok) { setMetaJob(d.current || null); setMetaHist(d.history || []); setMetaLabels(d.labels || {}) } })
+
+  useEffect(() => {
+    const check = async () => {
+      const d = await api('/api/version')
+      if (!d || !d.ok || !d.v) return
+      if (!verRef.current) { verRef.current = d.v; return }
+      if (d.v !== verRef.current) setNewVer(true)
+    }
+    check()
+    const t = setInterval(check, 60000)
+    const onVis = () => { if (!document.hidden) check() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis) }
+  }, [])
 
   useEffect(() => {
     (async () => {
@@ -347,6 +363,13 @@ export default function App() {
   return (
     <div className="min-h-screen w-full">
       <GlassToaster />
+      {newVer && (
+        <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
+          <GlassButton size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => location.reload()}>
+            发现新版本，点此刷新 ↻
+          </GlassButton>
+        </div>
+      )}
       <header className="fixed inset-x-0 top-0 z-40 bg-[color:var(--ground)]/80 backdrop-blur-xl backdrop-saturate-150" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
         <div className="mx-auto flex h-[56px] w-full max-w-[1080px] items-center gap-2 px-4">
         <img src="/brand.png" alt="Anifin" className="size-8 rounded-full object-cover drop-shadow" />
