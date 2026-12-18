@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218Q';
+const BUILD='20261218R';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -965,8 +965,11 @@ async function openDetail(id){
     ph.innerHTML='<b>'+esc((w.title||'?').slice(0,1))+'</b><span>'+esc((w.title||'').slice(0,20))+'</span>'; }
   $('#dTitle').textContent=w.title;
   const _rv=parseFloat(w.rating||'0')||0;
-  $('#dMeta').innerHTML=(w.year?esc(w.year)+' · ':'')+(_rv>0?`<span class="badge-rating">★ ${esc(w.rating)}</span>`:'')+
-    (w.episodes?' · '+w.episodes+' 集':'')+(w.genres&&w.genres.length?' · '+esc(w.genres.join(' / ')):'');
+  const _mp=[]; if(w.year) _mp.push(esc(w.year));
+  if(_rv>0) _mp.push(`<span class="badge-rating">★ ${esc(w.rating)}</span>`);
+  if(w.episodes) _mp.push(w.episodes+' 集');
+  if(w.genres&&w.genres.length) _mp.push(esc(w.genres.join(' / ')));
+  $('#dMeta').innerHTML=_mp.join('<span style="color:var(--muted)"> · </span>');
   $('#dTags').innerHTML=(w.quality||[]).map(q=>`<span class="tag">${esc(q)}</span>`).join('')+
     (w.groups||[]).slice(0,8).map(g=>`<span class="tag">${esc(g)}</span>`).join('');
   const _plt=cleanPlot(w.plot);
