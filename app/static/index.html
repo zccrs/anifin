@@ -2,7 +2,7 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
 <meta name="lzcapp-navigation-bar-scheme" content="sink" />
 <meta name="lzcapp-state-bar-scheme" content="sink" />
 <meta name="lzcapp-disable-dark" content="true" />
@@ -613,7 +613,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218Y';
+const BUILD='20261218Z';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1814,5 +1814,14 @@ html.mob.nolg .botnav{
   setTimeout(lzcFullScreen, 3000);
 })();
 </script>
+<style>
+/* 全屏：背景铺到状态栏/刘海后面，内容留在安全区 */
+:root{--safeT:env(safe-area-inset-top,0px);--safeB:env(safe-area-inset-bottom,0px);--topH:calc(58px + var(--safeT))}
+html.mob{--topH:calc(52px + var(--safeT))}
+.top{padding-top:calc(12px + var(--safeT))}
+html.mob .top{padding-top:calc(10px + var(--safeT))}
+html.mob body.onhome main{padding-top:0}
+html,body{background:var(--bg)}
+</style>
 </body>
 </html>
