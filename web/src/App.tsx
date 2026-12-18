@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { GlassButton, GlassTabs, GlassCard, GlassBadge } from './components/liquid-glass'
 import { GlassSelect } from './components/liquid-glass/glass-select'
 import { GlassInput } from './components/liquid-glass/glass-input'
 import {
-  GlassDialog, GlassDialogTrigger, GlassDialogContent, GlassDialogTitle,
-  GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
+  GlassDialog, GlassDialogContent, GlassDialogTitle, GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
 } from './components/liquid-glass/glass-dialog'
 import {
   GlassDropdownMenu, GlassDropdownMenuTrigger, GlassDropdownMenuContent, GlassDropdownMenuItem,
 } from './components/liquid-glass/glass-dropdown-menu'
+import { GlassPopover, GlassPopoverTrigger, GlassPopoverContent, GlassPopoverTitle, GlassPopoverClose } from './components/liquid-glass/glass-popover'
+import { GlassToaster, toast } from './components/liquid-glass/glass-toast'
 import { Checkbox } from './components/liquid-glass/controls/Checkbox'
 import { Switch } from './components/liquid-glass/controls/Switch'
 
@@ -18,9 +19,7 @@ async function api(path: string, opt?: Any): Promise<Any> {
   try {
     const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...(opt || {}) })
     return await r.json()
-  } catch (e) {
-    return { ok: false, error: String(e) }
-  }
+  } catch (e) { return { ok: false, error: String(e) } }
 }
 const post = (path: string, body: Any) => api(path, { method: 'POST', body: JSON.stringify(body || {}) })
 
@@ -54,6 +53,12 @@ function posterUrl(w: Any): string {
   if (!w.path) return ''
   return '/api/img?path=' + encodeURIComponent(w.path + '/' + (w.poster || 'poster.jpg'))
 }
+function franchiseKey(w: Any): string {
+  const t = String((w && w.title) || '').trim()
+  let k = t.split(/[\s～：:（(·\-]/)[0] || t
+  k = k.replace(/第[0-9一二三四五六七八九十]+[季期].*$/, '').trim()
+  return k
+}
 
 export default function App() {
   const [cfg, setCfg] = useState<Any>(null)
@@ -64,28 +69,74 @@ export default function App() {
   const [follow, setFollow] = useState<Any[]>([])
   const [theme, setTheme] = useState<string>(() => localStorage.getItem('anifin_theme') || 'dark')
   const [notes, setNotes] = useState<Any[]>([])
+  const [unread, setUnread] = useState(0)
   const [chOpen, setChOpen] = useState(false)
   const [chTarget, setChTarget] = useState<Any>(null)
-  const [chans, setChans] = useState<string[]>([])
   const [chSel, setChSel] = useState<string[]>([])
+  const [histSel, setHistSel] = useState<string[]>([])
   const [dl, setDl] = useState<Any>({ tasks: [], history: [] })
   const [mounts, setMounts] = useState<Any[]>([])
   const [logs, setLogs] = useState<string[]>([])
   const [heroIdx, setHeroIdx] = useState(0)
+  const [metaJob, setMetaJob] = useState<Any>(null)
+  const [qList, setQList] = useState<Any[]>([])
+  const [jfUsers, setJfUsers] = useState<Any[]>([])
+  const [jfNewName, setJfNewName] = useState('')
+  const [jfNewPass, setJfNewPass] = useState('')
+  const [jfMsg, setJfMsg] = useState('')
+  const [addYear, setAddYear] = useState<string | null>(String(new Date().getFullYear()))
+  const [addSeason, setAddSeason] = useState<string | null>('冬季番')
+  const [qr, setQr] = useState<Any>(null)
+  const [mountForm, setMountForm] = useState<Any>({ type: 'webdav', name: '', url: '', username: '', password: '' })
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     localStorage.setItem('anifin_theme', theme)
   }, [theme])
 
-  const boot = async () => {
-    const [st, lib, fl, nt] = await Promise.all([api('/api/state'), api('/api/library'), api('/api/follow'), api('/api/notifications')])
-    if (st && st.ok) setCfg(st.config || {})
-    if (lib && lib.ok) setWorks(lib.works || [])
-    if (fl && fl.ok) setFollow(fl.follow || [])
-    if (nt && nt.ok) setNotes(nt.items || [])
-  }
-  useEffect(() => { boot() }, [])
+  const loadFollow = () => api('/api/follow').then((d) => d.ok && setFollow(d.follow || []))
+  const loadNotes = () => api('/api/notifications').then((d) => { if (d.ok) { setNotes(d.items || []); setUnread(d.unread || 0) } })
+  const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => d.ok && setWorks(d.works || []))
+  const loadMounts = () => api('/api/mounts').then((d) => d.ok && setMounts(d.mounts || []))
+  const loadQList = () => api('/api/quarters').then((d) => d.ok && setQList(d.quarters || []))
+  const loadJfUsers = () => api('/api/jellyfin/users').then((d) => { if (d.ok) setJfUsers(d.users || []) })
+  const loadMetaJob = () => api('/api/meta/job').then((d) => d.ok && setMetaJob(d.current || null))
+
+  useEffect(() => {
+    (async () => {
+      const st = await api('/api/state')
+      if (st && st.ok) setCfg(st.config || {})
+      await Promise.all([loadLibrary(), loadFollow(), loadNotes()])
+    })()
+  }, [])
+
+  useEffect(() => {
+    if (page !== 'downloads' && page !== 'settings') return
+    loadMetaJob()
+    const t = setInterval(loadMetaJob, 2500)
+    return () => clearInterval(t)
+  }, [page])
+
+  useEffect(() => {
+    if (!qr || !qr.open || !qr.poll) return
+    const pollUrl = qr.poll
+    const t = setInterval(async () => {
+      const s = await api(pollUrl)
+      if (!s) return
+      if (s.state === 1) setQr((q: Any) => (q && q.poll ? { ...q, msg: '已扫码，请在手机上确认…' } : q))
+      if (s.state === 2) {
+        clearInterval(t)
+        const after = qr.after
+        setQr((q: Any) => ({ ...(q || {}), open: false, poll: '' }))
+        toast.success(qr.okMsg || '登录成功')
+        if (qr.kind === 'bili') loadLibrary(true)
+        if (typeof after === 'function') after()
+      }
+      if (s.state === -1) { clearInterval(t); setQr((q: Any) => ({ ...q, msg: '二维码已过期，请重新获取', poll: '' })) }
+      if (s.msg && s.state === 0) setQr((q: Any) => ({ ...q, msg: s.msg }))
+    }, 2500)
+    return () => clearInterval(t)
+  }, [qr && qr.poll])
 
   const quarters = useMemo(() => {
     const set = new Set<string>()
@@ -109,34 +160,97 @@ export default function App() {
   }, [heroPool.length])
 
   const openDetail = async (id: string) => {
-    setPage('detail')
-    setCur(null)
+    setPage('detail'); setCur(null)
     const d = await api('/api/work?id=' + encodeURIComponent(id))
     if (d && d.ok) setCur(d.work)
   }
-  const openChannel = async (w: Any) => {
-    setChTarget(w); setChOpen(true)
-    const d = await api('/api/channels')
-    const cs = (d && d.channels) || []
-    setChans(cs.map((c: Any) => c.id))
-    setChSel(['mikan'])
+  const siblingsOf = (w: Any) => {
+    if (!w) return []
+    const k = franchiseKey(w)
+    if (!k) return []
+    return works.filter((x) => String(x.id) !== String(w.id) && franchiseKey(x) === k)
+      .sort((a, b) => parseInt(a.year || '0', 10) - parseInt(b.year || '0', 10))
   }
+  const openChannel = (w: Any) => { setChTarget(w); setChSel(['mikan']); setHistSel([]); setChOpen(true) }
   const startFollow = async () => {
     if (!chTarget) return
     await post('/api/follow/start', { id: chTarget.id, name: chTarget.title, channels: chSel })
+    const sibs = siblingsOf(chTarget).filter((s) => histSel.includes(s.id))
+    for (const s of sibs) await post('/api/follow/start', { id: s.id, name: s.title, channels: chSel })
+    if (sibs.length) await post('/api/meta/refresh_batch', { ids: sibs.map((s) => s.id) })
     setChOpen(false)
-    const fl = await api('/api/follow'); if (fl.ok) setFollow(fl.follow || [])
+    await loadFollow()
+    toast.success('已开始追番' + (sibs.length ? '（含历史季度 ' + sibs.length + ' 部）' : ''))
   }
-  const removeFollow = async (id: string) => {
-    await post('/api/follow/remove', { id })
-    const fl = await api('/api/follow'); if (fl.ok) setFollow(fl.follow || [])
+  const addHistory = async (w: Any) => {
+    const have = new Set(follow.map((f) => String(f.id)))
+    const sibs = siblingsOf(w).filter((s) => !have.has(String(s.id)))
+    if (!sibs.length) { toast('没有可追加的历史季度'); return }
+    for (const s of sibs) await post('/api/follow/start', { id: s.id, name: s.title, channels: ['mikan'] })
+    await post('/api/meta/refresh_batch', { ids: sibs.map((s) => s.id) })
+    await loadFollow()
+    toast.success('已追加历史季度 ' + sibs.length + ' 部')
   }
+  const removeFollow = async (id: string) => { await post('/api/follow/remove', { id }); await loadFollow(); toast('已移除追番') }
   const goPage = (p: string) => {
     setPage(p)
     if (p === 'downloads') api('/api/downloads').then((d) => d.ok && setDl(d))
-    if (p === 'storage') api('/api/mounts').then((d) => d.ok && setMounts(d.mounts || []))
+    if (p === 'storage') loadMounts()
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
-    if (p === 'follow') api('/api/follow').then((d) => d.ok && setFollow(d.follow || []))
+    if (p === 'follow') loadFollow()
+    if (p === 'settings') { loadQList(); loadJfUsers() }
+  }
+  const startQR = async (kind: '115' | 'quark' | 'bili') => {
+    setQr({ open: true, kind, img: '', msg: '获取二维码中…', poll: '' })
+    if (kind === '115') {
+      const d = await post('/api/115/qr', { app: 'web' })
+      if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
+      setQr({ open: true, kind, img: d.qr_png, msg: '请用 115 App 扫码', poll: '/api/115/qr/status?uid=' + encodeURIComponent(d.uid), okMsg: '115 登录成功' })
+    } else if (kind === 'quark') {
+      const d = await post('/api/quark/qr', {})
+      if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
+      setQr({ open: true, kind, img: d.qr_png, msg: '请用夸克 App 扫码', poll: '/api/quark/qr/status?query_token=' + encodeURIComponent(d.query_token), okMsg: '夸克登录成功' })
+    } else {
+      const d = await post('/api/bili/qr', {})
+      if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
+      setQr({ open: true, kind, img: d.qr_png, msg: '请用哔哩哔哩 App 扫码', poll: '/api/bili/qr/status?key=' + encodeURIComponent(d.qrcode_key), okMsg: 'B 站登录成功' })
+    }
+  }
+  const addMount = async () => {
+    const m = { ...mountForm }
+    if (!m.name) m.name = m.type === 'webdav' ? 'WebDAV' : m.type === '115' ? '115' : '夸克'
+    const r = await post('/api/mount/add', m)
+    if (r.ok) { toast.success('已添加挂载 ' + m.name); setMountForm({ type: 'webdav', name: '', url: '', username: '', password: '' }); loadMounts() }
+    else toast.error('添加失败：' + (r.error || ''))
+  }
+  const testMount = async (m: Any) => {
+    const r = await post('/api/mount/test', { type: m.type, cookies: m.cookies, access_token: m.access_token, url: m.url, username: m.username, password: m.password, root: m.root })
+    if (r.ok) toast.success('连接正常' + (r.count !== undefined ? ' · ' + r.count + ' 项' : ''))
+    else toast.error('连接失败：' + (r.error || ''))
+  }
+  const delMount = async (m: Any) => { await post('/api/mount/remove', { id: m.id }); loadMounts(); toast('已删除挂载 ' + m.name) }
+  const addQuarter = async () => {
+    const r = await post('/api/season/add', { year: parseInt(addYear || '0', 10), season: addSeason })
+    if (r.ok) { toast.success('已添加季度库，元数据刷新中'); loadQList(); setTimeout(loadMetaJob, 800) }
+    else toast.error('失败：' + (r.error || ''))
+  }
+  const refreshQuarter = async (name: string) => {
+    const r = await post('/api/meta/refresh_quarter', { name })
+    if (r.ok) { toast.success('已开始刷新 ' + name); setTimeout(loadMetaJob, 800) } else toast.error('失败：' + (r.error || ''))
+  }
+  const removeQuarter = async (q: Any) => {
+    const r = await post('/api/season/remove', { name: q.name })
+    if (r.ok) { toast.success('已删除 ' + q.name); loadQList(); loadLibrary(true) } else toast.error('失败：' + (r.error || ''))
+  }
+  const addJfUser = async () => {
+    if (!jfNewName.trim()) { setJfMsg('请输入用户名'); return }
+    const r = await post('/api/jellyfin/users/create', { name: jfNewName.trim(), password: jfNewPass })
+    setJfMsg(r.ok ? '已新建用户 ' + jfNewName : '失败：' + (r.error || ''))
+    if (r.ok) { setJfNewName(''); setJfNewPass(''); loadJfUsers(); toast.success('已新建 Jellyfin 用户') }
+  }
+  const delJfUser = async (u: Any) => {
+    const r = await post('/api/jellyfin/users/delete', { id: u.id, name: u.name })
+    if (r.ok) { toast('已删除用户 ' + u.name); loadJfUsers() } else toast.error('失败：' + (r.error || ''))
   }
 
   const tabs = [
@@ -146,13 +260,25 @@ export default function App() {
     { value: 'storage', label: '存储', icon: I.storage },
     { value: 'settings', label: '设置', icon: I.settings },
   ]
-
   const hero = heroPool[heroIdx] || null
+
+  const CardMenu = ({ w }: { w: Any }) => (
+    <div onClick={(e) => e.stopPropagation()} className="absolute right-1 top-8 z-10">
+      <GlassDropdownMenu>
+        <GlassDropdownMenuTrigger className="!h-6 !w-6 !px-0 !text-[11px]">⋯</GlassDropdownMenuTrigger>
+        <GlassDropdownMenuContent>
+          <GlassDropdownMenuItem onSelect={() => openDetail(w.id)}>查看详情</GlassDropdownMenuItem>
+          <GlassDropdownMenuItem onSelect={() => openChannel(w)}>开始追番…</GlassDropdownMenuItem>
+          <GlassDropdownMenuItem onSelect={() => addHistory(w)}>追加历史季度</GlassDropdownMenuItem>
+        </GlassDropdownMenuContent>
+      </GlassDropdownMenu>
+    </div>
+  )
 
   return (
     <div className="min-h-screen w-full">
-      {/* 顶栏 */}
-      <header className="fixed inset-x-0 top-0 z-40 flex items-center gap-2 px-3 py-2" style={{ background: 'transparent' }}>
+      <GlassToaster />
+      <header className="fixed inset-x-0 top-0 z-40 flex items-center gap-2 px-3 py-2">
         <img src="/brand.png" alt="Anifin" className="size-8 rounded-full object-cover drop-shadow" />
         <div className="w-40">
           <GlassSelect
@@ -161,20 +287,41 @@ export default function App() {
             onValueChange={(v) => setQuarter(v)}
             options={quarters.map((q) => ({ value: q, label: q.replace('年-', '年 ') }))}
             placeholder="季度"
-            className="!w-40 [&>label]:hidden [&_button]:h-9 [&_button]:px-3 [&_button]:text-[13px]"
+            className="!w-40 [&>label]:hidden [&_button]:!h-9 [&_button]:!px-3 [&_button]:!text-[13px]"
           />
         </div>
         <div className="ml-auto flex items-center gap-1">
-          <GlassButton size="sm" className="size-9 !px-0" aria-label="通知" onClick={() => api('/api/notifications').then((d) => d.ok && setNotes(d.items || []))}>{I.bell}</GlassButton>
+          <GlassPopover>
+            <GlassPopoverTrigger className="!h-9 !w-9 !px-0" aria-label="通知">
+              <span className="relative">{I.bell}{unread > 0 && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-red-500" />}</span>
+            </GlassPopoverTrigger>
+            <GlassPopoverContent over="edge" side="bottom" align="end">
+              <GlassPopoverTitle>通知</GlassPopoverTitle>
+              <div className="mt-2 max-h-64 overflow-auto">
+                {notes.length === 0 && <div className="py-4 text-center text-xs opacity-60">暂无通知</div>}
+                {notes.slice(0, 20).map((n: Any) => (
+                  <div key={n.id} className="flex items-start gap-2 border-b border-current/10 py-2 text-xs">
+                    <div className="min-w-0 flex-1">
+                      <div className="font-medium">{n.title}</div>
+                      <div className="opacity-70">{n.body}</div>
+                    </div>
+                    {!n.read && <button className="shrink-0 rounded-full bg-current/10 px-2 py-0.5 text-[10px]" onClick={async () => { await post('/api/notifications/read', { id: n.id }); loadNotes() }}>已读</button>}
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2 flex justify-end">
+                <GlassPopoverClose onClick={async () => { await post('/api/notifications/read', { all: true }); loadNotes() }}>全部已读</GlassPopoverClose>
+              </div>
+            </GlassPopoverContent>
+          </GlassPopover>
           {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
             <GlassButton size="sm" className="size-9 !px-0" aria-label="打开 Jellyfin" onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}>{I.jf}</GlassButton>
           ) : null}
           <GlassButton size="sm" className="size-9 !px-0" aria-label="切换主题" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{I.theme}</GlassButton>
-          <GlassButton size="sm" className="size-9 !px-0" aria-label="刷新媒体库" onClick={() => api('/api/library?force=1').then((d) => d.ok && setWorks(d.works || []))}>{I.refresh}</GlassButton>
+          <GlassButton size="sm" className="size-9 !px-0" aria-label="刷新媒体库" onClick={() => { loadLibrary(true); toast('正在刷新媒体库…') }}>{I.refresh}</GlassButton>
         </div>
       </header>
 
-      {/* 内容 */}
       <main className="mx-auto w-full max-w-[1240px] px-3 pb-28 pt-14 md:px-6">
         {page === 'home' && (
           <>
@@ -198,11 +345,12 @@ export default function App() {
             )}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
               {list.map((w) => (
-                <GlassCard key={w.id} className="cursor-pointer overflow-hidden !rounded-2xl p-0" onClick={() => openDetail(w.id)}>
+                <GlassCard key={w.id} className="relative cursor-pointer overflow-hidden !rounded-2xl p-0" onClick={() => openDetail(w.id)}>
                   <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
                     {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold opacity-60">{(w.title || '?').slice(0, 1)}</div>}
                     {(parseInt(w.episodes, 10) || 0) > 0 && <span className="absolute left-1.5 top-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] text-white">{w.episodes} 集</span>}
                     {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 rounded-md bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-black">{'★ ' + w.rating}</span>}
+                    <CardMenu w={w} />
                   </div>
                   <div className="px-2 py-1.5">
                     <div className="truncate text-xs font-semibold">{w.title}</div>
@@ -233,7 +381,7 @@ export default function App() {
                 <p className="mt-3 whitespace-pre-wrap text-sm leading-7 opacity-85">{(cur.plot || '暂无简介').slice(0, 800)}</p>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <GlassButton material="tinted" className="bg-sky-500 text-white" onClick={() => openChannel(cur)}>开始追番</GlassButton>
-                  <GlassButton onClick={() => api('/api/meta/refresh_work', { method: 'POST', body: JSON.stringify({ id: cur.id }) })}>刷新元数据</GlassButton>
+                  <GlassButton onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { toast(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</GlassButton>
                   <GlassButton onClick={() => goPage('home')}>返回媒体库</GlassButton>
                 </div>
               </GlassCard>
@@ -263,9 +411,10 @@ export default function App() {
               {follow.map((f) => {
                 const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
                 return (
-                  <GlassCard key={f.id} className="overflow-hidden !rounded-2xl p-0">
+                  <GlassCard key={f.id} className="relative overflow-hidden !rounded-2xl p-0">
                     <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(f.id)}>
                       {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold opacity-60">{(w.title || '?').slice(0, 1)}</div>}
+                      <CardMenu w={w} />
                     </div>
                     <div className="flex items-center gap-1 px-2 py-1.5">
                       <div className="min-w-0 flex-1 truncate text-xs font-semibold">{w.title}</div>
@@ -283,9 +432,21 @@ export default function App() {
             <GlassCard className="p-4">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold">下载引擎</div>
-                <GlassButton size="sm" material="tinted" className="bg-sky-500 text-white" onClick={() => post('/api/engine/run', {})}>立即检查更新</GlassButton>
+                <GlassButton size="sm" material="tinted" className="bg-sky-500 text-white" onClick={() => post('/api/engine/run', {}).then(() => { toast.success('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查更新</GlassButton>
               </div>
               <div className="mt-2 text-xs opacity-70">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条</div>
+            </GlassCard>
+            <GlassCard className="p-4">
+              <div className="mb-2 text-sm font-semibold">元数据刷新</div>
+              {metaJob ? (
+                <div className="text-xs leading-6">
+                  <div>{metaJob.title || metaJob.kind} · {metaJob.status || (metaJob.running ? '运行中' : '完成')} · {metaJob.done || 0}/{metaJob.total || 0}</div>
+                  <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-sky-400 transition-all" style={{ width: Math.min(100, metaJob.total ? Math.round(((metaJob.done || 0) / metaJob.total) * 100) : 100) + '%' }} /></div>
+                  {(metaJob.results || []).slice(-5).reverse().map((r: Any, i: number) => (
+                    <div key={i} className="truncate opacity-70">{r.name} · {r.status} {r.note || ''}</div>
+                  ))}
+                </div>
+              ) : <div className="text-xs opacity-60">暂无元数据任务</div>}
             </GlassCard>
             <GlassCard className="p-4">
               <div className="mb-2 text-sm font-semibold">下载历史</div>
@@ -307,13 +468,28 @@ export default function App() {
               <div key={m.id} className="flex items-center gap-2 border-b border-white/5 py-2 text-sm">
                 <span className="font-medium">{m.name}</span>
                 <span className="text-xs opacity-60">{m.type}</span>
+                <div className="ml-auto flex gap-1">
+                  <GlassButton size="sm" className="!h-7 !px-2 !text-[11px]" onClick={() => testMount(m)}>测试</GlassButton>
+                </div>
               </div>
             ))}
             {mounts.length === 0 && <div className="text-xs opacity-60">还没有挂载，去设置里添加 115 / 夸克 / WebDAV</div>}
           </GlassCard>
         )}
 
-        {page === 'settings' && cfg && <Settings cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme} />}
+        {page === 'settings' && cfg && (
+          <Settings
+            cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
+            metaJob={metaJob} qList={qList} jfUsers={jfUsers}
+            addYear={addYear} setAddYear={setAddYear} addSeason={addSeason} setAddSeason={setAddSeason}
+            addQuarter={addQuarter} refreshQuarter={refreshQuarter} removeQuarter={removeQuarter}
+            jfNewName={jfNewName} setJfNewName={setJfNewName} jfNewPass={jfNewPass} setJfNewPass={setJfNewPass}
+            jfMsg={jfMsg} addJfUser={addJfUser} delJfUser={delJfUser}
+            startQR={startQR} mountForm={mountForm} setMountForm={setMountForm} addMount={addMount}
+            mounts={mounts} loadMounts={loadMounts} testMount={testMount} delMount={delMount}
+            loadJfUsers={loadJfUsers}
+          />
+        )}
 
         {page === 'logs' && (
           <GlassCard className="p-4">
@@ -325,7 +501,7 @@ export default function App() {
           <GlassCard className="p-5 text-sm leading-7">
             <h2 className="mb-2 text-lg font-bold">帮助</h2>
             <p>Anifin 是懒猫微服上的追番管家：媒体库浏览、季度筛选、追番、离线下载（115/夸克）、Jellyfin 联动。</p>
-            <p className="mt-2 opacity-80">在首页点头像/季度选择切换季度；点海报进详情；「开始追番」后引擎会定时检查新集。</p>
+            <p className="mt-2 opacity-80">在首页点季度选择切换季度；点海报进详情；「开始追番」后引擎会定时检查新集。</p>
           </GlassCard>
         )}
         {page === 'about' && (
@@ -337,7 +513,6 @@ export default function App() {
         )}
       </main>
 
-      {/* 底栏导航 */}
       <nav className="fixed inset-x-3 bottom-3 z-40 flex justify-center">
         <GlassTabs
           aria-label="主导航"
@@ -349,15 +524,24 @@ export default function App() {
         />
       </nav>
 
-      {/* 追番渠道弹窗 */}
       <GlassDialog open={chOpen} onOpenChange={setChOpen}>
         <GlassDialogContent>
-          <GlassDialogTitle>选择追番渠道</GlassDialogTitle>
+          <GlassDialogTitle>开始追番</GlassDialogTitle>
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
-          <div className="mt-3 flex flex-col gap-2">
-            {['mikan', 'nyaa', 'bilibili'].filter((c) => chans.includes(c) || c === 'mikan').map((c) => (
+          <div className="mt-3 flex min-h-0 flex-col gap-2 overflow-y-auto">
+            <div className="text-xs font-semibold opacity-70">追番渠道</div>
+            {['mikan', 'nyaa', 'bilibili'].map((c) => (
               <Checkbox key={c} label={c} checked={chSel.includes(c)} onChange={(v: boolean) => setChSel((s) => (v ? Array.from(new Set([...s, c])) : s.filter((x) => x !== c)))} />
             ))}
+            {chTarget && siblingsOf(chTarget).length > 0 && (
+              <>
+                <div className="mt-2 text-xs font-semibold opacity-70">同时下载历史季度（可选）</div>
+                {siblingsOf(chTarget).filter((s) => !follow.some((f) => String(f.id) === String(s.id))).map((s) => (
+                  <Checkbox key={s.id} label={s.title + (s.year ? ' (' + s.year + ')' : '')} checked={histSel.includes(s.id)}
+                    onChange={(v: boolean) => setHistSel((arr) => (v ? [...arr, s.id] : arr.filter((x) => x !== s.id)))} />
+                ))}
+              </>
+            )}
           </div>
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
@@ -365,11 +549,25 @@ export default function App() {
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>
+
+      <GlassDialog open={!!(qr && qr.open)} onOpenChange={(o: boolean) => setQr((q: Any) => ({ ...(q || {}), open: o }))}>
+        <GlassDialogContent>
+          <GlassDialogTitle>{(qr && qr.kind === '115') ? '115 扫码登录' : (qr && qr.kind === 'quark') ? '夸克扫码登录' : '哔哩哔哩扫码登录'}</GlassDialogTitle>
+          <GlassDialogDescription>{(qr && qr.msg) || ''}</GlassDialogDescription>
+          <div className="flex min-h-0 flex-col items-center gap-3 overflow-y-auto py-3">
+            {qr && qr.img && <img src={qr.img} alt="二维码" className="size-52 rounded-2xl bg-white p-2 object-contain" />}
+          </div>
+          <GlassDialogFooter>
+            <GlassDialogClose>关闭</GlassDialogClose>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
     </div>
   )
 }
 
-function Settings({ cfg, setCfg, theme, setTheme }: Any) {
+function Settings(p: Any) {
+  const { cfg, setCfg, theme, setTheme } = p
   const [f, setF] = useState<Any>(() => ({
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '',
     jf_url: (cfg.jellyfin || {}).url || '', jf_key: '', jf_uid: (cfg.jellyfin || {}).user_id || '',
@@ -379,29 +577,30 @@ function Settings({ cfg, setCfg, theme, setTheme }: Any) {
     ai_url: (cfg.hermes || {}).base_url || '', ai_key: '',
   }))
   const set = (k: string, v: string) => setF((o: Any) => ({ ...o, [k]: v }))
-  const [msg, setMsg] = useState('')
   const save = async () => {
-    const p: Any = {
+    const patch: Any = {
       meta_dir: f.meta_dir, public_base: f.public_base,
       jellyfin: { url: f.jf_url, user_id: f.jf_uid },
       notify: { enabled: true, webhook: f.hook, bark: f.bark, telegram_token: f.tgtok, telegram_chat: f.tgchat },
       hermes: { base_url: f.ai_url },
     }
-    if (f.jf_key) p.jellyfin.api_key = f.jf_key
-    if (f.tmdb) p.tmdb = { api_key: f.tmdb }
-    if (f.omdb) p.omdb = { api_key: f.omdb }
-    if (f.bgm) p.bangumi = { token: f.bgm }
-    if (f.ai_key) p.hermes.api_key = f.ai_key
-    const r = await post('/api/config', p)
-    setMsg(r.ok ? '已保存' : '保存失败')
-    if (r.ok) setCfg(r.config)
+    if (f.jf_key) patch.jellyfin.api_key = f.jf_key
+    if (f.tmdb) patch.tmdb = { api_key: f.tmdb }
+    if (f.omdb) patch.omdb = { api_key: f.omdb }
+    if (f.bgm) patch.bangumi = { token: f.bgm }
+    if (f.ai_key) patch.hermes.api_key = f.ai_key
+    const r = await post('/api/config', patch)
+    if (r.ok) { setCfg(r.config); toast.success('设置已保存') } else toast.error('保存失败')
   }
-  const Row = ({ label, k, ph, secret }: Any) => (
+  const Row = ({ label, k, ph }: Any) => (
     <div className="flex flex-col gap-1">
       <div className="text-xs font-medium opacity-80">{label}</div>
       <GlassInput placeholder={ph || ''} value={f[k]} onValueChange={(v: string) => set(k, v)} clearable={false} />
     </div>
   )
+  const years: string[] = []
+  for (let y = 2028; y >= 2000; y--) years.push(String(y))
+  const seasonsList = ['冬季番', '春季番', '夏季番', '秋季番']
   return (
     <div className="flex flex-col gap-4">
       <GlassCard className="p-4">
@@ -415,6 +614,7 @@ function Settings({ cfg, setCfg, theme, setTheme }: Any) {
           <Switch checked={theme === 'dark'} onChange={(v: boolean) => setTheme(v ? 'dark' : 'light')} />
         </div>
       </GlassCard>
+
       <GlassCard className="p-4">
         <div className="mb-3 text-base font-bold">媒体服务：Jellyfin</div>
         <div className="grid gap-3 md:grid-cols-2">
@@ -422,7 +622,84 @@ function Settings({ cfg, setCfg, theme, setTheme }: Any) {
           <Row label="API Key（留空不改）" k="jf_key" ph="***已配置***" />
           <Row label="用户 ID" k="jf_uid" />
         </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <GlassButton size="sm" onClick={() => api('/api/jellyfin/test').then((r) => toast(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</GlassButton>
+          <GlassButton size="sm" onClick={() => post('/api/jellyfin/segments/scan', {}).then((r) => toast(r.ok ? '已触发媒体分段扫描' : '失败：' + (r.error || '')))}>扫描片头片尾</GlassButton>
+        </div>
+        <div className="mt-4">
+          <div className="mb-2 text-xs font-semibold opacity-70">Jellyfin 用户（{p.jfUsers.length}）</div>
+          {p.jfUsers.map((u: Any) => (
+            <div key={u.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
+              <span className="flex-1">{u.name}{u.admin ? '（管理员）' : ''}</span>
+              <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => p.delJfUser(u)}>删除</GlassButton>
+            </div>
+          ))}
+          <div className="mt-2 grid gap-2 md:grid-cols-2">
+            <GlassInput placeholder="新用户名" value={p.jfNewName} onValueChange={p.setJfNewName} clearable={false} />
+            <GlassInput placeholder="密码（可空）" value={p.jfNewPass} onValueChange={p.setJfNewPass} clearable={false} />
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <GlassButton size="sm" onClick={p.addJfUser}>新建用户</GlassButton>
+            {p.jfMsg && <span className="text-xs opacity-70">{p.jfMsg}</span>}
+          </div>
+        </div>
       </GlassCard>
+
+      <GlassCard className="p-4">
+        <div className="mb-3 text-base font-bold">存储与下载（挂载）</div>
+        {p.mounts.map((m: Any) => (
+          <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
+            <span className="font-medium">{m.name}</span>
+            <span className="text-xs opacity-60">{m.type}</span>
+            <div className="ml-auto flex gap-1">
+              <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => p.testMount(m)}>测试</GlassButton>
+              <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => p.delMount(m)}>删除</GlassButton>
+            </div>
+          </div>
+        ))}
+        <div className="mt-3 grid gap-2 md:grid-cols-4">
+          <GlassSelect label="类型" value={p.mountForm.type} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, type: v }))}
+            options={[{ value: 'webdav', label: 'WebDAV' }, { value: '115', label: '115 网盘' }, { value: 'quark', label: '夸克网盘' }]} className="!w-full" />
+          <GlassInput placeholder="挂载名字" value={p.mountForm.name} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, name: v }))} clearable={false} />
+          {p.mountForm.type === 'webdav' ? (
+            <>
+              <GlassInput placeholder="WebDAV 地址 https://..." value={p.mountForm.url} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, url: v }))} clearable={false} />
+              <GlassInput placeholder="用户名" value={p.mountForm.username} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, username: v }))} clearable={false} />
+              <GlassInput placeholder="密码" value={p.mountForm.password} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, password: v }))} clearable={false} />
+            </>
+          ) : null}
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {p.mountForm.type === '115' && <GlassButton size="sm" onClick={() => p.startQR('115')}>115 扫码登录</GlassButton>}
+          {p.mountForm.type === 'quark' && <GlassButton size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</GlassButton>}
+          <GlassButton size="sm" material="tinted" className="bg-sky-500 text-white" onClick={p.addMount}>添加挂载</GlassButton>
+        </div>
+      </GlassCard>
+
+      <GlassCard className="p-4">
+        <div className="mb-3 text-base font-bold">季度番剧库（新番点播）</div>
+        {p.metaJob && (
+          <div className="mb-3 text-xs leading-5 opacity-80">
+            <div>{p.metaJob.title || p.metaJob.kind} · {p.metaJob.done || 0}/{p.metaJob.total || 0}</div>
+            <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-sky-400" style={{ width: Math.min(100, p.metaJob.total ? Math.round(((p.metaJob.done || 0) / p.metaJob.total) * 100) : 100) + '%' }} /></div>
+          </div>
+        )}
+        <div className="grid gap-2 md:grid-cols-4">
+          <GlassSelect label="年份" value={p.addYear} onValueChange={p.setAddYear} options={years.map((y) => ({ value: y, label: y }))} className="!w-full" />
+          <GlassSelect label="季度" value={p.addSeason} onValueChange={p.setAddSeason} options={seasonsList.map((s) => ({ value: s, label: s }))} className="!w-full" />
+          <div className="flex items-end"><GlassButton size="sm" onClick={p.addQuarter}>添加季度库</GlassButton></div>
+        </div>
+        <div className="mt-3 max-h-56 overflow-auto">
+          {p.qList.map((q: Any) => (
+            <div key={q.name} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
+              <span className="flex-1">{q.name} <span className="text-xs opacity-60">{q.count} 部</span></span>
+              <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</GlassButton>
+              <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => p.removeQuarter(q)}>删除</GlassButton>
+            </div>
+          ))}
+        </div>
+      </GlassCard>
+
       <GlassCard className="p-4">
         <div className="mb-3 text-base font-bold">通知渠道</div>
         <div className="grid gap-3 md:grid-cols-2">
@@ -432,9 +709,18 @@ function Settings({ cfg, setCfg, theme, setTheme }: Any) {
           <Row label="Telegram Chat ID" k="tgchat" />
         </div>
         <div className="mt-3">
-          <GlassButton size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => setMsg(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</GlassButton>
+          <GlassButton size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => toast(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</GlassButton>
         </div>
       </GlassCard>
+
+      <GlassCard className="p-4">
+        <div className="mb-3 text-base font-bold">视频来源：哔哩哔哩</div>
+        <div className="flex items-center gap-3">
+          <GlassButton size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</GlassButton>
+          <GlassButton size="sm" onClick={() => api('/api/bili/nav').then((r) => toast(r.ok ? '已登录：' + r.uname + (r.vip ? '（大会员）' : '') : '未登录：' + (r.error || '')))}>检查登录状态</GlassButton>
+        </div>
+      </GlassCard>
+
       <GlassCard className="p-4">
         <div className="mb-3 text-base font-bold">元数据与评分源（可选）</div>
         <div className="grid gap-3 md:grid-cols-3">
@@ -443,6 +729,7 @@ function Settings({ cfg, setCfg, theme, setTheme }: Any) {
           <Row label="Bangumi Token" k="bgm" />
         </div>
       </GlassCard>
+
       <GlassCard className="p-4">
         <div className="mb-3 text-base font-bold">AI 设置（可选）</div>
         <div className="grid gap-3 md:grid-cols-2">
@@ -450,9 +737,9 @@ function Settings({ cfg, setCfg, theme, setTheme }: Any) {
           <Row label="API Key（留空不改）" k="ai_key" />
         </div>
       </GlassCard>
+
       <div className="flex items-center gap-3">
         <GlassButton material="tinted" className="bg-sky-500 text-white" onClick={save}>保存设置</GlassButton>
-        {msg && <span className="text-sm opacity-80">{msg}</span>}
       </div>
     </div>
   )
