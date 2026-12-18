@@ -289,6 +289,7 @@ html.mob .mbody{padding:14px 14px}
   <a class="iconbtn hidden" id="btnJfOpen" target="_blank" rel="noopener" title="打开 Jellyfin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M11.1 4.1a1.05 1.05 0 0 1 1.8 0l7.6 13.6a1.05 1.05 0 0 1-.9 1.56H4.4a1.05 1.05 0 0 1-.9-1.56z"/><path d="M12 11.1 14.1 15h-4.2z" fill="currentColor" stroke="none"/></svg></a>
   <button class="iconbtn" id="btnTheme" title="切换明暗"></button>
   <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库（重新扫描本地目录）" aria-label="刷新媒体库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg></button>
+  <button class="iconbtn hidden" id="btnExit" title="退出应用" aria-label="退出应用"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 17l5-5-5-5"/><path d="M15 12H4"/></svg></button>
 </div>
 <div class="navmask hidden" id="navMask"></div>
 <div class="npanel hidden" id="notePanel"></div>
@@ -613,7 +614,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218Z';
+const BUILD='20261219A';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1807,6 +1808,38 @@ html.mob.nolg .botnav{
       }
     }catch(e){}
   }
+  function lzcCloseWindow(){
+    try{
+      if(window.android && typeof window.android.CloseWindow === 'function'){ window.android.CloseWindow(); return true; }
+      if(window.LzcClientBridgeHarmony){
+        try{ window.LzcClientBridgeHarmony.call('CloseWindow', []); return true; }catch(e){}
+      }
+      if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.CloseWindow){
+        var h = window.webkit.messageHandlers.CloseWindow;
+        var id = 'lzc_close_' + Date.now();
+        window.lzcAppSdk_responseCallBackFuncDict = window.lzcAppSdk_responseCallBackFuncDict || {};
+        window.lzcAppSdk_responseCallBackFuncDict[id] = function(){};
+        try{ h.postMessage({ funcUniqueID: id, params: [] }); return true; }catch(e){ try{ h.postMessage({ params: [] }); return true; }catch(e2){} }
+      }
+    }catch(e){}
+    try{ window.close(); }catch(e){}
+    return false;
+  }
+  window.__lzcCloseWindow = lzcCloseWindow;
+  (function(){
+    var ua = navigator.userAgent || '';
+    var inClient = !!(window.android || (window.webkit && window.webkit.messageHandlers) || window.LzcClientBridgeHarmony || /Lazycat|LazyCat|Lazycat_Client/i.test(ua));
+    if(inClient){
+      document.documentElement.classList.add('inclient');
+      var b = document.getElementById('btnExit');
+      if(b){
+        b.classList.remove('hidden');
+        b.addEventListener('click', function(){
+          if(confirm('退出 Anifin 应用？')) lzcCloseWindow();
+        });
+      }
+    }
+  })();
   window.__lzcFullScreen = lzcFullScreen;
   try{ lzcFullScreen(); }catch(e){}
   setTimeout(lzcFullScreen, 500);
@@ -1822,6 +1855,10 @@ html.mob{--topH:calc(52px + var(--safeT))}
 html.mob .top{padding-top:calc(10px + var(--safeT))}
 html.mob body.onhome main{padding-top:0}
 html,body{background:var(--bg)}
+</style>
+<style>
+/* 退出按钮：仅客户端内显示 */
+.inclient .top #btnExit{display:inline-flex}
 </style>
 </body>
 </html>
