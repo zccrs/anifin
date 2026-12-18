@@ -8,7 +8,6 @@ import {
   GlassDropdownMenu, GlassDropdownMenuTrigger, GlassDropdownMenuContent, GlassDropdownMenuItem,
 } from './components/liquid-glass/glass-dropdown-menu'
 import { GlassToaster, toast } from './components/liquid-glass/glass-toast'
-import { GlassSearch } from './components/liquid-glass/glass-search'
 import { sweepPage } from './components/liquid-glass/glass-sweep'
 import { Checkbox } from './components/liquid-glass/controls/Checkbox'
 import { Switch } from './components/liquid-glass/controls/Switch'
@@ -24,6 +23,7 @@ async function api(path: string, opt?: Any): Promise<Any> {
 const post = (path: string, body: Any) => api(path, { method: 'POST', body: JSON.stringify(body || {}) })
 
 const I = {
+  search: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>,
   bell: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>,
   theme: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.6 6.6 0 0 0 11 11z" /></svg>,
   refresh: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4" /><path d="M21 3v6h-6" /></svg>,
@@ -403,11 +403,6 @@ export default function App() {
     if (!played) setTheme(next)
   }
 
-  const searchLayers = useMemo(() => ([
-    { value: 'library', label: '番剧', icon: I.follow, items: works.map((w) => ({ value: w.id, label: w.title || w.id, description: [w.year, quarterOf(w).replace('年-', '年 '), (parseInt(w.episodes, 10) || 0) > 0 ? w.episodes + ' 集' : ''].filter(Boolean).join(' · '), keywords: [w.year || '', quarterOf(w)] })) },
-    { value: 'quarters', label: '季度', icon: I.storage, items: quarters.map((q) => ({ value: q, label: q.replace('年-', '年 ') })) },
-  ]), [works, quarters])
-
   const tabs = [
     { value: 'home', label: '首页', icon: I.home },
     { value: 'follow', label: '追番', icon: I.follow },
@@ -417,6 +412,13 @@ export default function App() {
   ]
   const hero = heroPool[heroIdx] || null
 
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQ, setSearchQ] = useState('')
+  const searchResults = useMemo(() => {
+    const q = searchQ.trim().toLowerCase()
+    if (!q) return []
+    return works.filter((w) => ((w.title || '') + ' ' + (w.year || '') + ' ' + quarterOf(w)).toLowerCase().includes(q)).slice(0, 100)
+  }, [works, searchQ])
   const [ctx, setCtx] = useState<Any>(null)
   const ctxRef = useRef<Any>(null)
   const lpRef = useRef<Any>(null)
@@ -476,6 +478,9 @@ export default function App() {
       )}
       <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
         <div className="mx-auto flex h-[56px] w-full max-w-[1080px] items-center gap-2 px-4">
+          <button className="gbtn inline-flex size-11 shrink-0 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="搜索" onClick={() => { setSearchQ(''); setSearchOpen(true) }}>
+            {I.search}
+          </button>
           <span className="relative inline-flex items-center">
             <select
               aria-label="季度"
@@ -612,15 +617,6 @@ export default function App() {
                 </div>
               </div>
             )}
-            <div className="mb-3 flex justify-center">
-              <GlassSearch
-                label="搜索媒体库"
-                placeholder="搜索番剧、季度…"
-                layers={searchLayers as Any}
-                className="w-full max-w-xl"
-                onAction={(item: Any, layer: Any) => { if (layer.value === 'library') openDetail(item.value); else setQuarter(item.value) }}
-              />
-            </div>
             {list.length === 0 && (
               <Panel className="p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
             )}
@@ -861,6 +857,52 @@ export default function App() {
           })}
         </div>
       </div>
+
+      {searchOpen && (
+        <div className="fixed inset-0 z-[70] bg-black/35" onClick={() => setSearchOpen(false)}>
+          <div className="mx-auto flex w-full max-w-[720px] flex-col px-4" style={{ paddingTop: 'calc(8px + env(safe-area-inset-top, 0px))' }} onClick={(e) => e.stopPropagation()}>
+            <div className="gbtn flex h-12 items-center gap-2 rounded-full px-4">
+              <span className="shrink-0 opacity-70 [&_svg]:size-[18px]">{I.search}</span>
+              <input
+                autoFocus
+                aria-label="搜索番剧"
+                value={searchQ}
+                onChange={(e) => setSearchQ(e.target.value)}
+                placeholder="搜索全部番剧（不受季度限制）"
+                className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[color:var(--text-3)]"
+                style={{ color: 'inherit' }}
+              />
+              {searchQ && <button aria-label="清空搜索" className="shrink-0 rounded-full px-2 py-1 text-xs text-[color:var(--text-3)]" onClick={() => setSearchQ('')}>清空</button>}
+              <button aria-label="取消搜索" className="shrink-0 text-sm font-medium" onClick={() => setSearchOpen(false)}>取消</button>
+            </div>
+            <div className="mt-2 max-h-[calc(100dvh-150px-env(safe-area-inset-top,0px))] overflow-y-auto overscroll-contain rounded-[18px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_18px_48px_rgba(0,0,0,.28)]">
+              {!searchQ.trim() && (
+                <div className="p-5 text-center text-sm text-[color:var(--text-3)]">输入关键词搜索整个番剧库</div>
+              )}
+              {searchQ.trim() && searchResults.length === 0 && (
+                <div className="p-5 text-center text-sm text-[color:var(--text-3)]">没有匹配的番剧</div>
+              )}
+              {searchResults.map((w) => (
+                <button
+                  key={w.id}
+                  className="flex w-full items-center gap-3 rounded-[12px] p-2 text-left hover:bg-black/[0.04] active:bg-black/[0.06] dark:hover:bg-white/[0.06]"
+                  onClick={() => { setSearchOpen(false); openDetail(w.id) }}
+                >
+                  <span className="block h-14 w-10 shrink-0 overflow-hidden rounded-md bg-black/5">
+                    {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : null}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-semibold">{w.title}</span>
+                    <span className="block truncate text-xs text-[color:var(--text-3)]">
+                      {[w.year, quarterOf(w).replace('年-', '年 '), (parseInt(w.episodes, 10) || 0) > 0 ? w.episodes + ' 集' : '', parseFloat(w.rating) > 0 ? '★ ' + w.rating : ''].filter(Boolean).join(' · ')}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {ctx && (
         <>
