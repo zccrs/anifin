@@ -824,6 +824,37 @@ class H(BaseHTTPRequestHandler):
 
                 threading.Thread(target=_qbg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True, "total": len(works)})
+            if path == "/api/meta/refresh_batch":
+                ids = body.get("ids") or []
+                if not isinstance(ids, list) or not ids:
+                    return self._send(200, {"ok": False, "error": "缺少 ids"})
+                cfg = C.load(); meta = cfg.get("meta_dir") or "/data/meta"
+                newjob = metajobs.start("batch_refresh", f"历史季度元数据（{len(ids)} 部）", total=len(ids))
+                if not newjob:
+                    return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
+                jid = newjob["id"]
+
+                def _bbg():
+                    try:
+                        allw = library.scan(meta)
+                        byid = {str(x.get("id")): x for x in allw}
+                        for wid in ids:
+                            w = byid.get(str(wid))
+                            if not w or not w.get("path"):
+                                metajobs.add_result(jid, (w or {}).get("title") or str(wid), "skip", "无本地目录")
+                                continue
+                            st, note = meta_refresh.refresh_work(meta, w["path"], log=log)
+                            metajobs.add_result(jid, w.get("title") or str(wid), st, note)
+                        metajobs.finish(jid)
+                        try:
+                            library.invalidate()
+                        except Exception:
+                            pass
+                    except Exception as e:          # noqa: BLE001
+                        metajobs.finish(jid, error=str(e)[:200])
+
+                threading.Thread(target=_bbg, daemon=True).start()
+                return self._send(200, {"ok": True, "started": True})
             if path == "/api/meta/refresh_work":
                 wid = str(body.get("id") or "")
                 cfg = C.load()

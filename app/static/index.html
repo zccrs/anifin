@@ -596,7 +596,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218r';
+const BUILD='20261218s';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -634,10 +634,13 @@ $('#btnJfOpen').onclick=async(e)=>{
   try{
     const d=await api('/api/jellyfin/autologin');
     if(d && d.ok && d.token){
-      const cred={Servers:[{Id:d.serverId, Name:d.serverName||'Jellyfin',
-        ManualAddress:location.origin+'/jellyfin', AccessToken:d.token, UserId:d.userId,
-        DateLastAccessed:Date.now(), LastConnectionMode:0}]};
-      localStorage.setItem('jellyfin_credentials', JSON.stringify(cred));
+      let prev=[]; try{ prev=(JSON.parse(localStorage.getItem('jellyfin_credentials')||'{}').Servers)||[]; }catch(e){}
+      const others=prev.filter(x=>x && x.Id!==d.serverId);
+      const me={DateLastAccessed:Date.now(), LastConnectionMode:2, ManualAddress:location.origin+'/jellyfin',
+        manualAddressOnly:true, Name:d.serverName||'Jellyfin', Id:d.serverId, LocalAddress:'',
+        AccessToken:d.token, UserId:d.userId};
+      localStorage.setItem('jellyfin_credentials', JSON.stringify({Servers:[me].concat(others)}));
+      localStorage.setItem('enableAutoLogin','true');
     }
   }catch(err){}
   if(w) w.location.href=target; else location.href=target;

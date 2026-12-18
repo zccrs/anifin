@@ -6,7 +6,7 @@ _lock = threading.Lock()
 _state = {"current": None, "history": []}
 
 KIND_LABEL = {"quarter_add": "新增季度库", "quarter_refresh": "刷新季度元数据",
-              "work_refresh": "刷新单部元数据"}
+              "work_refresh": "刷新单部元数据", "batch_refresh": "批量刷新元数据"}
 
 
 def _load():
