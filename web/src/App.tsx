@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { GlassButton, GlassTabs, GlassCard } from './components/liquid-glass'
-import { GlassSelect } from './components/liquid-glass/glass-select'
-import { GlassInput } from './components/liquid-glass/glass-input'
+import { GlassTabs, GlassCard } from './components/liquid-glass'
 import {
   GlassDialog, GlassDialogContent, GlassDialogTitle, GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
 } from './components/liquid-glass/glass-dialog'
 import {
   GlassDropdownMenu, GlassDropdownMenuTrigger, GlassDropdownMenuContent, GlassDropdownMenuItem,
 } from './components/liquid-glass/glass-dropdown-menu'
-import { GlassPopover, GlassPopoverTrigger, GlassPopoverContent, GlassPopoverTitle, GlassPopoverClose } from './components/liquid-glass/glass-popover'
 import { GlassToaster, toast } from './components/liquid-glass/glass-toast'
 import { GlassSearch } from './components/liquid-glass/glass-search'
 import { sweepPage } from './components/liquid-glass/glass-sweep'
@@ -65,7 +62,7 @@ function franchiseKey(w: Any): string {
 const Panel = ({ className = '', children, ...rest }: Any) => (
   <div
     className={
-      'overflow-x-clip rounded-[22px] border border-[color:var(--hairline)] bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,.05),0_10px_28px_rgba(0,0,0,.05)] dark:border-[color:var(--hairline)] dark:bg-[#141927] dark:text-[#e8ecf5] ' +
+      'overflow-x-clip rounded-[22px] border border-[color:var(--hairline)] bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,.03),0_4px_14px_rgba(0,0,0,.04)] dark:border-[color:var(--hairline)] dark:bg-[#141927] dark:text-[#e8ecf5] ' +
       className
     }
     {...rest}
@@ -107,6 +104,42 @@ function TreeNode({ mid, name, path, tag }: Any) {
   )
 }
 
+const fieldCls =
+  'h-11 w-full min-w-0 rounded-[14px] border border-[color:var(--hairline)] bg-[#f5f5f7] px-3.5 text-[15px] text-[#1d1d1f] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:bg-white/[0.06] dark:text-[#e8ecf5] '
+const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => (
+  <div className={'flex min-w-0 flex-col gap-1 ' + className}>
+    {label ? <div className="text-xs font-medium opacity-80">{label}</div> : null}
+    <select className={fieldCls} value={value ?? ''} onChange={(e: Any) => onValueChange(e.target.value)}>
+      {(options || []).map((o: Any) => <option key={o.value} value={o.value}>{o.label}</option>)}
+    </select>
+  </div>
+)
+const Inp = ({ value, onValueChange, placeholder, className = '', ...rest }: Any) => (
+  <input
+    className={fieldCls + className}
+    placeholder={placeholder || ''}
+    value={value ?? ''}
+    onChange={(e: Any) => (onValueChange ? onValueChange(e.target.value) : rest.onChange && rest.onChange(e))}
+  />
+)
+
+const Btn = ({ size = 'md', material, className = '', children, ...rest }: Any) => (
+  <button
+    type="button"
+    className={
+      (material === 'tinted'
+        ? 'bg-[var(--accent)] text-white hover:brightness-105 '
+        : 'bg-black/[0.05] text-[color:var(--fg)] hover:bg-black/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.12] ') +
+      (size === 'sm' ? 'h-10 px-3.5 text-xs ' : 'h-11 px-4 text-sm ') +
+      'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-semibold transition-[transform,background-color,filter] duration-100 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 disabled:opacity-40 ' +
+      className
+    }
+    {...rest}
+  >
+    {children}
+  </button>
+)
+
 export default function App() {
   const [cfg, setCfg] = useState<Any>(null)
   const [works, setWorks] = useState<Any[]>([])
@@ -141,6 +174,7 @@ export default function App() {
   const [epOpen, setEpOpen] = useState<string>('')
   const [wiz, setWiz] = useState<Any>({ open: false })
   const [confirmDlg, setConfirmDlg] = useState<Any>(null)
+  const [noteOpen, setNoteOpen] = useState(false)
   const [newVer, setNewVer] = useState(false)
   const verRef = useRef<string>('')
 
@@ -365,57 +399,78 @@ export default function App() {
       <GlassToaster />
       {newVer && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
-          <GlassButton size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => location.reload()}>
+          <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => location.reload()}>
             发现新版本，点此刷新 ↻
-          </GlassButton>
+          </Btn>
         </div>
       )}
       <header className="fixed inset-x-0 top-0 z-40 bg-[color:var(--ground)]/80 backdrop-blur-xl backdrop-saturate-150" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
         <div className="mx-auto flex h-[56px] w-full max-w-[1080px] items-center gap-2 px-4">
-        <img src="/brand.png" alt="Anifin" className="size-8 rounded-full object-cover drop-shadow" />
-        <div className="min-w-0 max-w-[150px] flex-1">
-          <GlassSelect
-            label=""
-            value={quarter}
-            onValueChange={(v) => setQuarter(v)}
-            options={quarters.map((q) => ({ value: q, label: q.replace('年-', '年 ') }))}
-            placeholder="季度"
-            className="!w-full [&>label]:hidden [&_button]:!h-11 [&_button]:!px-3 [&_button]:!text-[13px] [&_button_svg]:!size-[18px]"
-          />
+          <img src="/brand.png" alt="Anifin" className="size-8 rounded-full object-cover" />
+          <select
+            aria-label="选择季度"
+            value={quarter || ''}
+            onChange={(e: Any) => setQuarter(e.target.value)}
+            className="h-11 min-w-0 max-w-[168px] flex-1 rounded-full border border-[color:var(--hairline)] bg-black/[0.04] px-3.5 text-[13px] font-medium text-[color:var(--fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:bg-white/[0.08]"
+          >
+            {quarters.map((q) => <option key={q} value={q}>{q.replace('年-', '年 ')}</option>)}
+          </select>
+          <div className="ml-auto flex items-center gap-1">
+            <button
+              type="button"
+              className="relative flex size-11 items-center justify-center rounded-full text-[color:var(--fg)] transition active:scale-95 hover:bg-black/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/[0.1]"
+              aria-label="通知"
+              onClick={() => setNoteOpen((v) => !v)}
+            >
+              <span className="[&_svg]:size-[18px]">{I.bell}</span>
+              {unread > 0 && <span className="absolute right-2.5 top-2.5 size-2 rounded-full bg-red-500" />}
+            </button>
+            {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
+              <button
+                type="button"
+                className="flex size-11 items-center justify-center rounded-full text-[color:var(--fg)] transition active:scale-95 hover:bg-black/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/[0.1]"
+                aria-label="打开 Jellyfin"
+                onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}
+              >
+                <span className="[&_svg]:size-[18px]">{I.jf}</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="flex size-11 items-center justify-center rounded-full text-[color:var(--fg)] transition active:scale-95 hover:bg-black/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/[0.1]"
+              aria-label="切换主题"
+              onClick={toggleTheme}
+            >
+              <span className="[&_svg]:size-[18px]">{I.theme}</span>
+            </button>
+          </div>
         </div>
-        <div className="ml-auto flex items-center gap-1">
-          <GlassPopover>
-            <GlassPopoverTrigger className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]" aria-label="通知">
-              <span className="relative flex items-center justify-center">{I.bell}{unread > 0 && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-red-500" />}</span>
-            </GlassPopoverTrigger>
-            <GlassPopoverContent over="edge" side="bottom" align="end">
-              <GlassPopoverTitle>通知</GlassPopoverTitle>
-              <div className="mt-2 max-h-64 overflow-auto">
-                {notes.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">暂无通知</div>}
+        {noteOpen && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setNoteOpen(false)} />
+            <div className="absolute right-4 top-[calc(56px+env(safe-area-inset-top,0px))] z-50 w-80 max-w-[calc(100vw-2rem)] rounded-[22px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-[color:var(--fg)] shadow-[0_10px_30px_rgba(0,0,0,.14)]">
+              <div className="mb-2 flex items-center justify-between px-1">
+                <span className="text-[15px] font-semibold">通知</span>
+                <button className="rounded-full px-2 py-1 text-xs text-[color:var(--text-3)] hover:bg-black/5" onClick={async () => { await post('/api/notifications/read', { all: true }); loadNotes() }}>全部已读</button>
+              </div>
+              <div className="max-h-72 overflow-auto">
+                {notes.length === 0 && <div className="py-6 text-center text-xs text-[color:var(--text-3)]">暂无通知</div>}
                 {notes.slice(0, 20).map((n: Any) => (
-                  <div key={n.id} className="flex items-start gap-2 border-b border-current/10 py-2 text-xs">
+                  <div key={n.id} className="flex items-start gap-2 border-b border-[color:var(--hairline)] py-2 text-xs last:border-b-0">
                     <div className="min-w-0 flex-1">
                       <div className="font-medium">{n.title}</div>
-                      <div className="opacity-70">{n.body}</div>
+                      <div className="text-[color:var(--text-3)]">{n.body}</div>
                     </div>
-                    {!n.read && <button className="shrink-0 rounded-full bg-current/10 px-2 py-0.5 text-[10px]" onClick={async () => { await post('/api/notifications/read', { id: n.id }); loadNotes() }}>已读</button>}
+                    {!n.read && <button className="shrink-0 rounded-full bg-black/[0.06] px-2 py-1 text-[10px] dark:bg-white/10" onClick={async () => { await post('/api/notifications/read', { id: n.id }); loadNotes() }}>已读</button>}
                   </div>
                 ))}
               </div>
-              <div className="mt-2 flex justify-end">
-                <GlassPopoverClose onClick={async () => { await post('/api/notifications/read', { all: true }); loadNotes() }}>全部已读</GlassPopoverClose>
-              </div>
-            </GlassPopoverContent>
-          </GlassPopover>
-          {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
-            <GlassButton size="sm" className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]" aria-label="打开 Jellyfin" onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}>{I.jf}</GlassButton>
-          ) : null}
-          <GlassButton size="sm" className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]" aria-label="切换主题" onClick={toggleTheme}>{I.theme}</GlassButton>
-        </div>
-        </div>
+            </div>
+          </>
+        )}
       </header>
 
-      <main className={"mx-auto w-full max-w-[1080px] overflow-x-clip px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'pt-0' : 'pt-[calc(68px+env(safe-area-inset-top,0px))]')}>
+      <main className={"mx-auto w-full overflow-x-clip px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'max-w-[1600px] pt-0' : 'max-w-[1080px] pt-[calc(68px+env(safe-area-inset-top,0px))]')}>
         {page === 'detail' && !cur && (
           <div className="flex flex-col gap-3" aria-busy="true">
             <div className="h-9 w-24 rounded-full bg-current/10" />
@@ -435,7 +490,7 @@ export default function App() {
               />
             </div>
             {hero && (
-              <div className="relative -mx-4 mb-4 overflow-hidden md:mx-0 md:rounded-[26px]" style={{ height: 'calc(46vh + env(safe-area-inset-top, 0px))', maxHeight: '400px' }} onClick={() => openDetail(hero.id)} onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}>
+              <div className="relative left-1/2 mb-4 h-[calc(46vh+env(safe-area-inset-top,0px))] max-h-[400px] w-screen -translate-x-1/2 overflow-hidden md:mb-6 md:max-h-[520px]" onClick={() => openDetail(hero.id)} onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}>
                 <img src={posterUrl(hero)} alt="" className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} />
                 <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                 <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
@@ -457,7 +512,7 @@ export default function App() {
             {list.length === 0 && (
               <Panel className="p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
             )}
-            <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
+            <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
               {list.map((w) => (
                 <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" onClick={() => openDetail(w.id)}>
                   <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
@@ -479,7 +534,7 @@ export default function App() {
         {page === 'detail' && cur && (
           <div className="flex flex-col gap-3">
           <div>
-            <GlassButton size="sm" onClick={() => goPage('home')}>← 媒体库</GlassButton>
+            <Btn size="sm" onClick={() => goPage('home')}>← 媒体库</Btn>
           </div>
           <div className="grid gap-4 md:grid-cols-[220px_1fr]">
             <Panel className="mx-auto w-[128px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
@@ -498,8 +553,8 @@ export default function App() {
                 </div>
                 <p className="mt-3 whitespace-pre-wrap text-sm leading-7 opacity-85">{(cur.plot || '暂无简介').slice(0, 800)}</p>
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <GlassButton material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</GlassButton>
-                  <GlassButton onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { toast(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</GlassButton>
+                  <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
+                  <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { toast(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
                 </div>
                 {(() => {
                   const fl = follow.find((x) => String(x.id) === String(cur.id))
@@ -551,7 +606,7 @@ export default function App() {
           <div>
             <h2 className="mb-3 text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
             {follow.length === 0 && <Panel className="p-6 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
-            <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
+            <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
               {follow.map((f) => {
                 const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
                 return (
@@ -564,7 +619,7 @@ export default function App() {
                       <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
                       <div className="mt-0.5 flex items-center gap-1">
                         <div className="min-w-0 flex-1 truncate text-xs text-[color:var(--text-3)]">{(f.channels || []).join(' / ') || '默认渠道'}</div>
-                        <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => removeFollow(f.id)}>移除</GlassButton>
+                        <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => removeFollow(f.id)}>移除</Btn>
                       </div>
                     </div>
                   </Panel>
@@ -579,7 +634,7 @@ export default function App() {
             <Panel className="p-4">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold">下载引擎</div>
-                <GlassButton size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => post('/api/engine/run', {}).then(() => { toast.success('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查更新</GlassButton>
+                <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => post('/api/engine/run', {}).then(() => { toast.success('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查更新</Btn>
               </div>
               <div className="mt-2 text-xs text-[color:var(--text-3)]">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条</div>
             </Panel>
@@ -672,7 +727,7 @@ export default function App() {
 
       <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30" style={{ height: 'calc(132px + env(safe-area-inset-bottom, 0px))', background: 'linear-gradient(to top, var(--ground) 26%, color-mix(in srgb, var(--ground) 72%, transparent) 62%, transparent)' }} />
       <nav className="fixed inset-x-3 z-40 flex justify-center px-2" style={{ bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <GlassCard className="!rounded-full p-1.5" tint={0.42} blur={9}>
+        <GlassCard className="!rounded-full p-1.5" tint={0.5} blur={10} optics={{ shadow: 0.45, shadowSoftness: 1.15 }}>
           <GlassTabs
             aria-label="主导航"
             size="lg"
@@ -786,8 +841,8 @@ function Settings(p: Any) {
           <div className="flex flex-col gap-1">
             <div className="text-xs font-medium opacity-80">元数据目录（本地）</div>
             <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1"><GlassInput placeholder="/lzcapp/document/..." value={f.meta_dir} onValueChange={(v: string) => set('meta_dir', v)} clearable={false} /></div>
-              <GlassButton size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.meta_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</GlassButton>
+              <div className="min-w-0 flex-1"><Inp placeholder="/lzcapp/document/..." value={f.meta_dir} onValueChange={(v: string) => set('meta_dir', v)} clearable={false} /></div>
+              <Btn size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.meta_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</Btn>
             </div>
           </div>
           <Row label="对外访问地址" k="public_base" ph="https://..." />
@@ -805,23 +860,23 @@ function Settings(p: Any) {
           <Row label="用户 ID" k="jf_uid" />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
-          <GlassButton size="sm" onClick={() => api('/api/jellyfin/test').then((r) => toast(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</GlassButton>
-          <GlassButton size="sm" onClick={() => post('/api/jellyfin/segments/scan', {}).then((r) => toast(r.ok ? '已触发媒体分段扫描' : '失败：' + (r.error || '')))}>扫描片头片尾</GlassButton>
+          <Btn size="sm" onClick={() => api('/api/jellyfin/test').then((r) => toast(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</Btn>
+          <Btn size="sm" onClick={() => post('/api/jellyfin/segments/scan', {}).then((r) => toast(r.ok ? '已触发媒体分段扫描' : '失败：' + (r.error || '')))}>扫描片头片尾</Btn>
         </div>
         <div className="mt-4">
           <div className="mb-2 text-xs font-semibold text-[color:var(--text-3)]">Jellyfin 用户（{p.jfUsers.length}）</div>
           {p.jfUsers.map((u: Any) => (
             <div key={u.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
               <span className="flex-1">{u.name}{u.admin ? '（管理员）' : ''}</span>
-              <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.delJfUser(u)}>删除</GlassButton>
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.delJfUser(u)}>删除</Btn>
             </div>
           ))}
           <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2">
-            <GlassInput placeholder="新用户名" value={p.jfNewName} onValueChange={p.setJfNewName} clearable={false} />
-            <GlassInput placeholder="密码（可空）" value={p.jfNewPass} onValueChange={p.setJfNewPass} clearable={false} />
+            <Inp placeholder="新用户名" value={p.jfNewName} onValueChange={p.setJfNewName} clearable={false} />
+            <Inp placeholder="密码（可空）" value={p.jfNewPass} onValueChange={p.setJfNewPass} clearable={false} />
           </div>
           <div className="mt-2 flex items-center gap-2">
-            <GlassButton size="sm" onClick={p.addJfUser}>新建用户</GlassButton>
+            <Btn size="sm" onClick={p.addJfUser}>新建用户</Btn>
             {p.jfMsg && <span className="text-xs text-[color:var(--text-3)]">{p.jfMsg}</span>}
           </div>
         </div>
@@ -834,28 +889,28 @@ function Settings(p: Any) {
             <span className="font-medium">{m.name}</span>
             <span className="text-xs text-[color:var(--text-3)]">{m.type}</span>
             <div className="ml-auto flex gap-1">
-              <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.testMount(m)}>测试</GlassButton>
-              <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.delMount(m)}>删除</GlassButton>
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.testMount(m)}>测试</Btn>
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.delMount(m)}>删除</Btn>
             </div>
           </div>
         ))}
         <div className="mt-3 grid gap-2 md:grid-cols-4">
-          <GlassSelect label="类型" value={p.mountForm.type} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, type: v }))}
+          <Sel label="类型" value={p.mountForm.type} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, type: v }))}
             options={[{ value: 'webdav', label: 'WebDAV' }, { value: '115', label: '115 网盘' }, { value: 'quark', label: '夸克网盘' }]} className="!w-full" />
-          <GlassInput placeholder="挂载名字" value={p.mountForm.name} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, name: v }))} clearable={false} />
+          <Inp placeholder="挂载名字" value={p.mountForm.name} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, name: v }))} clearable={false} />
           {p.mountForm.type === 'webdav' ? (
             <>
-              <GlassInput placeholder="WebDAV 地址 https://..." value={p.mountForm.url} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, url: v }))} clearable={false} />
-              <GlassInput placeholder="用户名" value={p.mountForm.username} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, username: v }))} clearable={false} />
-              <GlassInput placeholder="密码" value={p.mountForm.password} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, password: v }))} clearable={false} />
+              <Inp placeholder="WebDAV 地址 https://..." value={p.mountForm.url} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, url: v }))} clearable={false} />
+              <Inp placeholder="用户名" value={p.mountForm.username} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, username: v }))} clearable={false} />
+              <Inp placeholder="密码" value={p.mountForm.password} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, password: v }))} clearable={false} />
             </>
           ) : null}
         </div>
         <div className="mt-2 flex flex-wrap gap-2">
-          {p.mountForm.type === '115' && <GlassButton size="sm" onClick={() => p.startQR('115')}>115 扫码登录</GlassButton>}
-          {p.mountForm.type === 'quark' && <GlassButton size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</GlassButton>}
-          <GlassButton size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={p.addMount}>添加挂载</GlassButton>
-          <GlassButton size="sm" onClick={() => p.setWiz({ open: true, step: 1, type: '115', name: '', cred: {}, loginApp: 'web', mountId: '', root: '', msg: '' })}>挂载向导…</GlassButton>
+          {p.mountForm.type === '115' && <Btn size="sm" onClick={() => p.startQR('115')}>115 扫码登录</Btn>}
+          {p.mountForm.type === 'quark' && <Btn size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</Btn>}
+          <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={p.addMount}>添加挂载</Btn>
+          <Btn size="sm" onClick={() => p.setWiz({ open: true, step: 1, type: '115', name: '', cred: {}, loginApp: 'web', mountId: '', root: '', msg: '' })}>挂载向导…</Btn>
         </div>
         <MountWizard p={p} />
       </Panel>
@@ -869,16 +924,16 @@ function Settings(p: Any) {
           </div>
         )}
         <div className="grid gap-2 md:grid-cols-4">
-          <GlassSelect label="年份" value={p.addYear} onValueChange={p.setAddYear} options={years.map((y) => ({ value: y, label: y }))} className="!w-full" />
-          <GlassSelect label="季度" value={p.addSeason} onValueChange={p.setAddSeason} options={seasonsList.map((s) => ({ value: s, label: s }))} className="!w-full" />
-          <div className="flex items-end"><GlassButton size="sm" onClick={p.addQuarter}>添加季度库</GlassButton></div>
+          <Sel label="年份" value={p.addYear} onValueChange={p.setAddYear} options={years.map((y) => ({ value: y, label: y }))} className="!w-full" />
+          <Sel label="季度" value={p.addSeason} onValueChange={p.setAddSeason} options={seasonsList.map((s) => ({ value: s, label: s }))} className="!w-full" />
+          <div className="flex items-end"><Btn size="sm" onClick={p.addQuarter}>添加季度库</Btn></div>
         </div>
         <div className="mt-3 max-h-56 overflow-auto">
           {p.qList.map((q: Any) => (
             <div key={q.name} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
               <span className="flex-1">{q.name} <span className="text-xs tabular-nums text-[color:var(--text-3)]">{q.count} 部</span></span>
-              <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</GlassButton>
-              <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.removeQuarter(q)}>删除</GlassButton>
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</Btn>
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.removeQuarter(q)}>删除</Btn>
             </div>
           ))}
         </div>
@@ -905,15 +960,15 @@ function Settings(p: Any) {
           <Row label="Telegram Chat ID" k="tgchat" />
         </div>
         <div className="mt-3">
-          <GlassButton size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => toast(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</GlassButton>
+          <Btn size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => toast(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</Btn>
         </div>
       </Panel>
 
       <Panel className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">视频来源：哔哩哔哩</div>
         <div className="flex items-center gap-3">
-          <GlassButton size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</GlassButton>
-          <GlassButton size="sm" onClick={() => api('/api/bili/nav').then((r) => toast(r.ok ? '已登录：' + r.uname + (r.vip ? '（大会员）' : '') : '未登录：' + (r.error || '')))}>检查登录状态</GlassButton>
+          <Btn size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</Btn>
+          <Btn size="sm" onClick={() => api('/api/bili/nav').then((r) => toast(r.ok ? '已登录：' + r.uname + (r.vip ? '（大会员）' : '') : '未登录：' + (r.error || '')))}>检查登录状态</Btn>
         </div>
       </Panel>
 
@@ -935,7 +990,7 @@ function Settings(p: Any) {
       </Panel>
 
       <div className="sticky bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-10 flex items-center gap-3 rounded-full border border-[color:var(--hairline)] bg-[color:var(--ground)]/85 px-3 py-2 backdrop-blur-xl">
-        <GlassButton material="tinted" className="bg-[var(--accent)] text-white" onClick={save}>保存设置</GlassButton>
+        <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={save}>保存设置</Btn>
         <span className="text-xs text-[color:var(--text-3)]">修改后点保存生效</span>
       </div>
 
@@ -1013,25 +1068,25 @@ function MountWizard({ p }: Any) {
             </div>
           )}
           {step === 2 && (
-            <GlassInput placeholder="挂载名称（显示为根目录名）" value={wiz.name || ''} onValueChange={(v: string) => set({ name: v })} clearable={false} />
+            <Inp placeholder="挂载名称（显示为根目录名）" value={wiz.name || ''} onValueChange={(v: string) => set({ name: v })} clearable={false} />
           )}
           {step === 3 && (
             wiz.type === 'webdav' ? (
               <>
-                <GlassInput placeholder="WebDAV 地址 https://..." value={cred.url || ''} onValueChange={(v: string) => setCred({ url: v })} clearable={false} />
-                <GlassInput placeholder="用户名" value={cred.username || ''} onValueChange={(v: string) => setCred({ username: v })} clearable={false} />
-                <GlassInput placeholder="密码" value={cred.password || ''} onValueChange={(v: string) => setCred({ password: v })} clearable={false} />
+                <Inp placeholder="WebDAV 地址 https://..." value={cred.url || ''} onValueChange={(v: string) => setCred({ url: v })} clearable={false} />
+                <Inp placeholder="用户名" value={cred.username || ''} onValueChange={(v: string) => setCred({ username: v })} clearable={false} />
+                <Inp placeholder="密码" value={cred.password || ''} onValueChange={(v: string) => setCred({ password: v })} clearable={false} />
               </>
             ) : (
               <>
                 {wiz.type === '115' ? (
                   <>
-                    <GlassSelect label="登录端" value={wiz.loginApp} onValueChange={(v: string) => set({ loginApp: v })}
+                    <Sel label="登录端" value={wiz.loginApp} onValueChange={(v: string) => set({ loginApp: v })}
                       options={[{ value: 'web', label: '网页版' }, { value: 'android', label: '安卓 App' }, { value: 'ios', label: 'iOS App' }, { value: 'tv', label: 'TV 版' }, { value: 'wechatmini', label: '微信小程序' }, { value: 'alipaymini', label: '支付宝小程序' }, { value: 'qandroid', label: '115 青春版' }]} className="!w-full" />
-                    <GlassButton size="sm" onClick={() => p.startQR('115')}>115 扫码登录</GlassButton>
+                    <Btn size="sm" onClick={() => p.startQR('115')}>115 扫码登录</Btn>
                   </>
                 ) : (
-                  <GlassButton size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</GlassButton>
+                  <Btn size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</Btn>
                 )}
                 <div className="text-xs text-[color:var(--text-3)]">扫码成功后点「下一步」；也可使用设置页已登录的账号直接继续。</div>
               </>
@@ -1050,14 +1105,14 @@ function MountWizard({ p }: Any) {
                 <button key={it.id || it.name} className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={() => finish(it.id || it.name)}>{it.name || it.id}</button>
               ))}
               {!(wiz.items || []).length && <div className="text-xs text-[color:var(--text-3)]">（根目录为空）</div>}
-              <GlassButton size="sm" onClick={() => finish('')}>使用网盘根目录</GlassButton>
+              <Btn size="sm" onClick={() => finish('')}>使用网盘根目录</Btn>
             </div>
           )}
         </div>
         <GlassDialogFooter>
-          {step > 1 ? <GlassButton size="sm" onClick={back}>上一步</GlassButton> : null}
-          {step < 4 && <GlassButton material="tinted" className="bg-[var(--accent)] text-white" onClick={() => set({ step: step + 1, msg: '' })}>下一步</GlassButton>}
-          {step === 4 && <GlassButton material="tinted" className="bg-[var(--accent)] text-white" onClick={testAndCreate}>测试并创建</GlassButton>}
+          {step > 1 ? <Btn size="sm" onClick={back}>上一步</Btn> : null}
+          {step < 4 && <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => set({ step: step + 1, msg: '' })}>下一步</Btn>}
+          {step === 4 && <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={testAndCreate}>测试并创建</Btn>}
           <GlassDialogClose>取消</GlassDialogClose>
         </GlassDialogFooter>
       </GlassDialogContent>
