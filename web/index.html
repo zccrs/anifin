@@ -43,6 +43,8 @@
                 if (list && typeof list === 'object') {
                   Object.keys(list).forEach(function (k) { var fn = list[k]; if (fn) view[fn] = reg(mh, fn); });
                 }
+                window.__lzcView = view;
+                try { clientlog({ stage: 'iosBridge', keys: Object.keys(view), ua: navigator.userAgent }) } catch (e) {}
                 resolve(view);
               });
             } catch (e) { resolve(null); }
@@ -62,13 +64,37 @@
           return th === 'dark' ? 'white' : 'black';
         }
         var lastBarStyle = 'white';
+        var loggedStyle = false;
+        function clientlog(obj) { try { fetch('/api/clientlog', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(obj) }) } catch (e) {} }
         window.__anifinSetStatusStyle = function (s) {
           lastBarStyle = s || 'white';
+          var info = { stage: 'setStyle', style: lastBarStyle };
           try {
             if (window.android && window.android.SetStatusBarStyle) window.android.SetStatusBarStyle(lastBarStyle);
             if (window.lzc_window && window.lzc_window.SetStatusBarStyle) window.lzc_window.SetStatusBarStyle(lastBarStyle);
-            if (isIOS) callIOS('SetStatusBarStyle', lastBarStyle);
-          } catch (e) {}
+            if (isIOS) {
+              var mh = window.webkit && window.webkit.messageHandlers;
+              info.hasMh = !!mh;
+              info.mhKeys = mh ? Object.keys(mh) : [];
+              var v = window.__lzcView;
+              info.hasView = !!v;
+              info.viewKeys = v ? Object.keys(v) : [];
+              // 1) 通过 ScriptHandlers 的 view（精确/模糊名）
+              var vn = v && Object.keys(v).find(function (k) { return /^SetStatusBarStyle$/i.test(k) || /statusbarstyle/i.test(k) });
+              info.vn = vn || null;
+              if (vn) { try { v[vn].apply(null, [lastBarStyle]); info.viaView = true } catch (e) {} }
+              // 2) 直接 messageHandlers（精确/模糊名 + 两种消息形状）
+              var dk = mh && Object.keys(mh).find(function (k) { return /statusbarstyle/i.test(k) });
+              info.dk = dk || null;
+              if (dk) {
+                try { mh[dk].postMessage({ params: [lastBarStyle] }); info.viaDirect1 = true } catch (e) {}
+                try { mh[dk].postMessage({ funcUniqueID: 'lzc_style_' + Date.now(), params: [lastBarStyle] }) } catch (e) {}
+              }
+              // 3) 原有 callIOS
+              callIOS('SetStatusBarStyle', lastBarStyle);
+            }
+          } catch (e) { info.err = String(e) }
+          if (!loggedStyle || info.viaView || info.viaDirect1) { loggedStyle = true; clientlog(info) }
         };
         function syncBar(color) {
           try {
