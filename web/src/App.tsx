@@ -806,23 +806,16 @@ export default function App() {
         )}
       </main>
 
-      <div className="fixed inset-x-0 bottom-0 z-40">
-        <GlassCard
-          className="!rounded-t-[26px] !rounded-b-none !border-x-0 !border-b-0 px-2 pt-1.5"
-          tint={0.3}
-          blur={11}
-          optics={{ shadow: 0.5, shadowSoftness: 1.2 }}
-        >
-          <div className="mx-auto flex max-w-[560px] justify-center" style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))' }}>
-            <GlassTabs
-              aria-label="主导航"
-              size="lg"
-              className="!bg-transparent max-w-full [&_[role=radio]]:!h-11 [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-6"
-              value={(page === 'detail' ? null : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
-              onValueChange={(v) => goPage(v)}
-              options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
-            />
-          </div>
+      <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
+        <GlassCard className="!rounded-full p-1.5" tint={0.22} blur={8} optics={{ shadow: 0.6, shadowSoftness: 1.1 }}>
+          <GlassTabs
+            aria-label="主导航"
+            size="lg"
+            className="!bg-transparent max-w-full [&_[role=radio]]:!h-11 [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-6"
+            value={(page === 'detail' ? null : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
+            onValueChange={(v) => goPage(v)}
+            options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
+          />
         </GlassCard>
       </div>
 
