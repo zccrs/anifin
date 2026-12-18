@@ -77,6 +77,7 @@ h2.sec{font-size:17px;margin:26px 0 14px;display:flex;align-items:center;gap:10p
 .card .poster{position:relative;aspect-ratio:2/3;background:var(--card2)}
 .card .poster img{width:100%;height:100%;object-fit:cover;display:block}
 .card .r{position:absolute;top:8px;right:8px}
+.card .cnt{position:absolute;left:8px;top:8px;background:rgba(0,0,0,.6);color:#fff;border-radius:6px;font-size:11px;padding:1px 6px}
 .card .info{padding:10px 12px 12px}
 .card .t{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card .s{color:var(--muted);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -568,7 +569,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218m';
+const BUILD='20261218o';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   checkVersion();
@@ -969,7 +970,7 @@ async function loadFollow(){
     const ph = w.has_poster
       ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
       : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
-    c.innerHTML=`<div class="poster">${ph}${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
+    c.innerHTML=`<div class="poster">${ph}<span class="cnt">${w.episodes||0} 集</span>${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
       <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.year||'')} · ${w.episodes||0} 集</div></div>`;
     c.dataset.plot=w.plot||'';
     c.onclick=()=>openDetail(w.id);
