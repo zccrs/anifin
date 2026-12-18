@@ -55,6 +55,9 @@ def _apply_poster_cache(w):
     return w
 
 
+_PLOT_ZH = {"mt": 0, "map": {}}
+
+
 def mask(cfg):
     out = json.loads(json.dumps(cfg))
     st = out.get("storage", {})
@@ -265,6 +268,20 @@ class H(BaseHTTPRequestHandler):
                         w["local"] = False
                 if not w:
                     return self._send(200, {"ok": False, "error": "找不到这个作品"})
+                # 中文简介覆盖表（离线翻译结果 data/plot_zh.json.gz）
+                try:
+                    pz = os.path.join(HERE, "data", "plot_zh.json.gz")
+                    if os.path.exists(pz):
+                        mt = os.path.getmtime(pz)
+                        global _PLOT_ZH
+                        if _PLOT_ZH.get("mt") != mt:
+                            import gzip as _gz
+                            _PLOT_ZH = {"mt": mt, "map": json.loads(_gz.open(pz, "rb").read())}
+                        zh = (_PLOT_ZH.get("map") or {}).get(str(w.get("id")))
+                        if zh:
+                            w["plot"] = zh
+                except Exception:
+                    pass
                 # 可选 TMDB 补充（有 key 才查）
                 key = (cfg.get("tmdb") or {}).get("api_key") or ""
                 if key and w.get("tmdb") and wid not in _TMDB_CACHE:

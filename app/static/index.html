@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218O';
+const BUILD='20261218Q';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1457,6 +1457,9 @@ $$('#botNav button').forEach(b=>b.classList.toggle('on', b.dataset.p===Q.page));
 (function(){ const btn=$('#btnQuarter'), m=$('#qMenu');
   if(!btn || !m) return;
   btn.onclick=(e)=>{ e.stopPropagation(); if(!QUARTERS.length) return; const h=m.classList.toggle('hidden'); const c=$('#qCaret'); if(c) c.classList.toggle('open', !h); };
+  [document.getElementById('qCur'), document.getElementById('qCaret')].forEach(el=>{
+    if(el) el.addEventListener('click',(e)=>{ e.stopPropagation(); btn.click(); });
+  });
   document.addEventListener('click',(e)=>{ if(!m.classList.contains('hidden') && !e.target.closest('#qMenu') && !e.target.closest('#btnQuarter')) m.classList.add('hidden'); });
 })();
 (async()=>{ await loadState(); await loadLibrary(); })();
@@ -1579,9 +1582,9 @@ html.mob .top .spacer{display:block}
 .qbar{display:none!important}
 </style>
 <svg width="0" height="0" style="position:fixed;left:-999px;top:-999px" aria-hidden="true">
-  <filter id="lgFilter" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
-    <feImage href="/glass_map.png" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map"/>
-    <feDisplacementMap in="SourceGraphic" in2="map" scale="24" xChannelSelector="R" yChannelSelector="G"/>
+  <filter id="lgFilter" filterUnits="objectBoundingBox" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB">
+    <feImage href="/glass_map.png" x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="map"/>
+    <feDisplacementMap in="SourceGraphic" in2="map" scale="0.055" xChannelSelector="R" yChannelSelector="G"/>
   </filter>
 </svg>
 <style>
@@ -1638,6 +1641,21 @@ body.onhome .qcaret{display:inline-block;color:rgba(255,255,255,.92);filter:drop
 #btnQuarter{position:relative}
 /* 详情页：去掉返回按钮后顶部间距 */
 .dtop{margin-top:0!important}
+</style>
+<style>
+/* 季度文字/箭头也可点击（与头像联动） */
+.qcur,.qcaret{cursor:pointer}
+</style>
+<style>
+/* ===== 底部栏 Liquid Glass v4：真折射（SVG 位移映射），不加模糊 ===== */
+html.mob .botnav{
+  background:linear-gradient(180deg,rgba(255,255,255,.15),rgba(255,255,255,.04) 46%,rgba(255,255,255,.09));
+  backdrop-filter:url(#lgFilter);
+  -webkit-backdrop-filter:url(#lgFilter);
+  border:1px solid rgba(255,255,255,.32);
+  box-shadow:0 14px 34px rgba(0,0,0,.32), 0 2px 6px rgba(0,0,0,.18),
+    inset 0 1.5px 0 rgba(255,255,255,.72), inset 0 -1.5px 2px rgba(0,0,0,.26),
+    inset 2px 0 2px rgba(255,255,255,.20), inset -2px 0 2px rgba(255,255,255,.20)}
 </style>
 </body>
 </html>
