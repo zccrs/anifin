@@ -277,6 +277,7 @@ html.mob .mbody{padding:14px 14px}
   <button class="menu-btn" id="btnMenu" aria-label="菜单">☰</button>
   <button class="brandwrap" id="btnQuarter" type="button" title="切换季度" aria-label="切换季度"><img class="brand" id="brandLogo" src="/brand.png" alt="Anifin"/></button><span class="qcur" id="qCur"></span><svg class="qcaret" id="qCaret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg><div class="qmenu hidden" id="qMenu"></div>
   <div class="tabs" id="tabsNav">
+    <span class="tabpill" id="tabPill" aria-hidden="true"></span>
     <button data-p="home" class="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.2V20h13V9.2"/></svg><span>媒体库</span></button>
     <button data-p="follow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3.8 2.5 5.1 5.6.8-4.1 4 1 5.6-5-2.7-5 2.7 1-5.6-4.1-4 5.6-.8z"/></svg><span>追番</span></button>
     <button data-p="downloads"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10.5"/><path d="m7.8 10.4 4.2 4.2 4.2-4.2"/><path d="M4.5 19.5h15"/></svg><span>下载</span></button>
@@ -581,6 +582,7 @@ setTheme(localStorage.getItem('ca-theme') || (matchMedia('(prefers-color-scheme:
 $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');
 
 function go(page){ if(window.closeNav) closeNav(); Q.page=page; document.body.classList.toggle('onhome', page==='home');
+  setTimeout(function(){ if(window.__syncTabPill) window.__syncTabPill(true); }, 0);
   setTimeout(function(){ if(window.__syncBotPill) window.__syncBotPill(true); }, 0);
   (function(){ const m=document.getElementById('qMenu'); if(m) m.classList.add('hidden'); })(); $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
   $$('#botNav button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
@@ -617,7 +619,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219P';
+const BUILD='20261219Q';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -2265,5 +2267,134 @@ html.mob .hcard .sub{font-size:10px}
 /* statusBarOnly 模式：状态栏区域颜色由 meta 同步为主题背景色 */
 html, body{background:var(--bg)}
 </style>
+<style>
+/* ===== Liquid Glass 设计语言 v2（模仿 bilalgursen/liquid-glass：清透玻璃 + 高光边 + 弹簧） ===== */
+:root{
+  --g-bg: linear-gradient(180deg, rgba(255,255,255,.46), rgba(255,255,255,.16) 46%, rgba(255,255,255,.30));
+  --g-bg-soft: linear-gradient(180deg, rgba(255,255,255,.34), rgba(255,255,255,.12) 46%, rgba(255,255,255,.22));
+  --g-bd: rgba(255,255,255,.62);
+  --g-bd-soft: rgba(255,255,255,.42);
+  --g-edge: inset 0 1.5px 0 rgba(255,255,255,.88), inset 0 -1.5px 2px rgba(0,0,0,.16),
+            inset 2px 0 3px rgba(255,255,255,.35), inset -2px 0 3px rgba(255,255,255,.35);
+  --g-shadow: 0 10px 30px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.10);
+  --g-blur: blur(18px) saturate(190%) brightness(1.04);
+  --g-text: #10151f;
+}
+html[data-theme="dark"]{
+  --g-bg: linear-gradient(180deg, rgba(255,255,255,.13), rgba(255,255,255,.04) 48%, rgba(255,255,255,.08));
+  --g-bg-soft: linear-gradient(180deg, rgba(255,255,255,.10), rgba(255,255,255,.03) 48%, rgba(255,255,255,.06));
+  --g-bd: rgba(255,255,255,.26);
+  --g-bd-soft: rgba(255,255,255,.16);
+  --g-edge: inset 0 1.5px 0 rgba(255,255,255,.42), inset 0 -1.5px 2px rgba(0,0,0,.35),
+            inset 2px 0 3px rgba(255,255,255,.14), inset -2px 0 3px rgba(255,255,255,.14);
+  --g-shadow: 0 12px 32px rgba(0,0,0,.42), 0 2px 8px rgba(0,0,0,.26);
+  --g-text: #f2f5fc;
+}
+/* 顶栏/底栏/菜单/弹层：统一清透玻璃 */
+.top{background:color-mix(in srgb,var(--bg) 55%,transparent)!important;backdrop-filter:var(--g-blur);-webkit-backdrop-filter:var(--g-blur)}
+body.onhome .top{background:transparent!important}
+html.mob .top{background:transparent!important}
+html.mob .top::before{background:color-mix(in srgb,var(--bg) 35%,transparent)!important}
+body.onhome .top::before{background:transparent!important}
+html.mob .botnav{
+  background:var(--g-bg)!important;
+  backdrop-filter:blur(22px) saturate(190%) brightness(1.05); -webkit-backdrop-filter:blur(22px) saturate(190%) brightness(1.05);
+  border:1px solid var(--g-bd)!important;
+  box-shadow:var(--g-shadow), var(--g-edge)!important;
+  border-radius:30px!important}
+html.mob.nolg .botnav{
+  background:var(--g-bg)!important;
+  -webkit-backdrop-filter:blur(22px) saturate(190%) brightness(1.05); backdrop-filter:blur(22px) saturate(190%) brightness(1.05);
+  border-color:var(--g-bd)!important;
+  box-shadow:var(--g-shadow), var(--g-edge)!important}
+html.mob.lensOn .botnav{background:var(--g-bg-soft)!important}
+html.mob .botnav > .gnavpill{
+  background:linear-gradient(180deg, rgba(255,255,255,.72), rgba(255,255,255,.34) 48%, rgba(255,255,255,.5))!important;
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.95), inset 0 -1px 2px rgba(0,0,0,.10), 0 4px 14px rgba(0,0,0,.16)!important}
+html[data-theme="dark"] .botnav > .gnavpill{background:linear-gradient(180deg, rgba(255,255,255,.26), rgba(255,255,255,.10))!important;border-color:rgba(255,255,255,.22)}
+/* 桌面 tabs：玻璃分段控件 + 滑动镜头 */
+html:not(.mob) .tabs{position:relative;background:var(--g-bg-soft)!important;border:1px solid var(--g-bd-soft)!important;border-radius:999px!important;padding:4px!important;
+  backdrop-filter:var(--g-blur)!important;-webkit-backdrop-filter:var(--g-blur)!important;
+  box-shadow:var(--g-shadow), var(--g-edge)!important;gap:2px!important}
+html:not(.mob) body.onhome .tabs{background:var(--g-bg-soft)!important;border-color:var(--g-bd)!important;box-shadow:var(--g-shadow), var(--g-edge)!important}
+html:not(.mob) .tabs .tabpill{position:absolute;top:4px;bottom:4px;left:0;width:0;border-radius:999px;z-index:0;pointer-events:none;opacity:0;
+  background:linear-gradient(180deg, rgba(255,255,255,.72), rgba(255,255,255,.34) 48%, rgba(255,255,255,.5));
+  border:1px solid rgba(255,255,255,.55);
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.95), 0 3px 12px rgba(0,0,0,.16);
+  transition:transform .44s cubic-bezier(.30,1.38,.46,1), width .44s cubic-bezier(.30,1.38,.46,1), opacity .2s}
+html[data-theme="dark"]:not(.mob) .tabs .tabpill{background:linear-gradient(180deg, rgba(255,255,255,.24), rgba(255,255,255,.08));border-color:rgba(255,255,255,.22)}
+html:not(.mob) .tabs button{position:relative;z-index:1;border:none!important;background:transparent!important;box-shadow:none!important;border-radius:999px!important}
+html:not(.mob) .tabs button.on{background:transparent!important;color:var(--pri)!important;box-shadow:none!important}
+html:not(.mob) body.onhome .tabs button.on{background:transparent!important;color:#fff!important}
+/* 菜单 / 弹层 / 面板 */
+#qMenu,.ctx,.npanel,.qmenu{background:var(--g-bg)!important;border:1px solid var(--g-bd)!important;border-radius:20px!important;
+  backdrop-filter:var(--g-blur)!important;-webkit-backdrop-filter:var(--g-blur)!important;
+  box-shadow:var(--g-shadow), var(--g-edge)!important}
+.panel,.mbox{background:var(--g-bg-soft)!important;border:1px solid var(--g-bd)!important;border-radius:24px!important;
+  backdrop-filter:var(--g-blur)!important;-webkit-backdrop-filter:var(--g-blur)!important;
+  box-shadow:var(--g-shadow), var(--g-edge)!important}
+/* 按钮：胶囊清透玻璃 */
+.btn{border-radius:999px!important}
+.btn.ghost{background:var(--g-bg-soft)!important;border:1px solid var(--g-bd)!important;
+  backdrop-filter:var(--g-blur)!important;-webkit-backdrop-filter:var(--g-blur)!important;
+  box-shadow:var(--g-shadow), var(--g-edge)!important}
+.btn.pri{background:linear-gradient(180deg, color-mix(in srgb,var(--pri) 86%,#fff), var(--pri) 45%, color-mix(in srgb,var(--pri) 82%,#000))!important;
+  border:1px solid color-mix(in srgb,var(--pri) 55%,#fff)!important;
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.55), inset 0 -1px 2px rgba(0,0,0,.22), 0 8px 22px color-mix(in srgb,var(--pri) 42%,transparent)!important}
+.btn:active{transform:scale(.95)}
+.btn.ghost:active{transform:scale(.96)}
+.btn.ghost:hover{filter:brightness(1.05)}
+/* 输入框 / 下拉 / 文本域：凹陷玻璃槽 */
+.field input,.field select,.field textarea,input[type="text"],input[type="password"],input[type="number"],input[type="url"],input:not([type]),select,textarea{
+  background:var(--g-bg-soft)!important;border:1px solid var(--g-bd-soft)!important;border-radius:16px!important;
+  color:var(--fg)!important;
+  box-shadow:inset 0 2px 4px rgba(0,0,0,.12), inset 0 -1px 0 rgba(255,255,255,.45)!important;
+  transition:border-color .16s, box-shadow .2s, background .2s}
+.field input:focus,.field select:focus,.field textarea:focus,input:focus,select:focus,textarea:focus{
+  border-color:color-mix(in srgb,var(--pri) 60%,#fff)!important;
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--pri) 22%,transparent), inset 0 2px 4px rgba(0,0,0,.10)!important;outline:none}
+/* 玻璃复选框（圆润玻璃盖） */
+input[type="checkbox"]{-webkit-appearance:none;appearance:none;width:21px;height:21px;min-width:21px;border-radius:8px;
+  border:1px solid var(--g-bd);background:var(--g-bg-soft);position:relative;cursor:pointer;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7), inset 0 -1px 2px rgba(0,0,0,.14), 0 1px 3px rgba(0,0,0,.10);
+  transition:transform .16s cubic-bezier(.3,1.6,.5,1), background .2s, box-shadow .2s}
+input[type="checkbox"]:active{transform:scale(.86)}
+input[type="checkbox"]:checked{background:linear-gradient(180deg, color-mix(in srgb,var(--pri) 85%,#fff), var(--pri));border-color:transparent;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6), 0 3px 12px color-mix(in srgb,var(--pri) 45%,transparent)}
+input[type="checkbox"]:checked::after{content:"";position:absolute;left:6.5px;top:3px;width:4.5px;height:9px;
+  border:solid #fff;border-width:0 2px 2px 0;transform:rotate(42deg)}
+/* 顶栏图标按钮保持无背景；悬停微亮 */
+.top > .iconbtn{transition:opacity .18s, transform .16s}
+.top > .iconbtn:active{transform:scale(.9)}
+/* 顶部轮播 / 卡片按压 */
+html.mob .botnav button.on{color:var(--pri)!important}
+html.mob .botnav button{color:color-mix(in srgb,var(--fg) 86%,transparent)!important}
+html.mob .botnav button.on{color:var(--pri)!important}
+</style>
+<script>
+(function(){
+  function sync(animate){
+    try{
+      var nav = document.getElementById('tabsNav'), pill = document.getElementById('tabPill');
+      if(!nav || !pill) return;
+      if(document.documentElement.classList.contains('mob')){ pill.style.opacity='0'; return; }
+      var btn = nav.querySelector('button.on');
+      if(!btn){ pill.style.opacity='0'; return; }
+      var nr = nav.getBoundingClientRect(), r = btn.getBoundingClientRect();
+      var x = r.left - nr.left, w = r.width;
+      if(!animate){ var t = pill.style.transition; pill.style.transition='none';
+        pill.style.width = w+'px'; pill.style.transform='translateX('+x+'px)'; pill.style.opacity='1';
+        requestAnimationFrame(function(){ pill.style.transition = t || ''; });
+      } else { pill.style.width = w+'px'; pill.style.transform='translateX('+x+'px)'; pill.style.opacity='1'; }
+    }catch(e){}
+  }
+  window.__syncTabPill = sync;
+  document.addEventListener('DOMContentLoaded', function(){ setTimeout(function(){ sync(false); }, 400); setTimeout(function(){ sync(false); }, 1400); });
+  window.addEventListener('load', function(){ setTimeout(function(){ sync(false); }, 500); });
+  window.addEventListener('resize', function(){ setTimeout(function(){ sync(false); }, 100); });
+  setInterval(function(){ try{ sync(false); }catch(e){} }, 5000);
+})();
+</script>
 </body>
 </html>
