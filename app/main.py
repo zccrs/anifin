@@ -169,6 +169,7 @@ class H(BaseHTTPRequestHandler):
                           "updated": w.get("updated", 0), "quality": w.get("quality", []),
                           "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),
                           "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
+                          "poster": w.get("poster_name", ""),
                           "path": w.get("path", ""), "local": w.get("local", True)} for w in works]
                 return self._send(200, {"ok": True, "works": light, "scanning": scanning,
                                         "meta_dir": cfg.get("meta_dir")})
@@ -198,6 +199,7 @@ class H(BaseHTTPRequestHandler):
                         if not w.get("actors"):
                             w["actors"] = [{"name": c["name"], "role": c.get("role") or ""}
                                            for c in info.get("cast", [])]
+                w.setdefault("poster", w.get("poster_name") or "")
                 return self._send(200, {"ok": True, "work": w})
             if path == "/api/img":
                 cfg = C.load()

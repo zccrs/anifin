@@ -61,6 +61,16 @@ def _groups_and_quality(name):
     return groups, " ".join(dict.fromkeys(quality)) or "-"
 
 
+POSTER_NAMES = ("poster.jpg", "poster.png", "poster.webp", "folder.jpg", "folder.png")
+
+
+def _poster_name(root):
+    for x in POSTER_NAMES:
+        if os.path.exists(os.path.join(root, x)):
+            return x
+    return ""
+
+
 def _scan_work(root, rel, episode_detail=False):
     """episode_detail=False 时只数集数（快），True 时解析每集 nfo（详情页用）"""
     wname = os.path.basename(root.rstrip("/"))
@@ -139,8 +149,7 @@ def _scan_work(root, rel, episode_detail=False):
         "seasons": seasons, "episodes": eps_total,
         "groups": sorted(groups)[:8], "quality": sorted(quals)[:3],
         "updated": latest,
-        "has_poster": os.path.exists(os.path.join(root, "poster.jpg")) or
-                      os.path.exists(os.path.join(root, "folder.jpg")),
+        "has_poster": bool(_poster_name(root)), "poster_name": _poster_name(root),
         "has_fanart": os.path.exists(os.path.join(root, "fanart.jpg")),
     }
 

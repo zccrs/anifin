@@ -608,7 +608,7 @@ function renderChips(){
   });
 }
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function posterUrl(w){ return '/api/img?path='+encodeURIComponent(w.path+'/poster.jpg'); }
+function posterUrl(w){ return '/api/img?path='+encodeURIComponent(w.path+'/'+(w.poster||'poster.jpg')); }
 function renderGrid(){
   const list=WORKS.filter(w=>LIB==='ALL'||w.library===LIB);
   const g=$('#grid'); g.innerHTML='';
