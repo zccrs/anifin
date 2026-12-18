@@ -167,6 +167,7 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 .menu-btn{display:none;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;
   width:38px;height:34px;font-size:18px;line-height:1;cursor:pointer;padding:0}
 .navmask{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:65}
+.updbar{position:fixed;left:50%;transform:translateX(-50%);top:8px;z-index:99;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;border-radius:999px;padding:8px 16px;font-size:13px;box-shadow:var(--shadow);cursor:pointer;white-space:nowrap}
 .tabs button[data-p="home"]::before{content:"📺 "}
 .tabs button[data-p="follow"]::before{content:"⭐ "}
 .tabs button[data-p="downloads"]::before{content:"⬇️ "}
@@ -177,7 +178,8 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 .tabs button[data-p="about"]::before{content:"ℹ️ "}
 html.mob .menu-btn{display:inline-flex;align-items:center;justify-content:center;order:-1;flex:0 0 auto}
 html.mob .brand{font-size:16px;margin-right:auto}
-html.mob .top{padding:10px 12px;gap:8px}
+html.mob .top{padding:10px 12px;gap:8px;backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--bg)}
+html.mob .top.is-open{backdrop-filter:none}
 html.mob .top .spacer{display:none}
 html.mob .tabs{position:fixed;top:0;left:0;bottom:0;width:min(78vw,290px);margin:0;padding:20px 12px 30px; display:flex;flex-direction:column;gap:4px;background:var(--card);border-right:1px solid var(--line); transform:translateX(-104%);transition:transform .22s ease;z-index:70;box-shadow:var(--shadow);overflow:auto}
 html.mob .tabs.open{transform:translateX(0)}
@@ -490,9 +492,26 @@ $('#navMask').onclick=closeNav;
 async function api(path,opt){ const r=await fetch(path,Object.assign({headers:{'Content-Type':'application/json'}},opt));
   try{return await r.json()}catch(e){return {ok:false,error:'HTTP '+r.status}} }
 
-const BUILD='20261218d';
+let __VER='';
+async function checkVersion(){
+  try{
+    const d=await api('/api/version');
+    if(!d||!d.ok||!d.v) return;
+    if(!__VER){ __VER=d.v; return; }
+    if(d.v!==__VER && !document.getElementById('updBar')){
+      const b=document.createElement('div'); b.id='updBar'; b.className='updbar';
+      b.textContent='发现新版本，点此刷新 ↻';
+      b.onclick=()=>{ location.reload(); };
+      document.body.appendChild(b);
+    }
+  }catch(e){}
+}
+setInterval(checkVersion, 60000);
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
+const BUILD='20261218e';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
+  checkVersion();
   const d=await api('/api/state'); if(!d.ok) return; CFG=d.config;
   const jfLink=document.getElementById('btnJfOpen');
   if(jfLink){

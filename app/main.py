@@ -149,6 +149,14 @@ class H(BaseHTTPRequestHandler):
                 fp = os.path.join(HERE, "static", "icon.png")
                 if os.path.exists(fp):
                     return self._send(200, open(fp, "rb").read(), "image/png")
+            if path == "/api/version":
+                try:
+                    _fp = os.path.join(HERE, "static", "index.html")
+                    _st = os.stat(_fp)
+                    _v = f"{_st.st_size}-{int(_st.st_mtime)}"
+                except Exception:
+                    _v = ""
+                return self._send(200, {"ok": True, "v": _v})
             if path == "/api/state":
                 cfg = C.load()
                 dom = os.environ.get("LAZYCAT_APP_DOMAIN", "")
