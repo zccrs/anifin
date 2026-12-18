@@ -181,8 +181,7 @@ export default function App() {
 
   useEffect(() => {
     const bar = page === 'home' ? '#0a0c12' : (theme === 'dark' ? '#0a0c12' : '#f5f5f7')
-    document.querySelectorAll('meta[name="lzcapp-state-bar-color"],meta[name="lzcapp-state-bar-color-dark"]').forEach((m) => m.setAttribute('content', bar))
-    document.documentElement.setAttribute('style', 'background:' + bar)
+    try { (window as Any).__anifinSetBar && (window as Any).__anifinSetBar(bar) } catch (e) {}
   }, [page, theme])
 
   // 切页 / 换主题后强制玻璃控件重绘（否则 WebGL 玻璃沿用上一页的背景快照，表现为按钮残留旧背景）
@@ -278,6 +277,7 @@ export default function App() {
   useEffect(() => { setHeroIdx(0) }, [quarter])
   const [heroPaused, setHeroPaused] = useState(false)
   const [heroDx, setHeroDx] = useState(0)
+  const [heroPull, setHeroPull] = useState(0)
   const [pagePull, setPagePull] = useState(0)
   const pagePullRef = useRef(0)
   const pageTouch = useRef<Any>({ sx: 0, sy: 0, dragging: false, axis: '', moved: false })
@@ -420,32 +420,7 @@ export default function App() {
   )
 
   return (
-    <div
-      className="min-h-screen w-full overflow-x-clip"
-      onTouchStart={(e: Any) => {
-        if (e.touches.length !== 1 || (window.scrollY || 0) > 0) { pageTouch.current.dragging = false; return }
-        const t = e.touches[0]
-        pageTouch.current = { sx: t.clientX, sy: t.clientY, dragging: true, axis: '', moved: false }
-      }}
-      onTouchMove={(e: Any) => {
-        const h = pageTouch.current
-        if (!h.dragging) return
-        const t = e.touches[0]
-        const dx = t.clientX - h.sx, dy = t.clientY - h.sy
-        if (!h.axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) h.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
-        if (h.axis === 'y' && dy > 0 && (window.scrollY || 0) <= 0) {
-          const v = Math.min(dy * 0.5, 160)
-          pagePullRef.current = v
-          setPagePull(v)
-        }
-      }}
-      onTouchEnd={() => {
-        pageTouch.current.dragging = false
-        pageTouch.current.axis = ''
-        if (pagePullRef.current > 0) { pagePullRef.current = 0; setPagePull(0) }
-      }}
-      onTouchCancel={() => { pageTouch.current.dragging = false; pageTouch.current.axis = ''; pagePullRef.current = 0; setPagePull(0) }}
-    >
+    <div className="min-h-screen w-full overflow-x-clip">
       <GlassToaster />
       {newVer && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
@@ -521,7 +496,6 @@ export default function App() {
 
       <main
         className={"mx-auto w-full overflow-x-clip px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'max-w-[1600px] pt-0' : 'max-w-[1080px] pt-[calc(68px+env(safe-area-inset-top,0px))]')}
-        style={pagePull > 0 ? { transform: 'translateY(' + (pagePull * 0.35).toFixed(1) + 'px) scale(' + (1 + pagePull / 700).toFixed(4) + ')', transformOrigin: 'center top', transition: 'none' } : { transform: 'translateY(0) scale(1)', transformOrigin: 'center top', transition: 'transform .5s cubic-bezier(.23,1,.32,1)' }}
       >
         {page === 'detail' && !cur && (
           <div className="flex flex-col gap-3" aria-busy="true">
@@ -544,6 +518,7 @@ export default function App() {
                   const dx = t.clientX - h.sx, dy = t.clientY - h.sy
                   if (!h.axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) h.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
                   if (h.axis === 'x') { h.moved = true; setHeroDx(dx) }
+                  else if (h.axis === 'y' && dy > 0 && (window.scrollY || 0) <= 0) { h.moved = true; setHeroPull(Math.min(dy * 0.55, 150)) }
                 }}
                 onTouchEnd={() => {
                   const h = heroTouch.current
@@ -555,11 +530,11 @@ export default function App() {
                     if (n > 1 && dx < -40) setHeroIdx((i) => (i + 1) % n)
                     else if (n > 1 && dx > 40) setHeroIdx((i) => (i - 1 + n) % n)
                     setHeroDx(0)
-                  }
+                  } else if (h.axis === 'y') { setHeroPull(0) }
                   h.axis = ''
                   setTimeout(() => { h.moved = false }, 260)
                 }}
-                onTouchCancel={() => { const h = heroTouch.current; h.dragging = false; h.axis = ''; setHeroDx(0); setTimeout(() => { h.moved = false }, 260) }}
+                onTouchCancel={() => { const h = heroTouch.current; h.dragging = false; h.axis = ''; setHeroDx(0); setHeroPull(0); setTimeout(() => { h.moved = false }, 260) }}
               >
                 <div
                   className="flex h-full w-full will-change-transform"
@@ -574,7 +549,18 @@ export default function App() {
                       className="relative h-full w-full shrink-0 cursor-pointer"
                       onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } openDetail(h.id) }}
                     >
-                      <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
+                      <img
+                        src={posterUrl(h)}
+                        alt={h.title || ''}
+                        className="absolute inset-0 size-full object-cover will-change-transform"
+                        style={{
+                          objectPosition: 'center 22%',
+                          transform: 'translateY(' + (heroPull * 0.22).toFixed(1) + 'px) scale(' + (1 + heroPull / 480).toFixed(4) + ')',
+                          transformOrigin: 'center top',
+                          transition: heroPull ? 'none' : 'transform .5s cubic-bezier(.23,1,.32,1)',
+                        }}
+                        draggable={false}
+                      />
                       <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                       <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
                         <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{h.title}</h1>
