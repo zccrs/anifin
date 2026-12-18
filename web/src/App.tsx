@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { GlassButton, GlassTabs, GlassCard, GlassBadge } from './components/liquid-glass'
+import { GlassButton, GlassTabs, GlassBadge } from './components/liquid-glass'
 import { GlassSelect } from './components/liquid-glass/glass-select'
 import { GlassInput } from './components/liquid-glass/glass-input'
 import {
@@ -59,6 +59,18 @@ function franchiseKey(w: Any): string {
   k = k.replace(/第[0-9一二三四五六七八九十]+[季期].*$/, '').trim()
   return k
 }
+
+const Panel = ({ className = '', children, ...rest }: Any) => (
+  <div
+    className={
+      'rounded-[22px] border border-black/[0.06] bg-white text-[#161d2b] shadow-[0_1px_2px_rgba(0,0,0,.05),0_10px_28px_rgba(0,0,0,.05)] dark:border-white/[0.08] dark:bg-[#141927] dark:text-[#e8ecf5] ' +
+      className
+    }
+    {...rest}
+  >
+    {children}
+  </div>
+)
 
 export default function App() {
   const [cfg, setCfg] = useState<Any>(null)
@@ -322,7 +334,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[1240px] px-3 pb-28 pt-14 md:px-6">
+      <main className="mx-auto w-full max-w-[1080px] px-4 pb-28 pt-16 md:px-6">
         {page === 'home' && (
           <>
             {hero && (
@@ -330,7 +342,7 @@ export default function App() {
                 <img src={posterUrl(hero)} alt="" className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} />
                 <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.35) 55%, rgba(0,0,0,.78) 82%, var(--bg) 100%)' }} />
                 <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
-                  <h1 className="text-2xl font-bold text-white drop-shadow-lg">{hero.title}</h1>
+                  <h1 className="text-2xl font-bold tracking-[-0.02em] text-white drop-shadow-lg">{hero.title}</h1>
                   <div className="flex items-center gap-2">
                     {parseFloat(hero.rating) > 0 && <GlassBadge>{'★ ' + hero.rating}</GlassBadge>}
                     <span className="text-xs text-white/90 drop-shadow">{hero.year}</span>
@@ -345,7 +357,7 @@ export default function App() {
             )}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
               {list.map((w) => (
-                <GlassCard key={w.id} className="relative cursor-pointer overflow-hidden !rounded-2xl p-0" onClick={() => openDetail(w.id)}>
+                <Panel key={w.id} className="relative cursor-pointer overflow-hidden !rounded-2xl p-0" onClick={() => openDetail(w.id)}>
                   <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
                     {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold opacity-60">{(w.title || '?').slice(0, 1)}</div>}
                     {(parseInt(w.episodes, 10) || 0) > 0 && <span className="absolute left-1.5 top-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] text-white">{w.episodes} 集</span>}
@@ -353,10 +365,10 @@ export default function App() {
                     <CardMenu w={w} />
                   </div>
                   <div className="px-2 py-1.5">
-                    <div className="truncate text-xs font-semibold">{w.title}</div>
-                    <div className="truncate text-[10px] opacity-60">{w.year}</div>
+                    <div className="truncate text-[13px] font-semibold tracking-[-0.01em]">{w.title}</div>
+                    <div className="truncate text-[11px] tabular-nums opacity-60">{w.year}</div>
                   </div>
-                </GlassCard>
+                </Panel>
               ))}
             </div>
           </>
@@ -364,14 +376,14 @@ export default function App() {
 
         {page === 'detail' && cur && (
           <div className="grid gap-4 md:grid-cols-[220px_1fr]">
-            <GlassCard className="overflow-hidden p-0">
+            <Panel className="overflow-hidden p-0">
               <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
                 {cur.has_poster ? <img src={posterUrl(cur)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-3xl font-bold opacity-50">{(cur.title || '?').slice(0, 1)}</div>}
               </div>
-            </GlassCard>
+            </Panel>
             <div className="flex flex-col gap-3">
-              <GlassCard className="p-4">
-                <h1 className="text-2xl font-bold">{cur.title}</h1>
+              <Panel className="p-4">
+                <h1 className="text-2xl font-bold tracking-[-0.02em]">{cur.title}</h1>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs opacity-70">
                   {cur.year && <span>{cur.year}</span>}
                   {parseFloat(cur.rating) > 0 && <GlassBadge>{'★ ' + cur.rating}</GlassBadge>}
@@ -384,8 +396,8 @@ export default function App() {
                   <GlassButton onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { toast(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</GlassButton>
                   <GlassButton onClick={() => goPage('home')}>返回媒体库</GlassButton>
                 </div>
-              </GlassCard>
-              <GlassCard className="p-4">
+              </Panel>
+              <Panel className="p-4">
                 <div className="mb-2 text-sm font-semibold">剧集</div>
                 <div className="flex flex-col gap-1.5">
                   {(cur.seasons || []).flatMap((s: Any) => {
@@ -398,20 +410,20 @@ export default function App() {
                     ))
                   })}
                 </div>
-              </GlassCard>
+              </Panel>
             </div>
           </div>
         )}
 
         {page === 'follow' && (
           <div>
-            <h2 className="mb-3 text-lg font-bold">我在追的（{follow.length}）</h2>
-            {follow.length === 0 && <GlassCard className="p-6 text-center text-sm opacity-70">还没有追番。去媒体库点进作品，点「开始追番」吧。</GlassCard>}
+            <h2 className="mb-3 text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
+            {follow.length === 0 && <Panel className="p-6 text-center text-sm opacity-70">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
               {follow.map((f) => {
                 const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
                 return (
-                  <GlassCard key={f.id} className="relative overflow-hidden !rounded-2xl p-0">
+                  <Panel key={f.id} className="relative overflow-hidden !rounded-2xl p-0">
                     <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(f.id)}>
                       {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold opacity-60">{(w.title || '?').slice(0, 1)}</div>}
                       <CardMenu w={w} />
@@ -420,7 +432,7 @@ export default function App() {
                       <div className="min-w-0 flex-1 truncate text-xs font-semibold">{w.title}</div>
                       <GlassButton size="sm" className="!h-6 !px-2 !text-[10px]" onClick={() => removeFollow(f.id)}>移除</GlassButton>
                     </div>
-                  </GlassCard>
+                  </Panel>
                 )
               })}
             </div>
@@ -429,14 +441,14 @@ export default function App() {
 
         {page === 'downloads' && (
           <div className="flex flex-col gap-3">
-            <GlassCard className="p-4">
+            <Panel className="p-4">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold">下载引擎</div>
                 <GlassButton size="sm" material="tinted" className="bg-sky-500 text-white" onClick={() => post('/api/engine/run', {}).then(() => { toast.success('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查更新</GlassButton>
               </div>
               <div className="mt-2 text-xs opacity-70">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条</div>
-            </GlassCard>
-            <GlassCard className="p-4">
+            </Panel>
+            <Panel className="p-4">
               <div className="mb-2 text-sm font-semibold">元数据刷新</div>
               {metaJob ? (
                 <div className="text-xs leading-6">
@@ -447,8 +459,8 @@ export default function App() {
                   ))}
                 </div>
               ) : <div className="text-xs opacity-60">暂无元数据任务</div>}
-            </GlassCard>
-            <GlassCard className="p-4">
+            </Panel>
+            <Panel className="p-4">
               <div className="mb-2 text-sm font-semibold">下载历史</div>
               {((dl && dl.history) || []).slice(0, 30).map((h: Any, i: number) => (
                 <div key={i} className="flex items-center gap-2 border-b border-white/5 py-2 text-xs">
@@ -457,12 +469,12 @@ export default function App() {
                 </div>
               ))}
               {(!dl || !(dl.history || []).length) && <div className="text-xs opacity-60">暂无记录</div>}
-            </GlassCard>
+            </Panel>
           </div>
         )}
 
         {page === 'storage' && (
-          <GlassCard className="p-4">
+          <Panel className="p-4">
             <div className="mb-2 text-sm font-semibold">已挂载存储（{mounts.length}）</div>
             {mounts.map((m: Any) => (
               <div key={m.id} className="flex items-center gap-2 border-b border-white/5 py-2 text-sm">
@@ -474,7 +486,7 @@ export default function App() {
               </div>
             ))}
             {mounts.length === 0 && <div className="text-xs opacity-60">还没有挂载，去设置里添加 115 / 夸克 / WebDAV</div>}
-          </GlassCard>
+          </Panel>
         )}
 
         {page === 'settings' && cfg && (
@@ -492,24 +504,24 @@ export default function App() {
         )}
 
         {page === 'logs' && (
-          <GlassCard className="p-4">
+          <Panel className="p-4">
             <div className="mb-2 text-sm font-semibold">应用日志</div>
             <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap text-[11px] leading-5 opacity-80">{logs.join('\n') || '暂无日志'}</pre>
-          </GlassCard>
+          </Panel>
         )}
         {page === 'help' && (
-          <GlassCard className="p-5 text-sm leading-7">
-            <h2 className="mb-2 text-lg font-bold">帮助</h2>
+          <Panel className="p-5 text-sm leading-7">
+            <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">帮助</h2>
             <p>Anifin 是懒猫微服上的追番管家：媒体库浏览、季度筛选、追番、离线下载（115/夸克）、Jellyfin 联动。</p>
             <p className="mt-2 opacity-80">在首页点季度选择切换季度；点海报进详情；「开始追番」后引擎会定时检查新集。</p>
-          </GlassCard>
+          </Panel>
         )}
         {page === 'about' && (
-          <GlassCard className="p-5 text-sm leading-7">
-            <h2 className="mb-2 text-lg font-bold">关于 Anifin</h2>
+          <Panel className="p-5 text-sm leading-7">
+            <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">关于 Anifin</h2>
             <p>版本 1.0 · 懒猫应用 cloud.lazycat.app.anifin</p>
             <p className="mt-2 opacity-70">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
-          </GlassCard>
+          </Panel>
         )}
       </main>
 
@@ -603,8 +615,8 @@ function Settings(p: Any) {
   const seasonsList = ['冬季番', '春季番', '夏季番', '秋季番']
   return (
     <div className="flex flex-col gap-4">
-      <GlassCard className="p-4">
-        <div className="mb-3 text-base font-bold">基础设置</div>
+      <Panel className="p-4">
+        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">基础设置</div>
         <div className="grid gap-3 md:grid-cols-2">
           <Row label="元数据目录（本地）" k="meta_dir" />
           <Row label="对外访问地址" k="public_base" ph="https://..." />
@@ -613,10 +625,10 @@ function Settings(p: Any) {
           <div className="text-sm font-medium">深色模式</div>
           <Switch checked={theme === 'dark'} onChange={(v: boolean) => setTheme(v ? 'dark' : 'light')} />
         </div>
-      </GlassCard>
+      </Panel>
 
-      <GlassCard className="p-4">
-        <div className="mb-3 text-base font-bold">媒体服务：Jellyfin</div>
+      <Panel className="p-4">
+        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">媒体服务：Jellyfin</div>
         <div className="grid gap-3 md:grid-cols-2">
           <Row label="Jellyfin 地址" k="jf_url" ph="http://...:8096/jellyfin" />
           <Row label="API Key（留空不改）" k="jf_key" ph="***已配置***" />
@@ -643,10 +655,10 @@ function Settings(p: Any) {
             {p.jfMsg && <span className="text-xs opacity-70">{p.jfMsg}</span>}
           </div>
         </div>
-      </GlassCard>
+      </Panel>
 
-      <GlassCard className="p-4">
-        <div className="mb-3 text-base font-bold">存储与下载（挂载）</div>
+      <Panel className="p-4">
+        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
         {p.mounts.map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
             <span className="font-medium">{m.name}</span>
@@ -674,10 +686,10 @@ function Settings(p: Any) {
           {p.mountForm.type === 'quark' && <GlassButton size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</GlassButton>}
           <GlassButton size="sm" material="tinted" className="bg-sky-500 text-white" onClick={p.addMount}>添加挂载</GlassButton>
         </div>
-      </GlassCard>
+      </Panel>
 
-      <GlassCard className="p-4">
-        <div className="mb-3 text-base font-bold">季度番剧库（新番点播）</div>
+      <Panel className="p-4">
+        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">季度番剧库（新番点播）</div>
         {p.metaJob && (
           <div className="mb-3 text-xs leading-5 opacity-80">
             <div>{p.metaJob.title || p.metaJob.kind} · {p.metaJob.done || 0}/{p.metaJob.total || 0}</div>
@@ -698,10 +710,10 @@ function Settings(p: Any) {
             </div>
           ))}
         </div>
-      </GlassCard>
+      </Panel>
 
-      <GlassCard className="p-4">
-        <div className="mb-3 text-base font-bold">通知渠道</div>
+      <Panel className="p-4">
+        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">通知渠道</div>
         <div className="grid gap-3 md:grid-cols-2">
           <Row label="Webhook" k="hook" ph="https://..." />
           <Row label="Bark" k="bark" ph="https://api.day.app/..." />
@@ -711,32 +723,32 @@ function Settings(p: Any) {
         <div className="mt-3">
           <GlassButton size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => toast(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</GlassButton>
         </div>
-      </GlassCard>
+      </Panel>
 
-      <GlassCard className="p-4">
-        <div className="mb-3 text-base font-bold">视频来源：哔哩哔哩</div>
+      <Panel className="p-4">
+        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">视频来源：哔哩哔哩</div>
         <div className="flex items-center gap-3">
           <GlassButton size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</GlassButton>
           <GlassButton size="sm" onClick={() => api('/api/bili/nav').then((r) => toast(r.ok ? '已登录：' + r.uname + (r.vip ? '（大会员）' : '') : '未登录：' + (r.error || '')))}>检查登录状态</GlassButton>
         </div>
-      </GlassCard>
+      </Panel>
 
-      <GlassCard className="p-4">
-        <div className="mb-3 text-base font-bold">元数据与评分源（可选）</div>
+      <Panel className="p-4">
+        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">元数据与评分源（可选）</div>
         <div className="grid gap-3 md:grid-cols-3">
           <Row label="TMDB API Key" k="tmdb" />
           <Row label="OMDb API Key" k="omdb" />
           <Row label="Bangumi Token" k="bgm" />
         </div>
-      </GlassCard>
+      </Panel>
 
-      <GlassCard className="p-4">
-        <div className="mb-3 text-base font-bold">AI 设置（可选）</div>
+      <Panel className="p-4">
+        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">AI 设置（可选）</div>
         <div className="grid gap-3 md:grid-cols-2">
           <Row label="接口地址（Base URL）" k="ai_url" ph="https://api.example.com/v1" />
           <Row label="API Key（留空不改）" k="ai_key" />
         </div>
-      </GlassCard>
+      </Panel>
 
       <div className="flex items-center gap-3">
         <GlassButton material="tinted" className="bg-sky-500 text-white" onClick={save}>保存设置</GlassButton>

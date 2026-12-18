@@ -8,6 +8,66 @@
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
+/* Apple HIG / apple-design 基础：系统字体栈、冷灰白地面、克制的发丝分隔线 */
+:root {
+  --ground: #f5f5f7;      /* 浅色地面（冷） */
+  --surface: #ffffff;     /* 内容面板 */
+  --hairline: rgba(0, 0, 0, 0.07);
+  --accent: #0a84ff;      /* 唯一强调色（Apple 蓝） */
+  --heat: #ff9f0a;        /* 暖橙（评分等热信息） */
+}
+html[data-theme="dark"] {
+  --ground: #0a0c12;
+  --surface: #141927;
+  --hairline: rgba(255, 255, 255, 0.09);
+}
+
 html, body, #root { height: 100%; }
-body { margin: 0; background: #0a0c12; color: #e8ecf5; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
-html[data-theme="light"] body { background: #f4f6fb; color: #161d2b; }
+html {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+body {
+  margin: 0;
+  background: var(--ground);
+  color: #161d2b;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+    "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
+  font-optical-sizing: auto;
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-theme="dark"] body { color: #e8ecf5; }
+
+/* 滚动条：细、低对比 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: rgba(120, 130, 150, 0.35); border-radius: 3px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* 内容卡片：轻微 hover 上浮（仅在支持 hover 的设备） */
+@media (hover: hover) and (pointer: fine) {
+  .card-lift { transition: transform 220ms var(--ease-out), box-shadow 220ms var(--ease-out); }
+  .card-lift:hover { transform: translateY(-2px); }
+}
+
+/* 无障碍：减少动态 / 减少透明 / 更高对比（apple-design §14） */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  [data-glass-host], [data-glass-popup], [data-glass-highlight] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+}
+@media (prefers-contrast: more) {
+  :root { --hairline: rgba(0, 0, 0, 0.35); }
+  html[data-theme="dark"] { --hairline: rgba(255, 255, 255, 0.4); }
+}
