@@ -67,6 +67,8 @@
               callIOS('SetFullScreen');
               callIOS('SetStatusBarHidden', false);
               callIOS('SetStatusBarStyle', barStyle());
+              setTimeout(hideClose, 80);
+              setTimeout(hideClose, 500);
             } else {
               if (window.android && typeof window.android.SetFullScreen === 'function') window.android.SetFullScreen();
               if (window.lzc_tab && window.lzc_tab.SetControlViewVisibility) window.lzc_tab.SetControlViewVisibility(false);
@@ -83,10 +85,17 @@
         function hideClose() {
           try {
             var mh = window.webkit && window.webkit.messageHandlers;
-            if (mh && mh.SetCloseBtnShowStatus && mh.SetCloseBtnShowStatus.postMessage) mh.SetCloseBtnShowStatus.postMessage({ params: [false] });
+            if (mh && mh.SetCloseBtnShowStatus && mh.SetCloseBtnShowStatus.postMessage) {
+              mh.SetCloseBtnShowStatus.postMessage({ params: [false] });
+            }
+            if (mh) callIOS('SetCloseBtnShowStatus', false);
           } catch (e) {}
         }
-        if (isIOS) [200, 800, 2000, 4000].forEach(function (ms) { setTimeout(hideClose, ms); });
+        if (isIOS) {
+          // 直接隐藏 + 通过 ScriptHandlers 桥各试一次；宿主 SetFullScreen 后可能把关闭按钮重新显示，所以持续重试
+          [100, 300, 700, 1200, 2000, 3000, 4500, 6000, 8000, 10000].forEach(function (ms) { setTimeout(hideClose, ms); });
+          setInterval(hideClose, 1500);
+        }
       })();
     </script>
   </head>
