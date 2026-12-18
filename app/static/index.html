@@ -171,6 +171,8 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 .menu-btn{display:none;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:10px;
   width:38px;height:34px;font-size:18px;line-height:1;cursor:pointer;padding:0}
 .navmask{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:65}
+.pbar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
+.pbar>i{display:block;height:100%;background:linear-gradient(90deg,var(--pri),var(--pri2))}
 .updbar{position:fixed;left:50%;transform:translateX(-50%);top:8px;z-index:99;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;border-radius:999px;padding:8px 16px;font-size:13px;box-shadow:var(--shadow);cursor:pointer;white-space:nowrap}
 .tabs button[data-p="home"]::before{content:"📺 "}
 .tabs button[data-p="follow"]::before{content:"⭐ "}
@@ -265,8 +267,10 @@ html.mob .mbody{padding:14px 14px}
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <button class="btn pri" id="dFollow">开始追番</button>
           <button class="btn ghost" id="dAddChannel">添加渠道</button>
+          <button class="btn ghost" id="dMetaRefresh">刷新元数据</button>
         </div>
         <div id="dChannels" class="tagline" style="margin-top:10px"></div>
+        <div id="dMetaMsg" class="hint" style="margin-top:6px"></div>
       </div>
     </div>
     <h2 class="sec">演员</h2>
@@ -429,6 +433,8 @@ html.mob .mbody{padding:14px 14px}
     <div id="dlTasks"></div>
     <h2 class="sec">下载历史</h2>
     <div id="dlHistory"></div>
+    <h2 class="sec">元数据刷新</h2>
+    <div id="metaJobBox"></div>
   </section>
 
   <section id="pg-logs" class="hidden">
@@ -515,7 +521,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218j';
+const BUILD='20261218k';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   checkVersion();
@@ -571,6 +577,27 @@ $('#btnSaveSettings').onclick=async()=>{
   $('#savemsg').textContent = r.ok?'✅ 已保存':'❌ 保存失败';
   if(r.ok){CFG=r.config;WORKS=[];}
 };
+let __MJ_LABELS={};
+async function fetchMetaJob(){
+  const d=await api('/api/meta/job'); if(!d.ok) return null;
+  if(d.labels) __MJ_LABELS=d.labels;
+  return d.current;
+}
+function jobLine(j){
+  if(!j) return '';
+  const nm=(__MJ_LABELS[j.kind]||j.kind);
+  if(j.running) return `⏳ ${nm} · ${j.title||''} · ${j.done||0}/${j.total||'?'} 部`+(j.current?(' · 当前 '+j.current):'');
+  const err=j.error?(' · '+j.error):'';
+  return `✅ ${nm} · ${j.title||''} · 成功 ${j.ok||0} / 失败 ${j.fail||0} / 跳过 ${j.skip||0}${err}`;
+}
+async function watchMetaJob(el, onDone){
+  if(!el) return; el.textContent='⏳ 已开始…';
+  const t=setInterval(async()=>{
+    const j=await fetchMetaJob();
+    el.textContent=jobLine(j)||'';
+    if(!j || !j.running){ clearInterval(t); if(onDone) onDone(j); }
+  }, 1500);
+}
 async function loadQuarters(){
   const box=$('#qList'); if(!box) return;
   const d=await api('/api/quarters'); if(!d.ok) return;
@@ -579,7 +606,14 @@ async function loadQuarters(){
   if(!qs.length) box.innerHTML='<span style="color:var(--muted);font-size:12px">还没有季度库</span>';
   qs.forEach(q=>{
     const row=document.createElement('div'); row.className='mrow2'; row.style.marginBottom='0';
-    row.innerHTML=`<div class="meta"><b>${esc(q.name)}</b><span>${q.count} 部</span></div><button class="btn ghost small" data-del="1">删除</button>`;
+    row.innerHTML=`<div class="meta"><b>${esc(q.name)}</b><span>${q.count} 部</span></div>
+      <button class="btn ghost small" data-ref="1">刷新元数据</button>
+      <button class="btn ghost small" data-del="1">删除</button>`;
+    row.querySelector('[data-ref]').onclick=async()=>{
+      const r=await api('/api/meta/refresh_quarter',{method:'POST',body:JSON.stringify({name:q.name})});
+      if(!r.ok){ $('#qStatus').textContent='❌ '+(r.error||''); return; }
+      watchMetaJob($('#qStatus'), ()=>{ WORKS=[]; loadQuarters(); });
+    };
     row.querySelector('[data-del]').onclick=async()=>{
       if(!confirm('删除季度「'+q.name+'」？会删掉该季度下 '+q.count+' 部作品的目录（nfo/海报/strm 文件）。')) return;
       const r=await api('/api/season/remove',{method:'POST',body:JSON.stringify({name:q.name})});
@@ -599,15 +633,7 @@ $('#btnAddQuarter').onclick=async()=>{
   const year=parseInt($('#qYear').value||'0',10), season=$('#qSeason').value;
   const r=await api('/api/season/add',{method:'POST',body:JSON.stringify({year:year,season:season})});
   if(!r.ok){ $('#qStatus').textContent='❌ '+(r.error||''); return; }
-  $('#qStatus').textContent='⏳ 正在抓取 '+year+'年'+season+' …';
-  const t=setInterval(async()=>{
-    const s=await api('/api/season/status');
-    if(s.running){ const lg=(s.log||[]).slice(-1)[0]||''; $('#qStatus').textContent='⏳ 抓取中… '+lg; return; }
-    clearInterval(t);
-    const res=s.result||{};
-    $('#qStatus').textContent = res.error ? ('❌ '+res.error) : ('✅ 完成：新增 '+res.created+' 部，跳过 '+res.skipped+'（Bangumi 该季 '+res.total+' 部）');
-    WORKS=[]; loadQuarters();
-  }, 2000);
+  watchMetaJob($('#qStatus'), ()=>{ WORKS=[]; loadQuarters(); });
 };
 async function loadJfUsers(){
   const box=$('#jfUsers'); box.innerHTML='';
@@ -781,6 +807,20 @@ function renderDetailChannels(){
 }
 $('#dFollow').onclick=()=>CUR&&openChannel(CUR.id,CUR.title);
 $('#dAddChannel').onclick=()=>CUR&&openChannel(CUR.id,CUR.title);
+$('#dMetaRefresh').onclick=async()=>{
+  if(!CUR||!CUR.id) return;
+  const box=$('#dMetaMsg'); box.textContent='⏳ 提交刷新…';
+  const r=await api('/api/meta/refresh_work',{method:'POST',body:JSON.stringify({id:CUR.id})});
+  if(!r.ok){ box.textContent='❌ '+(r.error||''); return; }
+  const t=setInterval(async()=>{
+    const j=await fetchMetaJob();
+    if(j) box.textContent=jobLine(j);
+    if(j && j.running) return;
+    clearInterval(t);
+    if(j && j.ok){ const id=CUR.id; await openDetail(id); $('#dMetaMsg').textContent='✅ 元数据已更新（简介/评分/海报）'; }
+    else if(j) box.textContent='❌ '+(j.error||'刷新失败');
+  }, 1200);
+};
 $('#btnBack').onclick=()=>go('home');
 
 async function openChannel(id,name){
@@ -1061,7 +1101,42 @@ async function loadFs(){
     l.appendChild(row);
   });
 }
+async function loadMetaJob(){
+  const box=$('#metaJobBox'); if(!box) return;
+  const d=await api('/api/meta/job'); if(!d.ok) return;
+  if(d.labels) __MJ_LABELS=d.labels;
+  const cur=d.current, hist=(d.history||[]);
+  const renderJob=(j)=>{
+    if(!j) return '';
+    const pct=j.total?Math.min(100,Math.round((j.done||0)*100/j.total)):0;
+    const nm=(__MJ_LABELS[j.kind]||j.kind);
+    const st=j.running?'⏳':(j.error?'❌':'✅');
+    const t0=j.started?new Date(j.started*1000).toLocaleString():'';
+    let out=`<div class="field" style="margin-bottom:10px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>${st} ${esc(nm)} · ${esc(j.title||'')}</b>
+        <span class="tag">${j.done||0}/${j.total||'?'} 部</span>
+        <span class="tag">成功 ${j.ok||0}</span>${j.fail?`<span class="tag" style="color:var(--err)">失败 ${j.fail}</span>`:''}${j.skip?`<span class="tag">跳过 ${j.skip}</span>`:''}
+      </div>
+      <div class="pbar" style="margin:8px 0"><i style="width:${pct}%"></i></div>
+      <div class="hint">${j.running?('当前：'+esc(j.current||'…')):(esc(t0)+(j.ended?' → '+new Date(j.ended*1000).toLocaleTimeString():''))}${j.error?' · '+esc(j.error):''}</div>`;
+    const fails=(j.results||[]).filter(x=>x.status!=='ok').slice(0,40);
+    if(fails.length){ out+=`<div class="hint" style="margin-top:6px">未成功（${fails.length}）：${fails.map(x=>esc(x.name)+(x.note?'（'+esc(x.note)+'）':'')).join('、')}</div>`; }
+    return out+'</div>';
+  };
+  let html=renderJob(cur);
+  const old=hist.filter(h=>!cur||h.id!==cur.id).slice(0,6);
+  if(old.length){
+    html+='<div class="hint" style="margin:4px 0 6px">最近记录</div>'+old.map(j=>{
+      const nm=(__MJ_LABELS[j.kind]||j.kind);
+      return `<div class="frow"><div class="ttl"><b>${j.error?'❌':'✅'} ${esc(nm)} · ${esc(j.title||'')}</b>
+        <span>${j.done||0}/${j.total||'?'} 部 · 成功 ${j.ok||0} · 失败 ${j.fail||0}${j.skip?' · 跳过 '+j.skip:''} ｜ ${j.started?new Date(j.started*1000).toLocaleString():''}</span></div></div>`;
+    }).join('');
+  }
+  box.innerHTML=html||'<div style="color:var(--muted);font-size:13px">还没有元数据刷新记录。</div>';
+  if(cur && cur.running){ setTimeout(loadMetaJob, 2000); }
+}
 async function loadDownloads(){
+  loadMetaJob();
   const d=await api('/api/downloads');
   if(!d.ok) return;
   const e=d.engine||{};

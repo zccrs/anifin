@@ -1,0 +1,97 @@
+"""元数据刷新任务（新增季度库 / 刷新季度 / 刷新单部）的进度与结果——按作品统计，不按文件"""
+import json, os, threading, time
+
+PATH = "/data/meta_jobs.json"
+_lock = threading.Lock()
+_state = {"current": None, "history": []}
+
+KIND_LABEL = {"quarter_add": "新增季度库", "quarter_refresh": "刷新季度元数据",
+              "work_refresh": "刷新单部元数据"}
+
+
+def _load():
+    global _state
+    try:
+        d = json.load(open(PATH, encoding="utf-8"))
+        if isinstance(d, dict) and isinstance(d.get("history"), list):
+            _state = {"current": None, "history": d.get("history")[:20]}
+            if isinstance(d.get("current"), dict) and d["current"].get("running"):
+                d["current"]["running"] = False
+                d["current"]["error"] = d["current"].get("error") or "中断"
+                _state["history"].insert(0, d["current"])
+    except Exception:
+        pass
+
+
+_load()
+
+
+def _save():
+    try:
+        json.dump(_state, open(PATH, "w", encoding="utf-8"), ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def running():
+    return bool((_state.get("current") or {}).get("running"))
+
+
+def start(kind, title, total=0):
+    with _lock:
+        if running():
+            return None
+        job = {"id": int(time.time() * 1000), "kind": kind, "title": title, "running": True,
+               "total": int(total), "done": 0, "ok": 0, "fail": 0, "skip": 0,
+               "current": "", "started": int(time.time()), "ended": 0, "error": "",
+               "results": []}
+        _state["current"] = job
+        _save()
+        return job
+
+
+def update(job_id, **kw):
+    with _lock:
+        j = _state.get("current")
+        if not j or j.get("id") != job_id:
+            return
+        j.update(kw)
+
+
+def add_result(job_id, name, status="ok", note=""):
+    with _lock:
+        j = _state.get("current")
+        if not j or j.get("id") != job_id:
+            return
+        j["results"].append({"name": name, "status": status, "note": note})
+        j["done"] = j.get("done", 0) + 1
+        if status == "ok":
+            j["ok"] += 1
+        elif status == "skip":
+            j["skip"] = j.get("skip", 0) + 1
+        else:
+            j["fail"] += 1
+        j["current"] = name
+        del j["results"][:-600]
+
+
+def finish(job_id, error=""):
+    with _lock:
+        j = _state.get("current")
+        if not j or j.get("id") != job_id:
+            return
+        j["running"] = False
+        j["ended"] = int(time.time())
+        if error:
+            j["error"] = error
+        _state["current"] = j
+        _state["history"] = ([j] + [x for x in (_state.get("history") or [])
+                                     if x.get("id") != j.get("id")])[:20]
+        _save()
+
+
+def snapshot():
+    with _lock:
+        cur = _state.get("current")
+        return {"current": cur, "history": _state.get("history") or [],
+                "labels": KIND_LABEL}

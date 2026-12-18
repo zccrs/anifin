@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -173,6 +173,8 @@ class H(BaseHTTPRequestHandler):
                     if os.path.isfile(fp):
                         return self._send(200, open(fp, "rb").read(), ct)
                 return self._send(404, {"ok": False, "error": "not found"})
+            if path == "/api/meta/job":
+                return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/quarters":
                 cfg = C.load()
                 meta = cfg.get("meta_dir") or "/data/meta"
@@ -717,32 +719,110 @@ class H(BaseHTTPRequestHandler):
                 season = body.get("season")
                 if not year or season not in seasons.SEASON_NAMES:
                     return self._send(200, {"ok": False, "error": "请选择年份和季度（冬季番/春季番/夏季番/秋季番）"})
-                if STATE.get("season", {}).get("running"):
-                    return self._send(200, {"ok": False, "error": "已有季度库任务在运行"})
-                STATE["season"] = {"running": True, "log": [], "result": None, "started": int(time.time())}
+                job = metajobs.start("quarter_add", f"{year}年-{season}", total=0)
+                if not job:
+                    return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
+                jid = job["id"]
 
                 def _sbg():
                     try:
                         cfg = C.load()
                         meta = cfg.get("meta_dir") or "/data/meta"
-                        r = seasons.add_quarter(meta, year, season,
-                                                log=lambda m: (log(m), STATE["season"]["log"].append(m), del_last()))
-                        STATE["season"]["result"] = r
+
+                        def _prog(ev):
+                            if ev.get("total") is not None:
+                                metajobs.update(jid, total=int(ev["total"]))
+                            if ev.get("title"):
+                                metajobs.add_result(jid, ev["title"], ev.get("status", "ok"),
+                                                    ev.get("note", ""))
+
+                        r = seasons.add_quarter(meta, year, season, log=log, progress=_prog)
+                        metajobs.update(jid, summary=r)
                         log(f"季度库完成 {r}")
-                    except Exception as e:          # noqa: BLE001
-                        STATE["season"]["result"] = {"error": str(e)[:200]}
-                        log(f"季度库失败 {str(e)[:160]}")
-                    finally:
-                        STATE["season"]["running"] = False
+                        metajobs.finish(jid)
                         try:
                             library.invalidate()
                         except Exception:
                             pass
-
-                def del_last():
-                    del STATE["season"]["log"][:-80]
+                    except Exception as e:          # noqa: BLE001
+                        log(f"季度库失败 {str(e)[:160]}")
+                        metajobs.finish(jid, error=str(e)[:200])
 
                 threading.Thread(target=_sbg, daemon=True).start()
+                return self._send(200, {"ok": True, "started": True, "job": metajobs.snapshot()["current"]})
+            if path == "/api/meta/refresh_quarter":
+                name = (body.get("name") or "").strip()
+                if not seasons.QNAME_RE.match(name):
+                    return self._send(200, {"ok": False, "error": "季度名称不合法"})
+                cfg = C.load()
+                meta = cfg.get("meta_dir") or "/data/meta"
+                qdir = os.path.join(meta, "新番点播", name)
+                if not os.path.isdir(qdir):
+                    return self._send(200, {"ok": False, "error": "该季度不存在"})
+                works = sorted(d for d in os.listdir(qdir) if os.path.isdir(os.path.join(qdir, d)))
+                job = metajobs.start("quarter_refresh", name, total=len(works))
+                if not job:
+                    return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
+                jid = job["id"]
+
+                def _qbg():
+                    try:
+                        okn = 0
+                        for d in works:
+                            rel = f"新番点播/{name}/{d}"
+                            st, note = meta_refresh.refresh_work(meta, rel, log=log)
+                            metajobs.add_result(jid, d, st, note)
+                            if st == "ok":
+                                okn += 1
+                        metajobs.finish(jid)
+                        try:
+                            library.invalidate()
+                        except Exception:
+                            pass
+                        jf = (C.load().get("jellyfin") or {})
+                        if jf.get("url") and jf.get("api_key"):
+                            try:
+                                jelly.refresh_all(jf["url"], jf["api_key"])
+                            except Exception:
+                                pass
+                        log(f"季度元数据刷新完成 {name}: ok={okn}/{len(works)}")
+                    except Exception as e:          # noqa: BLE001
+                        metajobs.finish(jid, error=str(e)[:200])
+
+                threading.Thread(target=_qbg, daemon=True).start()
+                return self._send(200, {"ok": True, "started": True, "total": len(works)})
+            if path == "/api/meta/refresh_work":
+                wid = str(body.get("id") or "")
+                cfg = C.load()
+                meta = cfg.get("meta_dir") or "/data/meta"
+                w = next((x for x in library.scan(meta) if str(x.get("id")) == wid), None)
+                if not w or not w.get("path"):
+                    return self._send(200, {"ok": False, "error": "找不到该作品（没有本地目录）"})
+                job = metajobs.start("work_refresh", w.get("title") or wid, total=1)
+                if not job:
+                    return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
+                jid = job["id"]
+
+                def _wbg():
+                    try:
+                        st, note = meta_refresh.refresh_work(meta, w["path"], log=log)
+                        metajobs.add_result(jid, w.get("title") or wid, st, note)
+                        metajobs.finish(jid, error="" if st == "ok" else note)
+                        try:
+                            library.invalidate()
+                        except Exception:
+                            pass
+                        jf = (C.load().get("jellyfin") or {})
+                        if st == "ok" and jf.get("url") and jf.get("api_key"):
+                            try:
+                                jelly.refresh_all(jf["url"], jf["api_key"])
+                            except Exception:
+                                pass
+                        log(f"单部元数据刷新 {w.get('title')}: {st} {note}")
+                    except Exception as e:          # noqa: BLE001
+                        metajobs.finish(jid, error=str(e)[:200])
+
+                threading.Thread(target=_wbg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
             if path == "/api/season/remove":
                 name = (body.get("name") or "").strip()

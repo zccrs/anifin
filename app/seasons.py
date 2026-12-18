@@ -73,7 +73,7 @@ def _grab(url, dst):
     return False
 
 
-def add_quarter(meta_dir, year, season, log=print):
+def add_quarter(meta_dir, year, season, log=print, progress=None):
     """在 新番点播/<year>年-<season> 下创建该季度番剧占位（目录+nfo+海报）"""
     year = int(year)
     if season not in bgm.SEASON_MONTHS:
@@ -89,6 +89,8 @@ def add_quarter(meta_dir, year, season, log=print):
             existing.add(re.sub(r"\s*\(\d{4}\)\s*$", "", d).strip())
     items = bgm.season_subjects(year, season)
     log(f"季度库 {qname}: Bangumi 返回 {len(items)} 部")
+    if progress:
+        progress({"total": len(items)})
     created = skipped = noposter = 0
     for it in items:
         title = (it.get("name_cn") or it.get("name") or "").strip()
@@ -97,6 +99,8 @@ def add_quarter(meta_dir, year, season, log=print):
         safe = re.sub(r'[\\/:*?"<>|]', "_", title).strip()[:80]
         if safe in existing:
             skipped += 1
+            if progress:
+                progress({"title": safe, "status": "skip", "note": "已存在"})
             continue
         wd = os.path.join(qdir, f"{safe} ({year})")
         k = 1
@@ -112,6 +116,8 @@ def add_quarter(meta_dir, year, season, log=print):
         existing.add(safe)
         created += 1
         log(f"  + {safe}")
+        if progress:
+            progress({"title": safe, "status": "ok", "note": "已创建"})
     return {"quarter": qname, "created": created, "skipped": skipped,
             "noposter": noposter, "total": len(items)}
 
