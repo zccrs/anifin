@@ -280,7 +280,9 @@ html.mob .mbody{padding:14px 14px}
   </div>
   <span class="spacer"></span>
   <button class="iconbtn" id="btnBell" title="通知" style="position:relative">🔔<span class="nbell hidden" id="bellDot"></span></button>
-  <a class="iconbtn hidden" id="btnJfOpen" target="_blank" rel="noopener" title="打开 Jellyfin">Jellyfin ↗</a>
+  <a class="iconbtn hidden" id="btnJfOpen" target="_blank" rel="noopener" title="打开 Jellyfin" style="align-items:center;justify-content:center;padding:0 9px">
+    <img src="/jf.png" alt="Jellyfin" style="height:20px;width:20px;display:block;border-radius:4px"/>
+  </a>
   <button class="iconbtn" id="btnTheme" title="切换明暗">🌙</button>
   <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库">⟳</button>
 </div>
@@ -594,7 +596,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218q';
+const BUILD='20261218r';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -625,6 +627,21 @@ function renderNotes(){
   if(ra) ra.onclick=async()=>{ const r=await api('/api/notifications/read',{method:'POST',body:JSON.stringify({all:true})});
     if(r.ok){ NOTES=r.items||NOTES; renderNotes(); const dot=$('#bellDot'); if(dot){dot.textContent='';dot.classList.add('hidden');} } };
 }
+$('#btnJfOpen').onclick=async(e)=>{
+  e.preventDefault();
+  const target=$('#btnJfOpen').href||'/jellyfin/web/';
+  const w=window.open('about:blank','_blank');
+  try{
+    const d=await api('/api/jellyfin/autologin');
+    if(d && d.ok && d.token){
+      const cred={Servers:[{Id:d.serverId, Name:d.serverName||'Jellyfin',
+        ManualAddress:location.origin+'/jellyfin', AccessToken:d.token, UserId:d.userId,
+        DateLastAccessed:Date.now(), LastConnectionMode:0}]};
+      localStorage.setItem('jellyfin_credentials', JSON.stringify(cred));
+    }
+  }catch(err){}
+  if(w) w.location.href=target; else location.href=target;
+};
 $('#btnBell').onclick=async(e)=>{ e.stopPropagation(); const pn=$('#notePanel');
   if(pn.classList.contains('hidden')){ await loadNotes(); renderNotes(); pn.classList.remove('hidden'); }
   else pn.classList.add('hidden'); };

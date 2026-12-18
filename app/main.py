@@ -2,7 +2,7 @@
 """追番管家 —— 单文件 HTTP 服务（标准库 + p115client）
 路由：/ 界面；/api/* 配置与操作；/v/115/<fid>/<name> 取流代理
 """
-import json, os, re, secrets, sys, threading, time, urllib.parse
+import json, os, re, secrets, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -175,6 +175,28 @@ class H(BaseHTTPRequestHandler):
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/notifications":
                 return self._send(200, {"ok": True, **notify.snapshot()})
+            if path == "/api/jellyfin/autologin":
+                cfg = C.load(); jf = cfg.get("jellyfin") or {}
+                if not os.environ.get("CHASEANIME_JELLYFIN_HINT"):
+                    return self._send(200, {"ok": False, "error": "未启用内嵌 Jellyfin"})
+                base = (jf.get("url") or "").rstrip("/")
+                usr = jf.get("admin_user") or "anifin"
+                pwd = jf.get("admin_password") or ""
+                try:
+                    hdr = {"Content-Type": "application/json",
+                           "Authorization": 'MediaBrowser Client="anifin", Device="anifin-web", DeviceId="anifin-web-01", Version="1.0.0"'}
+                    rq = urllib.request.Request(base + "/Users/AuthenticateByName",
+                                                data=json.dumps({"Username": usr, "Pw": pwd}).encode(),
+                                                headers=hdr, method="POST")
+                    d = json.loads(urllib.request.urlopen(rq, timeout=15).read())
+                    info = json.loads(urllib.request.urlopen(urllib.request.Request(
+                        base + "/System/Info/Public", headers={"Accept": "application/json"}), timeout=10).read())
+                    return self._send(200, {"ok": True, "token": d.get("AccessToken") or "",
+                                            "userId": (d.get("User") or {}).get("Id") or "",
+                                            "serverId": d.get("ServerId") or info.get("Id") or "",
+                                            "serverName": info.get("ServerName") or "Jellyfin"})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/meta/job":
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/quarters":
