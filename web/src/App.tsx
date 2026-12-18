@@ -180,8 +180,18 @@ export default function App() {
   const verRef = useRef<string>('')
 
   useEffect(() => {
-    const bar = page === 'home' ? '#0a0c12' : (theme === 'dark' ? '#0a0c12' : '#f5f5f7')
-    try { (window as Any).__anifinSetBar && (window as Any).__anifinSetBar(bar) } catch (e) {}
+    const apply = () => {
+      const heroEl = document.querySelector('main .touch-pan-y')
+      const heroH = heroEl ? heroEl.getBoundingClientRect().height : 0
+      const overHero = page === 'home' && (window.scrollY || 0) < heroH * 0.55
+      const style = overHero ? 'white' : (theme === 'dark' ? 'white' : 'black')
+      try { (window as Any).__anifinSetStatusStyle && (window as Any).__anifinSetStatusStyle(style) } catch (e) {}
+    }
+    apply()
+    if (page === 'home') {
+      window.addEventListener('scroll', apply, { passive: true })
+      return () => window.removeEventListener('scroll', apply)
+    }
   }, [page, theme])
 
   // 切页 / 换主题后强制玻璃控件重绘（否则 WebGL 玻璃沿用上一页的背景快照，表现为按钮残留旧背景）
