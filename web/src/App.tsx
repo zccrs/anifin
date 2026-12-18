@@ -72,6 +72,39 @@ const Panel = ({ className = '', children, ...rest }: Any) => (
   </div>
 )
 
+function TreeNode({ mid, name, path, tag }: Any) {
+  const [open, setOpen] = useState(false)
+  const [items, setItems] = useState<Any[] | null>(null)
+  const [err, setErr] = useState('')
+  const toggle = async () => {
+    if (open) { setOpen(false); return }
+    setOpen(true)
+    if (items !== null) return
+    const d = await api('/api/mount/tree?id=' + encodeURIComponent(mid) + '&path=' + encodeURIComponent(path || ''))
+    if (!d.ok) { setErr(d.error || '加载失败'); setItems([]); return }
+    setItems(d.items || [])
+  }
+  return (
+    <div className="text-sm">
+      <button className="flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left active:bg-current/5" onClick={toggle}>
+        <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+        <span className="truncate">{name}</span>
+        {tag ? <span className="ml-auto rounded-full bg-current/10 px-2 py-0.5 text-[10px] opacity-70">{tag}</span> : null}
+      </button>
+      {open && (
+        <div className="ml-4 border-l border-current/10 pl-2">
+          {items === null && <div className="py-1 text-xs opacity-60">加载中…</div>}
+          {err && <div className="py-1 text-xs text-red-500">{err}</div>}
+          {items !== null && items.length === 0 && !err && <div className="py-1 text-xs opacity-60">（空目录）</div>}
+          {(items || []).map((it: Any) => (
+            <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function App() {
   const [cfg, setCfg] = useState<Any>(null)
   const [works, setWorks] = useState<Any[]>([])
@@ -396,6 +429,22 @@ export default function App() {
                   <GlassButton onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { toast(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</GlassButton>
                   <GlassButton onClick={() => goPage('home')}>返回媒体库</GlassButton>
                 </div>
+                {(() => {
+                  const fl = follow.find((x) => String(x.id) === String(cur.id))
+                  if (!fl || !(fl.channels || []).length) return null
+                  return <div className="mt-3 text-xs opacity-70">追番渠道：{(fl.channels || []).join(' / ')}</div>
+                })()}
+                {(cur.actors || []).length > 0 && (
+                  <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
+                    {(cur.actors || []).slice(0, 12).map((a: Any, i: number) => (
+                      <div key={i} className="flex w-16 shrink-0 flex-col items-center gap-1 text-center">
+                        <div className="flex size-12 items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-indigo-500 text-base font-bold text-white">{(a.name || '?').slice(0, 1)}</div>
+                        <div className="w-full truncate text-[11px] font-medium">{a.name}</div>
+                        <div className="w-full truncate text-[10px] opacity-60">{a.role || ''}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </Panel>
               <Panel className="p-4">
                 <div className="mb-2 text-sm font-semibold">剧集</div>
@@ -475,17 +524,14 @@ export default function App() {
 
         {page === 'storage' && (
           <Panel className="p-4">
-            <div className="mb-2 text-sm font-semibold">已挂载存储（{mounts.length}）</div>
+            <div className="mb-2 text-[15px] font-semibold tracking-[-0.01em]">存储目录</div>
+            <div className="mb-2 text-xs opacity-60">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
             {mounts.map((m: Any) => (
-              <div key={m.id} className="flex items-center gap-2 border-b border-white/5 py-2 text-sm">
-                <span className="font-medium">{m.name}</span>
-                <span className="text-xs opacity-60">{m.type}</span>
-                <div className="ml-auto flex gap-1">
-                  <GlassButton size="sm" className="!h-7 !px-2 !text-[11px]" onClick={() => testMount(m)}>测试</GlassButton>
-                </div>
+              <div key={m.id} className="border-b border-current/10 py-1 last:border-b-0">
+                <TreeNode mid={m.id} name={m.name} path="" tag={m.type} />
               </div>
             ))}
-            {mounts.length === 0 && <div className="text-xs opacity-60">还没有挂载，去设置里添加 115 / 夸克 / WebDAV</div>}
+            {mounts.length === 0 && <div className="py-4 text-center text-xs opacity-60">还没有挂载，去设置里添加 115 / 夸克 / WebDAV</div>}
           </Panel>
         )}
 
@@ -589,6 +635,7 @@ function Settings(p: Any) {
     ai_url: (cfg.hermes || {}).base_url || '', ai_key: '',
   }))
   const set = (k: string, v: string) => setF((o: Any) => ({ ...o, [k]: v }))
+  const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
   const save = async () => {
     const patch: Any = {
       meta_dir: f.meta_dir, public_base: f.public_base,
@@ -618,7 +665,13 @@ function Settings(p: Any) {
       <Panel className="p-4">
         <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">基础设置</div>
         <div className="grid gap-3 md:grid-cols-2">
-          <Row label="元数据目录（本地）" k="meta_dir" />
+          <div className="flex flex-col gap-1">
+            <div className="text-xs font-medium opacity-80">元数据目录（本地）</div>
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1"><GlassInput placeholder="/lzcapp/document/..." value={f.meta_dir} onValueChange={(v: string) => set('meta_dir', v)} clearable={false} /></div>
+              <GlassButton size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.meta_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</GlassButton>
+            </div>
+          </div>
           <Row label="对外访问地址" k="public_base" ph="https://..." />
         </div>
         <div className="mt-4 flex items-center gap-3">
@@ -753,6 +806,26 @@ function Settings(p: Any) {
       <div className="flex items-center gap-3">
         <GlassButton material="tinted" className="bg-sky-500 text-white" onClick={save}>保存设置</GlassButton>
       </div>
+
+      <GlassDialog open={!!fs.open} onOpenChange={(o: boolean) => setFs((x: Any) => ({ ...x, open: o }))}>
+        <GlassDialogContent>
+          <GlassDialogTitle>选择元数据目录</GlassDialogTitle>
+          <GlassDialogDescription className="break-all">{fs.path}</GlassDialogDescription>
+          <div className="mt-2 flex min-h-0 flex-col gap-1 overflow-y-auto">
+            {fs.up ? (
+              <button className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(fs.up)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}>⬆ 上一级</button>
+            ) : null}
+            {(fs.dirs || []).map((n: string) => (
+              <button key={n} className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={async () => { const p = (fs.path.replace(/\/$/, '') + '/' + n); const d = await api('/api/fs?path=' + encodeURIComponent(p)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}>{n}</button>
+            ))}
+            {!(fs.dirs || []).length && <div className="py-2 text-xs opacity-60">（无子目录）</div>}
+          </div>
+          <GlassDialogFooter>
+            <GlassDialogClose>取消</GlassDialogClose>
+            <GlassDialogClose variant="solid" onClick={() => { set('meta_dir', fs.path); setFs((x: Any) => ({ ...x, open: false })) }}>使用此目录</GlassDialogClose>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
     </div>
   )
 }
