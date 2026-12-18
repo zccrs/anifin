@@ -180,6 +180,24 @@ export default function App() {
   const verRef = useRef<string>('')
 
   useEffect(() => {
+    const bar = page === 'home' ? '#0a0c12' : (theme === 'dark' ? '#0a0c12' : '#f5f5f7')
+    document.querySelectorAll('meta[name="lzcapp-state-bar-color"],meta[name="lzcapp-state-bar-color-dark"]').forEach((m) => m.setAttribute('content', bar))
+    document.documentElement.setAttribute('style', 'background:' + bar)
+  }, [page, theme])
+
+  // 切页 / 换主题后强制玻璃控件重绘（否则 WebGL 玻璃沿用上一页的背景快照，表现为按钮残留旧背景）
+  useEffect(() => {
+    const refresh = () => {
+      try { window.dispatchEvent(new Event('scroll')) } catch (e) {}
+      try { document.querySelectorAll('[data-glass-host]').forEach((el) => el.dispatchEvent(new Event('glass-measure'))) } catch (e) {}
+    }
+    const t1 = setTimeout(refresh, 60)
+    const t2 = setTimeout(refresh, 260)
+    const t3 = setTimeout(refresh, 650)
+    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3) }
+  }, [page, theme, quarter])
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     localStorage.setItem('anifin_theme', theme)
   }, [theme])
@@ -259,6 +277,9 @@ export default function App() {
   }, [list])
   useEffect(() => { setHeroIdx(0) }, [quarter])
   const [heroPaused, setHeroPaused] = useState(false)
+  const [heroDx, setHeroDx] = useState(0)
+  const [heroPull, setHeroPull] = useState(0)
+  const heroTouch = useRef<Any>({ sx: 0, sy: 0, dragging: false, axis: '', moved: false })
   useEffect(() => {
     if (heroPool.length < 2) return
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
@@ -491,8 +512,48 @@ export default function App() {
               />
             </div>
             {hero && (
-              <div className="relative left-1/2 mb-4 h-[calc(46vh+env(safe-area-inset-top,0px))] max-h-[400px] w-screen -translate-x-1/2 overflow-hidden md:mb-6 md:max-h-[520px]" onClick={() => openDetail(hero.id)} onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}>
-                <img src={posterUrl(hero)} alt="" className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} />
+              <div
+                className="relative left-1/2 mb-4 h-[calc(46vh+env(safe-area-inset-top,0px))] max-h-[400px] w-screen -translate-x-1/2 touch-pan-y overflow-hidden md:mb-6 md:max-h-[520px]"
+                onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } openDetail(hero.id) }}
+                onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}
+                onTouchStart={(e: Any) => { if (e.touches.length !== 1) return; const t = e.touches[0]; heroTouch.current = { sx: t.clientX, sy: t.clientY, dragging: true, axis: '', moved: false } }}
+                onTouchMove={(e: Any) => {
+                  const h = heroTouch.current
+                  if (!h.dragging) return
+                  const t = e.touches[0]
+                  const dx = t.clientX - h.sx, dy = t.clientY - h.sy
+                  if (!h.axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) h.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+                  if (h.axis === 'x') { h.moved = true; setHeroDx(dx) }
+                  else if (h.axis === 'y' && dy > 0 && (window.scrollY || 0) <= 0) { h.moved = true; setHeroPull(Math.min(dy * 0.55, 140)) }
+                }}
+                onTouchEnd={() => {
+                  const h = heroTouch.current
+                  if (!h.dragging) return
+                  h.dragging = false
+                  if (h.axis === 'x') {
+                    const dx = heroDx
+                    const n = heroPool.length
+                    if (n > 1 && dx < -40) setHeroIdx((i) => (i + 1) % n)
+                    else if (n > 1 && dx > 40) setHeroIdx((i) => (i - 1 + n) % n)
+                    setHeroDx(0)
+                  } else if (h.axis === 'y') { setHeroPull(0) }
+                  h.axis = ''
+                  setTimeout(() => { h.moved = false }, 260)
+                }}
+                onTouchCancel={() => { const h = heroTouch.current; h.dragging = false; h.axis = ''; setHeroDx(0); setHeroPull(0); setTimeout(() => { h.moved = false }, 260) }}
+              >
+                <img
+                  src={posterUrl(hero)}
+                  alt={hero.title || ''}
+                  className="absolute inset-0 size-full object-cover will-change-transform"
+                  style={{
+                    objectPosition: 'center 22%',
+                    transform: 'translate(' + (heroDx * 0.28).toFixed(1) + 'px,' + (heroPull * 0.22).toFixed(1) + 'px) scale(' + (1 + heroPull / 620).toFixed(4) + ')',
+                    transition: heroDx || heroPull ? 'none' : 'transform .5s cubic-bezier(.23,1,.32,1)',
+                    transformOrigin: 'center top',
+                  }}
+                  draggable={false}
+                />
                 <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                 <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
                   <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{hero.title}</h1>
@@ -503,7 +564,7 @@ export default function App() {
                 </div>
                 <div className="absolute inset-x-0 bottom-4 flex justify-center gap-1.5">
                   {heroPool.map((_, i) => (
-                    <button key={i} aria-label={'第 ' + (i + 1) + ' 张'} className="flex h-11 w-7 items-center justify-center" onClick={(e) => { e.stopPropagation(); setHeroIdx(i) }}>
+                    <button key={i} aria-label={'第 ' + (i + 1) + ' 张'} className="flex h-11 w-7 items-center justify-center" onClick={(e) => { e.stopPropagation(); setHeroDx(0); setHeroPull(0); setHeroIdx(i) }}>
                       <span className="block h-2 rounded-full transition-all" style={{ width: i === heroIdx ? 18 : 8, background: i === heroIdx ? '#fff' : 'rgba(255,255,255,.45)' }} />
                     </button>
                   ))}
