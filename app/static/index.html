@@ -270,7 +270,7 @@ html.mob .mbody{padding:14px 14px}
 <body>
 <div class="top">
   <button class="menu-btn" id="btnMenu" aria-label="菜单">☰</button>
-  <img class="brand" id="brandLogo" src="/icon.png" alt="Anifin" title="Anifin"/>
+  <img class="brand" id="brandLogo" src="/brand.png" alt="Anifin" title="Anifin"/>
   <div class="tabs" id="tabsNav">
     <button data-p="home" class="on">媒体库</button>
     <button data-p="follow">追番</button>
@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218G';
+const BUILD='20261218I';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){

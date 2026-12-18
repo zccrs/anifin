@@ -168,6 +168,10 @@ class H(BaseHTTPRequestHandler):
                 fp = os.path.join(HERE, "static", "jf.png")
                 if os.path.exists(fp):
                     return self._send(200, open(fp, "rb").read(), "image/png")
+            if path == "/brand.png":
+                fp = os.path.join(HERE, "static", "brand.png")
+                if os.path.exists(fp):
+                    return self._send(200, open(fp, "rb").read(), "image/png")
             if path == "/api/poster":
                 wid = (q.get("id") or [""])[0]
                 if not re.match(r"^[0-9a-fA-F]{6,24}$", wid or ""):
