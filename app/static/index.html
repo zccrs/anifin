@@ -616,7 +616,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219E';
+const BUILD='20261219F';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1934,6 +1934,11 @@ html,body{background:var(--bg)}
 .top{padding-right:calc(22px + var(--lzc-client-safearea-view-right,0px) + var(--lzc-client-safearea-view-width,0px) + 8px)}
 html.mob .top{padding-right:calc(12px + var(--lzc-client-safearea-view-right,0px) + var(--lzc-client-safearea-view-width,0px) + 8px)}
 .iosclient .exitbtn{display:none!important}
+</style>
+<style>
+/* 猫娘 3D 灰模头像：去掉白底；不再反色，只加投影提升对比 */
+body.onhome #brandLogo, html[data-theme="dark"] #brandLogo{filter:drop-shadow(0 1px 3px rgba(0,0,0,.55))}
+img.brand{filter:drop-shadow(0 1px 2px rgba(0,0,0,.25))}
 </style>
 </body>
 </html>
