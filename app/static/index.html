@@ -9,6 +9,7 @@
 <title>Anifin</title>
 <link rel="icon" type="image/png" href="/icon.png"/>
 
+<script>window.__LZC_MIRROR = /[?&]mirror=1/.test(location.search);</script>
 <script>
 /* 移动端判定：User-Agent + 宽高比(竖屏) + 指针类型，而不是绝对宽度 */
 (function(){
@@ -616,7 +617,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219J';
+const BUILD='20261219K';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1821,6 +1822,7 @@ html.mob.nolg .botnav{
             if(list && typeof list === 'object'){
               Object.keys(list).forEach(function(k){ var fn = list[k]; if(fn) view[fn] = reg(fn); });
             }
+            try{ window.__lzcBridgeKeys = Object.keys(view); }catch(e){}
             resolve(view);
           });
         }catch(e){ resolve(null); }
@@ -1872,6 +1874,7 @@ html.mob.nolg .botnav{
       return ok;
     });
   };
+  if(window.__LZC_MIRROR) return;
   var __UA = navigator.userAgent || '';
   var __isIOS = /Lazycat_103/.test(__UA) || !!(window.webkit && window.webkit.messageHandlers);
   var __isAndroid = !__isIOS && (/Lazycat_101/.test(__UA) || !!window.android);
@@ -1887,9 +1890,15 @@ html.mob.nolg .botnav{
     });
   }
   function setupExit(){
+    if(window.__LZC_MIRROR) return;
     var ua = navigator.userAgent || '';
-    var inClient = !!(window.android || (window.webkit && window.webkit.messageHandlers) || window.LzcClientBridgeHarmony || /Lazycat|LazyCat|Lazycat_Client/i.test(ua));
-    if(!inClient) return;
+    var isIOS = /Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers);
+    var isAndroid = !isIOS && (/Lazycat_101/.test(ua) || !!window.android);
+    var isHarmony = !isIOS && !isAndroid && !!window.LzcClientBridgeHarmony;
+    if(!isIOS && !isAndroid && !isHarmony){
+      document.documentElement.classList.remove('inclient');   // PC 浏览器 / PC 客户端：用系统/客户端自带关闭
+      return;
+    }
     document.documentElement.classList.add('inclient');
     var b = document.getElementById('btnExit');
     if(b){
@@ -1897,11 +1906,16 @@ html.mob.nolg .botnav{
       if(!b.__bound){
         b.__bound = true;
         b.addEventListener('click', function(){
-          var isIOS = /Lazycat_103/.test(navigator.userAgent || '') || !!(window.webkit && window.webkit.messageHandlers);
           if(isIOS && typeof window.__lzcCallNative === 'function'){
-            window.__lzcCallNative('CloseWindow', []).then(function(ok){
-              if(!ok && typeof window.__lzcShowNativeClose === 'function') window.__lzcShowNativeClose();
-            });
+            var names = ['CloseWindow', 'CloseApp', 'ExitApp', 'Close', 'CloseSelf', 'DismissWindow'];
+            var i = 0;
+            (function tryNext(){
+              if(i >= names.length){
+                if(typeof window.__lzcShowNativeClose === 'function') window.__lzcShowNativeClose();
+                return;
+              }
+              window.__lzcCallNative(names[i++], []).then(function(ok){ if(!ok) tryNext(); });
+            })();
           } else {
             window.__lzcCloseWindow();
           }
@@ -1952,7 +1966,7 @@ img.brand{filter:drop-shadow(0 1px 2px rgba(0,0,0,.25))}
 (function(){
   var ua = navigator.userAgent || '';
   var isIOS = /Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers);
-  if(!isIOS) return;
+  if(!isIOS || window.__LZC_MIRROR) return;
   window.__lzcHideNativeClose = function(){
     try{
       var mh = window.webkit && window.webkit.messageHandlers;
@@ -1970,6 +1984,16 @@ img.brand{filter:drop-shadow(0 1px 2px rgba(0,0,0,.25))}
     }catch(e){}
   };
   [200, 800, 2000, 4000].forEach(function(ms){ setTimeout(window.__lzcHideNativeClose, ms); });
+  // 把宿主支持的桥方法名上报到服务端日志，便于排查关闭/全屏接口
+  setTimeout(function(){
+    try{
+      var mh = window.webkit && window.webkit.messageHandlers;
+      fetch('/api/clientlog', { method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ type:'iosbridge', bridgeKeys: window.__lzcBridgeKeys || null,
+          mhKeys: mh ? Object.keys(mh) : null, ua: navigator.userAgent })
+      }).catch(function(){});
+    }catch(e){}
+  }, 3000);
 })();
 </script>
 <style>
@@ -1994,5 +2018,109 @@ html.mob.nolg .botnav{
 html.mob.nolg[data-theme="dark"] .botnav{
   background:linear-gradient(180deg,rgba(30,36,52,.60),rgba(30,36,52,.36) 42%,rgba(30,36,52,.52))}
 </style>
+<style>
+/* PC（非移动）隐藏汉堡菜单 */
+html:not(.mob) .menu-btn{display:none!important}
+/* 镜像副本折射层（WebKit 兜底方案：对副本内容用 filter:url()，Safari 不支持 backdrop url） */
+html.mirror .top, html.mirror .botnav, html.mirror .exitbtn, html.mirror .updbar,
+html.mirror .npanel, html.mirror .navmask, html.mirror .qmenu{display:none!important}
+html.mirror, html.mirror body{overflow:hidden!important}
+html.mirror *{pointer-events:none!important}
+html.mob .botnav > .lens{position:absolute;inset:0;overflow:hidden;border-radius:inherit;z-index:0;pointer-events:none}
+html.mob .botnav > .lens iframe{position:absolute;border:0;display:block;pointer-events:none}
+html.mob .botnav > button{position:relative;z-index:2}
+html.mob .botnav::before, html.mob .botnav::after{z-index:1}
+html.mob.lensOn .botnav{background:linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,.02) 45%,rgba(255,255,255,.08));
+  -webkit-backdrop-filter:none;backdrop-filter:none}
+html.mob.lensOn[data-theme="dark"] .botnav{background:linear-gradient(180deg,rgba(20,24,34,.20),rgba(20,24,34,.06) 45%,rgba(20,24,34,.14))}
+</style>
+<script>
+(function(){
+  var isMirror = /[?&]mirror=1/.test(location.search);
+  if(isMirror){
+    document.documentElement.classList.add('mirror');
+    window.addEventListener('message', function(ev){
+      if(ev.origin !== location.origin || !ev.data) return;
+      if(ev.data.anifinLens === 'scroll'){ try{ window.scrollTo(0, ev.data.y || 0); }catch(e){} }
+      if(ev.data.anifinLens === 'page' && typeof window.go === 'function'){ try{ window.go(ev.data.page); }catch(e){} }
+    });
+    window.addEventListener('load', function(){
+      try{ if(window.parent && window.parent !== window) window.parent.postMessage({anifinLens:'ready'}, '*'); }catch(e){}
+    });
+    return;
+  }
+  if(!document.documentElement.classList.contains('nolg')) return;
+  if(!document.documentElement.classList.contains('mob')) return;
+  var f = null, ready = false;
+  function makeFilter(r){
+    var svg = document.getElementById('lensSvg');
+    if(!svg){
+      svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.id = 'lensSvg'; svg.setAttribute('width','0'); svg.setAttribute('height','0');
+      svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+      document.body.appendChild(svg);
+    }
+    var sc = Math.round(Math.max(8, Math.min(18, r.width * 0.045)));
+    svg.innerHTML = '<filter id="lgLensFilter" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB" x="'
+      + r.left + '" y="' + r.top + '" width="' + r.width + '" height="' + r.height + '">'
+      + '<feImage href="/glass_map.png" x="' + r.left + '" y="' + r.top + '" width="' + r.width + '" height="' + r.height + '" preserveAspectRatio="none" result="m"/>'
+      + '<feDisplacementMap in="SourceGraphic" in2="m" scale="' + sc + '" xChannelSelector="R" yChannelSelector="G"/></filter>';
+  }
+  function layout(){
+    try{
+      var bar = document.getElementById('botNav'); if(!bar) return;
+      var r = bar.getBoundingClientRect();
+      makeFilter(r);
+      if(f){
+        f.style.left = (-r.left) + 'px';
+        f.style.top = (-r.top) + 'px';
+        f.style.width = window.innerWidth + 'px';
+        f.style.height = window.innerHeight + 'px';
+        f.style.filter = 'url(#lgLensFilter)';
+        try{ f.contentWindow.postMessage({anifinLens:'scroll', y: window.scrollY}, '*'); }catch(e){}
+      }
+    }catch(e){}
+  }
+  function init(){
+    try{
+      var bar = document.getElementById('botNav'); if(!bar || bar.querySelector('.lens')) return;
+      var lens = document.createElement('div'); lens.className = 'lens';
+      f = document.createElement('iframe'); f.setAttribute('aria-hidden','true'); f.tabIndex = -1;
+      f.src = location.pathname + '?mirror=1';
+      lens.appendChild(f); bar.insertBefore(lens, bar.firstChild);
+      layout();
+      document.documentElement.classList.add('lensOn');
+      var ticking = false;
+      window.addEventListener('scroll', function(){
+        if(ticking) return; ticking = true;
+        requestAnimationFrame(function(){
+          ticking = false;
+          try{ if(f && f.contentWindow) f.contentWindow.postMessage({anifinLens:'scroll', y: window.scrollY}, '*'); }catch(e){}
+        });
+      }, {passive:true});
+      window.addEventListener('resize', function(){ setTimeout(layout, 80); });
+      window.addEventListener('orientationchange', function(){ setTimeout(layout, 250); });
+      window.addEventListener('message', function(ev){
+        if(ev.origin !== location.origin || !ev.data) return;
+        if(ev.data.anifinLens === 'ready'){
+          ready = true; layout();
+          try{
+            f.contentWindow.postMessage({anifinLens:'scroll', y: window.scrollY}, '*');
+            if(window.Q && Q.page) f.contentWindow.postMessage({anifinLens:'page', page: Q.page}, '*');
+          }catch(e){}
+        }
+      });
+      setTimeout(function(){
+        if(!ready){
+          try{ var l = bar.querySelector('.lens'); if(l) l.remove(); }catch(e){}
+          document.documentElement.classList.remove('lensOn');
+        }
+      }, 9000);
+    }catch(e){}
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(init, 600); });
+  else setTimeout(init, 600);
+})();
+</script>
 </body>
 </html>

@@ -569,6 +569,12 @@ class H(BaseHTTPRequestHandler):
             return jfproxy.proxy(self)
         body = self._json_body()
         try:
+            if path == "/api/clientlog":
+                try:
+                    log("CLIENTLOG " + json.dumps(body, ensure_ascii=False)[:600])
+                except Exception:
+                    pass
+                return self._send(200, {"ok": True})
             if path == "/mcp":
                 import mcp as _MCP
                 res = _MCP.handle(body)
