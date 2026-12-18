@@ -309,8 +309,8 @@ html.mob .mbody{padding:14px 14px}
       </div>
       <div class="hero-dots" id="heroDots"></div>
     </div>
-    <div class="row" style="align-items:center;gap:10px;margin-bottom:12px">
-      <span style="color:var(--muted);font-size:13px">季度</span>
+    <div class="row qbar" style="align-items:center;gap:10px;margin-bottom:12px">
+      <span class="qlab" style="color:var(--muted);font-size:13px">季度</span>
       <select id="qSel" class="qsel"></select>
       <span class="tag" id="qCount"></span>
     </div>
@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218A';
+const BUILD='20261218B';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1421,6 +1421,8 @@ $('#btnDlRun').onclick=async()=>{ const r=await api('/api/engine/run',{method:'P
   document.addEventListener('scroll',()=>{ tip.style.display='none'; }, true);
 })();
 
+(function(){ const pr=document.querySelector('.qbar'); const top=document.querySelector('.top');
+  if(pr && top){ top.insertBefore(pr, top.querySelector('.spacer')); pr.style.margin='0'; } })();
 document.body.classList.toggle('onhome', Q.page==='home');
 (async()=>{ await loadState(); await loadLibrary(); })();
 </script>
@@ -1482,6 +1484,21 @@ html.mob .hero .inner{padding:12px 14px 76px}
 .hero .meta{justify-content:center;width:100%}
 .hero-dots{left:0;right:0;bottom:22px;justify-content:center;align-items:center}
 html.mob .hero-dots{left:0;right:0;bottom:20px}
+</style>
+<style>
+/* ===== 季度切换挪到顶栏 ===== */
+.top .qbar{display:flex;align-items:center;gap:8px;margin:0!important;padding:0;min-width:0}
+.top .qbar .qlab{color:var(--muted);font-size:12.5px;white-space:nowrap}
+.top .qbar .qsel{height:34px;padding:0 10px;font-size:12.5px;min-width:0;max-width:190px;border-radius:10px;
+  background:color-mix(in srgb,var(--bg) 55%,transparent);color:var(--fg);border:1px solid var(--line)}
+.top .qbar .tag{white-space:nowrap}
+body:not(.onhome) .top .qbar{display:none}
+body.onhome .top .qbar .qsel{background:rgba(255,255,255,.16);color:#fff;border-color:rgba(255,255,255,.26)}
+body.onhome .top .qbar .qlab{color:rgba(255,255,255,.85)}
+body.onhome .top .qbar .tag{background:rgba(255,255,255,.18);color:#fff;border-color:rgba(255,255,255,.25)}
+html.mob .top .qbar .qlab,html.mob .top .qbar .tag{display:none}
+html.mob .top .qbar .qsel{max-width:104px;padding:0 6px;font-size:12px}
+html.mob .top{gap:6px}
 </style>
 </body>
 </html>
