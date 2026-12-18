@@ -193,8 +193,9 @@ export default function App() {
     const t1 = setTimeout(refresh, 60)
     const t2 = setTimeout(refresh, 260)
     const t3 = setTimeout(refresh, 650)
-    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3) }
-  }, [page, theme, quarter])
+    const t4 = setTimeout(refresh, 900)
+    return () => { clearTimeout(t1); clearTimeout(t2); clearTimeout(t3); clearTimeout(t4) }
+  }, [page, theme, quarter, heroIdx])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
