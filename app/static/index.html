@@ -222,6 +222,7 @@ html.mob .mbody{padding:14px 14px}
     <button data-p="about">关于</button>
   </div>
   <span class="spacer"></span>
+  <a class="iconbtn hidden" id="btnJfOpen" target="_blank" rel="noopener" title="打开 Jellyfin">Jellyfin ↗</a>
   <button class="iconbtn" id="btnTheme" title="切换明暗">🌙</button>
   <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库">⟳</button>
 </div>
@@ -405,6 +406,7 @@ html.mob .mbody{padding:14px 14px}
         <div class="field"><label>源码</label><div><a href="https://github.com/zccrs/chaseanime" target="_blank">github.com/zccrs/chaseanime</a></div></div>
       </div>
       <p class="hint" style="margin-top:12px">数据都在你自己的微服与网盘里；应用不上传任何统计。</p>
+      <p class="hint" id="buildTag"></p>
     </div>
   </section>
 
@@ -488,8 +490,15 @@ $('#navMask').onclick=closeNav;
 async function api(path,opt){ const r=await fetch(path,Object.assign({headers:{'Content-Type':'application/json'}},opt));
   try{return await r.json()}catch(e){return {ok:false,error:'HTTP '+r.status}} }
 
+const BUILD='20261218d';
+document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   const d=await api('/api/state'); if(!d.ok) return; CFG=d.config;
+  const jfLink=document.getElementById('btnJfOpen');
+  if(jfLink){
+    if(d.jellyfin_web){ jfLink.href=d.jellyfin_web; jfLink.classList.remove('hidden'); }
+    else jfLink.classList.add('hidden');
+  }
   $('#logbox').textContent=(d.logs||[]).join('\n');
   loadEngineLog();
 }
