@@ -287,16 +287,16 @@ html.mob .mbody{padding:14px 14px}
     <img src="/jf.png" alt="Jellyfin" style="height:20px;width:20px;display:block;border-radius:4px"/>
   </a>
   <button class="iconbtn" id="btnTheme" title="切换明暗">🌙</button>
-  <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库">⟳</button>
+  <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库（重新扫描本地目录）" aria-label="刷新媒体库" style="font-size:15px;line-height:1">🔄</button>
 </div>
 <div class="navmask hidden" id="navMask"></div>
 <div class="npanel hidden" id="notePanel"></div>
 <nav class="botnav" id="botNav">
-  <button data-p="home"><b>🏠</b>首页</button>
-  <button data-p="follow"><b>⭐</b>追番</button>
-  <button data-p="downloads"><b>⬇️</b>下载</button>
-  <button data-p="storage"><b>🗂</b>存储</button>
-  <button data-p="settings"><b>⚙️</b>设置</button>
+  <button data-p="home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.2V20h13V9.2"/></svg><span>首页</span></button>
+  <button data-p="follow"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3.8 2.5 5.1 5.6.8-4.1 4 1 5.6-5-2.7-5 2.7 1-5.6-4.1-4 5.6-.8z"/></svg><span>追番</span></button>
+  <button data-p="downloads"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10.5"/><path d="m7.8 10.4 4.2 4.2 4.2-4.2"/><path d="M4.5 19.5h15"/></svg><span>下载</span></button>
+  <button data-p="storage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>存储</span></button>
+  <button data-p="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>设置</span></button>
 </nav>
 <main>
   <section id="pg-home">
@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218C';
+const BUILD='20261218E';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1499,6 +1499,14 @@ body.onhome .top .qbar .tag{background:rgba(255,255,255,.18);color:#fff;border-c
 html.mob .top .qbar .qlab,html.mob .top .qbar .tag{display:none}
 html.mob .top .qbar .qsel{max-width:104px;padding:0 6px;font-size:12px}
 html.mob .top{gap:6px}
+</style>
+<style>
+/* ===== 底部悬浮玻璃栏 v2：线性图标 + 高对比文字 ===== */
+html.mob .botnav{background:color-mix(in srgb,var(--bg) 68%,transparent);border:1px solid color-mix(in srgb,var(--fg) 12%,transparent);
+  box-shadow:0 12px 34px rgba(0,0,0,.32), inset 0 1px 0 color-mix(in srgb,#fff 30%,transparent), inset 0 -1px 0 rgba(0,0,0,.12)}
+html.mob .botnav button{gap:3px;color:color-mix(in srgb,var(--fg) 76%,transparent);font-size:10.5px;font-weight:600;letter-spacing:.2px;padding:8px 4px}
+html.mob .botnav button svg{width:22px;height:22px;display:block}
+html.mob .botnav button.on{color:var(--pri);background:color-mix(in srgb,var(--pri) 16%,transparent)}
 </style>
 </body>
 </html>
