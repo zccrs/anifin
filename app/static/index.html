@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="lzcapp-navigation-bar-scheme" content="sink" />
+<meta name="lzcapp-state-bar-scheme" content="sink" />
+<meta name="lzcapp-disable-dark" content="true" />
 <title>Anifin</title>
 <link rel="icon" type="image/png" href="/icon.png"/>
 
@@ -610,7 +613,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218X';
+const BUILD='20261218Y';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1778,5 +1781,38 @@ html.mob.nolg .botnav{
   -webkit-backdrop-filter:blur(10px) saturate(1.1);
   border-color:rgba(255,255,255,.6)}
 </style>
+<script>
+(function(){
+  function lzcFullScreen(){
+    try{
+      var ua = navigator.userAgent || '';
+      if(window.LzcClientBridgeHarmony){
+        try{ window.LzcClientBridgeHarmony.call('SetFullScreen', []); }catch(e){}
+        try{ if(typeof window.LzcClientBridgeHarmony.SetFullScreen === 'function') window.LzcClientBridgeHarmony.SetFullScreen(); }catch(e){}
+      }
+      if(window.android && typeof window.android.SetFullScreen === 'function'){
+        try{ window.android.SetFullScreen(); }catch(e){}
+      }
+      if(window.lzc_tab && typeof window.lzc_tab.SetControlViewVisibility === 'function'){
+        try{ window.lzc_tab.SetControlViewVisibility(false); }catch(e){}
+      }
+      if(window.webkit && window.webkit.messageHandlers){
+        var h = window.webkit.messageHandlers.SetFullScreen;
+        if(h && typeof h.postMessage === 'function'){
+          var id = 'lzc_full_' + Date.now();
+          window.lzcAppSdk_responseCallBackFuncDict = window.lzcAppSdk_responseCallBackFuncDict || {};
+          window.lzcAppSdk_responseCallBackFuncDict[id] = function(){};
+          try{ h.postMessage({ funcUniqueID: id, params: [] }); }catch(e){ try{ h.postMessage({ params: [] }); }catch(e2){} }
+        }
+      }
+    }catch(e){}
+  }
+  window.__lzcFullScreen = lzcFullScreen;
+  try{ lzcFullScreen(); }catch(e){}
+  setTimeout(lzcFullScreen, 500);
+  setTimeout(lzcFullScreen, 1500);
+  setTimeout(lzcFullScreen, 3000);
+})();
+</script>
 </body>
 </html>
