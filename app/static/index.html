@@ -610,7 +610,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218V';
+const BUILD='20261218W';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1724,6 +1724,32 @@ html.mob.nolg .botnav{
     inset 0 -2px 4px rgba(0,0,0,.18), inset 3px 0 8px rgba(120,200,255,.30), inset -3px 0 8px rgba(255,150,220,.24)}
 html.mob[data-theme="dark"] .botnav button{color:rgba(255,255,255,.9)}
 html.mob[data-theme="dark"] .botnav button.on{color:#9db8ff}
+</style>
+<style>
+/* ===== 底栏 Liquid Glass v6：主题适应磨砂底（保证文字清晰）+ 折射保留 ===== */
+html.mob .botnav{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--bg) 68%,transparent),
+    color-mix(in srgb,var(--bg) 48%,transparent) 45%,
+    color-mix(in srgb,var(--bg) 60%,transparent));
+  backdrop-filter:url(#lgFilter) brightness(1.12) saturate(1.15);
+  -webkit-backdrop-filter:url(#lgFilter) brightness(1.12) saturate(1.15);
+  border:1.2px solid rgba(255,255,255,.55);
+  box-shadow:0 14px 34px rgba(0,0,0,.32), 0 2px 6px rgba(0,0,0,.14),
+    inset 0 2px 1px rgba(255,255,255,.85), inset 0 -2px 4px rgba(0,0,0,.16),
+    inset 2px 0 3px rgba(255,255,255,.32), inset -2px 0 3px rgba(255,255,255,.32),
+    inset 0 0 14px rgba(255,255,255,.14)}
+html.mob .botnav button{color:color-mix(in srgb,var(--fg) 84%,transparent);font-weight:600}
+html.mob .botnav button.on{color:var(--pri);background:color-mix(in srgb,var(--bg) 55%,transparent);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6), 0 1px 4px rgba(0,0,0,.14)}
+html.mob.nolg .botnav{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--bg) 84%,transparent),
+    color-mix(in srgb,var(--bg) 66%,transparent) 45%,
+    color-mix(in srgb,var(--bg) 78%,transparent));
+  backdrop-filter:blur(12px) saturate(1.1);
+  -webkit-backdrop-filter:blur(12px) saturate(1.1);
+  border-color:rgba(255,255,255,.6);
+  box-shadow:0 14px 34px rgba(0,0,0,.32), inset 0 2px 1px rgba(255,255,255,.9),
+    inset 0 -2px 4px rgba(0,0,0,.16), inset 3px 0 8px rgba(120,200,255,.26), inset -3px 0 8px rgba(255,150,220,.20)}
 </style>
 </body>
 </html>
