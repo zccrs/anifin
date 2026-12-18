@@ -610,7 +610,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218T';
+const BUILD='20261218U';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1695,6 +1695,11 @@ html.mob.nolg .botnav{
   box-shadow:0 14px 34px rgba(0,0,0,.34),0 2px 6px rgba(0,0,0,.18),
     inset 0 2px 1px rgba(255,255,255,.9),inset 0 -2px 4px rgba(0,0,0,.24),
     inset 3px 0 8px rgba(120,200,255,.35),inset -3px 0 8px rgba(255,150,220,.28)}
+</style>
+<style>
+/* 顶栏猫娘线稿图标：透明底，在首页/暗色下反色为白线 */
+img.brand{filter:none}
+body.onhome #brandLogo, html[data-theme="dark"] #brandLogo{filter:invert(1) drop-shadow(0 1px 3px rgba(0,0,0,.45))}
 </style>
 </body>
 </html>
