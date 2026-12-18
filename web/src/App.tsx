@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { GlassTabs, GlassCard } from './components/liquid-glass'
+import { GlassButton, GlassTabs, GlassCard } from './components/liquid-glass'
 import {
   GlassDialog, GlassDialogContent, GlassDialogTitle, GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
 } from './components/liquid-glass/glass-dialog'
@@ -383,7 +383,7 @@ export default function App() {
   const hero = heroPool[heroIdx] || null
 
   const CardMenu = ({ w }: { w: Any }) => (
-    <div onClick={(e) => e.stopPropagation()} className="absolute right-1 top-8 z-10">
+    <div onClick={(e) => e.stopPropagation()} className="absolute right-1 top-1 z-10">
       <GlassDropdownMenu>
         <GlassDropdownMenuTrigger className="!h-10 !w-10 !px-0" aria-label="更多操作"><svg viewBox="0 0 24 24" className="size-5" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></GlassDropdownMenuTrigger>
         <GlassDropdownMenuContent>
@@ -405,45 +405,44 @@ export default function App() {
           </Btn>
         </div>
       )}
-      <header className="fixed inset-x-0 top-0 z-40 bg-[color:var(--ground)]/80 backdrop-blur-xl backdrop-saturate-150" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
+      <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
         <div className="mx-auto flex h-[56px] w-full max-w-[1080px] items-center gap-2 px-4">
-          <img src="/brand.png" alt="Anifin" className="size-8 rounded-full object-cover" />
-          <select
-            aria-label="选择季度"
-            value={quarter || ''}
-            onChange={(e: Any) => setQuarter(e.target.value)}
-            className="h-11 min-w-0 max-w-[168px] flex-1 rounded-full border border-[color:var(--hairline)] bg-black/[0.04] px-3.5 text-[13px] font-medium text-[color:var(--fg)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:bg-white/[0.08]"
-          >
-            {quarters.map((q) => <option key={q} value={q}>{q.replace('年-', '年 ')}</option>)}
-          </select>
+          <GlassSelect
+            label=""
+            value={quarter}
+            onValueChange={(v: Any) => setQuarter(v)}
+            options={quarters.map((q) => ({ value: q, label: q.replace('年-', '年 ') }))}
+            placeholder="季度"
+            className="!w-auto [&>label]:hidden [&_button]:!h-11 [&_button]:!px-3.5 [&_button]:!text-[13px] [&_button_svg]:!size-[18px]"
+          />
           <div className="ml-auto flex items-center gap-1">
-            <button
-              type="button"
-              className="relative flex size-11 items-center justify-center rounded-full text-[color:var(--fg)] transition active:scale-95 hover:bg-black/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/[0.1]"
+            <GlassButton
+              size="sm"
+              className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]"
               aria-label="通知"
               onClick={() => setNoteOpen((v) => !v)}
             >
-              <span className="[&_svg]:size-[18px]">{I.bell}</span>
-              {unread > 0 && <span className="absolute right-2.5 top-2.5 size-2 rounded-full bg-red-500" />}
-            </button>
+              {I.bell}
+            </GlassButton>
+            {unread > 0 && <span className="pointer-events-none -ml-4 -mt-5 size-2 rounded-full bg-red-500" />}
             {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
-              <button
-                type="button"
-                className="flex size-11 items-center justify-center rounded-full text-[color:var(--fg)] transition active:scale-95 hover:bg-black/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/[0.1]"
+              <GlassButton
+                size="sm"
+                className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]"
                 aria-label="打开 Jellyfin"
                 onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}
               >
-                <span className="[&_svg]:size-[18px]">{I.jf}</span>
-              </button>
+                {I.jf}
+              </GlassButton>
             ) : null}
-            <button
-              type="button"
-              className="flex size-11 items-center justify-center rounded-full text-[color:var(--fg)] transition active:scale-95 hover:bg-black/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:hover:bg-white/[0.1]"
+            <GlassButton
+              size="sm"
+              className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]"
               aria-label="切换主题"
               onClick={toggleTheme}
             >
-              <span className="[&_svg]:size-[18px]">{I.theme}</span>
-            </button>
+              {I.theme}
+            </GlassButton>
           </div>
         </div>
         {noteOpen && (
