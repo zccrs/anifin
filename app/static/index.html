@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/>
-<meta name="lzcapp-navigation-bar-scheme" content="sink" />
-<meta name="lzcapp-state-bar-scheme" content="sink" />
+<meta name="lzcapp-navigation-bar-scheme" content="statusBarOnly" />
+<meta name="lzcapp-state-bar-color" content="#0a0c12" />
+<meta name="lzcapp-state-bar-color-dark" content="#0a0c12" />
 <meta name="lzcapp-disable-dark" content="true" />
 <title>Anifin</title>
 <link rel="icon" type="image/png" href="/icon.png"/>
@@ -291,9 +292,6 @@ html.mob .mbody{padding:14px 14px}
   <button class="iconbtn" id="btnTheme" title="切换明暗"></button>
   <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库（重新扫描本地目录）" aria-label="刷新媒体库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg></button>
 </div>
-<button class="exitbtn hidden" id="btnExit" title="关闭" aria-label="关闭">
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
-</button>
 <div class="navmask hidden" id="navMask"></div>
 <div class="npanel hidden" id="notePanel"></div>
 <nav class="botnav" id="botNav">
@@ -619,7 +617,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219O';
+const BUILD='20261219P';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1891,40 +1889,7 @@ html.mob.nolg .botnav{
       setTimeout(function(){ window.__lzcFullScreen(); }, ms);
     });
   }
-  function setupExit(){
-    if(window.__LZC_MIRROR) return;
-    var ua = navigator.userAgent || '';
-    var isIOS = /Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers);
-    var isAndroid = !isIOS && (/Lazycat_101/.test(ua) || !!window.android);
-    var isHarmony = !isIOS && !isAndroid && !!window.LzcClientBridgeHarmony;
-    if(!isIOS && !isAndroid && !isHarmony){
-      document.documentElement.classList.remove('inclient');   // PC 浏览器 / PC 客户端：用系统/客户端自带关闭
-      return;
-    }
-    document.documentElement.classList.add('inclient');
-    var b = document.getElementById('btnExit');
-    if(b){
-      b.classList.remove('hidden');
-      if(!b.__bound){
-        b.__bound = true;
-        b.addEventListener('click', function(){
-          if(isIOS && typeof window.__lzcCallNative === 'function'){
-            var names = ['CloseWindow', 'CloseApp', 'ExitApp', 'Close', 'CloseSelf', 'DismissWindow'];
-            var i = 0;
-            (function tryNext(){
-              if(i >= names.length){
-                if(typeof window.__lzcShowNativeClose === 'function') window.__lzcShowNativeClose();
-                return;
-              }
-              window.__lzcCallNative(names[i++], []).then(function(ok){ if(!ok) tryNext(); });
-            })();
-          } else {
-            window.__lzcCloseWindow();
-          }
-        });
-      }
-    }
-  }
+  function setupExit(){ /* 退出：手机用的原生左滑返回/宿主手势，不再显示自定义 X */ }
   if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupExit);
   else setupExit();
   setTimeout(setupExit, 800);
@@ -2278,6 +2243,27 @@ html.mob .hscroll{gap:9px}
 html.mob .hcard{flex:0 0 104px}
 html.mob .hcard .ttl{font-size:11px;margin-top:4px}
 html.mob .hcard .sub{font-size:10px}
+</style>
+<script>
+(function(){
+  function syncStateBar(){
+    try{
+      var bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#0a0c12';
+      var ms = document.querySelectorAll('meta[name="lzcapp-state-bar-color"],meta[name="lzcapp-state-bar-color-dark"]');
+      for(var i=0;i<ms.length;i++) ms[i].setAttribute('content', bg);
+    }catch(e){}
+  }
+  window.__syncStateBar = syncStateBar;
+  document.addEventListener('DOMContentLoaded', syncStateBar);
+  setTimeout(syncStateBar, 300);
+  setTimeout(syncStateBar, 1500);
+  var mo = new MutationObserver(function(){ syncStateBar(); });
+  try{ mo.observe(document.documentElement, {attributes:true, attributeFilter:['data-theme']}); }catch(e){}
+})();
+</script>
+<style>
+/* statusBarOnly 模式：状态栏区域颜色由 meta 同步为主题背景色 */
+html, body{background:var(--bg)}
 </style>
 </body>
 </html>
