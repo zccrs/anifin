@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218x';
+const BUILD='20261218y';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1421,6 +1421,7 @@ $('#btnDlRun').onclick=async()=>{ const r=await api('/api/engine/run',{method:'P
   document.addEventListener('scroll',()=>{ tip.style.display='none'; }, true);
 })();
 
+document.body.classList.toggle('onhome', Q.page==='home');
 (async()=>{ await loadState(); await loadLibrary(); })();
 </script>
 <style>
