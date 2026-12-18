@@ -344,6 +344,19 @@ html.mob .mbody{padding:14px 14px}
         <div class="hint">strm 里的取流地址用它拼</div></div>
     </div>
 
+    <h2 class="sec">季度番剧库（新番点播）</h2>
+    <div class="field">
+      <label>现有季度（点「删除」会删掉该季度下全部作品目录：nfo / 海报 / strm）</label>
+      <div id="qList" style="display:flex;flex-direction:column;gap:6px"></div>
+      <div class="row" style="margin-top:10px;gap:8px">
+        <select id="qYear" style="max-width:110px"></select>
+        <select id="qSeason" style="max-width:130px"><option>冬季番</option><option>春季番</option><option>夏季番</option><option>秋季番</option></select>
+        <button class="btn ghost small" id="btnAddQuarter">添加该季度</button>
+      </div>
+      <div class="hint" style="margin-top:6px">添加时从 Bangumi 抓该季度番剧列表，在新番点播下建占位目录（nfo + 海报）；最早支持 2000 年</div>
+      <div id="qStatus" class="hint"></div>
+    </div>
+
     <h2 class="sec">元数据与评分源（可选）</h2>
     <div class="grid2">
       <div class="field"><label>TMDB API Key（免费）</label><input id="s_tmdb" placeholder="themoviedb.org 申请"/><div class="hint">用于详情页补充简介、演员、评分</div></div>
@@ -502,7 +515,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218i';
+const BUILD='20261218j';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   checkVersion();
@@ -535,6 +548,7 @@ async function loadSettings(){
   $('#bilimsg').textContent = bb.has_cookies ? '✅ 已登录哔哩哔哩' : '未登录';
   loadJfUsers();
   loadMounts();
+  loadQuarters();
   (async()=>{
     const st=await api('/api/state');
     const box=$('#jfEmbedInfo'); if(!box) return;
@@ -556,6 +570,44 @@ $('#btnSaveSettings').onclick=async()=>{
   const r=await api('/api/config',{method:'POST',body:JSON.stringify(p)});
   $('#savemsg').textContent = r.ok?'✅ 已保存':'❌ 保存失败';
   if(r.ok){CFG=r.config;WORKS=[];}
+};
+async function loadQuarters(){
+  const box=$('#qList'); if(!box) return;
+  const d=await api('/api/quarters'); if(!d.ok) return;
+  box.innerHTML='';
+  const qs=d.quarters||[];
+  if(!qs.length) box.innerHTML='<span style="color:var(--muted);font-size:12px">还没有季度库</span>';
+  qs.forEach(q=>{
+    const row=document.createElement('div'); row.className='mrow2'; row.style.marginBottom='0';
+    row.innerHTML=`<div class="meta"><b>${esc(q.name)}</b><span>${q.count} 部</span></div><button class="btn ghost small" data-del="1">删除</button>`;
+    row.querySelector('[data-del]').onclick=async()=>{
+      if(!confirm('删除季度「'+q.name+'」？会删掉该季度下 '+q.count+' 部作品的目录（nfo/海报/strm 文件）。')) return;
+      const r=await api('/api/season/remove',{method:'POST',body:JSON.stringify({name:q.name})});
+      $('#qStatus').textContent = r.ok? ('✅ 已删除 '+q.name+'（'+r.removed+' 部）') : ('❌ '+(r.error||''));
+      if(r.ok){ WORKS=[]; loadQuarters(); }
+    };
+    box.appendChild(row);
+  });
+  const ys=$('#qYear');
+  if(ys && !ys.options.length){
+    for(let y=(d.max_year||2027); y>=(d.min_year||2000); y--){ const o=document.createElement('option'); o.textContent=y; ys.appendChild(o); }
+    ys.value=String(new Date().getFullYear());
+  }
+  const yr=$('#qYear'); if(yr && yr.options.length && !yr.dataset.init){ yr.dataset.init='1'; yr.value=String(new Date().getFullYear()); }
+}
+$('#btnAddQuarter').onclick=async()=>{
+  const year=parseInt($('#qYear').value||'0',10), season=$('#qSeason').value;
+  const r=await api('/api/season/add',{method:'POST',body:JSON.stringify({year:year,season:season})});
+  if(!r.ok){ $('#qStatus').textContent='❌ '+(r.error||''); return; }
+  $('#qStatus').textContent='⏳ 正在抓取 '+year+'年'+season+' …';
+  const t=setInterval(async()=>{
+    const s=await api('/api/season/status');
+    if(s.running){ const lg=(s.log||[]).slice(-1)[0]||''; $('#qStatus').textContent='⏳ 抓取中… '+lg; return; }
+    clearInterval(t);
+    const res=s.result||{};
+    $('#qStatus').textContent = res.error ? ('❌ '+res.error) : ('✅ 完成：新增 '+res.created+' 部，跳过 '+res.skipped+'（Bangumi 该季 '+res.total+' 部）');
+    WORKS=[]; loadQuarters();
+  }, 2000);
 };
 async function loadJfUsers(){
   const box=$('#jfUsers'); box.innerHTML='';

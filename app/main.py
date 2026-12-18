@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
+import v115, jelly, bgm, seasons, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -15,7 +15,7 @@ _QR = {}            # uid -> {time, sign}
 _TMDB_CACHE = {}
 _QKQ = {}           # query_token -> device_id
 _MIRROR_LOCK = threading.Lock()
-STATE = {}
+STATE = {"season": {"running": False, "log": [], "result": None}}
 
 
 def _merge_engine_save(before, after):
@@ -173,6 +173,14 @@ class H(BaseHTTPRequestHandler):
                     if os.path.isfile(fp):
                         return self._send(200, open(fp, "rb").read(), ct)
                 return self._send(404, {"ok": False, "error": "not found"})
+            if path == "/api/quarters":
+                cfg = C.load()
+                meta = cfg.get("meta_dir") or "/data/meta"
+                return self._send(200, {"ok": True, "quarters": seasons.list_quarters(meta),
+                                        "min_year": seasons.MIN_YEAR,
+                                        "max_year": time.localtime().tm_year + seasons.MAX_AHEAD})
+            if path == "/api/season/status":
+                return self._send(200, {"ok": True, **STATE.get("season", {})})
             if path == "/api/version":
                 try:
                     _fp = os.path.join(HERE, "static", "index.html")
@@ -704,6 +712,54 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "follow": f})
             if path.startswith("/api/"):
                 return self._send(404, {"ok": False, "error": "no such api"})
+            if path == "/api/season/add":
+                year = body.get("year")
+                season = body.get("season")
+                if not year or season not in seasons.SEASON_NAMES:
+                    return self._send(200, {"ok": False, "error": "请选择年份和季度（冬季番/春季番/夏季番/秋季番）"})
+                if STATE.get("season", {}).get("running"):
+                    return self._send(200, {"ok": False, "error": "已有季度库任务在运行"})
+                STATE["season"] = {"running": True, "log": [], "result": None, "started": int(time.time())}
+
+                def _sbg():
+                    try:
+                        cfg = C.load()
+                        meta = cfg.get("meta_dir") or "/data/meta"
+                        r = seasons.add_quarter(meta, year, season,
+                                                log=lambda m: (log(m), STATE["season"]["log"].append(m), del_last()))
+                        STATE["season"]["result"] = r
+                        log(f"季度库完成 {r}")
+                    except Exception as e:          # noqa: BLE001
+                        STATE["season"]["result"] = {"error": str(e)[:200]}
+                        log(f"季度库失败 {str(e)[:160]}")
+                    finally:
+                        STATE["season"]["running"] = False
+                        try:
+                            library.invalidate()
+                        except Exception:
+                            pass
+
+                def del_last():
+                    del STATE["season"]["log"][:-80]
+
+                threading.Thread(target=_sbg, daemon=True).start()
+                return self._send(200, {"ok": True, "started": True})
+            if path == "/api/season/remove":
+                name = (body.get("name") or "").strip()
+                try:
+                    cfg = C.load()
+                    meta = cfg.get("meta_dir") or "/data/meta"
+                    r = seasons.remove_quarter(meta, name, log=log)
+                    library.invalidate()
+                    jf = cfg.get("jellyfin") or {}
+                    if jf.get("url") and jf.get("api_key"):
+                        try:
+                            jelly.refresh_all(jf["url"], jf["api_key"])
+                        except Exception:
+                            pass
+                    return self._send(200, {"ok": True, **r})
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
             self.send_error(404)
         except Exception as e:                      # noqa: BLE001
             log(f"POST {path} err {e}")
