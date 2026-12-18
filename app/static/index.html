@@ -616,7 +616,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219D';
+const BUILD='20261219E';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1870,22 +1870,34 @@ html.mob.nolg .botnav{
       return ok;
     });
   };
-  [150, 500, 1200, 2200, 3800, 6000].forEach(function(ms){
-    setTimeout(function(){ window.__lzcFullScreen(); }, ms);
-  });
+  var __UA = navigator.userAgent || '';
+  var __isIOS = /Lazycat_103/.test(__UA) || !!(window.webkit && window.webkit.messageHandlers);
+  var __isAndroid = !__isIOS && (/Lazycat_101/.test(__UA) || !!window.android);
+  if(__isIOS) document.documentElement.classList.add('iosclient');
+  if(__isAndroid){
+    [150, 500, 1200, 2200, 3800, 6000].forEach(function(ms){
+      setTimeout(function(){ window.__lzcFullScreen(); }, ms);
+    });
+  }
+  if(!__isIOS && !__isAndroid && window.LzcClientBridgeHarmony){
+    [150, 500, 1200, 2200].forEach(function(ms){
+      setTimeout(function(){ window.__lzcFullScreen(); }, ms);
+    });
+  }
   function setupExit(){
     var ua = navigator.userAgent || '';
     var inClient = !!(window.android || (window.webkit && window.webkit.messageHandlers) || window.LzcClientBridgeHarmony || /Lazycat|LazyCat|Lazycat_Client/i.test(ua));
     if(!inClient) return;
     document.documentElement.classList.add('inclient');
+    if(/Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers)){
+      return;  // iOS：用宿主自带的关闭按钮
+    }
     var b = document.getElementById('btnExit');
     if(b){
       b.classList.remove('hidden');
       if(!b.__bound){
         b.__bound = true;
-        b.addEventListener('click', function(){
-          if(confirm('退出 Anifin 应用？')) window.__lzcCloseWindow();
-        });
+        b.addEventListener('click', function(){ window.__lzcCloseWindow(); });
       }
     }
   }
@@ -1916,6 +1928,12 @@ html,body{background:var(--bg)}
 .exitbtn svg{width:17px;height:17px;display:block;stroke:#fff;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35))}
 .exitbtn:active{transform:scale(.92)}
 .inclient .exitbtn{display:flex}
+</style>
+<style>
+/* 顶栏右侧为宿主自带关闭按钮留位（iOS 宿主注入的 CSS 变量） */
+.top{padding-right:calc(22px + var(--lzc-client-safearea-view-right,0px) + var(--lzc-client-safearea-view-width,0px) + 8px)}
+html.mob .top{padding-right:calc(12px + var(--lzc-client-safearea-view-right,0px) + var(--lzc-client-safearea-view-width,0px) + 8px)}
+.iosclient .exitbtn{display:none!important}
 </style>
 </body>
 </html>
