@@ -274,19 +274,9 @@ html.mob .mbody{padding:14px 14px}
   </section>
 
   <section id="pg-follow" class="hidden">
-    <h2 class="sec">我在追的
-      <span class="spacer"></span>
-      <button class="btn pri small" id="btnEngineRun">立即检查更新</button>
-    </h2>
-    <div id="engineMsg" style="color:var(--muted);font-size:12px;margin-bottom:10px"></div>
-    <div id="followList"></div>
-    <h2 class="sec">添加追番</h2>
-    <div class="field">
-      <div class="row"><input id="folq" placeholder="搜索媒体库里的作品名"/><button class="btn pri small" id="btnFolSearch">搜索</button></div>
-      <div id="folres" style="margin-top:10px"></div>
-    </div>
-    <h2 class="sec">下载引擎</h2>
-    <pre class="log" id="engineLog"></pre>
+    <h2 class="sec">我在追的</h2>
+    <div class="grid" id="followGrid"></div>
+    <div id="followEmpty" class="panel hidden" style="text-align:center;color:var(--muted)">还没有追番。去「媒体库」点进作品，点「开始追番」吧。</div>
   </section>
 
   <section id="pg-storage" class="hidden">
@@ -478,7 +468,7 @@ $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-
 function go(page){ if(window.closeNav) closeNav(); Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
   ['home','detail','follow','downloads','storage','settings','logs','help','about'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
   if(page==='storage') loadStorageTree();
-  if(page==='follow'){ loadFollow(); loadEngine(); }
+  if(page==='follow') loadFollow();
   if(page==='downloads') loadDownloads();
   if(page==='settings') loadSettings();
   if(page==='logs') loadState();
@@ -508,7 +498,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218f';
+const BUILD='20261218g';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   checkVersion();
@@ -763,28 +753,29 @@ $('#chOk').onclick=async()=>{
 };
 async function loadFollow(){
   const d=await api('/api/state'); CFG=d.config;
-  const l=$('#followList'); l.innerHTML='';
   const f=CFG.follow||[];
-  if(!f.length){ l.innerHTML='<div style="color:var(--muted);font-size:13px">还没有追番。去媒体库点击作品开始追番吧。</div>'; return; }
-  const gdef=(CFG.engine&&CFG.engine.interval_minutes)||120;
-  f.forEach(it=>{
-    const iv=it.interval_minutes||gdef;
-    const last=it.last_check?new Date(it.last_check*1000).toLocaleString():'未检查';
-    const row=document.createElement('div'); row.className='frow';
-    row.innerHTML=`<div class="ttl"><b>${esc(it.name||it.id)}</b>
-      <span>版本/渠道：${esc((it.channels||[]).join(' / '))||'-'} ｜ 每 ${iv} 分钟检测 ｜ 上次：${last}</span></div>
-      <button class="btn ghost small" data-iv="1">改检测频率</button>
-      <button class="btn ghost small" data-add="1">添加版本</button>
-      <button class="btn ghost small" data-rm="1">移除</button>`;
-    row.querySelector('[data-iv]').onclick=async()=>{
-      const v=prompt('检测频率（分钟，留空=用全局 '+gdef+' 分钟）', it.interval_minutes||'');
-      if(v===null) return;
-      const r=await api('/api/follow/update',{method:'POST',body:JSON.stringify({id:it.id,interval_minutes:parseInt(v)||0})});
-      if(!r.ok) alert('失败：'+(r.error||'')); loadFollow();
-    };
-    row.querySelector('[data-add]').onclick=()=>openChannel(it.id, it.name||it.id);
-    row.querySelector('[data-rm]').onclick=async()=>{ await api('/api/follow/remove',{method:'POST',body:JSON.stringify({id:it.id})}); loadFollow(); };
-    l.appendChild(row);
+  const g=$('#followGrid'), em=$('#followEmpty');
+  g.innerHTML='';
+  if(!f.length){ g.classList.add('hidden'); em.classList.remove('hidden'); return; }
+  let ws=WORKS;
+  if(!ws || !ws.length){ try{ const ld=await api('/api/library'); ws=ld.works||[]; WORKS=ws; }catch(e){ ws=[]; } }
+  const ids=new Set(f.map(x=>String(x.id)));
+  const list=(ws||[]).filter(w=>ids.has(String(w.id)));
+  if(!list.length){ g.classList.add('hidden'); em.classList.remove('hidden'); return; }
+  em.classList.add('hidden'); g.classList.remove('hidden');
+  list.forEach(w=>{
+    const c=document.createElement('div'); c.className='card';
+    const ph = w.has_poster
+      ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
+      : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
+    c.innerHTML=`<div class="poster">${ph}${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
+      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.year||'')} · ${w.episodes||0} 集</div></div>`;
+    c.dataset.plot=w.plot||'';
+    c.onclick=()=>openDetail(w.id);
+    c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
+      {t:'查看详情', f:()=>openDetail(w.id)},
+      {t:'移除追番', f:async()=>{ await api('/api/follow/remove',{method:'POST',body:JSON.stringify({id:w.id})}); loadFollow(); }}]); };
+    g.appendChild(c);
   });
 }
 async function addChannelFlow(it){
@@ -1012,35 +1003,6 @@ async function loadFs(){
     row.onclick=()=>{ FS.cur=(FS.cur.replace(/\/$/,'')+'/'+n); loadFs(); };
     l.appendChild(row);
   });
-}
-$('#btnFolSearch').onclick=()=>{
-  const kw=$('#folq').value.trim().toLowerCase();
-  const box=$('#folres'); box.innerHTML='';
-  if(!kw){ box.innerHTML='<span style="color:var(--muted);font-size:12px">输入关键词搜索</span>'; return; }
-  const list=WORKS.filter(w=>(w.title||'').toLowerCase().includes(kw)).slice(0, 30);
-  if(!list.length){ box.innerHTML='<span style="color:var(--muted);font-size:12px">没找到</span>'; return; }
-  list.forEach(w=>{
-    const el=document.createElement('div'); el.className='frow';
-    el.innerHTML=`<img src="${posterUrl(w)}" style="width:36px;height:50px;object-fit:cover;border-radius:6px"/>
-      <div class="ttl"><b>${esc(w.title)}</b><span>${esc(w.year||'')} · ${w.episodes||0} 集 · ${esc(w.library||'')}</span></div>
-      <button class="btn ghost small">追番…</button>`;
-    el.querySelector('button').onclick=()=>openChannel(w.id,w.title);
-    box.appendChild(el);
-  });
-};
-$('#btnEngineRun').onclick=async()=>{
-  const r=await api('/api/engine/run',{method:'POST',body:'{}'});
-  $('#engineMsg').textContent = r.ok?'⏳ 已启动检查…':('失败：'+(r.error||''));
-  setTimeout(loadEngine, 3000);
-};
-async function loadEngine(){
-  const d=await api('/api/engine/status');
-  if(!d.ok) return;
-  $('#engineMsg').textContent = (d.running?'⏳ 正在运行… ':'')+
-    (d.last_run?('上次运行 '+new Date(d.last_run*1000).toLocaleString()+' '):'尚未运行 ')+
-    (d.last_result?JSON.stringify(d.last_result):'')+
-    ((d.tasks&&d.tasks.length)?(' · 待收尾 '+d.tasks.length+' 个'):'');
-  $('#engineLog').textContent=(d.log||[]).join('\n');
 }
 async function loadDownloads(){
   const d=await api('/api/downloads');
