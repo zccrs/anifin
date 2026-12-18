@@ -161,8 +161,23 @@ class H(BaseHTTPRequestHandler):
             if path.startswith("/jellyfin"):
                 return jfproxy.proxy(self)
             if path in ("/", "/index.html"):
-                html = open(os.path.join(HERE, "static", "index.html"), "rb").read()
-                return self._send(200, html, "text/html; charset=utf-8")
+                fp = os.path.join(HERE, "static_web", "index.html")
+                if not os.path.exists(fp):
+                    fp = os.path.join(HERE, "static", "index.html")
+                return self._send(200, open(fp, "rb").read(), "text/html; charset=utf-8")
+            if path == "/legacy":
+                return self._send(200, open(os.path.join(HERE, "static", "index.html"), "rb").read(),
+                                  "text/html; charset=utf-8")
+            if path.startswith("/assets/"):
+                rel = path[len("/assets/"):]
+                root = os.path.realpath(os.path.join(HERE, "static_web", "assets"))
+                fp = os.path.realpath(os.path.join(root, rel))
+                if not fp.startswith(root + os.sep) or not os.path.isfile(fp):
+                    return self.send_error(404)
+                ext = fp.rsplit(".", 1)[-1].lower()
+                ct = {"js": "application/javascript", "css": "text/css", "svg": "image/svg+xml",
+                      "png": "image/png", "json": "application/json"}.get(ext, "application/octet-stream")
+                return self._send(200, open(fp, "rb").read(), ct)
             if path in ("/icon.png", "/favicon.ico"):
                 fp = os.path.join(HERE, "static", "icon.png")
                 if os.path.exists(fp):

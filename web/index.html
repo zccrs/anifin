@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="lzcapp-navigation-bar-scheme" content="statusBarOnly" />
+    <meta name="lzcapp-state-bar-color" content="#0a0c12" />
+    <meta name="lzcapp-state-bar-color-dark" content="#0a0c12" />
+    <title>Anifin</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('anifin_theme');
+          if (saved === 'light' || saved === 'dark') document.documentElement.setAttribute('data-theme', saved);
+        } catch (e) {}
+        // 状态栏颜色跟随页面主题
+        function syncBar() {
+          try {
+            var cs = getComputedStyle(document.body).backgroundColor;
+            var ms = document.querySelectorAll('meta[name="lzcapp-state-bar-color"],meta[name="lzcapp-state-bar-color-dark"]');
+            for (var i = 0; i < ms.length; i++) ms[i].setAttribute('content', cs || '#0a0c12');
+          } catch (e) {}
+        }
+        setInterval(syncBar, 800);
+        // iOS：隐藏宿主自带关闭按钮（手机用左滑返回退出）
+        function hideClose() {
+          try {
+            var mh = window.webkit && window.webkit.messageHandlers;
+            if (mh && mh.SetCloseBtnShowStatus && mh.SetCloseBtnShowStatus.postMessage) mh.SetCloseBtnShowStatus.postMessage({ params: [false] });
+          } catch (e) {}
+        }
+        [200, 800, 2000, 4000].forEach(function (ms) { setTimeout(hideClose, ms); });
+        // Android：进入全屏并隐藏控制栏
+        function androidFull() {
+          try {
+            if (window.android && typeof window.android.SetFullScreen === 'function') window.android.SetFullScreen();
+            if (window.lzc_tab && window.lzc_tab.SetControlViewVisibility) window.lzc_tab.SetControlViewVisibility(false);
+          } catch (e) {}
+        }
+        if (!/Lazycat_103/.test(navigator.userAgent || '')) [150, 600, 1500, 3000].forEach(function (ms) { setTimeout(androidFull, ms); });
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
