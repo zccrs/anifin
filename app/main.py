@@ -712,8 +712,6 @@ class H(BaseHTTPRequestHandler):
                 f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != str(body.get("id"))]
                 C.patch({"follow": f})
                 return self._send(200, {"ok": True, "follow": f})
-            if path.startswith("/api/"):
-                return self._send(404, {"ok": False, "error": "no such api"})
             if path == "/api/season/add":
                 year = body.get("year")
                 season = body.get("season")
@@ -840,6 +838,8 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, **r})
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path.startswith("/api/"):
+                return self._send(404, {"ok": False, "error": "no such api"})
             self.send_error(404)
         except Exception as e:                      # noqa: BLE001
             log(f"POST {path} err {e}")
