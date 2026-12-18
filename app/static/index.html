@@ -270,7 +270,7 @@ html.mob .mbody{padding:14px 14px}
 <body>
 <div class="top">
   <button class="menu-btn" id="btnMenu" aria-label="菜单">☰</button>
-  <button class="brandwrap" id="btnQuarter" type="button" title="切换季度" aria-label="切换季度"><img class="brand" id="brandLogo" src="/brand.png" alt="Anifin"/></button><span class="qcur" id="qCur"></span><div class="qmenu hidden" id="qMenu"></div>
+  <button class="brandwrap" id="btnQuarter" type="button" title="切换季度" aria-label="切换季度"><img class="brand" id="brandLogo" src="/brand.png" alt="Anifin"/></button><span class="qcur" id="qCur"></span><svg class="qcaret" id="qCaret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg><div class="qmenu hidden" id="qMenu"></div>
   <div class="tabs" id="tabsNav">
     <button data-p="home" class="on">媒体库</button>
     <button data-p="follow">追番</button>
@@ -317,8 +317,7 @@ html.mob .mbody{padding:14px 14px}
   </section>
 
   <section id="pg-detail" class="hidden">
-    <button class="btn ghost small" id="btnBack">← 返回媒体库</button>
-    <div class="dtop" style="margin-top:14px">
+    <div class="dtop">
       <div class="p"><img id="dPoster" alt=""/></div>
       <div class="m">
         <h1 id="dTitle">-</h1>
@@ -603,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218L';
+const BUILD='20261218N';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -863,7 +862,7 @@ function syncQuarterUI(){
   m.innerHTML=QUARTERS.map(q=>`<button type="button" data-q="${esc(q)}" class="${q===QUARTER?'on':''}">${esc(q.replace('年-','年 '))}</button>`).join('');
   $$('#qMenu button').forEach(b=>b.onclick=(e)=>{ e.stopPropagation(); QUARTER=b.dataset.q;
     const sel=$('#qSel'); if(sel) sel.value=QUARTER;
-    renderGrid(); syncQuarterUI(); m.classList.add('hidden'); });
+    renderGrid(); syncQuarterUI(); m.classList.add('hidden'); const c=$('#qCaret'); if(c) c.classList.remove('open'); });
 }
 function renderQuarters(){
   const el=$('#qSel'); if(!el) return;
@@ -935,6 +934,23 @@ function showCtx(x,y,items){ const c=$('#ctx'); c.innerHTML='';
 function hideCtx(){ $('#ctx').classList.add('hidden'); }
 document.addEventListener('click',hideCtx);
 
+function cjkCount(s){return (String(s||'').match(/[\u4e00-\u9fff]/g)||[]).length;}
+function cleanPlot(p){
+  if(!p) return '';
+  const arr=String(p).split(/\n{2,}/).map(x=>x.trim()).filter(Boolean)
+    .filter(x=>!/(点播条目|Qzil\.la|AniList评分|已播\s*\d+\s*集)/i.test(x));
+  return arr.join('\n\n').trim();
+}
+async function enrichZhPlot(wid){
+  try{
+    const w=(CUR&&String(CUR.id)===String(wid))?CUR:null; if(!w) return;
+    const s=await api('/api/bgm/search?q='+encodeURIComponent(w.title||''));
+    const it=((s&&s.items)||[])[0]; if(!it||!it.id) return;
+    const d=await api('/api/bgm/subject?id='+it.id);
+    const sm=((d&&d.subject)||{}).summary||'';
+    if(cjkCount(sm)>=5 && CUR && String(CUR.id)===String(wid)){ $('#dPlot').textContent=sm.trim(); }
+  }catch(e){}
+}
 async function openDetail(id){
   CUR={id}; go('detail');
   $('#dTitle').textContent='加载中…'; $('#dEps').innerHTML=''; $('#dActors').innerHTML=''; $('#dInfo').innerHTML='';
@@ -948,11 +964,14 @@ async function openDetail(id){
     let ph=bp0.querySelector('.ph'); if(!ph){ ph=document.createElement('div'); ph.className='ph'; bp0.appendChild(ph); }
     ph.innerHTML='<b>'+esc((w.title||'?').slice(0,1))+'</b><span>'+esc((w.title||'').slice(0,20))+'</span>'; }
   $('#dTitle').textContent=w.title;
-  $('#dMeta').innerHTML=(w.year?esc(w.year)+' · ':'')+(w.rating?`<span class="badge-rating">★ ${esc(w.rating)}</span>`:'')+
+  const _rv=parseFloat(w.rating||'0')||0;
+  $('#dMeta').innerHTML=(w.year?esc(w.year)+' · ':'')+(_rv>0?`<span class="badge-rating">★ ${esc(w.rating)}</span>`:'')+
     (w.episodes?' · '+w.episodes+' 集':'')+(w.genres&&w.genres.length?' · '+esc(w.genres.join(' / ')):'');
   $('#dTags').innerHTML=(w.quality||[]).map(q=>`<span class="tag">${esc(q)}</span>`).join('')+
     (w.groups||[]).slice(0,8).map(g=>`<span class="tag">${esc(g)}</span>`).join('');
-  $('#dPlot').textContent=w.plot||'暂无简介';
+  const _plt=cleanPlot(w.plot);
+  $('#dPlot').textContent=_plt||'暂无简介';
+  if(_plt && cjkCount(_plt)<5){ $('#dPlot').textContent=_plt+'（正在加载中文简介…）'; enrichZhPlot(w.id); }
   const ac=$('#dActors'); ac.innerHTML='';
   (w.actors||[]).forEach(a=>{ const el=document.createElement('div'); el.className='actor';
     el.innerHTML=`<div class="av">${esc((a.name||'?').slice(0,1))}</div><div class="n">${esc(a.name)}</div><div class="rr">${esc(a.role||'')}</div>`; ac.appendChild(el); });
@@ -1019,7 +1038,7 @@ $('#dMetaRefresh').onclick=async()=>{
     else if(j) box.textContent='❌ '+(j.error||'刷新失败');
   }, 1200);
 };
-$('#btnBack').onclick=()=>go('home');
+if($('#btnBack')) $('#btnBack').onclick=()=>go('home');
 
 function franchiseKey(w){
   let t=String((w&&w.title)||'').trim();
@@ -1437,7 +1456,7 @@ document.body.classList.toggle('onhome', Q.page==='home');
 $$('#botNav button').forEach(b=>b.classList.toggle('on', b.dataset.p===Q.page));
 (function(){ const btn=$('#btnQuarter'), m=$('#qMenu');
   if(!btn || !m) return;
-  btn.onclick=(e)=>{ e.stopPropagation(); if(!QUARTERS.length) return; m.classList.toggle('hidden'); };
+  btn.onclick=(e)=>{ e.stopPropagation(); if(!QUARTERS.length) return; const h=m.classList.toggle('hidden'); const c=$('#qCaret'); if(c) c.classList.toggle('open', !h); };
   document.addEventListener('click',(e)=>{ if(!m.classList.contains('hidden') && !e.target.closest('#qMenu') && !e.target.closest('#btnQuarter')) m.classList.add('hidden'); });
 })();
 (async()=>{ await loadState(); await loadLibrary(); })();
@@ -1558,6 +1577,67 @@ html.mob .top .spacer{display:block}
 .qmenu button:hover{background:color-mix(in srgb,var(--pri) 14%,transparent)}
 .qmenu button.on{background:color-mix(in srgb,var(--pri) 20%,transparent);color:var(--pri);font-weight:600}
 .qbar{display:none!important}
+</style>
+<svg width="0" height="0" style="position:fixed;left:-999px;top:-999px" aria-hidden="true">
+  <filter id="lgFilter" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+    <feImage href="/glass_map.png" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="map"/>
+    <feDisplacementMap in="SourceGraphic" in2="map" scale="24" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+<style>
+/* ===== 底部栏：Liquid Glass（边缘折射 + 镜面高光 + 内阴影） ===== */
+html.mob .botnav{overflow:hidden;
+  background:linear-gradient(180deg,rgba(255,255,255,.26),rgba(255,255,255,.10) 42%,rgba(255,255,255,.16));
+  backdrop-filter:blur(24px) saturate(180%) brightness(1.04);
+  backdrop-filter:url(#lgFilter) blur(5px) saturate(190%) brightness(1.05);
+  -webkit-backdrop-filter:blur(24px) saturate(180%) brightness(1.04);
+  border:1px solid rgba(255,255,255,.42);
+  box-shadow:0 14px 36px rgba(0,0,0,.34), 0 2px 6px rgba(0,0,0,.18),
+    inset 0 1.5px 0 rgba(255,255,255,.72), inset 0 -1.5px 2px rgba(0,0,0,.28),
+    inset 0 0 18px rgba(255,255,255,.07)}
+html.mob .botnav::before{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;
+  background:radial-gradient(120% 90% at 18% -10%,rgba(255,255,255,.42),rgba(255,255,255,0) 58%)}
+html.mob .botnav::after{content:"";position:absolute;inset:1px;pointer-events:none;border-radius:26px;
+  border:1px solid rgba(255,255,255,.16);
+  box-shadow:inset 0 -6px 12px rgba(255,255,255,.06)}
+html.mob .botnav button{position:relative;z-index:1}
+html.mob .botnav button.on{background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.16));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 1px 3px rgba(0,0,0,.18);color:var(--pri)}
+</style>
+<style>
+/* ===== 底部栏 Liquid Glass v3（纯 CSS：高 blur + 渐变玻璃填充 + 高光边 + 内阴影） ===== */
+html.mob .botnav{overflow:hidden;isolation:isolate;
+  background:linear-gradient(180deg,rgba(255,255,255,.30) 0%,rgba(255,255,255,.07) 42%,rgba(255,255,255,.14) 100%);
+  backdrop-filter:blur(30px) saturate(200%) brightness(1.08) contrast(1.04);
+  -webkit-backdrop-filter:blur(30px) saturate(200%) brightness(1.08) contrast(1.04);
+  border:1px solid rgba(255,255,255,.38);
+  box-shadow:0 14px 40px rgba(0,0,0,.36), 0 2px 8px rgba(0,0,0,.20),
+    inset 0 2px 1px rgba(255,255,255,.75), inset 0 -2px 3px rgba(0,0,0,.26),
+    inset 2px 0 3px rgba(255,255,255,.22), inset -2px 0 3px rgba(255,255,255,.22),
+    inset 0 0 22px rgba(255,255,255,.08)}
+html.mob .botnav::before{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;z-index:0;
+  background:
+    radial-gradient(130% 100% at 14% -18%,rgba(255,255,255,.55),rgba(255,255,255,0) 55%),
+    radial-gradient(90% 80% at 88% 118%,rgba(255,255,255,.20),rgba(255,255,255,0) 60%)}
+html.mob .botnav::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;z-index:0;
+  padding:1.5px;
+  background:linear-gradient(155deg,rgba(255,255,255,.75),rgba(255,255,255,.08) 38%,rgba(255,255,255,.05) 62%,rgba(255,255,255,.42));
+  -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+  -webkit-mask-composite:xor;mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude}
+html.mob .botnav button{position:relative;z-index:1}
+html.mob .botnav button.on{background:linear-gradient(180deg,rgba(255,255,255,.40),rgba(255,255,255,.18));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.65),0 1px 4px rgba(0,0,0,.20);color:var(--pri)}
+/* 头像点击暗示：季度右侧箭头 + 按下反馈 */
+.qcaret{width:14px;height:14px;margin-left:2px;flex:none;opacity:.9;transition:transform .18s;display:none}
+body.onhome .qcaret{display:inline-block;color:rgba(255,255,255,.92);filter:drop-shadow(0 1px 3px rgba(0,0,0,.45))}
+.qcaret.open{transform:rotate(180deg)}
+#btnQuarter{transition:transform .12s}
+#btnQuarter:active{transform:scale(.9)}
+#btnQuarter::after{content:"";position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;
+  background:rgba(255,255,255,.30);border:1px solid rgba(255,255,255,.55);opacity:0;transition:opacity .15s}
+#btnQuarter{position:relative}
+/* 详情页：去掉返回按钮后顶部间距 */
+.dtop{margin-top:0!important}
 </style>
 </body>
 </html>
