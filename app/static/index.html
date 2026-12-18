@@ -616,7 +616,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219F';
+const BUILD='20261219H';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -869,8 +869,8 @@ function quarterOf(w){
   return m ? (m[1]+'年-'+m[2]) : '';
 }
 async function loadQuartersChips(){
+  // 只列媒体库里实际有作品的季度（不再把空的季度目录列出来）
   const set=new Set();
-  try{ const d=await api('/api/quarters'); if(d.ok){ (d.quarters||[]).forEach(q=>q.name&&set.add(q.name)); } }catch(e){}
   (WORKS||[]).forEach(w=>{ const q=quarterOf(w); if(q) set.add(q); });
   QUARTERS=Array.from(set).sort((a,b)=>_qkey(b)-_qkey(a));
 }
@@ -1940,5 +1940,25 @@ html.mob .top{padding-right:calc(12px + var(--lzc-client-safearea-view-right,0px
 body.onhome #brandLogo, html[data-theme="dark"] #brandLogo{filter:drop-shadow(0 1px 3px rgba(0,0,0,.55))}
 img.brand{filter:drop-shadow(0 1px 2px rgba(0,0,0,.25))}
 </style>
+<script>
+(function(){
+  var ua = navigator.userAgent || '';
+  var isIOS = /Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers);
+  if(!isIOS) return;
+  function applyCloseStyle(){
+    try{
+      if(typeof window.__lzcCallNative !== 'function') return;
+      window.__lzcCallNative('SetCloseButtonColors', [{
+        iconTintColor: '#ffffff', backgroundColor: '#141822', alpha: 0.42,
+        borderColor: '#ffffff', borderWidth: 0.5
+      }]);
+      window.__lzcCallNative('SetCloseButtonLayout', [{
+        top: 8, trailing: 10, width: 34, height: 34, cornerRadius: 17, animated: false
+      }]);
+    }catch(e){}
+  }
+  [500, 1500, 3000, 5000].forEach(function(ms){ setTimeout(applyCloseStyle, ms); });
+})();
+</script>
 </body>
 </html>
