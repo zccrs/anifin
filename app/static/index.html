@@ -610,7 +610,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218W';
+const BUILD='20261218X';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1604,7 +1604,7 @@ html.mob .top .spacer{display:block}
 <svg width="0" height="0" style="position:fixed;left:-999px;top:-999px" aria-hidden="true">
   <filter id="lgFilter" filterUnits="objectBoundingBox" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB">
     <feImage href="/glass_map.png" x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="map"/>
-    <feDisplacementMap in="SourceGraphic" in2="map" scale="0.105" xChannelSelector="R" yChannelSelector="G"/>
+    <feDisplacementMap in="SourceGraphic" in2="map" scale="0.13" xChannelSelector="R" yChannelSelector="G"/>
   </filter>
 </svg>
 <style>
@@ -1750,6 +1750,33 @@ html.mob.nolg .botnav{
   border-color:rgba(255,255,255,.6);
   box-shadow:0 14px 34px rgba(0,0,0,.32), inset 0 2px 1px rgba(255,255,255,.9),
     inset 0 -2px 4px rgba(0,0,0,.16), inset 3px 0 8px rgba(120,200,255,.26), inset -3px 0 8px rgba(255,150,220,.20)}
+</style>
+<style>
+/* ===== 底栏 Liquid Glass v7：可见折射 + 图标发光描边保证可读 ===== */
+html.mob .botnav{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--bg) 54%,transparent),
+    color-mix(in srgb,var(--bg) 30%,transparent) 45%,
+    color-mix(in srgb,var(--bg) 42%,transparent));
+  backdrop-filter:url(#lgFilter) brightness(1.22) saturate(1.18);
+  -webkit-backdrop-filter:url(#lgFilter) brightness(1.22) saturate(1.18);
+  border:1.2px solid rgba(255,255,255,.58);
+  box-shadow:0 14px 34px rgba(0,0,0,.32), 0 2px 6px rgba(0,0,0,.14),
+    inset 0 2px 1px rgba(255,255,255,.88), inset 0 -2px 4px rgba(0,0,0,.18),
+    inset 2px 0 3px rgba(255,255,255,.35), inset -2px 0 3px rgba(255,255,255,.35),
+    inset 0 0 14px rgba(255,255,255,.12)}
+html.mob .botnav button{color:color-mix(in srgb,var(--fg) 92%,transparent);font-weight:650;
+  text-shadow:0 0 6px color-mix(in srgb,var(--bg) 88%,transparent),0 0 2px color-mix(in srgb,var(--bg) 88%,transparent)}
+html.mob .botnav button svg{filter:drop-shadow(0 0 3px color-mix(in srgb,var(--bg) 92%,transparent))}
+html.mob .botnav button.on{color:var(--pri);
+  background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.26));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.75), 0 1px 4px rgba(0,0,0,.16)}
+html.mob.nolg .botnav{
+  background:linear-gradient(180deg,color-mix(in srgb,var(--bg) 78%,transparent),
+    color-mix(in srgb,var(--bg) 56%,transparent) 45%,
+    color-mix(in srgb,var(--bg) 70%,transparent));
+  backdrop-filter:blur(10px) saturate(1.1);
+  -webkit-backdrop-filter:blur(10px) saturate(1.1);
+  border-color:rgba(255,255,255,.6)}
 </style>
 </body>
 </html>
