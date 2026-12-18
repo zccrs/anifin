@@ -211,6 +211,8 @@ html.mob .hcard{flex:0 0 124px}
 .upcard .sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 .upcard .badge-rating{position:absolute;top:6px;right:6px;font-size:11px;padding:0 6px}
 html.mob .upcard{flex:0 0 124px}
+.qsel{background:var(--bg2);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;min-width:170px}
+.card .poster .cnt{position:absolute;left:8px;top:8px;background:rgba(0,0,0,.6);color:#fff;border-radius:6px;font-size:11px;padding:1px 6px}
 .nbell{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;border-radius:8px;background:var(--err);color:#fff;
   font-size:10px;line-height:16px;text-align:center;padding:0 4px}
 .npanel{position:fixed;top:58px;right:10px;width:min(360px,92vw);max-height:70vh;overflow:auto;background:var(--card);
@@ -307,8 +309,12 @@ html.mob .mbody{padding:14px 14px}
       </div>
       <div class="hero-dots" id="heroDots"></div>
     </div>
-    <div class="chips" id="qChips"></div>
-    <div id="qSections"></div>
+    <div class="row" style="align-items:center;gap:10px;margin-bottom:12px">
+      <span style="color:var(--muted);font-size:13px">季度</span>
+      <select id="qSel" class="qsel"></select>
+      <span class="tag" id="qCount"></span>
+    </div>
+    <div class="grid" id="grid"></div>
     <div id="gridHint" style="color:var(--muted);font-size:12px;margin-top:10px"></div>
   </section>
 
@@ -588,7 +594,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218p';
+const BUILD='20261218q';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -798,8 +804,8 @@ async function loadLibrary(force){
   const d=await api('/api/library'+(force?'?force=1':''));
   if(!d.ok) return;
   WORKS=d.works||[];
-  await loadQuartersChips(); if(!QUARTER) QUARTER=QUARTERS[0]||'';
-  renderChips(); renderGrid();
+  await loadQuartersChips(); if(!QUARTER||!QUARTERS.includes(QUARTER)) QUARTER=QUARTERS[0]||'';
+  renderQuarters(); renderGrid();
   $('#gridHint').textContent = d.scanning ? '⏳ 正在后台扫描元数据…' : ('共 '+WORKS.length+' 部作品');
   if(d.scanning) setTimeout(()=>loadLibrary(false), 3000);
 }
@@ -807,39 +813,29 @@ $('#btnReloadLibrary').onclick=()=>loadLibrary(true);
 let QUARTERS=[], QUARTER='';
 function _qkey(n){ const m=/^(\d{4})年-(冬季番|春季番|夏季番|秋季番)$/.exec(n||''); if(!m) return 0;
   return parseInt(m[1],10)*10+({冬季番:1,春季番:2,夏季番:3,秋季番:4}[m[2]]||0); }
-async function loadQuartersChips(){
-  try{ const d=await api('/api/quarters'); if(d.ok){ QUARTERS=(d.quarters||[]).map(q=>q.name).filter(Boolean); QUARTERS.sort((a,b)=>_qkey(b)-_qkey(a)); } }catch(e){}
+function quarterOf(w){
+  const m=/(\d{4})年-(冬季番|春季番|夏季番|秋季番)/.exec((w&&w.path)||'');
+  return m ? (m[1]+'年-'+m[2]) : '';
 }
-function renderChips(){
-  const el=$('#qChips'); if(!el) return; el.innerHTML='';
+async function loadQuartersChips(){
+  const set=new Set();
+  try{ const d=await api('/api/quarters'); if(d.ok){ (d.quarters||[]).forEach(q=>q.name&&set.add(q.name)); } }catch(e){}
+  (WORKS||[]).forEach(w=>{ const q=quarterOf(w); if(q) set.add(q); });
+  QUARTERS=Array.from(set).sort((a,b)=>_qkey(b)-_qkey(a));
+}
+function renderQuarters(){
+  const el=$('#qSel'); if(!el) return;
   if(!QUARTER) QUARTER=QUARTERS[0]||'';
-  QUARTERS.forEach(q=>{
-    const b=document.createElement('button'); b.className='chip'+(QUARTER===q?' on':'');
-    b.textContent=q.replace('年-','年 ');
-    b.onclick=()=>{ QUARTER=q; renderChips(); renderGrid(); };
-    el.appendChild(b);
-  });
+  el.innerHTML=QUARTERS.map(q=>`<option value="${esc(q)}" ${q===QUARTER?'selected':''}>${esc(q.replace('年-','年 '))}</option>`).join('');
+  el.onchange=()=>{ QUARTER=el.value; renderGrid(); };
 }
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function posterUrl(w){ if(w.poster_cache) return '/api/poster?id='+encodeURIComponent(w.id); return '/api/img?path='+encodeURIComponent(w.path+'/'+(w.poster||'poster.jpg')); }
-function hcard(w){
-  const el=document.createElement('div'); el.className='hcard';
-  const ph=w.has_poster?`<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
-    :`<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b></div>`;
-  el.innerHTML=`<div class="poster">${ph}
-    <span class="cnt">${w.episodes||0}</span>
-    ${w.rating?`<span class="badge-rating">★ ${esc(w.rating)}</span>`:''}</div>
-    <div class="ttl">${esc(w.title)}</div>
-    <div class="sub">${esc(w.year||'')}${w.episodes?' · '+w.episodes+' 集':''}</div>`;
-  el.dataset.plot=w.plot||'';
-  el.onclick=()=>openDetail(w.id);
-  el.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
-    {t:'查看详情',f:()=>openDetail(w.id)},
-    {t:'开始追番…',f:()=>openChannel(w.id,w.title)}]); };
-  return el;
-}
 function renderGrid(){
-  const list=WORKS;
+  const qw=(WORKS||[]).filter(w=>quarterOf(w)===QUARTER)
+    .sort((a,b)=>(b.updated||0)-(a.updated||0));
+  const list=qw.length?qw:WORKS;
+  // 顶部大海报轮播
   const hero=$('#hero');
   const pool=list.filter(w=>w.has_fanart).concat(list.filter(w=>!w.has_fanart&&w.has_poster)).slice(0,8);
   if(pool.length){
@@ -873,32 +869,23 @@ function renderGrid(){
       if(t){ const dx=t.clientX-hero._tx; if(Math.abs(dx)>40) show(hi+(dx<0?1:-1)); } hero._tx=null; };
   } else { hero.classList.add('hidden'); }
 
-  const box=$('#qSections'); if(!box) return;
-  box.innerHTML='';
-  const sec=(title, works)=>{
-    if(!works.length) return;
-    const h=document.createElement('h2'); h.className='sec';
-    h.innerHTML=`${esc(title)} <span class="tag">${works.length}</span>`;
-    box.appendChild(h);
-    const row=document.createElement('div'); row.className='hscroll';
-    works.forEach(w=>row.appendChild(hcard(w)));
-    box.appendChild(row);
-  };
-  // 新番点播：只显示当前选中的季度
-  if(QUARTER){
-    const qw=list.filter(w=>w.library==='新番点播' && String(w.path||'').indexOf('新番点播/'+QUARTER+'/')===0)
-                 .slice().sort((a,b)=>(b.updated||0)-(a.updated||0));
-    sec('新番点播 · '+QUARTER, qw);
-  }
-  ['动漫','电影','电视剧'].forEach(lib=>{
-    const ws=list.filter(w=>w.library===lib).slice()
-      .sort((a,b)=>String(b.year||'').localeCompare(String(a.year||'')));
-    sec(lib, ws);
+  const g=$('#grid'); if(!g) return; g.innerHTML='';
+  list.forEach(w=>{
+    const c=document.createElement('div'); c.className='card';
+    const ph=w.has_poster
+      ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
+      : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
+    c.innerHTML=`<div class="poster">${ph}<span class="cnt">${w.episodes||0} 集</span>
+      ${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
+      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.year||'')} · ${w.episodes||0} 集${w.quality&&w.quality.length?' · '+esc(w.quality[0]):''}</div></div>`;
+    c.dataset.plot=w.plot||'';
+    c.onclick=()=>openDetail(w.id);
+    c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
+      {t:'查看详情',f:()=>openDetail(w.id)},
+      {t:'开始追番…',f:()=>openChannel(w.id,w.title)}]); };
+    g.appendChild(c);
   });
-  const known=new Set(['新番点播','动漫','电影','电视剧']);
-  [...new Set(list.map(w=>w.library))].filter(x=>x&&!known.has(x))
-    .forEach(lib=>sec(lib, list.filter(w=>w.library===lib)));
-  const gh=$('#gridHint'); if(gh && !gh.textContent.startsWith('⏳')) gh.textContent='共 '+WORKS.length+' 部作品';
+  const qc=$('#qCount'); if(qc) qc.textContent = qw.length? (qw.length+' 部') : '';
 }
 function showCtx(x,y,items){ const c=$('#ctx'); c.innerHTML='';
   items.forEach(it=>{const b=document.createElement('button');b.textContent=it.t;b.onclick=()=>{hideCtx();it.f();};c.appendChild(b);});
@@ -1035,7 +1022,7 @@ async function loadFollow(){
       ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
       : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
     c.innerHTML=`<div class="poster">${ph}<span class="cnt">${w.episodes||0} 集</span>${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
-      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.year||'')} · ${w.episodes||0} 集</div></div>`;
+      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.library||'')} · ${esc(w.year||'')} · ${w.episodes||0} 集</div></div>`;
     c.dataset.plot=w.plot||'';
     c.onclick=()=>openDetail(w.id);
     c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
