@@ -457,42 +457,36 @@ export default function App() {
       )}
       <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
         <div className="mx-auto flex h-[56px] w-full max-w-[1080px] items-center gap-2 px-4">
-          <GlassSelect
-            label=""
-            value={quarter}
-            onValueChange={(v: Any) => setQuarter(v)}
-            options={quarters.map((q) => ({ value: q, label: q.replace('年-', '年 ') }))}
-            placeholder="季度"
-            className="!w-auto [&>label]:hidden [&_button]:!h-11 [&_button]:!px-3.5 [&_button]:!text-[13px] [&_button_svg]:!size-[18px]"
-          />
-          <div className="ml-auto flex items-center gap-1">
-            <GlassButton
-              size="sm"
-              className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]"
-              aria-label="通知"
-              onClick={() => setNoteOpen((v) => !v)}
+          <span className="relative inline-flex items-center">
+            <select
+              aria-label="季度"
+              value={quarter}
+              onChange={(e) => setQuarter(e.target.value)}
+              className="gbtn h-11 max-w-[180px] appearance-none rounded-full pr-8 pl-3.5 text-[13px] font-semibold outline-none"
             >
+              {quarters.map((q) => (
+                <option key={q} value={q}>{q.replace('年-', '年 ')}</option>
+              ))}
+            </select>
+            <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-3 size-[16px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+          </span>
+          <div className="ml-auto flex items-center gap-1.5">
+            <button className="gbtn relative inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="通知" onClick={() => setNoteOpen((v) => !v)}>
               {I.bell}
-            </GlassButton>
-            {unread > 0 && <span className="pointer-events-none -ml-4 -mt-5 size-2 rounded-full bg-red-500" />}
+              {unread > 0 && <span className="absolute right-2.5 top-2.5 size-2 rounded-full bg-red-500" />}
+            </button>
             {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
-              <GlassButton
-                size="sm"
-                className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]"
+              <button
+                className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]"
                 aria-label="打开 Jellyfin"
                 onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}
               >
                 {I.jf}
-              </GlassButton>
+              </button>
             ) : null}
-            <GlassButton
-              size="sm"
-              className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]"
-              aria-label="切换主题"
-              onClick={toggleTheme}
-            >
+            <button className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="切换主题" onClick={toggleTheme}>
               {I.theme}
-            </GlassButton>
+            </button>
           </div>
         </div>
         {noteOpen && (
