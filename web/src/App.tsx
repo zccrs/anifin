@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { GlassButton, GlassTabs, GlassCard } from './components/liquid-glass'
+import { GlassSelect } from './components/liquid-glass/glass-select'
 import {
   GlassDialog, GlassDialogContent, GlassDialogTitle, GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
 } from './components/liquid-glass/glass-dialog'
