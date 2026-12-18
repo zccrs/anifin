@@ -417,18 +417,27 @@ export default function App() {
   ]
   const hero = heroPool[heroIdx] || null
 
-  const CardMenu = ({ w }: { w: Any }) => (
-    <div onClick={(e) => e.stopPropagation()} className="absolute right-0.5 top-0.5 z-10">
-      <GlassDropdownMenu>
-        <GlassDropdownMenuTrigger className="!h-6 !w-6 !min-h-0 !min-w-0 !px-0 [&_svg]:!size-3.5" aria-label="更多操作"><svg viewBox="0 0 24 24" className="size-3.5" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></GlassDropdownMenuTrigger>
-        <GlassDropdownMenuContent>
-          <GlassDropdownMenuItem onSelect={() => openDetail(w.id)}>查看详情</GlassDropdownMenuItem>
-          <GlassDropdownMenuItem onSelect={() => openChannel(w)}>开始追番…</GlassDropdownMenuItem>
-          <GlassDropdownMenuItem onSelect={() => addHistory(w)}>追加历史季度</GlassDropdownMenuItem>
-        </GlassDropdownMenuContent>
-      </GlassDropdownMenu>
-    </div>
-  )
+  const [ctx, setCtx] = useState<Any>(null)
+  const ctxRef = useRef<Any>(null)
+  const lpRef = useRef<Any>(null)
+  const openCtx = (x: number, y: number, w: Any) => {
+    const vw = window.innerWidth || 390, vh = window.innerHeight || 844
+    const o = { x: Math.max(8, Math.min(x, vw - 186)), y: Math.max(8, Math.min(y, vh - 158)), w }
+    ctxRef.current = o
+    setCtx(o)
+  }
+  const closeCtx = () => { ctxRef.current = null; setCtx(null) }
+  const ctxHandlers = (w: Any) => ({
+    onContextMenu: (e: Any) => { e.preventDefault(); e.stopPropagation(); openCtx(e.clientX, e.clientY, w) },
+    onTouchStart: (e: Any) => {
+      const t = e.touches[0]
+      clearTimeout(lpRef.current)
+      lpRef.current = setTimeout(() => { lpRef.current = null; openCtx(t.clientX, t.clientY, w) }, 500)
+    },
+    onTouchMove: () => { clearTimeout(lpRef.current) },
+    onTouchEnd: () => { clearTimeout(lpRef.current) },
+    onTouchCancel: () => { clearTimeout(lpRef.current) },
+  })
 
   return (
     <div
@@ -617,10 +626,9 @@ export default function App() {
             )}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
               {list.map((w) => (
-                <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" onClick={() => openDetail(w.id)}>
+                <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id) }}>
                   <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
                     {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
-                    <CardMenu w={w} />
                   </div>
                   <div className="px-2 py-1.5">
                     <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
@@ -713,10 +721,9 @@ export default function App() {
               {follow.map((f) => {
                 const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
                 return (
-                  <Panel key={f.id} className="relative overflow-hidden !rounded-2xl p-0">
-                    <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(f.id)}>
+                  <Panel key={f.id} className="relative overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
+                    <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(f.id) }}>
                       {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
-                      <CardMenu w={w} />
                     </div>
                     <div className="px-2 py-1.5">
                       <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
@@ -854,6 +861,17 @@ export default function App() {
           })}
         </div>
       </div>
+
+      {ctx && (
+        <>
+          <div className="fixed inset-0 z-[60]" onClick={closeCtx} onContextMenu={(e) => { e.preventDefault(); closeCtx() }} onTouchStart={closeCtx} />
+          <div className="fixed z-[61] w-[178px] overflow-hidden rounded-[16px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_14px_36px_rgba(0,0,0,.22)]" style={{ left: ctx.x, top: ctx.y }}>
+            {([['查看详情', () => openDetail(ctx.w.id)], ['开始追番…', () => openChannel(ctx.w)], ['追加历史季度', () => addHistory(ctx.w)]] as Any[]).map((it) => (
+              <button key={it[0]} className="block w-full rounded-[10px] px-3 py-2.5 text-left text-sm text-[color:var(--fg,#161d2b)] hover:bg-black/[0.05] active:bg-black/[0.08] dark:text-white dark:hover:bg-white/[0.08]" onClick={() => { closeCtx(); it[1]() }}>{it[0]}</button>
+            ))}
+          </div>
+        </>
+      )}
 
       <GlassDialog open={chOpen} onOpenChange={setChOpen}>
         <GlassDialogContent>
