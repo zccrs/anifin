@@ -569,6 +569,15 @@ class H(BaseHTTPRequestHandler):
             return jfproxy.proxy(self)
         body = self._json_body()
         try:
+            if path == "/mcp":
+                import mcp as _MCP
+                res = _MCP.handle(body)
+                if res is None:
+                    self.send_response(202)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                return self._send(200, res)
             if path == "/api/config":
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
                 patch = body.get("config") if isinstance(body.get("config"), dict) else body

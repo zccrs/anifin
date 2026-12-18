@@ -414,6 +414,14 @@ html.mob .mbody{padding:14px 14px}
       <span class="hint" style="margin:0">测试会同时发到已填的渠道</span></div>
     </div>
 
+    <h2 class="sec">AI 设置（可选）</h2>
+    <p class="hint" style="margin:-6px 0 10px">用于简介翻译等 AI 能力（OpenAI 兼容接口），留空则不启用。</p>
+    <div class="field"><label>接口地址（Base URL）</label>
+      <input id="s_ai_url" placeholder="https://api.example.com/v1"/></div>
+    <div class="field"><label>API Key</label>
+      <input id="s_ai_key" type="password" placeholder="sk-..." autocomplete="off"/></div>
+    <div class="hint" style="margin-bottom:14px">保存后 Key 不回显；留空保存不会清掉已保存的 Key。</div>
+
     <h2 class="sec">基础设置</h2>
     <div class="grid2">
       <div class="field"><label>元数据目录（本地）</label>
@@ -602,7 +610,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218S';
+const BUILD='20261218T';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -689,6 +697,8 @@ async function loadSettings(){
   const bb=(CFG.sources&&CFG.sources.bilibili)||{};
   $('#bilimsg').textContent = bb.has_cookies ? '✅ 已登录哔哩哔哩' : '未登录';
   if($('#s_hook')) $('#s_hook').value=((CFG.notify||{}).webhook)||'';
+  if($('#s_ai_url')) $('#s_ai_url').value=((CFG.hermes||{}).base_url)||'';
+  if($('#s_ai_key')){ $('#s_ai_key').value=''; $('#s_ai_key').placeholder=((CFG.hermes||{}).has_key?'已配置（留空不修改）':'sk-...'); }
   if($('#s_bark')) $('#s_bark').value=((CFG.notify||{}).bark)||'';
   if($('#s_tgtok')) $('#s_tgtok').value=((CFG.notify||{}).telegram_token)||'';
   if($('#s_tgchat')) $('#s_tgchat').value=((CFG.notify||{}).telegram_chat)||'';
@@ -724,6 +734,8 @@ $('#btnSaveSettings').onclick=async()=>{
   const om=$('#s_omdb').value.trim(); if(om) p.omdb={api_key:om};
   const bg=$('#s_bgm').value.trim(); if(bg) p.bangumi={token:bg};
   if($('#s_hook')) p.notify=collectNotify();
+  if($('#s_ai_url')){ p.hermes={base_url:$('#s_ai_url').value.trim()};
+    const _ak=$('#s_ai_key').value.trim(); if(_ak) p.hermes.api_key=_ak; }
   const r=await api('/api/config',{method:'POST',body:JSON.stringify(p)});
   $('#savemsg').textContent = r.ok?'✅ 已保存':'❌ 保存失败';
   if(r.ok){CFG=r.config;WORKS=[];}
@@ -1592,7 +1604,7 @@ html.mob .top .spacer{display:block}
 <svg width="0" height="0" style="position:fixed;left:-999px;top:-999px" aria-hidden="true">
   <filter id="lgFilter" filterUnits="objectBoundingBox" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB">
     <feImage href="/glass_map.png" x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="map"/>
-    <feDisplacementMap in="SourceGraphic" in2="map" scale="0.055" xChannelSelector="R" yChannelSelector="G"/>
+    <feDisplacementMap in="SourceGraphic" in2="map" scale="0.075" xChannelSelector="R" yChannelSelector="G"/>
   </filter>
 </svg>
 <style>
@@ -1664,6 +1676,25 @@ html.mob .botnav{
   box-shadow:0 14px 34px rgba(0,0,0,.32), 0 2px 6px rgba(0,0,0,.18),
     inset 0 1.5px 0 rgba(255,255,255,.72), inset 0 -1.5px 2px rgba(0,0,0,.26),
     inset 2px 0 2px rgba(255,255,255,.20), inset -2px 0 2px rgba(255,255,255,.20)}
+</style>
+<script>
+(function(){
+  try{
+    var ok = (window.CSS && CSS.supports && (CSS.supports('backdrop-filter','url(#lgFilter)') || CSS.supports('-webkit-backdrop-filter','url(#lgFilter)')));
+    if(!ok) document.documentElement.classList.add('nolg');
+  }catch(e){ document.documentElement.classList.add('nolg'); }
+})();
+</script>
+<style>
+/* 不支持 backdrop-filter:url() 折射的浏览器（如 iOS Safari）：退回带色散高光的玻璃质感 */
+html.mob.nolg .botnav{
+  background:linear-gradient(180deg,rgba(255,255,255,.44),rgba(255,255,255,.18) 46%,rgba(255,255,255,.32));
+  backdrop-filter:blur(18px) saturate(180%) brightness(1.06);
+  -webkit-backdrop-filter:blur(18px) saturate(180%) brightness(1.06);
+  border-color:rgba(255,255,255,.55);
+  box-shadow:0 14px 34px rgba(0,0,0,.34),0 2px 6px rgba(0,0,0,.18),
+    inset 0 2px 1px rgba(255,255,255,.9),inset 0 -2px 4px rgba(0,0,0,.24),
+    inset 3px 0 8px rgba(120,200,255,.35),inset -3px 0 8px rgba(255,150,220,.28)}
 </style>
 </body>
 </html>

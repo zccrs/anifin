@@ -1,0 +1,315 @@
+"""Anifin MCP server（Streamable HTTP / JSON-RPC 2.0，无状态）。
+
+挂载点：POST /mcp
+支持方法：initialize / tools/list / tools/call / ping
+"""
+import gzip
+import json
+import os
+import threading
+import time
+
+import config as C
+import engine
+import library
+import notify
+import seasons
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+_PLOT_ZH = {"mt": 0, "map": {}}
+PROTO = "2025-03-26"
+
+
+def _log(msg):
+    print("[mcp] %s" % msg, flush=True)
+
+
+def _meta():
+    return C.load().get("meta_dir") or "/data/meta"
+
+
+def _plot_zh():
+    p = os.path.join(HERE, "data", "plot_zh.json.gz")
+    if not os.path.exists(p):
+        return {}
+    try:
+        mt = os.path.getmtime(p)
+        if _PLOT_ZH.get("mt") != mt:
+            _PLOT_ZH["mt"] = mt
+            _PLOT_ZH["map"] = json.loads(gzip.open(p, "rb").read())
+    except Exception:
+        pass
+    return _PLOT_ZH.get("map") or {}
+
+
+def _light(w):
+    return {"id": w.get("id"), "title": w.get("title"), "year": w.get("year"),
+            "rating": w.get("rating"), "episodes": w.get("episodes"),
+            "library": w.get("library"), "local": bool(w.get("local")),
+            "has_poster": bool(w.get("has_poster") or w.get("poster")),
+            "quality": w.get("quality") or [], "groups": w.get("groups") or []}
+
+
+def _merge_engine_save(before, after):
+    try:
+        cur = C.load()
+        changed = {k: v for k, v in after.items()
+                   if k not in ("follow", "tasks", "history") and before.get(k) != v}
+        for k in ("follow", "tasks", "history"):
+            if before.get(k) != after.get(k):
+                cur[k] = after.get(k)
+        cur.update(changed)
+        C.save(cur)
+    except Exception as e:  # noqa: BLE001
+        _log("merge save err %s" % str(e)[:120])
+
+
+# ---------------- tools ----------------
+def t_status(a=None):
+    cfg = C.load()
+    works, scanning = library.merged(_meta())
+    local = sum(1 for w in works if w.get("local"))
+    return {"ok": True, "works": len(works), "local": local, "catalog": len(works) - local,
+            "quarters": len(seasons.list_quarters(_meta())),
+            "following": len(cfg.get("follow") or []),
+            "scanning": scanning,
+            "engine": {"running": engine.STATE["running"], "last_run": engine.STATE["last_run"],
+                       "last_result": engine.STATE["last_result"]},
+            "public_url": cfg.get("public_base") or ""}
+
+
+def t_search(a):
+    kw = str((a or {}).get("keyword") or "").strip().lower()
+    qtr = str((a or {}).get("quarter") or "").strip()
+    limit = int((a or {}).get("limit") or 20)
+    works, _ = library.merged(_meta())
+
+    def inq(w):
+        if not qtr:
+            return True
+        path = str(w.get("path") or "")
+        return qtr.lower() in path.lower()
+
+    out = []
+    for w in works:
+        if kw and kw not in str(w.get("title") or "").lower():
+            continue
+        if not inq(w):
+            continue
+        out.append(_light(w))
+        if len(out) >= limit:
+            break
+    return {"ok": True, "count": len(out), "items": out}
+
+
+def t_quarters(a=None):
+    return {"ok": True, "quarters": seasons.list_quarters(_meta())}
+
+
+def t_work(a):
+    wid = str((a or {}).get("id") or "").strip()
+    if not wid:
+        return {"ok": False, "error": "缺 id"}
+    w = library.get(_meta(), wid)
+    if not w:
+        w = library.catalog_entry(wid)
+        if w:
+            w = dict(w)
+            w["local"] = False
+    if not w:
+        return {"ok": False, "error": "找不到这个作品"}
+    zh = _plot_zh().get(wid)
+    if zh:
+        w["plot"] = zh
+    d = _light(w)
+    d["plot"] = (w.get("plot") or "")[:600]
+    d["tmdb"] = w.get("tmdb")
+    d["seasons"] = [{"season": s.get("season"), "eps": len(s.get("episodes") or s.get("eps") or [])}
+                    for s in (w.get("seasons") or [])]
+    d["followed"] = any(str(x.get("id")) == wid for x in (C.load().get("follow") or []))
+    return {"ok": True, "work": d}
+
+
+def t_follow_list(a=None):
+    return {"ok": True, "follow": C.load().get("follow") or []}
+
+
+def t_follow_start(a):
+    a = a or {}
+    cfg = C.load()
+    f = cfg.get("follow") or []
+    wid = str(a.get("id") or "").strip()
+    if not wid:
+        return {"ok": False, "error": "缺 id"}
+    chans = a.get("channels") or ["mikan"]
+    if isinstance(chans, str):
+        chans = [chans]
+    ex = next((x for x in f if str(x.get("id")) == wid), None)
+    if ex:
+        ex["channels"] = list(dict.fromkeys((ex.get("channels") or []) + list(chans)))
+    else:
+        name = a.get("name") or ""
+        if not name:
+            w = library.get(_meta(), wid) or library.catalog_entry(wid) or {}
+            name = w.get("title") or wid
+        f.append({"id": wid, "name": name, "channels": list(chans), "added": int(time.time())})
+    C.patch({"follow": f})
+    return {"ok": True, "follow": f}
+
+
+def t_follow_remove(a):
+    wid = str((a or {}).get("id") or "").strip()
+    cfg = C.load()
+    f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != wid]
+    C.patch({"follow": f})
+    return {"ok": True, "follow": f}
+
+
+def t_check_updates(a=None):
+    if engine.STATE["running"]:
+        return {"ok": True, "started": False, "note": "引擎正在运行中"}
+
+    def _bg():
+        try:
+            cfg0 = C.load()
+            before = json.loads(json.dumps(cfg0))
+            r = engine.run(cfg0, log=_log, force=True)
+            _merge_engine_save(before, cfg0)
+            _log("engine done %s" % r)
+        except Exception as e:  # noqa: BLE001
+            _log("engine err %s" % str(e)[:160])
+
+    threading.Thread(target=_bg, daemon=True).start()
+    return {"ok": True, "started": True, "note": "已开始检查更新（后台运行，新集下载完成会写入通知）"}
+
+
+def t_engine_status(a=None):
+    cfg = C.load()
+    return {"ok": True, "running": engine.STATE["running"], "last_run": engine.STATE["last_run"],
+            "last_result": engine.STATE["last_result"],
+            "log": engine.STATE["log"][-20:],
+            "tasks": cfg.get("tasks") or [],
+            "enabled": (cfg.get("engine") or {}).get("enabled", True),
+            "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120)}
+
+
+def t_notifications(a):
+    a = a or {}
+    lim = int(a.get("limit") or 20)
+    snap = notify.snapshot()
+    items = snap.get("items") or []
+    if a.get("unread_only"):
+        items = [x for x in items if not x.get("read")]
+    return {"ok": True, "unread": snap.get("unread", 0), "items": items[:lim]}
+
+
+def t_downloads(a=None):
+    cfg = C.load()
+    hist = list(cfg.get("history") or [])
+    hist.reverse()
+    return {"ok": True, "tasks": cfg.get("tasks") or [], "history": hist[:30]}
+
+
+TOOLS = [
+    {"name": "anifin_status",
+     "description": "Anifin 追番应用的总体状态：媒体库作品数、追番数、引擎运行情况",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_search",
+     "description": "按关键词/季度搜索 Anifin 媒体库里的番剧",
+     "inputSchema": {"type": "object", "properties": {
+         "keyword": {"type": "string", "description": "番剧标题关键词（可空）"},
+         "quarter": {"type": "string", "description": "季度，如 2026年-秋季番（可空）"},
+         "limit": {"type": "integer", "description": "最多返回条数，默认20"}}}},
+    {"name": "anifin_quarters",
+     "description": "列出 Anifin 媒体库里的所有季度（含元数据目录里的季度）",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_work",
+     "description": "查看某部番剧详情（简介、评分、集数、是否已追番）。id 可先用 anifin_search 得到",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
+    {"name": "anifin_follow_list",
+     "description": "列出当前正在追的番剧（含追番渠道）",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_follow_start",
+     "description": "开始追某部番剧（可指定渠道，默认 mikan）",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "作品 id"},
+         "name": {"type": "string", "description": "作品名（可空，会自动查）"},
+         "channels": {"type": "array", "items": {"type": "string"},
+                      "description": "渠道 id 列表，如 [\"mikan\"] / [\"nyaa\"] / [\"bilibili\"]"}},
+         "required": ["id"]}},
+    {"name": "anifin_follow_remove",
+     "description": "取消追番（不会删除已下载文件）",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
+    {"name": "anifin_check_updates",
+     "description": "立即触发一次追番检查更新（后台运行）。下载完成会产生通知",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_engine_status",
+     "description": "查看追番下载引擎状态、最近日志和任务",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_notifications",
+     "description": "查看 Anifin 通知（新集下载完成等），可只看未读",
+     "inputSchema": {"type": "object", "properties": {
+         "limit": {"type": "integer"}, "unread_only": {"type": "boolean"}}}},
+    {"name": "anifin_downloads",
+     "description": "查看下载任务与历史记录",
+     "inputSchema": {"type": "object", "properties": {}}},
+]
+
+DISPATCH = {
+    "anifin_status": t_status,
+    "anifin_search": t_search,
+    "anifin_quarters": t_quarters,
+    "anifin_work": t_work,
+    "anifin_follow_list": t_follow_list,
+    "anifin_follow_start": t_follow_start,
+    "anifin_follow_remove": t_follow_remove,
+    "anifin_check_updates": t_check_updates,
+    "anifin_engine_status": t_engine_status,
+    "anifin_notifications": t_notifications,
+    "anifin_downloads": t_downloads,
+}
+
+
+def handle(rpc):
+    """处理一条 JSON-RPC 请求；返回 dict（响应）或 None（通知无需响应）。"""
+    if not isinstance(rpc, dict):
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"}}
+    rid = rpc.get("id")
+    method = rpc.get("method") or ""
+    params = rpc.get("params") or {}
+    if method.startswith("notifications/"):
+        return None
+    try:
+        if method == "initialize":
+            res = {"protocolVersion": PROTO,
+                   "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": "anifin", "version": "1.0.0"}}
+        elif method == "ping":
+            res = {}
+        elif method == "tools/list":
+            res = {"tools": TOOLS}
+        elif method == "tools/call":
+            name = params.get("name")
+            args = params.get("arguments") or {}
+            fn = DISPATCH.get(name)
+            if not fn:
+                res = {"content": [{"type": "text", "text": json.dumps(
+                    {"ok": False, "error": "unknown tool " + str(name)}, ensure_ascii=False)}],
+                    "isError": True}
+            else:
+                out = fn(args)
+                res = {"content": [{"type": "text",
+                                    "text": json.dumps(out, ensure_ascii=False)}],
+                       "isError": False if out.get("ok", True) else True}
+        elif method == "resources/list":
+            res = {"resources": []}
+        elif method == "prompts/list":
+            res = {"prompts": []}
+        else:
+            return {"jsonrpc": "2.0", "id": rid,
+                    "error": {"code": -32601, "message": "Method not found: " + method}}
+        return {"jsonrpc": "2.0", "id": rid, "result": res}
+    except Exception as e:  # noqa: BLE001
+        return {"jsonrpc": "2.0", "id": rid,
+                "error": {"code": -32603, "message": str(e)[:300]}}
