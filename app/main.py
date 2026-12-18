@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -173,6 +173,8 @@ class H(BaseHTTPRequestHandler):
                     if os.path.isfile(fp):
                         return self._send(200, open(fp, "rb").read(), ct)
                 return self._send(404, {"ok": False, "error": "not found"})
+            if path == "/api/notifications":
+                return self._send(200, {"ok": True, **notify.snapshot()})
             if path == "/api/meta/job":
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/quarters":
@@ -713,6 +715,16 @@ class H(BaseHTTPRequestHandler):
                 f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != str(body.get("id"))]
                 C.patch({"follow": f})
                 return self._send(200, {"ok": True, "follow": f})
+            if path == "/api/notifications/read":
+                if body.get("all"):
+                    notify.mark_read(all_=True)
+                else:
+                    ids = body.get("ids") or ([body.get("id")] if body.get("id") else [])
+                    notify.mark_read(ids=ids)
+                return self._send(200, {"ok": True, **notify.snapshot()})
+            if path == "/api/notifications/test":
+                r = notify.push("测试通知", "这是一条来自 Anifin 的测试通知", kind="test")
+                return self._send(200, {"ok": True, "entry": r})
             if path == "/api/season/add":
                 year = body.get("year")
                 season = body.get("season")

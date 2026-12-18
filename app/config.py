@@ -27,6 +27,8 @@ DEFAULTS = {
     "tasks": [],                        # 离线下载中/待收尾任务
     "history": [],                      # 下载历史（完成/失败）
     "engine": {"enabled": True, "interval_minutes": 120},
+    "notify": {"enabled": True, "webhook": ""},
+    "notifications": [],
 }
 
 

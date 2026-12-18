@@ -211,6 +211,15 @@ html.mob .hcard{flex:0 0 124px}
 .upcard .sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
 .upcard .badge-rating{position:absolute;top:6px;right:6px;font-size:11px;padding:0 6px}
 html.mob .upcard{flex:0 0 124px}
+.nbell{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;border-radius:8px;background:var(--err);color:#fff;
+  font-size:10px;line-height:16px;text-align:center;padding:0 4px}
+.npanel{position:fixed;top:58px;right:10px;width:min(360px,92vw);max-height:70vh;overflow:auto;background:var(--card);
+  border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);z-index:96;padding:8px}
+.nitem{padding:8px 10px;border-radius:10px;cursor:pointer;border:1px solid transparent}
+.nitem.unread{background:var(--card2);border-color:var(--line)}
+.nitem b{display:block;font-size:13px;font-weight:600}
+.nitem span{font-size:11.5px;color:var(--muted)}
+.nhead{display:flex;align-items:center;gap:8px;padding:4px 6px 8px;font-size:13px;font-weight:600}
 .updbar{position:fixed;left:50%;transform:translateX(-50%);top:8px;z-index:99;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;border-radius:999px;padding:8px 16px;font-size:13px;box-shadow:var(--shadow);cursor:pointer;white-space:nowrap}
 .tabs button[data-p="home"]::before{content:"📺 "}
 .tabs button[data-p="follow"]::before{content:"⭐ "}
@@ -268,11 +277,13 @@ html.mob .mbody{padding:14px 14px}
     <button data-p="about">关于</button>
   </div>
   <span class="spacer"></span>
+  <button class="iconbtn" id="btnBell" title="通知" style="position:relative">🔔<span class="nbell hidden" id="bellDot"></span></button>
   <a class="iconbtn hidden" id="btnJfOpen" target="_blank" rel="noopener" title="打开 Jellyfin">Jellyfin ↗</a>
   <button class="iconbtn" id="btnTheme" title="切换明暗">🌙</button>
   <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库">⟳</button>
 </div>
 <div class="navmask hidden" id="navMask"></div>
+<div class="npanel hidden" id="notePanel"></div>
 <nav class="botnav" id="botNav">
   <button data-p="home"><b>🏠</b>首页</button>
   <button data-p="follow"><b>⭐</b>追番</button>
@@ -382,6 +393,14 @@ html.mob .mbody{padding:14px 14px}
         <div style="margin-top:6px"><a class="btn ghost small" id="qbiliDl" download="bilibili-qr.png">下载二维码</a></div>
         <div class="hint">手机端也可长按图片保存</div></div>
       <div class="hint" style="margin-top:8px">追番默认用蜜柑 / Nyaa 找种（内置，无需登录）；登录 B 站后可补充 B 站源。</div>
+    </div>
+
+    <h2 class="sec">通知</h2>
+    <div class="field">
+      <label>下载完成 Webhook（可选）</label>
+      <div class="row"><input id="s_hook" placeholder="https://..." style="flex:1"/>
+        <button class="btn ghost small" id="btnNoteTest">发送测试</button></div>
+      <div class="hint">新集下载完成时：站内通知（顶栏 🔔）+ 向该地址 POST JSON（{title, body, kind, time}）；可填 Bark / 企业微信机器人 / 自建服务等</div>
     </div>
 
     <h2 class="sec">基础设置</h2>
@@ -569,11 +588,48 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218o';
+const BUILD='20261218p';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
+let NOTES=[];
+async function loadNotes(){
+  try{
+    const d=await api('/api/notifications'); if(!d.ok) return;
+    NOTES=d.items||[];
+    const dot=$('#bellDot'); if(!dot) return;
+    if(d.unread>0){ dot.textContent=d.unread>99?'99+':String(d.unread); dot.classList.remove('hidden'); }
+    else dot.classList.add('hidden');
+    const pn=$('#notePanel'); if(pn && !pn.classList.contains('hidden')) renderNotes();
+  }catch(e){}
+}
+function renderNotes(){
+  const pn=$('#notePanel'); if(!pn) return;
+  const unread=NOTES.filter(n=>!n.read).length;
+  let h=`<div class="nhead"><span style="flex:1">通知</span>${unread?'<button class="btn ghost small" id="btnReadAll">全部已读</button>':''}</div>`;
+  if(!NOTES.length) h+='<div style="color:var(--muted);font-size:13px;padding:8px 10px">还没有通知。新集下载完成后会出现在这里。</div>';
+  h+=NOTES.slice(0,60).map(n=>`<div class="nitem ${n.read?'':'unread'}" data-id="${n.id}"><b>${esc(n.title||'')}</b>
+        <span>${esc(n.body||'')} · ${n.ts?new Date(n.ts*1000).toLocaleString():''}</span></div>`).join('');
+  pn.innerHTML=h;
+  pn.querySelectorAll('.nitem').forEach(el=>el.onclick=async()=>{
+    const id=el.dataset.id;
+    const r=await api('/api/notifications/read',{method:'POST',body:JSON.stringify({id:id})});
+    if(r.ok){ NOTES=r.items||NOTES; renderNotes(); const u=(NOTES.filter(n=>!n.read).length);
+      const dot=$('#bellDot'); if(dot){ if(u>0){dot.textContent=String(u);dot.classList.remove('hidden');} else dot.classList.add('hidden'); } }
+  });
+  const ra=pn.querySelector('#btnReadAll');
+  if(ra) ra.onclick=async()=>{ const r=await api('/api/notifications/read',{method:'POST',body:JSON.stringify({all:true})});
+    if(r.ok){ NOTES=r.items||NOTES; renderNotes(); const dot=$('#bellDot'); if(dot){dot.textContent='';dot.classList.add('hidden');} } };
+}
+$('#btnBell').onclick=async(e)=>{ e.stopPropagation(); const pn=$('#notePanel');
+  if(pn.classList.contains('hidden')){ await loadNotes(); renderNotes(); pn.classList.remove('hidden'); }
+  else pn.classList.add('hidden'); };
+document.addEventListener('click',(e)=>{ const pn=$('#notePanel');
+  if(pn && !pn.classList.contains('hidden') && !e.target.closest('#notePanel') && !e.target.closest('#btnBell')) pn.classList.add('hidden'); });
+setInterval(loadNotes, 60000);
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) loadNotes(); });
 async function loadState(){
   checkVersion();
   const d=await api('/api/state'); if(!d.ok) return; CFG=d.config;
+  loadNotes();
   const jfLink=document.getElementById('btnJfOpen');
   if(jfLink){
     if(d.jellyfin_web){ jfLink.href=d.jellyfin_web; jfLink.classList.remove('hidden'); }
@@ -600,6 +656,7 @@ async function loadSettings(){
   $('#s_bgm').value=(CFG.bangumi && CFG.bangumi.token && CFG.bangumi.token!=='***已配置***')?CFG.bangumi.token:'';
   const bb=(CFG.sources&&CFG.sources.bilibili)||{};
   $('#bilimsg').textContent = bb.has_cookies ? '✅ 已登录哔哩哔哩' : '未登录';
+  if($('#s_hook')) $('#s_hook').value=((CFG.notify||{}).webhook)||'';
   loadJfUsers();
   loadMounts();
   loadQuarters();
@@ -613,6 +670,12 @@ async function loadSettings(){
     } else { box.textContent=''; }
   })();
 }
+$('#btnNoteTest').onclick=async()=>{
+  await api('/api/config',{method:'POST',body:JSON.stringify({notify:{webhook:$('#s_hook').value.trim(), enabled:true}})});
+  const r=await api('/api/notifications/test',{method:'POST',body:'{}'});
+  $('#savemsg').textContent = r.ok? '✅ 已发送一条测试通知（看顶栏 🔔）' : ('❌ '+(r.error||''));
+  loadNotes();
+};
 $('#btnSaveSettings').onclick=async()=>{
   const p={meta_dir:$('#s_meta').value.trim(),public_base:$('#s_public').value.trim(),
     jellyfin:{url:$('#s_jf_url').value.trim(),user_id:$('#s_jf_uid').value.trim()}};
@@ -621,6 +684,7 @@ $('#btnSaveSettings').onclick=async()=>{
   const tm=$('#s_tmdb').value.trim(); if(tm) p.tmdb={api_key:tm};
   const om=$('#s_omdb').value.trim(); if(om) p.omdb={api_key:om};
   const bg=$('#s_bgm').value.trim(); if(bg) p.bangumi={token:bg};
+  if($('#s_hook')) p.notify={webhook:$('#s_hook').value.trim(), enabled:true};
   const r=await api('/api/config',{method:'POST',body:JSON.stringify(p)});
   $('#savemsg').textContent = r.ok?'✅ 已保存':'❌ 保存失败';
   if(r.ok){CFG=r.config;WORKS=[];}

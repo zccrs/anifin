@@ -413,6 +413,16 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                                               fid_info["fid"], fid_info.get("name", ""))
                             log(f"已收尾 {str(tk.get('title',''))[:50]} → {'strm ok' if dst else 'strm fail'}")
                             result["done"] += 1
+                            if dst:
+                                try:
+                                    import notify
+                                    notify.push(
+                                        f"{work.get('title') or ''} 第{tk.get('ep') or '?'}集 下载完成",
+                                        f"来源：{str(tk.get('title') or '')[:90]}",
+                                        kind="download",
+                                        extra={"work": work.get("id"), "ep": tk.get("ep")})
+                                except Exception:
+                                    pass
                             _record({"status": "done" if dst else "strm_fail",
                                      "title": tk.get("title", ""), "ep": tk.get("ep"),
                                      "work": tk.get("work"), "work_name": work.get("title", ""),
