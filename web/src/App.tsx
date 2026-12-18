@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { GlassButton, GlassTabs, GlassBadge } from './components/liquid-glass'
+import { GlassButton, GlassTabs, GlassBadge, GlassCard } from './components/liquid-glass'
 import { GlassSelect } from './components/liquid-glass/glass-select'
 import { GlassInput } from './components/liquid-glass/glass-input'
 import {
@@ -348,7 +348,7 @@ export default function App() {
   return (
     <div className="min-h-screen w-full">
       <GlassToaster />
-      <header className="fixed inset-x-0 top-0 z-40 flex items-center gap-2 px-3 py-2">
+      <header className="fixed inset-x-0 top-0 z-40 flex items-center gap-2 px-3 pb-2" style={{ paddingTop: 'calc(8px + env(safe-area-inset-top, 0px))' }}>
         <img src="/brand.png" alt="Anifin" className="size-8 rounded-full object-cover drop-shadow" />
         <div className="w-40">
           <GlassSelect
@@ -392,7 +392,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[1080px] px-4 pb-28 pt-16 md:px-6">
+      <main className={"mx-auto w-full max-w-[1080px] px-4 pb-32 md:px-6 " + (page === 'home' ? 'pt-0' : 'pt-[calc(64px+env(safe-area-inset-top,0px))]')}>
         {page === 'home' && (
           <>
             <div className="mb-3 flex justify-center">
@@ -405,7 +405,7 @@ export default function App() {
               />
             </div>
             {hero && (
-              <div className="relative mb-4 h-[58vh] max-h-[540px] w-full overflow-hidden rounded-3xl" onClick={() => openDetail(hero.id)}>
+              <div className="relative -mx-4 mb-4 h-[62vh] max-h-[580px] w-full overflow-hidden md:mx-0 md:rounded-3xl" style={{ height: 'calc(58vh + env(safe-area-inset-top, 0px))', maxHeight: '600px' }} onClick={() => openDetail(hero.id)}>
                 <img src={posterUrl(hero)} alt="" className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} />
                 <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.35) 55%, rgba(0,0,0,.78) 82%, var(--bg) 100%)' }} />
                 <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
@@ -631,15 +631,17 @@ export default function App() {
         )}
       </main>
 
-      <nav className="fixed inset-x-3 bottom-3 z-40 flex justify-center">
-        <GlassTabs
-          aria-label="主导航"
-          size="lg"
-          className="max-w-full [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-4"
-          value={tabs.some((t) => t.value === page) ? page : 'home'}
-          onValueChange={(v) => goPage(v)}
-          options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
-        />
+      <nav className="fixed inset-x-3 z-40 flex justify-center" style={{ bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
+        <GlassCard className="!rounded-full p-1" tint={0.22} blur={7}>
+          <GlassTabs
+            aria-label="主导航"
+            size="lg"
+            className="!bg-transparent max-w-full [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-4"
+            value={tabs.some((t) => t.value === page) ? page : 'home'}
+            onValueChange={(v) => goPage(v)}
+            options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
+          />
+        </GlassCard>
       </nav>
 
       <GlassDialog open={chOpen} onOpenChange={setChOpen}>

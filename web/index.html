@@ -3,9 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <meta name="lzcapp-navigation-bar-scheme" content="statusBarOnly" />
-    <meta name="lzcapp-state-bar-color" content="#0a0c12" />
-    <meta name="lzcapp-state-bar-color-dark" content="#0a0c12" />
+    <meta name="lzcapp-navigation-bar-scheme" content="hidden" />
+    <meta name="lzcapp-state-bar-scheme" content="sink" />
     <title>Anifin</title>
     <script>
       (function () {
@@ -13,31 +12,81 @@
           var saved = localStorage.getItem('anifin_theme');
           if (saved === 'light' || saved === 'dark') document.documentElement.setAttribute('data-theme', saved);
         } catch (e) {}
-        // 状态栏颜色跟随页面主题
-        function syncBar() {
+        var ua = navigator.userAgent || '';
+        var isIOS = /Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers);
+        var bridgePromise = null;
+        function reg(mh, name) {
+          return function () {
+            var args = Array.prototype.slice.call(arguments);
+            return new Promise(function (resolve) {
+              try {
+                window.lzcAppSdk_responseCallBackFuncDict = window.lzcAppSdk_responseCallBackFuncDict || {};
+                window.lzcAppSdk_responseCallBackFuncUniqueID = window.lzcAppSdk_responseCallBackFuncUniqueID || 1;
+                var id = 'lzc_' + (window.lzcAppSdk_responseCallBackFuncUniqueID++) + '_' + Date.now();
+                window.lzcAppSdk_responseCallBackFuncDict[id] = function (d) { resolve(d); };
+                var f = mh[name];
+                if (!f || typeof f.postMessage !== 'function') { resolve(undefined); return; }
+                f.postMessage({ funcUniqueID: id, params: args });
+              } catch (e) { resolve(undefined); }
+            });
+          };
+        }
+        function iosBridge() {
+          if (bridgePromise) return bridgePromise;
+          bridgePromise = new Promise(function (resolve) {
+            try {
+              var mh = window.webkit && window.webkit.messageHandlers;
+              if (!mh) { resolve(null); return; }
+              reg(mh, 'ScriptHandlers')().then(function (list) {
+                if (typeof list === 'string') { try { list = JSON.parse(list); } catch (e) { list = null; } }
+                var view = {};
+                if (list && typeof list === 'object') {
+                  Object.keys(list).forEach(function (k) { var fn = list[k]; if (fn) view[fn] = reg(mh, fn); });
+                }
+                resolve(view);
+              });
+            } catch (e) { resolve(null); }
+          });
+          return bridgePromise;
+        }
+        function callIOS(name) {
+          var args = Array.prototype.slice.call(arguments, 1);
+          return iosBridge().then(function (br) {
+            if (br && typeof br[name] === 'function') return br[name].apply(null, args);
+            var mh = window.webkit && window.webkit.messageHandlers;
+            if (mh && mh[name]) return reg(mh, name).apply(null, args);
+          }).catch(function () {});
+        }
+        function barStyle() {
+          var th = document.documentElement.getAttribute('data-theme') || 'dark';
+          return th === 'dark' ? 'white' : 'black';
+        }
+        function enterFull() {
           try {
-            var cs = getComputedStyle(document.body).backgroundColor;
-            var ms = document.querySelectorAll('meta[name="lzcapp-state-bar-color"],meta[name="lzcapp-state-bar-color-dark"]');
-            for (var i = 0; i < ms.length; i++) ms[i].setAttribute('content', cs || '#0a0c12');
+            if (isIOS) {
+              callIOS('SetFullScreen');
+              callIOS('SetStatusBarHidden', false);
+              callIOS('SetStatusBarStyle', barStyle());
+            } else {
+              if (window.android && typeof window.android.SetFullScreen === 'function') window.android.SetFullScreen();
+              if (window.lzc_tab && window.lzc_tab.SetControlViewVisibility) window.lzc_tab.SetControlViewVisibility(false);
+              if (window.LzcClientBridgeHarmony) { try { window.LzcClientBridgeHarmony.call('SetFullScreen', []); } catch (e) {} }
+            }
           } catch (e) {}
         }
-        setInterval(syncBar, 800);
-        // iOS：隐藏宿主自带关闭按钮（手机用左滑返回退出）
+        [150, 500, 1200, 2200, 3800, 6000].forEach(function (ms) { setTimeout(enterFull, ms); });
+        try {
+          new MutationObserver(function () {
+            if (isIOS) { callIOS('SetStatusBarStyle', barStyle()); }
+          }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+        } catch (e) {}
         function hideClose() {
           try {
             var mh = window.webkit && window.webkit.messageHandlers;
             if (mh && mh.SetCloseBtnShowStatus && mh.SetCloseBtnShowStatus.postMessage) mh.SetCloseBtnShowStatus.postMessage({ params: [false] });
           } catch (e) {}
         }
-        [200, 800, 2000, 4000].forEach(function (ms) { setTimeout(hideClose, ms); });
-        // Android：进入全屏并隐藏控制栏
-        function androidFull() {
-          try {
-            if (window.android && typeof window.android.SetFullScreen === 'function') window.android.SetFullScreen();
-            if (window.lzc_tab && window.lzc_tab.SetControlViewVisibility) window.lzc_tab.SetControlViewVisibility(false);
-          } catch (e) {}
-        }
-        if (!/Lazycat_103/.test(navigator.userAgent || '')) [150, 600, 1500, 3000].forEach(function (ms) { setTimeout(androidFull, ms); });
+        if (isIOS) [200, 800, 2000, 4000].forEach(function (ms) { setTimeout(hideClose, ms); });
       })();
     </script>
   </head>
