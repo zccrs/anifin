@@ -26,6 +26,7 @@ html[data-theme="dark"] {
 }
 
 html, body, #root { height: 100%; }
+html, body { overscroll-behavior-y: none; }
 html {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;

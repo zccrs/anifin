@@ -421,7 +421,32 @@ export default function App() {
   )
 
   return (
-    <div className="min-h-screen w-full overflow-x-clip">
+    <div
+      className="min-h-screen w-full overflow-x-clip"
+      onTouchStart={(e: Any) => {
+        if (e.touches.length !== 1 || (window.scrollY || 0) > 0) { pageTouch.current.dragging = false; return }
+        const t = e.touches[0]
+        pageTouch.current = { sx: t.clientX, sy: t.clientY, dragging: true, axis: '', moved: false }
+      }}
+      onTouchMove={(e: Any) => {
+        const h = pageTouch.current
+        if (!h.dragging) return
+        const t = e.touches[0]
+        const dx = t.clientX - h.sx, dy = t.clientY - h.sy
+        if (!h.axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) h.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+        if (h.axis === 'y' && dy > 0 && (window.scrollY || 0) <= 0) {
+          const v = Math.min(dy * 0.55, 160)
+          pagePullRef.current = v
+          setPagePull(v)
+        }
+      }}
+      onTouchEnd={() => {
+        pageTouch.current.dragging = false
+        pageTouch.current.axis = ''
+        if (pagePullRef.current > 0) { pagePullRef.current = 0; setPagePull(0) }
+      }}
+      onTouchCancel={() => { pageTouch.current.dragging = false; pageTouch.current.axis = ''; pagePullRef.current = 0; setPagePull(0) }}
+    >
       <GlassToaster />
       {newVer && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
@@ -509,7 +534,11 @@ export default function App() {
           <>
             {hero && (
               <div
-                className="relative left-1/2 mb-4 h-[calc(46vh+env(safe-area-inset-top,0px))] max-h-[400px] w-screen -translate-x-1/2 touch-pan-y overflow-hidden md:mb-6 md:max-h-[520px]"
+                className="relative left-1/2 mb-4 w-screen -translate-x-1/2 touch-pan-y overflow-hidden md:mb-6 [--heroH:min(46vh,400px)] md:[--heroH:520px]"
+                style={{
+                  height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px) + ' + pagePull.toFixed(1) + 'px)',
+                  transition: pagePull ? 'none' : 'height .5s cubic-bezier(.23,1,.32,1)',
+                }}
                 onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}
                 onTouchStart={(e: Any) => { if (e.touches.length !== 1) return; const t = e.touches[0]; heroTouch.current = { sx: t.clientX, sy: t.clientY, dragging: true, axis: '', moved: false } }}
                 onTouchMove={(e: Any) => {
@@ -519,7 +548,6 @@ export default function App() {
                   const dx = t.clientX - h.sx, dy = t.clientY - h.sy
                   if (!h.axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) h.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
                   if (h.axis === 'x') { h.moved = true; setHeroDx(dx) }
-                  else if (h.axis === 'y' && dy > 0 && (window.scrollY || 0) <= 0) { h.moved = true; setHeroPull(Math.min(dy * 0.55, 150)) }
                 }}
                 onTouchEnd={() => {
                   const h = heroTouch.current
@@ -531,7 +559,7 @@ export default function App() {
                     if (n > 1 && dx < -40) setHeroIdx((i) => (i + 1) % n)
                     else if (n > 1 && dx > 40) setHeroIdx((i) => (i - 1 + n) % n)
                     setHeroDx(0)
-                  } else if (h.axis === 'y') { setHeroPull(0) }
+                  }
                   h.axis = ''
                   setTimeout(() => { h.moved = false }, 260)
                 }}
@@ -550,18 +578,7 @@ export default function App() {
                       className="relative h-full w-full shrink-0 cursor-pointer"
                       onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } openDetail(h.id) }}
                     >
-                      <img
-                        src={posterUrl(h)}
-                        alt={h.title || ''}
-                        className="absolute inset-0 size-full object-cover will-change-transform"
-                        style={{
-                          objectPosition: 'center 22%',
-                          transform: 'translateY(' + (heroPull * 0.22).toFixed(1) + 'px) scale(' + (1 + heroPull / 480).toFixed(4) + ')',
-                          transformOrigin: 'center top',
-                          transition: heroPull ? 'none' : 'transform .5s cubic-bezier(.23,1,.32,1)',
-                        }}
-                        draggable={false}
-                      />
+                      <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
                       <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                       <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
                         <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{h.title}</h1>
@@ -808,16 +825,39 @@ export default function App() {
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <GlassCard className="!rounded-full p-1.5" tint={0.18} blur={5} optics={{ shadow: 0.5, shadowSoftness: 1.15, bendDepth: 1.25, saturation: 1.75, frostMix: 0.9 }}>
-          <GlassTabs
-            aria-label="主导航"
-            size="lg"
-            className="!bg-transparent max-w-full [&_[role=radio]]:!h-11 [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-6"
-            value={(page === 'detail' ? null : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
-            onValueChange={(v) => goPage(v)}
-            options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
-          />
-        </GlassCard>
+        <div
+          className="relative flex items-center gap-0.5 rounded-full p-1.5"
+          style={{
+            background: 'rgba(255,255,255,0.14)',
+            backdropFilter: 'blur(22px) saturate(190%)',
+            WebkitBackdropFilter: 'blur(22px) saturate(190%)',
+            border: '1px solid rgba(255,255,255,0.30)',
+            boxShadow: '0 14px 36px rgba(0,0,0,0.24), inset 0 1px 0 rgba(255,255,255,0.55), inset 0 -1px 0 rgba(255,255,255,0.14)',
+          }}
+        >
+          {tabs.map((t) => {
+            const sel = (page === 'detail' ? false : (tabs.some((x) => x.value === page) ? page : 'home')) === t.value
+            return (
+              <button
+                key={t.value}
+                aria-label={t.label}
+                aria-current={sel ? 'page' : undefined}
+                onClick={() => goPage(t.value)}
+                className={'relative inline-flex h-11 items-center justify-center gap-1 rounded-full px-2 text-[11px] font-semibold transition-colors duration-200 ' + (sel ? 'text-[#1d1d1f] dark:text-white' : 'text-[color:var(--text-3)]')}
+              >
+                {sel && (
+                  <span
+                    aria-hidden
+                    className="absolute inset-0 -z-0 rounded-full bg-white/75 dark:bg-white/[0.16]"
+                    style={{ boxShadow: '0 2px 10px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.7)', transition: 'all .25s cubic-bezier(.23,1,.32,1)' }}
+                  />
+                )}
+                <span className="relative z-10 flex [&_svg]:size-6">{t.icon}</span>
+                <span className="relative z-10">{t.label}</span>
+              </button>
+            )
+          })}
+        </div>
       </div>
 
       <GlassDialog open={chOpen} onOpenChange={setChOpen}>
