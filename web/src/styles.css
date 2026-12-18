@@ -111,3 +111,18 @@ html[data-theme="dark"] .gbtn {
 .gbtn:active { transform: scale(0.96); }
 .gbtn option { color: #161d2b; background: #ffffff; }
 html[data-theme="dark"] .gbtn option { color: #eef2fa; background: #151a28; }
+
+
+/* 底部悬浮玻璃胶囊：真实像素 backdrop-filter 玻璃；浅色白雾玻璃，深色中性暗玻璃，避免高饱和海报串色发脏 */
+.dockglass {
+  background: rgba(255, 255, 255, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 -1px 0 rgba(0, 0, 0, 0.04);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+}
+html[data-theme="dark"] .dockglass {
+  background: rgba(18, 20, 28, 0.46);
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}

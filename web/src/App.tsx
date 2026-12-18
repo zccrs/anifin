@@ -819,16 +819,7 @@ export default function App() {
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <div
-          className="relative flex items-center gap-0.5 rounded-full p-1.5"
-          style={{
-            background: 'rgba(255,255,255,0.14)',
-            backdropFilter: 'blur(22px) saturate(190%)',
-            WebkitBackdropFilter: 'blur(22px) saturate(190%)',
-            border: '1px solid rgba(255,255,255,0.30)',
-            boxShadow: '0 14px 36px rgba(0,0,0,0.24), inset 0 1px 0 rgba(255,255,255,0.55), inset 0 -1px 0 rgba(255,255,255,0.14)',
-          }}
-        >
+        <div className="dockglass relative flex items-center gap-0.5 rounded-full p-1.5">
           {tabs.map((t) => {
             const sel = (page === 'detail' ? false : (tabs.some((x) => x.value === page) ? page : 'home')) === t.value
             return (
@@ -842,8 +833,8 @@ export default function App() {
                 {sel && (
                   <span
                     aria-hidden
-                    className="absolute inset-0 -z-0 rounded-full bg-white/75 dark:bg-white/[0.16]"
-                    style={{ boxShadow: '0 2px 10px rgba(0,0,0,0.12), inset 0 1px 0 rgba(255,255,255,0.7)', transition: 'all .25s cubic-bezier(.23,1,.32,1)' }}
+                    className="absolute inset-0 -z-0 rounded-full bg-white/90 dark:bg-white/[0.18]"
+                    style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.14), inset 0 1px 0 rgba(255,255,255,0.65)', transition: 'all .25s cubic-bezier(.23,1,.32,1)' }}
                   />
                 )}
                 <span className="relative z-10 flex [&_svg]:size-6">{t.icon}</span>
