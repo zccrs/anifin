@@ -2,7 +2,7 @@
 """追番管家 —— 单文件 HTTP 服务（标准库 + p115client）
 路由：/ 界面；/api/* 配置与操作；/v/115/<fid>/<name> 取流代理
 """
-import json, os, secrets, sys, threading, time, urllib.parse
+import json, os, re, secrets, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -38,6 +38,21 @@ def log(msg):
     LOGS.append(line)
     del LOGS[:-200]
     print(line, flush=True)
+
+
+def _apply_poster_cache(w):
+    """内置目录/无目录作品：封面缓存在 /data/posters/<id>.(jpg|png)，标记可用"""
+    if not isinstance(w, dict) or w.get("has_poster"):
+        return w
+    wid = str(w.get("id") or "")
+    if not re.match(r"^[0-9a-fA-F]{6,24}$", wid):
+        return w
+    for ext in (".jpg", ".png", ".webp"):
+        if os.path.isfile(f"/data/posters/{wid}{ext}"):
+            w["has_poster"] = True
+            w["poster_cache"] = True
+            break
+    return w
 
 
 def mask(cfg):
@@ -149,6 +164,15 @@ class H(BaseHTTPRequestHandler):
                 fp = os.path.join(HERE, "static", "icon.png")
                 if os.path.exists(fp):
                     return self._send(200, open(fp, "rb").read(), "image/png")
+            if path == "/api/poster":
+                wid = (q.get("id") or [""])[0]
+                if not re.match(r"^[0-9a-fA-F]{6,24}$", wid or ""):
+                    return self._send(404, {"ok": False, "error": "bad id"})
+                for ext, ct in ((".jpg", "image/jpeg"), (".png", "image/png"), (".webp", "image/webp")):
+                    fp = f"/data/posters/{wid}{ext}"
+                    if os.path.isfile(fp):
+                        return self._send(200, open(fp, "rb").read(), ct)
+                return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/version":
                 try:
                     _fp = os.path.join(HERE, "static", "index.html")
@@ -179,6 +203,8 @@ class H(BaseHTTPRequestHandler):
                           "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
                           "poster": w.get("poster_name", ""),
                           "path": w.get("path", ""), "local": w.get("local", True)} for w in works]
+                for _w in light:
+                    _apply_poster_cache(_w)
                 return self._send(200, {"ok": True, "works": light, "scanning": scanning,
                                         "meta_dir": cfg.get("meta_dir")})
             if path == "/api/work":
@@ -208,6 +234,7 @@ class H(BaseHTTPRequestHandler):
                             w["actors"] = [{"name": c["name"], "role": c.get("role") or ""}
                                            for c in info.get("cast", [])]
                 w.setdefault("poster", w.get("poster_name") or "")
+                _apply_poster_cache(w)
                 return self._send(200, {"ok": True, "work": w})
             if path == "/api/img":
                 cfg = C.load()

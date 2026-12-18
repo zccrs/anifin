@@ -498,7 +498,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218g';
+const BUILD='20261218h';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   checkVersion();
@@ -617,7 +617,7 @@ function renderChips(){
   });
 }
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-function posterUrl(w){ return '/api/img?path='+encodeURIComponent(w.path+'/'+(w.poster||'poster.jpg')); }
+function posterUrl(w){ if(w.poster_cache) return '/api/poster?id='+encodeURIComponent(w.id); return '/api/img?path='+encodeURIComponent(w.path+'/'+(w.poster||'poster.jpg')); }
 function renderGrid(){
   const list=WORKS.filter(w=>LIB==='ALL'||w.library===LIB);
   const g=$('#grid'); g.innerHTML='';
