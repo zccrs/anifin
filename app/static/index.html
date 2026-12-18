@@ -594,7 +594,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218u';
+const BUILD='20261218v';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -868,7 +868,8 @@ function renderGrid(){
       if(img){ bg.style.background=''; bg.style.backgroundImage='url("'+img+'")'; }
       else { bg.style.backgroundImage=''; bg.style.background='linear-gradient(135deg,color-mix(in srgb,var(--pri) 45%,transparent),color-mix(in srgb,var(--pri2) 45%,transparent))'; }
       $('#heroTitle').textContent=w.title||'';
-      $('#heroMeta').innerHTML=(w.rating?'<span class="badge-rating">★ '+esc(w.rating)+'</span>':'')+(w.year?'<span style="color:rgba(255,255,255,.85);font-size:12.5px;text-shadow:0 1px 6px rgba(0,0,0,.6)">'+esc(w.year)+'</span>':'');
+      const rv=parseFloat(w.rating||'0')||0;
+      $('#heroMeta').innerHTML=(rv>0?'<span class="badge-rating">★ '+esc(w.rating)+'</span>':'')+(w.year?'<span style="color:rgba(255,255,255,.85);font-size:12.5px;text-shadow:0 1px 6px rgba(0,0,0,.6)">'+esc(w.year)+'</span>':'');
       hero.onclick=()=>openDetail(w.id);
       if(dots) Array.from(dots.children).forEach((d,idx)=>d.classList.toggle('on',idx===hi));
     };
