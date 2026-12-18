@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218R';
+const BUILD='20261218S';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -916,9 +916,12 @@ function renderGrid(){
     const ph=w.has_poster
       ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
       : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
-    c.innerHTML=`<div class="poster">${ph}<span class="cnt">${w.episodes||0} 集</span>
-      ${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
-      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.year||'')} · ${w.episodes||0} 集${w.quality&&w.quality.length?' · '+esc(w.quality[0]):''}</div></div>`;
+    const _ep=parseInt(w.episodes||0,10)||0, _rv1=parseFloat(w.rating||'0')||0;
+    const _sub1=[esc(w.year||'')]; if(_ep) _sub1.push(_ep+' 集');
+    if(w.quality&&w.quality.length) _sub1.push(esc(w.quality[0]));
+    c.innerHTML=`<div class="poster">${ph}${_ep?`<span class="cnt">${_ep} 集</span>`:''}
+      ${_rv1>0?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
+      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${_sub1.filter(Boolean).join(' · ')}</div></div>`;
     c.dataset.plot=w.plot||'';
     c.onclick=()=>openDetail(w.id);
     c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
@@ -1130,8 +1133,10 @@ async function loadFollow(){
       ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
       : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
     const sibs=siblingsOf(w.id).filter(x=>!ids.has(String(x.id)));
-    c.innerHTML=`<div class="poster">${ph}<span class="cnt">${w.episodes||0} 集</span>${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
-      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.library||'')} · ${esc(w.year||'')} · ${w.episodes||0} 集</div>
+    const _ep2=parseInt(w.episodes||0,10)||0, _rv2=parseFloat(w.rating||'0')||0;
+    const _sub2=[esc(w.library||''),esc(w.year||'')]; if(_ep2) _sub2.push(_ep2+' 集');
+    c.innerHTML=`<div class="poster">${ph}${_ep2?`<span class="cnt">${_ep2} 集</span>`:''}${_rv2>0?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
+      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${_sub2.filter(Boolean).join(' · ')}</div>
       ${sibs.length?`<button class="btn ghost small" data-hist="1" style="margin-top:6px;padding:4px 8px;font-size:11px">＋ 历史季度(${sibs.length})</button>`:''}</div>`;
     c.dataset.plot=w.plot||'';
     c.onclick=()=>openDetail(w.id);
