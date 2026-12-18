@@ -567,7 +567,7 @@ function setTheme(t){ document.documentElement.setAttribute('data-theme',t); loc
 setTheme(localStorage.getItem('ca-theme') || (matchMedia('(prefers-color-scheme: light)').matches?'light':'dark'));
 $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');
 
-function go(page){ if(window.closeNav) closeNav(); Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
+function go(page){ if(window.closeNav) closeNav(); Q.page=page; document.body.classList.toggle('onhome', page==='home'); $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
   $$('#botNav button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
   ['home','detail','follow','downloads','storage','settings','logs','help','about'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
   if(page==='storage') loadStorageTree();
@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218B';
+const BUILD='20261218C';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
