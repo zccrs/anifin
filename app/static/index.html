@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218y';
+const BUILD='20261218A';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1465,6 +1465,23 @@ html.mob .botnav{display:flex;position:fixed;left:12px;right:12px;bottom:calc(10
   box-shadow:0 12px 34px rgba(0,0,0,.30), inset 0 1px 0 rgba(255,255,255,.22)}
 html.mob .botnav button{border-radius:20px;padding:7px 4px;transition:background .18s}
 html.mob .botnav button.on{background:rgba(255,255,255,.20)}
+</style>
+<style>
+/* ===== 海报底部渐变过渡到页面背景 + 文本上移（v3） ===== */
+.hero .mask{background:linear-gradient(180deg,rgba(0,0,0,0) 26%,rgba(0,0,0,.35) 52%,rgba(0,0,0,.70) 72%,rgba(0,0,0,.80) 86%,color-mix(in srgb,var(--bg) 72%,transparent) 95%,var(--bg) 100%)!important}
+.hero{margin-bottom:0!important}
+.hero .inner{padding:16px 20px 70px}
+html.mob .hero .inner{padding:12px 14px 70px}
+body.onhome #pg-home > .row:first-of-type{margin-top:14px}
+</style>
+<style>
+/* ===== 首页 hero：标题+评分 底部居中，指示器底部居中（senplayer 风） ===== */
+.hero .inner{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;text-align:center;padding:16px 20px 80px}
+html.mob .hero .inner{padding:12px 14px 76px}
+.hero h1{width:100%;text-align:center;margin:0 0 6px}
+.hero .meta{justify-content:center;width:100%}
+.hero-dots{left:0;right:0;bottom:22px;justify-content:center;align-items:center}
+html.mob .hero-dots{left:0;right:0;bottom:20px}
 </style>
 </body>
 </html>
