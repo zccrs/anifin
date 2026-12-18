@@ -33,7 +33,12 @@ html {
 }
 body {
   margin: 0;
-  background: var(--ground);
+  background:
+    radial-gradient(62% 40% at 10% 0%, rgba(0, 113, 227, 0.13), transparent 62%),
+    radial-gradient(52% 36% at 94% 18%, rgba(255, 55, 95, 0.10), transparent 64%),
+    radial-gradient(70% 46% at 50% 104%, rgba(120, 84, 255, 0.11), transparent 66%),
+    var(--ground);
+  background-attachment: fixed;
   color: #161d2b;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
     "PingFang SC", "Helvetica Neue", system-ui, sans-serif;
@@ -43,6 +48,14 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 html[data-theme="dark"] body { color: #e8ecf5; }
+html[data-theme="dark"] body {
+  background:
+    radial-gradient(62% 40% at 10% 0%, rgba(0, 113, 227, 0.22), transparent 62%),
+    radial-gradient(52% 36% at 94% 18%, rgba(255, 55, 95, 0.14), transparent 64%),
+    radial-gradient(70% 46% at 50% 104%, rgba(120, 84, 255, 0.18), transparent 66%),
+    #07090d;
+  background-attachment: fixed;
+}
 
 /* 滚动条：细、低对比 */
 ::-webkit-scrollbar { width: 6px; height: 6px; }

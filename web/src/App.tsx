@@ -807,7 +807,7 @@ export default function App() {
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <GlassCard className="!rounded-full p-1.5" tint={0.22} blur={8} optics={{ shadow: 0.6, shadowSoftness: 1.1 }}>
+        <GlassCard className="!rounded-full p-1.5" live tint={0.18} blur={5} optics={{ shadow: 0.5, shadowSoftness: 1.15, bendDepth: 1.25, saturation: 1.75, frostMix: 0.9 }}>
           <GlassTabs
             aria-label="主导航"
             size="lg"
