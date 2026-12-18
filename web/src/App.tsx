@@ -481,7 +481,7 @@ export default function App() {
           <button className="gbtn inline-flex size-11 shrink-0 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="搜索" onClick={() => { setSearchQ(''); setSearchOpen(true) }}>
             {I.search}
           </button>
-          <span className="relative inline-flex items-center">
+          <span className="relative inline-flex items-center" style={{ display: page === 'home' ? 'inline-flex' : 'none' }}>
             <select
               aria-label="季度"
               value={quarter}
@@ -501,14 +501,14 @@ export default function App() {
             </button>
             {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
               <button
-                className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]"
+                className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:!size-[17px]"
                 aria-label="打开 Jellyfin"
                 onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}
               >
                 {I.jf}
               </button>
             ) : null}
-            <button className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="切换主题" onClick={toggleTheme}>
+            <button className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:!size-[19px]" aria-label="切换主题" onClick={toggleTheme}>
               {I.theme}
             </button>
           </div>
@@ -598,7 +598,7 @@ export default function App() {
                     >
                       <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
                       <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
-                      <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
+                      <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-2 px-4 text-center">
                         <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{h.title}</h1>
                         <div className="flex items-center gap-2">
                           {parseFloat(h.rating) > 0 && <span className="text-xs font-medium tabular-nums text-white/90">{'★ ' + h.rating}</span>}
@@ -608,9 +608,9 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-                <div className="absolute inset-x-0 bottom-4 flex justify-center gap-1.5">
+                <div className="absolute inset-x-0 bottom-1 flex justify-center gap-1.5">
                   {heroPool.map((_, i) => (
-                    <button key={i} aria-label={'第 ' + (i + 1) + ' 张'} className="flex h-11 w-7 items-center justify-center" onClick={(e) => { e.stopPropagation(); setHeroDx(0); setHeroIdx(i) }}>
+                    <button key={i} aria-label={'第 ' + (i + 1) + ' 张'} className="flex h-9 w-7 items-center justify-center" onClick={(e) => { e.stopPropagation(); setHeroDx(0); setHeroIdx(i) }}>
                       <span className="block h-2 rounded-full transition-all" style={{ width: i === heroIdx ? 18 : 8, background: i === heroIdx ? '#fff' : 'rgba(255,255,255,.45)' }} />
                     </button>
                   ))}
@@ -644,7 +644,7 @@ export default function App() {
             <Btn size="sm" onClick={() => goPage('home')}>← 媒体库</Btn>
           </div>
           <div className="grid gap-4 md:grid-cols-[220px_1fr]">
-            <Panel className="mx-auto w-[128px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
+            <Panel className="mx-auto w-[168px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
               <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
                 {cur.has_poster ? <img src={posterUrl(cur)} alt={cur.title || ''} className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-3xl font-bold opacity-50">{(cur.title || '?').slice(0, 1)}</div>}
               </div>
@@ -703,6 +703,9 @@ export default function App() {
                     })
                   })}
                 </div>
+                {!(cur.seasons || []).some((s: Any) => ((s.episodes || s.eps || []) as Any[]).length > 0) && (
+                  <div className="px-1 py-3 text-xs text-[color:var(--text-3)]">暂无剧集信息</div>
+                )}
               </Panel>
             </div>
           </div>
@@ -712,7 +715,7 @@ export default function App() {
         {page === 'follow' && (
           <div>
             <h2 className="mb-3 text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
-            {follow.length === 0 && <Panel className="p-6 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
+            {follow.length === 0 && <Panel className="flex min-h-[240px] flex-col items-center justify-center gap-2 p-8 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
               {follow.map((f) => {
                 const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }

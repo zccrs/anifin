@@ -96,16 +96,16 @@ html[data-theme="dark"] body {
 /* 顶栏玻璃控件：真实像素 backdrop-filter 玻璃（blur + 提饱和 + 高光描边/内阴影），避免 WebGL 快照玻璃对照片失真 */
 .gbtn {
   color: var(--fg, #161d2b);
-  background: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.62);
   border: 0.5px solid rgba(255, 255, 255, 0.75);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 0 rgba(0, 0, 0, 0.05);
-  -webkit-backdrop-filter: blur(18px) saturate(180%);
-  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
 }
 html[data-theme="dark"] .gbtn {
   color: #eef2fa;
-  background: rgba(255, 255, 255, 0.13);
-  border: 0.5px solid rgba(255, 255, 255, 0.28);
+  background: rgba(24, 26, 34, 0.38);
+  border: 0.5px solid rgba(255, 255, 255, 0.24);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.36), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
 }
 .gbtn:active { transform: scale(0.96); }
@@ -118,11 +118,11 @@ html[data-theme="dark"] .gbtn option { color: #eef2fa; background: #151a28; }
   background: rgba(255, 255, 255, 0.58);
   border: 0.5px solid rgba(255, 255, 255, 0.72);
   box-shadow: 0 14px 38px rgba(0, 0, 0, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 -1px 0 rgba(0, 0, 0, 0.04);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
-  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(125%);
+  backdrop-filter: blur(20px) saturate(125%);
 }
 html[data-theme="dark"] .dockglass {
-  background: rgba(18, 20, 28, 0.46);
+  background: rgba(18, 20, 28, 0.62);
   border: 0.5px solid rgba(255, 255, 255, 0.20);
   box-shadow: 0 16px 42px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
