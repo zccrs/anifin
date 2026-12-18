@@ -619,7 +619,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219N';
+const BUILD='20261219O';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -2261,6 +2261,23 @@ html[data-theme="dark"] .tabs button.on{background:linear-gradient(180deg,rgba(2
 html:not(.mob) body.onhome .tabs button.on{background:rgba(255,255,255,.24)!important;color:#fff!important}
 html:not(.mob) body.onhome .tabs button{color:rgba(255,255,255,.86)}
 html.mob .tabs button svg{width:18px;height:18px}
+</style>
+<style>
+/* 手机端一行三张小卡（更紧凑） */
+html.mob .grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+html.mob .card{border-radius:11px}
+html.mob .card .poster{border-radius:11px 11px 0 0}
+html.mob .card .cnt{font-size:9.5px;padding:0 4px;left:5px;top:5px;border-radius:5px}
+html.mob .card .badge-rating{font-size:9.5px;padding:0 4px;right:5px;top:5px}
+html.mob .card .r{top:5px;right:5px}
+html.mob .card .info{padding:6px 7px 8px}
+html.mob .card .t{font-size:11.5px}
+html.mob .card .s{font-size:9.5px;margin-top:1px}
+html.mob .follow-cta, html.mob .card .hist-btn{font-size:10px!important;padding:3px 6px!important;margin-top:4px!important}
+html.mob .hscroll{gap:9px}
+html.mob .hcard{flex:0 0 104px}
+html.mob .hcard .ttl{font-size:11px;margin-top:4px}
+html.mob .hcard .sub{font-size:10px}
 </style>
 </body>
 </html>
