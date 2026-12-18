@@ -380,13 +380,13 @@ export default function App() {
             onValueChange={(v) => setQuarter(v)}
             options={quarters.map((q) => ({ value: q, label: q.replace('年-', '年 ') }))}
             placeholder="季度"
-            className="!w-full [&>label]:hidden [&_button]:!h-11 [&_button]:!px-3 [&_button]:!text-[13px]"
+            className="!w-full [&>label]:hidden [&_button]:!h-11 [&_button]:!px-3 [&_button]:!text-[13px] [&_button_svg]:!size-[18px]"
           />
         </div>
         <div className="ml-auto flex items-center gap-1">
           <GlassPopover>
-            <GlassPopoverTrigger className="!h-9 !w-9 !px-0" aria-label="通知">
-              <span className="relative">{I.bell}{unread > 0 && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-red-500" />}</span>
+            <GlassPopoverTrigger className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]" aria-label="通知">
+              <span className="relative flex items-center justify-center">{I.bell}{unread > 0 && <span className="absolute -right-1 -top-1 size-2 rounded-full bg-red-500" />}</span>
             </GlassPopoverTrigger>
             <GlassPopoverContent over="edge" side="bottom" align="end">
               <GlassPopoverTitle>通知</GlassPopoverTitle>
@@ -408,14 +408,14 @@ export default function App() {
             </GlassPopoverContent>
           </GlassPopover>
           {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
-            <GlassButton size="sm" className="!h-11 !w-11 !px-0" aria-label="打开 Jellyfin" onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}>{I.jf}</GlassButton>
+            <GlassButton size="sm" className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]" aria-label="打开 Jellyfin" onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}>{I.jf}</GlassButton>
           ) : null}
-          <GlassButton size="sm" className="!h-11 !w-11 !px-0" aria-label="切换主题" onClick={toggleTheme}>{I.theme}</GlassButton>
+          <GlassButton size="sm" className="!h-11 !w-11 !px-0 [&_svg]:!size-[18px]" aria-label="切换主题" onClick={toggleTheme}>{I.theme}</GlassButton>
         </div>
         </div>
       </header>
 
-      <main className={"mx-auto w-full max-w-[1080px] px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'pt-0' : 'pt-[calc(68px+env(safe-area-inset-top,0px))]')}>
+      <main className={"mx-auto w-full max-w-[1080px] overflow-x-clip px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'pt-0' : 'pt-[calc(68px+env(safe-area-inset-top,0px))]')}>
         {page === 'detail' && !cur && (
           <div className="flex flex-col gap-3" aria-busy="true">
             <div className="h-9 w-24 rounded-full bg-current/10" />
@@ -435,7 +435,7 @@ export default function App() {
               />
             </div>
             {hero && (
-              <div className="relative -mx-4 mb-4 h-[62vh] max-h-[580px] w-full overflow-hidden md:mx-0 md:rounded-[26px]" style={{ height: 'calc(46vh + env(safe-area-inset-top, 0px))', maxHeight: '400px' }} onClick={() => openDetail(hero.id)} onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}>
+              <div className="relative -mx-4 mb-4 overflow-hidden md:mx-0 md:rounded-[26px]" style={{ height: 'calc(46vh + env(safe-area-inset-top, 0px))', maxHeight: '400px' }} onClick={() => openDetail(hero.id)} onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}>
                 <img src={posterUrl(hero)} alt="" className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} />
                 <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                 <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
