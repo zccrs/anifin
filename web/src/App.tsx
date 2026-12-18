@@ -278,7 +278,9 @@ export default function App() {
   useEffect(() => { setHeroIdx(0) }, [quarter])
   const [heroPaused, setHeroPaused] = useState(false)
   const [heroDx, setHeroDx] = useState(0)
-  const [heroPull, setHeroPull] = useState(0)
+  const [pagePull, setPagePull] = useState(0)
+  const pagePullRef = useRef(0)
+  const pageTouch = useRef<Any>({ sx: 0, sy: 0, dragging: false, axis: '', moved: false })
   const heroTouch = useRef<Any>({ sx: 0, sy: 0, dragging: false, axis: '', moved: false })
   useEffect(() => {
     if (heroPool.length < 2) return
@@ -405,9 +407,9 @@ export default function App() {
   const hero = heroPool[heroIdx] || null
 
   const CardMenu = ({ w }: { w: Any }) => (
-    <div onClick={(e) => e.stopPropagation()} className="absolute right-1 top-1 z-10">
+    <div onClick={(e) => e.stopPropagation()} className="absolute right-0.5 top-0.5 z-10">
       <GlassDropdownMenu>
-        <GlassDropdownMenuTrigger className="!h-10 !w-10 !px-0" aria-label="更多操作"><svg viewBox="0 0 24 24" className="size-5" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></GlassDropdownMenuTrigger>
+        <GlassDropdownMenuTrigger className="!h-6 !w-6 !min-h-0 !min-w-0 !px-0 [&_svg]:!size-3.5" aria-label="更多操作"><svg viewBox="0 0 24 24" className="size-3.5" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></GlassDropdownMenuTrigger>
         <GlassDropdownMenuContent>
           <GlassDropdownMenuItem onSelect={() => openDetail(w.id)}>查看详情</GlassDropdownMenuItem>
           <GlassDropdownMenuItem onSelect={() => openChannel(w)}>开始追番…</GlassDropdownMenuItem>
@@ -418,7 +420,32 @@ export default function App() {
   )
 
   return (
-    <div className="min-h-screen w-full">
+    <div
+      className="min-h-screen w-full overflow-x-clip"
+      onTouchStart={(e: Any) => {
+        if (e.touches.length !== 1 || (window.scrollY || 0) > 0) { pageTouch.current.dragging = false; return }
+        const t = e.touches[0]
+        pageTouch.current = { sx: t.clientX, sy: t.clientY, dragging: true, axis: '', moved: false }
+      }}
+      onTouchMove={(e: Any) => {
+        const h = pageTouch.current
+        if (!h.dragging) return
+        const t = e.touches[0]
+        const dx = t.clientX - h.sx, dy = t.clientY - h.sy
+        if (!h.axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) h.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+        if (h.axis === 'y' && dy > 0 && (window.scrollY || 0) <= 0) {
+          const v = Math.min(dy * 0.5, 160)
+          pagePullRef.current = v
+          setPagePull(v)
+        }
+      }}
+      onTouchEnd={() => {
+        pageTouch.current.dragging = false
+        pageTouch.current.axis = ''
+        if (pagePullRef.current > 0) { pagePullRef.current = 0; setPagePull(0) }
+      }}
+      onTouchCancel={() => { pageTouch.current.dragging = false; pageTouch.current.axis = ''; pagePullRef.current = 0; setPagePull(0) }}
+    >
       <GlassToaster />
       {newVer && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
@@ -492,7 +519,10 @@ export default function App() {
         )}
       </header>
 
-      <main className={"mx-auto w-full overflow-x-clip px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'max-w-[1600px] pt-0' : 'max-w-[1080px] pt-[calc(68px+env(safe-area-inset-top,0px))]')}>
+      <main
+        className={"mx-auto w-full overflow-x-clip px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'max-w-[1600px] pt-0' : 'max-w-[1080px] pt-[calc(68px+env(safe-area-inset-top,0px))]')}
+        style={pagePull > 0 ? { transform: 'translateY(' + (pagePull * 0.35).toFixed(1) + 'px) scale(' + (1 + pagePull / 700).toFixed(4) + ')', transformOrigin: 'center top', transition: 'none' } : { transform: 'translateY(0) scale(1)', transformOrigin: 'center top', transition: 'transform .5s cubic-bezier(.23,1,.32,1)' }}
+      >
         {page === 'detail' && !cur && (
           <div className="flex flex-col gap-3" aria-busy="true">
             <div className="h-9 w-24 rounded-full bg-current/10" />
@@ -502,19 +532,9 @@ export default function App() {
         )}
         {page === 'home' && (
           <>
-            <div className="mb-3 flex justify-center">
-              <GlassSearch
-                label="搜索媒体库"
-                placeholder="搜索番剧、季度…"
-                layers={searchLayers as Any}
-                className="w-full max-w-xl"
-                onAction={(item: Any, layer: Any) => { if (layer.value === 'library') openDetail(item.value); else setQuarter(item.value) }}
-              />
-            </div>
             {hero && (
               <div
                 className="relative left-1/2 mb-4 h-[calc(46vh+env(safe-area-inset-top,0px))] max-h-[400px] w-screen -translate-x-1/2 touch-pan-y overflow-hidden md:mb-6 md:max-h-[520px]"
-                onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } openDetail(hero.id) }}
                 onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}
                 onTouchStart={(e: Any) => { if (e.touches.length !== 1) return; const t = e.touches[0]; heroTouch.current = { sx: t.clientX, sy: t.clientY, dragging: true, axis: '', moved: false } }}
                 onTouchMove={(e: Any) => {
@@ -524,7 +544,6 @@ export default function App() {
                   const dx = t.clientX - h.sx, dy = t.clientY - h.sy
                   if (!h.axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) h.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
                   if (h.axis === 'x') { h.moved = true; setHeroDx(dx) }
-                  else if (h.axis === 'y' && dy > 0 && (window.scrollY || 0) <= 0) { h.moved = true; setHeroPull(Math.min(dy * 0.55, 140)) }
                 }}
                 onTouchEnd={() => {
                   const h = heroTouch.current
@@ -536,41 +555,55 @@ export default function App() {
                     if (n > 1 && dx < -40) setHeroIdx((i) => (i + 1) % n)
                     else if (n > 1 && dx > 40) setHeroIdx((i) => (i - 1 + n) % n)
                     setHeroDx(0)
-                  } else if (h.axis === 'y') { setHeroPull(0) }
+                  }
                   h.axis = ''
                   setTimeout(() => { h.moved = false }, 260)
                 }}
-                onTouchCancel={() => { const h = heroTouch.current; h.dragging = false; h.axis = ''; setHeroDx(0); setHeroPull(0); setTimeout(() => { h.moved = false }, 260) }}
+                onTouchCancel={() => { const h = heroTouch.current; h.dragging = false; h.axis = ''; setHeroDx(0); setTimeout(() => { h.moved = false }, 260) }}
               >
-                <img
-                  src={posterUrl(hero)}
-                  alt={hero.title || ''}
-                  className="absolute inset-0 size-full object-cover will-change-transform"
+                <div
+                  className="flex h-full w-full will-change-transform"
                   style={{
-                    objectPosition: 'center 22%',
-                    transform: 'translate(' + (heroDx * 0.28).toFixed(1) + 'px,' + (heroPull * 0.22).toFixed(1) + 'px) scale(' + (1 + heroPull / 620).toFixed(4) + ')',
-                    transition: heroDx || heroPull ? 'none' : 'transform .5s cubic-bezier(.23,1,.32,1)',
-                    transformOrigin: 'center top',
+                    transform: 'translateX(calc(' + (-heroIdx * 100) + '% + ' + heroDx.toFixed(1) + 'px))',
+                    transition: heroDx ? 'none' : 'transform .55s cubic-bezier(.22,.8,.2,1)',
                   }}
-                  draggable={false}
-                />
-                <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
-                <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
-                  <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{hero.title}</h1>
-                  <div className="flex items-center gap-2">
-                    {parseFloat(hero.rating) > 0 && <span className="text-xs font-medium tabular-nums text-white/90">{'★ ' + hero.rating}</span>}
-                    <span className="text-xs text-white/90 drop-shadow">{hero.year}</span>
-                  </div>
+                >
+                  {heroPool.map((h, i) => (
+                    <div
+                      key={h.id + '-' + i}
+                      className="relative h-full w-full shrink-0 cursor-pointer"
+                      onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } openDetail(h.id) }}
+                    >
+                      <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
+                      <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
+                      <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
+                        <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{h.title}</h1>
+                        <div className="flex items-center gap-2">
+                          {parseFloat(h.rating) > 0 && <span className="text-xs font-medium tabular-nums text-white/90">{'★ ' + h.rating}</span>}
+                          <span className="text-xs text-white/90 drop-shadow">{h.year}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
                 <div className="absolute inset-x-0 bottom-4 flex justify-center gap-1.5">
                   {heroPool.map((_, i) => (
-                    <button key={i} aria-label={'第 ' + (i + 1) + ' 张'} className="flex h-11 w-7 items-center justify-center" onClick={(e) => { e.stopPropagation(); setHeroDx(0); setHeroPull(0); setHeroIdx(i) }}>
+                    <button key={i} aria-label={'第 ' + (i + 1) + ' 张'} className="flex h-11 w-7 items-center justify-center" onClick={(e) => { e.stopPropagation(); setHeroDx(0); setHeroIdx(i) }}>
                       <span className="block h-2 rounded-full transition-all" style={{ width: i === heroIdx ? 18 : 8, background: i === heroIdx ? '#fff' : 'rgba(255,255,255,.45)' }} />
                     </button>
                   ))}
                 </div>
               </div>
             )}
+            <div className="mb-3 flex justify-center">
+              <GlassSearch
+                label="搜索媒体库"
+                placeholder="搜索番剧、季度…"
+                layers={searchLayers as Any}
+                className="w-full max-w-xl"
+                onAction={(item: Any, layer: Any) => { if (layer.value === 'library') openDetail(item.value); else setQuarter(item.value) }}
+              />
+            </div>
             {list.length === 0 && (
               <Panel className="p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
             )}
@@ -787,19 +820,25 @@ export default function App() {
         )}
       </main>
 
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30" style={{ height: 'calc(132px + env(safe-area-inset-bottom, 0px))', background: 'linear-gradient(to top, var(--ground) 26%, color-mix(in srgb, var(--ground) 72%, transparent) 62%, transparent)' }} />
-      <nav className="fixed inset-x-3 z-40 flex justify-center px-2" style={{ bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <GlassCard className="!rounded-full p-1.5" tint={0.5} blur={10} optics={{ shadow: 0.45, shadowSoftness: 1.15 }}>
-          <GlassTabs
-            aria-label="主导航"
-            size="lg"
-            className="!bg-transparent max-w-full [&_[role=radio]]:!h-11 [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-6"
-            value={(page === 'detail' ? null : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
-            onValueChange={(v) => goPage(v)}
-            options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
-          />
+      <div className="fixed inset-x-0 bottom-0 z-40">
+        <GlassCard
+          className="!rounded-t-[26px] !rounded-b-none !border-x-0 !border-b-0 px-2 pt-1.5"
+          tint={0.3}
+          blur={11}
+          optics={{ shadow: 0.5, shadowSoftness: 1.2 }}
+        >
+          <div className="mx-auto flex max-w-[560px] justify-center" style={{ paddingBottom: 'calc(8px + env(safe-area-inset-bottom, 0px))' }}>
+            <GlassTabs
+              aria-label="主导航"
+              size="lg"
+              className="!bg-transparent max-w-full [&_[role=radio]]:!h-11 [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-6"
+              value={(page === 'detail' ? null : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
+              onValueChange={(v) => goPage(v)}
+              options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
+            />
+          </div>
         </GlassCard>
-      </nav>
+      </div>
 
       <GlassDialog open={chOpen} onOpenChange={setChOpen}>
         <GlassDialogContent>
