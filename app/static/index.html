@@ -596,7 +596,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218s';
+const BUILD='20261218t';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -999,6 +999,31 @@ $('#dMetaRefresh').onclick=async()=>{
 };
 $('#btnBack').onclick=()=>go('home');
 
+function franchiseKey(w){
+  let t=String((w&&w.title)||'').trim();
+  let k=t.split(/[\s～：:（(·\-]/)[0]||t;
+  k=k.replace(/第[0-9一二三四五六七八九十]+[季期].*$/,'').trim();
+  return k;
+}
+function siblingsOf(wid){
+  const w=(WORKS||[]).find(x=>String(x.id)===String(wid)); if(!w) return [];
+  const k=franchiseKey(w); if(!k) return [];
+  return (WORKS||[]).filter(x=>String(x.id)!==String(wid) && franchiseKey(x)===k)
+    .sort((a,b)=>parseInt(a.year||'0',10)-parseInt(b.year||'0',10));
+}
+async function addHistoryFlow(w){
+  const have=new Set(((CFG&&CFG.follow)||[]).map(f=>String(f.id)));
+  const sib=siblingsOf(w.id).filter(x=>!have.has(String(x.id)));
+  if(!sib.length){ alert('没有可追加的历史季度'); return; }
+  if(!confirm('追加下载这些历史季度（视频 + 元数据）？\n\n'+sib.map(x=>'· '+(x.title||'')+(x.year?' ('+x.year+')':'')).join('\n'))) return;
+  const ch=(((CFG&&CFG.follow)||[]).find(f=>String(f.id)===String(w.id))||{}).channels || ['mikan'];
+  for(const h of sib){
+    await api('/api/follow/start',{method:'POST',body:JSON.stringify({id:h.id,name:h.title,channels:ch})});
+  }
+  await api('/api/meta/refresh_batch',{method:'POST',body:JSON.stringify({ids:sib.map(x=>x.id)})});
+  alert('已追加 '+sib.length+' 个历史季度，将自动下载视频与元数据');
+  loadFollow();
+}
 async function openChannel(id,name){
   const ex=((CFG&&CFG.follow)||[]).find(x=>String(x.id)===String(id));
   CH={workId:id,workName:name,selected:(ex&&ex.channels)?ex.channels.slice():[]};
@@ -1015,13 +1040,32 @@ async function openChannel(id,name){
     if(checked && !CH.selected.includes(c.id)) CH.selected.push(c.id);
     body.appendChild(el);
   });
+  CH.hist=siblingsOf(id).filter(x=>!(((CFG&&CFG.follow)||[]).some(f=>String(f.id)===String(x.id))));
+  if(CH.hist.length){
+    const box=document.createElement('div'); box.className='field'; box.style.marginTop='10px';
+    box.innerHTML=`<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;line-height:1.5">
+      <input type="checkbox" id="chHist" style="width:auto;margin-top:3px"/>
+      <span><b>同时下载历史季度</b> <span class="tag">${CH.hist.length} 部</span>
+      <div class="hint" style="margin-top:4px">${esc(CH.hist.map(h=>(h.title||'')+(h.year?' ('+h.year+')':'')).join('、'))}</div></span></label>`;
+    body.appendChild(box);
+  } else { CH.hist=[]; }
   $('#chModal').classList.remove('hidden');
 }
 $('#chClose').onclick=()=>$('#chModal').classList.add('hidden');
 $('#chOk').onclick=async()=>{
   if(!CH.selected.length){ alert('请至少选择一个渠道'); return; }
+  const histBox=$('#chHist'), withHist=!!(histBox && histBox.checked && CH.hist && CH.hist.length);
   const r=await api('/api/follow/start',{method:'POST',body:JSON.stringify({id:CH.workId,name:CH.workName,channels:CH.selected})});
-  if(r.ok){ $('#chModal').classList.add('hidden'); await loadFollow(); alert('已开始追番：'+CH.workName+'\n渠道：'+CH.selected.join(', ')); }
+  if(r.ok){
+    if(withHist){
+      for(const h of CH.hist){
+        await api('/api/follow/start',{method:'POST',body:JSON.stringify({id:h.id,name:h.title,channels:CH.selected})});
+      }
+      await api('/api/meta/refresh_batch',{method:'POST',body:JSON.stringify({ids:CH.hist.map(h=>h.id)})});
+    }
+    $('#chModal').classList.add('hidden'); await loadFollow();
+    alert('已开始追番：'+CH.workName+'\n渠道：'+CH.selected.join(', ')+(withHist?('\n同时追加历史季度 '+CH.hist.length+' 部（视频+元数据）'):''));
+  }
   else alert('失败：'+(r.error||''));
 };
 async function loadFollow(){
@@ -1041,12 +1085,17 @@ async function loadFollow(){
     const ph = w.has_poster
       ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
       : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
+    const sibs=siblingsOf(w.id).filter(x=>!ids.has(String(x.id)));
     c.innerHTML=`<div class="poster">${ph}<span class="cnt">${w.episodes||0} 集</span>${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
-      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.library||'')} · ${esc(w.year||'')} · ${w.episodes||0} 集</div></div>`;
+      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.library||'')} · ${esc(w.year||'')} · ${w.episodes||0} 集</div>
+      ${sibs.length?`<button class="btn ghost small" data-hist="1" style="margin-top:6px;padding:4px 8px;font-size:11px">＋ 历史季度(${sibs.length})</button>`:''}</div>`;
     c.dataset.plot=w.plot||'';
     c.onclick=()=>openDetail(w.id);
+    const hb=c.querySelector('[data-hist]');
+    if(hb) hb.onclick=(e)=>{ e.stopPropagation(); addHistoryFlow(w); };
     c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
       {t:'查看详情', f:()=>openDetail(w.id)},
+      ...(sibs.length?[{t:'追加历史季度…', f:()=>addHistoryFlow(w)}]:[]),
       {t:'移除追番', f:async()=>{ await api('/api/follow/remove',{method:'POST',body:JSON.stringify({id:w.id})}); loadFollow(); }}]); };
     g.appendChild(c);
   });
