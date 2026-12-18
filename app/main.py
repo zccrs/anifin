@@ -239,7 +239,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, **STATE.get("season", {})})
             if path == "/api/version":
                 try:
-                    _fp = os.path.join(HERE, "static", "index.html")
+                    # 以实际服务的 React 入口页为准（含带 hash 的资源名），旧版 static/index.html 只在 /legacy 用
+                    _fp = os.path.join(HERE, "static_web", "index.html")
+                    if not os.path.exists(_fp):
+                        _fp = os.path.join(HERE, "static", "index.html")
                     _st = os.stat(_fp)
                     _v = f"{_st.st_size}-{int(_st.st_mtime)}"
                 except Exception:

@@ -193,7 +193,8 @@ export default function App() {
 
   useEffect(() => {
     const check = async () => {
-      const d = await api('/api/version')
+      let d: Any = null
+      try { const r = await fetch('/api/version', { cache: 'no-store' }); d = await r.json() } catch (e) { return }
       if (!d || !d.ok || !d.v) return
       if (!verRef.current) { verRef.current = d.v; return }
       if (d.v !== verRef.current) setNewVer(true)
