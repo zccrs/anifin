@@ -616,7 +616,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261219C';
+const BUILD='20261219D';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1786,67 +1786,112 @@ html.mob.nolg .botnav{
 </style>
 <script>
 (function(){
-  function lzcFullScreen(){
-    try{
-      var ua = navigator.userAgent || '';
-      if(window.LzcClientBridgeHarmony){
-        try{ window.LzcClientBridgeHarmony.call('SetFullScreen', []); }catch(e){}
-        try{ if(typeof window.LzcClientBridgeHarmony.SetFullScreen === 'function') window.LzcClientBridgeHarmony.SetFullScreen(); }catch(e){}
-      }
-      if(window.android && typeof window.android.SetFullScreen === 'function'){
-        try{ window.android.SetFullScreen(); }catch(e){}
-      }
-      if(window.lzc_tab && typeof window.lzc_tab.SetControlViewVisibility === 'function'){
-        try{ window.lzc_tab.SetControlViewVisibility(false); }catch(e){}
-      }
-      if(window.webkit && window.webkit.messageHandlers){
-        var h = window.webkit.messageHandlers.SetFullScreen;
-        if(h && typeof h.postMessage === 'function'){
-          var id = 'lzc_full_' + Date.now();
-          window.lzcAppSdk_responseCallBackFuncDict = window.lzcAppSdk_responseCallBackFuncDict || {};
-          window.lzcAppSdk_responseCallBackFuncDict[id] = function(){};
-          try{ h.postMessage({ funcUniqueID: id, params: [] }); }catch(e){ try{ h.postMessage({ params: [] }); }catch(e2){} }
+  var bridgePromise = null;
+  function mkReg(mh){
+    return function(name){
+      return function(){
+        var args = Array.prototype.slice.call(arguments);
+        return new Promise(function(resolve){
+          try{
+            window.lzcAppSdk_responseCallBackFuncDict = window.lzcAppSdk_responseCallBackFuncDict || {};
+            window.lzcAppSdk_responseCallBackFuncUniqueID = window.lzcAppSdk_responseCallBackFuncUniqueID || 1;
+            var id = 'lzc_' + (window.lzcAppSdk_responseCallBackFuncUniqueID++) + '_' + Date.now();
+            window.lzcAppSdk_responseCallBackFuncDict[id] = function(d){ resolve(d); };
+            var f = mh[name];
+            if(!f || typeof f.postMessage !== 'function'){ resolve(undefined); return; }
+            f.postMessage({ funcUniqueID: id, params: args });
+          }catch(e){ resolve(undefined); }
+        });
+      };
+    };
+  }
+  function getIosBridge(){
+    if(bridgePromise) return bridgePromise;
+    bridgePromise = (function(){
+      return new Promise(function(resolve){
+        try{
+          var mh = window.webkit && window.webkit.messageHandlers;
+          if(!mh){ resolve(null); return; }
+          var reg = mkReg(mh);
+          reg('ScriptHandlers')().then(function(list){
+            if(typeof list === 'string'){ try{ list = JSON.parse(list); }catch(e){ list = null; } }
+            var view = {};
+            if(list && typeof list === 'object'){
+              Object.keys(list).forEach(function(k){ var fn = list[k]; if(fn) view[fn] = reg(fn); });
+            }
+            resolve(view);
+          });
+        }catch(e){ resolve(null); }
+      });
+    })();
+    return bridgePromise;
+  }
+  function callNative(method, args){
+    args = args || [];
+    return new Promise(function(resolve){
+      try{
+        if(window.android && typeof window.android[method] === 'function'){
+          window.android[method].apply(window.android, args); resolve(true); return;
         }
-      }
-    }catch(e){}
+      }catch(e){}
+      try{
+        if(window.LzcClientBridgeHarmony && typeof window.LzcClientBridgeHarmony.call === 'function'){
+          window.LzcClientBridgeHarmony.call(method, args); resolve(true); return;
+        }
+      }catch(e){}
+      try{
+        var mh = window.webkit && window.webkit.messageHandlers;
+        if(mh){
+          if(mh[method] && typeof mh[method].postMessage === 'function'){
+            mkReg(mh)(method).apply(null, args).then(function(){ resolve(true); });
+            return;
+          }
+          getIosBridge().then(function(br){
+            if(br && typeof br[method] === 'function'){
+              br[method].apply(null, args).then(function(){ resolve(true); });
+            } else { resolve(false); }
+          });
+          return;
+        }
+      }catch(e){}
+      resolve(false);
+    });
   }
-  function lzcCloseWindow(){
-    try{
-      if(window.android && typeof window.android.CloseWindow === 'function'){ window.android.CloseWindow(); return true; }
-      if(window.LzcClientBridgeHarmony){
-        try{ window.LzcClientBridgeHarmony.call('CloseWindow', []); return true; }catch(e){}
-      }
-      if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.CloseWindow){
-        var h = window.webkit.messageHandlers.CloseWindow;
-        var id = 'lzc_close_' + Date.now();
-        window.lzcAppSdk_responseCallBackFuncDict = window.lzcAppSdk_responseCallBackFuncDict || {};
-        window.lzcAppSdk_responseCallBackFuncDict[id] = function(){};
-        try{ h.postMessage({ funcUniqueID: id, params: [] }); return true; }catch(e){ try{ h.postMessage({ params: [] }); return true; }catch(e2){} }
-      }
-    }catch(e){}
-    try{ window.close(); }catch(e){}
-    return false;
-  }
-  window.__lzcCloseWindow = lzcCloseWindow;
-  (function(){
+  window.__lzcCallNative = callNative;
+  window.__lzcFullScreen = function(){
+    return callNative('SetFullScreen', []).then(function(ok){
+      try{ if(window.lzc_tab && window.lzc_tab.SetControlViewVisibility) window.lzc_tab.SetControlViewVisibility(false); }catch(e){}
+      return ok;
+    });
+  };
+  window.__lzcCloseWindow = function(){
+    return callNative('CloseWindow', []).then(function(ok){
+      if(!ok){ try{ window.close(); }catch(e){} }
+      return ok;
+    });
+  };
+  [150, 500, 1200, 2200, 3800, 6000].forEach(function(ms){
+    setTimeout(function(){ window.__lzcFullScreen(); }, ms);
+  });
+  function setupExit(){
     var ua = navigator.userAgent || '';
     var inClient = !!(window.android || (window.webkit && window.webkit.messageHandlers) || window.LzcClientBridgeHarmony || /Lazycat|LazyCat|Lazycat_Client/i.test(ua));
-    if(inClient){
-      document.documentElement.classList.add('inclient');
-      var b = document.getElementById('btnExit');
-      if(b){
-        b.classList.remove('hidden');
+    if(!inClient) return;
+    document.documentElement.classList.add('inclient');
+    var b = document.getElementById('btnExit');
+    if(b){
+      b.classList.remove('hidden');
+      if(!b.__bound){
+        b.__bound = true;
         b.addEventListener('click', function(){
-          if(confirm('退出 Anifin 应用？')) lzcCloseWindow();
+          if(confirm('退出 Anifin 应用？')) window.__lzcCloseWindow();
         });
       }
     }
-  })();
-  window.__lzcFullScreen = lzcFullScreen;
-  try{ lzcFullScreen(); }catch(e){}
-  setTimeout(lzcFullScreen, 500);
-  setTimeout(lzcFullScreen, 1500);
-  setTimeout(lzcFullScreen, 3000);
+  }
+  if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', setupExit);
+  else setupExit();
+  setTimeout(setupExit, 800);
 })();
 </script>
 <style>
