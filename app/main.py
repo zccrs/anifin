@@ -211,6 +211,7 @@ class H(BaseHTTPRequestHandler):
                           "updated": w.get("updated", 0), "quality": w.get("quality", []),
                           "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),
                           "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
+                          "last_ep": w.get("last_ep"),
                           "poster": w.get("poster_name", ""),
                           "path": w.get("path", ""), "local": w.get("local", True)} for w in works]
                 for _w in light:

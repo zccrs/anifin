@@ -143,6 +143,14 @@ def _scan_work(root, rel, episode_detail=False):
             pass
         seasons.append({"season": num, "episodes": episodes})
     seasons.sort(key=lambda s: s["season"])
+    last_ep = None
+    for _s in reversed(seasons):
+        _eps = _s.get("episodes") or []
+        if _eps:
+            _e = _eps[-1]
+            last_ep = {"season": _s.get("season"), "ep": _e.get("ep"),
+                       "name": _e.get("name", ""), "aired": _e.get("aired", "")}
+            break
 
     wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
     return {
@@ -156,6 +164,7 @@ def _scan_work(root, rel, episode_detail=False):
         "updated": latest,
         "has_poster": bool(_poster_name(root)), "poster_name": _poster_name(root),
         "has_fanart": os.path.exists(os.path.join(root, "fanart.jpg")),
+        "last_ep": last_ep,
     }
 
 

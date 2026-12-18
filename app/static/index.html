@@ -57,7 +57,10 @@ html[data-theme="light"] .hero .mask{background:linear-gradient(90deg,#fff 8%,rg
 .hero .inner{position:relative;padding:34px 34px 30px;max-width:720px}
 .hero h1{margin:0 0 8px;font-size:30px;line-height:1.2;letter-spacing:.3px}
 .hero .meta{color:var(--muted);font-size:13px;margin-bottom:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.hero .plot{color:color-mix(in srgb,var(--fg) 85%,transparent);font-size:13px;line-height:1.8;max-width:640px;margin-bottom:18px}
+.hero .plot{color:color-mix(in srgb,var(--fg) 85%,transparent);font-size:13px;line-height:1.8;max-width:640px;margin-bottom:18px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;height:3.6em}
+.hero h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hero .meta{height:1.6em;overflow:hidden;white-space:nowrap}
 .badge-rating{display:inline-flex;align-items:center;gap:4px;background:linear-gradient(135deg,#ffb020,#ff7a00);color:#1a1300;font-weight:700;border-radius:8px;padding:1px 8px;font-size:12px}
 .btn{border:none;border-radius:10px;padding:9px 18px;font-size:13px;cursor:pointer;font-weight:600}
 .btn.pri{background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff}
@@ -177,6 +180,36 @@ pre.log{background:var(--bg2);border:1px solid var(--line);border-radius:10px;pa
 .navmask{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:65}
 .pbar{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
 .pbar>i{display:block;height:100%;background:linear-gradient(90deg,var(--pri),var(--pri2))}
+.botnav{display:none}
+html.mob .botnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:60;justify-content:space-around;
+  background:color-mix(in srgb,var(--bg) 84%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border-top:1px solid var(--line);padding:4px 2px calc(6px + env(safe-area-inset-bottom))}
+.botnav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:2px;border:none;background:transparent;
+  color:var(--muted);font-size:11px;padding:6px 0;cursor:pointer}
+.botnav button.on{color:var(--pri)}
+.botnav button b{font-size:18px;font-weight:400;line-height:1.1}
+html.mob main{padding-bottom:92px}
+.hscroll{display:flex;gap:12px;overflow-x:auto;padding:2px 2px 8px;scrollbar-width:none}
+.hscroll::-webkit-scrollbar{display:none}
+.hcard{flex:0 0 132px;cursor:pointer;display:flex;flex-direction:column}
+.hcard .poster{position:relative;width:100%;aspect-ratio:2/3;border-radius:12px;overflow:hidden;background:var(--card2)}
+.hcard .poster img{width:100%;height:100%;object-fit:cover;display:block}
+.hcard .poster .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--pri) 65%,#1b2236),color-mix(in srgb,var(--pri2) 65%,#1b2236))}
+.hcard .ttl{font-size:12.5px;font-weight:600;margin-top:6px;line-height:1.35;height:1.35em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hcard .sub{font-size:11px;color:var(--muted);line-height:1.4;height:1.4em;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hcard .cnt{position:absolute;left:6px;top:6px;background:rgba(0,0,0,.55);color:#fff;border-radius:6px;font-size:10.5px;padding:1px 6px}
+.hcard .badge-rating{position:absolute;right:6px;top:6px;font-size:11px;padding:0 6px}
+html.mob .hcard{flex:0 0 124px}
+.upcard{flex:0 0 132px;cursor:pointer}
+.upcard .poster{position:relative;aspect-ratio:2/3;border-radius:12px;overflow:hidden;background:var(--card2)}
+.upcard .poster img{width:100%;height:100%;object-fit:cover;display:block}
+.upcard .poster .ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:#fff;text-align:center;padding:8px;
+  background:linear-gradient(135deg,color-mix(in srgb,var(--pri) 65%,#1b2236),color-mix(in srgb,var(--pri2) 65%,#1b2236))}
+.upcard .ttl{font-size:12.5px;font-weight:600;margin-top:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.upcard .sub{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px}
+.upcard .badge-rating{position:absolute;top:6px;right:6px;font-size:11px;padding:0 6px}
+html.mob .upcard{flex:0 0 124px}
 .updbar{position:fixed;left:50%;transform:translateX(-50%);top:8px;z-index:99;background:linear-gradient(135deg,var(--pri),var(--pri2));color:#fff;border-radius:999px;padding:8px 16px;font-size:13px;box-shadow:var(--shadow);cursor:pointer;white-space:nowrap}
 .tabs button[data-p="home"]::before{content:"📺 "}
 .tabs button[data-p="follow"]::before{content:"⭐ "}
@@ -239,6 +272,13 @@ html.mob .mbody{padding:14px 14px}
   <button class="iconbtn" id="btnReloadLibrary" title="刷新媒体库">⟳</button>
 </div>
 <div class="navmask hidden" id="navMask"></div>
+<nav class="botnav" id="botNav">
+  <button data-p="home"><b>🏠</b>首页</button>
+  <button data-p="follow"><b>⭐</b>追番</button>
+  <button data-p="downloads"><b>⬇️</b>下载</button>
+  <button data-p="storage"><b>🗂</b>存储</button>
+  <button data-p="settings"><b>⚙️</b>设置</button>
+</nav>
 <main>
   <section id="pg-home">
     <div class="hero hidden" id="hero">
@@ -255,8 +295,8 @@ html.mob .mbody{padding:14px 14px}
       </div>
       <div class="hero-dots" id="heroDots"></div>
     </div>
-    <div class="chips" id="libChips"></div>
-    <div class="grid" id="grid"></div>
+    <div class="chips" id="qChips"></div>
+    <div id="qSections"></div>
     <div id="gridHint" style="color:var(--muted);font-size:12px;margin-top:10px"></div>
   </section>
 
@@ -494,6 +534,7 @@ setTheme(localStorage.getItem('ca-theme') || (matchMedia('(prefers-color-scheme:
 $('#btnTheme').onclick=()=>setTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark');
 
 function go(page){ if(window.closeNav) closeNav(); Q.page=page; $$('.top .tabs button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
+  $$('#botNav button').forEach(b=>b.classList.toggle('on',b.dataset.p===page));
   ['home','detail','follow','downloads','storage','settings','logs','help','about'].forEach(p=>$('#pg-'+p).classList.toggle('hidden',p!==page));
   if(page==='storage') loadStorageTree();
   if(page==='follow') loadFollow();
@@ -502,6 +543,7 @@ function go(page){ if(window.closeNav) closeNav(); Q.page=page; $$('.top .tabs b
   if(page==='logs') loadState();
 }
 $$('.top .tabs button').forEach(b=>b.onclick=()=>{ closeNav(); go(b.dataset.p); });
+$$('#botNav button').forEach(b=>b.onclick=()=>go(b.dataset.p));
 function openNav(){ $('#tabsNav').classList.add('open'); $('#navMask').classList.remove('hidden'); }
 function closeNav(){ $('#tabsNav').classList.remove('open'); $('#navMask').classList.add('hidden'); }
 $('#btnMenu').onclick=()=>{ $('#tabsNav').classList.contains('open') ? closeNav() : openNav(); };
@@ -526,7 +568,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218l';
+const BUILD='20261218m';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 async function loadState(){
   checkVersion();
@@ -690,24 +732,49 @@ async function loadLibrary(force){
   $('#gridHint').textContent='加载中…';
   const d=await api('/api/library'+(force?'?force=1':''));
   if(!d.ok) return;
-  WORKS=d.works||[]; renderChips(); renderGrid();
+  WORKS=d.works||[];
+  await loadQuartersChips(); if(!QUARTER) QUARTER=QUARTERS[0]||'';
+  renderChips(); renderGrid();
   $('#gridHint').textContent = d.scanning ? '⏳ 正在后台扫描元数据…' : ('共 '+WORKS.length+' 部作品');
   if(d.scanning) setTimeout(()=>loadLibrary(false), 3000);
 }
 $('#btnReloadLibrary').onclick=()=>loadLibrary(true);
+let QUARTERS=[], QUARTER='';
+function _qkey(n){ const m=/^(\d{4})年-(冬季番|春季番|夏季番|秋季番)$/.exec(n||''); if(!m) return 0;
+  return parseInt(m[1],10)*10+({冬季番:1,春季番:2,夏季番:3,秋季番:4}[m[2]]||0); }
+async function loadQuartersChips(){
+  try{ const d=await api('/api/quarters'); if(d.ok){ QUARTERS=(d.quarters||[]).map(q=>q.name).filter(Boolean); QUARTERS.sort((a,b)=>_qkey(b)-_qkey(a)); } }catch(e){}
+}
 function renderChips(){
-  const libs=[...new Set(WORKS.map(w=>w.library))].filter(Boolean);
-  const el=$('#libChips'); el.innerHTML='';
-  [['ALL','全部'],...libs.map(l=>[l,l])].forEach(([k,t])=>{
-    const b=document.createElement('button'); b.className='chip'+(LIB===k?' on':''); b.textContent=t;
-    b.onclick=()=>{LIB=k;renderChips();renderGrid();}; el.appendChild(b);
+  const el=$('#qChips'); if(!el) return; el.innerHTML='';
+  if(!QUARTER) QUARTER=QUARTERS[0]||'';
+  QUARTERS.forEach(q=>{
+    const b=document.createElement('button'); b.className='chip'+(QUARTER===q?' on':'');
+    b.textContent=q.replace('年-','年 ');
+    b.onclick=()=>{ QUARTER=q; renderChips(); renderGrid(); };
+    el.appendChild(b);
   });
 }
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function posterUrl(w){ if(w.poster_cache) return '/api/poster?id='+encodeURIComponent(w.id); return '/api/img?path='+encodeURIComponent(w.path+'/'+(w.poster||'poster.jpg')); }
+function hcard(w){
+  const el=document.createElement('div'); el.className='hcard';
+  const ph=w.has_poster?`<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
+    :`<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b></div>`;
+  el.innerHTML=`<div class="poster">${ph}
+    <span class="cnt">${w.episodes||0}</span>
+    ${w.rating?`<span class="badge-rating">★ ${esc(w.rating)}</span>`:''}</div>
+    <div class="ttl">${esc(w.title)}</div>
+    <div class="sub">${esc(w.year||'')}${w.episodes?' · '+w.episodes+' 集':''}</div>`;
+  el.dataset.plot=w.plot||'';
+  el.onclick=()=>openDetail(w.id);
+  el.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
+    {t:'查看详情',f:()=>openDetail(w.id)},
+    {t:'开始追番…',f:()=>openChannel(w.id,w.title)}]); };
+  return el;
+}
 function renderGrid(){
-  const list=WORKS.filter(w=>LIB==='ALL'||w.library===LIB);
-  const g=$('#grid'); g.innerHTML='';
+  const list=WORKS;
   const hero=$('#hero');
   const pool=list.filter(w=>w.has_fanart).concat(list.filter(w=>!w.has_fanart&&w.has_poster)).slice(0,8);
   if(pool.length){
@@ -730,7 +797,7 @@ function renderGrid(){
     };
     if(dots){
       dots.innerHTML='';
-      pool.forEach((_,idx)=>{ const d=document.createElement('i'); d.title='切换'; d.onclick=(e)=>{ e.stopPropagation(); show(idx); }; dots.appendChild(d); });
+      pool.forEach((_,idx)=>{ const d=document.createElement('i'); d.onclick=(e)=>{ e.stopPropagation(); show(idx); }; dots.appendChild(d); });
       dots.style.display = pool.length>1 ? '' : 'none';
     }
     show(0);
@@ -740,21 +807,33 @@ function renderGrid(){
     hero.ontouchend=(e)=>{ if(hero._tx==null) return; const t=e.changedTouches&&e.changedTouches[0];
       if(t){ const dx=t.clientX-hero._tx; if(Math.abs(dx)>40) show(hi+(dx<0?1:-1)); } hero._tx=null; };
   } else { hero.classList.add('hidden'); }
-  list.forEach(w=>{
-    const c=document.createElement('div'); c.className='card';
-    const ph = w.has_poster
-      ? `<img loading="lazy" src="${posterUrl(w)}" onerror="this.style.display='none'"/>`
-      : `<div class="ph"><b>${esc((w.title||'?').slice(0,1))}</b><span>${esc((w.title||'').slice(0,18))}</span></div>`;
-    c.innerHTML=`<div class="poster">${ph}
-      ${w.rating?`<span class="badge-rating r">★ ${esc(w.rating)}</span>`:''}</div>
-      <div class="info"><div class="t">${esc(w.title)}</div><div class="s">${esc(w.year||'')} · ${w.episodes||0} 集${w.quality&&w.quality.length?' · '+esc(w.quality[0]):''}${w.local===false?' · 目录':''}</div></div>`;
-    c.dataset.plot=w.plot||'';
-    c.onclick=()=>openDetail(w.id);
-    c.oncontextmenu=(e)=>{ e.preventDefault(); showCtx(e.clientX,e.clientY,[
-      {t:'查看详情',f:()=>openDetail(w.id)},
-      {t:'开始追番…',f:()=>openChannel(w.id,w.title)}]); };
-    g.appendChild(c);
+
+  const box=$('#qSections'); if(!box) return;
+  box.innerHTML='';
+  const sec=(title, works)=>{
+    if(!works.length) return;
+    const h=document.createElement('h2'); h.className='sec';
+    h.innerHTML=`${esc(title)} <span class="tag">${works.length}</span>`;
+    box.appendChild(h);
+    const row=document.createElement('div'); row.className='hscroll';
+    works.forEach(w=>row.appendChild(hcard(w)));
+    box.appendChild(row);
+  };
+  // 新番点播：只显示当前选中的季度
+  if(QUARTER){
+    const qw=list.filter(w=>w.library==='新番点播' && String(w.path||'').indexOf('新番点播/'+QUARTER+'/')===0)
+                 .slice().sort((a,b)=>(b.updated||0)-(a.updated||0));
+    sec('新番点播 · '+QUARTER, qw);
+  }
+  ['动漫','电影','电视剧'].forEach(lib=>{
+    const ws=list.filter(w=>w.library===lib).slice()
+      .sort((a,b)=>String(b.year||'').localeCompare(String(a.year||'')));
+    sec(lib, ws);
   });
+  const known=new Set(['新番点播','动漫','电影','电视剧']);
+  [...new Set(list.map(w=>w.library))].filter(x=>x&&!known.has(x))
+    .forEach(lib=>sec(lib, list.filter(w=>w.library===lib)));
+  const gh=$('#gridHint'); if(gh && !gh.textContent.startsWith('⏳')) gh.textContent='共 '+WORKS.length+' 部作品';
 }
 function showCtx(x,y,items){ const c=$('#ctx'); c.innerHTML='';
   items.forEach(it=>{const b=document.createElement('button');b.textContent=it.t;b.onclick=()=>{hideCtx();it.f();};c.appendChild(b);});
