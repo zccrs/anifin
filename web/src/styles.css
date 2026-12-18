@@ -15,11 +15,13 @@
   --surface: #ffffff;     /* 内容面板 */
   --hairline: rgba(0, 0, 0, 0.07);
   --accent: #0071e3;      /* 唯一强调色（Apple 蓝，白字 4.7:1） */
+  --text-3: #6e6e73;      /* 语义次级文字色（light 4.5:1+） */
   --heat: #ff9f0a;        /* 暖橙（评分等热信息） */
 }
 html[data-theme="dark"] {
   --ground: #07090d;
   --surface: #151a28;
+  --text-3: #8b95ab;
   --hairline: rgba(255, 255, 255, 0.09);
 }
 
@@ -67,8 +69,11 @@ html[data-theme="dark"] body { color: #e8ecf5; }
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  /* 玻璃 canvas 降级为实底，避免减少透明偏好下仍绘制折射 */
+  [data-glass-host] canvas, [data-glass-popup] canvas { display: none !important; }
+  [data-glass-host] { background: var(--surface) !important; }
 }
 @media (prefers-contrast: more) {
-  :root { --hairline: rgba(0, 0, 0, 0.35); }
-  html[data-theme="dark"] { --hairline: rgba(255, 255, 255, 0.4); }
+  :root { --hairline: rgba(0, 0, 0, 0.35); --text-3: #3a3a3c; }
+  html[data-theme="dark"] { --hairline: rgba(255, 255, 255, 0.4); --text-3: #c7ccd8; }
 }

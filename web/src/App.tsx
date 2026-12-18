@@ -26,18 +26,18 @@ async function api(path: string, opt?: Any): Promise<Any> {
 const post = (path: string, body: Any) => api(path, { method: 'POST', body: JSON.stringify(body || {}) })
 
 const I = {
-  bell: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>,
-  theme: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.6 6.6 0 0 0 11 11z" /></svg>,
-  refresh: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4" /><path d="M21 3v6h-6" /></svg>,
-  jf: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M11.1 4.1a1.05 1.05 0 0 1 1.8 0l7.6 13.6a1.05 1.05 0 0 1-.9 1.56H4.4a1.05 1.05 0 0 1-.9-1.56z" /><path d="M12 11.1 14.1 15h-4.2z" fill="currentColor" stroke="none" /></svg>,
-  home: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 10.5 12 3l9 7.5" /><path d="M5.5 9.2V20h13V9.2" /></svg>,
-  follow: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3.8 2.5 5.1 5.6.8-4.1 4 1 5.6-5-2.7-5 2.7 1-5.6-4.1-4 5.6-.8z" /></svg>,
-  downloads: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v10.5" /><path d="m7.8 10.4 4.2 4.2 4.2-4.2" /><path d="M4.5 19.5h15" /></svg>,
-  storage: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>,
-  settings: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>,
-  logs: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M4 12h16M4 18h10" /></svg>,
-  help: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M9.5 9.3a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.7" /><circle cx="12" cy="17" r=".6" fill="currentColor" /></svg>,
-  about: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7.6" r=".6" fill="currentColor" /></svg>,
+  bell: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>,
+  theme: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.6 6.6 0 0 0 11 11z" /></svg>,
+  refresh: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4" /><path d="M21 3v6h-6" /></svg>,
+  jf: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M11.1 4.1a1.05 1.05 0 0 1 1.8 0l7.6 13.6a1.05 1.05 0 0 1-.9 1.56H4.4a1.05 1.05 0 0 1-.9-1.56z" /><path d="M12 11.1 14.1 15h-4.2z" fill="currentColor" stroke="none" /></svg>,
+  home: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M3 10.5 12 3l9 7.5" /><path d="M5.5 9.2V20h13V9.2" /></svg>,
+  follow: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="m12 3.8 2.5 5.1 5.6.8-4.1 4 1 5.6-5-2.7-5 2.7 1-5.6-4.1-4 5.6-.8z" /></svg>,
+  downloads: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v10.5" /><path d="m7.8 10.4 4.2 4.2 4.2-4.2" /><path d="M4.5 19.5h15" /></svg>,
+  storage: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>,
+  settings: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>,
+  logs: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M4 12h16M4 18h10" /></svg>,
+  help: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M9.5 9.3a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.7" /><circle cx="12" cy="17" r=".6" fill="currentColor" /></svg>,
+  about: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7.6" r=".6" fill="currentColor" /></svg>,
 }
 
 function quarterOf(w: Any): string {
@@ -65,7 +65,7 @@ function franchiseKey(w: Any): string {
 const Panel = ({ className = '', children, ...rest }: Any) => (
   <div
     className={
-      'overflow-x-clip rounded-[22px] border border-black/[0.06] bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,.05),0_10px_28px_rgba(0,0,0,.05)] dark:border-white/[0.1] dark:bg-[#141927] dark:text-[#e8ecf5] ' +
+      'overflow-x-clip rounded-[22px] border border-[color:var(--hairline)] bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,.05),0_10px_28px_rgba(0,0,0,.05)] dark:border-[color:var(--hairline)] dark:bg-[#141927] dark:text-[#e8ecf5] ' +
       className
     }
     {...rest}
@@ -89,15 +89,15 @@ function TreeNode({ mid, name, path, tag }: Any) {
   return (
     <div className="text-sm">
       <button className="flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left active:bg-current/5" onClick={toggle}>
-        <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+        <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
         <span className="truncate">{name}</span>
-        {tag ? <span className="ml-auto rounded-full bg-current/10 px-2 py-0.5 text-[10px] opacity-70">{tag}</span> : null}
+        {tag ? <span className="ml-auto rounded-full bg-current/10 px-2 py-0.5 text-[10px] text-[color:var(--text-3)]">{tag}</span> : null}
       </button>
       {open && (
         <div className="ml-4 border-l border-current/10 pl-2">
-          {items === null && <div className="py-1 text-xs opacity-60">加载中…</div>}
+          {items === null && <div className="py-1 text-xs text-[color:var(--text-3)]">加载中…</div>}
           {err && <div className="py-1 text-xs text-red-500">{err}</div>}
-          {items !== null && items.length === 0 && !err && <div className="py-1 text-xs opacity-60">（空目录）</div>}
+          {items !== null && items.length === 0 && !err && <div className="py-1 text-xs text-[color:var(--text-3)]">（空目录）</div>}
           {(items || []).map((it: Any) => (
             <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id} />
           ))}
@@ -140,6 +140,7 @@ export default function App() {
   const [skip, setSkip] = useState<Any>({})
   const [epOpen, setEpOpen] = useState<string>('')
   const [wiz, setWiz] = useState<Any>({ open: false })
+  const [confirmDlg, setConfirmDlg] = useState<Any>(null)
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
@@ -285,7 +286,7 @@ export default function App() {
     if (r.ok) toast.success('连接正常' + (r.count !== undefined ? ' · ' + r.count + ' 项' : ''))
     else toast.error('连接失败：' + (r.error || ''))
   }
-  const delMount = async (m: Any) => { await post('/api/mount/remove', { id: m.id }); loadMounts(); toast('已删除挂载 ' + m.name) }
+  const delMount = (m: Any) => setConfirmDlg({ title: '删除挂载？', desc: m.name + ' 的挂载会从列表移除（不影响网盘里的文件）。', okLabel: '删除', run: async () => { await post('/api/mount/remove', { id: m.id }); loadMounts(); toast('已删除挂载 ' + m.name) } })
   const addQuarter = async () => {
     const r = await post('/api/season/add', { year: parseInt(addYear || '0', 10), season: addSeason })
     if (r.ok) { toast.success('已添加季度库，元数据刷新中'); loadQList(); setTimeout(loadMetaJob, 800) }
@@ -295,28 +296,23 @@ export default function App() {
     const r = await post('/api/meta/refresh_quarter', { name })
     if (r.ok) { toast.success('已开始刷新 ' + name); setTimeout(loadMetaJob, 800) } else toast.error('失败：' + (r.error || ''))
   }
-  const removeQuarter = async (q: Any) => {
-    const r = await post('/api/season/remove', { name: q.name })
-    if (r.ok) { toast.success('已删除 ' + q.name); loadQList(); loadLibrary(true) } else toast.error('失败：' + (r.error || ''))
-  }
+  const removeQuarter = (q: Any) => setConfirmDlg({ title: '删除季度库？', desc: '会删除「' + q.name + '」下 ' + q.count + ' 部作品的目录（nfo/海报/strm）。', okLabel: '删除', run: async () => { const r = await post('/api/season/remove', { name: q.name }); if (r.ok) { toast.success('已删除 ' + q.name); loadQList(); loadLibrary(true) } else toast.error('失败：' + (r.error || '')) } })
   const addJfUser = async () => {
     if (!jfNewName.trim()) { setJfMsg('请输入用户名'); return }
     const r = await post('/api/jellyfin/users/create', { name: jfNewName.trim(), password: jfNewPass })
     setJfMsg(r.ok ? '已新建用户 ' + jfNewName : '失败：' + (r.error || ''))
     if (r.ok) { setJfNewName(''); setJfNewPass(''); loadJfUsers(); toast.success('已新建 Jellyfin 用户') }
   }
-  const delJfUser = async (u: Any) => {
-    const r = await post('/api/jellyfin/users/delete', { id: u.id, name: u.name })
-    if (r.ok) { toast('已删除用户 ' + u.name); loadJfUsers() } else toast.error('失败：' + (r.error || ''))
-  }
+  const delJfUser = (u: Any) => setConfirmDlg({ title: '删除用户？', desc: '删除 Jellyfin 用户 ' + u.name + '。', okLabel: '删除', run: async () => { const r = await post('/api/jellyfin/users/delete', { id: u.id, name: u.name }); if (r.ok) { toast('已删除用户 ' + u.name); loadJfUsers() } else toast.error('失败：' + (r.error || '')) } })
 
   const toggleTheme = (e: Any) => {
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
     const el = e && e.currentTarget ? e.currentTarget : null
     const r = el ? el.getBoundingClientRect() : null
     const next = theme === 'dark' ? 'light' : 'dark'
     let played = false
     try {
-      played = sweepPage({ at: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: window.innerWidth / 2, y: window.innerHeight / 2 }, keep: el || undefined, work: () => new Promise((res) => setTimeout(res, 240)), change: () => setTheme(next) })
+      if (!reduce) played = sweepPage({ at: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: window.innerWidth / 2, y: window.innerHeight / 2 }, keep: el || undefined, work: () => new Promise((res) => setTimeout(res, 240)), change: () => setTheme(next) })
     } catch (err) { played = false }
     if (!played) setTheme(next)
   }
@@ -338,7 +334,7 @@ export default function App() {
   const CardMenu = ({ w }: { w: Any }) => (
     <div onClick={(e) => e.stopPropagation()} className="absolute right-1 top-8 z-10">
       <GlassDropdownMenu>
-        <GlassDropdownMenuTrigger className="!h-10 !w-10 !px-0 !text-sm">⋯</GlassDropdownMenuTrigger>
+        <GlassDropdownMenuTrigger className="!h-10 !w-10 !px-0" aria-label="更多操作"><svg viewBox="0 0 24 24" className="size-5" fill="currentColor"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></GlassDropdownMenuTrigger>
         <GlassDropdownMenuContent>
           <GlassDropdownMenuItem onSelect={() => openDetail(w.id)}>查看详情</GlassDropdownMenuItem>
           <GlassDropdownMenuItem onSelect={() => openChannel(w)}>开始追番…</GlassDropdownMenuItem>
@@ -372,7 +368,7 @@ export default function App() {
             <GlassPopoverContent over="edge" side="bottom" align="end">
               <GlassPopoverTitle>通知</GlassPopoverTitle>
               <div className="mt-2 max-h-64 overflow-auto">
-                {notes.length === 0 && <div className="py-4 text-center text-xs opacity-60">暂无通知</div>}
+                {notes.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">暂无通知</div>}
                 {notes.slice(0, 20).map((n: Any) => (
                   <div key={n.id} className="flex items-start gap-2 border-b border-current/10 py-2 text-xs">
                     <div className="min-w-0 flex-1">
@@ -416,11 +412,11 @@ export default function App() {
               />
             </div>
             {hero && (
-              <div className="relative -mx-4 mb-4 h-[62vh] max-h-[580px] w-full overflow-hidden md:mx-0 md:rounded-3xl" style={{ height: 'calc(58vh + env(safe-area-inset-top, 0px))', maxHeight: '600px' }} onClick={() => openDetail(hero.id)} onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}>
+              <div className="relative -mx-4 mb-4 h-[62vh] max-h-[580px] w-full overflow-hidden md:mx-0 md:rounded-[26px]" style={{ height: 'calc(46vh + env(safe-area-inset-top, 0px))', maxHeight: '400px' }} onClick={() => openDetail(hero.id)} onPointerEnter={() => setHeroPaused(true)} onPointerLeave={() => setHeroPaused(false)} onFocus={() => setHeroPaused(true)} onBlur={() => setHeroPaused(false)}>
                 <img src={posterUrl(hero)} alt="" className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} />
                 <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                 <div className="absolute inset-x-0 bottom-12 flex flex-col items-center gap-2 px-4 text-center">
-                  <h1 className="text-balance text-2xl font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{hero.title}</h1>
+                  <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{hero.title}</h1>
                   <div className="flex items-center gap-2">
                     {parseFloat(hero.rating) > 0 && <span className="text-xs font-medium tabular-nums text-white/90">{'★ ' + hero.rating}</span>}
                     <span className="text-xs text-white/90 drop-shadow">{hero.year}</span>
@@ -436,20 +432,20 @@ export default function App() {
               </div>
             )}
             {list.length === 0 && (
-              <Panel className="p-8 text-center text-sm opacity-70">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
+              <Panel className="p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
             )}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
               {list.map((w) => (
                 <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" onClick={() => openDetail(w.id)}>
                   <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
-                    {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold opacity-60">{(w.title || '?').slice(0, 1)}</div>}
-                    {(parseInt(w.episodes, 10) || 0) > 0 && <span className="absolute left-1.5 top-1.5 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] text-white">{w.episodes} 集</span>}
-                    {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white">{'★ ' + w.rating}</span>}
+                    {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
                     <CardMenu w={w} />
                   </div>
                   <div className="px-2 py-1.5">
                     <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
-                    <div className="truncate text-xs tabular-nums opacity-60">{w.year}</div>
+                    <div className="truncate text-xs tabular-nums text-[color:var(--text-3)]">
+                      {w.year}{(parseInt(w.episodes, 10) || 0) > 0 ? ' · ' + w.episodes + ' 集' : ''}{parseFloat(w.rating) > 0 ? ' · ★ ' + w.rating : ''}
+                    </div>
                   </div>
                 </Panel>
               ))}
@@ -470,8 +466,8 @@ export default function App() {
             </Panel>
             <div className="flex flex-col gap-3">
               <Panel className="p-4">
-                <h1 className="text-2xl font-bold tracking-[-0.02em]">{cur.title}</h1>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs opacity-70">
+                <h1 className="text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{cur.title}</h1>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
                   {cur.year && <span>{cur.year}</span>}
                   {parseFloat(cur.rating) > 0 && <span className="text-xs font-medium tabular-nums">{'★ ' + cur.rating}</span>}
                   {cur.episodes ? <span>{cur.episodes} 集</span> : null}
@@ -481,12 +477,11 @@ export default function App() {
                 <div className="mt-4 flex flex-wrap gap-2">
                   <GlassButton material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</GlassButton>
                   <GlassButton onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { toast(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</GlassButton>
-                  <GlassButton onClick={() => goPage('home')}>返回媒体库</GlassButton>
                 </div>
                 {(() => {
                   const fl = follow.find((x) => String(x.id) === String(cur.id))
                   if (!fl || !(fl.channels || []).length) return null
-                  return <div className="mt-3 text-xs opacity-70">追番渠道：{(fl.channels || []).join(' / ')}</div>
+                  return <div className="mt-3 text-xs text-[color:var(--text-3)]">追番渠道：{(fl.channels || []).join(' / ')}</div>
                 })()}
                 {(cur.actors || []).length > 0 && (
                   <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
@@ -494,7 +489,7 @@ export default function App() {
                       <div key={i} className="flex w-16 shrink-0 flex-col items-center gap-1 text-center">
                         <div className="flex size-12 items-center justify-center rounded-full bg-white/10 text-base font-bold">{(a.name || '?').slice(0, 1)}</div>
                         <div className="w-full truncate text-[11px] font-medium">{a.name}</div>
-                        <div className="w-full truncate text-xs opacity-60">{a.role || ''}</div>
+                        <div className="w-full truncate text-xs text-[color:var(--text-3)]">{a.role || ''}</div>
                       </div>
                     ))}
                   </div>
@@ -515,9 +510,9 @@ export default function App() {
                           <button className="flex w-full items-center gap-3 px-3 py-2 text-left" onClick={() => setEpOpen(open ? '' : key)}>
                             <span className="w-10 font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
                             <span className="min-w-0 flex-1 truncate">{e.name || ''}</span>
-                            {segs.length > 0 && <span className="shrink-0 rounded-full bg-current/10 px-2 py-0.5 text-[10px] opacity-70">{segs.map((sg: Any) => (sg.type === 'Intro' ? 'OP ' : sg.type === 'Outro' ? 'ED ' : sg.type + ' ') + fmt(sg.start) + '-' + fmt(sg.end)).join(' · ')}</span>}
+                            {segs.length > 0 && <span className="shrink-0 rounded-full bg-current/10 px-2 py-0.5 text-[10px] text-[color:var(--text-3)]">{segs.map((sg: Any) => (sg.type === 'Intro' ? 'OP ' : sg.type === 'Outro' ? 'ED ' : sg.type + ' ') + fmt(sg.start) + '-' + fmt(sg.end)).join(' · ')}</span>}
                           </button>
-                          {open && <div className="px-3 pb-2 text-xs leading-6 opacity-70">{e.plot || '暂无简介'}</div>}
+                          {open && <div className="px-3 pb-2 text-xs leading-6 text-[color:var(--text-3)]">{e.plot || '暂无简介'}</div>}
                         </div>
                       )
                     })
@@ -532,20 +527,20 @@ export default function App() {
         {page === 'follow' && (
           <div>
             <h2 className="mb-3 text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
-            {follow.length === 0 && <Panel className="p-6 text-center text-sm opacity-70">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
+            {follow.length === 0 && <Panel className="p-6 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-6">
               {follow.map((f) => {
                 const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
                 return (
                   <Panel key={f.id} className="relative overflow-hidden !rounded-2xl p-0">
                     <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(f.id)}>
-                      {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold opacity-60">{(w.title || '?').slice(0, 1)}</div>}
+                      {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
                       <CardMenu w={w} />
                     </div>
                     <div className="px-2 py-1.5">
                       <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
                       <div className="mt-0.5 flex items-center gap-1">
-                        <div className="min-w-0 flex-1 truncate text-xs opacity-60">{(f.channels || []).join(' / ') || '默认渠道'}</div>
+                        <div className="min-w-0 flex-1 truncate text-xs text-[color:var(--text-3)]">{(f.channels || []).join(' / ') || '默认渠道'}</div>
                         <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => removeFollow(f.id)}>移除</GlassButton>
                       </div>
                     </div>
@@ -563,7 +558,7 @@ export default function App() {
                 <div className="text-sm font-semibold">下载引擎</div>
                 <GlassButton size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => post('/api/engine/run', {}).then(() => { toast.success('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查更新</GlassButton>
               </div>
-              <div className="mt-2 text-xs opacity-70">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条</div>
+              <div className="mt-2 text-xs text-[color:var(--text-3)]">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条</div>
             </Panel>
             <Panel className="p-4">
               <div className="mb-2 text-sm font-semibold">元数据刷新</div>
@@ -572,13 +567,13 @@ export default function App() {
                   <div>{metaJob.title || metaJob.kind} · {metaJob.status || (metaJob.running ? '运行中' : '完成')} · {metaJob.done || 0}/{metaJob.total || 0}</div>
                   <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: Math.min(100, metaJob.total ? Math.round(((metaJob.done || 0) / metaJob.total) * 100) : 100) + '%' }} /></div>
                   {(metaJob.results || []).slice(-5).reverse().map((r: Any, i: number) => (
-                    <div key={i} className="truncate opacity-70">{r.name} · {r.status} {r.note || ''}</div>
+                    <div key={i} className="truncate text-[color:var(--text-3)]">{r.name} · {r.status} {r.note || ''}</div>
                   ))}
                 </div>
-              ) : <div className="text-xs opacity-60">暂无元数据任务</div>}
+              ) : <div className="text-xs text-[color:var(--text-3)]">暂无元数据任务</div>}
               {metaHist.length > 0 && (
                 <div className="mt-3 border-t border-current/10 pt-2">
-                  <div className="mb-1 text-xs font-semibold opacity-70">历史任务</div>
+                  <div className="mb-1 text-xs font-semibold text-[color:var(--text-3)]">历史任务</div>
                   {metaHist.slice(0, 6).map((j: Any, i: number) => (
                     <div key={i} className="flex items-center gap-2 py-1 text-xs opacity-75">
                       <span className="flex-1 truncate">{metaLabels[j.kind] || j.kind} {j.title || ''}</span>
@@ -597,7 +592,7 @@ export default function App() {
                   <span className="opacity-60">{h.status || h.state || ''}</span>
                 </div>
               ))}
-              {(!dl || !(dl.history || []).length) && <div className="text-xs opacity-60">暂无记录</div>}
+              {(!dl || !(dl.history || []).length) && <div className="text-xs text-[color:var(--text-3)]">暂无记录</div>}
             </Panel>
           </div>
         )}
@@ -605,13 +600,13 @@ export default function App() {
         {page === 'storage' && (
           <Panel className="p-4">
             <div className="mb-2 text-[15px] font-semibold tracking-[-0.01em]">存储目录</div>
-            <div className="mb-2 text-xs opacity-60">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
+            <div className="mb-2 text-xs text-[color:var(--text-3)]">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
             {mounts.map((m: Any) => (
               <div key={m.id} className="border-b border-current/10 py-1 last:border-b-0">
                 <TreeNode mid={m.id} name={m.name} path="" tag={m.type} />
               </div>
             ))}
-            {mounts.length === 0 && <div className="py-4 text-center text-xs opacity-60">还没有挂载，去设置里添加 115 / 夸克 / WebDAV</div>}
+            {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克 / WebDAV</div>}
           </Panel>
         )}
 
@@ -626,7 +621,7 @@ export default function App() {
             jfMsg={jfMsg} addJfUser={addJfUser} delJfUser={delJfUser}
             startQR={startQR} mountForm={mountForm} setMountForm={setMountForm} addMount={addMount}
             mounts={mounts} loadMounts={loadMounts} testMount={testMount} delMount={delMount}
-            loadJfUsers={loadJfUsers}
+            loadJfUsers={loadJfUsers} toggleTheme={toggleTheme}
           />
         )}
 
@@ -647,7 +642,7 @@ export default function App() {
           <Panel className="p-5 text-sm leading-7">
             <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">关于 Anifin</h2>
             <p>版本 1.0 · 懒猫应用 cloud.lazycat.app.anifin</p>
-            <p className="mt-2 opacity-70">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
+            <p className="mt-2 text-[color:var(--text-3)]">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
           </Panel>
         )}
       </main>
@@ -670,13 +665,13 @@ export default function App() {
           <GlassDialogTitle>开始追番</GlassDialogTitle>
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
           <div className="mt-3 flex min-h-0 flex-col gap-2 overflow-y-auto">
-            <div className="text-xs font-semibold opacity-70">追番渠道</div>
+            <div className="text-xs font-semibold text-[color:var(--text-3)]">追番渠道</div>
             {['mikan', 'nyaa', 'bilibili'].map((c) => (
               <Checkbox key={c} label={c} checked={chSel.includes(c)} onChange={(v: boolean) => setChSel((s) => (v ? Array.from(new Set([...s, c])) : s.filter((x) => x !== c)))} />
             ))}
             {chTarget && siblingsOf(chTarget).length > 0 && (
               <>
-                <div className="mt-2 text-xs font-semibold opacity-70">同时下载历史季度（可选）</div>
+                <div className="mt-2 text-xs font-semibold text-[color:var(--text-3)]">同时下载历史季度（可选）</div>
                 {siblingsOf(chTarget).filter((s) => !follow.some((f) => String(f.id) === String(s.id))).map((s) => (
                   <Checkbox key={s.id} label={s.title + (s.year ? ' (' + s.year + ')' : '')} checked={histSel.includes(s.id)}
                     onChange={(v: boolean) => setHistSel((arr) => (v ? [...arr, s.id] : arr.filter((x) => x !== s.id)))} />
@@ -687,6 +682,17 @@ export default function App() {
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
             <GlassDialogClose variant="solid" onClick={startFollow}>开始追番</GlassDialogClose>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
+
+      <GlassDialog open={!!confirmDlg} onOpenChange={(o: boolean) => { if (!o) setConfirmDlg(null) }}>
+        <GlassDialogContent alert>
+          <GlassDialogTitle>{confirmDlg ? confirmDlg.title : ''}</GlassDialogTitle>
+          <GlassDialogDescription>{confirmDlg ? confirmDlg.desc : ''}</GlassDialogDescription>
+          <GlassDialogFooter>
+            <GlassDialogClose>取消</GlassDialogClose>
+            <GlassDialogClose variant="destructive" onClick={async () => { const run = confirmDlg && confirmDlg.run; setConfirmDlg(null); if (run) await run() }}>{confirmDlg ? (confirmDlg.okLabel || '删除') : '删除'}</GlassDialogClose>
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>
@@ -751,7 +757,7 @@ function Settings(p: Any) {
   return (
     <div className="flex flex-col gap-4">
       <Panel className="p-4">
-        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">基础设置</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">基础设置</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="flex flex-col gap-1">
             <div className="text-xs font-medium opacity-80">元数据目录（本地）</div>
@@ -763,12 +769,12 @@ function Settings(p: Any) {
           <Row label="对外访问地址" k="public_base" ph="https://..." />
         </div>
         <div className="mt-4 flex min-h-11 items-center gap-3">
-          <Switch label="深色模式" labelSide="left" checked={theme === 'dark'} onChange={(v: boolean) => setTheme(v ? 'dark' : 'light')} />
+          <Switch label="深色模式" labelSide="left" checked={theme === 'dark'} onChange={(v: boolean) => { if ((v ? 'dark' : 'light') !== theme) p.toggleTheme() }} />
         </div>
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">媒体服务：Jellyfin</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">媒体服务：Jellyfin</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <Row label="Jellyfin 地址" k="jf_url" ph="http://...:8096/jellyfin" />
           <Row label="API Key（留空不改）" k="jf_key" ph="***已配置***" />
@@ -779,7 +785,7 @@ function Settings(p: Any) {
           <GlassButton size="sm" onClick={() => post('/api/jellyfin/segments/scan', {}).then((r) => toast(r.ok ? '已触发媒体分段扫描' : '失败：' + (r.error || '')))}>扫描片头片尾</GlassButton>
         </div>
         <div className="mt-4">
-          <div className="mb-2 text-xs font-semibold opacity-70">Jellyfin 用户（{p.jfUsers.length}）</div>
+          <div className="mb-2 text-xs font-semibold text-[color:var(--text-3)]">Jellyfin 用户（{p.jfUsers.length}）</div>
           {p.jfUsers.map((u: Any) => (
             <div key={u.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
               <span className="flex-1">{u.name}{u.admin ? '（管理员）' : ''}</span>
@@ -792,17 +798,17 @@ function Settings(p: Any) {
           </div>
           <div className="mt-2 flex items-center gap-2">
             <GlassButton size="sm" onClick={p.addJfUser}>新建用户</GlassButton>
-            {p.jfMsg && <span className="text-xs opacity-70">{p.jfMsg}</span>}
+            {p.jfMsg && <span className="text-xs text-[color:var(--text-3)]">{p.jfMsg}</span>}
           </div>
         </div>
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
         {p.mounts.map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
             <span className="font-medium">{m.name}</span>
-            <span className="text-xs opacity-60">{m.type}</span>
+            <span className="text-xs text-[color:var(--text-3)]">{m.type}</span>
             <div className="ml-auto flex gap-1">
               <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.testMount(m)}>测试</GlassButton>
               <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.delMount(m)}>删除</GlassButton>
@@ -831,7 +837,7 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">季度番剧库（新番点播）</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">季度番剧库（新番点播）</div>
         {p.metaJob && (
           <div className="mb-3 text-xs leading-5 opacity-80">
             <div>{p.metaJob.title || p.metaJob.kind} · {p.metaJob.done || 0}/{p.metaJob.total || 0}</div>
@@ -846,7 +852,7 @@ function Settings(p: Any) {
         <div className="mt-3 max-h-56 overflow-auto">
           {p.qList.map((q: Any) => (
             <div key={q.name} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
-              <span className="flex-1">{q.name} <span className="text-xs tabular-nums opacity-60">{q.count} 部</span></span>
+              <span className="flex-1">{q.name} <span className="text-xs tabular-nums text-[color:var(--text-3)]">{q.count} 部</span></span>
               <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</GlassButton>
               <GlassButton size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.removeQuarter(q)}>删除</GlassButton>
             </div>
@@ -854,7 +860,7 @@ function Settings(p: Any) {
         </div>
         {(p.metaHist || []).length > 0 && (
           <div className="mt-3 border-t border-current/10 pt-2">
-            <div className="mb-1 text-xs font-semibold opacity-70">最近元数据任务</div>
+            <div className="mb-1 text-xs font-semibold text-[color:var(--text-3)]">最近元数据任务</div>
             {(p.metaHist || []).slice(0, 5).map((j: Any, i: number) => (
               <div key={i} className="flex items-center gap-2 py-1 text-xs opacity-75">
                 <span className="flex-1 truncate">{(p.metaLabels || {})[j.kind] || j.kind} {j.title || ''}</span>
@@ -867,7 +873,7 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">通知渠道</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">通知渠道</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <Row label="Webhook" k="hook" ph="https://..." />
           <Row label="Bark" k="bark" ph="https://api.day.app/..." />
@@ -880,7 +886,7 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">视频来源：哔哩哔哩</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">视频来源：哔哩哔哩</div>
         <div className="flex items-center gap-3">
           <GlassButton size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</GlassButton>
           <GlassButton size="sm" onClick={() => api('/api/bili/nav').then((r) => toast(r.ok ? '已登录：' + r.uname + (r.vip ? '（大会员）' : '') : '未登录：' + (r.error || '')))}>检查登录状态</GlassButton>
@@ -888,7 +894,7 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">元数据与评分源（可选）</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据与评分源（可选）</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <Row label="TMDB API Key" k="tmdb" />
           <Row label="OMDb API Key" k="omdb" />
@@ -897,15 +903,16 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 text-[15px] font-semibold tracking-[-0.01em]">AI 设置（可选）</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">AI 设置（可选）</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <Row label="接口地址（Base URL）" k="ai_url" ph="https://api.example.com/v1" />
           <Row label="API Key（留空不改）" k="ai_key" />
         </div>
       </Panel>
 
-      <div className="flex items-center gap-3">
+      <div className="sticky bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-10 flex items-center gap-3 rounded-full border border-[color:var(--hairline)] bg-[color:var(--ground)]/85 px-3 py-2 backdrop-blur-xl">
         <GlassButton material="tinted" className="bg-[var(--accent)] text-white" onClick={save}>保存设置</GlassButton>
+        <span className="text-xs text-[color:var(--text-3)]">修改后点保存生效</span>
       </div>
 
       <GlassDialog open={!!fs.open} onOpenChange={(o: boolean) => setFs((x: Any) => ({ ...x, open: o }))}>
@@ -914,12 +921,12 @@ function Settings(p: Any) {
           <GlassDialogDescription className="break-all">{fs.path}</GlassDialogDescription>
           <div className="mt-2 flex min-h-0 flex-col gap-1 overflow-y-auto">
             {fs.up ? (
-              <button className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(fs.up)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}>⬆ 上一级</button>
+              <button className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(fs.up)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}><svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>上一级</button>
             ) : null}
             {(fs.dirs || []).map((n: string) => (
               <button key={n} className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={async () => { const p = (fs.path.replace(/\/$/, '') + '/' + n); const d = await api('/api/fs?path=' + encodeURIComponent(p)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}>{n}</button>
             ))}
-            {!(fs.dirs || []).length && <div className="py-2 text-xs opacity-60">（无子目录）</div>}
+            {!(fs.dirs || []).length && <div className="py-2 text-xs text-[color:var(--text-3)]">（无子目录）</div>}
           </div>
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
@@ -976,7 +983,7 @@ function MountWizard({ p }: Any) {
               {[['115', '115 网盘', '扫码登录后挂载'], ['quark', '夸克网盘', '扫码授权后挂载'], ['webdav', 'WebDAV', '任何支持 WebDAV 的服务']].map(([k, t, d]) => (
                 <button key={k} className={'rounded-2xl border px-4 py-3 text-left text-sm ' + (wiz.type === k ? 'border-sky-400 bg-[var(--accent)]/10' : 'border-current/10')} onClick={() => set({ type: k })}>
                   <div className="font-semibold">{t}</div>
-                  <div className="text-xs opacity-60">{d}</div>
+                  <div className="text-xs text-[color:var(--text-3)]">{d}</div>
                 </button>
               ))}
             </div>
@@ -1002,23 +1009,23 @@ function MountWizard({ p }: Any) {
                 ) : (
                   <GlassButton size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</GlassButton>
                 )}
-                <div className="text-xs opacity-60">扫码成功后点「下一步」；也可使用设置页已登录的账号直接继续。</div>
+                <div className="text-xs text-[color:var(--text-3)]">扫码成功后点「下一步」；也可使用设置页已登录的账号直接继续。</div>
               </>
             )
           )}
           {step === 4 && (
             <div className="text-sm opacity-80">
               {wiz.type === 'webdav' ? `WebDAV：${cred.url || '-'}（${cred.username || '无认证'}）` : (wiz.type === '115' ? '115 网盘（使用已登录账号）' : '夸克网盘（使用已登录账号）')}
-              <div className="mt-1 text-xs opacity-60">将先测试连接，成功后创建挂载。</div>
+              <div className="mt-1 text-xs text-[color:var(--text-3)]">将先测试连接，成功后创建挂载。</div>
             </div>
           )}
           {step === 5 && (
             <div className="flex flex-col gap-1">
-              <div className="text-xs opacity-60">选择挂载根目录（不选 = 网盘根目录）</div>
+              <div className="text-xs text-[color:var(--text-3)]">选择挂载根目录（不选 = 网盘根目录）</div>
               {(wiz.items || []).map((it: Any) => (
                 <button key={it.id || it.name} className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={() => finish(it.id || it.name)}>{it.name || it.id}</button>
               ))}
-              {!(wiz.items || []).length && <div className="text-xs opacity-60">（根目录为空）</div>}
+              {!(wiz.items || []).length && <div className="text-xs text-[color:var(--text-3)]">（根目录为空）</div>}
               <GlassButton size="sm" onClick={() => finish('')}>使用网盘根目录</GlassButton>
             </div>
           )}
