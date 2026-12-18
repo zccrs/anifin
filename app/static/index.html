@@ -610,7 +610,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218U';
+const BUILD='20261218V';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1604,7 +1604,7 @@ html.mob .top .spacer{display:block}
 <svg width="0" height="0" style="position:fixed;left:-999px;top:-999px" aria-hidden="true">
   <filter id="lgFilter" filterUnits="objectBoundingBox" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox" color-interpolation-filters="sRGB">
     <feImage href="/glass_map.png" x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="map"/>
-    <feDisplacementMap in="SourceGraphic" in2="map" scale="0.075" xChannelSelector="R" yChannelSelector="G"/>
+    <feDisplacementMap in="SourceGraphic" in2="map" scale="0.105" xChannelSelector="R" yChannelSelector="G"/>
   </filter>
 </svg>
 <style>
@@ -1700,6 +1700,30 @@ html.mob.nolg .botnav{
 /* 顶栏猫娘线稿图标：透明底，在首页/暗色下反色为白线 */
 img.brand{filter:none}
 body.onhome #brandLogo, html[data-theme="dark"] #brandLogo{filter:invert(1) drop-shadow(0 1px 3px rgba(0,0,0,.45))}
+</style>
+<style>
+/* ===== 底栏 Liquid Glass v5：折射更强 + 提亮让文字清晰 ===== */
+html.mob .botnav{
+  background:linear-gradient(180deg,rgba(255,255,255,.34),rgba(255,255,255,.16) 45%,rgba(255,255,255,.26));
+  backdrop-filter:url(#lgFilter) brightness(1.32) saturate(1.18);
+  -webkit-backdrop-filter:url(#lgFilter) brightness(1.32) saturate(1.18);
+  border:1.2px solid rgba(255,255,255,.5);
+  box-shadow:0 14px 34px rgba(0,0,0,.34), 0 2px 6px rgba(0,0,0,.16),
+    inset 0 2px 1px rgba(255,255,255,.88), inset 0 -2px 4px rgba(0,0,0,.2),
+    inset 2px 0 3px rgba(255,255,255,.35), inset -2px 0 3px rgba(255,255,255,.35),
+    inset 0 0 14px rgba(255,255,255,.16)}
+html.mob .botnav button{color:rgba(20,26,40,.86)}
+html.mob .botnav button.on{color:var(--pri);background:linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.28));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.8),0 1px 4px rgba(0,0,0,.16)}
+html.mob.nolg .botnav{
+  background:linear-gradient(180deg,rgba(255,255,255,.62),rgba(255,255,255,.38) 45%,rgba(255,255,255,.52));
+  backdrop-filter:blur(14px) brightness(1.18) saturate(1.15);
+  -webkit-backdrop-filter:blur(14px) brightness(1.18) saturate(1.15);
+  border-color:rgba(255,255,255,.6);
+  box-shadow:0 14px 34px rgba(0,0,0,.34), inset 0 2px 1px rgba(255,255,255,.9),
+    inset 0 -2px 4px rgba(0,0,0,.18), inset 3px 0 8px rgba(120,200,255,.30), inset -3px 0 8px rgba(255,150,220,.24)}
+html.mob[data-theme="dark"] .botnav button{color:rgba(255,255,255,.9)}
+html.mob[data-theme="dark"] .botnav button.on{color:#9db8ff}
 </style>
 </body>
 </html>
