@@ -670,8 +670,9 @@ export default function App() {
         )}
       </main>
 
-      <nav className="fixed inset-x-3 z-40 flex justify-center" style={{ bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <GlassCard className="!rounded-full p-1" tint={0.22} blur={7}>
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30" style={{ height: 'calc(132px + env(safe-area-inset-bottom, 0px))', background: 'linear-gradient(to top, var(--ground) 26%, color-mix(in srgb, var(--ground) 72%, transparent) 62%, transparent)' }} />
+      <nav className="fixed inset-x-3 z-40 flex justify-center px-2" style={{ bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
+        <GlassCard className="!rounded-full p-1.5" tint={0.42} blur={9}>
           <GlassTabs
             aria-label="主导航"
             size="lg"
