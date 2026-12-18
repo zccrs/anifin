@@ -270,7 +270,7 @@ html.mob .mbody{padding:14px 14px}
 <body>
 <div class="top">
   <button class="menu-btn" id="btnMenu" aria-label="菜单">☰</button>
-  <span class="brand">Anifin</span>
+  <img class="brand" id="brandLogo" src="/icon.png" alt="Anifin" title="Anifin"/>
   <div class="tabs" id="tabsNav">
     <button data-p="home" class="on">媒体库</button>
     <button data-p="follow">追番</button>
@@ -602,7 +602,7 @@ async function checkVersion(){
 }
 setInterval(checkVersion, 60000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) checkVersion(); });
-const BUILD='20261218E';
+const BUILD='20261218F';
 document.addEventListener('DOMContentLoaded',()=>{ const bt=document.getElementById('buildTag'); if(bt) bt.textContent='页面构建 '+BUILD; });
 let NOTES=[];
 async function loadNotes(){
@@ -1507,6 +1507,12 @@ html.mob .botnav{background:color-mix(in srgb,var(--bg) 68%,transparent);border:
 html.mob .botnav button{gap:3px;color:color-mix(in srgb,var(--fg) 76%,transparent);font-size:10.5px;font-weight:600;letter-spacing:.2px;padding:8px 4px}
 html.mob .botnav button svg{width:22px;height:22px;display:block}
 html.mob .botnav button.on{color:var(--pri);background:color-mix(in srgb,var(--pri) 16%,transparent)}
+</style>
+<style>
+/* ===== 顶栏：Anifin 文字换成应用图标 ===== */
+img.brand{width:30px;height:30px;border-radius:8px;object-fit:cover;display:block;flex:none;
+  background:none!important;color:transparent;box-shadow:0 1px 6px rgba(0,0,0,.25)}
+html.mob img.brand{width:28px;height:28px;margin-right:auto}
 </style>
 </body>
 </html>
