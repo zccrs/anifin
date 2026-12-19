@@ -179,7 +179,7 @@ class H(BaseHTTPRequestHandler):
                 ct = {"js": "application/javascript", "css": "text/css", "svg": "image/svg+xml",
                       "png": "image/png", "json": "application/json"}.get(ext, "application/octet-stream")
                 return self._send(200, open(fp, "rb").read(), ct)
-            if path in ("/icon.png", "/favicon.ico"):
+            if path in ("/icon.png", "/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
                 fp = os.path.join(HERE, "static", "icon.png")
                 if os.path.exists(fp):
                     return self._send(200, open(fp, "rb").read(), "image/png")
@@ -1134,7 +1134,7 @@ class H(BaseHTTPRequestHandler):
         if path in ("/", "/index.html", "/icon.png", "/favicon.ico", "/api/state"):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8" if path in ("/", "/index.html")
-                             else ("image/png" if path in ("/icon.png", "/favicon.ico")
+                             else ("image/png" if path in ("/icon.png", "/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png")
                                    else "application/json; charset=utf-8"))
             self.send_header("Content-Length", "0")
             self.end_headers()
