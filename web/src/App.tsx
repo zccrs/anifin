@@ -19,7 +19,7 @@ function showBanner(text: string) {
 }
 
 const SETTINGS_INDEX = [
-  { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录' },
+  { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
   { id: 'set-jellyfin', label: '媒体服务 Jellyfin', keys: 'Jellyfin 地址 API Key 用户 ID 测试连接 扫描片头片尾 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 webdav 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
@@ -151,28 +151,49 @@ function TreeNode({ mid, name, path, tag }: Any) {
 }
 
 const fieldCls =
-  'h-11 w-full min-w-0 rounded-[14px] border border-[color:var(--hairline)] bg-[#f5f5f7] px-3.5 text-[15px] text-[#1d1d1f] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:bg-white/[0.06] dark:text-[#e8ecf5] '
+  'field-input h-11 w-full min-w-0 rounded-[14px] border border-[color:var(--hairline)] bg-[#f5f5f7] px-3.5 text-[16px] text-[#1d1d1f] outline-none transition-[border-color,box-shadow,background-color] duration-150 focus:border-[var(--accent)] focus:bg-white focus:ring-2 focus:ring-[var(--accent)]/25 dark:bg-white/[0.06] dark:text-[#e8ecf5] dark:focus:bg-white/[0.10] '
 const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => {
   const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<any>(null)
+  const btnRef = useRef<any>(null)
   const opts = options || []
   const cur = opts.find((o: Any) => o.value === value) || opts[0]
+  const toggle = () => {
+    if (open) { setOpen(false); return }
+    const r = btnRef.current ? btnRef.current.getBoundingClientRect() : { left: 12, bottom: 60, top: 20, width: 200 }
+    const below = window.innerHeight - r.bottom - 12
+    const above = r.top - 12
+    const up = below < 220 && above > below
+    const maxH = Math.max(120, Math.min(300, up ? above : below))
+    setPos({ left: Math.max(8, r.left), width: Math.max(140, Math.min(r.width, window.innerWidth - 16)), top: up ? (r.top - maxH - 4) : (r.bottom + 4), maxH })
+    setOpen(true)
+  }
+  useEffect(() => {
+    if (!open) return
+    const close = () => setOpen(false)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close) }
+  }, [open])
   return (
     <div className={'relative flex min-w-0 flex-col gap-1 ' + className}>
       {label ? <div className="text-xs font-medium opacity-80">{label}</div> : null}
       <button
+        ref={btnRef}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className={fieldCls + ' flex items-center justify-between gap-2 text-left transition-[transform,border-color] duration-150 active:scale-[0.99]'}
+        onClick={toggle}
+        className={fieldCls + ' flex items-center justify-between gap-2 text-left'}
       >
-        <span className="truncate">{cur ? cur.label : ''}</span>
+        <span className="min-w-0 flex-1 truncate">{cur ? cur.label : ''}</span>
         <svg viewBox="0 0 24 24" className={'size-4 shrink-0 opacity-60 transition-transform duration-200 ' + (open ? 'rotate-180' : '')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
       </button>
-      {open && (
+      {open && pos && typeof document !== 'undefined' && createPortal(
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div role="listbox" className="sel-pop absolute inset-x-0 top-full z-50 mt-1 max-h-64 overflow-auto rounded-[14px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_10px_28px_rgba(0,0,0,.16)]">
+          <div className="fixed inset-0 z-[9998]" onClick={() => setOpen(false)} />
+          <div role="listbox" style={{ position: 'fixed', left: pos.left, top: pos.top, width: pos.width, maxHeight: pos.maxH }}
+            className="z-[9999] overflow-y-auto rounded-[14px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 text-[color:var(--fg)] shadow-[0_12px_32px_rgba(0,0,0,.20)]">
             {opts.map((o: Any) => (
               <button
                 key={o.value}
@@ -186,7 +207,8 @@ const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => {
               </button>
             ))}
           </div>
-        </>
+        </>,
+        document.body
       )}
     </div>
   )
@@ -194,7 +216,7 @@ const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => {
 
 const Inp = ({ value, onValueChange, placeholder, className = '', clearable, ...rest }: Any) => (
   <input
-    className={fieldCls + ' transition-[transform,border-color] duration-150 active:scale-[0.995] ' + className}
+    className={fieldCls + ' ' + className}
     placeholder={placeholder || ''}
     value={value ?? ''}
     onChange={(e: Any) => (onValueChange ? onValueChange(e.target.value) : rest.onChange && rest.onChange(e))}
@@ -240,6 +262,8 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
 
 export default function App() {
   const [cfg, setCfg] = useState<Any>(null)
+  const [biliSt, setBiliSt] = useState<Any>(null)
+  const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
   const [quarter, setQuarter] = useState<string | null>(null)
   const [page, setPage] = useState<string>('home')
@@ -353,7 +377,7 @@ export default function App() {
     (async () => {
       const st = await api('/api/state')
       if (st && st.ok) setCfg(st.config || {})
-      await Promise.all([loadLibrary(), loadFollow(), loadNotes()])
+      await Promise.all([loadLibrary(), loadFollow(), loadNotes(), loadBili()])
     })()
   }, [])
 
@@ -376,7 +400,8 @@ export default function App() {
         const after = qr.after
         setQr((q: Any) => ({ ...(q || {}), open: false, poll: '' }))
         showBanner(qr.okMsg || '登录成功')
-        if (qr.kind === 'bili') loadLibrary(true)
+        api('/api/state').then((st) => { if (st && st.ok) setCfg(st.config || {}) })
+        if (qr.kind === 'bili') { loadLibrary(true); loadBili() }
         if (typeof after === 'function') after()
       }
       if (s.state === -1) { clearInterval(t); setQr((q: Any) => ({ ...q, msg: '二维码已过期，请重新获取', poll: '' })) }
@@ -465,22 +490,22 @@ export default function App() {
     if (p === 'storage') loadMounts()
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
     if (p === 'follow') loadFollow()
-    if (p === 'settings') { loadQList(); loadJfUsers() }
+    if (p === 'settings') { loadQList(); loadJfUsers(); loadBili() }
   }
-  const startQR = async (kind: '115' | 'quark' | 'bili') => {
-    setQr({ open: true, kind, img: '', msg: '获取二维码中…', poll: '' })
+  const startQR = async (kind: '115' | 'quark' | 'bili', app: string = 'web', after: any = null) => {
+    setQr({ open: true, kind, img: '', msg: '获取二维码中…', poll: '', after })
     if (kind === '115') {
-      const d = await post('/api/115/qr', { app: 'web' })
+      const d = await post('/api/115/qr', { app })
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
-      setQr({ open: true, kind, img: d.qr_png, msg: '请用 115 App 扫码', poll: '/api/115/qr/status?uid=' + encodeURIComponent(d.uid), okMsg: '115 登录成功' })
+      setQr({ open: true, kind, img: d.qr_png, msg: '请用 115 App 扫码', poll: '/api/115/qr/status?uid=' + encodeURIComponent(d.uid), okMsg: '115 登录成功', after })
     } else if (kind === 'quark') {
       const d = await post('/api/quark/qr', {})
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
-      setQr({ open: true, kind, img: d.qr_png, msg: '请用夸克 App 扫码', poll: '/api/quark/qr/status?query_token=' + encodeURIComponent(d.query_token), okMsg: '夸克登录成功' })
+      setQr({ open: true, kind, img: d.qr_png, msg: '请用夸克 App 扫码', poll: '/api/quark/qr/status?query_token=' + encodeURIComponent(d.query_token), okMsg: '夸克登录成功', after })
     } else {
       const d = await post('/api/bili/qr', {})
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
-      setQr({ open: true, kind, img: d.qr_png, msg: '请用哔哩哔哩 App 扫码', poll: '/api/bili/qr/status?key=' + encodeURIComponent(d.qrcode_key), okMsg: 'B 站登录成功' })
+      setQr({ open: true, kind, img: d.qr_png, msg: '请用哔哩哔哩 App 扫码', poll: '/api/bili/qr/status?key=' + encodeURIComponent(d.qrcode_key), okMsg: 'B 站登录成功', after })
     }
   }
   const addMount = async () => {
@@ -920,8 +945,19 @@ export default function App() {
               <div className="mb-2 text-sm font-semibold">元数据刷新</div>
               {metaJob ? (
                 <div className="text-xs leading-6">
-                  <div>{metaJob.title || metaJob.kind} · {metaJob.status || (metaJob.running ? '运行中' : '完成')} · {metaJob.done || 0}/{metaJob.total || 0}</div>
-                  <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: Math.min(100, metaJob.total ? Math.round(((metaJob.done || 0) / metaJob.total) * 100) : 100) + '%' }} /></div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>{metaJob.title || metaJob.kind} · {metaJob.paused ? '已暂停' : (metaJob.running ? (metaJob.total ? '运行中 ' + (metaJob.done || 0) + '/' + metaJob.total : '运行中 · 正在查询数据…') : (metaJob.error || '完成'))}</span>
+                    {metaJob.running && (
+                      <span className="ml-auto flex gap-1.5">
+                        <Btn size="sm" className="!h-9 !px-3 !text-xs" onClick={() => post('/api/meta/pause', { paused: !metaJob.paused }).then((r: Any) => { if (r && r.ok) loadMetaJob(); else showBanner('操作失败：' + ((r && r.error) || '')) })}>{metaJob.paused ? '继续' : '暂停'}</Btn>
+                        <Btn size="sm" className="!h-9 !px-3 !text-xs" onClick={() => post('/api/meta/cancel', {}).then((r: Any) => { if (r && r.ok) { loadMetaJob(); showBanner('已请求终止元数据任务') } else showBanner('操作失败：' + ((r && r.error) || '')) })}>终止</Btn>
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                    <div className={'h-full rounded-full bg-[var(--accent)] transition-all ' + (metaJob.running && !metaJob.total ? 'animate-pulse' : '')}
+                      style={{ width: metaJob.total ? Math.min(100, Math.round(((metaJob.done || 0) / metaJob.total) * 100)) + '%' : (metaJob.running ? '35%' : '0%') }} />
+                  </div>
                   {(metaJob.results || []).slice(-5).reverse().map((r: Any, i: number) => (
                     <div key={i} className="truncate text-[color:var(--text-3)]">{r.name} · {r.status} {r.note || ''}</div>
                   ))}
@@ -975,8 +1011,8 @@ export default function App() {
             addQuarter={addQuarter} refreshQuarter={refreshQuarter} removeQuarter={removeQuarter}
             jfNewName={jfNewName} setJfNewName={setJfNewName} jfNewPass={jfNewPass} setJfNewPass={setJfNewPass}
             jfMsg={jfMsg} addJfUser={addJfUser} delJfUser={delJfUser}
-            startQR={startQR} mountForm={mountForm} setMountForm={setMountForm} addMount={addMount}
-            mounts={mounts} loadMounts={loadMounts} testMount={testMount} delMount={delMount}
+            startQR={startQR} mounts={mounts} loadMounts={loadMounts} testMount={testMount} delMount={delMount}
+            biliSt={biliSt} loadBili={loadBili} setConfirmDlg={setConfirmDlg}
             loadJfUsers={loadJfUsers} toggleTheme={toggleTheme}
             setSettingsDirty={setSettingsDirty}
             openMigrate={(from: string, to: string) => setConfirmDlg({ title: '复制元数据到新目录？', desc: '会把原目录的元数据复制一份到新目录（只复制，不移动）。', okLabel: '复制', run: async () => { const r = await post('/api/meta/migrate', { from, to }); showBanner(r.ok ? '已开始复制元数据到新目录' : '复制失败：' + (r.error || '')) } })}
@@ -1177,10 +1213,32 @@ export default function App() {
   )
 }
 
+const Field = ({ label, className = '', children }: Any) => (
+  <div className={'flex min-w-0 flex-col gap-1 ' + className}>
+    <div className="text-xs font-medium opacity-80">{label}</div>
+    {children}
+  </div>
+)
+
+const Row = ({ label, k, ph, f, set }: Any) => (
+  <div className="flex min-w-0 flex-col gap-1">
+    <div className="text-xs font-medium opacity-80">{label}</div>
+    <input
+      className={fieldCls}
+      placeholder={ph || ''}
+      value={f[k]}
+      onChange={(e: Any) => set(k, e.target.value)}
+    />
+  </div>
+)
+
 function Settings(p: Any) {
   const { cfg, setCfg, theme, setTheme } = p
   const [f, setF] = useState<Any>(() => ({
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '',
+    f_minr: ((cfg.filter || {}).min_rating || 0) as any,
+    f_kids: !!(cfg.filter || {}).filter_kids,
+    f_r18: !!(cfg.filter || {}).filter_r18,
     jf_url: (cfg.jellyfin || {}).url || '', jf_key: '', jf_uid: (cfg.jellyfin || {}).user_id || '',
     tmdb: '', omdb: '', bgm: '',
     asst_pick: !!(cfg.assistant || {}).pick_source,
@@ -1215,7 +1273,8 @@ function Settings(p: Any) {
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
-  useEffect(() => { api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d) }) }, [])
+  const reloadConnectInfo = () => api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d); return d })
+  useEffect(() => { reloadConnectInfo() }, [])
   useEffect(() => {
     let live = true
     const load = () => api('/api/assistant/status').then((d) => { if (live && d && d.ok) setAsstStatus(d) })
@@ -1223,7 +1282,7 @@ function Settings(p: Any) {
     const t = setInterval(load, 4000)
     return () => { live = false; clearInterval(t) }
   }, [])
-  useEffect(() => { if (connectDlg && !connectInfo) api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d) }) }, [connectDlg])
+  useEffect(() => { if (connectDlg) reloadConnectInfo() }, [connectDlg])
   const agoText = (sec: number) => sec == null ? '' : sec < 60 ? sec + ' 秒' : sec < 3600 ? Math.floor(sec / 60) + ' 分钟' : Math.floor(sec / 3600) + ' 小时'
   const copyConnect = async () => {
     let t = connectInfo && connectInfo.text
@@ -1244,6 +1303,7 @@ function Settings(p: Any) {
   const save = async () => {
     const patch: Any = {
       meta_dir: f.meta_dir, public_base: f.public_base,
+      filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
       jellyfin: { url: f.jf_url, user_id: f.jf_uid },
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '' },
     }
@@ -1262,25 +1322,9 @@ function Settings(p: Any) {
       if (f.meta_dir && oldMeta && f.meta_dir !== oldMeta) p.openMigrate && p.openMigrate(oldMeta, f.meta_dir)
     } else showBanner('保存失败')
   }
-  const Field = ({ label, className = '', children }: Any) => (
-    <div className={'flex min-w-0 flex-col gap-1 ' + className}>
-      <div className="text-xs font-medium opacity-80">{label}</div>
-      {children}
-    </div>
-  )
-  const Row = ({ label, k, ph }: Any) => (
-    <div className="flex min-w-0 flex-col gap-1">
-      <div className="text-xs font-medium opacity-80">{label}</div>
-      <input
-        className="h-11 w-full min-w-0 rounded-[14px] border border-black/[0.08] bg-[#f5f5f7] px-3.5 text-[15px] text-[#1d1d1f] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:border-white/10 dark:bg-white/[0.06] dark:text-[#e8ecf5]"
-        placeholder={ph || ''}
-        value={f[k]}
-        onChange={(e: Any) => set(k, e.target.value)}
-      />
-    </div>
-  )
+
   const years: string[] = []
-  for (let y = 2028; y >= 2000; y--) years.push(String(y))
+  for (let y = new Date().getFullYear(); y >= 2000; y--) years.push(String(y))
   const seasonsList = ['冬季番', '春季番', '夏季番', '秋季番']
   return (
     <div className="flex flex-col gap-4">
@@ -1295,16 +1339,25 @@ function Settings(p: Any) {
             </div>
             <div className="text-[11px] leading-4 text-[color:var(--text-3)]">内置只读元数据在 /data/builtin_meta（仅调试查看，不能选作用户元数据目录）</div>
           </div>
-          <Row label="对外访问地址" k="public_base" ph="https://..." />
+          <Row f={f} set={set} label="对外访问地址" k="public_base" ph="https://..." />
         </div>
+        <div className="mt-4 text-xs font-semibold text-[color:var(--text-3)]">过滤规则（仅影响首页/库的展示与搜索，不删除元数据或视频）</div>
+        <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Row f={f} set={set} label="最低评分（0 = 不过滤）" k="f_minr" ph="0" />
+          <div className="flex flex-col justify-center gap-2">
+            <Toggle label="过滤儿童剧" labelSide="left" checked={!!f.f_kids} onChange={(v: boolean) => set('f_kids', v)} />
+            <Toggle label="过滤 R18" labelSide="left" checked={!!f.f_r18} onChange={(v: boolean) => set('f_r18', v)} />
+          </div>
+        </div>
+        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据三目录：内建 /data/builtin_meta、季度元数据 /data/meta（默认软链到内建季度）、用户元数据 {f.meta_dir || '/data/user_meta'}（追番复制与下载 strm 落在这里）。</div>
       </Panel>
 
       <Panel id="set-jellyfin" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">媒体服务：Jellyfin</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Row label="Jellyfin 地址" k="jf_url" ph="http://...:8096/jellyfin" />
-          <Row label="API Key（留空不改）" k="jf_key" ph="***已配置***" />
-          <Row label="用户 ID" k="jf_uid" />
+          <Row f={f} set={set} label="Jellyfin 地址" k="jf_url" ph="http://...:8096/jellyfin" />
+          <Row f={f} set={set} label="API Key（留空不改）" k="jf_key" ph="***已配置***" />
+          <Row f={f} set={set} label="用户 ID（可选，留空=管理员）" k="jf_uid" />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Btn size="sm" onClick={() => api('/api/jellyfin/test').then((r) => showBanner(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</Btn>
@@ -1345,31 +1398,9 @@ function Settings(p: Any) {
             </div>
           </div>
         ))}
-        <div className={'mt-3 grid grid-cols-1 gap-2 ' + (p.mountForm.type === 'webdav' ? 'md:grid-cols-6' : 'md:grid-cols-2')}>
-          <Sel label="类型" value={p.mountForm.type} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, type: v }))}
-            options={[{ value: 'webdav', label: 'WebDAV' }, { value: '115', label: '115 网盘' }, { value: 'quark', label: '夸克网盘' }]} className="!w-full" />
-          <Field label="挂载名字">
-            <Inp placeholder="挂载名字" value={p.mountForm.name} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, name: v }))} clearable={false} />
-          </Field>
-          {p.mountForm.type === 'webdav' ? (
-            <>
-              <Field label="WebDAV 地址" className="md:col-span-2">
-                <Inp placeholder="https://..." value={p.mountForm.url} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, url: v }))} clearable={false} />
-              </Field>
-              <Field label="用户名">
-                <Inp placeholder="用户名" value={p.mountForm.username} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, username: v }))} clearable={false} />
-              </Field>
-              <Field label="密码">
-                <Inp placeholder="密码" value={p.mountForm.password} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, password: v }))} clearable={false} />
-              </Field>
-            </>
-          ) : null}
-        </div>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {p.mountForm.type === '115' && <Btn size="sm" onClick={() => p.startQR('115')}>115 扫码登录</Btn>}
-          {p.mountForm.type === 'quark' && <Btn size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</Btn>}
-          <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={p.addMount}>添加挂载</Btn>
-          <Btn size="sm" onClick={() => p.setWiz({ open: true, step: 1, type: '115', name: '', cred: {}, loginApp: 'web', mountId: '', root: '', msg: '' })}>挂载向导…</Btn>
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => p.setWiz && p.setWiz({ open: true, step: 1, type: '115', name: '', cred: {}, loginApp: 'web', mountId: '', root: '', msg: '' })}>挂载向导</Btn>
+          <span className="text-xs text-[color:var(--text-3)]">通过向导添加 115 / 夸克 / WebDAV 挂载</span>
         </div>
         <MountWizard p={p} />
       </Panel>
@@ -1378,8 +1409,8 @@ function Settings(p: Any) {
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">季度番剧库（新番点播）</div>
         {p.metaJob && (
           <div className="mb-3 text-xs leading-5 opacity-80">
-            <div>{p.metaJob.title || p.metaJob.kind} · {p.metaJob.done || 0}/{p.metaJob.total || 0}</div>
-            <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[var(--accent)]" style={{ width: Math.min(100, p.metaJob.total ? Math.round(((p.metaJob.done || 0) / p.metaJob.total) * 100) : 100) + '%' }} /></div>
+            <div>{p.metaJob.title || p.metaJob.kind} · {p.metaJob.paused ? '已暂停' : (p.metaJob.running ? (p.metaJob.total ? '运行中 ' + (p.metaJob.done || 0) + '/' + p.metaJob.total : '运行中 · 正在查询数据…') : (p.metaJob.error || '完成'))}</div>
+            <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[var(--accent)]" style={{ width: p.metaJob.total ? Math.min(100, Math.round(((p.metaJob.done || 0) / p.metaJob.total) * 100)) + '%' : (p.metaJob.running ? '35%' : '0%') }} /></div>
           </div>
         )}
         <div className="grid gap-2 md:grid-cols-4">
@@ -1448,18 +1479,25 @@ function Settings(p: Any) {
 
       <Panel id="set-bili" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">视频来源：哔哩哔哩</div>
+        <div className="mb-2 text-xs text-[color:var(--text-3)]">
+          {p.biliSt ? (p.biliSt.ok ? '已登录：' + (p.biliSt.uname || '') + (p.biliSt.vip ? '（大会员）' : '') : '未登录') : '正在检查登录状态…'}
+        </div>
         <div className="flex items-center gap-3">
-          <Btn size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</Btn>
-          <Btn size="sm" onClick={() => api('/api/bili/nav').then((r) => showBanner(r.ok ? '已登录：' + r.uname + (r.vip ? '（大会员）' : '') : '未登录：' + (r.error || '')))}>检查登录状态</Btn>
+          {p.biliSt && p.biliSt.ok ? (
+            <Btn size="sm" onClick={() => post('/api/bili/logout', {}).then((r: Any) => { showBanner(r.ok ? '已退出哔哩哔哩登录' : '退出失败：' + (r.error || '')); if (p.loadBili) p.loadBili() })}>退出登录</Btn>
+          ) : (
+            <Btn size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</Btn>
+          )}
+          <Btn size="sm" onClick={() => (p.loadBili ? p.loadBili() : Promise.resolve()).then(() => showBanner('已刷新 B 站登录状态'))}>检查登录状态</Btn>
         </div>
       </Panel>
 
       <Panel id="set-meta" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据与评分源（可选）</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <Row label="TMDB API Key" k="tmdb" />
-          <Row label="OMDb API Key" k="omdb" />
-          <Row label="Bangumi Token" k="bgm" />
+          <Row f={f} set={set} label="TMDB API Key" k="tmdb" />
+          <Row f={f} set={set} label="OMDb API Key" k="omdb" />
+          <Row f={f} set={set} label="Bangumi Token" k="bgm" />
         </div>
       </Panel>
 
@@ -1493,14 +1531,27 @@ function Settings(p: Any) {
                 {asstStatus.online ? '在线' : ('当前离线' + (asstStatus.ago != null ? ' · 最近活动 ' + agoText(asstStatus.ago) + '前' : ''))}
                 {asstStatus.client ? ' · ' + asstStatus.client : ''}
               </span>
-              <button className="ml-auto text-xs font-medium text-[var(--accent)]" onClick={() => setConnectDlg(true)}>复制连接说明</button>
+              <button className="ml-auto text-xs font-medium text-[var(--accent)]" onClick={() => setConnectDlg(true)}>连接说明</button>
+              <button className="text-xs font-medium text-red-500" onClick={() => {
+                const go = async () => {
+                  const r = await post('/api/assistant/disconnect', {})
+                  if (r && r.ok) {
+                    showBanner('已断开小龙猫连接；重新连接需把新的连接说明发给小龙猫')
+                    await reloadConnectInfo()
+                    const st = await api('/api/assistant/status')
+                    if (st && st.ok) setAsstStatus(st)
+                  } else showBanner('断开失败：' + ((r && r.error) || ''))
+                }
+                if (p.setConfirmDlg) p.setConfirmDlg({ title: '断开小龙猫连接？', desc: '会立即失效当前连接 key；需要把新的连接说明重新发给小龙猫才能再次连接。', okLabel: '断开', run: go })
+                else go()
+              }}>断开连接</button>
             </div>
             <div className="mt-4 flex flex-col gap-3">
               <Toggle label="追番时由小龙猫挑选最佳视频资源" labelSide="left" checked={!!f.asst_pick} onChange={(v: boolean) => set('asst_pick', v as Any)} />
               <Toggle label="下载完成后由小龙猫检查并汇报" labelSide="left" checked={!!f.asst_verify} onChange={(v: boolean) => set('asst_verify', v as Any)} />
             </div>
             <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-              <Row label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
+              <Row f={f} set={set} label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
             </div>
           </>
         )}
@@ -1565,37 +1616,32 @@ function MountWizard({ p }: Any) {
   const step = wiz.step || 1
   const cred = wiz.cred || {}
   const setCred = (patch: Any) => p.setWiz((w: Any) => ({ ...w, cred: { ...(w.cred || {}), ...patch } }))
-  const stepNames = ['类型', '名称', '登录', '测试', '根目录']
+  const stepNames = ['类型', '名称', '登录', '确认']
   const testAndCreate = async () => {
     const payload: Any = { type: wiz.type, name: wiz.name || undefined, ...cred }
-    set({ msg: '测试连接中…' })
+    if (wiz.type === 'webdav') {
+      if (!String(cred.url || '').trim()) { set({ msg: '请填写 WebDAV 地址' }); return }
+    }
+    set({ msg: '测试连接并创建中…' })
     const t = await post('/api/mount/test', payload)
-    if (!t.ok) { set({ msg: '连接失败：' + (t.error || '') }); return }
-    set({ msg: '连接正常，创建挂载中…' })
+    if (!t.ok) { set({ msg: '连接失败：' + (t.error || ''), step: wiz.type === 'webdav' ? step : 4 }); return }
     const a = await post('/api/mount/add', payload)
-    if (!a.ok) { set({ msg: '创建失败：' + (a.error || '') }); return }
-    const mid = (a.mount || {}).id || ''
-    set({ mountId: mid, msg: '已创建，请选择根目录（可跳过）' })
-    if (p.loadMounts) p.loadMounts()
-    if (mid) {
-      const d = await api('/api/mount/tree?id=' + encodeURIComponent(mid) + '&path=')
-      set({ step: 5, items: (d && d.items) || [], msg: '' })
-    } else { set({ open: false }); showBanner('已添加挂载') }
-  }
-  const finish = async (root: string) => {
-    if (wiz.mountId && root) await post('/api/mount/update', { id: wiz.mountId, root })
-    set({ open: false })
-    showBanner('挂载已添加')
+    if (!a.ok) { set({ msg: '创建失败：' + (a.error || ''), step: wiz.type === 'webdav' ? step : 4 }); return }
+    const name = wiz.name || (a.mount && a.mount.name) || ''
+    set({ open: false, mountId: '', msg: '' })
+    showBanner('已添加挂载' + (name ? '：' + name : ''))
     if (p.loadMounts) p.loadMounts()
   }
   const back = async () => {
-    if (step === 4 && wiz.mountId) { await post('/api/mount/remove', { id: wiz.mountId }); set({ mountId: '' }); if (p.loadMounts) p.loadMounts() }
     set({ step: Math.max(1, step - 1), msg: '' })
+  }
+  const startWizardQR = (kind: '115' | 'quark') => {
+    p.startQR(kind, kind === '115' ? (wiz.loginApp || 'web') : 'web', () => { testAndCreate() })
   }
   return (
     <GlassDialog open={!!wiz.open} onOpenChange={(o: boolean) => set({ open: o })}>
       <GlassDialogContent>
-        <GlassDialogTitle>添加挂载（{step}/5 · {stepNames[step - 1]}）</GlassDialogTitle>
+        <GlassDialogTitle>添加挂载（{step}/4 · {stepNames[step - 1]}）</GlassDialogTitle>
         <GlassDialogDescription>{wiz.msg || '按步骤配置一个存储挂载'}</GlassDialogDescription>
         <div className="mt-3 flex min-h-0 flex-col gap-3 overflow-y-auto">
           {step === 1 && (
@@ -1622,39 +1668,40 @@ function MountWizard({ p }: Any) {
               <>
                 {wiz.type === '115' ? (
                   <>
-                    <Sel label="登录端" value={wiz.loginApp} onValueChange={(v: string) => set({ loginApp: v })}
-                      options={[{ value: 'web', label: '网页版' }, { value: 'android', label: '安卓 App' }, { value: 'ios', label: 'iOS App' }, { value: 'tv', label: 'TV 版' }, { value: 'wechatmini', label: '微信小程序' }, { value: 'alipaymini', label: '支付宝小程序' }, { value: 'qandroid', label: '115 青春版' }]} className="!w-full" />
-                    <Btn size="sm" onClick={() => p.startQR('115')}>115 扫码登录</Btn>
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <div className="text-xs font-medium opacity-80">登录端</div>
+                      <select
+                        aria-label="登录端"
+                        className={fieldCls + ' appearance-none pr-9'}
+                        value={wiz.loginApp || 'web'}
+                        onChange={(e: Any) => set({ loginApp: e.target.value })}
+                      >
+                        {[['web', '网页版'], ['android', '安卓 App'], ['ios', 'iOS App'], ['tv', 'TV 版'], ['wechatmini', '微信小程序'], ['alipaymini', '支付宝小程序'], ['qandroid', '115 青春版']].map(([v, t]) => (
+                          <option key={v} value={v}>{t}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <Btn size="sm" onClick={() => startWizardQR('115')}>115 扫码登录</Btn>
                   </>
                 ) : (
-                  <Btn size="sm" onClick={() => p.startQR('quark')}>夸克扫码登录</Btn>
+                  <Btn size="sm" onClick={() => startWizardQR('quark')}>夸克扫码登录</Btn>
                 )}
-                <div className="text-xs text-[color:var(--text-3)]">扫码成功后点「下一步」；也可使用设置页已登录的账号直接继续。</div>
+                <div className="text-xs text-[color:var(--text-3)]">扫码登录成功后会自动测试连接并创建挂载。</div>
               </>
             )
           )}
           {step === 4 && (
             <div className="text-sm opacity-80">
               {wiz.type === 'webdav' ? `WebDAV：${cred.url || '-'}（${cred.username || '无认证'}）` : (wiz.type === '115' ? '115 网盘（使用已登录账号）' : '夸克网盘（使用已登录账号）')}
-              <div className="mt-1 text-xs text-[color:var(--text-3)]">将先测试连接，成功后创建挂载。</div>
-            </div>
-          )}
-          {step === 5 && (
-            <div className="flex flex-col gap-1">
-              <div className="text-xs text-[color:var(--text-3)]">选择挂载根目录（不选 = 网盘根目录）</div>
-              {(wiz.items || []).map((it: Any) => (
-                <button key={it.id || it.name} className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={() => finish(it.id || it.name)}>{it.name || it.id}</button>
-              ))}
-              {!(wiz.items || []).length && <div className="text-xs text-[color:var(--text-3)]">（根目录为空）</div>}
-              <Btn size="sm" onClick={() => finish('')}>使用网盘根目录</Btn>
+              <div className="mt-1 text-xs text-[color:var(--text-3)]">将自动测试连接，成功后创建挂载并关闭窗口。</div>
             </div>
           )}
         </div>
         <GlassDialogFooter>
           {step > 1 ? <Btn size="sm" onClick={back}>上一步</Btn> : null}
-          {step < 4 && <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => set({ step: step + 1, msg: '' })}>下一步</Btn>}
-          {step === 4 && <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={testAndCreate}>测试并创建</Btn>}
-          <GlassDialogClose>取消</GlassDialogClose>
+          {step < 4 ? <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => set({ step: step + 1, msg: '' })}>下一步</Btn> : null}
+          {step === 4 && <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={testAndCreate}>测试并创建</Btn>}
+          <Btn size="sm" onClick={() => set({ open: false })}>取消</Btn>
         </GlassDialogFooter>
       </GlassDialogContent>
     </GlassDialog>

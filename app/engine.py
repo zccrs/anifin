@@ -376,6 +376,9 @@ def _have_episodes(meta_dir, wid):
     eps = set()
     for s in w.get("seasons") or []:
         for e in s.get("episodes") or []:
+            # 只有真实存在 strm 的分集才算已拥有（内置目录合并进来的分集没有 file）
+            if not e.get("file"):
+                continue
             try:
                 eps.add(int(e["ep"]))
             except Exception:
@@ -385,7 +388,7 @@ def _have_episodes(meta_dir, wid):
 
 def _write_strm(cfg, work, title, fid, fname=""):
     """把新下的集写成 strm，放进媒体库对应季目录（strm 名用发布名，Jellyfin 才能识别集号）"""
-    meta_dir = cfg.get("meta_dir") or "/data/meta"
+    meta_dir = cfg.get("meta_dir") or "/data/user_meta"
     base = (cfg.get("public_base") or "").rstrip("/")
     if not base:
         return None
@@ -422,7 +425,7 @@ def add_video_download(cfg, args, log=_log):
               {"movie": "电影", "tv": "电视剧", "anime": "动漫", "video": "电影"}.get(kind, "电影"))
     if lib not in ("电影", "电视剧", "动漫"):
         return {"ok": False, "error": "library 只支持 电影/电视剧/动漫"}
-    meta_dir = cfg.get("meta_dir") or "/data/meta"
+    meta_dir = cfg.get("meta_dir") or "/data/user_meta"
     year = str((args or {}).get("year") or "").strip()
     season = int((args or {}).get("season") or 1)
     episode = int((args or {}).get("episode") or 1)
@@ -492,7 +495,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
         return {"ok": False, "error": "引擎已在运行"}
     STATE["running"] = True
     try:
-        meta_dir = cfg.get("meta_dir") or "/data/meta"
+        meta_dir = cfg.get("meta_dir") or "/data/user_meta"
         cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
         tasks = cfg.get("tasks") or []
         hist = cfg.get("history")

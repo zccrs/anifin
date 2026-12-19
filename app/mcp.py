@@ -25,7 +25,7 @@ def _log(msg):
 
 
 def _meta():
-    return C.load().get("meta_dir") or "/data/meta"
+    return C.load().get("meta_dir") or "/data/user_meta"
 
 
 def _plot_zh():
@@ -64,6 +64,14 @@ def _merge_engine_save(before, after):
         _log("merge save err %s" % str(e)[:120])
 
 
+def _translation_stats(works):
+    try:
+        import translations as TR
+        return TR.stats(works)
+    except Exception as e:                          # noqa: BLE001
+        return {"error": str(e)[:120]}
+
+
 # ---------------- tools ----------------
 def t_status(a=None):
     cfg = C.load()
@@ -75,6 +83,7 @@ def t_status(a=None):
             "scanning": scanning,
             "engine": {"running": engine.STATE["running"], "last_run": engine.STATE["last_run"],
                        "last_result": engine.STATE["last_result"]},
+            "translations": _translation_stats(works),
             "public_url": cfg.get("public_base") or ""}
 
 
@@ -132,6 +141,11 @@ def t_work(a):
     zh = _plot_zh().get(wid)
     if zh:
         w["plot"] = zh
+    try:
+        import translations as _TR
+        w = _TR.apply_work(w)
+    except Exception:
+        pass
     d = _light(w)
     d["plot"] = (w.get("plot") or "")[:600]
     d["tmdb"] = w.get("tmdb")
@@ -311,6 +325,32 @@ def t_source_decision(a):
     return {"ok": True, "result": item}
 
 
+def t_translations_pending(a=None):
+    """小龙猫拉取待翻译的元数据（英文简介/分集），按作品分组。"""
+    a = a or {}
+    import translations as TR
+    wid = str(a.get("work_id") or a.get("id") or "").strip()
+    limit = int(a.get("limit") or a.get("limit_works") or 8)
+    max_eps = int(a.get("max_eps") or 40)
+    works, _ = library.merged(_meta())
+    items = TR.pending(works, wid=wid, limit_works=max(1, min(limit, 30)), max_eps=max(1, min(max_eps, 100)))
+    return {"ok": True, "count": len(items), "items": items, "stats": TR.stats(works)}
+
+
+def t_translation_save(a=None):
+    """小龙猫提交中文翻译（作品简介 / 分集简介 / 标题）。"""
+    a = a or {}
+    import translations as TR
+    wid = str(a.get("work_id") or a.get("id") or "").strip()
+    r = TR.save_work(wid, plot=a.get("plot"), episodes=a.get("episodes"),
+                     title=a.get("title"), source="assistant")
+    try:
+        _log(f"translation saved work={wid} ok={r.get('ok')}")
+    except Exception:
+        pass
+    return r
+
+
 TOOLS = [
     {"name": "anifin_status",
      "description": "Anifin 追番应用的总体状态：媒体库作品数、追番数、引擎运行情况",
@@ -391,6 +431,24 @@ TOOLS = [
          "work_id": {"type": "string"}, "title": {"type": "string"},
          "channel": {"type": "string"}, "source": {"type": "string"},
          "note": {"type": "string"}, "episode": {"type": "string"}}, "required": ["work_id", "source"]}},
+    {"name": "anifin_translations_pending",
+     "description": "获取仍缺中文翻译的元数据（作品简介 / 分集简介与标题，原文可能是英文）。小龙猫用此工具拉取待翻译内容，逐条翻译后用 anifin_translation_save 写回。",
+     "inputSchema": {"type": "object", "properties": {
+         "work_id": {"type": "string", "description": "只取某部作品（可空=按顺序取待翻译作品）"},
+         "limit": {"type": "integer", "description": "最多返回几部作品，默认 8"},
+         "max_eps": {"type": "integer", "description": "每部作品最多返回多少条待翻译分集，默认 40"}}}},
+    {"name": "anifin_translation_save",
+     "description": "提交中文翻译并保存到 Anifin 翻译覆盖层（不修改内建元数据，不写作品目录）。",
+     "inputSchema": {"type": "object", "properties": {
+         "work_id": {"type": "string", "description": "作品 id"},
+         "plot": {"type": "string", "description": "作品中文简介（可空）"},
+         "title": {"type": "string", "description": "作品中文标题（可空）"},
+         "episodes": {"type": "array", "description": "分集翻译列表：[{season?, ep, plot?, name?}]",
+                      "items": {"type": "object", "properties": {
+                          "season": {"type": "integer"}, "ep": {"type": "integer"},
+                          "episode": {"type": "integer"},
+                          "plot": {"type": "string"}, "name": {"type": "string"}}}}},
+     "required": ["work_id"]}},
 ]
 
 DISPATCH = {
@@ -412,10 +470,32 @@ DISPATCH = {
     "anifin_assistant_tasks": t_assistant_tasks,
     "anifin_assistant_task_done": t_assistant_task_done,
     "anifin_source_decision": t_source_decision,
+    "anifin_translations_pending": t_translations_pending,
+    "anifin_translation_save": t_translation_save,
 }
 
 
-def _touch_connection(rpc):
+def _connection_gate(rpc, key=None):
+    """断开后只允许携带新 key 的连接重新接入；错误 key 一律拒绝。"""
+    try:
+        method = (rpc or {}).get("method") or ""
+        if method.startswith("notifications/"):
+            return ""
+        cfg = C.load()
+        a = cfg.get("assistant") or {}
+        conn = a.get("connection") or {}
+        akey = str(a.get("key") or "")
+        key = str(key or "")
+        if akey and key and key != akey:
+            return "Anifin 连接 key 无效或已失效，请让用户重新复制并发送新的 Anifin 连接说明。"
+        if conn.get("disconnected") and (not akey or key != akey):
+            return "用户已在 Anifin 中断开小龙猫连接。请告知用户重新发送新的 Anifin 连接说明（含新 key）后再继续操作。"
+    except Exception:
+        return ""
+    return ""
+
+
+def _touch_connection(rpc, key=None):
     """记录小龙猫（任意 MCP 客户端）连接活动，用于设置页显示连接/在线状态。"""
     try:
         method = rpc.get("method")
@@ -430,6 +510,14 @@ def _touch_connection(rpc):
         now = int(time.time())
         prev = int(conn.get("last_seen") or 0)
         changed = False
+        if conn.get("disconnected"):
+            if str(key or "") != str(a.get("key") or ""):
+                return
+            conn["disconnected"] = False
+            conn["disconnected_at"] = 0
+            conn["connected"] = True
+            conn["first_at"] = now
+            changed = True
         if not conn.get("connected"):
             conn["connected"] = True; conn.setdefault("first_at", now); changed = True
         if client and conn.get("client") != client:
@@ -445,10 +533,17 @@ def _touch_connection(rpc):
         pass
 
 
-def handle(rpc):
+def handle(rpc, key=None):
     """处理一条 JSON-RPC 请求；返回 dict（响应）或 None（通知无需响应）。"""
     if isinstance(rpc, dict):
-        _touch_connection(rpc)
+        gate = _connection_gate(rpc, key)
+        if gate:
+            method = rpc.get("method") or ""
+            if method.startswith("notifications/"):
+                return None
+            return {"jsonrpc": "2.0", "id": rpc.get("id"),
+                    "error": {"code": -32001, "message": gate}}
+        _touch_connection(rpc, key)
     if not isinstance(rpc, dict):
         return {"jsonrpc": "2.0", "id": None,
                 "error": {"code": -32600, "message": "Invalid Request"}}

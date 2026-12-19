@@ -50,6 +50,47 @@ def start(kind, title, total=0):
         return job
 
 
+def check(job_id):
+    """任务循环调用：暂停时阻塞等待；被终止/任务切换返回 False。"""
+    while True:
+        with _lock:
+            j = _state.get("current")
+            if not j or j.get("id") != job_id or not j.get("running"):
+                return False
+            if j.get("cancel_requested"):
+                return False
+            if not j.get("paused"):
+                return True
+        time.sleep(0.4)
+
+
+def was_cancelled(job_id):
+    j = _state.get("current")
+    return bool(j and j.get("id") == job_id and j.get("cancel_requested"))
+
+
+def pause(job_id=None, paused=True):
+    with _lock:
+        j = _state.get("current")
+        if not j or (job_id and j.get("id") != job_id) or not j.get("running"):
+            return None
+        j["paused"] = bool(paused)
+        j["status"] = "已暂停" if paused else "运行中"
+        _save()
+        return j
+
+
+def cancel(job_id=None):
+    with _lock:
+        j = _state.get("current")
+        if not j or (job_id and j.get("id") != job_id) or not j.get("running"):
+            return None
+        j["cancel_requested"] = True
+        j["paused"] = False
+        _save()
+        return j
+
+
 def update(job_id, **kw):
     with _lock:
         j = _state.get("current")

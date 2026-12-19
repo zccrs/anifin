@@ -16,6 +16,8 @@ Anifin 是懒猫微服上的番剧媒体库与追番应用，包名 `cloud.lazyc
 4. **重新读取本技能**：`GET https://anifin.zccrs.heiyu.space/skill`
 
 协议：Streamable HTTP / JSON-RPC 2.0，无状态，支持 `initialize`、`tools/list`、`tools/call`、`ping`。
+
+> 凭证与断开：用户发来的 Anifin 连接说明里会带 `key=...`（例如 `/mcp?view=default&key=xxxx`），调用 MCP 时请使用说明里的完整地址并保留 key。用户在 Anifin 设置里点「断开连接」后旧 key 会失效，MCP 会返回「用户已在 Anifin 中断开小龙猫连接」，此时请告知用户重新复制新的连接说明并发送给你，再用新 key 重连；不要继续用旧地址重试。
 返回格式：`{"jsonrpc":"2.0","id":N,"result":{"content":[{"type":"text","text":"<JSON 字符串>"}]}}`，把 `text` 再 JSON 解析一次即可。
 
 ```bash
@@ -46,6 +48,8 @@ curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp" \
 | `anifin_assistant_tasks` | 查看应用请求小龙猫处理的任务（追番选源/下载质检等）与结果 | `pending_only?`, `limit?` |
 | `anifin_assistant_task_done` | 把任务标记完成并写回摘要 | `id`, `result?` |
 | `anifin_source_decision` | 提交追番选源建议（会记录并通知用户） | `work_id`, `source`, `channel?`, `title?`, `note?`, `episode?` |
+| `anifin_translations_pending` | 获取仍缺中文翻译的作品简介/分集简介（英文或未翻译），供小龙猫翻译 | `work_id?`, `limit?`, `max_eps?` |
+| `anifin_translation_save` | 写回中文翻译（保存到应用翻译覆盖层，不改内建/不写作品目录） | `work_id`, `plot?`, `title?`, `episodes?: [{season?,ep,plot?,name?}]` |
 
 ## 典型流程
 
@@ -57,6 +61,17 @@ curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp" \
 - **改设置**：先 `anifin_settings_get`，再 `anifin_settings_set` 只传要改的字段（脱敏占位 `***已配置***` 不会被覆盖）
 - **排障**：`anifin_logs` + `anifin_engine_status` + `anifin_notifications`，结合 `anifin_work`/`anifin_downloads` 判断问题，向用户给出结论与建议
 - **处理小龙猫任务**：`anifin_assistant_tasks(pending_only=true)` 拉取待办 → 逐项处理 → 用 `anifin_source_decision` 或 `anifin_assistant_task_done` 回写结果
+
+## 翻译元数据（小龙猫给 Anifin 做翻译）
+
+用户要求给应用做翻译时：
+1. `anifin_status` 看 `translations` 待翻译统计（或直接看任务里 `translate_metadata`）。
+2. 调 `anifin_translations_pending(work_id? , limit=8, max_eps=40)` 拿到仍为英文/缺中文的作品简介与分集 `plot`/`name`。
+3. 把每条 `plot` / `name` 翻成通顺的简体中文（人名/专有名词统一；不编造未给出的剧情）；
+4. 调 `anifin_translation_save(work_id=..., plot="...", episodes=[{"season":1,"ep":1,"plot":"...","name":"..."}])` 写回。可以分批多次保存；保存后应用会立即把翻译覆盖层应用到首页/详情/MCP 返回。
+5. 再调 `anifin_translations_pending` 确认已无待翻译项，并用 `anifin_assistant_task_done` 结束对应的 `translate_metadata` 任务。
+
+注意：翻译只写应用翻译覆盖层（`/data/translations.json` 或内置种子），不修改内建只读元数据、不写作品目录；遇到“暂无英文版的简介”等占位或空字符串跳过，不要编造。若简介是“中文前缀 + 英文正文”，保留中文前缀，只翻译英文正文。
 
 ## 注意
 

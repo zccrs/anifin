@@ -440,3 +440,49 @@ def restart(url, token):
         return {"ok": c in (200, 204), "code": c}
     except Exception as e:                          # noqa: BLE001
         return {"ok": False, "error": str(e)[:100]}
+
+# ---------------- 用户 / 收藏 / 搜索（追番后同步 JF 喜爱） ----------------
+def users(url, token):
+    base = url.rstrip("/")
+    try:
+        c, d = _req(f"{base}/Users", token)
+        return d if isinstance(d, list) else []
+    except Exception:                               # noqa: BLE001
+        return []
+
+
+def admin_user_id(url, token, prefer=""):
+    us = users(url, token)
+    if prefer:
+        for u in us:
+            if isinstance(u, dict) and (u.get("Name") == prefer or u.get("Id") == prefer):
+                return u.get("Id") or prefer
+    for u in us:
+        if isinstance(u, dict) and ((u.get("Policy") or {}).get("IsAdministrator") or False):
+            return u.get("Id") or ""
+    return ((us[0] or {}).get("Id") if us and isinstance(us[0], dict) else "") or ""
+
+
+def find_items(url, token, term, types="Series,Movie", limit=30):
+    base = url.rstrip("/")
+    q = urllib.parse.urlencode({"searchTerm": term, "Recursive": "true",
+                                "IncludeItemTypes": types, "Limit": limit,
+                                "Fields": "Path,ProductionYear,Name"})
+    try:
+        c, d = _req(f"{base}/Items?{q}", token)
+        return (d or {}).get("Items") or [] if isinstance(d, dict) else []
+    except Exception:                               # noqa: BLE001
+        return []
+
+
+def favorite(url, token, user_id, item_id, on=True):
+    base = url.rstrip("/")
+    path = f"{base}/Users/{user_id}/FavoriteItems/{item_id}"
+    try:
+        if on:
+            c, _ = _req(path, token, method="POST", body={})
+        else:
+            c, _ = _req(path, token, method="DELETE")
+        return c in (200, 204)
+    except Exception:                               # noqa: BLE001
+        return False

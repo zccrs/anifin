@@ -5,7 +5,8 @@ CFG_PATH = os.environ.get("CHASEANIME_CFG", "/data/config.json")
 _lock = threading.Lock()
 
 DEFAULTS = {
-    "meta_dir": "/data/meta",           # 元数据/strm 目录（挂载到 Jellyfin 可见处）
+    "meta_dir": "/data/user_meta",      # 用户元数据/strm 目录（user meta，Jellyfin 可见）
+    "filter": {"min_rating": 0, "filter_kids": False, "filter_r18": False},
     "public_base": "",                  # 对播放器可见的本服务地址，如 http://192.168.1.10:8787
     "storage": {
         "115": {"enabled": False, "cookies": ""},
@@ -126,7 +127,11 @@ def load():
             cur = json.load(open(CFG_PATH, encoding="utf-8"))
         except Exception:
             cur = {}
-        return apply_auto_public(apply_auto_jellyfin(_merge(json.loads(json.dumps(DEFAULTS)), cur)))
+        cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
+        # 旧默认 meta_dir=/data/meta 现拆分为：/data/meta（季度元数据软链目录）+ user meta
+        if not cfg.get("meta_dir") or cfg.get("meta_dir") == "/data/meta":
+            cfg["meta_dir"] = "/data/user_meta"
+        return apply_auto_public(apply_auto_jellyfin(cfg))
 
 
 def save(cfg):

@@ -34,9 +34,10 @@ def _fill(m):
         m["cookies"] = (st.get("115") or {}).get("cookies") or ""
     if m.get("type") == "quark":
         q = st.get("quark") or {}
-        if _empty(m.get("access_token")):
+        # 夸克挂载复用全局登录态（刷新 token 会更新全局；挂载自己的旧 token 会失效）
+        if q.get("access_token"):
             m["access_token"] = q.get("access_token") or ""
-        if _empty(m.get("device_id")):
+        if q.get("device_id"):
             m["device_id"] = q.get("device_id") or ""
     return m
 

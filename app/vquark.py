@@ -48,7 +48,15 @@ def _req(path, method="GET", params=None, body=None, token="", device_id=""):
     if data:
         hdr["Content-Type"] = "application/json"
     rq = urllib.request.Request(url, data=data, headers=hdr, method=method)
-    raw = urllib.request.urlopen(rq, timeout=40).read()
+    try:
+        raw = urllib.request.urlopen(rq, timeout=40).read()
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read()[:240].decode("utf-8", "replace")
+        except Exception:
+            pass
+        raise RuntimeError(f"HTTP {e.code}: {body}".strip()) from e
     d = json.loads(raw or b"{}")
     if d.get("status", 200) >= 400 or d.get("errno", 0) not in (0, None):
         raise RuntimeError(f"{d.get('error_info') or d.get('message') or d}")
@@ -231,19 +239,94 @@ def _call(fn, token, device_id=""):
         return fn(nt)
 
 
+def _tv_refresh(device_id=""):
+    """TV 登录态的 refresh_token 走 codescreen 的 /token（不是开放平台 rotate）。"""
+    q = _qcfg()
+    rt = q.get("refresh_token") or ""
+    if not rt:
+        raise RuntimeError("没有 refresh_token，请重新扫码登录夸克")
+    nt, nr = refresh_token(rt, device_id or q.get("device_id") or "")
+    if not nt:
+        raise RuntimeError("刷新夸克 token 失败")
+    _save_tokens(nt, nr)
+    return nt
+
+
+def _tv_call(fn, token, device_id=""):
+    """调用 TV 接口；token 失效时用 TV 方式刷新 refresh_token 后重试一次。"""
+    try:
+        return fn(token)
+    except Exception as e1:                         # noqa: BLE001
+        s = str(e1)
+        low = s.lower()
+        token_like = any(k in low for k in ("token", "access_token", "400", "401", "403",
+                                            "10001", "11001", "unauthor", "login"))
+        if not token_like:
+            raise
+        try:
+            nt = _tv_refresh(device_id)
+            return fn(nt)
+        except Exception as e2:                     # noqa: BLE001
+            raise RuntimeError(s if e2 is e1 else f"{s}; 刷新: {e2}") from e2
+
+
+def _tv_list_dir_raw(token, device_id, parent_fid="0", page=1, page_size=100):
+    d = _req("/file", params={"method": "list", "parent_fid": parent_fid, "order_by": "3",
+                              "desc": "1", "category": "", "source": "", "ex_source": "",
+                              "list_all": "0", "page_size": str(page_size),
+                              "page_index": str(page - 1)},
+             token=token, device_id=device_id)
+    data = d.get("data") or {}
+    files = [{"filename": f.get("filename") or f.get("file_name"), "fid": f.get("fid"),
+              "isdir": 1 if str(f.get("file_type")) == "0" else 0,
+              "size": f.get("size") or 0} for f in (data.get("files") or [])]
+    return {"files": files, "total": data.get("total_count", len(files))}
+
+
+def _tv_download_url_raw(token, device_id, fid):
+    d = _req("/file", params={"method": "download", "group_by": "source", "fid": fid,
+                              "resolution": "low,normal,high,super,2k,4k",
+                              "support": "dolby_vision"},
+             token=token, device_id=device_id)
+    return (d.get("data") or {}).get("download_url") or ""
+
+
+def _tv_list_dir(token, device_id, parent_fid="0", page=1, page_size=100):
+    return _tv_call(lambda tk: _tv_list_dir_raw(tk, device_id, parent_fid, page, page_size),
+                    token, device_id)
+
+
+def _tv_download_url(token, device_id, fid):
+    return _tv_call(lambda tk: _tv_download_url_raw(tk, device_id, fid), token, device_id)
+
+
 def list_dir(token, device_id="", parent_fid="0", page=1, page_size=100):   # noqa: F811
     pf = str(parent_fid or "0")
     body = {"parent_fid": pf, "size": int(min(max(page_size, 1), 100))}
-    d = _call(lambda tk: _off_call("/open/v1/file/list", body, token=tk), token, device_id)
-    fl = (d.get("data") or {}).get("file_list") or []
-    files = [{"filename": f.get("filename"), "fid": f.get("fid"),
-              "isdir": 1 if str(f.get("file_type")) == "0" else 0,
-              "size": f.get("size") or 0} for f in fl]
-    return {"files": files, "total": len(files)}
+    # 应用二维码登录拿到的是 TV 端 token，优先走 TV 接口 & TV refresh；官方开放接口仅作兜底
+    try:
+        return _tv_call(lambda tk: _tv_list_dir_raw(tk, device_id, pf, page, page_size),
+                        token, device_id)
+    except Exception as e1:
+        try:
+            d = _call(lambda tk: _off_call("/open/v1/file/list", body, token=tk), token, device_id)
+            fl = (d.get("data") or {}).get("file_list") or []
+            files = [{"filename": f.get("filename"), "fid": f.get("fid"),
+                      "isdir": 1 if str(f.get("file_type")) == "0" else 0,
+                      "size": f.get("size") or 0} for f in fl]
+            return {"files": files, "total": len(files)}
+        except Exception as e2:
+            raise RuntimeError(f"tv: {e1}; open: {e2}") from e2
 
 
 def download_url(token, device_id, fid):            # noqa: F811
-    def _go(tk):
-        d = _off_call("/open/v1/file/get_download_url", {"fid": fid}, token=tk)
-        return (d.get("data") or {}).get("download_url") or ""
-    return _call(_go, token, device_id)
+    try:
+        return _tv_call(lambda tk: _tv_download_url_raw(tk, device_id, fid), token, device_id)
+    except Exception as e1:
+        def _go(tk):
+            d = _off_call("/open/v1/file/get_download_url", {"fid": fid}, token=tk)
+            return (d.get("data") or {}).get("download_url") or ""
+        try:
+            return _call(_go, token, device_id)
+        except Exception as e2:
+            raise RuntimeError(f"tv: {e1}; open: {e2}") from e2

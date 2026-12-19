@@ -8,14 +8,17 @@ MIN_YEAR = 2000
 MAX_AHEAD = 1
 QNAME_RE = re.compile(r"^(\d{4})年-(冬季番|春季番|夏季番|秋季番)$")
 VIDEO_DIR = "Season 01"
+META_ROOT = "/data/meta"
+META_CAT = "动漫"
 
 
 def _quarter_dir(meta_dir, name):
-    return os.path.join(meta_dir, "新番点播", name)
+    # 季度元数据统一在 /data/meta/动漫 下（内置季度是软链，用户刷新/新增写真实目录）
+    return os.path.join(META_ROOT, META_CAT, name)
 
 
 def list_quarters(meta_dir):
-    base = os.path.join(meta_dir, "新番点播")
+    base = os.path.join(META_ROOT, META_CAT)
     out = []
     if os.path.isdir(base):
         for x in sorted(os.listdir(base)):
@@ -73,7 +76,7 @@ def _grab(url, dst):
     return False
 
 
-def add_quarter(meta_dir, year, season, log=print, progress=None):
+def add_quarter(meta_dir, year, season, log=print, progress=None, check=None):
     """在 新番点播/<year>年-<season> 下创建该季度番剧占位（目录+nfo+海报）"""
     year = int(year)
     if season not in bgm.SEASON_MONTHS:
@@ -93,6 +96,8 @@ def add_quarter(meta_dir, year, season, log=print, progress=None):
         progress({"total": len(items)})
     created = skipped = noposter = 0
     for it in items:
+        if check and not check():
+            raise RuntimeError("已取消")
         title = (it.get("name_cn") or it.get("name") or "").strip()
         if not title:
             continue
@@ -126,12 +131,20 @@ def remove_quarter(meta_dir, name, log=print):
     if not QNAME_RE.match(name or ""):
         raise ValueError("季度目录名不合法")
     qdir = _quarter_dir(meta_dir, name)
-    if not os.path.isdir(qdir):
+    if not os.path.lexists(qdir):
         raise ValueError("该季度不存在")
     n = 0
-    for x in os.listdir(qdir):
-        if os.path.isdir(os.path.join(qdir, x)):
-            n += 1
-    shutil.rmtree(qdir)
+    try:
+        for x in os.listdir(qdir):
+            if os.path.isdir(os.path.join(qdir, x)):
+                n += 1
+    except OSError:
+        pass
+    was_link = os.path.islink(qdir)
+    if was_link:
+        # 内置季度软链：删除软链，保留共享卷上的内建数据（其他库/应用仍可用）
+        os.unlink(qdir)
+    else:
+        shutil.rmtree(qdir)
     log(f"已删除季度库 {name}（{n} 部）")
-    return {"name": name, "removed": n}
+    return {"name": name, "removed": n, "was_symlink": was_link}

@@ -163,3 +163,17 @@ html[data-theme="dark"] .dockglass [role="radio"][aria-checked="false"] { color:
 /* 设置页保存条：统一 portal 悬浮；手机位于底栏上方居中，桌面位于右下空白与底栏垂直居中 */
 .savebar-wrap { display: none; position: fixed; left: 0; right: 0; z-index: 40; align-items: center; justify-content: flex-end; padding: 0 12px; pointer-events: none; bottom: 0; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
 @media (min-width: 768px) { .savebar-wrap { display: flex; } }
+
+
+/* 原生表单控件：获取焦点时清晰但不刺眼的强调色描边（修复输入挂载名等焦点样式异常） */
+.field-input { -webkit-appearance: none; appearance: none; }
+.field-input:focus, .field-input:focus-visible {
+  border-color: var(--accent) !important;
+  background-color: #fff !important;
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.18) !important;
+  outline: none !important;
+}
+html[data-theme="dark"] .field-input:focus, html[data-theme="dark"] .field-input:focus-visible {
+  background-color: rgba(255,255,255,0.10) !important;
+  box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.38) !important;
+}

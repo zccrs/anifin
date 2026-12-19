@@ -190,11 +190,11 @@ def _scan_work(root, rel, episode_detail=False):
     }
 
 
-def _scan_all(meta_dir):
+def _scan_root(root):
     works = []
-    if os.path.isdir(meta_dir):
-        for lib in sorted(os.listdir(meta_dir)):
-            lp = os.path.join(meta_dir, lib)
+    if os.path.isdir(root):
+        for lib in sorted(os.listdir(root)):
+            lp = os.path.join(root, lib)
             if not os.path.isdir(lp) or lib.startswith("."):
                 continue
             try:
@@ -213,14 +213,33 @@ def _scan_all(meta_dir):
                     wp = os.path.join(gp, name)
                     if not os.path.isdir(wp):
                         continue
-                    rel = os.path.relpath(wp, meta_dir)
+                    rel = os.path.relpath(wp, root)
                     try:
                         w = _scan_work(wp, rel)
                     except Exception:
                         w = None
                     if w:
                         w["library"] = lib
+                        w["_root"] = root
                         works.append(w)
+    return works
+
+
+def _scan_all(meta_dir):
+    """合并扫描 user meta 与 /data/meta（内置季度软链/在线元数据），同路径以 user meta 优先。"""
+    works = []
+    seen = set()
+    roots = [meta_dir]
+    season_root = "/data/meta"
+    if os.path.abspath(season_root) != os.path.abspath(meta_dir):
+        roots.append(season_root)
+    for root in roots:
+        for w in _scan_root(root):
+            rel = w.get("path") or ""
+            if rel in seen:
+                continue
+            seen.add(rel)
+            works.append(w)
     works.sort(key=lambda w: w.get("updated") or 0, reverse=True)
     return works
 
@@ -236,9 +255,24 @@ def _cache_file(meta_dir):
         return os.path.join(meta_dir, CACHE_NAME)
 
 
+def _canonicalize_ids(works):
+    """本地扫描按路径算 id；与内置目录同一路径时统一用目录 id，避免同一部作品出现两个 id。"""
+    try:
+        by_path, _ = _catalog_index()
+    except Exception:
+        return works
+    for w in works:
+        rel = os.path.normpath(str(w.get("path") or ""))
+        c = by_path.get(rel)
+        if c and c.get("id"):
+            w["id_local"] = w.get("id")
+            w["id"] = c["id"]
+    return works
+
+
 def _worker(meta_dir):
     try:
-        works = _scan_all(meta_dir)
+        works = _canonicalize_ids(_scan_all(meta_dir))
         _CACHE.update(ts=time.time(), data=works, dir=meta_dir, stale=False)
         try:
             json.dump({"ts": _CACHE["ts"], "works": works},
@@ -277,19 +311,30 @@ def scan(meta_dir, force=False):
     return ensure(meta_dir, force=force)[0]
 
 
+def _work_root(meta_dir, work):
+    rel = work.get("path") or ""
+    p = os.path.join(meta_dir, rel)
+    if os.path.isdir(p):
+        return p
+    p2 = os.path.join("/data/meta", rel)
+    if os.path.isdir(p2):
+        return p2
+    return None
+
+
 def get(meta_dir, wid):
-    """详情：重新解析该作品的每集 nfo（只扫一个作品，快）"""
+    """详情：重新解析该作品的每集 nfo（只扫一个作品，快）；user meta 优先，否则 /data/meta。"""
     for w in scan(meta_dir):
         if w["id"] == wid:
-            root = os.path.join(meta_dir, w["path"])
+            root = _work_root(meta_dir, w)
             try:
-                full = _scan_work(root, w["path"], episode_detail=True)
+                full = _scan_work(root, w["path"], episode_detail=True) if root else None
             except Exception:
                 full = None
             if full:
-                full.update(library=w.get("library", ""))
-                return full
-            return w
+                full.update(library=w.get("library", ""), _root=root)
+                return _enrich_work(full)
+            return _enrich_work(dict(w))
     return None
 
 
@@ -323,15 +368,97 @@ def catalog():
     return _CATALOG["data"]
 
 
+_CAT_IDX = {"data": None}
+
+
+def _catalog_index():
+    if _CAT_IDX["data"] is None:
+        by_path, by_id = {}, {}
+        for c in catalog():
+            p = os.path.normpath(str(c.get("path") or ""))
+            if p and p != ".":
+                by_path[p] = c
+            if c.get("id"):
+                by_id[c["id"]] = c
+        _CAT_IDX["data"] = (by_path, by_id)
+    return _CAT_IDX["data"]
+
+
+def _merge_episodes(local_seasons, cat_seasons):
+    """把内置目录的完整分集信息与本地 strm 分集合并（本地 file/strm 字段优先保留）。"""
+    if not cat_seasons:
+        return local_seasons or []
+    lmap = {}
+    for s in (local_seasons or []):
+        for e in (s.get("episodes") or []):
+            lmap[(s.get("season"), e.get("ep"))] = e
+    out = []
+    used = set()
+    for cs in cat_seasons:
+        eps = []
+        for ce in (cs.get("episodes") or []):
+            key = (cs.get("season"), ce.get("ep"))
+            ep = dict(ce)
+            le = lmap.get(key)
+            if le:
+                used.add(key)
+                for k, v in le.items():
+                    if v not in (None, "", []):
+                        ep[k] = v
+                if le.get("file"):
+                    ep["file"] = le["file"]
+            eps.append(ep)
+        out.append({"season": cs.get("season"), "episodes": eps})
+    if local_seasons:
+        for s in local_seasons:
+            extra = [e for e in (s.get("episodes") or []) if (s.get("season"), e.get("ep")) not in used]
+            if extra:
+                cur = next((x for x in out if x.get("season") == s.get("season")), None)
+                if cur:
+                    cur["episodes"] = sorted(cur["episodes"] + extra, key=lambda e: e.get("ep") or 0)
+                else:
+                    out.append({"season": s.get("season"), "episodes": extra})
+        out.sort(key=lambda s: s.get("season") or 0)
+    return out
+
+
+def _enrich_work(w):
+    """用内置目录补全本地扫描作品缺的简介/分集/剧照信息（不改内置文件，不写作品目录），再叠中文翻译覆盖层。"""
+    if not isinstance(w, dict):
+        return w
+    out = dict(w)
+    by_path, by_id = _catalog_index()
+    rel = os.path.normpath(str(out.get("path") or ""))
+    c = by_path.get(rel) or by_id.get(out.get("id"))
+    if c:
+        if c.get("id") and c.get("id") != out.get("id"):
+            out["id"] = c["id"]
+        for k in ("plot", "rating", "tmdb", "imdb", "genres", "actors", "studios", "year"):
+            if (not out.get(k)) and c.get(k):
+                out[k] = c.get(k)
+        if c.get("seasons"):
+            out["seasons"] = _merge_episodes(out.get("seasons"), c.get("seasons"))
+            out["episodes"] = sum(len(s.get("episodes") or []) for s in out["seasons"])
+    try:
+        import translations as _TR
+        out = _TR.apply_work(out)
+    except Exception:
+        pass
+    return out
+
+
 def merged(meta_dir, force=False):
-    """本地扫描结果 + 内置目录（本地没有的用目录补上）"""
+    """本地扫描结果（user meta + /data/meta）+ 内置目录（本地没有的用目录补上）"""
     works, scanning = ensure(meta_dir, force=force)
     out = []
     ids = set()
+    paths = set()
     for w in works:
-        w = dict(w)
+        w = _enrich_work(dict(w))
         w["local"] = True
         ids.add(w["id"])
+        if w.get("path"):
+            paths.add(os.path.normpath(w["path"]))
         out.append(w)
     try:
         import config as _C
@@ -341,7 +468,15 @@ def merged(meta_dir, force=False):
     for c in catalog():
         if c.get("id") in ids or c.get("id") in _ignored:
             continue
+        cp = os.path.normpath(str(c.get("path") or ""))
+        if cp and cp in paths:
+            continue
         c = dict(c)
+        try:
+            import translations as _TR
+            c = _TR.apply_work(c)
+        except Exception:
+            pass
         c["local"] = False
         c.setdefault("updated", 0)
         out.append(c)

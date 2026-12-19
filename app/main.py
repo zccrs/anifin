@@ -8,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
 import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
+import meta_layout as ML
+import follow_ops
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -38,6 +40,35 @@ def log(msg):
     line = f"[{time.strftime('%F %T')}] {msg}"
     LOGS.append(line)
     del LOGS[:-200]
+
+
+def _apply_work_filter(works, cfg):
+    """设置页过滤规则：评分下限 / 过滤儿童剧 / 过滤 R18。只影响展示（库/搜索），不删除数据。"""
+    f = cfg.get("filter") or {}
+    try:
+        minr = float(f.get("min_rating") or 0)
+    except Exception:
+        minr = 0.0
+    kids = bool(f.get("filter_kids"))
+    r18 = bool(f.get("filter_r18"))
+    if minr <= 0 and not kids and not r18:
+        return works
+    kid_kw = ("儿童", "少儿", "亲子", "幼儿", "启蒙", "宝宝", "益智", "kids", "preschool", "baby")
+    r18_kw = ("r18", "r-18", "18+", "里番", "成人", "工口", "エロ", "hentai", "nsfw", "漏点", "无修")
+    def ok(w):
+        try:
+            if minr > 0 and w.get("rating") not in (None, "") and float(w.get("rating")) < minr:
+                return False
+        except Exception:
+            pass
+        txt = " ".join([str(w.get("title") or ""), str(w.get("plot") or "")[:300],
+                        " ".join(str(x) for x in (w.get("genres") or []))]).lower()
+        if kids and any(k in txt for k in kid_kw):
+            return False
+        if r18 and any(k in txt for k in r18_kw):
+            return False
+        return True
+    return [w for w in works if ok(w)]
     print(line, flush=True)
 
 
@@ -46,9 +77,10 @@ def _builtin_poster_file(wid, prefix=""):
     if not re.match(r"^[0-9a-fA-F]{6,24}$", str(wid or "")):
         return ""
     if prefix:
-        f = os.path.join(prefix, "poster.jpg")
-        if os.path.isfile(f):
-            return f
+        for fn in ("poster.webp", "poster.jpg", "poster.png"):
+            f = os.path.join(prefix, fn)
+            if os.path.isfile(f):
+                return f
     # dev / 旧路径 fallback
     b = os.path.join(os.path.dirname(os.path.abspath(library.__file__)), "data", "builtin_posters", str(wid) + ".jpg")
     if os.path.isfile(b):
@@ -221,17 +253,24 @@ class H(BaseHTTPRequestHandler):
                 wid = (q.get("id") or [""])[0]
                 if not re.match(r"^[0-9a-fA-F]{6,24}$", wid or ""):
                     return self._send(404, {"ok": False, "error": "bad id"})
-                for ext, ct in ((".jpg", "image/jpeg"), (".png", "image/png"), (".webp", "image/webp")):
-                    fp = f"/data/posters/{wid}{ext}"
-                    if not os.path.isfile(fp):
-                        ce = library.catalog_entry(wid) or {}
-                        bpath = str(ce.get("path") or "")
-                        if bpath:
-                            fp = os.path.join(library.builtin_dir(), bpath, "poster.jpg")
-                    if not os.path.isfile(fp):
-                        fp = _builtin_poster_file(wid)
-                    if fp and os.path.isfile(fp):
-                        return self._send(200, open(fp, "rb").read(), ct)
+                fp = ""
+                for ext in (".webp", ".jpg", ".png"):
+                    cand = f"/data/posters/{wid}{ext}"
+                    if os.path.isfile(cand):
+                        fp = cand; break
+                if not fp:
+                    ce = library.catalog_entry(wid) or {}
+                    bpath = str(ce.get("path") or "")
+                    if bpath:
+                        for fn in ("poster.webp", "poster.jpg", "poster.png"):
+                            cand = os.path.join(library.builtin_dir(), bpath, fn)
+                            if os.path.isfile(cand):
+                                fp = cand; break
+                if not fp:
+                    fp = _builtin_poster_file(wid)
+                if fp and os.path.isfile(fp):
+                    ct = {"webp": "image/webp", "png": "image/png"}.get(fp.rsplit(".", 1)[-1].lower(), "image/jpeg")
+                    return self._send(200, open(fp, "rb").read(), ct)
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/notifications":
                 return self._send(200, {"ok": True, **notify.snapshot()})
@@ -263,7 +302,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/quarters":
                 cfg = C.load()
-                meta = cfg.get("meta_dir") or "/data/meta"
+                meta = cfg.get("meta_dir") or "/data/user_meta"
                 return self._send(200, {"ok": True, "quarters": seasons.list_quarters(meta),
                                         "min_year": seasons.MIN_YEAR,
                                         "max_year": time.localtime().tm_year + seasons.MAX_AHEAD})
@@ -285,21 +324,53 @@ class H(BaseHTTPRequestHandler):
                 online = connected and ls > 0 and (now - ls) < 600
                 pending = sum(1 for t in (cfg.get("assistant_tasks") or []) if t.get("status") != "done")
                 return self._send(200, {"ok": True, "connected": connected, "online": online,
+                                        "disconnected": bool(conn.get("disconnected")),
                                         "last_seen": ls, "ago": (now - ls) if ls else None,
                                         "client": conn.get("client") or "",
                                         "first_at": conn.get("first_at") or 0, "pending": pending})
             if path == "/api/assistant/connect":
                 cfg = C.load()
+                a = dict(cfg.get("assistant") or {})
+                akey = str(a.get("key") or "")
+                if not akey:
+                    akey = secrets.token_hex(8)
+                    a["key"] = akey
+                    C.patch({"assistant": a})
                 pub = (cfg.get("public_base") or "https://anifin.zccrs.heiyu.space").rstrip("/")
                 pkg = "cloud.lazycat.app.anifin"
-                internal = f"http://app.{pkg}.lzcx/mcp?view=default"
-                public_mcp = pub + "/mcp?view=default"
+                internal = f"http://app.{pkg}.lzcx/mcp?view=default&key={akey}"
+                public_mcp = pub + f"/mcp?view=default&key={akey}"
                 skill_url = pub + "/skill"
                 text = ("连接 Anifin（我的动漫追番库）：MCP " + internal +
-                        "（同设备；不通则用 " + public_mcp + "）。先读取技能 " + skill_url +
-                        " 了解工具用法，然后调用 anifin_* 工具管理我的番剧库（状态/搜索/追番/设置/检查更新/助手任务）。操作前先 anifin_status 看现状。")
+                        "（同设备；不通则用 " + public_mcp + "，务必保留 key 参数）。先读取技能 " + skill_url +
+                        " 了解工具用法，然后调用 anifin_* 工具管理我的番剧库（状态/搜索/追番/设置/检查更新/助手任务）。"
+                        "操作前先 anifin_status 看现状。连接 key：" + akey +
+                        "（若用户在 Anifin 里断开连接，此 key 会失效，需让用户重新发送新的连接说明）。")
                 return self._send(200, {"ok": True, "mcp_url": internal, "public_mcp": public_mcp,
-                                        "skill_url": skill_url, "public_base": pub, "text": text})
+                                        "skill_url": skill_url, "public_base": pub, "key": akey, "text": text})
+            if path == "/api/assistant/disconnect":
+                cfg = C.load()
+                a = dict(cfg.get("assistant") or {})
+                old_key = str(a.get("key") or "")
+                a["key"] = secrets.token_hex(8)
+                a["connection"] = {"connected": False, "disconnected": True, "last_seen": 0,
+                                   "first_at": 0, "client": "", "calls": 0,
+                                   "disconnected_at": int(time.time())}
+                a["disconnect_notice"] = "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效；请让用户重新发送新的 Anifin 连接说明。"
+                C.patch({"assistant": a})
+                log(f"已断开小龙猫连接（旧 key {old_key[:4]}… 已失效）")
+                # 如果用户填了小龙猫消息接口，尝试告知一声
+                ep = str(a.get("endpoint") or "").strip()
+                if ep:
+                    try:
+                        rq = urllib.request.Request(ep, data=json.dumps({
+                            "text": "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效。请等待用户重新发送新的 Anifin 连接说明。",
+                            "event": "assistant_disconnected"}, ensure_ascii=False).encode(),
+                            headers={"Content-Type": "application/json"}, method="POST")
+                        urllib.request.urlopen(rq, timeout=8).read()
+                    except Exception:
+                        pass
+                return self._send(200, {"ok": True, "message": "已断开小龙猫连接；重新连接需把新的连接说明发给小龙猫"})
             if path == "/api/assistant/tasks":
                 cfg = C.load()
                 return self._send(200, {"ok": True, "tasks": cfg.get("assistant_tasks") or [],
@@ -341,7 +412,8 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/library":
                 cfg = C.load()
                 force = (q.get("force") or [""])[0] == "1"
-                works, scanning = library.merged(cfg.get("meta_dir") or "/data/meta", force=force)
+                works, scanning = library.merged(cfg.get("meta_dir") or "/data/user_meta", force=force)
+                works = _apply_work_filter(works, cfg)
                 light = [{"id": w["id"], "title": w["title"], "year": w["year"],
                           "rating": w.get("rating", ""), "plot": (w.get("plot") or "")[:200],
                           "episodes": w.get("episodes", 0), "library": w.get("library", ""),
@@ -358,7 +430,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/work":
                 wid = (q.get("id") or [""])[0]
                 cfg = C.load()
-                w = library.get(cfg.get("meta_dir") or "/data/meta", wid)
+                w = library.get(cfg.get("meta_dir") or "/data/user_meta", wid)
                 if not w:
                     w = library.catalog_entry(wid)
                     if w:
@@ -395,6 +467,11 @@ class H(BaseHTTPRequestHandler):
                         if not w.get("actors"):
                             w["actors"] = [{"name": c["name"], "role": c.get("role") or ""}
                                            for c in info.get("cast", [])]
+                try:
+                    import translations as _TR
+                    w = _TR.apply_work(w)
+                except Exception:
+                    pass
                 w.setdefault("poster", w.get("poster_name") or "")
                 _apply_poster_cache(w)
                 return self._send(200, {"ok": True, "work": w})
@@ -403,7 +480,8 @@ class H(BaseHTTPRequestHandler):
                 rel = (q.get("path") or [""])[0]
                 if os.path.splitext(rel)[1].lower() not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
                     return self._send(404, {"ok": False, "error": "not found"})
-                roots = [os.path.abspath(cfg.get("meta_dir") or "/data/meta"),
+                roots = [os.path.abspath(cfg.get("meta_dir") or "/data/user_meta"),
+                         "/data/meta",
                          os.path.abspath(library.builtin_dir())]
                 for root in roots:
                     fp = os.path.abspath(os.path.join(root, rel))
@@ -436,7 +514,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/skip":
                 cfg = C.load()
                 wid = (q.get("id") or [""])[0]
-                w = library.get(cfg.get("meta_dir") or "/data/meta", wid)
+                w = library.get(cfg.get("meta_dir") or "/data/user_meta", wid)
                 if not w:
                     return self._send(200, {"ok": False, "error": "作品不存在"})
                 jf = cfg.get("jellyfin") or {}
@@ -614,6 +692,10 @@ class H(BaseHTTPRequestHandler):
                 if not bb.get("cookies"):
                     return self._send(200, {"ok": False, "error": "未登录哔哩哔哩"})
                 return self._send(200, vbili.nav(bb["cookies"]))
+            if path == "/api/bili/logout":
+                C.patch({"sources": {"bilibili": {"cookies": "", "enabled": False}}})
+                log("哔哩哔哩 已退出登录")
+                return self._send(200, {"ok": True})
             if path == "/api/bili/qr/status":
                 key = (q.get("key") or [""])[0]
                 if not key:
@@ -699,6 +781,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         p = urllib.parse.urlparse(self.path)
         path = p.path
+        q = urllib.parse.parse_qs(p.query, keep_blank_values=True)
         if path.startswith("/jellyfin"):
             return jfproxy.proxy(self)
         body = self._json_body()
@@ -711,13 +794,45 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if path == "/mcp":
                 import mcp as _MCP
-                res = _MCP.handle(body)
+                res = _MCP.handle(body, key=(q.get("key") or [""])[0])
                 if res is None:
                     self.send_response(202)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 return self._send(200, res)
+            if path == "/api/assistant/disconnect":
+                cfg = C.load()
+                a = dict(cfg.get("assistant") or {})
+                old_key = str(a.get("key") or "")
+                a["key"] = secrets.token_hex(8)
+                a["connection"] = {"connected": False, "disconnected": True, "last_seen": 0,
+                                   "first_at": 0, "client": "", "calls": 0,
+                                   "disconnected_at": int(time.time())}
+                a["disconnect_notice"] = "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效；请让用户重新发送新的 Anifin 连接说明。"
+                C.patch({"assistant": a})
+                log(f"已断开小龙猫连接（旧 key {old_key[:4]}… 已失效）")
+                ep = str(a.get("endpoint") or "").strip()
+                if ep:
+                    try:
+                        rq = urllib.request.Request(ep, data=json.dumps({
+                            "text": "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效。请等待用户重新发送新的 Anifin 连接说明。",
+                            "event": "assistant_disconnected"}, ensure_ascii=False).encode(),
+                            headers={"Content-Type": "application/json"}, method="POST")
+                        urllib.request.urlopen(rq, timeout=8).read()
+                    except Exception:
+                        pass
+                return self._send(200, {"ok": True, "message": "已断开小龙猫连接；重新连接需把新的连接说明发给小龙猫"})
+            if path == "/api/meta/pause":
+                j = metajobs.pause(body.get("job_id"), bool(body.get("paused", True)))
+                if not j:
+                    return self._send(200, {"ok": False, "error": "当前没有运行中的元数据任务"})
+                return self._send(200, {"ok": True, **metajobs.snapshot()})
+            if path == "/api/meta/cancel":
+                j = metajobs.cancel(body.get("job_id"))
+                if not j:
+                    return self._send(200, {"ok": False, "error": "当前没有运行中的元数据任务"})
+                return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/config":
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
                 patch = body.get("config") if isinstance(body.get("config"), dict) else body
@@ -830,6 +945,14 @@ class H(BaseHTTPRequestHandler):
                 chans = body.get("channels") or []
                 if not wid:
                     return self._send(200, {"ok": False, "error": "缺 id"})
+                # meta 季度元数据 -> 复制到 user meta（不移动），已有同名作品时忽略并给用户发报错通知
+                try:
+                    fr = follow_ops.start_follow(cfg.get("meta_dir") or "/data/user_meta", wid,
+                                                 title=body.get("name") or "", follow_existing=f)
+                    if not fr.get("ok"):
+                        return self._send(200, {"ok": False, "error": fr.get("error") or "追番失败"})
+                except Exception as _fe:            # noqa: BLE001
+                    log(f"追番元数据复制异常 {str(_fe)[:160]}")
                 ex = next((x for x in f if str(x.get("id")) == wid), None)
                 if ex:
                     ex["channels"] = list(dict.fromkeys((ex.get("channels") or []) + chans))
@@ -852,6 +975,24 @@ class H(BaseHTTPRequestHandler):
                             {"work_id": wid, "name": nm})
                 except Exception as _e:
                     log(f"assistant enqueue err {str(_e)[:120]}")
+                # 已连接小龙猫且这部作品有英文/缺中文元数据 → 交给小龙猫翻译
+                try:
+                    cfg3 = C.load()
+                    conn = ((cfg3.get("assistant") or {}).get("connection") or {})
+                    if conn.get("connected") and not conn.get("disconnected"):
+                        import translations as _TR
+                        import assistant as _AST
+                        w_t = library.get(cfg3.get("meta_dir") or "/data/user_meta", wid)
+                        if w_t and _TR.work_missing(w_t):
+                            nm = body.get("name") or w_t.get("title") or wid
+                            atask, _sent = _AST.enqueue(
+                                "translate_metadata",
+                                f"请把《{nm}》的元数据翻译成中文",
+                                f"作品 id={wid} 的简介/分集还是英文或缺少中文。请调用 anifin_translations_pending(work_id=\"{wid}\") 拉取待翻译内容，"
+                                f"翻译后用 anifin_translation_save(work_id=\"{wid}\", plot=..., episodes=[{{season,ep,plot,name}}]) 写回中文。",
+                                {"work_id": wid, "name": nm})
+                except Exception as _te:
+                    log(f"translation enqueue err {str(_te)[:120]}")
                 return self._send(200, {"ok": True, "follow": f, "assistant_task": atask})
             if path == "/api/follow/update":
                 cfg = C.load()
@@ -1040,7 +1181,7 @@ class H(BaseHTTPRequestHandler):
                 def _sbg():
                     try:
                         cfg = C.load()
-                        meta = cfg.get("meta_dir") or "/data/meta"
+                        meta = cfg.get("meta_dir") or "/data/user_meta"
 
                         def _prog(ev):
                             if ev.get("total") is not None:
@@ -1049,7 +1190,8 @@ class H(BaseHTTPRequestHandler):
                                 metajobs.add_result(jid, ev["title"], ev.get("status", "ok"),
                                                     ev.get("note", ""))
 
-                        r = seasons.add_quarter(meta, year, season, log=log, progress=_prog)
+                        r = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
+                                                check=lambda: metajobs.check(jid))
                         metajobs.update(jid, summary=r)
                         log(f"季度库完成 {r}")
                         metajobs.finish(jid)
@@ -1058,8 +1200,9 @@ class H(BaseHTTPRequestHandler):
                         except Exception:
                             pass
                     except Exception as e:          # noqa: BLE001
-                        log(f"季度库失败 {str(e)[:160]}")
-                        metajobs.finish(jid, error=str(e)[:200])
+                        err = "已取消" if metajobs.was_cancelled(jid) else str(e)[:160]
+                        log(f"季度库失败 {err}")
+                        metajobs.finish(jid, error=str(e)[:200] if not metajobs.was_cancelled(jid) else "已取消")
 
                 threading.Thread(target=_sbg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True, "job": metajobs.snapshot()["current"]})
@@ -1068,26 +1211,47 @@ class H(BaseHTTPRequestHandler):
                 if not seasons.QNAME_RE.match(name):
                     return self._send(200, {"ok": False, "error": "季度名称不合法"})
                 cfg = C.load()
-                meta = cfg.get("meta_dir") or "/data/meta"
-                qdir = os.path.join(meta, "新番点播", name)
+                meta = cfg.get("meta_dir") or "/data/user_meta"
+                qdir = os.path.join(ML.META_ROOT, "动漫", name)
                 if not os.path.isdir(qdir):
                     return self._send(200, {"ok": False, "error": "该季度不存在"})
+                is_link = os.path.islink(qdir)
                 works = sorted(d for d in os.listdir(qdir) if os.path.isdir(os.path.join(qdir, d)))
-                job = metajobs.start("quarter_refresh", name, total=len(works))
+                job = metajobs.start("quarter_refresh", name, total=0 if is_link else len(works))
                 if not job:
                     return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
                 jid = job["id"]
 
                 def _qbg():
                     try:
-                        okn = 0
-                        for d in works:
-                            rel = f"新番点播/{name}/{d}"
-                            st, note = meta_refresh.refresh_work(meta, rel, log=log)
-                            metajobs.add_result(jid, d, st, note)
-                            if st == "ok":
-                                okn += 1
-                        metajobs.finish(jid)
+                        if is_link:
+                            # 更新内置季度：删掉软链，从网上重新拉取真实元数据目录
+                            os.unlink(qdir)
+                            m = seasons.QNAME_RE.match(name)
+                            year, season = int(m.group(1)), m.group(2)
+                            def _prog(ev):
+                                if ev.get("total") is not None:
+                                    metajobs.update(jid, total=int(ev["total"]))
+                                if ev.get("title"):
+                                    metajobs.add_result(jid, ev["title"], ev.get("status", "ok"), ev.get("note", ""))
+                            r = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
+                                                    check=lambda: metajobs.check(jid))
+                            metajobs.update(jid, summary=r)
+                            metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
+                            log(f"内置季度软链已替换为在线元数据 {name}: {r}")
+                        else:
+                            root = ML.META_ROOT
+                            okn = 0
+                            for d in works:
+                                if not metajobs.check(jid):
+                                    break
+                                rel = f"动漫/{name}/{d}"
+                                st, note = meta_refresh.refresh_work(root, rel, log=log)
+                                metajobs.add_result(jid, d, st, note)
+                                if st == "ok":
+                                    okn += 1
+                            metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
+                            log(f"季度元数据刷新完成 {name}: ok={okn}/{len(works)}")
                         try:
                             library.invalidate()
                         except Exception:
@@ -1098,17 +1262,16 @@ class H(BaseHTTPRequestHandler):
                                 jelly.refresh_all(jf["url"], jf["api_key"])
                             except Exception:
                                 pass
-                        log(f"季度元数据刷新完成 {name}: ok={okn}/{len(works)}")
                     except Exception as e:          # noqa: BLE001
                         metajobs.finish(jid, error=str(e)[:200])
 
                 threading.Thread(target=_qbg, daemon=True).start()
-                return self._send(200, {"ok": True, "started": True, "total": len(works)})
+                return self._send(200, {"ok": True, "started": True, "total": 0 if is_link else len(works)})
             if path == "/api/meta/refresh_batch":
                 ids = body.get("ids") or []
                 if not isinstance(ids, list) or not ids:
                     return self._send(200, {"ok": False, "error": "缺少 ids"})
-                cfg = C.load(); meta = cfg.get("meta_dir") or "/data/meta"
+                cfg = C.load(); meta = cfg.get("meta_dir") or "/data/user_meta"
                 newjob = metajobs.start("batch_refresh", f"历史季度元数据（{len(ids)} 部）", total=len(ids))
                 if not newjob:
                     return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
@@ -1119,13 +1282,16 @@ class H(BaseHTTPRequestHandler):
                         allw = library.scan(meta)
                         byid = {str(x.get("id")): x for x in allw}
                         for wid in ids:
+                            if not metajobs.check(jid):
+                                break
                             w = byid.get(str(wid))
                             if not w or not w.get("path"):
                                 metajobs.add_result(jid, (w or {}).get("title") or str(wid), "skip", "无本地目录")
                                 continue
-                            st, note = meta_refresh.refresh_work(meta, w["path"], log=log)
+                            root = meta if os.path.isdir(os.path.join(meta, w["path"])) else ML.META_ROOT
+                            st, note = meta_refresh.refresh_work(root, w["path"], log=log)
                             metajobs.add_result(jid, w.get("title") or str(wid), st, note)
-                        metajobs.finish(jid)
+                        metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
                         try:
                             library.invalidate()
                         except Exception:
@@ -1138,7 +1304,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/meta/refresh_work":
                 wid = str(body.get("id") or "")
                 cfg = C.load()
-                meta = cfg.get("meta_dir") or "/data/meta"
+                meta = cfg.get("meta_dir") or "/data/user_meta"
                 w = next((x for x in library.scan(meta) if str(x.get("id")) == wid), None)
                 if not w or not w.get("path"):
                     return self._send(200, {"ok": False, "error": "找不到该作品（没有本地目录）"})
@@ -1149,7 +1315,8 @@ class H(BaseHTTPRequestHandler):
 
                 def _wbg():
                     try:
-                        st, note = meta_refresh.refresh_work(meta, w["path"], log=log)
+                        root = meta if os.path.isdir(os.path.join(meta, w["path"])) else ML.META_ROOT
+                        st, note = meta_refresh.refresh_work(root, w["path"], log=log)
                         metajobs.add_result(jid, w.get("title") or wid, st, note)
                         metajobs.finish(jid, error="" if st == "ok" else note)
                         try:
@@ -1172,7 +1339,7 @@ class H(BaseHTTPRequestHandler):
                 name = (body.get("name") or "").strip()
                 try:
                     cfg = C.load()
-                    meta = cfg.get("meta_dir") or "/data/meta"
+                    meta = cfg.get("meta_dir") or "/data/user_meta"
                     r = seasons.remove_quarter(meta, name, log=log)
                     library.invalidate()
                     jf = cfg.get("jellyfin") or {}
@@ -1345,20 +1512,24 @@ def _jelly_autosetup_inner(hint):
     try:
         cfg = C.load()
         jf = cfg.get("jellyfin") or {}
-        meta_dir = cfg.get("meta_dir") or "/data/meta"
-        if jf.get("url") and jf.get("api_key"):
-            for name, ct in (("动漫", "tvshows"), ("新番点播", "tvshows"),
-                             ("电视剧", "tvshows"), ("电影", "movies")):
-                libdir = os.path.join(meta_dir, name)
-                if not os.path.isdir(libdir):
+        meta_dir = cfg.get("meta_dir") or "/data/user_meta"
+        jf_url, jf_key = jf.get("url") or "", jf.get("api_key") or ""
+        if jf_url and jf_key:
+            # 追番库(meta) + 用户库(user meta)：JF 容器路径需转成 /media/anif/...
+            plan = [
+                ("Anifin·追番", ML.meta_category_dirs("动漫"), "tvshows"),
+                ("Anifin·电视剧", ML.meta_category_dirs("电视剧"), "tvshows"),
+                ("Anifin·电影", ML.meta_category_dirs("电影"), "movies"),
+                ("Anifin·我的追番", ML.user_category_dirs(meta_dir, "动漫"), "tvshows"),
+                ("Anifin·我的电视剧", ML.user_category_dirs(meta_dir, "电视剧"), "tvshows"),
+                ("Anifin·我的电影", ML.user_category_dirs(meta_dir, "电影"), "movies"),
+            ]
+            for name, paths, ct in plan:
+                if not paths:
                     continue
-                # Jellyfin 只把「库根/作品/Season」当剧集；我们中间还有一层年份分组，
-                # 所以把每个分组目录都作为该库的路径（多路径库）
+                jpaths = [ML.jf_visible_path(x) for x in paths]
                 try:
-                    subs = sorted(os.path.join(libdir, x) for x in os.listdir(libdir)
-                                  if os.path.isdir(os.path.join(libdir, x)) and not x.startswith("."))
-                    paths = subs if subs else [libdir]
-                    jelly.book_library(jf["url"], jf["api_key"], jelly.managed_library_name(name), paths, ct)
+                    jelly.book_library(jf_url, jf_key, name, jpaths, ct)
                 except Exception as e:          # noqa: BLE001
                     log(f"建媒体库失败 {name}: {str(e)[:80]}")
     except Exception as e:                      # noqa: BLE001
@@ -1366,27 +1537,14 @@ def _jelly_autosetup_inner(hint):
 
 
 def sync_builtin_meta_visible():
-    """内置只读元数据在镜像 /app/builtin_meta；在 /data 下建符号链接映射（不拷贝、不占额外空间）。"""
-    import shutil
-    src = library.IMAGE_BUILTIN_DIR
-    dst = "/data/builtin_meta"
+    """初始化三个元数据目录：共享卷内建副本、/data/meta 季度软链、user meta 三级目录。"""
     try:
-        if not os.path.isdir(src) or os.path.abspath(src) == os.path.abspath(dst):
-            return
-        if os.path.islink(dst):
-            if os.path.realpath(dst) == os.path.realpath(src):
-                return
-            os.unlink(dst)
-        elif os.path.isdir(dst):
-            # 清理旧版本拷贝出来的数据，释放空间
-            shutil.rmtree(dst, ignore_errors=True)
-        elif os.path.exists(dst):
-            os.unlink(dst)
-        os.symlink(src, dst)
-        log(f"内置元数据已映射：{dst} -> {src}")
-    except Exception as e:                        # noqa: BLE001
-        log(f"映射内置元数据失败 {str(e)[:100]}")
-
+        cfg = C.load()
+        r = ML.ensure_layout(cfg, log=log)
+        library.invalidate()
+        log(f"元数据目录布局就绪 user_meta={r.get('user_root')} builtin={r.get('builtin')} meta={r.get('meta_error') or 'ok'}")
+    except Exception as e:                          # noqa: BLE001
+        log(f"初始化元数据目录失败 {str(e)[:160]}")
 
 def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
