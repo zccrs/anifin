@@ -245,6 +245,18 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, open(fp, encoding="utf-8").read(),
                                           "text/markdown; charset=utf-8")
                 return self._send(404, {"ok": False, "error": "skill not found"})
+            if path == "/api/assistant/status":
+                cfg = C.load()
+                conn = ((cfg.get("assistant") or {}).get("connection") or {})
+                now = int(time.time())
+                ls = int(conn.get("last_seen") or 0)
+                connected = bool(conn.get("connected"))
+                online = connected and ls > 0 and (now - ls) < 600
+                pending = sum(1 for t in (cfg.get("assistant_tasks") or []) if t.get("status") != "done")
+                return self._send(200, {"ok": True, "connected": connected, "online": online,
+                                        "last_seen": ls, "ago": (now - ls) if ls else None,
+                                        "client": conn.get("client") or "",
+                                        "first_at": conn.get("first_at") or 0, "pending": pending})
             if path == "/api/assistant/connect":
                 cfg = C.load()
                 pub = (cfg.get("public_base") or "https://anifin.zccrs.heiyu.space").rstrip("/")

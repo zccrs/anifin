@@ -1057,7 +1057,18 @@ function Settings(p: Any) {
   }
   const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
   const [connectInfo, setConnectInfo] = useState<Any>(null)
+  const [connectDlg, setConnectDlg] = useState(false)
+  const [asstStatus, setAsstStatus] = useState<Any>(null)
   useEffect(() => { api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d) }) }, [])
+  useEffect(() => {
+    let live = true
+    const load = () => api('/api/assistant/status').then((d) => { if (live && d && d.ok) setAsstStatus(d) })
+    load()
+    const t = setInterval(load, 4000)
+    return () => { live = false; clearInterval(t) }
+  }, [])
+  useEffect(() => { if (connectDlg && !connectInfo) api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d) }) }, [connectDlg])
+  const agoText = (sec: number) => sec == null ? '' : sec < 60 ? sec + ' 秒' : sec < 3600 ? Math.floor(sec / 60) + ' 分钟' : Math.floor(sec / 3600) + ' 小时'
   const copyConnect = async () => {
     let t = connectInfo && connectInfo.text
     if (!t) {
@@ -1272,32 +1283,52 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-2 text-[17px] font-semibold tracking-[-0.01em]">小龙猫联动（不内嵌 AI）</div>
-        <div className="text-xs leading-5 text-[color:var(--text-3)]">Anifin 不内置 AI：通过 MCP + 技能与小龙猫协作。点下面按钮复制一段连接说明，粘贴到小龙猫对话即可连接（同一设备）。</div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={copyConnect}>复制连接说明给小龙猫</Btn>
-          <Btn onClick={() => window.open('/skill', '_blank')}>查看技能文档</Btn>
-        </div>
-        {connectInfo && (
-          <div className="mt-3 break-all rounded-[12px] bg-black/[0.04] p-2.5 text-[11px] leading-5 text-[color:var(--text-3)] dark:bg-white/[0.06]">
-            <div>MCP：{connectInfo.mcp_url}</div>
-            <div>公网 MCP：{connectInfo.public_mcp}</div>
-            <div>技能：{connectInfo.skill_url}</div>
-          </div>
+        <div className="mb-2 text-[17px] font-semibold tracking-[-0.01em]">小龙猫联动</div>
+        {!(asstStatus && asstStatus.connected) ? (
+          <>
+            <div className="text-xs leading-5 text-[color:var(--text-3)]">Anifin 不内置 AI。点下面的按钮，复制一段连接说明粘贴到小龙猫对话，小龙猫即可通过 MCP + 技能连接并管理你的番剧库（搜索、追番、改设置、排查问题等）。</div>
+            <div className="mt-3">
+              <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => setConnectDlg(true)}>连接小龙猫</Btn>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className={'inline-block size-2.5 rounded-full ' + (asstStatus.online ? 'bg-emerald-500' : 'bg-neutral-400')} />
+              <span className="font-semibold">已连接小龙猫</span>
+              <span className="text-xs text-[color:var(--text-3)]">
+                {asstStatus.online ? '在线' : ('当前离线' + (asstStatus.ago != null ? ' · 最近活动 ' + agoText(asstStatus.ago) + '前' : ''))}
+                {asstStatus.client ? ' · ' + asstStatus.client : ''}
+              </span>
+              <button className="ml-auto text-xs font-medium text-[var(--accent)]" onClick={() => setConnectDlg(true)}>复制连接说明</button>
+            </div>
+            <div className="mt-4 flex flex-col gap-3">
+              <Switch label="追番时由小龙猫挑选最佳视频资源" labelSide="left" checked={!!f.asst_pick} onChange={(v: boolean) => set('asst_pick', v as Any)} />
+              <Switch label="下载完成后由小龙猫检查并汇报" labelSide="left" checked={!!f.asst_verify} onChange={(v: boolean) => set('asst_verify', v as Any)} />
+            </div>
+            <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+              <Row label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
+            </div>
+          </>
         )}
-        <div className="mt-4 flex flex-col gap-3">
-          <Switch label="追番时由小龙猫挑选最佳视频资源" labelSide="left" checked={!!f.asst_pick} onChange={(v: boolean) => set('asst_pick', v as Any)} />
-          <Switch label="下载完成后由小龙猫检查并汇报" labelSide="left" checked={!!f.asst_verify} onChange={(v: boolean) => set('asst_verify', v as Any)} />
-        </div>
-        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Row label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
-        </div>
       </Panel>
 
       <div className="sticky bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-10 flex items-center gap-3 rounded-full border border-[color:var(--hairline)] bg-[color:var(--ground)]/85 px-3 py-2 backdrop-blur-xl">
         <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
         <span className="text-xs text-[color:var(--text-3)]">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
       </div>
+
+      <GlassDialog open={connectDlg} onOpenChange={setConnectDlg}>
+        <GlassDialogContent>
+          <GlassDialogTitle>连接小龙猫</GlassDialogTitle>
+          <GlassDialogDescription>把下面这段话复制，粘贴到小龙猫的对话里发送。小龙猫连上后，这里会自动显示连接状态并出现可用选项。</GlassDialogDescription>
+          <div className="mt-2 max-h-48 overflow-auto break-all rounded-[12px] bg-black/[0.04] p-3 text-[11px] leading-5 text-[color:var(--text-3)] dark:bg-white/[0.06]">{connectInfo ? connectInfo.text : '正在获取连接说明…'}</div>
+          <GlassDialogFooter>
+            <GlassDialogClose>关闭</GlassDialogClose>
+            <GlassDialogClose variant="solid" onClick={copyConnect}>复制这段话</GlassDialogClose>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
 
       <GlassDialog open={!!fs.open} onOpenChange={(o: boolean) => setFs((x: Any) => ({ ...x, open: o }))}>
         <GlassDialogContent>

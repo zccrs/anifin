@@ -379,8 +379,40 @@ DISPATCH = {
 }
 
 
+def _touch_connection(rpc):
+    """记录小龙猫（任意 MCP 客户端）连接活动，用于设置页显示连接/在线状态。"""
+    try:
+        method = rpc.get("method")
+        params = rpc.get("params") or {}
+        client = ""
+        if method == "initialize" and isinstance(params, dict):
+            ci = params.get("clientInfo") or {}
+            client = (str(ci.get("name") or "") + (" " + str(ci.get("version")) if ci.get("version") else "")).strip()
+        cfg = C.load()
+        a = dict(cfg.get("assistant") or {})
+        conn = dict(a.get("connection") or {})
+        now = int(time.time())
+        prev = int(conn.get("last_seen") or 0)
+        changed = False
+        if not conn.get("connected"):
+            conn["connected"] = True; conn.setdefault("first_at", now); changed = True
+        if client and conn.get("client") != client:
+            conn["client"] = client; changed = True
+        if now - prev >= 5:
+            conn["last_seen"] = now
+            conn["calls"] = int(conn.get("calls") or 0) + 1
+            changed = True
+        if changed:
+            a["connection"] = conn
+            C.patch({"assistant": a})
+    except Exception:
+        pass
+
+
 def handle(rpc):
     """处理一条 JSON-RPC 请求；返回 dict（响应）或 None（通知无需响应）。"""
+    if isinstance(rpc, dict):
+        _touch_connection(rpc)
     if not isinstance(rpc, dict):
         return {"jsonrpc": "2.0", "id": None,
                 "error": {"code": -32600, "message": "Invalid Request"}}
