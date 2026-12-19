@@ -195,6 +195,8 @@ export default function App() {
   const [banner, setBanner] = useState('')
   const [settingsDirty, setSettingsDirty] = useState(false)
   const [navDir, setNavDir] = useState('fade')
+  const tabRefs = useRef<Any>({})
+  const [navHL, setNavHL] = useState<Any>({ x: 0, y: 0, w: 0, h: 0, ready: false })
   const bannerTimer = useRef<Any>(null)
   useEffect(() => {
     const h = (e: Any) => {
@@ -452,6 +454,20 @@ export default function App() {
     { value: 'settings', label: '设置', icon: I.settings },
   ]
   const hero = heroPool[heroIdx] || null
+
+  useEffect(() => {
+    const cur = page === 'detail' ? 'home' : (['home', 'follow', 'downloads', 'storage', 'settings'].includes(page) ? page : 'home')
+    const measure = () => {
+      const el = tabRefs.current[cur]
+      if (!el) return
+      setNavHL({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight, ready: true })
+    }
+    measure()
+    const t1 = setTimeout(measure, 60)
+    const t2 = setTimeout(measure, 320)
+    window.addEventListener('resize', measure)
+    return () => { clearTimeout(t1); clearTimeout(t2); window.removeEventListener('resize', measure) }
+  }, [page])
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQ, setSearchQ] = useState('')
@@ -901,23 +917,28 @@ export default function App() {
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
         <div className="dockglass relative flex items-center gap-0.5 rounded-full p-1.5">
+          <span
+            aria-hidden
+            className="pointer-events-none absolute left-0 top-0 rounded-full bg-white/90 dark:bg-white/[0.18]"
+            style={{
+              width: navHL.w, height: navHL.h,
+              transform: 'translate(' + navHL.x + 'px,' + navHL.y + 'px)',
+              opacity: navHL.ready ? 1 : 0,
+              boxShadow: '0 2px 8px rgba(0,0,0,0.14), inset 0 1px 0 rgba(255,255,255,0.65)',
+              transition: navHL.ready ? 'transform .34s cubic-bezier(.22,.8,.2,1), width .34s cubic-bezier(.22,.8,.2,1), height .34s cubic-bezier(.22,.8,.2,1), opacity .2s ease' : 'none',
+            }}
+          />
           {tabs.map((t) => {
             const sel = (page === 'detail' ? 'home' : (tabs.some((x) => x.value === page) ? page : 'home')) === t.value
             return (
               <button
                 key={t.value}
+                ref={(el: Any) => { tabRefs.current[t.value] = el }}
                 aria-label={t.label}
                 aria-current={sel ? 'page' : undefined}
                 onClick={() => goPage(t.value)}
-                className={'relative inline-flex h-11 items-center justify-center gap-1 rounded-full px-2 text-[11px] font-semibold transition-colors duration-200 ' + (sel ? 'text-[#1d1d1f] dark:text-white' : 'text-[color:var(--text-3)]')}
+                className={'relative inline-flex h-11 items-center justify-center gap-1 rounded-full px-2 text-[11px] font-semibold transition-[color,transform] duration-200 active:scale-[0.95] ' + (sel ? 'text-[#1d1d1f] dark:text-white' : 'text-[color:var(--text-3)]')}
               >
-                {sel && (
-                  <span
-                    aria-hidden
-                    className="absolute inset-0 -z-0 rounded-full bg-white/90 dark:bg-white/[0.18]"
-                    style={{ boxShadow: '0 2px 8px rgba(0,0,0,0.14), inset 0 1px 0 rgba(255,255,255,0.65)', transition: 'all .25s cubic-bezier(.23,1,.32,1)' }}
-                  />
-                )}
                 <span className="relative z-10 flex [&_svg]:size-6">{t.icon}</span>
                 <span className="relative z-10">{t.label}</span>
               </button>
