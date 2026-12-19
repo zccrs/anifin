@@ -207,6 +207,70 @@ def set_base_url(url, token, base_path="/jellyfin"):
     return {"ok": c2 in (200, 204), "changed": True, "code": c2}
 
 
+MANAGED_LIB_PREFIX = "Anifin/"
+
+
+def managed_library_name(name):
+    """应用管理的 Jellyfin 资源库统一加 Anifin/ 前缀，方便与用户自建库区分。"""
+    n = str(name or "")
+    return n if n.startswith(MANAGED_LIB_PREFIX) else (MANAGED_LIB_PREFIX + n)
+
+
+def rename_library(url, token, old_name, new_name):
+    """重命名 Jellyfin 资源库（Library/VirtualFolders/Name）。"""
+    base = url.rstrip("/")
+    q = urllib.parse.urlencode({"name": old_name, "newName": new_name})
+    try:
+        c, _ = _req(f"{base}/Library/VirtualFolders/Name?{q}", token, method="POST", body={})
+        return c in (200, 204)
+    except Exception:
+        return False
+
+
+def ensure_managed_library_names(url, token, log=None):
+    """把历史遗留的未加前缀应用库改成 Anifin/xxx（动漫→Anifin/追番 等）。"""
+    base = url.rstrip("/")
+    legacy = {"动漫": "Anifin/追番", "新番点播": "Anifin/新番点播",
+              "电视剧": "Anifin/电视剧", "电影": "Anifin/电影"}
+    changed = []
+    try:
+        c, libs = _req(f"{base}/Library/VirtualFolders", token)
+    except Exception:
+        return changed
+    if c >= 300 or not isinstance(libs, list):
+        return changed
+    names = {str(x.get("Name") or "") for x in libs if isinstance(x, dict)}
+    for old, new in legacy.items():
+        if old in names and new not in names:
+            ok = rename_library(url, token, old, new)
+            if log:
+                log(f"资源库改名 {old} → {new}：{'ok' if ok else 'failed'}")
+            if ok:
+                changed.append((old, new))
+    return changed
+
+
+def is_embedded_managed():
+    """当前是否使用应用自部署的内嵌 Jellyfin（全托管）。外部用户自己的 Jellyfin 不归应用管插件。"""
+    return bool(os.environ.get("CHASEANIME_JELLYFIN_HINT", "").strip())
+
+
+def list_plugins(url, token):
+    base = url.rstrip("/")
+    try:
+        c, d = _req(f"{base}/Plugins", token)
+        if c >= 300 or not isinstance(d, list):
+            return {"ok": False, "code": c}
+        out = []
+        for p in d:
+            out.append({"name": p.get("Name"), "id": p.get("Id"),
+                        "version": p.get("Version"), "status": p.get("Status"),
+                        "can_uninstall": p.get("CanUninstall")})
+        return {"ok": True, "embedded_managed": is_embedded_managed(), "plugins": out}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120]}
+
+
 def set_server_name(url, token, name="anifin"):
     """把 Jellyfin 服务器名改为应用名（如 anifin）。"""
     base = url.rstrip("/")

@@ -965,6 +965,10 @@ export default function App() {
             <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">帮助</h2>
             <p>Anifin 是懒猫微服上的追番管家：媒体库浏览、季度筛选、追番、离线下载（115/夸克）、Jellyfin 联动。</p>
             <p className="mt-2 opacity-80">在首页点季度选择切换季度；点海报进详情；「开始追番」后引擎会定时检查新集。</p>
+            <h3 className="mt-4 text-base font-semibold">Jellyfin 对接说明</h3>
+            <p className="mt-1 opacity-80">应用管理的资源库统一以 <b>Anifin/</b> 开头命名（如 Anifin/追番、Anifin/新番点播、Anifin/2026春季番库），方便和您自建的资源库区分；服务器名也会统一为 anifin。</p>
+            <p className="mt-2 opacity-80"><b>内置 Jellyfin（全托管）</b>：由 Anifin 全权托管——服务器名、资源库、用户以及插件（例如弹幕扫描、片头片尾跳过等）都由应用统一安装和配置，您无需手动维护，也不建议在 Jellyfin 里手动改动这些内容。</p>
+            <p className="mt-2 opacity-80"><b>您自己已有的 Jellyfin</b>：Anifin 只按设置里的地址与 API Key 访问媒体库和刷新元数据，<b>不会安装、卸载或改动您已安装的插件</b>和其它既有配置，您的插件完全由您自己管理。</p>
           </Panel>
         )}
         {page === 'about' && (

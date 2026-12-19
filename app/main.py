@@ -588,6 +588,17 @@ class H(BaseHTTPRequestHandler):
                     log("哔哩哔哩 登录成功")
                     return self._send(200, {"ok": True, "state": 2})
                 return self._send(200, {"ok": True, **r})
+            if path == "/api/jellyfin/plugins":
+                cfg = C.load(); jf = cfg.get("jellyfin") or {}
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                return self._send(200, jelly.list_plugins(jf["url"], jf["api_key"]))
+            if path == "/api/jellyfin/libraries/normalize":
+                cfg = C.load(); jf = cfg.get("jellyfin") or {}
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                ch = jelly.ensure_managed_library_names(jf["url"], jf["api_key"], log=log)
+                return self._send(200, {"ok": True, "changed": ch})
             if path == "/api/jellyfin/server_name":
                 cfg = C.load(); jf = cfg.get("jellyfin") or {}
                 if not (jf.get("url") and jf.get("api_key")):
@@ -1215,6 +1226,16 @@ def jelly_autosetup():
         except Exception as e:                  # noqa: BLE001
             log(f"设 BaseUrl 失败 {str(e)[:100]}")
 
+    # 2.4) 历史资源库统一改名为 Anifin/xxx（避免和用户自建库冲突）
+    try:
+        jf2 = (C.load().get("jellyfin") or {})
+        if jf2.get("url") and jf2.get("api_key"):
+            ch = jelly.ensure_managed_library_names(jf2["url"], jf2["api_key"], log=log)
+            if ch:
+                log(f"资源库更名完成 {ch}")
+    except Exception as e:                        # noqa: BLE001
+        log(f"资源库更名失败 {str(e)[:80]}")
+
     # 2.5) 服务器名字统一为应用名 anifin
     try:
         jf2 = (C.load().get("jellyfin") or {})
@@ -1243,7 +1264,7 @@ def jelly_autosetup():
                     subs = sorted(os.path.join(libdir, x) for x in os.listdir(libdir)
                                   if os.path.isdir(os.path.join(libdir, x)) and not x.startswith("."))
                     paths = subs if subs else [libdir]
-                    jelly.book_library(jf["url"], jf["api_key"], name, paths, ct)
+                    jelly.book_library(jf["url"], jf["api_key"], jelly.managed_library_name(name), paths, ct)
                 except Exception as e:          # noqa: BLE001
                     log(f"建媒体库失败 {name}: {str(e)[:80]}")
     except Exception as e:                      # noqa: BLE001
