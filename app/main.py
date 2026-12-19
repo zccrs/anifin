@@ -584,10 +584,25 @@ class H(BaseHTTPRequestHandler):
                                   "name": "115 离线 · " + m["name"],
                                   "available": True,
                                   "note": "离线/直连到该网盘", "recommended": False})
-                chans.append({"id": "mikan", "name": "蜜柑计划（BT 字幕组）",
-                              "available": True, "note": "新番字幕组资源", "recommended": False})
-                chans.append({"id": "nyaa", "name": "Nyaa（BT）",
-                              "available": True, "note": "BD/字幕组资源", "recommended": False})
+                src = cfg.get("sources") or {}
+                mk = src.get("mikan") or {}
+                if mk.get("enabled", True):
+                    dom = str(mk.get("base_url") or "https://mikanani.me").replace("https://", "").replace("http://", "").strip("/")
+                    chans.append({"id": "mikan", "name": f"蜜柑计划（{dom}）",
+                                  "available": True, "note": "新番字幕组资源（可配置镜像）", "recommended": False})
+                ny = src.get("nyaa") or {}
+                if ny.get("enabled", True):
+                    dom = str(ny.get("base_url") or "https://nyaa.si").replace("https://", "").replace("http://", "").strip("/")
+                    chans.append({"id": "nyaa", "name": f"Nyaa（{dom}）",
+                                  "available": True, "note": "BD/字幕组资源（可配置镜像）", "recommended": False})
+                for cs in (src.get("custom") or []):
+                    if not isinstance(cs, dict) or cs.get("enabled") is False:
+                        continue
+                    cid = str(cs.get("id") or "").strip()
+                    if not cid or not str(cs.get("url") or "").strip():
+                        continue
+                    chans.append({"id": "src:" + cid, "name": "自定义来源 · " + str(cs.get("name") or cid),
+                                  "available": True, "note": str(cs.get("url") or "")[:120], "recommended": False})
                 if not any(c["recommended"] for c in chans) and chans:
                     first = next((c for c in chans if c["available"]), chans[0])
                     first["recommended"] = True
@@ -935,6 +950,35 @@ class H(BaseHTTPRequestHandler):
                 bb = (patch.get("sources") or {}).get("bilibili")
                 if isinstance(bb, dict) and bb.get("cookies") == "***已配置***":
                     bb.pop("cookies", None)
+                src = patch.get("sources")
+                if isinstance(src, dict):
+                    for sk in ("mikan", "nyaa"):
+                        sv = src.get(sk)
+                        if isinstance(sv, dict):
+                            bu = str(sv.get("base_url") or "").strip().rstrip("/")
+                            if bu and not bu.startswith(("http://", "https://")):
+                                bu = "https://" + bu
+                            if bu:
+                                sv["base_url"] = bu
+                            else:
+                                sv.pop("base_url", None)
+                    if isinstance(src.get("custom"), list):
+                        clean = []
+                        seen = set()
+                        for cs in src["custom"]:
+                            if not isinstance(cs, dict):
+                                continue
+                            name = str(cs.get("name") or "").strip() or "自定义来源"
+                            url = str(cs.get("url") or "").strip()
+                            if not url:
+                                continue
+                            cid = str(cs.get("id") or "").strip() or ("s" + str(int(time.time() * 1000)))
+                            while cid in seen:
+                                cid += "x"
+                            seen.add(cid)
+                            clean.append({"id": cid, "name": name[:60], "url": url[:500],
+                                          "enabled": cs.get("enabled") is not False})
+                        src["custom"] = clean
                 cfg = C.patch(patch)
                 log("配置已保存")
                 return self._send(200, {"ok": True, "config": mask(cfg)})

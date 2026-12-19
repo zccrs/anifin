@@ -25,7 +25,7 @@ const SETTINGS_INDEX = [
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
-  { id: 'set-bili', label: '视频来源：哔哩哔哩', keys: '哔哩哔哩 bilibili B站 扫码登录 大会员' },
+  { id: 'set-bili', label: '视频下载来源：哔哩哔哩', keys: '视频下载来源 哔哩哔哩 bilibili B站 扫码登录 大会员 镜像 站点 RSS 蜜柑 mikan nyaa' },
   { id: 'set-meta', label: '元数据与评分源（可选）', keys: 'TMDB OMDb Bangumi 评分源 元数据' },
   { id: 'set-assistant', label: '小龙猫联动', keys: '小龙猫 AI 助手 MCP 技能 选源 质检 连接' },
 ]
@@ -1285,6 +1285,18 @@ const drivePath = (path: string) => '/懒猫网盘' + (path === '/' ? '' : path)
 
 function DirectoryField({ label, value, onSelect, drive = false }: Any) {
   const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
+  const [srcName, setSrcName] = useState('')
+  const [srcUrl, setSrcUrl] = useState('')
+  const addRssSource = () => {
+    const url = srcUrl.trim()
+    if (!url) { showBanner('请填写 RSS/Atom 搜索地址（用 {query} 表示关键词）'); return }
+    const name = srcName.trim() || '自定义来源'
+    const id = 's' + Date.now().toString(36)
+    set('custom_sources', [...(f.custom_sources || []), { id, name, url, enabled: true }])
+    setSrcName(''); setSrcUrl('')
+  }
+  const delRssSource = (id: string) => set('custom_sources', (f.custom_sources || []).filter((x: Any) => x.id !== id))
+  const patchRssSource = (id: string, key: string, val: Any) => set('custom_sources', (f.custom_sources || []).map((x: Any) => x.id === id ? { ...x, [key]: val } : x))
   const [error, setError] = useState('')
   const display = (path: string) => drive ? drivePath(path) : path
   const blocked = (path: string) => !drive && (path === '/data/builtin_meta' || path.startsWith('/data/builtin_meta/'))
@@ -1409,6 +1421,11 @@ function Settings(p: Any) {
     f_r18: cfg.filter?.filter_r18 ?? true,
 
     tmdb: '', omdb: '', bgm: '',
+    mikan_on: (cfg.sources?.mikan?.enabled ?? true),
+    mikan_url: cfg.sources?.mikan?.base_url || 'https://mikanani.me',
+    nyaa_on: (cfg.sources?.nyaa?.enabled ?? true),
+    nyaa_url: cfg.sources?.nyaa?.base_url || 'https://nyaa.si',
+    custom_sources: ((cfg.sources || {}).custom || []).map((x: Any) => ({ ...x })),
     asst_pick: !!(cfg.assistant || {}).pick_source,
     asst_verify: !!(cfg.assistant || {}).post_verify,
     asst_endpoint: (cfg.assistant || {}).endpoint || '',
@@ -1471,7 +1488,11 @@ function Settings(p: Any) {
     const patch: Any = {
       meta_dir: f.meta_dir, public_base: f.public_base,
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
-
+      sources: {
+        mikan: { enabled: !!f.mikan_on, base_url: (f.mikan_url || '').trim() || 'https://mikanani.me' },
+        nyaa: { enabled: !!f.nyaa_on, base_url: (f.nyaa_url || '').trim() || 'https://nyaa.si' },
+        custom: (f.custom_sources || []).map((x: Any) => ({ id: String(x.id || ''), name: String(x.name || '自定义来源').trim(), url: String(x.url || '').trim(), enabled: x.enabled !== false })).filter((x: Any) => x.url),
+      },
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '' },
     }
 
@@ -1635,7 +1656,8 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel id="set-bili" className="p-4">
-        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">视频来源：哔哩哔哩</div>
+        <div className="mb-1 text-[17px] font-semibold tracking-[-0.01em]">视频下载来源：哔哩哔哩</div>
+        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">哔哩哔哩是内置的视频下载来源之一；扫码登录后可获取大会员画质与弹幕支持。其他下载来源和镜像站点可在下方配置。</div>
         <div className="mb-2 text-xs text-[color:var(--text-3)]">
           {p.biliSt ? (p.biliSt.ok ? '已登录：' + (p.biliSt.uname || '') + (p.biliSt.vip ? '（大会员）' : '') : '未登录') : '正在检查登录状态…'}
         </div>
@@ -1646,6 +1668,48 @@ function Settings(p: Any) {
             <Btn size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</Btn>
           )}
           <Btn size="sm" onClick={() => (p.loadBili ? p.loadBili() : Promise.resolve()).then(() => showBanner('已刷新 B 站登录状态'))}>检查登录状态</Btn>
+        </div>
+      </Panel>
+
+      <Panel id="set-sources" className="p-4">
+        <div className="mb-1 text-[17px] font-semibold tracking-[-0.01em]">其他视频下载来源与镜像站点</div>
+        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">内置站点在部分地区可能需要代理。可把地址改成自己的镜像域名、局域网镜像或反向代理；只要站点提供 RSS/Atom 搜索接口，也可以添加为自定义来源。</div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium">蜜柑计划（Mikan）</span>
+              <Toggle label="启用" labelSide="left" checked={!!f.mikan_on} onChange={(v: boolean) => set('mikan_on', v)} />
+            </div>
+            <Inp value={f.mikan_url} onValueChange={(v: string) => set('mikan_url', v)} placeholder="https://mikanani.me 或 https://mikanime.tv" clearable={false} />
+            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">支持主域名、mikanime.tv 备用域名或自建反向代理：请求 <code>&lt;地址&gt;/RSS/Search?searchstr=关键词</code>。</div>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-medium">Nyaa</span>
+              <Toggle label="启用" labelSide="left" checked={!!f.nyaa_on} onChange={(v: boolean) => set('nyaa_on', v)} />
+            </div>
+            <Inp value={f.nyaa_url} onValueChange={(v: string) => set('nyaa_url', v)} placeholder="https://nyaa.si 或 https://nyaa.land" clearable={false} />
+            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">支持 nyaa.si、nyaa.land 等镜像或反向代理：请求 <code>&lt;地址&gt;/?page=rss&amp;q=关键词&amp;c=1_2</code>。</div>
+          </div>
+        </div>
+        <div className="mt-4 border-t border-current/10 pt-3">
+          <div className="mb-2 text-sm font-semibold">自定义 RSS 来源</div>
+          <div className="mb-2 text-xs leading-5 text-[color:var(--text-3)]">地址中用 <code>{'{query}'}</code> 表示关键词；例如动漫花园 <code>https://www.dmhy.org/topics/rss/rss.xml?keyword={'{query}'}</code>、ACG.RIP <code>https://acg.rip/.xml?q={'{query}'}</code>。任何提供 RSS/Atom 搜索的站点或自建镜像都可添加。</div>
+          {(f.custom_sources || []).length === 0 && <div className="py-2 text-xs text-[color:var(--text-3)]">还没有自定义来源</div>}
+          {(f.custom_sources || []).map((x: Any) => (
+            <div key={x.id} className="mb-2 grid grid-cols-1 gap-2 rounded-xl border border-current/10 p-2 md:grid-cols-[140px_1fr_auto_auto]">
+              <Inp value={x.name || ''} onValueChange={(v: string) => patchRssSource(x.id, 'name', v)} placeholder="来源名称" clearable={false} />
+              <Inp value={x.url || ''} onValueChange={(v: string) => patchRssSource(x.id, 'url', v)} placeholder="https://example.com/rss?q={query}" clearable={false} />
+              <Toggle label="启用" labelSide="left" checked={x.enabled !== false} onChange={(v: boolean) => patchRssSource(x.id, 'enabled', v)} />
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => delRssSource(x.id)}>删除</Btn>
+            </div>
+          ))}
+          <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-[140px_1fr_auto]">
+            <Inp value={srcName} onValueChange={setSrcName} placeholder="来源名称" clearable={false} />
+            <Inp value={srcUrl} onValueChange={setSrcUrl} placeholder="https://.../rss?q={query}" clearable={false} />
+            <Btn size="sm" onClick={addRssSource}>添加来源</Btn>
+          </div>
+          <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">常见可配置站点：蜜柑计划（mikanani.me / mikanime.tv）、Nyaa（nyaa.si / nyaa.land）、动漫花园 DMHY、ACG.RIP、萌番组 Bangumi.moe、Anime Tosho、Tokyo Toshokan、Shana Project、末日动漫等；实际能否直连取决于你的网络。</div>
         </div>
       </Panel>
 
