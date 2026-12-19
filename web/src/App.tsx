@@ -30,19 +30,20 @@ const SETTINGS_INDEX = [
 ]
 
 function scrollToSetting(id: string) {
-  requestAnimationFrame(() => {
+  // 放到下一个宏任务，等搜索浮层卸载后再定位（不用 requestAnimationFrame：部分 WebView 后台会停 rAF）
+  setTimeout(() => {
     const el = document.getElementById(id)
     if (!el) return
     const top = Math.max(0, el.getBoundingClientRect().top + window.scrollY - 90)
     const y0 = window.scrollY
-    try { window.scrollTo({ top, behavior: 'smooth' }) } catch (e) { window.scrollTo(0, top) }
     el.classList.add('search-flash')
+    try { window.scrollTo({ top, behavior: 'smooth' }) } catch (e) { window.scrollTo(0, top) }
     setTimeout(() => el.classList.remove('search-flash'), 1600)
-    // 有些 WebView/桌面 Safari 平滑滚动不生效：350ms 后仍在原地则直接跳转
+    // 有些 WebView/浏览器平滑滚动不生效：350ms 后仍在原地则直接跳转
     setTimeout(() => {
       if (Math.abs(window.scrollY - y0) < 3 && Math.abs(window.scrollY - top) > 10) window.scrollTo(0, top)
     }, 350)
-  })
+  }, 30)
 }
 
 async function copyText(t: string, label: string) {

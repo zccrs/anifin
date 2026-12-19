@@ -207,13 +207,25 @@ def set_base_url(url, token, base_path="/jellyfin"):
     return {"ok": c2 in (200, 204), "changed": True, "code": c2}
 
 
-MANAGED_LIB_PREFIX = "Anifin/"
+MANAGED_LIB_PREFIX = "Anifin·"
 
 
 def managed_library_name(name):
-    """应用管理的 Jellyfin 资源库统一加 Anifin/ 前缀，方便与用户自建库区分。"""
+    """应用管理的 Jellyfin 资源库统一用 Anifin· 前缀（Jellyfin 库名不接受 /），方便与用户自建库区分。"""
     n = str(name or "")
-    return n if n.startswith(MANAGED_LIB_PREFIX) else (MANAGED_LIB_PREFIX + n)
+    if n == "动漫":
+        n = "追番"
+    if n.startswith(MANAGED_LIB_PREFIX) or n.startswith("Anifin/") or n.startswith("Anifin "):
+        return n
+    return MANAGED_LIB_PREFIX + n
+
+
+MANAGED_ALIASES = {
+    "Anifin·追番": ["Anifin·追番", "Anifin 追番", "Anifin/追番", "Anifin 动漫", "Anifin/动漫", "Anifin 动漫2", "动漫"],
+    "Anifin·新番点播": ["Anifin·新番点播", "Anifin 新番点播", "Anifin/新番点播", "Anifin 新番点播2", "新番点播"],
+    "Anifin·电视剧": ["Anifin·电视剧", "Anifin 电视剧", "Anifin/电视剧", "Anifin 电视剧2", "电视剧"],
+    "Anifin·电影": ["Anifin·电影", "Anifin 电影", "Anifin/电影", "Anifin 电影2", "电影"],
+}
 
 
 def rename_library(url, token, old_name, new_name):
@@ -241,48 +253,55 @@ def delete_library(url, token, name):
         return {"ok": False, "error": str(e)[:120]}
 
 
-def ensure_managed_library_names(url, token, log=None):
-    """把历史遗留的未加前缀应用库改成 Anifin/xxx（动漫→Anifin/追番 等）。"""
+def normalize_managed_libraries(url, token, log=None):
+    """应用管理的库统一成 Anifin·xxx，清理遗留/重复库（只处理应用自己的别名库，不动用户自建库）。"""
     base = url.rstrip("/")
-    legacy = {"动漫": "Anifin/追番", "新番点播": "Anifin/新番点播",
-              "电视剧": "Anifin/电视剧", "电影": "Anifin/电影"}
-    changed = []
+    out = {"renamed": [], "deleted": [], "kept": []}
     try:
         c, libs = _req(f"{base}/Library/VirtualFolders", token)
-    except Exception:
-        return changed
+    except Exception as e:
+        return {"error": str(e)[:120]}
     if c >= 300 or not isinstance(libs, list):
-        return changed
-    names = {str(x.get("Name") or "") for x in libs if isinstance(x, dict)}
-    for old, new in legacy.items():
-        if old in names and new not in names:
-            r = rename_library(url, token, old, new)
-            if log:
-                log(f"资源库改名 {old} → {new}：{r}")
+        return {"error": "读库列表失败 HTTP %s" % c}
+    names = [str(x.get("Name") or "") for x in libs if isinstance(x, dict)]
+    import re as _re
+    patterns = {
+        "Anifin·追番": _re.compile(r"^(Anifin[ /·]?(追番|动漫)|动漫)\d*$"),
+        "Anifin·新番点播": _re.compile(r"^(Anifin[ /·]?新番点播|新番点播)\d*$"),
+        "Anifin·电视剧": _re.compile(r"^(Anifin[ /·]?电视剧|电视剧)\d*$"),
+        "Anifin·电影": _re.compile(r"^(Anifin[ /·]?电影|电影)\d*$"),
+    }
+    for target, aliases in MANAGED_ALIASES.items():
+        pat = patterns.get(target)
+        present = [n for n in names if (n in aliases or (pat is not None and pat.match(n)))]
+        present = sorted(set(present), key=lambda n: (n != target, n))
+        if not present:
+            continue
+        keep = target if target in present else present[0]
+        if keep != target:
+            r = rename_library(url, token, keep, target)
             if r.get("ok"):
-                changed.append((old, new))
-    return changed
+                out["renamed"].append([keep, target])
+                names = [target if x == keep else x for x in names]
+                keep = target
+            elif log:
+                log(f"库改名失败 {keep} -> {target}: {r}")
+        if keep in names:
+            out["kept"].append(keep)
+        for other in present:
+            if other != keep and other in names:
+                r = delete_library(url, token, other)
+                if r.get("ok"):
+                    out["deleted"].append(other)
+                    names = [x for x in names if x != other]
+                elif log:
+                    log(f"删重复库失败 {other}: {r}")
+    out["names"] = names
+    return out
 
 
-def is_embedded_managed():
-    """当前是否使用应用自部署的内嵌 Jellyfin（全托管）。外部用户自己的 Jellyfin 不归应用管插件。"""
-    return bool(os.environ.get("CHASEANIME_JELLYFIN_HINT", "").strip())
-
-
-def list_plugins(url, token):
-    base = url.rstrip("/")
-    try:
-        c, d = _req(f"{base}/Plugins", token)
-        if c >= 300 or not isinstance(d, list):
-            return {"ok": False, "code": c}
-        out = []
-        for p in d:
-            out.append({"name": p.get("Name"), "id": p.get("Id"),
-                        "version": p.get("Version"), "status": p.get("Status"),
-                        "can_uninstall": p.get("CanUninstall")})
-        return {"ok": True, "embedded_managed": is_embedded_managed(), "plugins": out}
-    except Exception as e:                          # noqa: BLE001
-        return {"ok": False, "error": str(e)[:120]}
+def ensure_managed_library_names(url, token, log=None):
+    return normalize_managed_libraries(url, token, log=log)
 
 
 def set_server_name(url, token, name="anifin"):
