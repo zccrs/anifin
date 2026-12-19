@@ -96,9 +96,27 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
     return {"ok": False, "error": msg}
 
 
+def _get_work_wait(user_root, wid, tries=40):
+    """取作品；翻译保存等操作会 invalidate 媒体库缓存，扫描期间等它完成再查。"""
+    w = library.get(user_root, str(wid))
+    if w:
+        return w
+    for _ in range(tries):
+        try:
+            _works, scanning = library.ensure(user_root)
+        except Exception:
+            scanning = False
+        if not scanning:
+            w = library.get(user_root, str(wid))
+            if w:
+                return w
+        time.sleep(0.5)
+    return library.get(user_root, str(wid))
+
+
 def copy_meta_to_user(user_root, wid, title="", follow_existing=None):
     """若作品来自 meta（user meta 尚无），复制其元数据到 user meta（不移动、不复制 strm）。"""
-    work = library.get(user_root, str(wid))
+    work = _get_work_wait(user_root, str(wid))
     if not work:
         return {"ok": False, "error": "找不到作品", "copied": False, "work": None}
     rel = work.get("path") or ""
