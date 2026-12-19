@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { GlassButton, GlassTabs, GlassCard, GlassSlideToConfirm } from './components/liquid-glass'
 import { GlassSelect } from './components/liquid-glass/glass-select'
+import { GlassInput } from './components/liquid-glass/glass-input'
 import {
   GlassDialog, GlassDialogContent, GlassDialogTitle, GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
 } from './components/liquid-glass/glass-dialog'
@@ -132,30 +133,36 @@ const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => (
     </select>
   </div>
 )
-const Inp = ({ value, onValueChange, placeholder, className = '', ...rest }: Any) => (
-  <input
-    className={fieldCls + className}
+const Inp = ({ value, onValueChange, placeholder, className = '', clearable = true, ...rest }: Any) => (
+  <GlassInput
+    material="tinted"
+    size="md"
+    className={'!h-11 !w-full bg-[#f5f5f7] dark:bg-white/[0.06] ' + className}
+    inputClassName="text-[#1d1d1f] dark:text-[#e8ecf5]"
     placeholder={placeholder || ''}
     value={value ?? ''}
-    onChange={(e: Any) => (onValueChange ? onValueChange(e.target.value) : rest.onChange && rest.onChange(e))}
+    onValueChange={(v: Any) => { if (onValueChange) onValueChange(v) }}
+    clearable={clearable !== false}
+    {...rest}
   />
 )
 
 const Btn = ({ size = 'md', material, className = '', children, ...rest }: Any) => (
-  <button
-    type="button"
+  <GlassButton
+    material="tinted"
+    size={size === 'sm' ? 'sm' : 'md'}
     className={
       (material === 'tinted'
-        ? 'bg-[var(--accent)] text-white hover:brightness-105 '
-        : 'bg-black/[0.05] text-[color:var(--fg)] hover:bg-black/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.12] ') +
-      (size === 'sm' ? 'h-10 px-3.5 text-xs ' : 'h-11 px-4 text-sm ') +
-      'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-semibold transition-[transform,background-color,filter] duration-100 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 disabled:opacity-40 ' +
+        ? 'bg-[var(--accent)] text-white '
+        : 'bg-black/[0.06] text-[color:var(--fg)] dark:bg-white/[0.09] ') +
+      (size === 'sm' ? '!h-10 !px-3.5 !text-xs ' : '!h-11 !px-4 !text-sm ') +
+      'shrink-0 gap-1.5 font-semibold disabled:opacity-40 ' +
       className
     }
     {...rest}
   >
     {children}
-  </button>
+  </GlassButton>
 )
 
 export default function App() {
