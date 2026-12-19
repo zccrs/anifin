@@ -5,6 +5,15 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      push:
+        description: 'Push image to GHCR'
+        type: boolean
+        default: false
+      tag:
+        description: 'Image tag when manually pushing (e.g. v1.0.2)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -26,7 +35,7 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Login to GitHub Container Registry
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || inputs.push
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -37,10 +46,10 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          push: ${{ startsWith(github.ref, 'refs/tags/') }}
+          push: ${{ startsWith(github.ref, 'refs/tags/') || inputs.push }}
           tags: |
             ghcr.io/${{ github.repository }}:latest
-            ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+            ghcr.io/${{ github.repository }}:${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag || 'latest' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
