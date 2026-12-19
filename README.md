@@ -1,5 +1,15 @@
 # 追番管家 (chaseanime)
 
+## 许可（REUSE）
+
+本仓库每个文件的许可通过 `REUSE.toml`、`LICENSES/` 声明（符合 REUSE 3.3）：
+
+- 应用代码/脚本/前端：**MIT**（`LICENSES/MIT.txt`）
+- `app/data/` 下的小型元数据/翻译种子：**CC-BY-NC-SA-4.0 AND LicenseRef-ThirdParty-Content-AllRightsReserved**
+- `builtin_meta/` 是独立仓库 `zccrs/anifin-meta` 的 submodule，其许可见该仓库的 `REUSE.toml` / `NOTICE.md`
+
+可用 `uv tool run reuse lint` 校验。
+
 懒猫微服（LazyCat MicroServer）上的追番 / 老剧自动化应用：扫描本地元数据生成 strm，内置取流反代代理，支持 115 / 夸克 / WebDAV 多存储挂载，并有媒体库首页、详情页、追番渠道选择与 Jellyfin 集成。
 
 ## 功能

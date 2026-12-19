@@ -1,0 +1,23 @@
+version = 1
+SPDX-PackageName = "anifin"
+SPDX-PackageSupplier = "zccrs <zccrs@uniontech.com>"
+SPDX-PackageDownloadLocation = "https://github.com/zccrs/anifin"
+SPDX-PackageComment = "Anifin application code; media metadata lives in the anifin-meta git submodule and is separately licensed."
+
+[[annotations]]
+path = ["**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 zccrs"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["app/data/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 zccrs and third-party rightsholders"
+SPDX-License-Identifier = "CC-BY-NC-SA-4.0 AND LicenseRef-ThirdParty-Content-AllRightsReserved"
+
+[[annotations]]
+path = ["README.md"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 zccrs"
+SPDX-License-Identifier = "MIT"
