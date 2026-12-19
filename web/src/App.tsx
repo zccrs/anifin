@@ -279,6 +279,9 @@ export default function App() {
   const [chOpen, setChOpen] = useState(false)
   const [chTarget, setChTarget] = useState<Any>(null)
   const [chSel, setChSel] = useState<string[]>([])
+  const [channelOptions, setChannelOptions] = useState<Any[]>([])
+  const [channelLoading, setChannelLoading] = useState(false)
+  const [channelError, setChannelError] = useState('')
   const [histSel, setHistSel] = useState<string[]>([])
   const [dl, setDl] = useState<Any>({ tasks: [], history: [] })
   const [mounts, setMounts] = useState<Any[]>([])
@@ -463,7 +466,24 @@ export default function App() {
     return works.filter((x) => String(x.id) !== String(w.id) && franchiseKey(x) === k)
       .sort((a, b) => parseInt(a.year || '0', 10) - parseInt(b.year || '0', 10))
   }
-  const openChannel = (w: Any) => { setChTarget(w); setChSel(['mikan']); setHistSel([]); setChOpen(true) }
+  const loadChannelOptions = async () => {
+    setChannelLoading(true); setChannelError('')
+    const r = await api('/api/channels')
+    if (!r.ok || !Array.isArray(r.channels)) {
+      setChannelError('无法加载追番渠道，请重试')
+      setChannelOptions([])
+    } else {
+      const options = r.channels as Any[]
+      setChannelOptions(options)
+      const preferred = options.find((x) => x.available && x.recommended) || options.find((x) => x.available)
+      setChSel(preferred ? [preferred.id] : [])
+    }
+    setChannelLoading(false)
+  }
+  const openChannel = (w: Any) => {
+    setChTarget(w); setChSel([]); setChannelOptions([]); setHistSel([]); setChOpen(true)
+    void loadChannelOptions()
+  }
   const startFollow = async () => {
     if (!chTarget) return
     const r0 = await post('/api/follow/start', { id: chTarget.id, name: chTarget.title, channels: chSel })
@@ -1178,8 +1198,11 @@ export default function App() {
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
           <div className="mt-3 flex min-h-0 flex-col gap-2 overflow-y-auto">
             <div className="text-xs font-semibold text-[color:var(--text-3)]">追番渠道</div>
-            {['mikan', 'nyaa', 'bilibili'].map((c) => (
-              <Checkbox key={c} label={c} checked={chSel.includes(c)} onChange={(v: boolean) => setChSel((s) => (v ? Array.from(new Set([...s, c])) : s.filter((x) => x !== c)))} />
+            {channelLoading && <div role="status">正在加载追番渠道…</div>}
+            {channelError && <div role="alert">{channelError} <button type="button" onClick={loadChannelOptions}>重试</button></div>}
+            {channelOptions.map((c) => (
+              <Checkbox key={c.id} label={c.name} description={c.note} disabled={!c.available}
+                checked={chSel.includes(c.id)} onChange={(v: boolean) => setChSel((s) => (v ? Array.from(new Set([...s, c.id])) : s.filter((x) => x !== c.id)))} />
             ))}
             {chTarget && siblingsOf(chTarget).length > 0 && (
               <>
@@ -1193,7 +1216,7 @@ export default function App() {
           </div>
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
-            <button type="button" className="onboarding-primary" onClick={startFollow}>开始追番</button>
+            <button type="button" className="onboarding-primary" disabled={channelLoading || !chSel.length} onClick={startFollow}>开始追番</button>
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>
@@ -1285,21 +1308,6 @@ const drivePath = (path: string) => '/懒猫网盘' + (path === '/' ? '' : path)
 
 function DirectoryField({ label, value, onSelect, drive = false }: Any) {
   const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
-  const [srcName, setSrcName] = useState('')
-  const [srcUrl, setSrcUrl] = useState('')
-  const patchBuiltin = (id: string, key: string, val: Any) => set('builtin_sources', {
-    ...(f.builtin_sources || {}), [id]: { ...((f.builtin_sources || {})[id] || {}), [key]: val },
-  })
-  const addRssSource = () => {
-    const url = srcUrl.trim()
-    if (!url) { showBanner('请填写 RSS/Atom 搜索地址（用 {query} 表示关键词）'); return }
-    const name = srcName.trim() || '自定义来源'
-    const id = 's' + Date.now().toString(36)
-    set('custom_sources', [...(f.custom_sources || []), { id, name, url, enabled: true }])
-    setSrcName(''); setSrcUrl('')
-  }
-  const delRssSource = (id: string) => set('custom_sources', (f.custom_sources || []).filter((x: Any) => x.id !== id))
-  const patchRssSource = (id: string, key: string, val: Any) => set('custom_sources', (f.custom_sources || []).map((x: Any) => x.id === id ? { ...x, [key]: val } : x))
   const [error, setError] = useState('')
   const display = (path: string) => drive ? drivePath(path) : path
   const blocked = (path: string) => !drive && (path === '/data/builtin_meta' || path.startsWith('/data/builtin_meta/'))
@@ -1418,7 +1426,7 @@ function DirectoryFieldVirtual({label, value, onOpen}: Any) {
 const BUILTIN_SOURCES = [
   { id: 'mikan_cn', label: '蜜柑计划（国内）', url: 'https://mikanime.tv', hint: '国内直连优先；可改为镜像或反向代理（请求 <地址>/RSS/Search?searchstr=关键词）' },
   { id: 'dmhy', label: '动漫花园 DMHY', url: 'https://www.dmhy.org', hint: '中文字幕组 RSS 搜索（请求 <地址>/topics/rss/rss.xml?keyword=关键词）' },
-  { id: 'acg_rip', label: 'ACG.RIP', url: 'https://acg.rip', hint: '中文字幕组 RSS 搜索（请求 <地址>/.xml?q=关键词）' },
+  { id: 'acg_rip', label: 'ACG.RIP', url: 'https://acg.rip', hint: '中文字幕组 RSS 搜索（请求 <地址>/.xml?term=关键词）' },
   { id: 'mikan', label: '蜜柑计划（国际）', url: 'https://mikanani.me', hint: '原主站，部分地区可能需要代理' },
   { id: 'nyaa_land', label: 'Nyaa.land（镜像）', url: 'https://nyaa.land', hint: 'Nyaa 镜像，部分网络可能触发 Cloudflare 校验' },
   { id: 'nyaa', label: 'Nyaa.si', url: 'https://nyaa.si', hint: 'BD/字幕组资源，部分地区可能需要代理' },
@@ -1443,6 +1451,24 @@ function Settings(p: Any) {
     asst_endpoint: (cfg.assistant || {}).endpoint || '',
   }))
   const set = (k: string, v: Any) => setF((o: Any) => ({ ...o, [k]: v }))
+  const [srcName, setSrcName] = useState('')
+  const [srcUrl, setSrcUrl] = useState('')
+  const patchBuiltin = (id: string, key: string, val: Any) => setF((o: Any) => ({
+    ...o, builtin_sources: { ...(o.builtin_sources || {}), [id]: { ...(o.builtin_sources?.[id] || {}), [key]: val } },
+  }))
+  const addRssSource = () => {
+    const url = srcUrl.trim()
+    if (!url) { showBanner('请填写 RSS/Atom 搜索地址（用 {query} 表示关键词）'); return }
+    const entry = { id: 's' + Date.now().toString(36), name: srcName.trim() || '自定义来源', url, enabled: true }
+    setF((o: Any) => ({ ...o, custom_sources: [...(o.custom_sources || []), entry] }))
+    setSrcName(''); setSrcUrl('')
+  }
+  const delRssSource = (id: string) => setF((o: Any) => ({
+    ...o, custom_sources: (o.custom_sources || []).filter((x: Any) => x.id !== id),
+  }))
+  const patchRssSource = (id: string, key: string, val: Any) => setF((o: Any) => ({
+    ...o, custom_sources: (o.custom_sources || []).map((x: Any) => x.id === id ? { ...x, [key]: val } : x),
+  }))
   const initRef = useRef<Any>(null)
   if (initRef.current === null) initRef.current = JSON.stringify(f)
   const [dirty, setDirty] = useState(false)
@@ -1671,7 +1697,7 @@ function Settings(p: Any) {
 
       <Panel id="set-bili" className="p-4">
         <div className="mb-1 text-[17px] font-semibold tracking-[-0.01em]">视频下载来源：哔哩哔哩</div>
-        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">哔哩哔哩是内置的视频下载来源之一；扫码登录后可获取大会员画质与弹幕支持。其他下载来源和镜像站点可在下方配置。</div>
+        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">扫码可检查哔哩哔哩登录状态。自动追番目前通过蜜柑查找资源，B 站直下尚未接入。其他下载来源和镜像站点可在下方配置。</div>
         <div className="mb-2 text-xs text-[color:var(--text-3)]">
           {p.biliSt ? (p.biliSt.ok ? '已登录：' + (p.biliSt.uname || '') + (p.biliSt.vip ? '（大会员）' : '') : '未登录') : '正在检查登录状态…'}
         </div>
@@ -1705,7 +1731,7 @@ function Settings(p: Any) {
         </div>
         <div className="mt-4 border-t border-current/10 pt-3">
           <div className="mb-2 text-sm font-semibold">自定义 RSS 来源</div>
-          <div className="mb-2 text-xs leading-5 text-[color:var(--text-3)]">地址中用 <code>{'{query}'}</code> 表示关键词；例如动漫花园 <code>https://www.dmhy.org/topics/rss/rss.xml?keyword={'{query}'}</code>、ACG.RIP <code>https://acg.rip/.xml?q={'{query}'}</code>。任何提供 RSS/Atom 搜索的站点或自建镜像都可添加。</div>
+          <div className="mb-2 text-xs leading-5 text-[color:var(--text-3)]">地址中用 <code>{'{query}'}</code> 表示关键词；例如动漫花园 <code>https://www.dmhy.org/topics/rss/rss.xml?keyword={'{query}'}</code>、ACG.RIP <code>https://acg.rip/.xml?term={'{query}'}</code>。任何提供 RSS/Atom 搜索的站点或自建镜像都可添加。</div>
           {(f.custom_sources || []).length === 0 && <div className="py-2 text-xs text-[color:var(--text-3)]">还没有自定义来源</div>}
           {(f.custom_sources || []).map((x: Any) => (
             <div key={x.id} className="mb-2 grid grid-cols-1 gap-2 rounded-xl border border-current/10 p-2 md:grid-cols-[140px_1fr_auto_auto]">

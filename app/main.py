@@ -592,7 +592,7 @@ class H(BaseHTTPRequestHandler):
                 chans = []
                 chans.append({"id": "bilibili", "name": "哔哩哔哩（大会员）",
                               "available": bool(bb.get("cookies")),
-                              "note": "最高 4K，自带弹幕；需登录 B 站",
+                              "note": "需登录 B 站；自动追番目前通过蜜柑找源，尚未接入 B 站直下",
                               "recommended": bool(bb.get("cookies"))})
                 for m in (cfg.get("mounts") or []):
                     if m["type"] != "115":
@@ -1513,6 +1513,8 @@ class H(BaseHTTPRequestHandler):
     def do_HEAD(self):
         if self.path.startswith("/v/local/"):
             return self.do_GET()
+        if self.path.startswith("/v/"):
+            return proxy.handle_request(self, urllib.parse.urlparse(self.path).path[3:])
         if self.path.startswith("/jellyfin"):
             return jfproxy.proxy(self)
         path = urllib.parse.urlparse(self.path).path
@@ -1735,6 +1737,7 @@ def sync_builtin_meta_visible():
 def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
     sync_builtin_meta_visible()
+    threading.Thread(target=engine.repair_stream_urls, args=(C.load(),), daemon=True).start()
     threading.Thread(target=jelly_autosetup, daemon=True).start()
     threading.Thread(target=engine_loop, daemon=True).start()
     log(f"anifin 启动 → http://0.0.0.0:{port}")

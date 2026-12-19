@@ -15,6 +15,12 @@ async function mockApi(page: Page, failFollow = false) {
     if (path === '/api/library') data = { ok: true, works: [work] }
     if (path === '/api/work') data = { ok: true, work }
     if (path === '/api/follow') data = { ok: true, follow: follows }
+    if (path === '/api/channels') data = { ok: true, channels: [
+      { id: 'mikan_cn', name: '蜜柑计划（国内）', available: true, recommended: true },
+      { id: 'dmhy', name: '动漫花园 DMHY', available: true },
+      { id: 'src:demo', name: '自定义来源 · 测试源', available: true },
+      { id: 'bilibili', name: '哔哩哔哩', available: false },
+    ] }
     if (path === '/api/follow/start') {
       if (failFollow) data = { ok: false, error: '用户库已存在' }
       else { follows = [{ id: work.id, name: work.title, channels: ['mikan'] }]; data = { ok: true, follow: follows } }
@@ -48,6 +54,27 @@ test('first visit guide, navigation, persistence and help replay', async ({ page
   await expect(page.getByRole('heading', { name: '认识 Anifin' })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('follow dialog uses configured source channels', async ({ page }) => {
+  await mockApi(page)
+  let sent: any
+  await page.route('**/api/follow/start', async route => {
+    sent = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: '开始追番' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('checkbox', { name: /哔哩哔哩/ })).toBeDisabled()
+  await dialog.getByText('动漫花园 DMHY').click()
+  await dialog.getByText('自定义来源 · 测试源').click()
+  await dialog.getByRole('button', { name: '开始追番' }).click()
+  await expect.poll(() => sent?.channels).toEqual(['mikan_cn', 'dmhy', 'src:demo'])
 })
 
 test('skip guide and inspect navigation, search, theme and notifications', async ({ page }) => {

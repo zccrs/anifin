@@ -54,7 +54,7 @@ class SourceTest(unittest.TestCase):
             self.assertEqual(len(engine.dmhy_search("测试", base_url="https://www.dmhy.org")), 1)
             self.assertEqual(len(engine.acg_rip_search("测试", base_url="https://acg.rip")), 1)
         self.assertTrue(urls[0].startswith("https://www.dmhy.org/topics/rss/rss.xml?keyword="))
-        self.assertTrue(urls[1].startswith("https://acg.rip/.xml?q="))
+        self.assertTrue(urls[1].startswith("https://acg.rip/.xml?term="))
 
     def test_magnet_enclosure_infohash(self):
         rss = b"""<rss><channel><item><title>[Group] Demo - 01</title>
@@ -63,6 +63,16 @@ class SourceTest(unittest.TestCase):
         items = engine._rss_items(rss)
         self.assertEqual(len(items), 1)
         self.assertEqual(len(items[0]["infohash"]), 40)
+
+    def test_atom_enclosure(self):
+        atom = b"""<feed xmlns="http://www.w3.org/2005/Atom"><entry>
+        <title>Demo - 01</title><link rel="alternate" href="https://example.test/view"/>
+        <link rel="enclosure" href="magnet:?xt=urn:btih:0123456789012345678901234567890123456789"/>
+        <updated>2026-01-01T00:00:00Z</updated></entry></feed>"""
+        item = engine._rss_items(atom)[0]
+        self.assertEqual(item["title"], "Demo - 01")
+        self.assertEqual(item["infohash"], "0123456789012345678901234567890123456789")
+        self.assertTrue(item["torrent"].startswith("magnet:"))
 
     def test_collect_sources_queries_all_enabled_with_urls(self):
         urls = []

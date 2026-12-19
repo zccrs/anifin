@@ -217,6 +217,19 @@ def _rss_items(xml_bytes):
             infohash = _magnet_infohash(torrent)
         pub = (it.findtext("pubDate") or "").strip()
         out.append({"title": t, "torrent": torrent, "infohash": infohash, "pub": pub})
+    # Atom 使用命名空间、entry 和带 href 的 link。
+    for entry in (e for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "entry"):
+        fields = {e.tag.rsplit("}", 1)[-1]: (e.text or "").strip() for e in entry}
+        links = [e for e in entry if e.tag.rsplit("}", 1)[-1] == "link"]
+        torrent = ""
+        for link in links:
+            href = link.get("href") or ""
+            if link.get("rel") == "enclosure" or href.startswith("magnet:") or href.endswith(".torrent"):
+                torrent = href
+                break
+        ih = fields.get("infoHash") or fields.get("infohash") or _magnet_infohash(torrent)
+        out.append({"title": fields.get("title", ""), "torrent": torrent, "infohash": ih,
+                    "pub": fields.get("published") or fields.get("updated") or ""})
     return out
 
 
@@ -268,7 +281,7 @@ def dmhy_search(name, log=_log, base_url="https://www.dmhy.org"):
 
 def acg_rip_search(name, log=_log, base_url="https://acg.rip"):
     base = (base_url or "https://acg.rip").rstrip("/")
-    url = base + "/.xml?q=" + urllib.parse.quote(name)
+    url = base + "/.xml?term=" + urllib.parse.quote(name)
     try:
         return _rss_items(_get(url, timeout=25))
     except Exception as e:                          # noqa: BLE001
@@ -522,12 +535,68 @@ def _have_episodes(meta_dir, wid):
     return eps, w
 
 
+def _stream_base(cfg):
+    # 内置 Jellyfin 通过应用内网访问，外部域名可能被懒猫登录网关重定向。
+    if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
+        return "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787"
+    return (cfg.get("public_base") or "").rstrip("/")
+
+
+def repair_stream_urls(cfg, log=_log):
+    """仅迁移指向本应用旧公开地址的用户库 STRM。"""
+    import tempfile
+    old = (cfg.get("public_base") or "").rstrip("/")
+    new = _stream_base(cfg)
+    if not os.environ.get("CHASEANIME_JELLYFIN_HINT") or not old or old == new:
+        return 0
+    root = cfg.get("meta_dir") or "/data/user_meta"
+    prefixes = tuple(old + "/v/" + p + "/" for p in ("115", "quark", "local"))
+    count = 0
+    def dirs(path):
+        try:
+            with os.scandir(path) as entries:
+                return [e.path for e in entries if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            return []
+    for category in ("动漫", "电视剧", "电影"):
+        for group in dirs(os.path.join(root, category)):
+            for work in dirs(group):
+                locations = [work] + [p for p in dirs(work)
+                                      if os.path.basename(p).lower().startswith("season ")]
+                for location in locations:
+                    try:
+                        with os.scandir(location) as entries:
+                            files = [e.path for e in entries if e.name.lower().endswith(".strm")
+                                     and e.is_file(follow_symlinks=False)]
+                        for path in files:
+                            with open(path, "r", encoding="utf-8") as f:
+                                content = f.read(8193)
+                            if len(content) > 8192 or not content.startswith(prefixes) or "\n" in content.strip():
+                                continue
+                            mode = os.stat(path, follow_symlinks=False).st_mode & 0o777
+                            tmp = None
+                            try:
+                                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                                                 dir=location, delete=False) as f:
+                                    tmp = f.name
+                                    f.write(new + content[len(old):])
+                                os.chmod(tmp, mode)
+                                os.replace(tmp, path)
+                                count += 1
+                            finally:
+                                if tmp and os.path.exists(tmp):
+                                    os.unlink(tmp)
+                    except (OSError, UnicodeError) as e:
+                        log(f"STRM 地址迁移失败 {str(e)[:100]}")
+    if count:
+        log(f"已迁移 {count} 个 STRM 到内网取流地址")
+    return count
+
+
 def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=None):
     """把新下的集写成 strm，放进媒体库对应季目录（strm 名用发布名，Jellyfin 才能识别集号）"""
     meta_dir = cfg.get("meta_dir") or "/data/user_meta"
-    base = (cfg.get("public_base") or "").rstrip("/")
-    if provider == "local" and os.environ.get("CHASEANIME_JELLYFIN_HINT"):
-        base = "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787"
+    base = _stream_base(cfg)
     if not base:
         return None
     root = os.path.join(meta_dir, work["path"])

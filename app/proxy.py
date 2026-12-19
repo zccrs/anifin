@@ -116,6 +116,8 @@ def handle_request(handler, path):
             if v:
                 handler.send_header(k, _safe_hdr(v))
         handler.end_headers()
+        if handler.command == "HEAD":
+            return
         while True:
             b = r.read(CHUNK)
             if not b:
