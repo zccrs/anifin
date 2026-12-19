@@ -31,7 +31,8 @@ DEFAULTS = {
     "tasks": [],                        # 离线下载中/待收尾任务
     "history": [],                      # 下载历史（完成/失败）
     "engine": {"enabled": True, "interval_minutes": 120},
-    "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": ""},
+    "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": "", "channels": []},
+    "ignored_builtin": [],          # 用户隐藏的内置番剧 id（不改包内文件）
     "notifications": [],
 }
 

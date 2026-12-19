@@ -11,6 +11,7 @@ import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark,
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
+MIGRATE_STATE = {"running": False, "done": False}
 _QR = {}            # uid -> {time, sign}
 _TMDB_CACHE = {}
 _QKQ = {}           # query_token -> device_id
@@ -260,6 +261,8 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load()
                 return self._send(200, {"ok": True, "tasks": cfg.get("assistant_tasks") or [],
                                         "results": cfg.get("assistant_results") or []})
+            if path == "/api/meta/migrate/status":
+                return self._send(200, {"ok": True, "job": MIGRATE_STATE})
             if path == "/api/version":
                 try:
                     # 以实际服务的 React 入口页为准（含带 hash 的资源名），旧版 static/index.html 只在 /legacy 用
@@ -843,6 +846,79 @@ class H(BaseHTTPRequestHandler):
                     ids = body.get("ids") or ([body.get("id")] if body.get("id") else [])
                     notify.mark_read(ids=ids)
                 return self._send(200, {"ok": True, **notify.snapshot()})
+            if path == "/api/builtin/ignore":
+                wid = str(body.get("id") or "").strip()
+                if not wid:
+                    return self._send(200, {"ok": False, "error": "缺 id"})
+                ig = list(C.load().get("ignored_builtin") or [])
+                if body.get("ignore", True):
+                    if wid not in ig:
+                        ig.append(wid)
+                else:
+                    ig = [x for x in ig if x != wid]
+                C.patch({"ignored_builtin": ig})
+                return self._send(200, {"ok": True, "ignored": ig})
+            if path == "/api/notify/channels/add":
+                typ = str(body.get("type") or "").strip()
+                if typ not in ("webhook", "bark", "telegram"):
+                    return self._send(200, {"ok": False, "error": "不支持的类型"})
+                ch = {"id": "ch_" + str(int(time.time() * 1000)), "type": typ}
+                if typ in ("webhook", "bark"):
+                    ch["url"] = str(body.get("url") or "").strip()
+                    if not ch["url"]:
+                        return self._send(200, {"ok": False, "error": "请填写地址"})
+                else:
+                    ch["token"] = str(body.get("token") or "").strip()
+                    ch["chat"] = str(body.get("chat") or "").strip()
+                    if not (ch["token"] and ch["chat"]):
+                        return self._send(200, {"ok": False, "error": "请填写 token 和 chat id"})
+                cur = C.load().get("notify") or {}
+                chans = list(cur.get("channels") or []) + [ch]
+                C.patch({"notify": {"enabled": True, "channels": chans}})
+                return self._send(200, {"ok": True, "channels": C.load().get("notify", {}).get("channels") or []})
+            if path == "/api/notify/channels/remove":
+                cid = str(body.get("id") or "")
+                cur = C.load().get("notify") or {}
+                chans = [x for x in (cur.get("channels") or []) if x.get("id") != cid]
+                C.patch({"notify": {"channels": chans}})
+                return self._send(200, {"ok": True, "channels": chans})
+            if path == "/api/meta/migrate":
+                src = str(body.get("from") or "").strip()
+                dst = str(body.get("to") or "").strip()
+                if not src or not dst or src == dst:
+                    return self._send(200, {"ok": False, "error": "源/目标目录无效"})
+                if not os.path.isdir(src):
+                    return self._send(200, {"ok": False, "error": "源目录不存在"})
+                if MIGRATE_STATE.get("running"):
+                    return self._send(200, {"ok": False, "error": "已有复制任务在运行"})
+                def _copy_bg():
+                    import shutil as _sh
+                    MIGRATE_STATE.update(running=True, from_=src, to=dst, copied=0, error="", done=False)
+                    try:
+                        os.makedirs(dst, exist_ok=True)
+                        for root, dirs, files in os.walk(src):
+                            rel = os.path.relpath(root, src)
+                            tdir = dst if rel == "." else os.path.join(dst, rel)
+                            os.makedirs(tdir, exist_ok=True)
+                            for f in files:
+                                if f == ".chaseanime_library_cache.json":
+                                    continue
+                                sp = os.path.join(root, f)
+                                dp = os.path.join(tdir, f)
+                                try:
+                                    if os.path.exists(dp) and os.path.getsize(dp) == os.path.getsize(sp):
+                                        continue
+                                    _sh.copy2(sp, dp)
+                                    MIGRATE_STATE["copied"] = MIGRATE_STATE.get("copied", 0) + 1
+                                except Exception:
+                                    pass
+                        MIGRATE_STATE["done"] = True
+                    except Exception as e:
+                        MIGRATE_STATE["error"] = str(e)[:200]
+                    finally:
+                        MIGRATE_STATE["running"] = False
+                threading.Thread(target=_copy_bg, daemon=True).start()
+                return self._send(200, {"ok": True, "started": True, "from": src, "to": dst})
             if path == "/api/notifications/test":
                 r = notify.push("测试通知", "这是一条来自 Anifin 的测试通知", kind="test")
                 return self._send(200, {"ok": True, "entry": r})
@@ -1121,6 +1197,10 @@ def jelly_autosetup():
 
 def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
+    try:
+        library.ensure_builtin()
+    except Exception as e:                       # noqa: BLE001
+        log(f"builtin meta init err {str(e)[:120]}")
     threading.Thread(target=jelly_autosetup, daemon=True).start()
     threading.Thread(target=engine_loop, daemon=True).start()
     log(f"anifin 启动 → http://0.0.0.0:{port}")

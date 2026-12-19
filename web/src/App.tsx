@@ -14,6 +14,10 @@ import { Switch } from './components/liquid-glass/controls/Switch'
 
 type Any = any
 
+function showBanner(text: string) {
+  try { window.dispatchEvent(new CustomEvent('anifin-banner', { detail: { text } })) } catch (e) {}
+}
+
 async function api(path: string, opt?: Any): Promise<Any> {
   try {
     const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...(opt || {}) })
@@ -175,6 +179,20 @@ export default function App() {
   const [epOpen, setEpOpen] = useState<string>('')
   const [wiz, setWiz] = useState<Any>({ open: false })
   const [confirmDlg, setConfirmDlg] = useState<Any>(null)
+  const [banner, setBanner] = useState('')
+  const [settingsDirty, setSettingsDirty] = useState(false)
+  const bannerTimer = useRef<Any>(null)
+  useEffect(() => {
+    const h = (e: Any) => {
+      const t = e && e.detail && e.detail.text
+      if (!t) return
+      setBanner(String(t))
+      clearTimeout(bannerTimer.current)
+      bannerTimer.current = setTimeout(() => setBanner(''), 2600)
+    }
+    window.addEventListener('anifin-banner', h as Any)
+    return () => window.removeEventListener('anifin-banner', h as Any)
+  }, [])
   const [noteOpen, setNoteOpen] = useState(false)
   const [newVer, setNewVer] = useState(false)
   const verRef = useRef<string>('')
@@ -337,7 +355,11 @@ export default function App() {
     toast.success('已追加历史季度 ' + sibs.length + ' 部')
   }
   const removeFollow = async (id: string) => { await post('/api/follow/remove', { id }); await loadFollow(); toast('已移除追番') }
-  const goPage = (p: string) => {
+  const goPage = (p: string, force = false) => {
+    if (page === 'settings' && settingsDirty && p !== 'settings' && !force) {
+      setConfirmDlg({ title: '有未保存的设置', desc: '当前修改还没保存，离开后会丢失。', okLabel: '放弃并离开', run: async () => { setSettingsDirty(false); goPage(p, true) } })
+      return
+    }
     setPage(p)
     if (p === 'downloads') api('/api/downloads').then((d) => d.ok && setDl(d))
     if (p === 'storage') loadMounts()
@@ -365,7 +387,7 @@ export default function App() {
     const m = { ...mountForm }
     if (!m.name) m.name = m.type === 'webdav' ? 'WebDAV' : m.type === '115' ? '115' : '夸克'
     const r = await post('/api/mount/add', m)
-    if (r.ok) { toast.success('已添加挂载 ' + m.name); setMountForm({ type: 'webdav', name: '', url: '', username: '', password: '' }); loadMounts() }
+    if (r.ok) { showBanner('已添加挂载 ' + m.name); setMountForm({ type: 'webdav', name: '', url: '', username: '', password: '' }); loadMounts() }
     else toast.error('添加失败：' + (r.error || ''))
   }
   const testMount = async (m: Any) => {
@@ -470,11 +492,17 @@ export default function App() {
       onTouchCancel={() => { pageTouch.current.dragging = false; pageTouch.current.axis = ''; pagePullRef.current = 0; setPagePull(0) }}
     >
       <GlassToaster />
-      {newVer && (
+      {(newVer || banner) && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
-          <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => location.reload()}>
-            发现新版本，点此刷新 ↻
-          </Btn>
+          {newVer ? (
+            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => location.reload()}>
+              发现新版本，点此刷新 ↻
+            </Btn>
+          ) : (
+            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => setBanner('')}>
+              {banner}
+            </Btn>
+          )}
         </div>
       )}
       <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
@@ -824,6 +852,8 @@ export default function App() {
             startQR={startQR} mountForm={mountForm} setMountForm={setMountForm} addMount={addMount}
             mounts={mounts} loadMounts={loadMounts} testMount={testMount} delMount={delMount}
             loadJfUsers={loadJfUsers} toggleTheme={toggleTheme}
+            setSettingsDirty={setSettingsDirty}
+            openMigrate={(from: string, to: string) => setConfirmDlg({ title: '复制元数据到新目录？', desc: '会把原目录的元数据复制一份到新目录（只复制，不移动）。', okLabel: '复制', run: async () => { const r = await post('/api/meta/migrate', { from, to }); showBanner(r.ok ? '已开始复制元数据到新目录' : '复制失败：' + (r.error || '')) } })}
           />
         )}
 
@@ -926,7 +956,12 @@ export default function App() {
         <>
           <div className="fixed inset-0 z-[60]" onClick={closeCtx} onContextMenu={(e) => { e.preventDefault(); closeCtx() }} onTouchStart={closeCtx} />
           <div className="fixed z-[61] w-[178px] overflow-hidden rounded-[16px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_14px_36px_rgba(0,0,0,.22)]" style={{ left: ctx.x, top: ctx.y }}>
-            {([['查看详情', () => openDetail(ctx.w.id)], ['开始追番…', () => openChannel(ctx.w)], ['追加历史季度', () => addHistory(ctx.w)]] as Any[]).map((it) => (
+            {([
+              ['查看详情', () => openDetail(ctx.w.id)],
+              ['开始追番…', () => openChannel(ctx.w)],
+              ['追加历史季度', () => addHistory(ctx.w)],
+              ...(ctx.w && ctx.w.local === false ? [['忽略内置番剧（不再显示）', () => post('/api/builtin/ignore', { id: ctx.w.id, ignore: true }).then(() => { showBanner('已忽略《' + (ctx.w.title || ctx.w.id) + '》'); loadLibrary(true) })]] : []),
+            ] as Any[]).map((it) => (
               <button key={it[0]} className="block w-full rounded-[10px] px-3 py-2.5 text-left text-sm text-[color:var(--fg,#161d2b)] hover:bg-black/[0.05] active:bg-black/[0.08] dark:text-white dark:hover:bg-white/[0.08]" onClick={() => { closeCtx(); it[1]() }}>{it[0]}</button>
             ))}
           </div>
@@ -992,13 +1027,34 @@ function Settings(p: Any) {
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '',
     jf_url: (cfg.jellyfin || {}).url || '', jf_key: '', jf_uid: (cfg.jellyfin || {}).user_id || '',
     tmdb: '', omdb: '', bgm: '',
-    hook: (cfg.notify || {}).webhook || '', bark: (cfg.notify || {}).bark || '',
-    tgtok: (cfg.notify || {}).telegram_token || '', tgchat: (cfg.notify || {}).telegram_chat || '',
     asst_pick: !!(cfg.assistant || {}).pick_source,
     asst_verify: !!(cfg.assistant || {}).post_verify,
     asst_endpoint: (cfg.assistant || {}).endpoint || '',
   }))
-  const set = (k: string, v: string) => setF((o: Any) => ({ ...o, [k]: v }))
+  const set = (k: string, v: Any) => setF((o: Any) => ({ ...o, [k]: v }))
+  const initRef = useRef<Any>(null)
+  if (initRef.current === null) initRef.current = JSON.stringify(f)
+  const [dirty, setDirty] = useState(false)
+  useEffect(() => { setDirty(JSON.stringify(f) !== initRef.current) }, [f])
+  useEffect(() => { p.setSettingsDirty && p.setSettingsDirty(dirty) }, [dirty])
+  useEffect(() => () => { p.setSettingsDirty && p.setSettingsDirty(false) }, [])
+  const [nType, setNType] = useState('webhook')
+  const [nUrl, setNUrl] = useState('')
+  const [nTok, setNTok] = useState('')
+  const [nChat, setNChat] = useState('')
+  const chans = (cfg.notify && cfg.notify.channels) || []
+  const addChan = async () => {
+    const r = await post('/api/notify/channels/add', { type: nType, url: nUrl, token: nTok, chat: nChat })
+    if (r.ok) {
+      setCfg((c: Any) => ({ ...c, notify: { ...(c.notify || {}), channels: r.channels } }))
+      setNUrl(''); setNTok(''); setNChat('')
+      showBanner('已添加通知渠道')
+    } else showBanner('添加失败：' + (r.error || ''))
+  }
+  const delChan = async (id: string) => {
+    const r = await post('/api/notify/channels/remove', { id })
+    if (r.ok) { setCfg((c: Any) => ({ ...c, notify: { ...(c.notify || {}), channels: r.channels } })); showBanner('已删除通知渠道') }
+  }
   const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   useEffect(() => { api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d) }) }, [])
@@ -1016,21 +1072,28 @@ function Settings(p: Any) {
       try { document.execCommand('copy') } catch (e2) {}
       ta.remove()
     }
-    toast.success('已复制连接说明，去小龙猫对话粘贴即可')
+    showBanner('已复制连接说明，去小龙猫对话粘贴即可')
   }
   const save = async () => {
     const patch: Any = {
       meta_dir: f.meta_dir, public_base: f.public_base,
       jellyfin: { url: f.jf_url, user_id: f.jf_uid },
-      notify: { enabled: true, webhook: f.hook, bark: f.bark, telegram_token: f.tgtok, telegram_chat: f.tgchat },
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '' },
     }
     if (f.jf_key) patch.jellyfin.api_key = f.jf_key
     if (f.tmdb) patch.tmdb = { api_key: f.tmdb }
     if (f.omdb) patch.omdb = { api_key: f.omdb }
     if (f.bgm) patch.bangumi = { token: f.bgm }
+    const oldMeta = cfg.meta_dir || ''
     const r = await post('/api/config', patch)
-    if (r.ok) { setCfg(r.config); toast.success('设置已保存') } else toast.error('保存失败')
+    if (r.ok) {
+      setCfg(r.config)
+      initRef.current = JSON.stringify(f)
+      setDirty(false)
+      p.setSettingsDirty && p.setSettingsDirty(false)
+      showBanner('设置已保存')
+      if (f.meta_dir && oldMeta && f.meta_dir !== oldMeta) p.openMigrate && p.openMigrate(oldMeta, f.meta_dir)
+    } else showBanner('保存失败')
   }
   const Row = ({ label, k, ph }: Any) => (
     <div className="flex min-w-0 flex-col gap-1">
@@ -1163,14 +1226,31 @@ function Settings(p: Any) {
 
       <Panel className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">通知渠道</div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Row label="Webhook" k="hook" ph="https://..." />
-          <Row label="Bark" k="bark" ph="https://api.day.app/..." />
-          <Row label="Telegram Bot Token" k="tgtok" />
-          <Row label="Telegram Chat ID" k="tgchat" />
+        <div className="text-xs text-[color:var(--text-3)]">可添加多个通知渠道，添加后立即生效，无需保存。</div>
+        <div className="mt-3">
+          {chans.length === 0 && <div className="py-2 text-xs text-[color:var(--text-3)]">还没有通知渠道</div>}
+          {chans.map((ch: Any) => (
+            <div key={ch.id} className="flex items-center gap-2 border-b border-current/10 py-2 text-sm">
+              <span className="w-20 shrink-0 font-medium">{ch.type === 'webhook' ? 'Webhook' : ch.type === 'bark' ? 'Bark' : 'Telegram'}</span>
+              <span className="min-w-0 flex-1 truncate text-xs text-[color:var(--text-3)]">{ch.type === 'telegram' ? (ch.chat || '') : (ch.url || '')}</span>
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => delChan(ch.id)}>删除</Btn>
+            </div>
+          ))}
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-4">
+          <Sel label="类型" value={nType} onValueChange={setNType} options={[{value:'webhook',label:'Webhook'},{value:'bark',label:'Bark'},{value:'telegram',label:'Telegram'}]} className="!w-full" />
+          {nType === 'telegram' ? (
+            <>
+              <Inp placeholder="Bot Token" value={nTok} onValueChange={setNTok} clearable={false} />
+              <Inp placeholder="Chat ID" value={nChat} onValueChange={setNChat} clearable={false} />
+            </>
+          ) : (
+            <div className="md:col-span-2"><Inp placeholder={nType === 'bark' ? 'https://api.day.app/...' : 'https://...'} value={nUrl} onValueChange={setNUrl} clearable={false} /></div>
+          )}
+          <div className="flex items-end"><Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={addChan}>添加渠道</Btn></div>
         </div>
         <div className="mt-3">
-          <Btn size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => toast(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</Btn>
+          <Btn size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => showBanner(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</Btn>
         </div>
       </Panel>
 
@@ -1215,8 +1295,8 @@ function Settings(p: Any) {
       </Panel>
 
       <div className="sticky bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-10 flex items-center gap-3 rounded-full border border-[color:var(--hairline)] bg-[color:var(--ground)]/85 px-3 py-2 backdrop-blur-xl">
-        <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={save}>保存设置</Btn>
-        <span className="text-xs text-[color:var(--text-3)]">修改后点保存生效</span>
+        <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
+        <span className="text-xs text-[color:var(--text-3)]">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
       </div>
 
       <GlassDialog open={!!fs.open} onOpenChange={(o: boolean) => setFs((x: Any) => ({ ...x, open: o }))}>

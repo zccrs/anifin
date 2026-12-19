@@ -10,11 +10,47 @@ def _post_json(url, payload, timeout=8):
     return urllib.request.urlopen(rq, timeout=timeout).read()
 
 
+def _send_one(kind_, cfg_, title, body, payload):
+    try:
+        if kind_ == "webhook":
+            url = (cfg_.get("url") or "").strip()
+            if not url:
+                return False
+            _post_json(url, payload); return True
+        if kind_ == "bark":
+            base = (cfg_.get("url") or cfg_.get("bark") or "").strip()
+            if not base:
+                return False
+            base = base.rstrip("/")
+            if base.endswith("/push"):
+                _post_json(base, {"title": title, "body": body, "group": "Anifin"})
+            else:
+                u = "%s/%s/%s?group=Anifin" % (base, urllib.parse.quote(title, safe=""),
+                                              urllib.parse.quote(body or title, safe=""))
+                urllib.request.urlopen(u, timeout=8).read()
+            return True
+        if kind_ == "telegram":
+            tok = (cfg_.get("token") or "").strip()
+            chat = (cfg_.get("chat") or "").strip()
+            if not (tok and chat):
+                return False
+            _post_json("https://api.telegram.org/bot%s/sendMessage" % tok,
+                       {"chat_id": chat, "text": (title + "\n" + body).strip() if body else title,
+                        "disable_web_page_preview": True})
+            return True
+    except Exception as e:  # noqa: BLE001
+        return str(e)[:120]
+    return False
+
+
 def _send_external(nt, title, body, kind):
     results = {}
     if not nt.get("enabled", True):
         return results
     payload = {"title": title, "body": body, "kind": kind, "time": int(time.time())}
+    for ch in (nt.get("channels") or []):
+        cid = ch.get("id") or ch.get("type")
+        results[cid] = _send_one(ch.get("type"), ch, title, body, payload)
     hook = (nt.get("webhook") or "").strip()
     if hook:
         try:

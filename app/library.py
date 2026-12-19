@@ -274,13 +274,58 @@ def get(meta_dir, wid):
 # ---------------- 内置目录（应用自带的番剧元数据） ----------------
 _CATALOG = {"data": None}
 _CAT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "catalog.json.gz")
+BUILTIN_DIR = "/data/meta/builtin"
+_BUILTIN_DONE = {"done": False}
+
+
+def ensure_builtin():
+    """把安装包自带的内置元数据解压/落盘到 /data/meta/builtin（应用自带，不可变）。
+    内容：catalog.json.gz（完整内置目录）+ works/<id>.json（逐作品完整元数据）。"""
+    if _BUILTIN_DONE.get("done"):
+        return
+    try:
+        os.makedirs(os.path.join(BUILTIN_DIR, "works"), exist_ok=True)
+        dst_cat = os.path.join(BUILTIN_DIR, "catalog.json.gz")
+        src_mt = os.path.getmtime(_CAT_FILE) if os.path.exists(_CAT_FILE) else 0
+        need = True
+        if os.path.exists(dst_cat):
+            try:
+                need = abs(os.path.getmtime(dst_cat) - src_mt) > 0.5
+            except OSError:
+                need = True
+        if need and os.path.exists(_CAT_FILE):
+            import shutil as _sh
+            _sh.copyfile(_CAT_FILE, dst_cat + ".tmp")
+            os.replace(dst_cat + ".tmp", dst_cat)
+            with gzip.open(_CAT_FILE, "rb") as fh:
+                works = json.loads(fh.read()).get("works") or []
+            wd = os.path.join(BUILTIN_DIR, "works")
+            for w in works:
+                wid = str(w.get("id") or "")
+                if not wid:
+                    continue
+                fp = os.path.join(wd, wid + ".json")
+                if not os.path.exists(fp):
+                    with open(fp, "w", encoding="utf-8") as f:
+                        json.dump(w, f, ensure_ascii=False, indent=1)
+            with open(os.path.join(BUILTIN_DIR, "README.txt"), "w", encoding="utf-8") as f:
+                f.write("Anifin 应用自带内置元数据（安装时从安装包解压，永不修改）。\n"
+                        "用户新增的元数据放在设置里的「元数据目录」。\n"
+                        "删除内置番剧只会记录在配置 ignored_builtin 中，不删这里的文件。\n")
+            _CATALOG["data"] = None
+        _BUILTIN_DONE["done"] = True
+    except Exception:
+        pass
 
 
 def catalog():
-    """应用内置番剧目录（来自项目自带数据）。"""
+    """应用内置番剧目录（来自安装包解压到 /data/meta/builtin 的数据）。"""
     if _CATALOG["data"] is None:
+        path = os.path.join(BUILTIN_DIR, "catalog.json.gz")
+        if not os.path.exists(path):
+            path = _CAT_FILE
         try:
-            with gzip.open(_CAT_FILE, "rb") as fh:
+            with gzip.open(path, "rb") as fh:
                 _CATALOG["data"] = json.loads(fh.read()).get("works") or []
         except Exception:
             _CATALOG["data"] = []
@@ -297,8 +342,13 @@ def merged(meta_dir, force=False):
         w["local"] = True
         ids.add(w["id"])
         out.append(w)
+    try:
+        import config as _C
+        _ignored = set(_C.load().get("ignored_builtin") or [])
+    except Exception:
+        _ignored = set()
     for c in catalog():
-        if c.get("id") in ids:
+        if c.get("id") in ids or c.get("id") in _ignored:
             continue
         c = dict(c)
         c["local"] = False
