@@ -455,19 +455,6 @@ export default function App() {
   ]
   const hero = heroPool[heroIdx] || null
 
-  useEffect(() => {
-    const cur = page === 'detail' ? 'home' : (['home', 'follow', 'downloads', 'storage', 'settings'].includes(page) ? page : 'home')
-    const measure = () => {
-      const el = tabRefs.current[cur]
-      if (!el) return
-      setNavHL({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight, ready: true })
-    }
-    measure()
-    const t1 = setTimeout(measure, 60)
-    const t2 = setTimeout(measure, 320)
-    window.addEventListener('resize', measure)
-    return () => { clearTimeout(t1); clearTimeout(t2); window.removeEventListener('resize', measure) }
-  }, [page])
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQ, setSearchQ] = useState('')
@@ -916,34 +903,16 @@ export default function App() {
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <div className="dockglass relative flex items-center gap-0.5 rounded-full p-1.5">
-          <span
-            aria-hidden
-            className="pointer-events-none absolute left-0 top-0 rounded-full bg-white/90 dark:bg-white/[0.18]"
-            style={{
-              width: navHL.w, height: navHL.h,
-              transform: 'translate(' + navHL.x + 'px,' + navHL.y + 'px)',
-              opacity: navHL.ready ? 1 : 0,
-              boxShadow: '0 2px 8px rgba(0,0,0,0.14), inset 0 1px 0 rgba(255,255,255,0.65)',
-              transition: navHL.ready ? 'transform .34s cubic-bezier(.22,.8,.2,1), width .34s cubic-bezier(.22,.8,.2,1), height .34s cubic-bezier(.22,.8,.2,1), opacity .2s ease' : 'none',
-            }}
+        <div className="dockglass relative flex items-center justify-center rounded-full p-1.5">
+          <GlassTabs
+            aria-label="主导航"
+            size="lg"
+            className="!bg-transparent max-w-full [&_[role=radio]]:!h-11 [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-6"
+            highlightClassName="bg-white/90 dark:bg-white/[0.18]"
+            value={(page === 'detail' ? 'home' : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
+            onValueChange={(v) => goPage(v)}
+            options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
           />
-          {tabs.map((t) => {
-            const sel = (page === 'detail' ? 'home' : (tabs.some((x) => x.value === page) ? page : 'home')) === t.value
-            return (
-              <button
-                key={t.value}
-                ref={(el: Any) => { tabRefs.current[t.value] = el }}
-                aria-label={t.label}
-                aria-current={sel ? 'page' : undefined}
-                onClick={() => goPage(t.value)}
-                className={'relative inline-flex h-11 items-center justify-center gap-1 rounded-full px-2 text-[11px] font-semibold transition-[color,transform] duration-200 active:scale-[0.95] ' + (sel ? 'text-[#1d1d1f] dark:text-white' : 'text-[color:var(--text-3)]')}
-              >
-                <span className="relative z-10 flex [&_svg]:size-6">{t.icon}</span>
-                <span className="relative z-10">{t.label}</span>
-              </button>
-            )
-          })}
         </div>
       </div>
 
