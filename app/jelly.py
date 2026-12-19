@@ -207,6 +207,22 @@ def set_base_url(url, token, base_path="/jellyfin"):
     return {"ok": c2 in (200, 204), "changed": True, "code": c2}
 
 
+def set_server_name(url, token, name="anifin"):
+    """把 Jellyfin 服务器名改为应用名（如 anifin）。"""
+    base = url.rstrip("/")
+    c, cfg = _req(f"{base}/System/Configuration", token)
+    if c >= 300 or not isinstance(cfg, dict):
+        return {"ok": False, "error": "读不到系统配置 HTTP %s" % c}
+    if (cfg.get("ServerName") or "") == name:
+        return {"ok": True, "changed": False, "server": name}
+    cfg["ServerName"] = name
+    try:
+        c2, _ = _req(f"{base}/System/Configuration", token, method="POST", body=cfg)
+        return {"ok": c2 in (200, 204), "changed": True, "code": c2, "server": name}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120]}
+
+
 def restart(url, token):
     base = url.rstrip("/")
     try:

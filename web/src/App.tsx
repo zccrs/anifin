@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { GlassTabs, GlassCard, GlassSlideToConfirm } from './components/liquid-glass'
 import {
   GlassDialog, GlassDialogContent, GlassDialogTitle, GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
@@ -1475,12 +1476,15 @@ function Settings(p: Any) {
         <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
         <span className="text-xs text-[color:var(--text-3)]">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
       </div>
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 hidden items-center justify-end px-3 md:flex" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <div className="pointer-events-auto flex h-[60px] items-center gap-2 rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/90 px-3 backdrop-blur-xl">
-          <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
-          <span className="hidden text-xs text-[color:var(--text-3)] xl:inline">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
-        </div>
-      </div>
+      {typeof document !== 'undefined' && createPortal(
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 hidden items-center justify-end px-3 md:flex" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
+          <div className="pointer-events-auto flex h-[60px] items-center gap-2 rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/90 px-3 backdrop-blur-xl">
+            <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
+            <span className="hidden text-xs text-[color:var(--text-3)] xl:inline">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
+          </div>
+        </div>,
+        document.body
+      )}
 
       <GlassDialog open={connectDlg} onOpenChange={setConnectDlg}>
         <GlassDialogContent>

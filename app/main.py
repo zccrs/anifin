@@ -588,6 +588,11 @@ class H(BaseHTTPRequestHandler):
                     log("哔哩哔哩 登录成功")
                     return self._send(200, {"ok": True, "state": 2})
                 return self._send(200, {"ok": True, **r})
+            if path == "/api/jellyfin/server_name":
+                cfg = C.load(); jf = cfg.get("jellyfin") or {}
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                return self._send(200, jelly.set_server_name(jf["url"], jf["api_key"], body.get("name") or "anifin"))
             if path == "/api/jellyfin/test":
                 cfg = C.load(); jf = cfg["jellyfin"]
                 if not (jf.get("url") and jf.get("api_key")):
@@ -1209,6 +1214,15 @@ def jelly_autosetup():
                 time.sleep(6)
         except Exception as e:                  # noqa: BLE001
             log(f"设 BaseUrl 失败 {str(e)[:100]}")
+
+    # 2.5) 服务器名字统一为应用名 anifin
+    try:
+        jf2 = (C.load().get("jellyfin") or {})
+        if jf2.get("url") and jf2.get("api_key"):
+            r = jelly.set_server_name(jf2["url"], jf2["api_key"], "anifin")
+            log(f"设置 Jellyfin ServerName=anifin → {r}")
+    except Exception as e:                        # noqa: BLE001
+        log(f"设置 ServerName 失败 {str(e)[:80]}")
 
     # 3) 建媒体库
     try:
