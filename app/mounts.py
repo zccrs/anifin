@@ -1,11 +1,12 @@
-"""多存储挂载：115 / 夸克 / WebDAV，每类可添加多个，支持树形浏览。"""
+"""多存储挂载：115 / 夸克，每类可添加多个，支持树形浏览。"""
 import hashlib, time
 import uuid
 
 import config as C
-import v115, vquark, webdav
+import v115, vquark
+import lazy_drive
 
-TYPE_LABEL = {"115": "115 网盘", "quark": "夸克网盘", "webdav": "WebDAV"}
+TYPE_LABEL = {"115": "115 网盘", "quark": "夸克网盘", "local": "懒猫网盘"}
 
 
 def _nid():
@@ -43,7 +44,7 @@ def _fill(m):
 
 
 def test_conn(m):
-    """连通性测试：115/夸克 列目录，webdav PROPFIND"""
+    """连通性测试：115/夸克 列目录"""
     m = _fill(m)
     t = m.get("type")
     try:
@@ -54,8 +55,6 @@ def test_conn(m):
             r = vquark.list_dir(m.get("access_token", ""), m.get("device_id", ""),
                                  m.get("root") or "0", page_size=5)
             return {"ok": True, "count": r.get("total", 0)}
-        if t == "webdav":
-            return webdav.check(m.get("url", ""), m.get("username", ""), m.get("password", ""))
         return {"ok": False, "error": "未知类型"}
     except Exception as e:                          # noqa: BLE001
         return {"ok": False, "error": str(e)[:140]}
@@ -65,7 +64,7 @@ def list_children(m, path=None):
     """列某个挂载路径下的一级子目录"""
     m = _fill(m)
     t = m.get("type")
-    p = path if path not in (None, "") else (m.get("root") or ("/" if t == "webdav" else "0"))
+    p = path if path not in (None, "") else (m.get("root") or "0")
     if t == "115":
         items = v115.list_dir(m.get("cookies", ""), str(p))
         return [{"name": x.get("n"), "id": str(x.get("cid")),
@@ -75,25 +74,21 @@ def list_children(m, path=None):
                             page_size=200)
         return [{"name": f.get("filename"), "id": str(f.get("fid"))}
                 for f in r.get("files", []) if f.get("isdir") == 1]
-    if t == "webdav":
-        return [{"name": x["name"], "id": x["path"]}
-                for x in webdav.list_dir(m.get("url", ""), m.get("username", ""),
-                                         m.get("password", ""), p or "/") if x.get("dir")]
     raise RuntimeError("未知类型")
 
 
 def add(cfg, data):
     t = (data.get("type") or "").strip()
-    if t not in TYPE_LABEL:
-        return {"ok": False, "error": "类型必须是 115 / quark / webdav"}
+    if t not in ("115", "quark"):
+        return {"ok": False, "error": "类型必须是 115 / quark"}
     name = (data.get("name") or "").strip() or TYPE_LABEL[t]
+    if name.strip("/") == lazy_drive.MOUNT["name"]:
+        return {"ok": False, "error": "懒猫网盘是固定挂载"}
     m = {"id": _nid(), "type": t, "name": name, "created": int(time.time())}
     for k in ("cookies", "access_token", "refresh_token", "device_id", "url",
               "username", "password", "root", "video_dir", "video_dir_path"):
         if data.get(k) not in (None, ""):
             m[k] = data[k]
-    if t == "webdav" and not m.get("url"):
-        return {"ok": False, "error": "WebDAV 需要 URL"}
     # 挂载可以不带凭据：使用设置页已登录的全局账号（test/tree 时由 _fill 回落）
     _st = C.load().get("storage") or {}
     if t == "115" and not m.get("cookies") and not (_st.get("115") or {}).get("cookies"):
@@ -103,6 +98,10 @@ def add(cfg, data):
     ms = cfg.get("mounts") or []
     ms.append(m)
     return {"ok": True, "mount": m, "mounts": ms}
+
+
+def visible(cfg):
+    return [lazy_drive.MOUNT] + [masked(m) for m in cfg.get("mounts") or []]
 
 
 def remove(cfg, mid):

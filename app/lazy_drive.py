@@ -1,0 +1,228 @@
+"""懒猫网盘与下载器。只通过平台委托入口访问当前用户的下载器。"""
+import http.client
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import tempfile
+from pathlib import Path
+
+ROOT = Path("/lzcapp/run/mnt/home")
+PRIVATE = Path("/data/.anifin-downloader")
+HOST = "app.cloud.lazycat.app.downloader.lzcx"
+MOUNT = {"id": "lazycat", "name": "懒猫网盘", "type": "local", "root": "/", "fixed": True}
+VIDEO = (".mp4", ".mkv", ".avi", ".mov", ".ts", ".m2ts", ".flv", ".wmv", ".webm", ".m4v")
+
+
+def resolve(uid, path, directory=True):
+    if not uid or uid in (".", "..") or "/" in uid or "\\" in uid:
+        raise ValueError("请通过懒猫登录后访问网盘")
+    root = ROOT / uid
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("无法访问懒猫网盘，请检查文稿目录授权")
+    p = root
+    for part in str(path).strip("/").split("/"):
+        if not part:
+            continue
+        if part in (".", "..") or "\\" in part or "\0" in part:
+            raise ValueError("无效网盘路径")
+        p = p / part
+        if p.is_symlink():
+            raise ValueError("不支持软链接目录")
+    if directory and not p.is_dir():
+        raise ValueError("网盘目录不存在或无法访问")
+    return p
+
+
+def children(uid, path):
+    return [{"id": "/" + str(p.relative_to(ROOT / uid)), "name": p.name}
+            for p in sorted(resolve(uid, path).iterdir())
+            if not p.name.startswith(".") and not p.is_symlink() and p.is_dir()]
+
+
+def save_private(name, obj):
+    PRIVATE.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=PRIVATE, delete=False) as f:
+        json.dump(obj, f)
+    os.replace(f.name, PRIVATE / name)
+
+
+def ticket(uid):
+    try:
+        return json.loads((PRIVATE / ("ticket-" + uid)).read_text())
+    except FileNotFoundError:
+        return ""
+
+
+def rpc(auth, method, params):
+    if not auth:
+        raise ValueError("未获得懒猫下载器访问授权，请重新打开 Anifin 并检查应用间访问权限")
+    conn = http.client.HTTPConnection(HOST, timeout=12)
+    try:
+        conn.request("POST", "/api/mcp", json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
+                     {"X-HC-USER-TICKET": auth, "Content-Type": "application/json",
+                      "Accept": "application/json, text/event-stream"})
+        resp = conn.getresponse()
+        if resp.status in (401, 403):
+            raise ValueError("懒猫下载器授权失效，请重新打开 Anifin 并检查应用间访问权限")
+        if resp.status != 200:
+            raise ValueError("懒猫下载器不可用，请检查是否已安装并启动（HTTP %d）" % resp.status)
+        data = json.loads(resp.read(2**21))
+    except (OSError, http.client.HTTPException, json.JSONDecodeError):
+        raise ValueError("无法连接懒猫下载器，请检查安装、运行状态和授权") from None
+    finally:
+        conn.close()
+    result = data.get("result")
+    if not isinstance(result, dict) or result.get("isError"):
+        raise ValueError("懒猫下载器拒绝请求，请检查任务或权限")
+    return result
+
+
+def call(auth, name, **args):
+    r = rpc(auth, "tools/call", {"name": name, "arguments": args})
+    data = r.get("structuredContent")
+    if not isinstance(data, dict):
+        raise ValueError("懒猫下载器返回格式不兼容")
+    return data
+
+
+def check(auth):
+    names = {t["name"] for t in rpc(auth, "tools/list", {}).get("tools", [])}
+    if not {"create_download_task", "get_download_task", "list_download_tasks"} <= names:
+        raise ValueError("请升级懒猫下载器，当前版本缺少任务接口")
+    call(auth, "list_download_tasks", limit=1)
+
+
+def configure(headers, body):
+    uid = headers.get("X-HC-User-ID", "")
+    if headers.get("X-HC-User-Role") != "ADMIN" or not uid:
+        raise ValueError("请使用懒猫管理员账号设置共享媒体库的视频目录")
+    if body.get("mode") == "115":
+        return {}
+    if body.get("mode") != "local" or not isinstance(body.get("path"), str) or not body["path"].startswith("/"):
+        raise ValueError("请选择本地视频目录")
+    auth = headers.get("X-HC-USER-TICKET")
+    check(auth)
+    src = body.get("source") or "/下载"
+    dst = body.get("path") or "/"
+    if not isinstance(src, str) or not src.startswith("/"):
+        raise ValueError("下载器保存目录必须以 / 开头")
+    resolve(uid, src)
+    target = resolve(uid, dst)
+    with tempfile.NamedTemporaryFile(dir=target):
+        pass
+    save_private("ticket-" + uid, auth)
+    return dict(uid=uid, source=src, path=dst)
+
+
+def submit(target, url):
+    uid = target["uid"]
+    resolve(uid, target["path"])
+    resolve(uid, target["source"])
+    r = call(ticket(uid), "create_download_task", url=url)
+    if not re.fullmatch("[0-9a-f]{32}", r.get("id", "")):
+        raise ValueError("下载器未返回有效任务编号")
+    return {"downloader_id": r["id"], "destination": dict(target)}
+
+
+def completed(task):
+    target = task["destination"]
+    uid = target["uid"]
+    tid = task["downloader_id"]
+    result = call(ticket(uid), "get_download_task", id=tid)
+    if result.get("id") != tid:
+        raise ValueError("下载器任务编号不匹配")
+    task.update(progress=result.get("progress", 0), status=result.get("status"))
+    if task["status"] != "completed":
+        return []
+    videos = []
+    for name in result.get("files") or []:
+        if not isinstance(name, str) or not name.lower().endswith(VIDEO) or name.startswith("/"):
+            continue
+        src = resolve(uid, target["source"] + "/" + name, False)
+        if not src.is_file() or not src.stat().st_size:
+            raise ValueError("下载已完成，但未找到视频，请核对下载器保存目录")
+        dst = resolve(uid, target["path"] + "/" + name, False)
+        if dst != src:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists():
+                if not dst.is_file() or not same_content(src, dst):
+                    raise ValueError("目标目录存在同名文件，未覆盖")
+            else:
+                with src.open("rb") as inp, dst.open("xb") as out:
+                    try:
+                        shutil.copyfileobj(inp, out, 1024 * 1024)
+                        out.flush()
+                    except Exception:
+                        dst.unlink(missing_ok=True)
+                        raise
+        key = secrets.token_hex(24)
+        save_private(key, [uid, str(dst.relative_to(ROOT / uid))])
+        videos.append((dst.name, key))
+    if not videos:
+        raise ValueError("任务中没有可识别的视频文件")
+    return videos
+
+
+def same_content(a, b):
+    if a.stat().st_size != b.stat().st_size:
+        return False
+    with a.open("rb") as x, b.open("rb") as y:
+        while True:
+            block = x.read(1024 * 1024)
+            if block != y.read(1024 * 1024):
+                return False
+            if not block:
+                return True
+
+
+def stream(handler, key):
+    if not re.fullmatch("[0-9a-f]{48}", key):
+        return handler.send_error(404)
+    try:
+        uid, name = json.loads((PRIVATE / key).read_text())
+        path = resolve(uid, name, False)
+        if not path.is_file():
+            return handler.send_error(404)
+        f = path.open("rb")
+    except (ValueError, OSError):
+        return handler.send_error(404)
+    with f:
+        size = os.fstat(f.fileno()).st_size
+        start, end = 0, size - 1
+        rng = handler.headers.get("Range")
+        if rng:
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng)
+            if m and m[1]:
+                start = int(m[1])
+                if m[2]:
+                    end = min(end, int(m[2]))
+            elif m and m[2]:
+                start = max(0, size - int(m[2]))
+            else:
+                start = size
+            if start > end:
+                handler.send_response(416)
+                handler.send_header("Content-Range", f"bytes */{size}")
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+                return
+        handler.send_response(206 if rng else 200)
+        if rng:
+            handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        handler.send_header("Accept-Ranges", "bytes")
+        handler.send_header("Content-Type", mimetypes.guess_type(name)[0] or "application/octet-stream")
+        remaining = end - start + 1
+        handler.send_header("Content-Length", str(remaining))
+        handler.end_headers()
+        if handler.command == "HEAD":
+            return
+        f.seek(start)
+        while remaining:
+            chunk = f.read(min(remaining, 256 * 1024))
+            if not chunk:
+                break
+            handler.wfile.write(chunk)
+            remaining -= len(chunk)

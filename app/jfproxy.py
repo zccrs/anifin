@@ -61,6 +61,8 @@ def _ws_tunnel(handler, host, port):
         return
     lines = [f"{handler.command} {fwd_path(handler.path)} {handler.request_version}"]
     for k, v in handler.headers.items():
+        if k.lower() == "x-hc-user-ticket":
+            continue
         if k.lower() == "host":
             v = host
         lines.append(f"{k}: {v}")
@@ -163,6 +165,8 @@ def proxy(handler):
     body = handler.rfile.read(length) if length else None
     headers = {}
     for k, v in handler.headers.items():
+        if k.lower() == "x-hc-user-ticket":
+            continue
         lk = k.lower()
         if lk in HOP or lk in ("host", "accept-encoding"):
             continue

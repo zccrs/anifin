@@ -1,8 +1,9 @@
-"""追番下载引擎：找源（蜜柑 / Nyaa）→ 115 离线下载 → 生成 strm → 刷 Jellyfin"""
+"""追番下载引擎：找源（蜜柑 / Nyaa）→ 懒猫下载器或 115 离线下载 → 生成 strm → 刷 Jellyfin"""
 import hashlib, json, os, re, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
 import library
+import lazy_drive
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
@@ -386,10 +387,12 @@ def _have_episodes(meta_dir, wid):
     return eps, w
 
 
-def _write_strm(cfg, work, title, fid, fname=""):
+def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=None):
     """把新下的集写成 strm，放进媒体库对应季目录（strm 名用发布名，Jellyfin 才能识别集号）"""
     meta_dir = cfg.get("meta_dir") or "/data/user_meta"
     base = (cfg.get("public_base") or "").rstrip("/")
+    if provider == "local" and os.environ.get("CHASEANIME_JELLYFIN_HINT"):
+        base = "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787"
     if not base:
         return None
     root = os.path.join(meta_dir, work["path"])
@@ -397,13 +400,13 @@ def _write_strm(cfg, work, title, fid, fname=""):
         sdir = root
     else:
         seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
-        season = seasons[-1]
+        season = season_number or seasons[-1]
         sdir = os.path.join(root, f"Season {int(season):02d}")
         os.makedirs(sdir, exist_ok=True)
     base_name = os.path.splitext(fname)[0] if fname else title
     safe = re.sub(r'[\\/:*?"<>|]', "_", base_name).strip()[:150]
     dst = os.path.join(sdir, safe + ".strm")
-    url = f"{base}/v/115/{fid}/{urllib.parse.quote(fname or (safe + '.mkv'))}"
+    url = f"{base}/v/{provider}/{fid}/{urllib.parse.quote(fname or (safe + '.mkv'))}"
     with open(dst, "w", encoding="utf-8") as fh:
         fh.write(url)
     try:
@@ -414,7 +417,7 @@ def _write_strm(cfg, work, title, fid, fname=""):
 
 
 def add_video_download(cfg, args, log=_log):
-    """通用视频下载（电影/电视剧/动漫/其他）：用 115 离线下载任意链接，完成后自动写 strm 入库。"""
+    """通用视频下载（电影/电视剧/动漫/其他）：按视频目录选择下载器，完成后自动写 strm 入库。"""
     import hashlib
     title = str((args or {}).get("title") or "").strip()
     url = str((args or {}).get("url") or (args or {}).get("link") or "").strip()
@@ -427,6 +430,8 @@ def add_video_download(cfg, args, log=_log):
         return {"ok": False, "error": "library 只支持 电影/电视剧/动漫"}
     meta_dir = cfg.get("meta_dir") or "/data/user_meta"
     year = str((args or {}).get("year") or "").strip()
+    if title in (".", "..") or "/" in title or "\\" in title or (year and not re.fullmatch(r"\d{4}", year)):
+        return {"ok": False, "error": "标题或年份无效"}
     season = int((args or {}).get("season") or 1)
     episode = int((args or {}).get("episode") or 1)
     norm = lambda x: re.sub(r"\W+", "", str(x or "").lower())
@@ -461,25 +466,34 @@ def add_video_download(cfg, args, log=_log):
                     f"  <plot>{_esc(plot)}</plot>\n"
                     + (f"  <uniqueid type=\"tmdb\" default=\"true\">{_esc(tmdb)}</uniqueid>\n  <tmdbid>{_esc(tmdb)}</tmdbid>\n" if tmdb else "")
                     + f"</{tag}>\n")
-            open(nfo_path, "w", encoding="utf-8").write(body)
+            with open(nfo_path, "w", encoding="utf-8") as output:
+                output.write(body)
         wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
         try:
             library.invalidate()
         except Exception:
             pass
     cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
-    if not cookies:
-        return {"ok": False, "error": "未配置 115 cookies，无法离线下载"}
+    target = cfg.get("video_target")
+    if not target and not cookies:
+        return {"ok": False, "error": "请配置懒猫网盘视频目录或登录 115"}
     ih = infohash_of_url(url)
     tasks = cfg.get("tasks") or []
     if ih and any(t.get("hash") == ih for t in tasks):
         return {"ok": True, "duplicate": True, "task": next(t for t in tasks if t.get("hash") == ih)}
-    if not offline_add_url(cookies, title, url, log=log):
+    local = {}
+    if target:
+        try:
+            local = lazy_drive.submit(target, url)
+        except (ValueError, OSError) as e:
+            return {"ok": False, "error": str(e)}
+    elif not offline_add_url(cookies, title, url, log=log):
         return {"ok": False, "error": "115 离线添加失败（检查链接/115 登录）"}
     name = str((args or {}).get("name") or title)
     tk = {"hash": ih, "title": name, "work": wid, "rel": rel, "library": lib,
           "ep": episode if lib != "电影" else 1, "season": season, "kind": kind,
           "generic": True, "added": int(time.time())}
+    tk.update(local)
     if not ih:
         tk["match_name"] = name
     tasks.append(tk)
@@ -509,6 +523,32 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
             del hist[:-300]
 
         # ---- 1) 收尾 ----
+        local_tasks = [t for t in tasks if t.get("downloader_id")]
+        tasks = [t for t in tasks if not t.get("downloader_id")]
+        for task in list(local_tasks):
+            try:
+                videos = lazy_drive.completed(task)
+                task.pop("error", None)
+                if task.get("status") == "error":
+                    result["failed"] += 1
+                    _record(dict(task, status="failed"))
+                    local_tasks.remove(task)
+                    continue
+                if not videos:
+                    continue
+                work = {"path": task["rel"], "library": task["library"]}
+                for fname, key in videos:
+                    dst = _write_strm(cfg, work, task["title"], key, fname, "local", task.get("season"))
+                    if not dst:
+                        raise ValueError("无法生成播放地址")
+                result["done"] += 1
+                _record(dict(task, status="done", strm=dst))
+                local_tasks.remove(task)
+                import notify
+                notify.push("懒猫下载完成", task["title"])
+            except (ValueError, OSError) as exc:
+                task["error"] = str(exc)[:140]
+                log("懒猫下载器：" + task["error"])
         if cookies and tasks:
             otlist = offline_tasks(cookies)
             otasks = {t.get("info_hash"): t for t in otlist}
@@ -578,6 +618,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                     pending.append(tk)          # 还在下
             tasks = pending
 
+        tasks.extend(local_tasks)
         # ---- 2) 找缺集 ----
         now = int(time.time())
         gdef = int(((cfg.get("engine") or {}).get("interval_minutes") or 120))
@@ -629,6 +670,20 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                 if not ih:
                     continue
                 if any(t.get("hash") == ih for t in tasks):
+                    continue
+                if cfg.get("video_target") and not any(str(c).startswith("mount:") and
+                        any(m["id"] == c[6:] and m["type"] == "115" for m in cfg.get("mounts", [])) for c in chans):
+                    try:
+                        local = lazy_drive.submit(cfg["video_target"], "magnet:?xt=urn:btih:" + ih)
+                    except (ValueError, OSError) as exc:
+                        log("懒猫下载器：" + str(exc)[:140])
+                        result["failed"] += 1
+                        break
+                    tasks.append(dict(local, hash=ih, title=it.get("title", ""), work=wid,
+                                      rel=work["path"], library=work.get("library", "动漫"),
+                                      season=max([s["season"] for s in work.get("seasons") or []] or [1]),
+                                      ep=ep, added=int(time.time())))
+                    result["queued"] += 1
                     continue
                 chan_cookies = _cookies_for(cfg, chans, cookies)
                 if not chan_cookies:

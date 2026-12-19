@@ -21,8 +21,8 @@ function showBanner(text: string) {
 
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
-  { id: 'set-jellyfin', label: '媒体服务 Jellyfin', keys: 'Jellyfin 地址 API Key 用户 ID 测试连接 扫描片头片尾 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
-  { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 webdav 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
+  { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 扫描片头片尾 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
+  { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
   { id: 'set-bili', label: '视频来源：哔哩哔哩', keys: '哔哩哔哩 bilibili B站 扫码登录 大会员' },
@@ -118,7 +118,7 @@ const Panel = ({ className = '', children, ...rest }: Any) => (
   </div>
 )
 
-function TreeNode({ mid, name, path, tag }: Any) {
+function TreeNode({ mid, name, path, tag, pick }: Any) {
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<Any[] | null>(null)
   const [err, setErr] = useState('')
@@ -132,18 +132,21 @@ function TreeNode({ mid, name, path, tag }: Any) {
   }
   return (
     <div className="text-sm">
-      <button className="flex w-full items-center gap-2 rounded-xl px-2 py-2 text-left active:bg-current/5" onClick={toggle}>
+      <div className="flex items-center">
+      <button className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-2 text-left active:bg-current/5" onClick={toggle}>
         <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
         <span className="truncate">{name}</span>
         {tag ? <span className="ml-auto rounded-full bg-current/10 px-2 py-0.5 text-[10px] text-[color:var(--text-3)]">{tag}</span> : null}
       </button>
+      {pick && <button type="button" className="shrink-0 p-2 text-xs text-[var(--accent)]" onClick={() => pick(path || '/')}>选此目录</button>}
+      </div>
       {open && (
         <div className="ml-4 border-l border-current/10 pl-2">
           {items === null && <div className="py-1 text-xs text-[color:var(--text-3)]">加载中…</div>}
           {err && <div className="py-1 text-xs text-red-500">{err}</div>}
           {items !== null && items.length === 0 && !err && <div className="py-1 text-xs text-[color:var(--text-3)]">（空目录）</div>}
           {(items || []).map((it: Any) => (
-            <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id} />
+            <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id} pick={pick} />
           ))}
         </div>
       )}
@@ -291,7 +294,7 @@ export default function App() {
   const [addYear, setAddYear] = useState<string | null>(String(new Date().getFullYear()))
   const [addSeason, setAddSeason] = useState<string | null>('冬季番')
   const [qr, setQr] = useState<Any>(null)
-  const [mountForm, setMountForm] = useState<Any>({ type: 'webdav', name: '', url: '', username: '', password: '' })
+
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaLabels, setMetaLabels] = useState<Any>({})
   const [skip, setSkip] = useState<Any>({})
@@ -500,7 +503,7 @@ export default function App() {
     if (p === 'storage') loadMounts()
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
     if (p === 'follow') loadFollow()
-    if (p === 'settings') { loadQList(); loadJfUsers(); loadBili() }
+    if (p === 'settings') { loadMounts(); loadQList(); loadJfUsers(); loadBili() }
   }
   const startQR = async (kind: '115' | 'quark' | 'bili', app: string = 'web', after: any = null) => {
     setQr({ open: true, kind, img: '', msg: '获取二维码中…', poll: '', after })
@@ -517,13 +520,6 @@ export default function App() {
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
       setQr({ open: true, kind, img: d.qr_png, msg: '请用哔哩哔哩 App 扫码', poll: '/api/bili/qr/status?key=' + encodeURIComponent(d.qrcode_key), okMsg: 'B 站登录成功', after })
     }
-  }
-  const addMount = async () => {
-    const m = { ...mountForm }
-    if (!m.name) m.name = m.type === 'webdav' ? 'WebDAV' : m.type === '115' ? '115' : '夸克'
-    const r = await post('/api/mount/add', m)
-    if (r.ok) { showBanner('已添加挂载 ' + m.name); setMountForm({ type: 'webdav', name: '', url: '', username: '', password: '' }); loadMounts() }
-    else showBanner('添加失败：' + (r.error || ''))
   }
   const testMount = async (m: Any) => {
     const r = await post('/api/mount/test', { type: m.type, cookies: m.cookies, access_token: m.access_token, url: m.url, username: m.username, password: m.password, root: m.root })
@@ -545,9 +541,9 @@ export default function App() {
     if (!jfNewName.trim()) { setJfMsg('请输入用户名'); return }
     const r = await post('/api/jellyfin/users/create', { name: jfNewName.trim(), password: jfNewPass })
     setJfMsg(r.ok ? '已新建用户 ' + jfNewName : '失败：' + (r.error || ''))
-    if (r.ok) { setJfNewName(''); setJfNewPass(''); loadJfUsers(); showBanner('已新建 Jellyfin 用户') }
+    if (r.ok) { setJfNewName(''); setJfNewPass(''); loadJfUsers(); showBanner('已新建 媒体用户') }
   }
-  const delJfUser = (u: Any) => setConfirmDlg({ title: '删除用户？', desc: '删除 Jellyfin 用户 ' + u.name + '。', okLabel: '删除', run: async () => { const r = await post('/api/jellyfin/users/delete', { id: u.id, name: u.name }); if (r.ok) { showBanner('已删除用户 ' + u.name); loadJfUsers() } else showBanner('失败：' + (r.error || '')) } })
+  const delJfUser = (u: Any) => setConfirmDlg({ title: '删除用户？', desc: '删除 媒体用户 ' + u.name + '。', okLabel: '删除', run: async () => { const r = await post('/api/jellyfin/users/delete', { id: u.id, name: u.name }); if (r.ok) { showBanner('已删除用户 ' + u.name); loadJfUsers() } else showBanner('失败：' + (r.error || '')) } })
 
   const toggleTheme = (e: Any) => {
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -680,27 +676,6 @@ export default function App() {
               {I.bell}
               {unread > 0 && <span className="absolute right-2.5 top-2.5 size-2 rounded-full bg-red-500" />}
             </button>
-            {cfg && cfg.jellyfin && cfg.jellyfin.url ? (
-              <button
-                className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:!size-[17px]"
-                aria-label="打开 Jellyfin"
-                onClick={() => {
-                  const win = window.open('', '_blank')
-                  api('/api/jellyfin/autologin').then((d: Any) => {
-                    if (d && d.ok) {
-                      localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'anifin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] }))
-                      if (win) win.location.href = '/jellyfin/web/'
-                      else location.href = '/jellyfin/web/'
-                    } else {
-                      try { win && win.close() } catch (e) {}
-                      showBanner('打开 Jellyfin 失败：' + ((d && d.error) || '未知错误'))
-                    }
-                  }).catch(() => { try { win && win.close() } catch (e) {}; showBanner('打开 Jellyfin 失败') })
-                }}
-              >
-                {I.jf}
-              </button>
-            ) : null}
             <button className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:!size-[19px]" aria-label="切换主题" onClick={toggleTheme}>
               {I.theme}
             </button>
@@ -994,6 +969,10 @@ export default function App() {
               )}
             </Panel>
             <Panel className="p-4">
+              {(dl.tasks || []).map((t: Any) => t.downloader_id && <div key={t.downloader_id} className="mb-3 break-all text-sm">
+                {t.title} · 懒猫下载器 {t.progress ?? 0}%
+                {t.error && <div className="text-red-500">{t.error}</div>}
+              </div>)}
               <div className="mb-2 text-sm font-semibold">下载历史</div>
               {((dl && dl.history) || []).slice(0, 30).map((h: Any, i: number) => (
                 <div key={i} className="flex items-center gap-2 border-b border-white/5 py-2 text-xs">
@@ -1012,10 +991,10 @@ export default function App() {
             <div className="mb-2 text-xs text-[color:var(--text-3)]">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
             {mounts.map((m: Any) => (
               <div key={m.id} className="border-b border-current/10 py-1 last:border-b-0">
-                <TreeNode mid={m.id} name={m.name} path="" tag={m.type} />
+                <TreeNode mid={m.id} name={m.fixed ? "/懒猫网盘" : m.name} path="" tag={m.fixed ? "本地" : m.type} />
               </div>
             ))}
-            {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克 / WebDAV</div>}
+            {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克</div>}
           </Panel>
         )}
 
@@ -1048,12 +1027,9 @@ export default function App() {
             <button type="button" className="onboarding-primary mb-3" onClick={() => setOnboardingOpen(true)}>
               重新打开入门指南
             </button>
-            <p>Anifin 是懒猫微服上的追番管家：媒体库浏览、季度筛选、追番、离线下载（115/夸克）、Jellyfin 联动。</p>
+            <p>Anifin 是懒猫微服上的追番管家：媒体库浏览、季度筛选、追番、115 离线下载、懒猫下载器和小龙猫联动。</p>
             <p className="mt-2 opacity-80">在首页点季度选择切换季度；点海报进详情；「开始追番」后引擎会定时检查新集。</p>
-            <h3 className="mt-4 text-base font-semibold">Jellyfin 对接说明</h3>
-            <p className="mt-1 opacity-80">应用管理的资源库统一以 <b>Anifin/</b> 开头命名（如 Anifin/追番、Anifin/新番点播、Anifin/2026春季番库），方便和您自建的资源库区分；服务器名也会统一为 anifin。</p>
-            <p className="mt-2 opacity-80"><b>内置 Jellyfin（全托管）</b>：由 Anifin 全权托管——服务器名、资源库、用户以及插件（例如弹幕扫描、片头片尾跳过等）都由应用统一安装和配置，您无需手动维护，也不建议在 Jellyfin 里手动改动这些内容。</p>
-            <p className="mt-2 opacity-80"><b>您自己已有的 Jellyfin</b>：Anifin 只按设置里的地址与 API Key 访问媒体库和刷新元数据，<b>不会安装、卸载或改动您已安装的插件</b>和其它既有配置，您的插件完全由您自己管理。</p>
+            <p>在 Jellyfin 客户端收藏元数据作品即可触发追番。用户库扫描到对应作品后，收藏会转移到用户库。</p>
           </Panel>
         )}
         {page === 'about' && (
@@ -1252,6 +1228,41 @@ const Row = ({ label, k, ph, f, set }: Any) => (
   </div>
 )
 
+function VideoTarget({ cfg, setCfg }: Any) {
+  const current = cfg.video_target
+  const [path, setPath] = useState(current?.path || '/下载')
+  const [source, setSource] = useState(current?.source || '/下载')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [saved, setSaved] = useState(false)
+  const save = async (mode: string) => {
+    setBusy(true); setError(''); setSaved(false)
+    try {
+      const r = await post('/api/video-target', { mode, path, source })
+      if (!r?.ok) { setError(r?.error || '无法检查懒猫下载器，原设置已保留'); return }
+      setCfg((c: Any) => ({ ...c, video_target: r.target }))
+      setSaved(true)
+    } catch { setError('连接失败，原设置已保留') }
+    finally { setBusy(false) }
+  }
+  return <div className="mb-4 space-y-2 border-b border-current/10 pb-4 text-sm">
+    <div className="break-all font-medium">当前视频目录 · {current ? '/懒猫网盘' + current.path : '115 离线下载'}</div>
+    <p className="text-xs leading-5 opacity-75">先安装懒猫下载器。WebDAV 和 SMB 请在懒猫网盘中挂载，再从下方选择。此设置用于整个媒体库。</p>
+    <details>
+      <summary className="cursor-pointer break-all py-2 text-[var(--accent)]">选择本地目录 · /懒猫网盘{path}</summary>
+      <TreeNode mid="lazycat" name="/懒猫网盘" path="/" pick={(v: string) => { setPath(v); setSaved(false); setError('') }} />
+    </details>
+    <label className="block text-xs">下载器保存目录（相对懒猫网盘根目录）<input className={fieldCls + ' mt-1'} value={source} onChange={e => { setSource(e.target.value); setSaved(false) }} /></label>
+    <p className="text-xs opacity-75">两个目录不同时，下载完成后会复制视频并保留原文件。</p>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className="onboarding-primary" disabled={busy} onClick={() => save('local')}>{busy ? '正在检查…' : '检查下载器并保存本地目录'}</button>
+      {current && <button type="button" disabled={busy} onClick={() => save('115')}>改用 115 离线</button>}
+    </div>
+    {error && <div role="alert" className="text-red-500">{error}</div>}
+    {saved && <div role="status">视频目录已保存</div>}
+  </div>
+}
+
 function Settings(p: Any) {
   const { cfg, setCfg, theme, setTheme } = p
   const [f, setF] = useState<Any>(() => ({
@@ -1259,7 +1270,7 @@ function Settings(p: Any) {
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: !!(cfg.filter || {}).filter_kids,
     f_r18: !!(cfg.filter || {}).filter_r18,
-    jf_url: (cfg.jellyfin || {}).url || '', jf_key: '', jf_uid: (cfg.jellyfin || {}).user_id || '',
+
     tmdb: '', omdb: '', bgm: '',
     asst_pick: !!(cfg.assistant || {}).pick_source,
     asst_verify: !!(cfg.assistant || {}).post_verify,
@@ -1324,10 +1335,10 @@ function Settings(p: Any) {
     const patch: Any = {
       meta_dir: f.meta_dir, public_base: f.public_base,
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
-      jellyfin: { url: f.jf_url, user_id: f.jf_uid },
+
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '' },
     }
-    if (f.jf_key) patch.jellyfin.api_key = f.jf_key
+
     if (f.tmdb) patch.tmdb = { api_key: f.tmdb }
     if (f.omdb) patch.omdb = { api_key: f.omdb }
     if (f.bgm) patch.bangumi = { token: f.bgm }
@@ -1373,18 +1384,13 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel id="set-jellyfin" className="p-4">
-        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">媒体服务：Jellyfin</div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Row f={f} set={set} label="Jellyfin 地址" k="jf_url" ph="http://...:8096/jellyfin" />
-          <Row f={f} set={set} label="API Key（留空不改）" k="jf_key" ph="***已配置***" />
-          <Row f={f} set={set} label="用户 ID（可选，留空=管理员）" k="jf_uid" />
-        </div>
+        <div className="font-semibold">内置媒体服务</div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Btn size="sm" onClick={() => api('/api/jellyfin/test').then((r) => showBanner(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</Btn>
           <Btn size="sm" onClick={() => post('/api/jellyfin/segments/scan', {}).then((r) => showBanner(r.ok ? '已触发媒体分段扫描' : '失败：' + (r.error || '')))}>扫描片头片尾</Btn>
         </div>
         <div className="mt-4">
-          <div className="mb-2 text-xs font-semibold text-[color:var(--text-3)]">Jellyfin 用户（{p.jfUsers.length}）</div>
+          <div className="mb-2 text-xs font-semibold text-[color:var(--text-3)]">媒体用户（{p.jfUsers.length}）</div>
           {p.jfUsers.map((u: Any) => (
             <div key={u.id} className="flex items-center gap-1.5 border-b border-current/10 py-1.5 text-sm">
               <button className="min-w-0 flex-1 truncate text-left" title="点击复制用户名" onClick={() => copyText(u.name, '用户名')}>
@@ -1408,7 +1414,8 @@ function Settings(p: Any) {
 
       <Panel id="set-mounts" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
-        {p.mounts.map((m: Any) => (
+        <VideoTarget cfg={cfg} setCfg={setCfg} />
+        {p.mounts.filter((m: Any) => !m.fixed).map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
             <span className="font-medium">{m.name}</span>
             <span className="text-xs text-[color:var(--text-3)]">{m.type}</span>
@@ -1420,7 +1427,7 @@ function Settings(p: Any) {
         ))}
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => p.setWiz && p.setWiz({ open: true, step: 1, type: '115', name: '', cred: {}, loginApp: 'web', mountId: '', root: '', msg: '' })}>挂载向导</Btn>
-          <span className="text-xs text-[color:var(--text-3)]">通过向导添加 115 / 夸克 / WebDAV 挂载</span>
+          <span className="text-xs text-[color:var(--text-3)]">通过向导添加 115 / 夸克 挂载</span>
         </div>
         <MountWizard p={p} />
       </Panel>
@@ -1635,18 +1642,15 @@ function MountWizard({ p }: Any) {
   const set = (patch: Any) => p.setWiz((w: Any) => ({ ...w, ...patch }))
   const step = wiz.step || 1
   const cred = wiz.cred || {}
-  const setCred = (patch: Any) => p.setWiz((w: Any) => ({ ...w, cred: { ...(w.cred || {}), ...patch } }))
+
   const stepNames = ['类型', '名称', '登录', '确认']
   const testAndCreate = async () => {
     const payload: Any = { type: wiz.type, name: wiz.name || undefined, ...cred }
-    if (wiz.type === 'webdav') {
-      if (!String(cred.url || '').trim()) { set({ msg: '请填写 WebDAV 地址' }); return }
-    }
     set({ msg: '测试连接并创建中…' })
     const t = await post('/api/mount/test', payload)
-    if (!t.ok) { set({ msg: '连接失败：' + (t.error || ''), step: wiz.type === 'webdav' ? step : 4 }); return }
+    if (!t.ok) { set({ msg: '连接失败：' + (t.error || ''), step: 4 }); return }
     const a = await post('/api/mount/add', payload)
-    if (!a.ok) { set({ msg: '创建失败：' + (a.error || ''), step: wiz.type === 'webdav' ? step : 4 }); return }
+    if (!a.ok) { set({ msg: '创建失败：' + (a.error || ''), step: 4 }); return }
     const name = wiz.name || (a.mount && a.mount.name) || ''
     set({ open: false, mountId: '', msg: '' })
     showBanner('已添加挂载' + (name ? '：' + name : ''))
@@ -1666,7 +1670,7 @@ function MountWizard({ p }: Any) {
         <div className="mt-3 flex min-h-0 flex-col gap-3 overflow-y-auto">
           {step === 1 && (
             <div className="flex flex-col gap-2">
-              {[['115', '115 网盘', '扫码登录后挂载'], ['quark', '夸克网盘', '扫码授权后挂载'], ['webdav', 'WebDAV', '任何支持 WebDAV 的服务']].map(([k, t, d]) => (
+              {[['115', '115 网盘', '扫码登录后挂载'], ['quark', '夸克网盘', '扫码授权后挂载']].map(([k, t, d]) => (
                 <button key={k} className={'rounded-2xl border px-4 py-3 text-left text-sm ' + (wiz.type === k ? 'border-sky-400 bg-[var(--accent)]/10' : 'border-current/10')} onClick={() => set({ type: k })}>
                   <div className="font-semibold">{t}</div>
                   <div className="text-xs text-[color:var(--text-3)]">{d}</div>
@@ -1678,13 +1682,7 @@ function MountWizard({ p }: Any) {
             <Inp placeholder="挂载名称（显示为根目录名）" value={wiz.name || ''} onValueChange={(v: string) => set({ name: v })} clearable={false} />
           )}
           {step === 3 && (
-            wiz.type === 'webdav' ? (
-              <>
-                <Inp placeholder="WebDAV 地址 https://..." value={cred.url || ''} onValueChange={(v: string) => setCred({ url: v })} clearable={false} />
-                <Inp placeholder="用户名" value={cred.username || ''} onValueChange={(v: string) => setCred({ username: v })} clearable={false} />
-                <Inp placeholder="密码" value={cred.password || ''} onValueChange={(v: string) => setCred({ password: v })} clearable={false} />
-              </>
-            ) : (
+            (
               <>
                 {wiz.type === '115' ? (
                   <>
@@ -1712,7 +1710,7 @@ function MountWizard({ p }: Any) {
           )}
           {step === 4 && (
             <div className="text-sm opacity-80">
-              {wiz.type === 'webdav' ? `WebDAV：${cred.url || '-'}（${cred.username || '无认证'}）` : (wiz.type === '115' ? '115 网盘（使用已登录账号）' : '夸克网盘（使用已登录账号）')}
+              {(wiz.type === '115' ? '115 网盘（使用已登录账号）' : '夸克网盘（使用已登录账号）')}
               <div className="mt-1 text-xs text-[color:var(--text-3)]">将自动测试连接，成功后创建挂载并关闭窗口。</div>
             </div>
           )}

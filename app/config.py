@@ -13,8 +13,9 @@ DEFAULTS = {
         "quark": {"enabled": False, "access_token": "", "refresh_token": "",
                   "device_id": "", "root_fid": "0", "library": "动漫"},
     },
-    # 多挂载：每项 {id, type:115|quark|webdav, name, root, video_dir, ...凭据}
+    # 多挂载：每项 {id, type:115|quark, name, root, video_dir, ...凭据}
     "mounts": [],
+    "video_target": None,
     "jellyfin": {"url": "", "api_key": "", "user_id": "", "library_root": ""},
     "hermes": {"base_url": "", "api_key": ""},          # 旧内置 AI 配置（已废弃，仅兼容）
     # 小龙猫联动：不内嵌 AI；通过 MCP+Skill 双向协作
@@ -80,6 +81,7 @@ def load():
         except Exception:
             cur = {}
         cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
+        cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
         # 旧默认 meta_dir=/data/meta 现拆分为：/data/meta（季度元数据软链目录）+ user meta
         if not cfg.get("meta_dir") or cfg.get("meta_dir") == "/data/meta":
             cfg["meta_dir"] = "/data/user_meta"

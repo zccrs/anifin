@@ -236,7 +236,7 @@ def t_downloads(a=None):
 
 
 def t_video_download(a):
-    """通用视频下载：电影/电视剧/动漫/其他，任意 magnet/ed2k/HTTP 链接走 115 离线下载。"""
+    """通用视频下载：电影/电视剧/动漫/其他，任意 magnet/ed2k/HTTP 链接按视频目录使用懒猫下载器或 115 离线下载。"""
     cfg = C.load()
     r = engine.add_video_download(cfg, a or {})
     if r.get("ok") and not r.get("duplicate"):
@@ -396,11 +396,11 @@ TOOLS = [
      "description": "查看下载任务与历史记录",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "anifin_video_download",
-     "description": "下载电影/电视剧/动漫/其他视频资源：传入标题与下载链接（magnet/ed2k/HTTP，115 离线支持即可），应用会加入 115 离线下载、自动创建元数据目录/NFO，完成后写 strm 入库并通知。电视剧/动漫多集请每集调用一次并传 season/episode。",
+     "description": "下载电影/电视剧/动漫/其他视频资源：传入标题与下载链接（magnet/ed2k/HTTP，需下载器支持），应用会按视频目录使用懒猫下载器或 115 离线下载、自动创建元数据目录/NFO，完成后写 strm 入库并通知。电视剧/动漫多集请每集调用一次并传 season/episode。",
      "inputSchema": {"type": "object", "properties": {
          "title": {"type": "string", "description": "作品标题"},
          "kind": {"type": "string", "description": "类型：movie / tv / anime / video（默认 video）"},
-         "url": {"type": "string", "description": "下载链接：magnet / ed2k / HTTP（115 离线支持）"},
+         "url": {"type": "string", "description": "下载链接：magnet / ed2k / HTTP"},
          "name": {"type": "string", "description": "离线任务名/发布名（可空，默认用标题）"},
          "year": {"type": "string", "description": "年份（可空）"},
          "season": {"type": "integer", "description": "季号（电视剧/动漫，可空默认1）"},

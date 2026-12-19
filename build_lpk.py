@@ -260,24 +260,23 @@ def step_write_images_lock(temp_dir, result):
 MANIFEST_TPL = """lzc-sdk-version: '0.1'
 images:
   anifin: '__IMG__'
+ext_config:
+  enable_document_access: true
 application:
   subdomain: anifin
   multi_instance: false
-  gpu_accel: __IF_INLINE__true__ELSE_INLINE__false__END_INLINE__
+  gpu_accel: true
   routes:
-    - __IF_INLINE__/=http://nginx.__PKG__.lzcapp:80/__ELSE_INLINE__/=http://anifin.__PKG__.lzcapp:8787/__END_INLINE__
+    - /=http://nginx.__PKG__.lzcapp:80/
 services:
   anifin:
     image: embed:anifin@__IMG__
     environment:
       - CHASEANIME_PORT=8787
       - TZ=Asia/Shanghai
-__IF__
       - CHASEANIME_JELLYFIN_HINT=http://jellyfin.__PKG__.lzcapp:8096
-__END__
     binds:
       - /lzcapp/var/anifin:/data
-__IF__
   nginx:
     image: registry.lazycat.cloud/nginx:1.27.3
     environment:
@@ -294,34 +293,11 @@ __IF__
       - /lzcapp/var/anifin:/media/anif
     healthcheck:
       disable: true
-__END__
 """
-
-DEPLOY_PARAMS_YML = """params:
-  - id: jellyfin
-    type: bool
-    name: "同时部署 Jellyfin（全托管）"
-    description: "开启：本应用会一并部署内嵌 Jellyfin 并自动完成初始化（首次部署需拉取 Jellyfin 镜像）。关闭：使用你已有的 Jellyfin，在 设置 里填地址与 API Key。"
-    default_value: "false"
-    optional: false
-"""
-
 
 def step_write_manifest(temp_dir, result):
-    """写 manifest.yml（Go 模板：按部署参数 .U.jellyfin 决定是否启用内嵌 Jellyfin 全家桶）"""
-    print("\n[5] Writing manifest.yml (template)...")
-    cond = '{{ if eq (printf "%v" .U.jellyfin) "true" }}'
-    text = (MANIFEST_TPL
-            .replace("__IMG__", result["image_id"])
-            .replace("__PKG__", PACKAGE)
-            .replace("__IF_INLINE__", cond)
-            .replace("__ELSE_INLINE__", "{{ else }}")
-            .replace("__END_INLINE__", "{{ end }}")
-            .replace("__IF__", "{{- " + cond[3:])
-            .replace("__END__", '{{- end }}'))
+    text = MANIFEST_TPL.replace("__IMG__", result["image_id"]).replace("__PKG__", PACKAGE)
     (temp_dir / "manifest.yml").write_text(text)
-    (temp_dir / "deploy_params.yml").write_text(DEPLOY_PARAMS_YML)
-    print(text)
 
 
 def step_write_package_yml(temp_dir):
@@ -335,7 +311,7 @@ def step_write_package_yml(temp_dir):
         "author": "zccrs",
         "license": "MIT",
         "homepage": "https://lazycat.cloud/",
-        "min_os_version": "1.5.0",
+        "min_os_version": "1.5.2",
         "locales": {
             "zh": {"name": "Anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
             "zh-CN": {"name": "Anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
@@ -343,7 +319,7 @@ def step_write_package_yml(temp_dir):
             "en-US": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
         },
         "permissions": {
-            "required": ["net.internet", "document.private"],
+            "required": ["net.internet", "document.private", "lzcapp.user_delegate"],
             "optional": ["net.lan"],
         },
     }

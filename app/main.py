@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy
 import meta_layout as ML
 import follow_ops
 
@@ -115,6 +115,7 @@ _PLOT_ZH = {"mt": 0, "map": {}}
 
 def mask(cfg):
     out = json.loads(json.dumps(cfg))
+    out["mounts"] = M.visible(out)
     st = out.get("storage", {})
     for k in ("115",):
         if st.get(k, {}).get("cookies"):
@@ -238,18 +239,20 @@ class H(BaseHTTPRequestHandler):
         p = urllib.parse.urlparse(self.path)
         path, q = p.path, urllib.parse.parse_qs(p.query)
         try:
+            if path.startswith("/v/local/"):
+                return lazy_drive.stream(self, path.split("/")[3])
             if path.startswith("/v/"):
                 return proxy.handle_request(self, path[3:])
             if path.startswith("/jellyfin"):
                 return jfproxy.proxy(self)
             if path in ("/", "/index.html"):
                 fp = os.path.join(HERE, "static_web", "index.html")
-                if not os.path.exists(fp):
-                    fp = os.path.join(HERE, "static", "index.html")
                 return self._send(200, open(fp, "rb").read(), "text/html; charset=utf-8")
             if path == "/legacy":
-                return self._send(200, open(os.path.join(HERE, "static", "index.html"), "rb").read(),
-                                  "text/html; charset=utf-8")
+                self.send_response(302)
+                self.send_header("Location", "/")
+                self.end_headers()
+                return
             if path.startswith("/assets/"):
                 rel = path[len("/assets/"):]
                 root = os.path.realpath(os.path.join(HERE, "static_web", "assets"))
@@ -301,30 +304,6 @@ class H(BaseHTTPRequestHandler):
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/notifications":
                 return self._send(200, {"ok": True, **notify.snapshot()})
-            if path == "/api/jellyfin/autologin":
-                if os.environ.get("CHASEANIME_JELLYFIN_HINT") and not _JF_SETUP_DONE.is_set():
-                    _JF_SETUP_DONE.wait(12)
-                cfg = C.load(); jf = cfg.get("jellyfin") or {}
-                if not os.environ.get("CHASEANIME_JELLYFIN_HINT"):
-                    return self._send(200, {"ok": False, "error": "未启用内嵌 Jellyfin"})
-                base = (jf.get("url") or "").rstrip("/")
-                usr = jf.get("admin_user") or "anifin"
-                pwd = jf.get("admin_password") or ""
-                try:
-                    hdr = {"Content-Type": "application/json",
-                           "Authorization": 'MediaBrowser Client="anifin", Device="anifin-web", DeviceId="anifin-web-01", Version="1.0.0"'}
-                    rq = urllib.request.Request(base + "/Users/AuthenticateByName",
-                                                data=json.dumps({"Username": usr, "Pw": pwd}).encode(),
-                                                headers=hdr, method="POST")
-                    d = json.loads(urllib.request.urlopen(rq, timeout=15).read())
-                    info = json.loads(urllib.request.urlopen(urllib.request.Request(
-                        base + "/System/Info/Public", headers={"Accept": "application/json"}), timeout=10).read())
-                    return self._send(200, {"ok": True, "token": d.get("AccessToken") or "",
-                                            "userId": (d.get("User") or {}).get("Id") or "",
-                                            "serverId": d.get("ServerId") or info.get("Id") or "",
-                                            "serverName": info.get("ServerName") or "Jellyfin"})
-                except Exception as e:              # noqa: BLE001
-                    return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/meta/job":
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/quarters":
@@ -417,10 +396,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "job": MIGRATE_STATE})
             if path == "/api/version":
                 try:
-                    # 以实际服务的 React 入口页为准（含带 hash 的资源名），旧版 static/index.html 只在 /legacy 用
+                    # 以实际服务的 React 入口页为准（含带 hash 的资源名）
                     _fp = os.path.join(HERE, "static_web", "index.html")
-                    if not os.path.exists(_fp):
-                        _fp = os.path.join(HERE, "static", "index.html")
                     _st = os.stat(_fp)
                     _v = f"{_st.st_size}-{int(_st.st_mtime)}"
                 except Exception:
@@ -524,11 +501,17 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/mounts":
                 cfg = C.load()
                 return self._send(200, {"ok": True,
-                                        "mounts": [M.masked(m) for m in (cfg.get("mounts") or [])],
+                                        "mounts": M.visible(cfg),
                                         "types": M.TYPE_LABEL})
             if path == "/api/mount/tree":
                 cfg = C.load()
                 mid = (q.get("id") or [""])[0]
+                if mid == "lazycat":
+                    try:
+                        items = lazy_drive.children(self.headers.get("X-HC-User-ID"), (q.get("path") or ["/"])[0])
+                        return self._send(200, {"ok": True, "items": items})
+                    except (ValueError, OSError) as e:
+                        return self._send(200, {"ok": False, "error": str(e) if isinstance(e, ValueError) else "网盘目录不可读"})
                 m = M.find(cfg, mid)
                 if not m:
                     return self._send(200, {"ok": False, "error": "挂载不存在"})
@@ -583,9 +566,10 @@ class H(BaseHTTPRequestHandler):
                               "note": "最高 4K，自带弹幕；需登录 B 站",
                               "recommended": bool(bb.get("cookies"))})
                 for m in (cfg.get("mounts") or []):
+                    if m["type"] != "115":
+                        continue
                     chans.append({"id": "mount:" + m["id"],
-                                  "name": ("115 离线 · " if m["type"] == "115" else
-                                           "夸克 · " if m["type"] == "quark" else "WebDAV · ") + m["name"],
+                                  "name": "115 离线 · " + m["name"],
                                   "available": True,
                                   "note": "离线/直连到该网盘", "recommended": False})
                 chans.append({"id": "mikan", "name": "蜜柑计划（BT 字幕组）",
@@ -860,10 +844,21 @@ class H(BaseHTTPRequestHandler):
                 if not j:
                     return self._send(200, {"ok": False, "error": "当前没有运行中的元数据任务"})
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
+            if path == "/api/video-target":
+                try:
+                    target = lazy_drive.configure(self.headers, body)
+                except (OSError, ValueError) as e:
+                    return self._send(200, {"ok": False, "error": str(e) if isinstance(e, ValueError) else "无法写入视频目录，请检查权限"})
+                C.patch({"video_target": target or None})
+                return self._send(200, {"ok": True, "target": target or None})
             if path == "/api/config":
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
                 patch = body.get("config") if isinstance(body.get("config"), dict) else body
                 patch = json.loads(json.dumps(patch))
+                for protected in ("video_target", "tasks", "mounts"):
+                    patch.pop(protected, None)
+                if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
+                    patch.pop("jellyfin", None)
                 if "meta_dir" in patch and str(patch.get("meta_dir") or ""):
                     _md = os.path.normpath(str(patch.get("meta_dir")))
                     if _md == "/data/builtin_meta" or _md.startswith("/data/builtin_meta/"):
@@ -925,6 +920,8 @@ class H(BaseHTTPRequestHandler):
                     log(f"引擎返回 {r}")
                 threading.Thread(target=_bg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
+            if path in ("/api/mount/remove", "/api/mount/update") and body.get("id") == "lazycat":
+                return self._send(200, {"ok": False, "error": "懒猫网盘是固定挂载"})
             if path == "/api/mount/add":
                 cfg = C.load()
                 if body.get("type") == "quark" and not body.get("access_token"):
@@ -939,19 +936,27 @@ class H(BaseHTTPRequestHandler):
                 C.save(dict(cfg, mounts=r["mounts"]))
                 log(f"新增挂载 {body.get('name')} ({body.get('type')})")
                 return self._send(200, {"ok": True, "mount": M.masked(r["mount"]),
-                                        "mounts": [M.masked(x) for x in r["mounts"]]})
+                                        "mounts": M.visible(r)})
             if path == "/api/mount/update":
                 cfg = C.load()
                 ms = cfg.get("mounts") or []
                 m = next((x for x in ms if x.get("id") == body.get("id")), None)
                 if not m:
                     return self._send(200, {"ok": False, "error": "挂载不存在"})
+                if str(body.get("name", "")).strip("/") == lazy_drive.MOUNT["name"]:
+                    return self._send(200, {"ok": False, "error": "懒猫网盘是固定挂载"})
                 for k in ("name", "root", "video_dir", "video_dir_path"):
                     if k in body:
                         m[k] = body[k]
                 C.save(dict(cfg, mounts=ms))
                 return self._send(200, {"ok": True, "mount": M.masked(m)})
             if path == "/api/mount/test":
+                if body.get("type") == "local":
+                    try:
+                        lazy_drive.check(self.headers.get("X-HC-USER-TICKET"))
+                        return self._send(200, {"ok": True})
+                    except ValueError as e:
+                        return self._send(200, {"ok": False, "error": str(e)})
                 tb = dict(body)
                 if tb.get("type") == "quark" and not tb.get("access_token"):
                     qk = (C.load().get("storage") or {}).get("quark") or {}
@@ -963,7 +968,7 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load()
                 r = M.remove(cfg, body.get("id"))
                 C.save(dict(cfg, mounts=r["mounts"]))
-                return self._send(200, {"ok": True, "mounts": [M.masked(x) for x in r["mounts"]]})
+                return self._send(200, {"ok": True, "mounts": M.visible(r)})
             if path == "/api/follow/start":
                 cfg = C.load()
                 f = cfg.get("follow") or []
@@ -1385,6 +1390,8 @@ class H(BaseHTTPRequestHandler):
             self._send(500, {"ok": False, "error": str(e)[:200]})
 
     def do_HEAD(self):
+        if self.path.startswith("/v/local/"):
+            return self.do_GET()
         if self.path.startswith("/jellyfin"):
             return jfproxy.proxy(self)
         path = urllib.parse.urlparse(self.path).path

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-const STORAGE_KEY = 'anifin_onboarding_v1'
+const STORAGE_KEY = 'anifin_onboarding_v2'
 
 export function hasSeenOnboarding() {
   try { return localStorage.getItem(STORAGE_KEY) === 'done' } catch { return false }
@@ -9,27 +9,45 @@ export function hasSeenOnboarding() {
 const steps = [
   {
     title: '认识 Anifin',
-    description: 'Anifin 管理元数据、追番和下载任务。Jellyfin 负责展示和播放已经生成的媒体条目。',
-    flow: ['内建元数据', '可更新的 meta', '用户库 user meta'],
-    detail: 'meta 默认按季度或年份链接内建数据。开始追番后，作品元数据会完整复制到用户库，后续下载生成的 .strm 也放在用户库。',
+    description: '在首页按季度找作品，追番后，新集会自动加入你的媒体库。',
+    flow: ['内建目录', '季度元数据', '我的媒体库'],
+    detail: '季度目录默认链接内建资料。开始追番时，海报、简介和分集资料会完整复制到用户库，之后更新季度不会改动这份副本。',
   },
   {
     title: '准备存储',
-    description: '在设置的存储与下载中添加 115、夸克或 WebDAV 挂载。离线下载需要可用的 115 账号。',
-    flow: ['添加挂载', '测试连接', '保存账号'],
-    detail: '挂载凭据保存在应用配置中。没有配置存储时，仍可浏览元数据和设置追番，下载需要先完成存储配置。',
+    description: '在「设置 → 存储与下载」选择视频目录。使用 115 离线下载时，请先登录 115。',
+    flow: ['打开存储', '浏览挂载', '选择目录'],
+    detail: '「存储」里固定显示 /懒猫网盘。WebDAV 和 SMB 请先挂到懒猫网盘。还可以通过挂载向导添加 115 和夸克账号。',
   },
   {
-    title: '选择作品并追番',
-    description: '在首页切换季度，或用搜索找到作品。进入详情后选择开始追番和下载渠道。',
-    flow: ['浏览作品', '选择渠道', '检查并下载'],
-    detail: '引擎定时检查新集，也可以在追番页立即检查。下载完成后会生成 .strm，并请求 Jellyfin 刷新。',
+    title: '连接懒猫下载器',
+    description: '下载到本地或网盘挂载目录时，先安装并启动懒猫下载器，再选择本地目录。',
+    flow: ['安装下载器', '选视频目录', '检查并保存'],
+    detail: '下载器保存目录默认是 /下载。若视频目录不同，完成后会复制视频，保留原件。连接失败时会提示原因并保留原设置。',
   },
   {
-    title: '连接 Jellyfin 和通知',
-    description: '内嵌 Jellyfin 会自动初始化媒体库。使用已有服务时，在设置中填写地址和 API Key 并测试连接。',
-    flow: ['元数据库', '我的追番', '播放与通知'],
-    detail: '在通过 Anifin 打开的 Jellyfin 中收藏元数据作品可触发追番。用户库条目被扫描到后，收藏会转移到用户库。通知渠道可发送测试消息。',
+    title: '管理季度元数据',
+    description: '在设置中添加或更新季度，按最低评分、儿童内容和 R18 过滤作品。',
+    flow: ['选季度', '更新资料', '查看进度'],
+    detail: '在下载页可以暂停、继续或取消元数据任务。删除季度链接不会删除已复制到用户库的资料。',
+  },
+  {
+    title: '开始追番',
+    description: '打开作品详情，选择发布渠道和需要补齐的历史季度。追番页也可以立即检查更新。',
+    flow: ['选作品', '追番', '自动入库'],
+    detail: '在 Jellyfin 中收藏元数据作品也会触发追番。用户库扫描到对应作品后，收藏会转移过去。',
+  },
+  {
+    title: '连接小龙猫',
+    description: '在设置中向右滑动「连接小龙猫」，把连接说明复制到小龙猫的对话里发送。',
+    flow: ['复制说明', '发送给小龙猫', '确认已连接'],
+    detail: '连接后可开启自动选源和下载后检查。连接说明包含私密凭据，请勿分享。需要撤销访问时，在设置中断开连接。',
+  },
+  {
+    title: '接收更新通知',
+    description: '右上角的铃铛会显示下载完成和追番冲突等消息。点开后可将通知标记为已读。',
+    flow: ['添加渠道', '发送测试', '确认收到'],
+    detail: '要在手机上接收提醒，可以在设置中添加 Bark、Webhook 或 Telegram，并发送测试消息。也可以先浏览首页，之后从帮助重新打开指南。',
   },
 ]
 
