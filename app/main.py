@@ -10,6 +10,7 @@ import config as C
 import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy
 import meta_layout as ML
 import follow_ops
+import videolayout as VL
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -49,8 +50,8 @@ def _apply_work_filter(works, cfg):
         minr = float(f.get("min_rating") or 0)
     except Exception:
         minr = 0.0
-    kids = bool(f.get("filter_kids"))
-    r18 = bool(f.get("filter_r18"))
+    kids = bool(f.get("filter_kids", True))
+    r18 = bool(f.get("filter_r18", True))
     if minr <= 0 and not kids and not r18:
         return works
     kid_kw = ("儿童", "少儿", "亲子", "幼儿", "启蒙", "宝宝", "益智", "kids", "preschool", "baby")
@@ -614,9 +615,9 @@ class H(BaseHTTPRequestHandler):
                             except Exception as e:      # noqa: BLE001
                                 r = {"state": 0, "msg": "状态查询出错: " + str(e)[:80]}
                             if r.get("state") == 2 and r.get("cookies"):
-                                C.patch({"storage": {"115": {"cookies": r["cookies"], "enabled": True}}})
+                                C.patch(M.login_patch(C.load(), r["cookies"]))
                                 log("115 登录成功")
-                                _QR[uid]["state"] = {"ok": True, **r}
+                                _QR[uid]["state"] = {"ok": True, "state": 2}
                                 return
                             if r.get("state") == -1:
                                 _QR[uid]["state"] = {"ok": True, **r}
@@ -864,7 +865,15 @@ class H(BaseHTTPRequestHandler):
                     target = lazy_drive.configure(self.headers, body)
                 except (OSError, ValueError) as e:
                     return self._send(200, {"ok": False, "error": str(e) if isinstance(e, ValueError) else "无法写入视频目录，请检查权限"})
-                C.patch({"video_target": target or None})
+                changes = {"video_target": target or None}
+                if target:
+                    root = str(lazy_drive.resolve(target["uid"], target["path"]))
+                    if not VL.ensure_video_layout({"video_dir": root}).get("ok"):
+                        return self._send(200, {"ok": False, "error": "无法创建视频分类目录"})
+                    changes["video_dir"] = root
+                elif C.load().get("video_target"):
+                    changes["video_dir"] = ""
+                C.patch(changes)
                 return self._send(200, {"ok": True, "target": target or None})
             if path == "/api/config":
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
@@ -878,6 +887,20 @@ class H(BaseHTTPRequestHandler):
                     _md = os.path.normpath(str(patch.get("meta_dir")))
                     if _md == "/data/builtin_meta" or _md.startswith("/data/builtin_meta/"):
                         return self._send(200, {"ok": False, "error": "内置元数据目录（/data/builtin_meta）不能作为用户元数据目录"})
+                if "video_dir" in patch:
+                    _vd = str(patch.get("video_dir") or "").strip()
+                    if _vd:
+                        _vd = os.path.normpath(os.path.expanduser(_vd))
+                        if _vd in ("/data/builtin_meta", "/data/meta") or _vd.startswith("/data/builtin_meta/") or _vd.startswith("/data/meta/"):
+                            return self._send(200, {"ok": False, "error": "内置/季度元数据目录不能作为视频存储目录"})
+                        probe = dict(C.load(), video_dir=_vd)
+                        vinfo = VL.ensure_video_layout(probe, log=log)
+                        if not vinfo.get("ok"):
+                            return self._send(200, {"ok": False, "error": "创建视频存储目录失败：" + str(vinfo.get("error") or "")})
+                        patch["video_dir"] = _vd
+                    else:
+                        # 允许保持未设置；不会自动创建任何默认目录
+                        patch["video_dir"] = ""
                 for sect in ("115", "quark"):
                     st = (patch.get("storage") or {}).get(sect)
                     if isinstance(st, dict):
@@ -958,8 +981,10 @@ class H(BaseHTTPRequestHandler):
                 m = next((x for x in ms if x.get("id") == body.get("id")), None)
                 if not m:
                     return self._send(200, {"ok": False, "error": "挂载不存在"})
-                if str(body.get("name", "")).strip("/") == lazy_drive.MOUNT["name"]:
-                    return self._send(200, {"ok": False, "error": "懒猫网盘是固定挂载"})
+                if "name" in body:
+                    if error := M.name_error(body["name"]):
+                        return self._send(200, {"ok": False, "error": error})
+                    body["name"] = body["name"].strip()
                 for k in ("name", "root", "video_dir", "video_dir_path"):
                     if k in body:
                         m[k] = body[k]
@@ -972,7 +997,7 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": True})
                     except ValueError as e:
                         return self._send(200, {"ok": False, "error": str(e)})
-                tb = dict(body)
+                tb = dict(M.find(C.load(), body["id"]) or body) if body.get("id") else dict(body)
                 if tb.get("type") == "quark" and not tb.get("access_token"):
                     qk = (C.load().get("storage") or {}).get("quark") or {}
                     for k in ("access_token", "device_id"):
@@ -1619,8 +1644,10 @@ def sync_builtin_meta_visible():
     try:
         cfg = C.load()
         r = ML.ensure_layout(cfg, log=log)
+        vl = VL.ensure_video_layout(cfg, log=log)
         library.invalidate()
         log(f"元数据目录布局就绪 user_meta={r.get('user_root')} builtin={r.get('builtin')} meta={r.get('meta_error') or 'ok'}")
+        log(f"视频存储目录布局 {'未设置' if not vl.get('configured') else ('就绪' if vl.get('ok') else '失败')} root={vl.get('root') or '(未设置)'} cats={','.join(vl.get('categories') or [])}")
     except Exception as e:                          # noqa: BLE001
         log(f"初始化元数据目录失败 {str(e)[:160]}")
 

@@ -13,7 +13,7 @@ UA_CANDIDATES = [v115.DL_UA]
 def open_stream(cookies: str, fid: str, rng=None):
     ua = UA_CANDIDATES[0]
     """返回 (response, used_ua)；依次尝试不同 UA 直到拿到 200/206。"""
-    url = v115.download_url(cookies, fid, ua)
+    url, signed = v115.download_link(cookies, fid, ua)
     if not url:
         raise RuntimeError("解析直链失败")
     # 直链里的文件名可能是未转义的中文，http.client 只能用 latin-1 → 必须转义
@@ -28,6 +28,11 @@ def open_stream(cookies: str, fid: str, rng=None):
             if ua:
                 hdr["User-Agent"] = ua
             rq = urllib.request.Request(url, headers=hdr)
+            for key, value in signed.items():
+                if key == "cookie":
+                    rq.add_unredirected_header(key, value)
+                else:
+                    rq.add_header(key, value)
             r = urllib.request.urlopen(rq, timeout=40)
             if r.status in (200, 206):
                 return r, ua

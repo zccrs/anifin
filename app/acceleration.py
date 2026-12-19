@@ -18,7 +18,13 @@ def accounts(cfg):
     for mount in cfg.get("mounts") or []:
         if mount.get("type") == "115" and (mount.get("cookies") or default):
             result[mount["id"]] = (mount["name"], mount.get("cookies") or default, mount.get("root") or "0")
-    return result
+    # Prefer a saved selection, then a named mount over the login alias.
+    order = (cfg.get("acceleration") or {}).get("order") or []
+    unique = {}
+    for key in [*order, *reversed(result)]:
+        if key in result:
+            unique.setdefault(v115.account_id(result[key][1]), key)
+    return {key: value for key, value in result.items() if key in unique.values()}
 
 
 def options(cfg, body):
@@ -45,9 +51,10 @@ def _files(cookies, cid, depth=0):
             yield from _files(cookies, str(item["cid"]), depth + 1)
 
 
-def _fetch(cookies, item, target, tid):
+def _fetch(cookies, item, target, tid, task=None):
     name = item["n"]
-    dst = drive.resolve(target["uid"], target["path"] + "/" + tid[:12] + "-" + name, False)
+    dst = drive.destination_file(target, tid[:12] + "-" + name, task)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     size = int(item.get("s") or 0)
     if not size:
         raise ValueError("网盘文件大小未知")
@@ -73,7 +80,7 @@ def _fetch(cookies, item, target, tid):
             raise
     key = os.urandom(24).hex()
     drive.save_private(key, [target["uid"], str(dst.relative_to(drive.ROOT / target["uid"]))])
-    return name, key
+    return dst.name if task and task.get("layout") else name, key
 
 
 def attempt(cfg, task, result, now=None):
@@ -146,7 +153,8 @@ def attempt(cfg, task, result, now=None):
                 if now - state["last"] >= wait:
                     raise ValueError("临时目录中未找到视频")
                 return []
-            videos = [_fetch(cookies, item, task["destination"], task["downloader_id"]) for item in items]
+            videos = [_fetch(cookies, item, task["destination"], task["downloader_id"],
+                             task if len(items) == 1 else None) for item in items]
             task["retrieved"] = videos
             task["accel_message"] = label + " 已取回，云端临时目录 " + state["folder"]
             try:

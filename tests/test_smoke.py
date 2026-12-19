@@ -7,7 +7,9 @@
 import gzip
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -93,7 +95,40 @@ def wait_meta_job(job_id=None, timeout=360):
     raise AssertionError(f"元数据任务超时: {last}")
 
 
+def test_video_layout_unit():
+    """纯本地验证视频存储目录标准目录结构与命名（不依赖容器）。"""
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app")))
+    import videolayout as VL
+    tmp = tempfile.mkdtemp(prefix="anifin_vl_")
+    try:
+        cfg = {"video_dir": tmp}
+        info = VL.ensure_video_layout(cfg)
+        check(info.get("ok"), "视频布局初始化成功")
+        for c in ("动漫", "电视剧", "电影"):
+            check(os.path.isdir(os.path.join(tmp, c)), f"视频目录/{c} 已创建")
+        anime = {"title": "七叶树王国的七名骑士", "library": "动漫", "year": "2026", "tmdb": "12345"}
+        p = VL.target_path(cfg, anime, season=2, episode=3, ext=".mkv")
+        rel = os.path.relpath(p, tmp).replace(os.sep, "/")
+        check(rel == "动漫/七叶树王国的七名骑士 (2026) {tmdb-12345}/Season 02/七叶树王国的七名骑士 - S02E03.mkv",
+              "动漫标准目录/文件名: " + rel)
+        wd = VL.ensure_work_dir(cfg, anime, 2)
+        check(bool(wd) and os.path.isdir(os.path.join(wd, "Season 02")), "下载完成可建作品/Season 目录")
+        movie = {"title": "片:名?", "library": "电影", "year": "2025", "tmdb": "999"}
+        pm = VL.target_path(cfg, movie, ext=".mp4")
+        relm = os.path.relpath(pm, tmp).replace(os.sep, "/")
+        check(relm == "电影/片_名_ (2025)/片_名_ (2025).mp4", "电影标准目录/文件名(不含 tmdb-ID): " + relm)
+        tv = {"title": "想谈一场韩剧般的恋爱", "library": "电视剧", "year": "2023", "tmdb": "232433"}
+        pt = VL.target_path(cfg, tv, season=1, episode=1)
+        relt = os.path.relpath(pt, tmp).replace(os.sep, "/")
+        check(relt == "电视剧/想谈一场韩剧般的恋爱 (2023) {tmdb-232433}/Season 01/想谈一场韩剧般的恋爱 - S01E01.mkv",
+              "电视剧标准目录/文件名: " + relt)
+        weird = VL.target_path(cfg, {"title": "x", "library": "动漫", "year": ""}, season=1, episode=1, ext=".exe")
+        check(weird.endswith("/Season 01/x - S01E01.mkv"), "未知扩展名回退 .mkv")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
 def main():
+    test_video_layout_unit()
     # 1) 基础接口与服务状态
     v = api("/api/version")
     check(v.get("ok") and v.get("v"), "GET /api/version 正常")
@@ -121,6 +156,16 @@ def main():
     check(os.path.isdir(one), f"软链季度可访问: {os.path.basename(one)}")
     check(os.path.realpath(one).startswith(os.path.realpath(os.path.join(DATA, "builtin_meta"))),
           "软链指向 builtin_meta")
+    # 视频存储目录配置：修改后立即建分类目录，禁止覆盖元数据目录，恢复默认
+    vr = api("/api/config", "POST", {"video_dir": "/data/video_custom"})
+    check(vr.get("ok"), "保存视频存储目录 /data/video_custom")
+    for c in ("动漫", "电视剧", "电影"):
+        check(os.path.isdir(os.path.join(DATA, "video_custom", c)), f"新视频目录/{c} 已创建")
+    bad = api("/api/config", "POST", {"video_dir": "/data/builtin_meta"})
+    check(bad.get("ok") is False, "视频目录不能设为 /data/builtin_meta")
+    back = api("/api/config", "POST", {"video_dir": ""})
+    check(back.get("ok"), "保存未设置视频存储目录成功")
+    check(not (api("/api/state").get("config") or {}).get("video_dir"), "视频目录可恢复为未设置")
 
     # 3) 季度列表
     q = api("/api/quarters")

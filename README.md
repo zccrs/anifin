@@ -48,7 +48,7 @@ flowchart TD
 - 首页支持季度筛选、搜索、海报详情和右键菜单。详情展示分集、演职员与可用的媒体分段信息。
 - 追番引擎支持定时检查和手动检查。默认检查间隔为 120 分钟，可在设置或作品配置中调整。
 - 存储支持 115、夸克和固定的 /懒猫网盘。离线下载及取流能力取决于所选存储与账号权限。
-- 元数据设置可按最低评分、儿童剧和 R18 过滤展示。季度更新可在任务进行时暂停或取消。
+- 视频存储目录由用户选择，自动创建动漫、电视剧和电影分类。默认过滤儿童剧和 R18，可分别关闭或设置最低评分。季度更新可在任务进行时暂停或取消。
 - 通知支持站内通知、Webhook、Bark 和 Telegram。Webhook 接收包含 title、body、kind、time 的 JSON。
 - 内置媒体服务自动建库，设置中可管理媒体用户和扫描片头片尾。
 - 小龙猫可通过 MCP 和技能连接 Anifin，辅助搜索、选源和质检。连接配置位于设置页。
@@ -56,9 +56,9 @@ flowchart TD
 ## 本地视频目录和懒猫下载器
 
 - 需要微服系统 1.5.2 或更新版本，并允许文稿访问和应用间用户委托。系统 1.7 起需要管理员显式授权兼容文稿目录。
-- 在懒猫网盘中挂载 WebDAV、SMB 或其他存储。Anifin 不再保存新的 WebDAV 凭据，旧挂载不再显示。
+- 存储页的固定挂载名为「懒猫网盘」。目录选择器显示完整虚拟路径，挂载名不能包含路径分隔符 /。
 - 管理员在设置中选择共享媒体库的视频目录。保存前会检查下载器的 MCP 工具和任务列表权限，并测试目录可写性。失败时保留原配置。
-- 下载器没有为单个任务指定保存路径的参数。请核对下载器保存目录（默认 /下载）。若目标不同，视频复制、校验和写入 STRM 后会清理本任务的源视频。已有同名不同内容的文件不会被覆盖，无法确认归属时保留原件。
+- 下载器没有为单个任务指定保存路径的参数。请核对下载器保存目录（默认 /懒猫网盘/下载）。若目标不同，视频复制、校验和写入 STRM 后会清理本任务的源视频。已有同名不同内容的文件不会被覆盖，无法确认归属时保留原件。
 - 可选的网盘加速默认关闭。连续无进度达到设定分钟数后，按勾选顺序向 115 账号提交链接。成功后暂停原任务，云端临时目录需要自行清理。
 - 自动追番和小龙猫提交的视频使用同一个目标。应用会保存管理员的委托票据供后台使用。授权失效时请重新打开应用，再次检查并保存。
 - 在设置中滑动连接小龙猫，把生成的连接说明发送给小龙猫，确认连接后可启用自动选源和下载检查。
@@ -85,11 +85,11 @@ python3 -B -m unittest discover -s tests -v
 
 ```bash
 docker build --platform linux/amd64 -t lzcapp-chaseanime:latest .
-python3 build_lpk.py
-lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.0.lpk
+python3 build_lpk.py --embed
+lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.1.lpk
 ```
 
-打包需要 Docker、足够的临时磁盘空间和懒猫 CLI。元数据由独立的 [anifin-meta](https://github.com/zccrs/anifin-meta) 子模块管理。首次安装需要下载内嵌 Jellyfin 镜像，启动与扫描可能需要较长时间。测试真实下载、网盘登录和外部通知需要用户自己的账号或服务。
+默认 `build_lpk.py` 使用懒猫镜像仓库中的远程应用镜像（`registry.lazycat.cloud/zccrs/anifin/...`），LPK 只包含 manifest、content、icon、skill 与 MCP 导出，不内嵌 1.7GB 元数据。可用 `ANIFIN_IMAGE=<registry ref> python3 build_lpk.py` 覆盖镜像引用；需要离线开发时才使用 `python3 build_lpk.py --embed` 内嵌本地 Docker 镜像。元数据由独立的 [anifin-meta](https://github.com/zccrs/anifin-meta) 子模块管理，版本标签见其 `v1.0.0`。首次安装需要下载内嵌 Jellyfin 镜像，启动与扫描可能需要较长时间。测试真实下载、网盘登录和外部通知需要用户自己的账号或服务。
 
 ## 排查
 

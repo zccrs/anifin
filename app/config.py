@@ -6,7 +6,8 @@ _lock = threading.Lock()
 
 DEFAULTS = {
     "meta_dir": "/data/user_meta",      # 用户元数据/strm 目录（user meta，Jellyfin 可见）
-    "filter": {"min_rating": 0, "filter_kids": False, "filter_r18": False},
+    "video_dir": "",                   # 视频存储目录：无默认值，必须由用户设置（取决于用户加的网盘挂载）
+    "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},
     "public_base": "",                  # 对播放器可见的本服务地址，如 http://192.168.1.10:8787
     "storage": {
         "115": {"enabled": False, "cookies": ""},
@@ -73,11 +74,12 @@ def load():
     with _lock:
         if not os.path.exists(CFG_PATH):
             os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
-            json.dump(DEFAULTS, open(CFG_PATH, "w", encoding="utf-8"),
-                      ensure_ascii=False, indent=1)
+            with open(CFG_PATH, "w", encoding="utf-8") as f:
+                json.dump(DEFAULTS, f, ensure_ascii=False, indent=1)
             return apply_auto_public(apply_auto_jellyfin(json.loads(json.dumps(DEFAULTS))))
         try:
-            cur = json.load(open(CFG_PATH, encoding="utf-8"))
+            with open(CFG_PATH, encoding="utf-8") as f:
+                cur = json.load(f)
         except Exception:
             cur = {}
         cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
@@ -92,7 +94,8 @@ def save(cfg):
     with _lock:
         os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
         tmp = CFG_PATH + ".tmp"
-        json.dump(cfg, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=1)
         os.replace(tmp, CFG_PATH)
     return cfg
 

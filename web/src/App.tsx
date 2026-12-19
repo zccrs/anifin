@@ -22,7 +22,7 @@ function showBanner(text: string) {
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 扫描片头片尾 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
-  { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
+  { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
   { id: 'set-bili', label: '视频来源：哔哩哔哩', keys: '哔哩哔哩 bilibili B站 扫码登录 大会员' },
@@ -118,7 +118,7 @@ const Panel = ({ className = '', children, ...rest }: Any) => (
   </div>
 )
 
-function TreeNode({ mid, name, path, tag, pick }: Any) {
+function TreeNode({ mid, name, path, tag }: Any) {
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<Any[] | null>(null)
   const [err, setErr] = useState('')
@@ -138,7 +138,6 @@ function TreeNode({ mid, name, path, tag, pick }: Any) {
         <span className="truncate">{name}</span>
         {tag ? <span className="ml-auto rounded-full bg-current/10 px-2 py-0.5 text-[10px] text-[color:var(--text-3)]">{tag}</span> : null}
       </button>
-      {pick && <button type="button" className="shrink-0 p-2 text-xs text-[var(--accent)]" onClick={() => pick(path || '/')}>选此目录</button>}
       </div>
       {open && (
         <div className="ml-4 border-l border-current/10 pl-2">
@@ -146,7 +145,7 @@ function TreeNode({ mid, name, path, tag, pick }: Any) {
           {err && <div className="py-1 text-xs text-red-500">{err}</div>}
           {items !== null && items.length === 0 && !err && <div className="py-1 text-xs text-[color:var(--text-3)]">（空目录）</div>}
           {(items || []).map((it: Any) => (
-            <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id} pick={pick} />
+            <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id} />
           ))}
         </div>
       )}
@@ -522,7 +521,7 @@ export default function App() {
     }
   }
   const testMount = async (m: Any) => {
-    const r = await post('/api/mount/test', { type: m.type, cookies: m.cookies, access_token: m.access_token, url: m.url, username: m.username, password: m.password, root: m.root })
+    const r = await post('/api/mount/test', { id: m.id, type: m.type, cookies: m.cookies, access_token: m.access_token, url: m.url, username: m.username, password: m.password, root: m.root })
     if (r.ok) showBanner('连接正常' + (r.count !== undefined ? ' · ' + r.count + ' 项' : ''))
     else showBanner('连接失败：' + (r.error || ''))
   }
@@ -992,7 +991,7 @@ export default function App() {
             <div className="mb-2 text-xs text-[color:var(--text-3)]">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
             {mounts.map((m: Any) => (
               <div key={m.id} className="border-b border-current/10 py-1 last:border-b-0">
-                <TreeNode mid={m.id} name={m.fixed ? "/懒猫网盘" : m.name} path="" tag={m.fixed ? "本地" : m.type} />
+                <TreeNode mid={m.id} name={m.name} path="" tag={m.fixed ? "本地" : m.type} />
               </div>
             ))}
             {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克</div>}
@@ -1266,9 +1265,71 @@ function Acceleration({mounts}: Any) {
   </div>
 }
 
+const drivePath = (path: string) => '/懒猫网盘' + (path === '/' ? '' : path)
+
+function DirectoryField({ label, value, onSelect, drive = false }: Any) {
+  const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
+  const [error, setError] = useState('')
+  const display = (path: string) => drive ? drivePath(path) : path
+  const blocked = (path: string) => !drive && (path === '/data/builtin_meta' || path.startsWith('/data/builtin_meta/'))
+  const root = drive ? '/' : '/lzcapp/document'
+  const browse = async (path: string, initial = false): Promise<void> => {
+    setError('')
+    try {
+      const d = await api((drive ? '/api/mount/tree?id=lazycat&path=' : '/api/fs?path=') + encodeURIComponent(path))
+      if (!d.ok) {
+        if (initial && path !== root) return browse(root)
+        setError(d.error || '无法打开目录')
+        return
+      }
+      setFs(drive ? {
+        open: true, path, dirs: (d.items || []).map((item: Any) => item.name),
+        up: path === '/' ? '' : path.slice(0, path.lastIndexOf('/')) || '/',
+      } : { open: true, path: d.path, dirs: d.dirs || [], up: d.up || '' })
+    } catch { setError('无法读取目录，请重试') }
+  }
+  return (
+    <div className="flex min-w-0 flex-col gap-1" role="group" aria-label={label}>
+      <div className="text-xs font-medium opacity-80">{label}</div>
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          {drive ? <button type="button" className={fieldCls + ' !h-auto min-h-11 break-all text-left'} onClick={() => browse(value || root, true)}>{value ? display(value) : '请选择目录'}</button>
+            : <Inp value={value} onValueChange={onSelect} clearable={false} />}
+        </div>
+        <Btn size="sm" onClick={() => browse(value || root, true)}>选择…</Btn>
+      </div>
+      {error && !fs.open && <div role="alert">{error}</div>}
+      <GlassDialog open={!!fs.open} onOpenChange={(o: boolean) => setFs((x: Any) => ({ ...x, open: o }))}>
+        <GlassDialogContent>
+          <GlassDialogTitle>选择{label}</GlassDialogTitle>
+          <GlassDialogDescription className="break-all">{display(fs.path)}</GlassDialogDescription>
+          <div className="mt-2 flex min-h-0 flex-col gap-1 overflow-y-auto">
+            {fs.up ? (
+              <button className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={() => browse(fs.up)}><svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>上一级</button>
+            ) : null}
+            {(fs.dirs || []).map((n: string) => {
+              const np = (fs.path.replace(/\/$/, '') + '/' + n)
+              const forbidden = blocked(np)
+              return (
+                <button key={n} disabled={forbidden} className={'rounded-xl px-3 py-2 text-left text-sm ' + (forbidden ? 'cursor-not-allowed opacity-40' : 'active:bg-current/10')} onClick={() => browse(np)}>{n}{forbidden ? '（内置只读，不可选）' : ''}</button>
+              )
+            })}
+            {!(fs.dirs || []).length && <div className="py-2 text-xs text-[color:var(--text-3)]">（无子目录）</div>}
+          </div>
+          {error && <div role="alert">{error}</div>}
+          <GlassDialogFooter>
+            <GlassDialogClose>取消</GlassDialogClose>
+            <GlassDialogClose variant="solid" disabled={blocked(fs.path)} onClick={() => onSelect(fs.path)}>使用此目录</GlassDialogClose>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
+    </div>
+  )
+}
+
 function VideoTarget({ cfg, setCfg }: Any) {
   const current = cfg.video_target
-  const [path, setPath] = useState(current?.path || '/下载')
+  const [path, setPath] = useState(current?.path || '')
   const [source, setSource] = useState(current?.source || '/下载')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -1276,6 +1337,7 @@ function VideoTarget({ cfg, setCfg }: Any) {
   const save = async (mode: string) => {
     setBusy(true); setError(''); setSaved(false)
     try {
+      if (mode === 'local' && !path) { setError('请选择本地视频目录'); return }
       const r = await post('/api/video-target', { mode, path, source })
       if (!r?.ok) { setError(r?.error || '无法检查懒猫下载器，原设置已保留'); return }
       setCfg((c: Any) => ({ ...c, video_target: r.target }))
@@ -1284,13 +1346,10 @@ function VideoTarget({ cfg, setCfg }: Any) {
     finally { setBusy(false) }
   }
   return <div className="mb-4 space-y-2 border-b border-current/10 pb-4 text-sm">
-    <div className="break-all font-medium">当前视频目录 · {current ? '/懒猫网盘' + current.path : '115 离线下载'}</div>
-    <p className="text-xs leading-5 opacity-75">先安装懒猫下载器。WebDAV 和 SMB 请在懒猫网盘中挂载，再从下方选择。此设置用于整个媒体库。</p>
-    <details>
-      <summary className="cursor-pointer break-all py-2 text-[var(--accent)]">选择本地目录 · /懒猫网盘{path}</summary>
-      <TreeNode mid="lazycat" name="/懒猫网盘" path="/" pick={(v: string) => { setPath(v); setSaved(false); setError('') }} />
-    </details>
-    <label className="block text-xs">下载器保存目录（相对懒猫网盘根目录）<input className={fieldCls + ' mt-1'} value={source} onChange={e => { setSource(e.target.value); setSaved(false) }} /></label>
+    <div className="break-all font-medium">当前视频目录 · {current ? drivePath(current.path) : '115 离线下载'}</div>
+    <p className="text-xs leading-5 opacity-75">使用本地目录前请安装懒猫下载器。保存目录请与下载器设置保持一致。</p>
+    <DirectoryField drive label="本地视频目录" value={path} onSelect={(v: string) => { setPath(v); setSaved(false); setError('') }} />
+    <DirectoryField drive label="下载器保存目录" value={source} onSelect={(v: string) => { setSource(v); setSaved(false); setError('') }} />
     <p className="text-xs opacity-75">目录不同时，视频会在校验并入库后从下载器目录移走。</p>
     <div className="flex flex-wrap gap-2">
       <button type="button" className="onboarding-primary" disabled={busy} onClick={() => save('local')}>{busy ? '正在检查…' : '检查下载器并保存本地目录'}</button>
@@ -1306,8 +1365,8 @@ function Settings(p: Any) {
   const [f, setF] = useState<Any>(() => ({
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
-    f_kids: !!(cfg.filter || {}).filter_kids,
-    f_r18: !!(cfg.filter || {}).filter_r18,
+    f_kids: cfg.filter?.filter_kids ?? true,
+    f_r18: cfg.filter?.filter_r18 ?? true,
 
     tmdb: '', omdb: '', bgm: '',
     asst_pick: !!(cfg.assistant || {}).pick_source,
@@ -1338,7 +1397,6 @@ function Settings(p: Any) {
     const r = await post('/api/notify/channels/remove', { id })
     if (r.ok) { setCfg((c: Any) => ({ ...c, notify: { ...(c.notify || {}), channels: r.channels } })); showBanner('已删除通知渠道') }
   }
-  const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
@@ -1400,25 +1458,18 @@ function Settings(p: Any) {
       <Panel id="set-basic" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">基础设置</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <div className="flex flex-col gap-1">
-            <div className="text-xs font-medium opacity-80">元数据目录（本地）</div>
-            <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1"><Inp placeholder="/lzcapp/document/..." value={f.meta_dir} onValueChange={(v: string) => set('meta_dir', v)} clearable={false} /></div>
-              <Btn size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.meta_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</Btn>
-            </div>
-            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">内置只读元数据在 /data/builtin_meta（仅调试查看，不能选作用户元数据目录）</div>
-          </div>
+          <DirectoryField label="元数据目录（本地）" value={f.meta_dir} onSelect={(v: string) => set('meta_dir', v)} />
           <Row f={f} set={set} label="对外访问地址" k="public_base" ph="https://..." />
         </div>
         <div className="mt-4 text-xs font-semibold text-[color:var(--text-3)]">过滤规则（仅影响首页/库的展示与搜索，不删除元数据或视频）</div>
         <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
           <Row f={f} set={set} label="最低评分（0 = 不过滤）" k="f_minr" ph="0" />
-          <div className="flex flex-col justify-center gap-2">
+          <div className="flex items-center justify-between gap-2 whitespace-nowrap">
             <Toggle label="过滤儿童剧" labelSide="left" checked={!!f.f_kids} onChange={(v: boolean) => set('f_kids', v)} />
             <Toggle label="过滤 R18" labelSide="left" checked={!!f.f_r18} onChange={(v: boolean) => set('f_r18', v)} />
           </div>
         </div>
-        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据三目录：内建 /data/builtin_meta、季度元数据 /data/meta（默认软链到内建季度）、用户元数据 {f.meta_dir || '/data/user_meta'}（追番复制与下载 strm 落在这里）。</div>
+        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据三目录：内建 /data/builtin_meta、季度元数据 /data/meta（默认软链到内建季度）、用户元数据 {f.meta_dir || '/data/user_meta'}（追番复制与下载 strm 落在这里）。本地视频目录在「存储与下载」中选择，保存后自动建立动漫、电视剧和电影分类。</div>
       </Panel>
 
       <Panel id="set-jellyfin" className="p-4">
@@ -1648,29 +1699,7 @@ function Settings(p: Any) {
         </GlassDialogContent>
       </GlassDialog>
 
-      <GlassDialog open={!!fs.open} onOpenChange={(o: boolean) => setFs((x: Any) => ({ ...x, open: o }))}>
-        <GlassDialogContent>
-          <GlassDialogTitle>选择元数据目录</GlassDialogTitle>
-          <GlassDialogDescription className="break-all">{fs.path}</GlassDialogDescription>
-          <div className="mt-2 flex min-h-0 flex-col gap-1 overflow-y-auto">
-            {fs.up ? (
-              <button className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(fs.up)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}><svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>上一级</button>
-            ) : null}
-            {(fs.dirs || []).map((n: string) => {
-              const np = (fs.path.replace(/\/$/, '') + '/' + n)
-              const forbidden = np === '/data/builtin_meta' || np.startsWith('/data/builtin_meta/')
-              return (
-                <button key={n} disabled={forbidden} className={'rounded-xl px-3 py-2 text-left text-sm ' + (forbidden ? 'cursor-not-allowed opacity-40' : 'active:bg-current/10')} onClick={async () => { if (forbidden) return; const d = await api('/api/fs?path=' + encodeURIComponent(np)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}>{n}{forbidden ? '（内置只读，不可选）' : ''}</button>
-              )
-            })}
-            {!(fs.dirs || []).length && <div className="py-2 text-xs text-[color:var(--text-3)]">（无子目录）</div>}
-          </div>
-          <GlassDialogFooter>
-            <GlassDialogClose>取消</GlassDialogClose>
-            <GlassDialogClose variant="solid" disabled={fs.path === '/data/builtin_meta' || fs.path.startsWith('/data/builtin_meta/')} onClick={() => { if (fs.path === '/data/builtin_meta' || fs.path.startsWith('/data/builtin_meta/')) return; set('meta_dir', fs.path); setFs((x: Any) => ({ ...x, open: false })) }}>使用此目录</GlassDialogClose>
-          </GlassDialogFooter>
-        </GlassDialogContent>
-      </GlassDialog>
+
     </div>
   )
 }
@@ -1682,6 +1711,7 @@ function MountWizard({ p }: Any) {
   const step = wiz.step || 1
   const cred = wiz.cred || {}
 
+  const invalidName = (wiz.name || '').includes('/')
   const stepNames = ['类型', '名称', '登录', '确认']
   const testAndCreate = async () => {
     const payload: Any = { type: wiz.type, name: wiz.name || undefined, ...cred }
@@ -1720,6 +1750,7 @@ function MountWizard({ p }: Any) {
           {step === 2 && (
             <Inp placeholder="挂载名称（显示为根目录名）" value={wiz.name || ''} onValueChange={(v: string) => set({ name: v })} clearable={false} />
           )}
+          {step === 2 && invalidName && <div role="alert" className="text-sm text-red-500">挂载名称不能包含 /</div>}
           {step === 3 && (
             (
               <>
@@ -1756,7 +1787,7 @@ function MountWizard({ p }: Any) {
         </div>
         <GlassDialogFooter>
           {step > 1 ? <Btn size="sm" onClick={back}>上一步</Btn> : null}
-          {step < 4 ? <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => set({ step: step + 1, msg: '' })}>下一步</Btn> : null}
+          {step < 4 ? <Btn disabled={step === 2 && invalidName} size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => set({ step: step + 1, msg: '' })}>下一步</Btn> : null}
           {step === 4 && <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={testAndCreate}>测试并创建</Btn>}
           <Btn size="sm" onClick={() => set({ open: false })}>取消</Btn>
         </GlassDialogFooter>

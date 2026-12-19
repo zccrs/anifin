@@ -98,3 +98,46 @@ class DriveTest(unittest.TestCase):
             self.assertEqual(videos[0][0],"video.mp4")
             self.assertEqual(control.call_args.kwargs["action"],"pause")
             self.assertEqual(next((self.home/"电影").iterdir()).read_bytes(),b"abcd")
+
+
+class StorageSettingsTest(unittest.TestCase):
+    def test_single_segment_mount_names(self):
+        import mounts
+        self.assertEqual(drive.MOUNT["name"], "懒猫网盘")
+        for name in ("/网盘", "电影/动漫", "网盘/", "懒猫网盘", ".", ".."):
+            self.assertTrue(mounts.name_error(name))
+            self.assertFalse(mounts.add({}, {"type":"115", "name":name, "cookies":"test"})["ok"])
+        self.assertFalse(mounts.name_error("电影"))
+
+    def test_filter_defaults_and_saved_preferences(self):
+        import config
+        with tempfile.TemporaryDirectory() as tmp, patch.object(config, "CFG_PATH", tmp + "/settings.json"):
+            flags = config.load()["filter"]
+            self.assertTrue(flags["filter_kids"] and flags["filter_r18"])
+            config.patch({"filter":{"filter_kids":False}})
+            self.assertFalse(config.load()["filter"]["filter_kids"])
+            self.assertTrue(config.load()["filter"]["filter_r18"])
+
+    def test_mount_login_and_alias(self):
+        import acceleration, mounts
+        cfg = {"mounts":[dict(id="one", name="电影", type="115")],
+               "storage":{"115":{"cookies":"UID=1_A1; CID=old"}}}
+        self.assertEqual(list(acceleration.accounts(cfg)), ["one"])
+        updated = mounts.login_patch(cfg, "UID=1_A2; CID=new")
+        self.assertEqual(updated["mounts"][0]["cookies"], "UID=1_A2; CID=new")
+        other = mounts.login_patch(updated, "UID=2_A1")
+        self.assertEqual(other["mounts"][0]["cookies"], "UID=1_A2; CID=new")
+        self.assertEqual(set(acceleration.accounts(other)), {"default", "one"})
+
+    def test_115_link_headers_and_range(self):
+        import proxy
+        with patch.object(proxy.v115, "client") as client, patch.object(proxy.urllib.request, "urlopen") as send:
+            client.return_value.download_url.return_value = {
+                "url": "https://example.org/movie", "headers": {"Cookie":"scoped=test","User-Agent":"signed"}}
+            send.return_value.status = 206
+            proxy.open_stream("session", "pc", "bytes=1-2")
+            request = send.call_args.args[0]
+            self.assertEqual(request.get_header("Cookie"), "scoped=test")
+            self.assertEqual(request.get_header("User-agent"), "signed")
+            self.assertEqual(request.get_header("Range"), "bytes=1-2")
+            self.assertNotIn("Cookie", request.headers)

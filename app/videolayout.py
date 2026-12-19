@@ -1,0 +1,169 @@
+"""视频存储目录布局：按网盘媒体库标准建立分类/作品/季度目录和文件名。
+
+视频目录（cfg.video_dir，默认未设置）只放视频本体：
+  动漫/剧名 (年份) {tmdb-ID}/Season 01/剧名 - S01E01.mkv
+  电视剧/剧名 (年份) {tmdb-ID}/Season 01/剧名 - S01E01.mkv
+  电影/片名 (年份)/片名 (年份).mkv
+电影目录名不放 {tmdb-ID}（TMDB 同名/多版本会被媒体服务器拆成多条），id 写进
+保存到元数据目录的 movie.nfo。元数据（nfo/海报/字幕/弹幕/strm）仍然只放元数据目录。
+"""
+import os
+import re
+
+CATS = ("动漫", "电视剧", "电影")
+VIDEO_EXTS = (".mkv", ".mp4", ".avi", ".mov", ".ts", ".m2ts", ".webm",
+              ".flv", ".rmvb", ".wmv", ".m4v", ".mpg", ".mpeg")
+
+
+def video_root(cfg=None):
+    """视频存储目录没有默认值：未设置时返回空串。"""
+    root = str((cfg or {}).get("video_dir") or "").strip()
+    return os.path.abspath(os.path.expanduser(root)) if root else ""
+
+
+def _sanitize(name):
+    s = str(name or "").strip()
+    s = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", s)
+    s = re.sub(r"\s+", " ", s)
+    s = s.rstrip(" .")
+    return s or "未命名"
+
+
+def _year_of(work):
+    y = str((work or {}).get("year") or "").strip()
+    if re.fullmatch(r"\d{4}", y):
+        return y
+    m = re.search(r"(19\d{2}|20\d{2})", str((work or {}).get("premiered") or ""))
+    return m.group(1) if m else ""
+
+
+def _tmdb_of(work):
+    t = str((work or {}).get("tmdb") or (work or {}).get("tmdbid") or "").strip()
+    return t if re.fullmatch(r"\d+", t) else ""
+
+
+def _base_title(work):
+    return _sanitize((work or {}).get("title") or (work or {}).get("name") or "未命名")
+
+
+def series_folder_name(work):
+    title = _base_title(work)
+    year = _year_of(work)
+    tmdb = _tmdb_of(work)
+    s = f"{title} ({year})" if year else title
+    if tmdb:
+        s += f" {{tmdb-{tmdb}}}"
+    return s
+
+
+def movie_folder_name(work):
+    """电影文件夹不带 {tmdb-ID}，避免 JF/Emby 把多版本拆条。"""
+    title = _base_title(work)
+    year = _year_of(work)
+    return f"{title} ({year})" if year else title
+
+
+def _category(work):
+    lib = str((work or {}).get("library") or (work or {}).get("cat") or "").strip()
+    if lib in CATS:
+        return lib
+    if lib in ("剧集", "剧", "tv", "series"):
+        return "电视剧"
+    return "电影"
+
+
+def _ext(ext):
+    e = str(ext or ".mkv").lower().strip()
+    if not e.startswith("."):
+        e = "." + e
+    return e if e in VIDEO_EXTS else ".mkv"
+
+
+def work_dir(cfg, work):
+    """作品在视频存储目录下的目录（不保证已创建）；未设置目录返回空串。"""
+    cat = _category(work)
+    base = video_root(cfg)
+    if not base:
+        return ""
+    root = os.path.join(base, cat)
+    if cat == "电影":
+        return os.path.join(root, movie_folder_name(work))
+    return os.path.join(root, series_folder_name(work))
+
+
+def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
+    """返回标准视频落盘路径（纯计算，不创建目录/文件）；未设置目录返回空串。"""
+    cat = _category(work)
+    wd = work_dir(cfg, work)
+    if not wd:
+        return ""
+    title = _base_title(work)
+    year = _year_of(work)
+    if cat == "电影":
+        return os.path.join(wd, movie_folder_name(work) + _ext(ext))
+    try:
+        sn = max(1, int(season or (work or {}).get("season") or 1))
+    except (TypeError, ValueError):
+        sn = 1
+    try:
+        ep = max(1, int(episode or 1))
+    except (TypeError, ValueError):
+        ep = 1
+    fname = f"{title} - S{sn:02d}E{ep:02d}"
+    if str((work or {}).get("version") or "").strip():
+        # 用户明确要求保留多版本时，在同一 Season 目录内用版本标签区分（默认择优一版不产生此分支）
+        fname += " - " + _sanitize(work.get("version"))
+    return os.path.join(wd, f"Season {sn:02d}", fname + _ext(ext))
+
+
+def ensure_video_layout(cfg=None, log=None):
+    """创建视频存储根目录和 动漫/电视剧/电影 三个分类目录。
+    未设置 video_dir 时只提示、不创建任何默认目录。失败只记录错误，不阻塞应用启动。"""
+    root = video_root(cfg)
+    if not root:
+        if log:
+            log("视频存储目录未设置（需用户在设置中选择网盘挂载目录）")
+        return {"ok": True, "configured": False, "root": "", "categories": list(CATS), "created": []}
+    out = {"ok": True, "configured": True, "root": root, "categories": list(CATS), "created": []}
+    try:
+        os.makedirs(root, exist_ok=True)
+        for cat in CATS:
+            p = os.path.join(root, cat)
+            existed = os.path.isdir(p)
+            os.makedirs(p, exist_ok=True)
+            if not existed:
+                out["created"].append(p)
+    except Exception as e:                          # noqa: BLE001
+        out["ok"] = False
+        out["error"] = str(e)[:200]
+        if log:
+            log(f"视频存储目录初始化失败 {root}: {str(e)[:120]}")
+    return out
+
+
+def ensure_work_dir(cfg, work, season=None, log=None):
+    """下载完成后按标准在视频目录内建好作品/季目录（不写视频文件，实际文件由下载/搬运流程放进去）。"""
+    wd = work_dir(cfg, work)
+    if not wd:
+        if log:
+            log("视频存储目录未设置，跳过创建视频子目录")
+        return None
+    try:
+        os.makedirs(wd, exist_ok=True)
+        if _category(work) != "电影" and season is not None:
+            try:
+                sn = max(1, int(season))
+            except (TypeError, ValueError):
+                sn = 1
+            os.makedirs(os.path.join(wd, f"Season {sn:02d}"), exist_ok=True)
+    except Exception as e:                          # noqa: BLE001
+        if log:
+            log(f"创建视频目录失败 {wd}: {str(e)[:120]}")
+        return None
+    return wd
+
+
+def work_for(title, library="电影", year="", tmdb=""):
+    """把下载参数转成布局所需的最小 work 字典。"""
+    return {"title": title or "", "library": library or "电影",
+            "year": str(year or ""), "tmdb": str(tmdb or "")}

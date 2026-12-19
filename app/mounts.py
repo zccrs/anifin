@@ -77,13 +77,33 @@ def list_children(m, path=None):
     raise RuntimeError("未知类型")
 
 
+def name_error(name):
+    if not isinstance(name, str) or not name.strip() or name.strip() in (".", ".."):
+        return "挂载名称无效"
+    if "/" in name:
+        return "挂载名称不能包含 /"
+    if name.strip() == lazy_drive.MOUNT["name"]:
+        return "懒猫网盘是固定挂载"
+    return ""
+
+
+def login_patch(cfg, cookies):
+    previous = (cfg.get("storage", {}).get("115") or {}).get("cookies")
+    mounts = [dict(m) for m in cfg.get("mounts") or []]
+    for m in mounts:
+        if m.get("type") == "115":
+            old = m.get("cookies") or previous
+            m["cookies"] = cookies if not old or v115.account_id(old) == v115.account_id(cookies) else old
+    return {"mounts": mounts, "storage": {"115": {"cookies": cookies, "enabled": True}}}
+
+
 def add(cfg, data):
     t = (data.get("type") or "").strip()
     if t not in ("115", "quark"):
         return {"ok": False, "error": "类型必须是 115 / quark"}
     name = (data.get("name") or "").strip() or TYPE_LABEL[t]
-    if name.strip("/") == lazy_drive.MOUNT["name"]:
-        return {"ok": False, "error": "懒猫网盘是固定挂载"}
+    if error := name_error(name):
+        return {"ok": False, "error": error}
     m = {"id": _nid(), "type": t, "name": name, "created": int(time.time())}
     for k in ("cookies", "access_token", "refresh_token", "device_id", "url",
               "username", "password", "root", "video_dir", "video_dir_path"):
@@ -95,6 +115,8 @@ def add(cfg, data):
         return {"ok": False, "error": "115 未登录：请先扫码/粘贴 cookies，或在设置页登录 115"}
     if t == "quark" and not m.get("access_token") and not (_st.get("quark") or {}).get("access_token"):
         return {"ok": False, "error": "夸克未登录：请先扫码或填写 token"}
+    if t == "115":
+        m = _fill(m)
     ms = cfg.get("mounts") or []
     ms.append(m)
     return {"ok": True, "mount": m, "mounts": ms}

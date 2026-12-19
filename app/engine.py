@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 
 import library
 import lazy_drive
+import videolayout as VL
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
@@ -398,11 +399,13 @@ def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=N
     root = os.path.join(meta_dir, work["path"])
     if str(work.get("library") or "") == "电影":
         sdir = root
+        VL.ensure_work_dir(cfg, work, None, log=_log)
     else:
         seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
         season = season_number or seasons[-1]
         sdir = os.path.join(root, f"Season {int(season):02d}")
         os.makedirs(sdir, exist_ok=True)
+        VL.ensure_work_dir(cfg, work, season, log=_log)
     base_name = os.path.splitext(fname)[0] if fname else title
     safe = re.sub(r'[\\/:*?"<>|]', "_", base_name).strip()[:150]
     dst = os.path.join(sdir, safe + ".strm")
@@ -470,6 +473,12 @@ def add_video_download(cfg, args, log=_log):
                 output.write(body)
         wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
         try:
+            VL.ensure_work_dir(cfg, VL.work_for(title, lib, year,
+                                str((args or {}).get("tmdb") or "")),
+                               None if lib == "电影" else season, log=_log)
+        except Exception:
+            pass
+        try:
             library.invalidate()
         except Exception:
             pass
@@ -493,6 +502,8 @@ def add_video_download(cfg, args, log=_log):
     tk = {"hash": ih, "title": name, "work": wid, "rel": rel, "library": lib,
           "ep": episode if lib != "电影" else 1, "season": season, "kind": kind,
           "generic": True, "added": int(time.time())}
+    if local and cfg.get("video_dir"):
+        tk["layout"] = VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
     tk.update(local)
     if not ih:
         tk["match_name"] = name
@@ -536,7 +547,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                     continue
                 if not videos:
                     continue
-                work = {"path": task["rel"], "library": task["library"]}
+                work = dict(task.get("layout") or {}, path=task["rel"], library=task["library"])
                 for fname, key in videos:
                     dst = _write_strm(cfg, work, task["title"], key, fname, "local", task.get("season"))
                     if not dst:
@@ -683,6 +694,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                         result["failed"] += 1
                         break
                     tasks.append(dict(local, hash=ih, title=it.get("title", ""), work=wid,
+                                      layout={k: work.get(k) for k in ("title", "year", "tmdb", "library")},
                                       rel=work["path"], library=work.get("library", "动漫"),
                                       season=max([s["season"] for s in work.get("seasons") or []] or [1]),
                                       ep=ep, added=int(time.time())))

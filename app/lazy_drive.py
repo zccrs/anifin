@@ -129,6 +129,17 @@ def submit(target, url):
     return {"downloader_id": r["id"], "destination": dict(target), "submitted_ns": started}
 
 
+def destination_file(target, name, task=None):
+    import videolayout as layout
+    uid = target["uid"]
+    if task and task.get("layout"):
+        root = resolve(uid, target["path"])
+        path = layout.target_path({"video_dir": str(root)}, task["layout"],
+                                  task.get("season"), task.get("ep"), Path(name).suffix)
+        name = str(Path(path).relative_to(root))
+    return resolve(uid, target["path"] + "/" + name, False)
+
+
 def completed(task, cfg=None):
     if task.get("retrieved"):
         return task["retrieved"]
@@ -144,13 +155,14 @@ def completed(task, cfg=None):
         return acceleration.attempt(cfg or {}, task, result)
     videos = []
     transfers = []
-    for name in result.get("files") or []:
+    files = [n for n in result.get("files") or [] if isinstance(n, str) and n.lower().endswith(VIDEO)]
+    for name in files:
         if not isinstance(name, str) or not name.lower().endswith(VIDEO) or name.startswith("/"):
             continue
         src = resolve(uid, target["source"] + "/" + name, False)
         if not src.is_file() or not src.stat().st_size:
             raise ValueError("下载已完成，但未找到视频，请核对下载器保存目录")
-        dst = resolve(uid, target["path"] + "/" + name, False)
+        dst = destination_file(target, name, task if len(files) == 1 else None)
         if dst != src and not (dst.exists() and src.samefile(dst)):
             before = src.stat()
             dst.parent.mkdir(parents=True, exist_ok=True)

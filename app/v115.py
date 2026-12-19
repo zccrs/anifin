@@ -1,4 +1,5 @@
 """115 网盘：扫码登录 + 目录浏览 + 直链解析（供代理取流）"""
+import re
 import base64, io, json, time, urllib.parse, urllib.request
 
 # 115 已下架电脑端（windows/mac/linux 会提示「电脑端已下架」）
@@ -73,6 +74,11 @@ def qr_poll(uid, ts, sign, app="web"):
     return {"state": 0}
 
 
+def account_id(cookies):
+    match = re.search(r"(?:^|;\s*)UID=(\d+)", cookies)
+    return match[1] if match else cookies
+
+
 def client(cookies: str):
     from p115client import P115Client
     return P115Client(cookies)
@@ -81,11 +87,24 @@ def client(cookies: str):
 DL_UA = "curl/8.5.0"   # ⚠️ 直链带 f=1：取流 UA 必须与请求直链时一致
 
 
-def download_url(cookies: str, fid: str, ua: str = DL_UA) -> str:
-    """解析文件直链（把 UA 一并签进去，取流时必须用同一 UA）"""
+def download_link(cookies: str, fid: str, ua: str = DL_UA):
+    """Keep the per-link headers supplied by 115 together with the URL."""
     c = client(cookies)
-    u = c.download_url(fid, app="android", user_agent=ua)
-    return u if isinstance(u, str) else (u.get("url") or "")
+    for app in ("web", "android"):
+        try:
+            link = c.download_url(fid, app=app, user_agent=ua)
+            url = str(link) if isinstance(link, str) else link.get("url")
+            if url:
+                headers = link["headers"] if type(link) is not str else {}
+                return url, {k.lower(): v for k, v in headers.items()
+                             if k.lower() in ("cookie", "user-agent", "referer")}
+        except Exception:
+            continue
+    raise RuntimeError("115 无法解析下载链接，请检查文件和登录状态")
+
+
+def download_url(cookies: str, fid: str, ua: str = DL_UA) -> str:
+    return download_link(cookies, fid, ua)[0]
 
 
 def list_dir(cookies: str, cid: str = "0"):
