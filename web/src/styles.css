@@ -138,9 +138,9 @@ html[data-theme="dark"] .dockglass {
 @keyframes pageInLeft { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
 @keyframes pageInRight { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
 @keyframes pageInFade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-.page-anim-left { animation: pageInLeft .28s cubic-bezier(.22,.8,.2,1) both; }
-.page-anim-right { animation: pageInRight .28s cubic-bezier(.22,.8,.2,1) both; }
-.page-anim-fade { animation: pageInFade .24s cubic-bezier(.22,.8,.2,1) both; }
+.page-anim-left { animation: pageInLeft .28s cubic-bezier(.22,.8,.2,1) backwards; }
+.page-anim-right { animation: pageInRight .28s cubic-bezier(.22,.8,.2,1) backwards; }
+.page-anim-fade { animation: pageInFade .24s cubic-bezier(.22,.8,.2,1) backwards; }
 @media (prefers-reduced-motion: reduce) { .page-anim-left, .page-anim-right, .page-anim-fade { animation: none; } }
 
 
@@ -158,3 +158,10 @@ html[data-theme="dark"] .dockglass {
 /* 底部导航未选中项文字/图标用前景色（浅色黑、深色白），不用灰色以免看不清 */
 .dockglass [role="radio"][aria-checked="false"] { color: #111 !important; }
 html[data-theme="dark"] .dockglass [role="radio"][aria-checked="false"] { color: #f5f5f7 !important; }
+
+
+/* 设置页保存条：统一 portal 悬浮；手机位于底栏上方居中，桌面位于右下空白与底栏垂直居中 */
+.savebar-wrap { position: fixed; left: 0; right: 0; z-index: 40; display: flex; align-items: center; justify-content: center; padding: 0 12px; pointer-events: none; bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+@media (min-width: 768px) {
+  .savebar-wrap { bottom: 0; justify-content: flex-end; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+}

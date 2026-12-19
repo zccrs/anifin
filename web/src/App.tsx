@@ -1472,15 +1472,11 @@ function Settings(p: Any) {
         )}
       </Panel>
 
-      <div className="sticky bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-10 flex items-center gap-3 rounded-full border border-[color:var(--hairline)] bg-[color:var(--ground)]/85 px-3 py-2 backdrop-blur-xl md:hidden">
-        <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
-        <span className="text-xs text-[color:var(--text-3)]">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
-      </div>
       {typeof document !== 'undefined' && createPortal(
-        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 hidden items-center justify-end px-3 md:flex" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-          <div className="pointer-events-auto flex h-[60px] items-center gap-2 rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/90 px-3 backdrop-blur-xl">
+        <div className="savebar-wrap">
+          <div className="dockglass pointer-events-auto flex h-[52px] items-center gap-2 rounded-full px-3 md:h-[60px]">
             <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
-            <span className="hidden text-xs text-[color:var(--text-3)] xl:inline">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
+            <span className="hidden text-xs text-[color:var(--text-3)] sm:inline">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
           </div>
         </div>,
         document.body
