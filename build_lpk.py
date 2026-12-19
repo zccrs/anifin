@@ -284,7 +284,8 @@ services:
       - /lzcapp/var/anifin:/data
   meta:
     image: __META_IMAGE__
-    command: ["sh", "-c", "set -e; if [ ! -f /data/builtin_meta/.anifin_meta_ready ] || [ ! -f /data/builtin_meta/catalog.json.gz ]; then rm -rf /data/builtin_meta.tmp; cp -a /app/builtin_meta /data/builtin_meta.tmp; touch /data/builtin_meta.tmp/.anifin_meta_ready; rm -rf /data/builtin_meta; mv /data/builtin_meta.tmp /data/builtin_meta; else touch /data/builtin_meta/.anifin_meta_ready; fi; while true; do sleep 3600; done"]
+    command: >-
+      sh -c 'set -e; if [ ! -f /data/builtin_meta/.anifin_meta_ready ] || [ ! -f /data/builtin_meta/catalog.json.gz ]; then rm -rf /data/builtin_meta.tmp; cp -a /app/builtin_meta /data/builtin_meta.tmp; touch /data/builtin_meta.tmp/.anifin_meta_ready; rm -rf /data/builtin_meta; mv /data/builtin_meta.tmp /data/builtin_meta; else touch /data/builtin_meta/.anifin_meta_ready; fi; while true; do sleep 3600; done'
     binds:
       - /lzcapp/var/anifin:/data
   nginx:
