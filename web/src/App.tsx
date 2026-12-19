@@ -679,7 +679,7 @@ export default function App() {
               </Panel>
               <Panel className="p-4">
                 <div className="mb-2 text-sm font-semibold">剧集</div>
-                <div className="flex flex-col gap-1.5">
+                <div className="flex flex-col gap-2">
                   {(cur.seasons || []).flatMap((s: Any) => {
                     const eps = s.episodes || (s.eps || []).map((x: Any) => ({ ep: Array.isArray(x) ? x[0] : x.ep, name: Array.isArray(x) ? x[1] : x.name }))
                     return eps.map((e: Any) => {
@@ -687,14 +687,31 @@ export default function App() {
                       const segs = skip[key] || []
                       const fmt = (t: number) => Math.floor(t / 60) + ':' + String(Math.round(t % 60)).padStart(2, '0')
                       const open = epOpen === key
+                      const thumbUrl = e.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + e.thumb)) : ''
                       return (
-                        <div key={key} className="rounded-xl bg-current/5 text-sm">
-                          <button className="flex w-full items-center gap-3 px-3 py-2 text-left" onClick={() => setEpOpen(open ? '' : key)}>
-                            <span className="w-10 font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
-                            <span className="min-w-0 flex-1 truncate">{e.name || ''}</span>
-                            {segs.length > 0 && <span className="shrink-0 rounded-full bg-current/10 px-2 py-0.5 text-[10px] text-[color:var(--text-3)]">{segs.map((sg: Any) => (sg.type === 'Intro' ? 'OP ' : sg.type === 'Outro' ? 'ED ' : sg.type + ' ') + fmt(sg.start) + '-' + fmt(sg.end)).join(' · ')}</span>}
+                        <div key={key} className="overflow-hidden rounded-xl bg-current/[0.04]">
+                          <button className="flex w-full items-start gap-3 p-2 text-left" onClick={() => setEpOpen(open ? '' : key)}>
+                            <span className="relative block aspect-video w-[112px] shrink-0 overflow-hidden rounded-lg bg-black/10">
+                              {thumbUrl ? (
+                                <img src={thumbUrl} alt="" loading="lazy" className="relative z-10 size-full object-cover" onError={(ev: Any) => { ev.currentTarget.style.display = 'none' }} />
+                              ) : null}
+                              <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-[color:var(--text-3)]">{'E' + String(e.ep).padStart(2, '0')}</span>
+                            </span>
+                            <span className="flex min-w-0 flex-1 flex-col gap-1">
+                              <span className="flex items-baseline gap-1.5">
+                                {(cur.seasons || []).length > 1 && <span className="shrink-0 text-[11px] font-semibold tabular-nums text-[color:var(--text-3)]">{'S' + s.season}</span>}
+                                <span className="shrink-0 text-[13px] font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
+                                <span className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-snug">{e.name || ''}</span>
+                              </span>
+                              <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
+                              {(e.aired || segs.length > 0) && (
+                                <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-[color:var(--text-3)]">
+                                  {e.aired && <span>{e.aired}</span>}
+                                  {segs.length > 0 && <span className="rounded-full bg-current/10 px-2 py-0.5">{segs.map((sg: Any) => (sg.type === 'Intro' ? 'OP ' : sg.type === 'Outro' ? 'ED ' : sg.type + ' ') + fmt(sg.start) + '-' + fmt(sg.end)).join(' · ')}</span>}
+                                </span>
+                              )}
+                            </span>
                           </button>
-                          {open && <div className="px-3 pb-2 text-xs leading-6 text-[color:var(--text-3)]">{e.plot || '暂无简介'}</div>}
                         </div>
                       )
                     })
@@ -1022,9 +1039,6 @@ function Settings(p: Any) {
             </div>
           </div>
           <Row label="对外访问地址" k="public_base" ph="https://..." />
-        </div>
-        <div className="mt-4 flex min-h-11 items-center gap-3">
-          <Switch label="深色模式" labelSide="left" checked={theme === 'dark'} onChange={(v: boolean) => { if ((v ? 'dark' : 'light') !== theme) p.toggleTheme() }} />
         </div>
       </Panel>
 
