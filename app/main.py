@@ -1207,10 +1207,6 @@ def jelly_autosetup():
 
 def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
-    try:
-        library.ensure_builtin()
-    except Exception as e:                       # noqa: BLE001
-        log(f"builtin meta init err {str(e)[:120]}")
     threading.Thread(target=jelly_autosetup, daemon=True).start()
     threading.Thread(target=engine_loop, daemon=True).start()
     log(f"anifin 启动 → http://0.0.0.0:{port}")

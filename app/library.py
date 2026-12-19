@@ -275,28 +275,6 @@ def get(meta_dir, wid):
 _CATALOG = {"data": None}
 _CAT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "catalog.json.gz")
 BUILTIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "builtin_meta")
-_BUILTIN_DONE = {"done": False}
-
-
-def ensure_builtin():
-    """内置元数据已打进应用镜像（/app/builtin_meta），这里无需解压；
-    只做一次兼容清理：若是旧版本曾在 /data/meta/builtin 落过一份副本，删掉它避免混淆。"""
-    if _BUILTIN_DONE.get("done"):
-        return
-    try:
-        old = "/data/meta/builtin"
-        rd = os.path.join(old, "README.txt")
-        if os.path.isdir(old) and os.path.exists(rd):
-            try:
-                txt = open(rd, encoding="utf-8").read()
-            except Exception:
-                txt = ""
-            if "Anifin 应用自带内置元数据" in txt:
-                import shutil as _sh
-                _sh.rmtree(old, ignore_errors=True)
-    except Exception:
-        pass
-    _BUILTIN_DONE["done"] = True
 
 
 def catalog():
