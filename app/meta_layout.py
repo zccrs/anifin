@@ -179,12 +179,13 @@ def ensure_layout(cfg=None, log=None):
     except Exception as e:                          # noqa: BLE001
         info["builtin"] = {"ok": False, "error": str(e)[:160]}
         log(f"内置元数据同步失败: {str(e)[:160]}")
-    try:
-        _migrate_legacy_meta(user_root, log)
-        _seed_meta_symlinks(log)
-    except Exception as e:                          # noqa: BLE001
-        info["meta_error"] = str(e)[:160]
-        log(f"元数据目录初始化失败: {str(e)[:160]}")
+    if info["builtin"].get("ok"):
+        try:
+            _migrate_legacy_meta(user_root, log)
+            _seed_meta_symlinks(log)
+        except Exception as e:                          # noqa: BLE001
+            info["meta_error"] = str(e)[:160]
+            log(f"元数据目录初始化失败: {str(e)[:160]}")
     for base in (user_root,):
         for cat in CATS:
             try:

@@ -166,6 +166,11 @@ def t_follow_start(a):
     wid = str(a.get("id") or "").strip()
     if not wid:
         return {"ok": False, "error": "缺 id"}
+    import follow_ops
+    result = follow_ops.start_follow(cfg.get("meta_dir") or "/data/user_meta", wid,
+                                    title=a.get("name") or "", follow_existing=f)
+    if not result.get("ok"):
+        return {"ok": False, "error": result.get("error") or "追番失败"}
     chans = a.get("channels") or ["mikan"]
     if isinstance(chans, str):
         chans = [chans]
@@ -263,8 +268,8 @@ def t_settings_set(a):
 
     def _scrub(v):
         if isinstance(v, dict):
-            return {k: (None if (isinstance(x, str) and x == "***已配置***") else _scrub(x))
-                    for k, x in v.items()}
+            return {k: _scrub(x) for k, x in v.items()
+                    if not (isinstance(x, str) and x == "***已配置***")}
         return v
     patch = _scrub(patch)
     C.patch(patch)

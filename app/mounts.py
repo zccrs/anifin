@@ -22,6 +22,13 @@ def masked(m):
     return out
 
 
+def quark_uses_global(m, q):
+    token = m.get("access_token")
+    return (not token or token == "***已配置***" or
+            bool(m.get("device_id") and m.get("device_id") == q.get("device_id")) or
+            bool(q.get("access_token") and token == q.get("access_token")))
+
+
 def _fill(m):
     """挂载没带凭据（或带了掩码串 ***已配置***）时，回落到全局账号（115/夸克）"""
     m = dict(m)
@@ -35,10 +42,9 @@ def _fill(m):
         m["cookies"] = (st.get("115") or {}).get("cookies") or ""
     if m.get("type") == "quark":
         q = st.get("quark") or {}
-        # 夸克挂载复用全局登录态（刷新 token 会更新全局；挂载自己的旧 token 会失效）
-        if q.get("access_token"):
+        # 未指定独立账号的挂载使用全局登录态。
+        if quark_uses_global(m, q) and q.get("access_token"):
             m["access_token"] = q.get("access_token") or ""
-        if q.get("device_id"):
             m["device_id"] = q.get("device_id") or ""
     return m
 

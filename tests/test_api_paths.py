@@ -1,0 +1,117 @@
+"""HTTP 路由生命周期测试。所有配置均写入临时目录，外部服务使用替身。"""
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import main as A
+
+
+class ApiPathsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.cfg = patch.object(A.C, "CFG_PATH", cls.tmp.name + "/config.json")
+        cls.cfg.start()
+        cls.ready = A._LAYOUT_READY.is_set()
+        A._LAYOUT_READY.set()
+        cls.server = A.ThreadingHTTPServer(("127.0.0.1", 0), A.H)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = "http://127.0.0.1:%d" % cls.server.server_port
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+        cls.cfg.stop()
+        if not cls.ready:
+            A._LAYOUT_READY.clear()
+        cls.tmp.cleanup()
+
+    def call(self, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data,
+            headers={"Content-Type": "application/json"} if data else {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return json.load(r)
+        except urllib.error.HTTPError as e:
+            return {"http": e.code}
+
+    def setUp(self):
+        Path(A.C.CFG_PATH).unlink(missing_ok=True)
+        A.C.load()
+
+    def test_configuration_and_validation(self):
+        self.assertTrue(self.call("/api/config", {"stream_mode": "direct"})["ok"])
+        self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")
+        self.assertFalse(self.call("/api/config", {"stream_mode": "bad"})["ok"])
+        self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")
+        self.assertEqual(self.call("/api/no-such-route")["http"], 404)
+        self.assertFalse(self.call("/api/fs?path=/etc")["ok"])
+        self.assertFalse(self.call("/api/video-target", {"mode": "local"})["ok"])
+
+    def test_mount_lifecycle(self):
+        r = self.call("/api/mount/add", {"type": "115", "name": "测试", "cookies": "test"})
+        self.assertTrue(r["ok"])
+        mid = r["mount"]["id"]
+        self.assertFalse(self.call("/api/mount/update", {"id": mid, "name": "a/b"})["ok"])
+        self.assertTrue(self.call("/api/mount/update", {"id": mid, "name": "新名称"})["ok"])
+        with patch.object(A.M, "test_conn", return_value={"ok": True}):
+            self.assertTrue(self.call("/api/mount/test", {"id": mid})["ok"])
+        self.assertFalse(self.call("/api/mount/remove", {"id": "lazycat"})["ok"])
+        self.assertTrue(self.call("/api/mount/remove", {"id": mid})["ok"])
+        self.assertFalse(any(m["id"] == mid for m in self.call("/api/mounts")["mounts"]))
+
+    def test_follow_lifecycle(self):
+        self.assertFalse(self.call("/api/follow/start", {})["ok"])
+        with patch.object(A.follow_ops, "start_follow", return_value={"ok": True}):
+            self.assertTrue(self.call("/api/follow/start", {"id": "test", "name": "测试", "channels": ["mikan"]})["ok"])
+        self.assertTrue(self.call("/api/follow/update", {"id": "test", "interval_minutes": 30, "channels": ["dmhy"]})["ok"])
+        self.assertTrue(self.call("/api/follow/channel/add", {"id": "test", "channel": "nyaa"})["ok"])
+        item = self.call("/api/follow")["follow"][0]
+        self.assertEqual(item["channels"], ["dmhy", "nyaa"])
+        self.assertEqual(item["interval_minutes"], 30)
+        self.assertTrue(self.call("/api/follow/remove", {"id": "test"})["ok"])
+        self.assertFalse(self.call("/api/follow/update", {"id": "missing"})["ok"])
+
+    def test_notifications(self):
+        with patch.object(A.notify, "_send_external", return_value={}):
+            self.assertTrue(self.call("/api/notifications/test", {})["ok"])
+        self.assertEqual(self.call("/api/notifications")["unread"], 1)
+        self.assertTrue(self.call("/api/notifications/read", {"all": True})["ok"])
+        self.assertEqual(self.call("/api/notifications")["unread"], 0)
+        with patch.object(A.notify, "_send_external", return_value={"bark": "failed"}):
+            result = self.call("/api/notifications/test", {})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["delivery"], {"bark": False})
+
+    def test_jellyfin_user_and_scan_routes(self):
+        A.C.patch({"jellyfin": {"url": "http://test", "api_key": "test"}})
+        with patch.object(A.jelly, "create_user", return_value={"ok": True, "user": {"name": "test"}}), patch.object(A.jelly, "delete_user", return_value={"ok": True}), patch.object(A.jelly, "refresh_all", return_value={"ok": True}), patch.object(A.jelly, "task_by_key", return_value={"Id": "task", "Name": "scan"}), patch.object(A.jelly, "run_task", return_value={"ok": True}):
+            self.assertTrue(self.call("/api/jellyfin/users/create", {"name": "test", "password": "test"})["ok"])
+            self.assertTrue(self.call("/api/jellyfin/users/delete", {"id": "test"})["ok"])
+            self.assertTrue(self.call("/api/jellyfin/refresh", {})["ok"])
+            self.assertTrue(self.call("/api/jellyfin/segments/scan", {})["ok"])
+
+    def test_login_qr_and_invalid_inputs(self):
+        with patch.object(A.v115, "qr_start", return_value={"uid": "u", "time": 1, "sign": "s"}), patch.object(A.vquark, "qr_start", return_value={"query_token": "q", "qr_data": "test"}), patch.object(A.vquark, "qr_png", return_value="png"), patch.object(A.vbili, "qr_start", return_value={"url": "test"}):
+            self.assertTrue(self.call("/api/115/qr", {})["ok"])
+            self.assertTrue(self.call("/api/quark/qr", {})["ok"])
+            self.assertTrue(self.call("/api/bili/qr", {})["ok"])
+        for path, body in [("/api/season/add", {}), ("/api/meta/refresh_quarter", {}),
+                           ("/api/meta/refresh_work", {}), ("/api/mount/add", {"type": "bad"})]:
+            with self.subTest(path=path):
+                self.assertFalse(self.call(path, body)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

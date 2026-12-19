@@ -153,6 +153,10 @@ def _dispatch_favorite(event, host, port, headers):
 
 
 def proxy(handler):
+    import direct_stream
+    target = direct_stream.redirect_target(handler)
+    if target:
+        return direct_stream.send_redirect(handler, target)
     up = upstream()
     if not up:
         handler.send_error(404)
@@ -197,8 +201,11 @@ def proxy(handler):
         handler.send_header("Transfer-Encoding", "chunked")
     handler.end_headers()
     try:
+        if handler.command == "HEAD":
+            return
+        read = getattr(r, "read1", r.read)
         while True:
-            chunk = r.read(65536)
+            chunk = read(65536)
             if not chunk:
                 break
             if cl is None:

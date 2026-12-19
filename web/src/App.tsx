@@ -359,7 +359,10 @@ export default function App() {
 
   const loadFollow = () => api('/api/follow').then((d) => d.ok && setFollow(d.follow || []))
   const loadNotes = () => api('/api/notifications').then((d) => { if (d.ok) { setNotes(d.items || []); setUnread(d.unread || 0) } })
-  const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => d.ok && setWorks(d.works || []))
+  const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => {
+    if (d && d.ok) { setWorks(d.works || []); return !!d.scanning }
+    return false
+  })
   const loadMounts = () => api('/api/mounts').then((d) => d.ok && setMounts(d.mounts || []))
   const loadQList = () => api('/api/quarters').then((d) => d.ok && setQList(d.quarters || []))
   const loadJfUsers = () => api('/api/jellyfin/users?with_secrets=1').then((d) => { if (d.ok) setJfUsers(d.users || []) })
@@ -386,6 +389,27 @@ export default function App() {
       if (st && st.ok) setCfg(st.config || {})
       await Promise.all([loadLibrary(), loadFollow(), loadNotes(), loadBili()])
     })()
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const check = async () => {
+      const st = await api('/api/startup')
+      if (!active) return
+      if (st && st.state === 'ready') {
+        const [scanning] = await Promise.all([loadLibrary(true), loadQList()])
+        if (active && scanning) timer = setTimeout(checkScan, 3000)
+      } else if (!st || st.state === 'initializing' || st.state === 'retrying') {
+        timer = setTimeout(check, 3000)
+      }
+    }
+    const checkScan = async () => {
+      const scanning = await loadLibrary()
+      if (active && scanning) timer = setTimeout(checkScan, 3000)
+    }
+    check()
+    return () => { active = false; clearTimeout(timer) }
   }, [])
 
   useEffect(() => {
@@ -1435,7 +1459,7 @@ const BUILTIN_SOURCES = [
 function Settings(p: Any) {
   const { cfg, setCfg, theme, setTheme } = p
   const [f, setF] = useState<Any>(() => ({
-    meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '',
+    meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', stream_mode: cfg.stream_mode || 'proxy',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: cfg.filter?.filter_kids ?? true,
     f_r18: cfg.filter?.filter_r18 ?? true,
@@ -1524,7 +1548,7 @@ function Settings(p: Any) {
   }
   const save = async () => {
     const patch: Any = {
-      meta_dir: f.meta_dir, public_base: f.public_base,
+      meta_dir: f.meta_dir, public_base: f.public_base, stream_mode: f.stream_mode,
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
       sources: {
         ...Object.fromEntries(BUILTIN_SOURCES.map((x) => {
@@ -1575,6 +1599,15 @@ function Settings(p: Any) {
 
       <Panel id="set-jellyfin" className="p-4">
         <div className="font-semibold">内置媒体服务</div>
+        <div className="mt-3 flex flex-col gap-1 text-sm">
+          <label htmlFor="stream-mode">视频传输模式</label>
+          <select id="stream-mode" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+            value={f.stream_mode} onChange={(e) => set('stream_mode', e.target.value)}>
+            <option value="proxy">代理中转</option>
+            <option value="direct">优先直连</option>
+          </select>
+          <span className="text-xs opacity-75">直连会向播放器提供网盘临时链接。网盘要求凭据或无法验证时自动使用代理，转码仍由媒体服务处理。</span>
+        </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Btn size="sm" onClick={() => copyText(window.location.origin + '/jellyfin', '服务地址')}>复制服务地址</Btn>
           <Btn size="sm" onClick={() => api('/api/jellyfin/test').then((r) => showBanner(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</Btn>

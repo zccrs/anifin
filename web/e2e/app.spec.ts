@@ -35,6 +35,23 @@ async function mockApi(page: Page, failFollow = false) {
   })
 }
 
+test('stream mode is saved and explains fallback', async ({ page }) => {
+  await mockApi(page)
+  let saved: any
+  await page.route('**/api/config', async route => {
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true, config: saved } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await expect(page.getByText(/网盘要求凭据或无法验证时自动使用代理/)).toBeVisible()
+  await page.getByLabel('视频传输模式').selectOption('direct')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect.poll(() => saved?.stream_mode).toBe('direct')
+})
+
 test('first visit guide, navigation, persistence and help replay', async ({ page }) => {
   await mockApi(page)
   await page.goto('/')

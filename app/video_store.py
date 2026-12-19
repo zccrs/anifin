@@ -2,6 +2,7 @@
 import lazy_drive as drive
 import mounts
 import v115
+import vquark
 
 ROOT = "/懒猫网盘"
 
@@ -59,6 +60,46 @@ def cookies(cfg, mid):
     if not m or m["type"] != "115":
         raise ValueError("115 挂载不存在")
     return mounts._fill(m)["cookies"]
+
+
+def quark_account(cfg, mid=None):
+    if not mid:
+        return (cfg.get("storage") or {}).get("quark") or {}
+    m = mounts.find(cfg, mid)
+    if not m or m.get("type") != "quark":
+        raise ValueError("夸克挂载不存在")
+    global_account = (cfg.get("storage") or {}).get("quark") or {}
+    if not mounts.quark_uses_global(m, global_account):
+        return m
+    return global_account
+
+
+def quark_url(cfg, fid):
+    mid, fid = fid.split("~", 1) if "~" in fid else (None, fid)
+    account = quark_account(cfg, mid)
+    token, device = account.get("access_token") or "", account.get("device_id") or ""
+    if not token:
+        raise ValueError("夸克未登录")
+    if not mid or account is not mounts.find(cfg, mid):
+        return vquark.download_url(token, device, fid), token, device
+    # 独立挂载的令牌只允许用该挂载的刷新令牌更新。
+    try:
+        url = vquark._tv_download_url_raw(token, device, fid)
+    except Exception:
+        rt = account.get("refresh_token") or ""
+        if not rt:
+            raise
+        token, rt = vquark.refresh_token(rt, device)
+        if not token:
+            raise ValueError("夸克挂载令牌刷新失败")
+        import config as C
+        current = C.load()
+        for m in current.get("mounts") or []:
+            if m.get("id") == mid and m.get("access_token") == account.get("access_token"):
+                m.update(access_token=token, refresh_token=rt)
+        C.patch({"mounts": current["mounts"]})
+        url = vquark._tv_download_url_raw(token, device, fid)
+    return url, token, device
 
 
 def submit(cfg, dest, url):

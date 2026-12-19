@@ -25,6 +25,14 @@ def ping(url, token):
         return {"ok": False, "error": str(e)[:120]}
 
 
+def list_plugins(url, token):
+    try:
+        _, data = _req(url.rstrip("/") + "/Plugins", token)
+        return {"ok": True, "items": data if isinstance(data, list) else []}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:120]}
+
+
 def libraries(url, token, user_id=""):
     base = url.rstrip("/")
     try:

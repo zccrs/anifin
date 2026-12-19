@@ -1,5 +1,7 @@
 """取流代理：/v/115/{fid}/{name} —— 解析直链并按 115 能接受的 UA 转发，支持 Range。"""
-import http.server, json, socketserver, threading, urllib.request, urllib.parse, sys, os
+import http.server, json, socketserver, threading, urllib.request, urllib.parse, urllib.error, sys, os
+import hashlib, time
+from collections import OrderedDict
 
 sys.path.insert(0, os.path.dirname(__file__))
 import config as C
@@ -8,19 +10,49 @@ import vquark
 
 CHUNK = 1 << 18
 UA_CANDIDATES = [v115.DL_UA]
+_LINKS = OrderedDict()
+_LINK_LOCK = threading.Lock()
+_LINK_TTL = 20
+
+
+def _link_key(provider, credential, fid):
+    return provider, hashlib.sha256(credential.encode()).digest(), str(fid)
+
+
+def _cached_link(key, resolve, refresh=False):
+    # 短期复用解析结果，拖动进度时仍为每个请求建立独立的 CDN 流。
+    with _LINK_LOCK:
+        if refresh:
+            _LINKS.pop(key, None)
+        item = _LINKS.get(key)
+        if item and time.monotonic() - item[0] < _LINK_TTL:
+            _LINKS.move_to_end(key)
+            return item[1]
+    value = resolve()
+    if value and (not isinstance(value, tuple) or value[0]):
+        with _LINK_LOCK:
+            _LINKS[key] = (time.monotonic(), value)
+            _LINKS.move_to_end(key)
+            while len(_LINKS) > 128:
+                _LINKS.popitem(last=False)
+    return value
+
+
+def _retry_link(error):
+    return isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 404, 410, 412)
 
 
 def open_stream(cookies: str, fid: str, rng=None):
     ua = UA_CANDIDATES[0]
     """返回 (response, used_ua)；依次尝试不同 UA 直到拿到 200/206。"""
-    url, signed = v115.download_link(cookies, fid, ua)
-    if not url:
-        raise RuntimeError("解析直链失败")
-    # 直链里的文件名可能是未转义的中文，http.client 只能用 latin-1 → 必须转义
-    if any(ord(ch) > 127 for ch in url):
-        url = urllib.parse.quote(url, safe=":/?&=%+-_.~@!,;()[]")
+    cache_key = _link_key("115:" + ua, cookies, fid)
     last = None
-    for ua in UA_CANDIDATES:
+    for attempt in range(2):
+        url, signed = _cached_link(cache_key, lambda: v115.download_link(cookies, fid, ua), refresh=bool(attempt))
+        if not url:
+            raise RuntimeError("解析直链失败")
+        if any(ord(ch) > 127 for ch in url):
+            url = urllib.parse.quote(url, safe=":/?&=%+-_.~@!,;()[]")
         try:
             hdr = {"Referer": "https://115.com/"}
             if rng:
@@ -39,29 +71,41 @@ def open_stream(cookies: str, fid: str, rng=None):
             last = f"HTTP {r.status}"
         except Exception as e:                      # noqa: BLE001
             last = str(e)[:80]
+            if not _retry_link(e):
+                break
     raise RuntimeError(f"取流失败: {last}")
 
 
 def open_stream_quark(cfg, fid, rng=None):
     """夸克：解析直链后用网盘 UA 转发"""
-    qk = cfg["storage"]["quark"]
+    import video_store
+    mid, file_id = fid.split("~", 1) if "~" in fid else (None, fid)
+    qk = video_store.quark_account(cfg, mid)
     tok = qk.get("access_token") or ""
     if not tok:
         raise RuntimeError("夸克未登录")
-    url = vquark.download_url(tok, qk.get("device_id") or "", fid)
-    if not url:
-        raise RuntimeError("夸克直链解析失败")
     ua = vquark.UA
     # 夸克 CDN 要求带 Cookie（缺了会 412 Precondition Failed）
-    hdr = {"User-Agent": ua, "Referer": "https://pan.quark.cn/",
-           "Cookie": f"x_pan_client_id=third_party_agent;x_pan_access_token={tok}"}
-    if rng:
-        hdr["Range"] = rng
-    rq = urllib.request.Request(url, headers=hdr)
-    r = urllib.request.urlopen(rq, timeout=40)
-    if r.status not in (200, 206):
-        raise RuntimeError(f"夸克取流 HTTP {r.status}")
-    return r, ua
+    device = qk.get("device_id") or ""
+    cache_key = _link_key("quark:" + device, tok, file_id)
+    for attempt in range(2):
+        result = _cached_link(cache_key, lambda: video_store.quark_url(cfg, fid), refresh=bool(attempt))
+        url, active_token, _ = result
+        if not url:
+            raise RuntimeError("夸克直链解析失败")
+        hdr = {"User-Agent": ua, "Referer": "https://pan.quark.cn/",
+               "Cookie": f"x_pan_client_id=third_party_agent;x_pan_access_token={active_token}"}
+        if rng:
+            hdr["Range"] = rng
+        try:
+            r = urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=40)
+            if r.status not in (200, 206):
+                r.close()
+                raise RuntimeError(f"夸克取流 HTTP {r.status}")
+            return r, ua
+        except Exception as e:
+            if attempt or not _retry_link(e):
+                raise
 
 
 def _jerr(handler, code, msg=""):
@@ -71,7 +115,8 @@ def _jerr(handler, code, msg=""):
         handler.send_header("Content-Type", "application/json; charset=utf-8")
         handler.send_header("Content-Length", str(len(body)))
         handler.end_headers()
-        handler.wfile.write(body)
+        if handler.command != "HEAD":
+            handler.wfile.write(body)
     except Exception:                               # noqa: BLE001
         pass
 
@@ -118,8 +163,9 @@ def handle_request(handler, path):
         handler.end_headers()
         if handler.command == "HEAD":
             return
+        read = getattr(r, "read1", r.read)
         while True:
-            b = r.read(CHUNK)
+            b = read(CHUNK)
             if not b:
                 break
             handler.wfile.write(b)

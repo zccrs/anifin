@@ -1,5 +1,6 @@
 """季度番剧库（新番点播的 年-季度 目录）：列出 / 新增（Bangumi 抓取占位）/ 删除"""
 import os, re, shutil, time, urllib.request
+from xml.sax.saxutils import escape
 
 import bgm
 
@@ -38,18 +39,18 @@ def _nfo(title, year, it):
         return (str(s or "").replace("]]>", "] ]>"))
     score = (it.get("rating") or {}).get("score")
     date = it.get("date") or ""
-    genres = "".join(f"  <genre>{g}</genre>\n" for g in (it.get("tags") or [])[:6] if isinstance(g, dict) and g.get("name")) if it.get("tags") else ""
+    genres = "".join(f"  <genre>{escape(str(g['name']))}</genre>\n" for g in (it.get("tags") or [])[:6] if isinstance(g, dict) and g.get("name"))
     lines = ['<?xml version="1.0" encoding="utf-8" standalone="yes"?>', "<tvshow>",
              f"  <plot><![CDATA[{es(it.get('summary') or '')}]]></plot>",
              f"  <outline><![CDATA[{es(it.get('summary') or '')}]]></outline>",
              "  <lockdata>false</lockdata>",
              f"  <dateadded>{time.strftime('%F %T')}</dateadded>",
-             f"  <title>{es(title)}</title>",
-             f"  <originaltitle>{es(it.get('name') or title)}</originaltitle>",
+             f"  <title>{escape(str(title))}</title>",
+             f"  <originaltitle>{escape(str(it.get('name') or title))}</originaltitle>",
              f"  <year>{year}</year>",
-             f"  <sorttitle>{es(title)}</sorttitle>",
-             f"  <premiered>{es(date)}</premiered>",
-             f"  <releasedate>{es(date)}</releasedate>"]
+             f"  <sorttitle>{escape(str(title))}</sorttitle>",
+             f"  <premiered>{escape(str(date))}</premiered>",
+             f"  <releasedate>{escape(str(date))}</releasedate>"]
     if genres:
         lines.append(genres.rstrip("\n"))
     if score:

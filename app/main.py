@@ -422,6 +422,8 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     _v = ""
                 return self._send(200, {"ok": True, "v": _v})
+            if path == "/api/startup":
+                return self._send(200, {"ok": True, **_STARTUP})
             if path == "/api/state":
                 cfg = C.load()
                 dom = os.environ.get("LAZYCAT_APP_DOMAIN", "")
@@ -433,6 +435,8 @@ class H(BaseHTTPRequestHandler):
                                         "jellyfin_admin_pass": ((cfg.get("jellyfin") or {}).get("admin_password") or "")
                                         if os.environ.get("CHASEANIME_JELLYFIN_HINT") else ""})
             if path == "/api/library":
+                if not _LAYOUT_READY.is_set():
+                    return self._send(200, {"ok": True, "works": [], "scanning": True})
                 cfg = C.load()
                 force = (q.get("force") or [""])[0] == "1"
                 works, scanning = library.merged(cfg.get("meta_dir") or "/data/user_meta", force=force)
@@ -922,6 +926,8 @@ class H(BaseHTTPRequestHandler):
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
                 patch = body.get("config") if isinstance(body.get("config"), dict) else body
                 patch = json.loads(json.dumps(patch))
+                if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
+                    return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
                 for protected in ("video_target", "tasks", "mounts", "acceleration"):
                     patch.pop(protected, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
@@ -1034,12 +1040,6 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": False, "error": "懒猫网盘是固定挂载"})
             if path == "/api/mount/add":
                 cfg = C.load()
-                if body.get("type") == "quark" and not body.get("access_token"):
-                    qk = (cfg.get("storage") or {}).get("quark") or {}
-                    body = dict(body)
-                    for k in ("access_token", "refresh_token", "device_id"):
-                        if qk.get(k):
-                            body[k] = qk[k]
                 r = M.add(cfg, body)
                 if not r.get("ok"):
                     return self._send(200, r)
@@ -1309,8 +1309,9 @@ class H(BaseHTTPRequestHandler):
                 threading.Thread(target=_copy_bg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True, "from": src, "to": dst})
             if path == "/api/notifications/test":
-                r = notify.push("测试通知", "这是一条来自 Anifin 的测试通知", kind="test")
-                return self._send(200, {"ok": True, "entry": r})
+                delivery = {}
+                r = notify.push("测试通知", "这是一条来自 Anifin 的测试通知", kind="test", delivery=delivery)
+                return self._send(200, {"ok": all(delivery.values()), "entry": r, "delivery": delivery})
             if path == "/api/season/add":
                 year = body.get("year")
                 season = body.get("season")
@@ -1554,6 +1555,8 @@ def _wait_jellyfin(url, timeout=300):
 
 
 _JF_SETUP_DONE = threading.Event()
+_LAYOUT_READY = threading.Event()
+_STARTUP = {"state": "initializing", "error": ""}
 
 
 def _find_jellyfin_base(hint, timeout=60):
@@ -1731,17 +1734,41 @@ def sync_builtin_meta_visible():
         library.invalidate()
         log(f"元数据目录布局就绪 user_meta={r.get('user_root')} builtin={r.get('builtin')} meta={r.get('meta_error') or 'ok'}")
         log(f"视频存储目录布局 {'未设置' if not vl.get('configured') else ('就绪' if vl.get('ok') else '失败')} root={vl.get('root') or '(未设置)'} cats={','.join(vl.get('categories') or [])}")
+        return bool(r.get("builtin", {}).get("ok") and not r.get("meta_error"))
     except Exception as e:                          # noqa: BLE001
         log(f"初始化元数据目录失败 {str(e)[:160]}")
+        return False
+
+
+def initialize_background():
+    # HTTP 服务先启动，元数据服务可能仍在复制内建数据。
+    needs_refresh = not os.path.isfile(os.path.join(ML.META_ROOT, ".seeded"))
+    while not sync_builtin_meta_visible():
+        _STARTUP.update(state="retrying", error="元数据准备失败，正在重试")
+        time.sleep(10)
+    _STARTUP.update(state="ready", error="")
+    _LAYOUT_READY.set()
+    threading.Thread(target=engine.repair_stream_urls, args=(C.load(),), daemon=True).start()
+    threading.Thread(target=engine_loop, daemon=True).start()
+    jelly_autosetup()
+    if needs_refresh:
+        jf = C.load().get("jellyfin") or {}
+        if jf.get("url") and jf.get("api_key"):
+            for attempt in range(5):
+                try:
+                    jelly.refresh_all(jf["url"], jf["api_key"])
+                    log("元数据准备完成，已通知 Jellyfin 刷新媒体库")
+                    break
+                except Exception as e:
+                    log(f"元数据就绪后刷新 Jellyfin 失败: {str(e)[:100]}")
+                    time.sleep(5)
 
 def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
-    sync_builtin_meta_visible()
-    threading.Thread(target=engine.repair_stream_urls, args=(C.load(),), daemon=True).start()
-    threading.Thread(target=jelly_autosetup, daemon=True).start()
-    threading.Thread(target=engine_loop, daemon=True).start()
+    server = ThreadingHTTPServer(("0.0.0.0", port), H)
     log(f"anifin 启动 → http://0.0.0.0:{port}")
-    ThreadingHTTPServer(("0.0.0.0", port), H).serve_forever()
+    threading.Thread(target=initialize_background, daemon=True).start()
+    server.serve_forever()
 
 
 if __name__ == "__main__":

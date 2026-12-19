@@ -11,6 +11,7 @@ DEFAULTS = {
     "video_dir": "",                   # 视频存储目录：无默认值，必须由用户设置（取决于用户加的网盘挂载）
     "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},
     "public_base": "",                  # 对播放器可见的本服务地址，如 http://192.168.1.10:8787
+    "stream_mode": "proxy",             # proxy 或 direct；直连不可用时自动回退代理
     "storage": {
         "115": {"enabled": False, "cookies": ""},
         "quark": {"enabled": False, "access_token": "", "refresh_token": "",

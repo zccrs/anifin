@@ -1,5 +1,6 @@
 """单部作品元数据刷新（Bangumi）：重写 tvshow.nfo + 更新海报"""
 import os, re, time, urllib.request
+from xml.sax.saxutils import escape
 
 import bgm
 
@@ -17,7 +18,14 @@ def parse_work_dir(dirname):
 
 
 def match(title, year=""):
-    its = bgm.search(title, limit=8)
+    for attempt in range(3):
+        try:
+            its = bgm.search(title, limit=8)
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(attempt + 1)
     n1 = _norm(title)
     best, bs = None, 0
     for it in its:
@@ -93,12 +101,12 @@ def refresh_work(meta_dir, work_dir_rel, log=print):
              f"  <plot><![CDATA[{_cdata(plot)}]]></plot>",
              f"  <outline><![CDATA[{_cdata(plot)}]]></outline>",
              "  <lockdata>false</lockdata>",
-             f"  <title>{title}</title>",
-             f"  <originaltitle>{orig}</originaltitle>",
-             f"  <year>{year}</year>",
-             f"  <sorttitle>{title}</sorttitle>",
-             f"  <premiered>{air}</premiered>",
-             f"  <releasedate>{air}</releasedate>"]
+             f"  <title>{escape(str(title))}</title>",
+             f"  <originaltitle>{escape(str(orig))}</originaltitle>",
+             f"  <year>{escape(str(year))}</year>",
+             f"  <sorttitle>{escape(str(title))}</sorttitle>",
+             f"  <premiered>{escape(str(air))}</premiered>",
+             f"  <releasedate>{escape(str(air))}</releasedate>"]
     if score:
         lines.append(f"  <rating>{score}</rating>")
     if tmdbid:
@@ -110,7 +118,8 @@ def refresh_work(meta_dir, work_dir_rel, log=print):
     lines.append(f"  <dateadded>{time.strftime('%F %T')}</dateadded>")
     lines.append("</tvshow>")
     try:
-        open(nfo_path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+        with open(nfo_path, "w", encoding="utf-8") as nfo_file:
+            nfo_file.write("\n".join(lines) + "\n")
     except Exception as e:                      # noqa: BLE001
         return "fail", f"写 nfo 失败: {str(e)[:50]}"
 

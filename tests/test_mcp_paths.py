@@ -1,0 +1,54 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import config as C
+import follow_ops
+import mcp
+
+
+class McpPathsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg = patch.object(C, "CFG_PATH", self.tmp.name + "/config.json")
+        self.cfg.start()
+        C.load()
+
+    def tearDown(self):
+        self.cfg.stop()
+        self.tmp.cleanup()
+
+    def rpc(self, method, params=None):
+        return mcp.handle({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+
+    def test_protocol_and_unknown_tools(self):
+        self.assertIn("protocolVersion", self.rpc("initialize")["result"])
+        listed = self.rpc("tools/list")["result"]["tools"]
+        self.assertEqual({t["name"] for t in listed}, set(mcp.DISPATCH))
+        self.assertIn("result", self.rpc("ping"))
+        self.assertEqual(self.rpc("missing")["error"]["code"], -32601)
+        self.assertTrue(self.rpc("tools/call", {"name": "missing"})["result"]["isError"])
+        self.assertIsNone(self.rpc("notifications/initialized"))
+
+    def test_follow_uses_same_copy_workflow_as_ui(self):
+        with patch.object(follow_ops, "start_follow", return_value={"ok": False, "error": "冲突"}):
+            self.assertFalse(mcp.t_follow_start({"id": "work"})["ok"])
+        self.assertEqual(C.load()["follow"], [])
+        with patch.object(follow_ops, "start_follow", return_value={"ok": True}) as start:
+            self.assertTrue(mcp.t_follow_start({"id": "work", "name": "作品", "channels": ["dmhy"]})["ok"])
+            start.assert_called_once()
+        self.assertEqual(C.load()["follow"][0]["channels"], ["dmhy"])
+        self.assertTrue(mcp.t_follow_remove({"id": "work"})["ok"])
+
+    def test_masked_settings_preserve_credentials(self):
+        C.patch({"tmdb": {"api_key": "secret"}})
+        self.assertTrue(mcp.t_settings_set({"patch": {"tmdb": {"api_key": "***已配置***"}}})["ok"])
+        self.assertEqual(C.load()["tmdb"]["api_key"], "secret")
+        self.assertFalse(mcp.t_settings_set({"mounts": []})["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

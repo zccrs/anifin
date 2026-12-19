@@ -83,7 +83,7 @@ def _send_external(nt, title, body, kind):
     return results
 
 
-def push(title, body="", kind="download", extra=None):
+def push(title, body="", kind="download", extra=None, delivery=None):
     entry = {"id": int(time.time() * 1000), "ts": int(time.time()),
              "title": title, "body": body, "kind": kind, "read": False}
     if extra:
@@ -95,9 +95,12 @@ def push(title, body="", kind="download", extra=None):
     except Exception:
         pass
     try:
-        _send_external(C.load().get("notify") or {}, title, body, kind)
+        results = _send_external(C.load().get("notify") or {}, title, body, kind)
+        if delivery is not None:
+            delivery.update({str(k): v is True for k, v in results.items()})
     except Exception:
-        pass
+        if delivery is not None:
+            delivery["external"] = False
     return entry
 
 

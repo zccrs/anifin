@@ -72,6 +72,10 @@ flowchart TD
 - 内置媒体服务自动建库，设置中可管理媒体用户和扫描片头片尾。
 - 小龙猫可通过 MCP 和技能连接 Anifin，辅助搜索、选源和质检。连接配置位于设置页。
 
+## 播放流模式
+
+设置中可选择代理或直连，默认使用代理。代理模式由 Anifin 转发视频并支持 Range 请求。直连模式根据当前 Jellyfin 用户和作品的挂载账号获取网盘链接，通过 HTTP 301 跳转。获取链接或服务端探测失败时会回退代理。部分网盘链接受客户端 IP、请求头和有效期限制，跳转后客户端遇到的错误无法由服务端自动重试，此时可切换代理模式。
+
 ## 视频存储目录和懒猫下载器
 
 - 需要微服系统 1.5.2 或更新版本，并允许文稿访问和应用间用户委托。系统 1.7 起需要管理员显式授权兼容文稿目录。
@@ -108,7 +112,7 @@ python3 build_lpk.py --embed
 lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 ```
 
-默认 `build_lpk.py` 内嵌**代码镜像**（不含元数据，约 100MB），同时在 manifest 中声明远程 `meta` 服务（`registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23`）提供内置元数据；应用启动会等待元数据写入共享卷。LPK 不内嵌 1.7GB 元数据，也无需从网上拉取代码镜像。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像（调试用）；测试使用 `docker build --target with-meta`。元数据由独立的 [anifin-meta](https://github.com/zccrs/anifin-meta) 子模块管理，版本标签见其 `v1.0.0`。首次安装需要下载内嵌 Jellyfin 镜像，启动与扫描可能需要较长时间。测试真实下载、网盘登录和外部通知需要用户自己的账号或服务。
+默认 `build_lpk.py` 内嵌**代码镜像**（不含元数据，约 100MB），同时在 manifest 中声明远程 `meta` 服务（`registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23`）提供内置元数据；应用启动后立即监听 HTTP，后台初始化元数据并刷新媒体库。LPK 不内嵌 1.7GB 元数据，也无需从网上拉取代码镜像。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像（调试用）；测试使用 `docker build --target with-meta`。元数据由独立的 [anifin-meta](https://github.com/zccrs/anifin-meta) 子模块管理，版本标签见其 `v1.0.0`。首次安装需要下载内嵌 Jellyfin 镜像，启动与扫描可能需要较长时间。测试真实下载、网盘登录和外部通知需要用户自己的账号或服务。
 
 ## 排查
 

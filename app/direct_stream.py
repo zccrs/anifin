@@ -1,0 +1,140 @@
+"""可选 Jellyfin 直连。仅为已验证有播放权限的用户处理原始流请求。"""
+import ipaddress
+import os
+import re
+import urllib.parse
+import urllib.request
+
+import config as C
+import jelly
+import v115
+import video_store
+
+
+def _token(headers, query):
+    auth = headers.get("Authorization", "")
+    m = re.search(r'\bToken\s*=\s*"([^"]+)"', auth, re.I)
+    return (m.group(1) if m else "") or headers.get("X-Emby-Token", "") or headers.get("X-MediaBrowser-Token", "") or (query.get("api_key") or [""])[0]
+
+
+def _https_public(url):
+    try:
+        if not isinstance(url, str) or len(url) > 8192 or any(ord(c) < 32 or ord(c) == 127 for c in url):
+            return False
+        u = urllib.parse.urlsplit(url)
+        if u.scheme != "https" or not u.hostname or u.username or u.password:
+            return False
+        host = u.hostname.lower()
+        if host == "localhost" or host.endswith((".local", ".lzcapp", ".lzcx")):
+            return False
+        try:
+            return ipaddress.ip_address(host).is_global
+        except ValueError:
+            return "." in host
+    except ValueError:
+        return False
+
+
+def _source_file(cfg, item_path):
+    # 只读取应用共享卷内用户元数据目录中的 STRM。
+    if not isinstance(item_path, str) or not item_path.startswith("/media/anif/"):
+        return ""
+    path = os.path.realpath("/data/" + item_path[len("/media/anif/"):])
+    root = os.path.realpath(cfg.get("meta_dir") or "/data/user_meta")
+    if not path.startswith(root + os.sep) or not path.lower().endswith(".strm"):
+        return ""
+    with open(path, encoding="utf-8") as f:
+        value = f.read(8193).strip()
+    return value if len(value) <= 8192 and "\n" not in value else ""
+
+
+def _resolve(cfg, source, ua):
+    u = urllib.parse.urlsplit(source)
+    allowed = {urllib.parse.urlsplit((cfg.get("public_base") or "").rstrip("/")).netloc,
+               "anifin.cloud.lazycat.app.anifin.lzcapp:8787"}
+    if u.netloc not in allowed or u.scheme not in ("http", "https") or u.query or u.fragment:
+        return ""
+    parts = u.path.split("/")
+    if len(parts) < 4 or parts[1] != "v":
+        return ""
+    provider, fid = parts[2], parts[3]
+    if not re.fullmatch(r"[A-Za-z0-9_~-]+", fid):
+        return ""
+    if provider == "115":
+        if "~" in fid:
+            mid, fid = fid.split("~", 1)
+            cookies = video_store.cookies(cfg, mid)
+        else:
+            cookies = cfg["storage"]["115"].get("cookies") or ""
+        if not cookies:
+            return ""
+        return v115.download_link(cookies, fid, ua)[0] or ""
+    if provider == "quark":
+        return video_store.quark_url(cfg, fid)[0] or ""
+    return ""
+
+
+def redirect_target(handler, cfg=None):
+    """返回可用直链或空串。任何鉴权、解析或直连失败均走原 Jellyfin 流程。"""
+    if handler.command not in ("GET", "HEAD"):
+        return ""
+    route = urllib.parse.urlsplit(handler.path)
+    match = re.fullmatch(r"(?:/jellyfin)?/Videos/([0-9a-fA-F]{32}|[0-9a-fA-F-]{36})/stream(?:\.[A-Za-z0-9]+)?", route.path, re.I)
+    query = {k.lower(): v for k, v in urllib.parse.parse_qs(route.query).items()}
+    if not match or (query.get("static") or [""])[0].lower() != "true":
+        return ""
+    cfg = cfg or C.load()
+    if cfg.get("stream_mode") != "direct":
+        return ""
+    # 选择字幕、音轨或指定转码参数时交给 Jellyfin。
+    if any(k in query for k in ("audiostreamindex", "subtitlestreamindex", "videocodec", "audiocodec", "maxstreamingbitrate", "transcodingcontainer")):
+        return ""
+    token = _token(handler.headers, query)
+    if not token:
+        return ""
+    base = ((cfg.get("jellyfin") or {}).get("url") or "").rstrip("/")
+    if not base:
+        return ""
+    try:
+        # 使用请求者自己的令牌校验用户及媒体播放权限。
+        _, user = jelly._req(base + "/Users/Me", token, timeout=8)
+        uid = user.get("Id")
+        policy = user.get("Policy") or {}
+        if not uid or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
+            return ""
+        item_id = match.group(1)
+        _, info = jelly._req(base + "/Items/" + item_id + "/PlaybackInfo?UserId=" + uid,
+                             token, method="POST", body={"UserId": uid, "IsPlayback": True}, timeout=12)
+        sources = (info or {}).get("MediaSources") or []
+        selected = (query.get("mediasourceid") or [""])[0]
+        if len(sources) != 1 or (selected and str(sources[0].get("Id", "")).lower() != selected.lower()):
+            return ""
+        if not any(s.get("SupportsDirectPlay") or s.get("SupportsDirectStream") for s in sources):
+            return ""
+        _, item = jelly._req(base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path", token, timeout=8)
+        source = _source_file(cfg, (item or {}).get("Path"))
+        ua = handler.headers.get("User-Agent") or ""
+        if not source or not ua:
+            return ""
+        url = _resolve(cfg, source, ua)
+        if not _https_public(url):
+            return ""
+        # 重定向后的客户端无法携带网盘 Cookie，先验证无凭据的分段请求。
+        request = urllib.request.Request(url, headers={"User-Agent": ua, "Range": "bytes=0-0"})
+        with urllib.request.urlopen(request, timeout=8) as response:
+            if response.status not in (200, 206) or not _https_public(response.geturl()):
+                return ""
+            if not response.read(1):
+                return ""
+        return url
+    except Exception:
+        return ""
+
+
+def send_redirect(handler, url):
+    handler.send_response(301)
+    handler.send_header("Location", url)
+    handler.send_header("Cache-Control", "private, no-store")
+    handler.send_header("Vary", "Authorization, User-Agent, X-Emby-Token")
+    handler.send_header("Content-Length", "0")
+    handler.end_headers()

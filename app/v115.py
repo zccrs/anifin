@@ -90,9 +90,10 @@ DL_UA = "curl/8.5.0"   # ⚠️ 直链带 f=1：取流 UA 必须与请求直链�
 def download_link(cookies: str, fid: str, ua: str = DL_UA):
     """Keep the per-link headers supplied by 115 together with the URL."""
     c = client(cookies)
-    for app in ("web", "android"):
+    for app in ("web", "open", "android"):
         try:
-            link = c.download_url(fid, app=app, user_agent=ua)
+            link = (c.download_url_open(fid, user_agent=ua) if app == "open"
+                    else c.download_url(fid, app=app, user_agent=ua))
             url = str(link) if isinstance(link, str) else link.get("url")
             if url:
                 headers = link["headers"] if type(link) is not str else {}

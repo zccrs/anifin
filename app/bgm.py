@@ -17,6 +17,10 @@ _OPENER = urllib.request.build_opener(_proxy_handler())
 
 def _req(path, data=None, method="GET", timeout=30):
     hdr = {"User-Agent": UA, "Accept": "application/json"}
+    import config as C
+    token = ((C.load().get("bangumi") or {}).get("token") or "").strip()
+    if token:
+        hdr["Authorization"] = "Bearer " + token
     if data is not None:
         hdr["Content-Type"] = "application/json"
         data = json.dumps(data).encode()
