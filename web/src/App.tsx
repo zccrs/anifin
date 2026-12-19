@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { GlassButton, GlassTabs, GlassCard, GlassSlideToConfirm } from './components/liquid-glass'
-import { GlassSelect } from './components/liquid-glass/glass-select'
-import { GlassInput } from './components/liquid-glass/glass-input'
+import { GlassTabs, GlassCard, GlassSlideToConfirm } from './components/liquid-glass'
 import {
   GlassDialog, GlassDialogContent, GlassDialogTitle, GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
 } from './components/liquid-glass/glass-dialog'
@@ -136,44 +134,90 @@ function TreeNode({ mid, name, path, tag }: Any) {
 
 const fieldCls =
   'h-11 w-full min-w-0 rounded-[14px] border border-[color:var(--hairline)] bg-[#f5f5f7] px-3.5 text-[15px] text-[#1d1d1f] outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] dark:bg-white/[0.06] dark:text-[#e8ecf5] '
-const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => (
-  <div className={'flex min-w-0 flex-col gap-1 ' + className}>
-    {label ? <div className="text-xs font-medium opacity-80">{label}</div> : null}
-    <select className={fieldCls} value={value ?? ''} onChange={(e: Any) => onValueChange(e.target.value)}>
-      {(options || []).map((o: Any) => <option key={o.value} value={o.value}>{o.label}</option>)}
-    </select>
-  </div>
-)
-const Inp = ({ value, onValueChange, placeholder, className = '', clearable = true, ...rest }: Any) => (
-  <GlassInput
-    material="tinted"
-    size="md"
-    className={'!h-11 !w-full bg-[#f5f5f7] dark:bg-white/[0.06] ' + className}
-    inputClassName="text-[#1d1d1f] dark:text-[#e8ecf5]"
+const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => {
+  const [open, setOpen] = useState(false)
+  const opts = options || []
+  const cur = opts.find((o: Any) => o.value === value) || opts[0]
+  return (
+    <div className={'relative flex min-w-0 flex-col gap-1 ' + className}>
+      {label ? <div className="text-xs font-medium opacity-80">{label}</div> : null}
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={fieldCls + ' flex items-center justify-between gap-2 text-left transition-[transform,border-color] duration-150 active:scale-[0.99]'}
+      >
+        <span className="truncate">{cur ? cur.label : ''}</span>
+        <svg viewBox="0 0 24 24" className={'size-4 shrink-0 opacity-60 transition-transform duration-200 ' + (open ? 'rotate-180' : '')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div role="listbox" className="sel-pop absolute inset-x-0 top-full z-50 mt-1 max-h-64 overflow-auto rounded-[14px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_10px_28px_rgba(0,0,0,.16)]">
+            {opts.map((o: Any) => (
+              <button
+                key={o.value}
+                type="button"
+                role="option"
+                aria-selected={o.value === value}
+                className={'block w-full truncate rounded-[10px] px-3 py-2 text-left text-sm transition-colors ' + (o.value === value ? 'bg-black/[0.06] font-semibold dark:bg-white/[0.1]' : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.06]')}
+                onClick={() => { setOpen(false); if (o.value !== value) onValueChange && onValueChange(o.value) }}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
+const Inp = ({ value, onValueChange, placeholder, className = '', clearable, ...rest }: Any) => (
+  <input
+    className={fieldCls + ' transition-[transform,border-color] duration-150 active:scale-[0.995] ' + className}
     placeholder={placeholder || ''}
     value={value ?? ''}
-    onValueChange={(v: Any) => { if (onValueChange) onValueChange(v) }}
-    clearable={clearable !== false}
-    {...rest}
+    onChange={(e: Any) => (onValueChange ? onValueChange(e.target.value) : rest.onChange && rest.onChange(e))}
   />
 )
 
 const Btn = ({ size = 'md', material, className = '', children, ...rest }: Any) => (
-  <GlassButton
-    material="tinted"
-    size={size === 'sm' ? 'sm' : 'md'}
+  <button
+    type="button"
     className={
       (material === 'tinted'
-        ? 'bg-[var(--accent)] text-white '
-        : 'bg-black/[0.06] text-[color:var(--fg)] dark:bg-white/[0.09] ') +
-      (size === 'sm' ? '!h-10 !px-3.5 !text-xs ' : '!h-11 !px-4 !text-sm ') +
-      'shrink-0 gap-1.5 font-semibold disabled:opacity-40 ' +
+        ? 'bg-[var(--accent)] text-white hover:brightness-105 '
+        : 'bg-black/[0.05] text-[color:var(--fg)] hover:bg-black/[0.08] dark:bg-white/[0.08] dark:hover:bg-white/[0.12] ') +
+      (size === 'sm' ? 'h-10 px-3.5 text-xs ' : 'h-11 px-4 text-sm ') +
+      'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-semibold transition-[transform,background-color,filter] duration-150 active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 disabled:opacity-40 ' +
       className
     }
     {...rest}
   >
     {children}
-  </GlassButton>
+  </button>
+)
+
+const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={!!checked}
+    disabled={disabled}
+    onClick={() => onChange && onChange(!checked)}
+    className="inline-flex min-h-11 items-center gap-3 text-left disabled:opacity-40"
+  >
+    {label && labelSide === 'left' ? <span className="text-sm font-medium">{label}</span> : null}
+    <span className={'relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200 ' + (checked ? 'bg-[var(--accent)]' : 'bg-black/15 dark:bg-white/20')}>
+      <span
+        className="absolute left-0.5 top-0.5 size-6 rounded-full bg-white transition-transform duration-300"
+        style={{ transform: checked ? 'translateX(20px)' : 'translateX(0)', transitionTimingFunction: 'cubic-bezier(.34,1.56,.64,1)' }}
+      />
+    </span>
+    {label && labelSide === 'right' ? <span className="text-sm font-medium">{label}</span> : null}
+  </button>
 )
 
 export default function App() {
@@ -1417,8 +1461,8 @@ function Settings(p: Any) {
               <button className="ml-auto text-xs font-medium text-[var(--accent)]" onClick={() => setConnectDlg(true)}>复制连接说明</button>
             </div>
             <div className="mt-4 flex flex-col gap-3">
-              <Switch label="追番时由小龙猫挑选最佳视频资源" labelSide="left" checked={!!f.asst_pick} onChange={(v: boolean) => set('asst_pick', v as Any)} />
-              <Switch label="下载完成后由小龙猫检查并汇报" labelSide="left" checked={!!f.asst_verify} onChange={(v: boolean) => set('asst_verify', v as Any)} />
+              <Toggle label="追番时由小龙猫挑选最佳视频资源" labelSide="left" checked={!!f.asst_pick} onChange={(v: boolean) => set('asst_pick', v as Any)} />
+              <Toggle label="下载完成后由小龙猫检查并汇报" labelSide="left" checked={!!f.asst_verify} onChange={(v: boolean) => set('asst_verify', v as Any)} />
             </div>
             <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
               <Row label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
@@ -1427,9 +1471,15 @@ function Settings(p: Any) {
         )}
       </Panel>
 
-      <div className="sticky bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-10 flex items-center gap-3 rounded-full border border-[color:var(--hairline)] bg-[color:var(--ground)]/85 px-3 py-2 backdrop-blur-xl">
+      <div className="sticky bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-10 flex items-center gap-3 rounded-full border border-[color:var(--hairline)] bg-[color:var(--ground)]/85 px-3 py-2 backdrop-blur-xl md:hidden">
         <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
         <span className="text-xs text-[color:var(--text-3)]">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
+      </div>
+      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 hidden items-center justify-end px-3 md:flex" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
+        <div className="pointer-events-auto flex h-[60px] items-center gap-2 rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/90 px-3 backdrop-blur-xl">
+          <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
+          <span className="hidden text-xs text-[color:var(--text-3)] xl:inline">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
+        </div>
       </div>
 
       <GlassDialog open={connectDlg} onOpenChange={setConnectDlg}>
