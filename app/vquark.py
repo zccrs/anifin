@@ -271,6 +271,8 @@ def _tv_call(fn, token, device_id=""):
 
 
 def _tv_list_dir_raw(token, device_id, parent_fid="0", page=1, page_size=100):
+    page_size = min(100, max(1, int(page_size)))
+    page = max(1, int(page))
     d = _req("/file", params={"method": "list", "parent_fid": parent_fid, "order_by": "3",
                               "desc": "1", "category": "", "source": "", "ex_source": "",
                               "list_all": "0", "page_size": str(page_size),
@@ -301,6 +303,8 @@ def _tv_download_url(token, device_id, fid):
 
 
 def list_dir(token, device_id="", parent_fid="0", page=1, page_size=100):   # noqa: F811
+    page_size = min(100, max(1, int(page_size)))
+    page = max(1, int(page))
     pf = str(parent_fid or "0")
     body = {"parent_fid": pf, "size": int(min(max(page_size, 1), 100))}
     # 应用二维码登录拿到的是 TV 端 token，优先走 TV 接口 & TV refresh；官方开放接口仅作兜底

@@ -70,10 +70,18 @@ def list_children(m, path=None):
         return [{"name": x.get("n"), "id": str(x.get("cid")),
                  "has_children": True} for x in items if x.get("cid") and not x.get("fid")]
     if t == "quark":
-        r = vquark.list_dir(m.get("access_token", ""), m.get("device_id", ""), str(p),
-                            page_size=200)
-        return [{"name": f.get("filename"), "id": str(f.get("fid"))}
-                for f in r.get("files", []) if f.get("isdir") == 1]
+        items = []
+        page = 1
+        while True:
+            r = vquark.list_dir(m.get("access_token", ""), m.get("device_id", ""), str(p),
+                                page=page, page_size=100)
+            files = r.get("files") or []
+            items.extend({"name": f.get("filename"), "id": str(f.get("fid"))}
+                         for f in files if f.get("isdir") == 1)
+            if len(files) < 100 or page * 100 >= int(r.get("total") or 0):
+                break
+            page += 1
+        return items
     raise RuntimeError("未知类型")
 
 

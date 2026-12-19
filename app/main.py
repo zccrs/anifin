@@ -704,7 +704,7 @@ class H(BaseHTTPRequestHandler):
                 fid = (q.get("fid") or ["0"])[0]
                 try:
                     r = vquark.list_dir(qk["access_token"], qk.get("device_id") or "", fid,
-                                        page=1, page_size=200)
+                                        page=1, page_size=100)
                     dirs = [{"name": f.get("filename"), "id": str(f.get("fid"))}
                             for f in r["files"] if f.get("isdir") == 1]
                     return self._send(200, {"ok": True, "dirs": dirs})

@@ -155,3 +155,16 @@ class StorageSettingsTest(unittest.TestCase):
             store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/夸克")
         with self.assertRaises(ValueError):
             store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/115网盘/../电影")
+
+    def test_quark_page_size_and_pagination(self):
+        import vquark, mounts
+        with patch.object(vquark, "_req", return_value={"data":{"files":[]}}) as req:
+            vquark._tv_list_dir_raw("token", "device", page_size=200)
+            self.assertEqual(req.call_args.kwargs["params"]["page_size"], "100")
+            vquark._tv_list_dir_raw("token", "device", page_size=0)
+            self.assertEqual(req.call_args.kwargs["params"]["page_size"], "1")
+        first = [{"filename":str(i),"fid":str(i),"isdir":1} for i in range(100)]
+        with patch.object(mounts.C, "load", return_value={}), patch.object(mounts.vquark, "list_dir", side_effect=[
+            {"files":first,"total":101},{"files":[{"filename":"末页","fid":"101","isdir":1}],"total":101}
+        ]):
+            self.assertEqual(len(mounts.list_children({"type":"quark","access_token":"test"})), 101)
