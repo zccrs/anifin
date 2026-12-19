@@ -640,16 +640,13 @@ export default function App() {
 
         {page === 'detail' && cur && (
           <div className="flex flex-col gap-3">
-          <div>
-            <Btn size="sm" onClick={() => goPage('home')}>← 媒体库</Btn>
-          </div>
-          <div className="grid gap-4 md:grid-cols-[220px_1fr]">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
             <Panel className="mx-auto w-[168px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
               <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
                 {cur.has_poster ? <img src={posterUrl(cur)} alt={cur.title || ''} className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-3xl font-bold opacity-50">{(cur.title || '?').slice(0, 1)}</div>}
               </div>
             </Panel>
-            <div className="flex flex-col gap-3">
+            <div className="flex min-w-0 flex-col gap-3">
               <Panel className="p-4">
                 <h1 className="text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{cur.title}</h1>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
@@ -872,7 +869,7 @@ export default function App() {
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
                 placeholder="搜索全部番剧（不受季度限制）"
-                className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[color:var(--text-3)]"
+                className="min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-[color:var(--text-3)]"
                 style={{ color: 'inherit' }}
               />
               {searchQ && <button aria-label="清空搜索" className="shrink-0 rounded-full px-2 py-1 text-xs text-[color:var(--text-3)]" onClick={() => setSearchQ('')}>清空</button>}

@@ -126,3 +126,9 @@ html[data-theme="dark"] .dockglass {
   border: 0.5px solid rgba(255, 255, 255, 0.20);
   box-shadow: 0 16px 42px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
+
+
+/* 移动端输入控件统一 16px，避免 iOS Safari 聚焦时自动放大页面 */
+@media (max-width: 767px) {
+  input, select, textarea { font-size: 16px !important; }
+}
