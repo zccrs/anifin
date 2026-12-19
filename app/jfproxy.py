@@ -1,6 +1,7 @@
 """把 /jellyfin/* 反代到内嵌 Jellyfin（支持流式响应与 WebSocket）"""
 import http.client
 import os
+import re
 import socket
 import threading
 import urllib.parse
@@ -17,8 +18,30 @@ def upstream():
     return (u.hostname, u.port or (443 if u.scheme == "https" else 80))
 
 
+def _jf_base():
+    """读取内嵌 Jellyfin 实际 BaseUrl（兼容空 base 与 /jellyfin 两种持久化卷）"""
+    for fp in ("/jellyfin-config/config/network.xml", "/lzcapp/var/jellyfin-config/config/network.xml"):
+        try:
+            with open(fp, encoding="utf-8", errors="replace") as f:
+                m = re.search(r"<BaseUrl>(.*?)</BaseUrl>", f.read())
+            if m:
+                return (m.group(1) or "").strip().rstrip("/")
+            return ""
+        except Exception:
+            continue
+    return ""
+
+
 def fwd_path(p):
-    """内嵌 Jellyfin 已设 BaseUrl=/jellyfin，请求路径原样转发即可"""
+    """浏览器/应用统一请求 /jellyfin/...：若 JF BaseUrl 为空则剥掉前缀；若已设 /jellyfin 则原样转发"""
+    base = _jf_base()
+    if base:
+        if p.startswith(base + "/") or p == base:
+            return p
+        return base + (p if p.startswith("/") else "/" + p)
+    if p.startswith("/jellyfin"):
+        out = p[len("/jellyfin"):]
+        return out if out.startswith("/") else ("/" + out if out else "/")
     return p
 
 

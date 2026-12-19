@@ -1011,13 +1011,13 @@ export default function App() {
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <div className="dockglass relative flex items-center justify-center rounded-full p-1.5" onClickCapture={(e: Any) => { if (page === 'detail' && /首页/.test(String((e.target as Any)?.innerText || (e.target as Any)?.textContent || ''))) { e.stopPropagation(); goPage('home') } }}>
+        <div className="dockglass relative flex items-center justify-center rounded-full p-1.5" onClickCapture={(e: Any) => { if (page !== 'detail') return; const t = e.target as Any; const box = (t && t.closest && (t.closest('[role=radio],button,[role=tab],label') || t)) as Any; const txt = String((box && (box.innerText || box.textContent)) || ''); if (/首页/.test(txt)) { e.stopPropagation(); goPage('home'); setTimeout(() => goPage('home'), 0) } }}>
           <GlassTabs
             aria-label="主导航"
             size="lg"
             className="!bg-transparent max-w-full [&_[role=radio]]:!h-11 [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-6"
             highlightClassName="bg-white/90 dark:bg-white/[0.18]"
-            value={(page === 'detail' ? 'home' : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
+            value={(page === 'detail' ? '__detail' : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
             onValueChange={(v) => goPage(v)}
             options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
           />

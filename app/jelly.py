@@ -1,5 +1,5 @@
 """Jellyfin 极简客户端：连通性测试 / 全库刷新 / 按名刷新"""
-import json, os, urllib.parse, urllib.request
+import json, os, time, urllib.error, urllib.parse, urllib.request
 
 
 def _req(url, token, method="GET", body=None, timeout=40):
@@ -160,16 +160,67 @@ def _post(url, body=None):
 
 def setup_wizard(url, ui_culture="zh-CN", country="CN", language="zh",
                  admin_name="anifin", admin_password=""):
-    """走完 Jellyfin 首次启动向导：配置语言地区 → 建管理员 → 完成"""
+    """走完 Jellyfin 首次启动向导：配置语言地区 → 建管理员 → 完成（404 时短重试，避免服务刚启动时序问题）"""
+    import time as _t
+    import urllib.error as _ue
     base = url.rstrip("/")
-    c1, _ = _post(base + "/Startup/Configuration",
-                  {"UICulture": ui_culture, "MetadataCountryCode": country,
-                   "PreferredMetadataLanguage": language})
-    c2, u = _post(base + "/Startup/User", {"Name": admin_name, "Password": admin_password})
-    c3, _ = _post(base + "/Startup/Complete")
-    return {"ok": all(c in (200, 204) for c in (c1, c2, c3)),
-            "codes": [c1, c2, c3],
-            "user": (u or {}).get("Name") if isinstance(u, dict) else None}
+    steps = [("Configuration", "/Startup/Configuration",
+              {"UICulture": ui_culture, "MetadataCountryCode": country,
+               "PreferredMetadataLanguage": language}),
+             ("User", "/Startup/User", {"Name": admin_name, "Password": admin_password}),
+             ("Complete", "/Startup/Complete", {})]
+    codes = []
+    user = None
+    for name, path, body in steps:
+        last = ""
+        max_try = 3 if name == "User" else 30
+        for attempt in range(max_try):
+            try:
+                c, r = _post(base + path, body)
+            except _ue.HTTPError as e:
+                last = f"HTTP {e.code} {e.reason}"
+                if e.code == 404 and attempt < max_try - 1:
+                    _t.sleep(1.0)
+                    continue
+                if name == "User" and e.code == 403:
+                    # 用户已经建好（重复初始化），继续 Complete
+                    codes.append(200)
+                    break
+                raise RuntimeError(f"Startup/{name} 失败 {last}")
+            if c in (200, 204):
+                codes.append(c)
+                if name == "User" and isinstance(r, dict):
+                    user = r.get("Name")
+                break
+            last = f"HTTP {c}"
+            if c == 404 and attempt < max_try - 1:
+                _t.sleep(1.0)
+                continue
+            if name == "User" and c == 403:
+                codes.append(200)
+                break
+            raise RuntimeError(f"Startup/{name} 失败 {last}")
+        else:
+            raise RuntimeError(f"Startup/{name} 失败 {last}")
+    return {"ok": len(codes) == 3, "codes": codes, "user": user}
+
+
+def complete_wizard(url):
+    base = url.rstrip("/")
+    for attempt in range(20):
+        try:
+            c, _ = _post(base + "/Startup/Complete", {})
+            if c in (200, 204):
+                return {"ok": True, "code": c}
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and attempt < 19:
+                time.sleep(1.0)
+                continue
+            return {"ok": False, "code": e.code}
+        except Exception as e:                      # noqa: BLE001
+            return {"ok": False, "error": str(e)[:100]}
+        time.sleep(1.0)
+    return {"ok": False, "code": 404}
 
 
 def book_library(url, token, name, path, collection_type="tvshows"):
@@ -193,6 +244,68 @@ def book_library(url, token, name, path, collection_type="tvshows"):
     q = urllib.parse.urlencode(pairs)
     c, _ = _req(base + "/Library/VirtualFolders?" + q, token, method="POST", body={})
     return {"ok": c in (200, 204), "code": c, "paths": len(paths)}
+
+
+def reset_password(url, token, user_id, new_password):
+    base = url.rstrip("/")
+    try:
+        c, _ = _req(base + f"/Users/{user_id}/Password", token, method="POST",
+                    body={"CurrentPw": "", "NewPw": new_password})
+        return {"ok": c in (200, 204), "code": c}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120]}
+
+
+def ensure_admin(url, token, admin_name="anifin", new_password=""):
+    """确保内嵌 Jellyfin 存在可用管理员：存在则重置密码，不存在则创建并设为管理员。"""
+    base = url.rstrip("/")
+    try:
+        c, users = _req(base + "/Users", token)
+        users = users if isinstance(users, list) else []
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "列出用户失败 " + str(e)[:100]}
+    u = next((x for x in users if str(x.get("Name") or "") == admin_name), None)
+    created = False
+    if not u:
+        try:
+            c, u = _req(base + "/Users/New", token, method="POST", body={"Name": admin_name})
+            if not isinstance(u, dict) or not u.get("Id"):
+                return {"ok": False, "error": "创建管理员失败 " + str(u)[:100]}
+            created = True
+        except Exception as e:                      # noqa: BLE001
+            return {"ok": False, "error": "创建管理员异常 " + str(e)[:100]}
+    uid = u.get("Id")
+    r = reset_password(url, token, uid, new_password)
+    if not r.get("ok"):
+        return {"ok": False, "error": "重置管理员密码失败 " + str(r)[:100]}
+    if created or not ((u.get("Policy") or {}).get("IsAdministrator")):
+        try:
+            pol = dict(u.get("Policy") or {})
+            pol.update({"IsAdministrator": True, "EnableAllFolders": True,
+                        "EnableRemoteAccess": True, "EnableContentDownloading": True})
+            _req(base + f"/Users/{uid}/Policy", token, method="POST", body=pol)
+            # 确保用户能看到所有媒体库（EnabledFolders 空 = 全部）
+        except Exception:
+            pass
+    return {"ok": True, "user": admin_name, "user_id": uid, "password": new_password,
+            "created": created, "reset": True}
+
+
+def authenticate(url, username, password):
+    base = url.rstrip("/")
+    hdr = {"Content-Type": "application/json",
+           "Authorization": 'MediaBrowser Client="anifin", Device="anifin-srv", DeviceId="anifin-srv", Version="1.0.0"'}
+    import json as _j
+    import urllib.request as _u
+    rq = _u.Request(base + "/Users/AuthenticateByName",
+                    data=_j.dumps({"Username": username, "Pw": password}).encode(),
+                    headers=hdr, method="POST")
+    try:
+        with _u.urlopen(rq, timeout=15) as r:
+            d = _j.loads(r.read())
+            return {"ok": True, "token": d.get("AccessToken"), "userId": (d.get("User") or {}).get("Id")}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120]}
 
 
 def set_base_url(url, token, base_path="/jellyfin"):
