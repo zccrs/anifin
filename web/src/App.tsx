@@ -19,6 +19,17 @@ function showBanner(text: string) {
   try { window.dispatchEvent(new CustomEvent('anifin-banner', { detail: { text } })) } catch (e) {}
 }
 
+const SETTINGS_INDEX = [
+  { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录' },
+  { id: 'set-jellyfin', label: '媒体服务 Jellyfin', keys: 'Jellyfin 地址 API Key 用户 ID 测试连接 扫描片头片尾 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
+  { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 webdav 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
+  { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
+  { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
+  { id: 'set-bili', label: '视频来源：哔哩哔哩', keys: '哔哩哔哩 bilibili B站 扫码登录 大会员' },
+  { id: 'set-meta', label: '元数据与评分源（可选）', keys: 'TMDB OMDb Bangumi 评分源 元数据' },
+  { id: 'set-assistant', label: '小龙猫联动', keys: '小龙猫 AI 助手 MCP 技能 选源 质检 连接' },
+]
+
 async function copyText(t: string, label: string) {
   if (!t) { showBanner('没有可复制的' + label); return false }
   try { await navigator.clipboard.writeText(t) }
@@ -465,11 +476,23 @@ export default function App() {
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQ, setSearchQ] = useState('')
+  const searchScope = (page === 'home' || page === 'detail') ? 'library' : (['follow', 'downloads', 'storage', 'settings'].includes(page) ? page : 'library')
   const searchResults = useMemo(() => {
     const q = searchQ.trim().toLowerCase()
     if (!q) return []
-    return works.filter((w) => ((w.title || '') + ' ' + (w.year || '') + ' ' + quarterOf(w)).toLowerCase().includes(q)).slice(0, 100)
-  }, [works, searchQ])
+    if (searchScope === 'library') return works.filter((w) => ((w.title || '') + ' ' + (w.year || '') + ' ' + quarterOf(w)).toLowerCase().includes(q)).slice(0, 100)
+    if (searchScope === 'follow') return follow.filter((f: Any) => {
+      const w = works.find((x) => String(x.id) === String(f.id)) || {}
+      return ((f.name || w.title || '') + ' ' + (f.channels || []).join(' ')).toLowerCase().includes(q)
+    }).slice(0, 100)
+    if (searchScope === 'downloads') {
+      const rows = [...(dl.tasks || []).map((t: Any) => ({ ...t, _kind: '任务' })), ...(dl.history || []).map((h: Any) => ({ ...h, _kind: '历史' }))]
+      return rows.filter((r: Any) => JSON.stringify(r).toLowerCase().includes(q)).slice(0, 100)
+    }
+    if (searchScope === 'storage') return mounts.filter((m: Any) => ((m.name || '') + ' ' + (m.type || '') + ' ' + (m.root || '')).toLowerCase().includes(q))
+    if (searchScope === 'settings') return SETTINGS_INDEX.filter((x) => (x.label + ' ' + x.keys).toLowerCase().includes(q))
+    return []
+  }, [searchQ, searchScope, works, follow, dl, mounts])
   const [ctx, setCtx] = useState<Any>(null)
   const ctxRef = useRef<Any>(null)
   const lpRef = useRef<Any>(null)
@@ -933,7 +956,7 @@ export default function App() {
                 aria-label="搜索番剧"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="搜索全部番剧（不受季度限制）"
+                placeholder={searchScope === 'follow' ? '搜索追番列表…' : searchScope === 'downloads' ? '搜索下载任务与历史…' : searchScope === 'storage' ? '搜索存储挂载…' : searchScope === 'settings' ? '搜索设置项…' : '搜索全部番剧（不受季度限制）'}
                 className="min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-[color:var(--text-3)]"
                 style={{ color: 'inherit' }}
               />
@@ -942,12 +965,14 @@ export default function App() {
             </div>
             <div className="mt-2 max-h-[calc(100dvh-150px-env(safe-area-inset-top,0px))] overflow-y-auto overscroll-contain rounded-[18px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_18px_48px_rgba(0,0,0,.28)]">
               {!searchQ.trim() && (
-                <div className="p-5 text-center text-sm text-[color:var(--text-3)]">输入关键词搜索整个番剧库</div>
+                <div className="p-5 text-center text-sm text-[color:var(--text-3)]">
+                  {searchScope === 'library' ? '输入关键词搜索整个番剧库' : searchScope === 'follow' ? '输入关键词搜索追番列表' : searchScope === 'downloads' ? '输入关键词搜索下载任务与历史' : searchScope === 'storage' ? '输入关键词搜索存储挂载' : '输入关键词搜索设置项'}
+                </div>
               )}
               {searchQ.trim() && searchResults.length === 0 && (
-                <div className="p-5 text-center text-sm text-[color:var(--text-3)]">没有匹配的番剧</div>
+                <div className="p-5 text-center text-sm text-[color:var(--text-3)]">没有匹配结果</div>
               )}
-              {searchResults.map((w) => (
+              {searchScope === 'library' && (searchResults as Any[]).map((w) => (
                 <button
                   key={w.id}
                   className="flex w-full items-center gap-3 rounded-[12px] p-2 text-left hover:bg-black/[0.04] active:bg-black/[0.06] dark:hover:bg-white/[0.06]"
@@ -961,6 +986,42 @@ export default function App() {
                     <span className="block truncate text-xs text-[color:var(--text-3)]">
                       {[w.year, quarterOf(w).replace('年-', '年 '), (parseInt(w.episodes, 10) || 0) > 0 ? w.episodes + ' 集' : '', parseFloat(w.rating) > 0 ? '★ ' + w.rating : ''].filter(Boolean).join(' · ')}
                     </span>
+                  </span>
+                </button>
+              ))}
+              {searchScope === 'follow' && (searchResults as Any[]).map((f) => {
+                const w: Any = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
+                return (
+                  <button key={f.id} className="flex w-full items-center gap-3 rounded-[12px] p-2 text-left hover:bg-black/[0.04] active:bg-black/[0.06] dark:hover:bg-white/[0.06]" onClick={() => { setSearchOpen(false); openDetail(String(f.id)) }}>
+                    <span className="block h-14 w-10 shrink-0 overflow-hidden rounded-md bg-black/5">{w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : null}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px] font-semibold">{w.title}</span>
+                      <span className="block truncate text-xs text-[color:var(--text-3)]">{(f.channels || []).join(' / ') || '默认渠道'}</span>
+                    </span>
+                  </button>
+                )
+              })}
+              {searchScope === 'downloads' && (searchResults as Any[]).map((r, i) => (
+                <button key={i} className="flex w-full items-center gap-3 rounded-[12px] p-2.5 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06]" onClick={() => { setSearchOpen(false); if (r.work) openDetail(String(r.work)) }}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-semibold">{r.title || r.name || r.work_name || '未命名'} {r.ep ? '· 第' + r.ep + '集' : ''}</span>
+                    <span className="block truncate text-xs text-[color:var(--text-3)]">{[r._kind, r.status, r.work_name, r.title && r.ep ? '' : r.name].filter(Boolean).join(' · ')}</span>
+                  </span>
+                </button>
+              ))}
+              {searchScope === 'storage' && (searchResults as Any[]).map((m) => (
+                <button key={m.id} className="flex w-full items-center gap-3 rounded-[12px] p-2.5 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06]" onClick={() => { setSearchOpen(false); goPage('storage') }}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-semibold">{m.name}</span>
+                    <span className="block truncate text-xs text-[color:var(--text-3)]">{m.type}{m.root ? ' · ' + m.root : ''}</span>
+                  </span>
+                </button>
+              ))}
+              {searchScope === 'settings' && (searchResults as Any[]).map((it) => (
+                <button key={it.id} className="flex w-full items-center gap-3 rounded-[12px] p-2.5 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06]" onClick={() => { setSearchOpen(false); const el = document.getElementById(it.id); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('search-flash'); setTimeout(() => el.classList.remove('search-flash'), 1600) } }}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-semibold">{it.label}</span>
+                    <span className="block truncate text-xs text-[color:var(--text-3)]">{it.keys.split(' ').slice(0, 6).join(' · ')}</span>
                   </span>
                 </button>
               ))}
@@ -1145,7 +1206,7 @@ function Settings(p: Any) {
   const seasonsList = ['冬季番', '春季番', '夏季番', '秋季番']
   return (
     <div className="flex flex-col gap-4">
-      <Panel className="p-4">
+      <Panel id="set-basic" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">基础设置</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="flex flex-col gap-1">
@@ -1159,7 +1220,7 @@ function Settings(p: Any) {
         </div>
       </Panel>
 
-      <Panel className="p-4">
+      <Panel id="set-jellyfin" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">媒体服务：Jellyfin</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <Row label="Jellyfin 地址" k="jf_url" ph="http://...:8096/jellyfin" />
@@ -1193,7 +1254,7 @@ function Settings(p: Any) {
         </div>
       </Panel>
 
-      <Panel className="p-4">
+      <Panel id="set-mounts" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
         {p.mounts.map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
@@ -1234,7 +1295,7 @@ function Settings(p: Any) {
         <MountWizard p={p} />
       </Panel>
 
-      <Panel className="p-4">
+      <Panel id="set-quarters" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">季度番剧库（新番点播）</div>
         {p.metaJob && (
           <div className="mb-3 text-xs leading-5 opacity-80">
@@ -1270,7 +1331,7 @@ function Settings(p: Any) {
         )}
       </Panel>
 
-      <Panel className="p-4">
+      <Panel id="set-notify" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">通知渠道</div>
         <div className="text-xs text-[color:var(--text-3)]">可添加多个通知渠道，添加后立即生效，无需保存。</div>
         <div className="mt-3">
@@ -1306,7 +1367,7 @@ function Settings(p: Any) {
         </div>
       </Panel>
 
-      <Panel className="p-4">
+      <Panel id="set-bili" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">视频来源：哔哩哔哩</div>
         <div className="flex items-center gap-3">
           <Btn size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</Btn>
@@ -1314,7 +1375,7 @@ function Settings(p: Any) {
         </div>
       </Panel>
 
-      <Panel className="p-4">
+      <Panel id="set-meta" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据与评分源（可选）</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <Row label="TMDB API Key" k="tmdb" />
@@ -1323,7 +1384,7 @@ function Settings(p: Any) {
         </div>
       </Panel>
 
-      <Panel className="p-4">
+      <Panel id="set-assistant" className="p-4">
         <div className="mb-2 text-[17px] font-semibold tracking-[-0.01em]">小龙猫联动</div>
         {!(asstStatus && asstStatus.connected) ? (
           <>

@@ -142,3 +142,8 @@ html[data-theme="dark"] .dockglass {
 .page-anim-right { animation: pageInRight .28s cubic-bezier(.22,.8,.2,1) both; }
 .page-anim-fade { animation: pageInFade .24s cubic-bezier(.22,.8,.2,1) both; }
 @media (prefers-reduced-motion: reduce) { .page-anim-left, .page-anim-right, .page-anim-fade { animation: none; } }
+
+
+/* 设置项搜索定位后的闪烁高亮 */
+@keyframes searchFlash { 0% { box-shadow: 0 0 0 0 rgba(0,113,227,.55); } 100% { box-shadow: 0 0 0 10px rgba(0,113,227,0); } }
+.search-flash { animation: searchFlash 1.4s ease-out 2; }
