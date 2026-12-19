@@ -41,24 +41,40 @@ def log(msg):
     print(line, flush=True)
 
 
-def _builtin_poster_dirs():
-    return [os.path.join(library.builtin_dir(), "posters"),
-            os.path.join(os.path.dirname(os.path.abspath(library.__file__)), "data", "builtin_posters")]
+def _builtin_poster_file(wid, prefix=""):
+    """内置只读元数据里的海报文件：内置树 <dir>/<path>/poster.jpg，或 dev 目录 posters/<id>.jpg"""
+    if not re.match(r"^[0-9a-fA-F]{6,24}$", str(wid or "")):
+        return ""
+    if prefix:
+        f = os.path.join(prefix, "poster.jpg")
+        if os.path.isfile(f):
+            return f
+    # dev / 旧路径 fallback
+    b = os.path.join(os.path.dirname(os.path.abspath(library.__file__)), "data", "builtin_posters", str(wid) + ".jpg")
+    if os.path.isfile(b):
+        return b
+    return ""
 
 
 def _apply_poster_cache(w):
-    """内置目录/无目录作品：封面缓存在 /data/posters/<id>.(jpg|png)，标记可用"""
+    """内置目录/无目录作品：封面缓存在 /data/posters/<id>.(jpg|png)，或内置元数据作品目录 poster.jpg，标记可用"""
     if not isinstance(w, dict) or w.get("has_poster"):
         return w
     wid = str(w.get("id") or "")
     if not re.match(r"^[0-9a-fA-F]{6,24}$", wid):
         return w
-    bdir = _builtin_poster_dirs()
     for ext in (".jpg", ".png", ".webp"):
-        if os.path.isfile(f"/data/posters/{wid}{ext}") or any(os.path.isfile(os.path.join(d, wid + ext)) for d in bdir):
+        if os.path.isfile(f"/data/posters/{wid}{ext}"):
             w["has_poster"] = True
             w["poster_cache"] = True
-            break
+            return w
+    bpath = str(w.get("path") or "")
+    if bpath and _builtin_poster_file(wid, os.path.join(library.builtin_dir(), bpath)):
+        w["has_poster"] = True
+        w["poster_cache"] = True
+    elif _builtin_poster_file(wid):
+        w["has_poster"] = True
+        w["poster_cache"] = True
     return w
 
 
@@ -205,11 +221,15 @@ class H(BaseHTTPRequestHandler):
                 wid = (q.get("id") or [""])[0]
                 if not re.match(r"^[0-9a-fA-F]{6,24}$", wid or ""):
                     return self._send(404, {"ok": False, "error": "bad id"})
-                bdirs = _builtin_poster_dirs()
                 for ext, ct in ((".jpg", "image/jpeg"), (".png", "image/png"), (".webp", "image/webp")):
                     fp = f"/data/posters/{wid}{ext}"
                     if not os.path.isfile(fp):
-                        fp = next((os.path.join(d, wid + ext) for d in bdirs if os.path.isfile(os.path.join(d, wid + ext))), "")
+                        ce = library.catalog_entry(wid) or {}
+                        bpath = str(ce.get("path") or "")
+                        if bpath:
+                            fp = os.path.join(library.builtin_dir(), bpath, "poster.jpg")
+                    if not os.path.isfile(fp):
+                        fp = _builtin_poster_file(wid)
                     if fp and os.path.isfile(fp):
                         return self._send(200, open(fp, "rb").read(), ct)
                 return self._send(404, {"ok": False, "error": "not found"})
@@ -1292,29 +1312,26 @@ def jelly_autosetup():
 
 
 def sync_builtin_meta_visible():
-    """把镜像内内置只读元数据同步到 /data/builtin_meta，便于调试查看（不随用户元数据目录扫描）。"""
-    import hashlib
+    """内置只读元数据在镜像 /app/builtin_meta；在 /data 下建符号链接映射（不拷贝、不占额外空间）。"""
     import shutil
     src = library.IMAGE_BUILTIN_DIR
     dst = "/data/builtin_meta"
     try:
         if not os.path.isdir(src) or os.path.abspath(src) == os.path.abspath(dst):
             return
-        cf = os.path.join(src, "catalog.json.gz")
-        if not os.path.isfile(cf):
-            return
-        ver = hashlib.sha1(open(cf, "rb").read()).hexdigest()
-        vf = os.path.join(dst, "VERSION")
-        old = open(vf, encoding="utf-8").read().strip() if os.path.isfile(vf) else ""
-        if old == ver and os.path.isdir(dst):
-            return
-        if os.path.isdir(dst):
+        if os.path.islink(dst):
+            if os.path.realpath(dst) == os.path.realpath(src):
+                return
+            os.unlink(dst)
+        elif os.path.isdir(dst):
+            # 清理旧版本拷贝出来的数据，释放空间
             shutil.rmtree(dst, ignore_errors=True)
-        shutil.copytree(src, dst)
-        open(vf, "w", encoding="utf-8").write(ver + "\n")
-        log(f"内置元数据已同步到 {dst} ({ver[:8]})")
+        elif os.path.exists(dst):
+            os.unlink(dst)
+        os.symlink(src, dst)
+        log(f"内置元数据已映射：{dst} -> {src}")
     except Exception as e:                        # noqa: BLE001
-        log(f"同步内置元数据失败 {str(e)[:100]}")
+        log(f"映射内置元数据失败 {str(e)[:100]}")
 
 
 def main():

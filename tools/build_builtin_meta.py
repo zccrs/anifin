@@ -44,7 +44,6 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     for lib in ("动漫", "电影", "电视剧"):
         os.makedirs(os.path.join(a.out, lib), exist_ok=True)
-    os.makedirs(os.path.join(a.out, "posters"), exist_ok=True)
     works = json.loads(gzip.open(a.catalog, "rb").read()).get("works") or []
     n = posters = 0
     for w in works:
@@ -63,7 +62,6 @@ def main():
         src = os.path.join(a.posters, str(w.get("id")) + ".jpg")
         if os.path.isfile(src):
             shutil.copy2(src, os.path.join(d, "poster.jpg"))
-            shutil.copy2(src, os.path.join(a.out, "posters", str(w.get("id")) + ".jpg"))
             posters += 1
         n += 1
     shutil.copy2(a.catalog, os.path.join(a.out, "catalog.json.gz"))
