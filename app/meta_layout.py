@@ -29,7 +29,29 @@ def _image_builtin():
     if os.path.isdir("/app/builtin_meta"):
         return "/app/builtin_meta"
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(here, "builtin_meta")
+    cand = os.path.join(here, "builtin_meta")
+    return cand if os.path.isdir(cand) else ""
+
+
+EXTERNAL_META_MARKER = ".anifin_meta_ready"
+
+
+def _wait_external_builtin(log, timeout=600):
+    """LPK 模式下代码镜像不含元数据，等待同应用 meta 服务把元数据写入共享卷。"""
+    marker = os.path.join(BUILTIN_ROOT, EXTERNAL_META_MARKER)
+    catalog = os.path.join(BUILTIN_ROOT, "catalog.json.gz")
+    t0 = time.time()
+    last_log = 0
+    while True:
+        if os.path.isfile(marker) and os.path.isfile(catalog):
+            return {"ok": True, "external": True, "reused": True}
+        elapsed = time.time() - t0
+        if elapsed >= timeout:
+            return {"ok": False, "error": f"等待元数据服务超时({int(timeout)}s): {BUILTIN_ROOT}"}
+        if elapsed - last_log >= 15:
+            log("等待元数据服务写入内置元数据 ...")
+            last_log = elapsed
+        time.sleep(1)
 
 
 def _catalog_hash(root):
@@ -54,8 +76,10 @@ def sync_builtin_root(log=None):
     """把镜像内内置元数据同步成 /data/builtin_meta 真实目录（JF 容器共享 /media/anif 才能访问）。"""
     log = log or _log_default
     src = _image_builtin()
-    if not os.path.isdir(src):
-        return {"ok": False, "error": f"镜像内置元数据不存在: {src}"}
+    if not src or not os.path.isdir(src):
+        # 代码镜像默认不内嵌元数据：由 LPK 中的 meta 服务从镜像仓库拉取元数据镜像并写入共享卷
+        timeout = float(os.environ.get("CHASEANIME_EXTERNAL_META_TIMEOUT", "600") or 600)
+        return _wait_external_builtin(log, timeout)
     want = _catalog_hash(src)
     if not want:
         return {"ok": False, "error": "镜像内置 catalog 缺失"}

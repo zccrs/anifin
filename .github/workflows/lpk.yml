@@ -21,7 +21,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build LPK (remote LazyCat image, no embedded metadata)
+      - name: Build code image (without metadata)
+        run: docker build --network host -t lzcapp-chaseanime:latest .
+
+      - name: Build LPK (embedded code image + remote metadata service)
         run: python3 build_lpk.py
 
       - name: Upload LPK artifact

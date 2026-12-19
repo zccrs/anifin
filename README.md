@@ -89,7 +89,7 @@ python3 build_lpk.py --embed
 lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 ```
 
-默认 `build_lpk.py` 使用懒猫镜像仓库中的远程应用镜像（`registry.lazycat.cloud/zccrs/anifin/...`），LPK 只包含 manifest、content、icon、skill 与 MCP 导出，不内嵌 1.7GB 元数据。可用 `ANIFIN_IMAGE=<registry ref> python3 build_lpk.py` 覆盖镜像引用；需要离线开发时才使用 `python3 build_lpk.py --embed` 内嵌本地 Docker 镜像。元数据由独立的 [anifin-meta](https://github.com/zccrs/anifin-meta) 子模块管理，版本标签见其 `v1.0.0`。首次安装需要下载内嵌 Jellyfin 镜像，启动与扫描可能需要较长时间。测试真实下载、网盘登录和外部通知需要用户自己的账号或服务。
+默认 `build_lpk.py` 内嵌**代码镜像**（不含元数据，约 100MB），同时在 manifest 中声明远程 `meta` 服务（`registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23`）提供内置元数据；应用启动会等待元数据写入共享卷。LPK 不内嵌 1.7GB 元数据，也无需从网上拉取代码镜像。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像（调试用）；测试使用 `docker build --target with-meta`。元数据由独立的 [anifin-meta](https://github.com/zccrs/anifin-meta) 子模块管理，版本标签见其 `v1.0.0`。首次安装需要下载内嵌 Jellyfin 镜像，启动与扫描可能需要较长时间。测试真实下载、网盘登录和外部通知需要用户自己的账号或服务。
 
 ## 排查
 

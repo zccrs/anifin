@@ -1,10 +1,26 @@
-FROM python:3.12-slim
+FROM python:3.12-slim AS base
+
 ENV PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
     CHASEANIME_PORT=8787 \
     CHASEANIME_CFG=/data/config.json
+
 WORKDIR /app
-# 内置只读元数据按目录/季度拆成多个小层，避免单个 1.8GB blob 上传被 registry 截断
+
+RUN pip install --no-cache-dir p115client==0.0.9.6.5.1 python-concurrenttools==0.1.8 segno==1.6.1 \
+    -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+COPY app /app/app
+COPY skills /app/skills
+
+VOLUME ["/data"]
+EXPOSE 8787
+
+CMD ["python", "/app/app/main.py"]
+
+# 仅测试/离线开发使用：把内置元数据打进镜像；默认镜像不含元数据（约 100MB）
+FROM base AS with-meta
+
 COPY builtin_meta/*.json builtin_meta/*.jsonl builtin_meta/*.gz builtin_meta/*.md builtin_meta/REUSE.toml /app/builtin_meta/
 COPY builtin_meta/LICENSES /app/builtin_meta/LICENSES
 COPY builtin_meta/电影 /app/builtin_meta/电影
@@ -30,13 +46,5 @@ COPY ["builtin_meta/动漫/2026年-夏季番", "/app/builtin_meta/动漫/2026年
 COPY ["builtin_meta/动漫/2026年-春季番", "/app/builtin_meta/动漫/2026年-春季番"]
 COPY ["builtin_meta/动漫/2026年-秋季番", "/app/builtin_meta/动漫/2026年-秋季番"]
 
-RUN pip install --no-cache-dir p115client==0.0.9.6.5.1 python-concurrenttools==0.1.8 segno==1.6.1 \
-    -i https://pypi.tuna.tsinghua.edu.cn/simple
-
-COPY app /app/app
-COPY skills /app/skills
-
-VOLUME ["/data"]
-EXPOSE 8787
-
-CMD ["python", "/app/app/main.py"]
+# 默认目标：代码镜像（不含元数据，LPK 内嵌）；元数据由 LPK 的 meta 服务提供
+FROM base AS final

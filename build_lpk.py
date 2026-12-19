@@ -19,11 +19,13 @@ WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = "cloud.lazycat.app.anifin"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
-# 默认走懒猫镜像仓库中的远程镜像（LPK 不内嵌 1.7GB 元数据镜像）；本地离线打包用 --embed
+# 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
+# 可选：--remote / ANIFIN_IMAGE 使用远程代码镜像（调试用）。
 REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23")
+META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23")
 
 
 def run(cmd, **kwargs):
@@ -280,6 +282,11 @@ services:
       - CHASEANIME_JELLYFIN_HINT=http://jellyfin.__PKG__.lzcapp:8096
     binds:
       - /lzcapp/var/anifin:/data
+  meta:
+    image: __META_IMAGE__
+    command: ["sh", "-c", "set -e; if [ ! -f /data/builtin_meta/.anifin_meta_ready ] || [ ! -f /data/builtin_meta/catalog.json.gz ]; then rm -rf /data/builtin_meta.tmp; cp -a /app/builtin_meta /data/builtin_meta.tmp; touch /data/builtin_meta.tmp/.anifin_meta_ready; rm -rf /data/builtin_meta; mv /data/builtin_meta.tmp /data/builtin_meta; else touch /data/builtin_meta/.anifin_meta_ready; fi; while true; do sleep 3600; done"]
+    binds:
+      - /lzcapp/var/anifin:/data
   nginx:
     image: registry.lazycat.cloud/nginx:1.27.3
     environment:
@@ -299,7 +306,11 @@ services:
 """
 
 def step_write_manifest(temp_dir, result):
-    text = MANIFEST_TPL.replace("__IMG__", result["image_id"]).replace("__PKG__", PACKAGE)
+    text = (MANIFEST_TPL.replace("__IMG__", result["image_id"])
+            .replace("__META_IMAGE__", META_IMAGE)
+            .replace("__PKG__", PACKAGE))
+    if "__META_IMAGE__" in text:
+        raise RuntimeError("manifest template not fully replaced")
     (temp_dir / "manifest.yml").write_text(text)
 
 
@@ -383,15 +394,17 @@ def step_write_manifest_remote(temp_dir):
     text = (MANIFEST_TPL
             .replace("images:\n  anifin: '__IMG__'\n", "")
             .replace("    image: embed:anifin@__IMG__", "    image: __REMOTE_IMAGE__"))
-    text = text.replace("__REMOTE_IMAGE__", REMOTE_IMAGE).replace("__PKG__", PACKAGE)
-    if "__IMG__" in text or "__REMOTE_IMAGE__" in text:
+    text = (text.replace("__REMOTE_IMAGE__", REMOTE_IMAGE)
+                .replace("__META_IMAGE__", META_IMAGE)
+                .replace("__PKG__", PACKAGE))
+    if "__IMG__" in text or "__REMOTE_IMAGE__" in text or "__META_IMAGE__" in text:
         raise RuntimeError("remote manifest template not fully replaced")
     (temp_dir / "manifest.yml").write_text(text)
     print(text)
 
 
 def build_remote():
-    print("\n  mode: remote image (default, no embedded metadata)")
+    print("\n  mode: remote code image (--remote)")
     print(f"  remote image: {REMOTE_IMAGE}")
     with tempfile.TemporaryDirectory(prefix="lpk-") as tmp:
         td = Path(tmp)
@@ -408,7 +421,7 @@ def build_remote():
 
 
 def build_embedded():
-    print("\n  mode: embedded image (--embed)")
+    print("\n  mode: embedded code image (default, small; metadata via remote meta service)")
     image_tar = step_save_docker_image()
     try:
         info = step_parse_docker_tar(image_tar)
@@ -435,10 +448,10 @@ def main():
     print("=" * 56)
     print(f"  LPK Builder: {PACKAGE} v{VERSION}")
     print("=" * 56)
-    if "--embed" in sys.argv[1:]:
-        lpk = build_embedded()
-    else:
+    if "--remote" in sys.argv[1:]:
         lpk = build_remote()
+    else:
+        lpk = build_embedded()
     print("\n" + "=" * 56)
     print(f"  ✅ COMPLETE: {lpk}")
     print("=" * 56)
