@@ -55,3 +55,46 @@ class DriveTest(unittest.TestCase):
             self.assertEqual((self.home / "电影/sample.mp4").read_bytes(), b"test")
             self.assertIn("/v/local/", Path(cfg["history"][0]["strm"]).read_text())
             self.assertFalse(cfg["tasks"])
+            self.assertFalse((self.home / "下载/sample.mp4").exists())
+
+    def test_same_directory_and_unowned_source(self):
+        for dest in ["/下载", "/电影"]:
+            src = self.home / "下载/task.mp4"
+            src.write_bytes(b"test")
+            task = dict(destination=dict(uid="alice", source="/下载", path=dest), downloader_id="id",
+                        submitted_ns=src.stat().st_ctime_ns + 100000)
+            with patch.object(drive, "call", return_value=dict(id="id",status="completed",files=["task.mp4"])):
+                drive.completed(task)
+                drive.finish_transfer(task)
+                self.assertTrue(src.exists())
+
+    def test_stall_resets_and_tries_in_order(self):
+        import acceleration as a
+        from unittest.mock import Mock
+        import io
+        cfg = {"mounts":[dict(id=k, name=k, type="115", cookies=k) for k in ["one","two"]]}
+        cfg["acceleration"] = a.options(cfg, {"enabled":True,"minutes":1,"order":["one","two"]})
+        t = {"destination":{"uid":"alice","path":"/电影"},"downloader_id":"a"*32}
+        r = {"downloaded_bytes":0, "status":"downloading","source":"https://example.org/movie.mp4"}
+        c = Mock()
+        c.fs_mkdir.return_value = {"state":True,"cid":"123"}
+        c.clouddownload_task_add_url.return_value = {"state":True}
+        c.clouddownload_task_list.return_value = {"tasks":[{"wp_path_id":"123","status":2}]}
+        with patch.object(a.v115,"client",side_effect=[ValueError(),c,c]) as client, \
+             patch.object(a.v115,"list_dir",return_value=[{"fid":3,"pc":"pick","n":"video.mp4","s":4}]), \
+             patch.object(a.proxy,"open_stream",return_value=(io.BytesIO(b"abcd"),"ua")), \
+             patch.object(drive,"call") as control:
+            a.attempt(cfg,t,r,0)
+            a.attempt(cfg,t,dict(r,status="paused"),65)
+            a.attempt(cfg,t,r,75)
+            r["downloaded_bytes"] = 10
+            a.attempt(cfg,t,r,100)
+            a.attempt(cfg,t,r,159)
+            client.assert_not_called()
+            a.attempt(cfg,t,r,160)
+            self.assertEqual([x.args[0] for x in client.call_args_list],["one","two"])
+            self.assertEqual(c.clouddownload_task_add_url.call_args.args[0]["wp_path_id"],"123")
+            videos = a.attempt(cfg,t,r,175)
+            self.assertEqual(videos[0][0],"video.mp4")
+            self.assertEqual(control.call_args.kwargs["action"],"pause")
+            self.assertEqual(next((self.home/"电影").iterdir()).read_bytes(),b"abcd")

@@ -527,7 +527,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
         tasks = [t for t in tasks if not t.get("downloader_id")]
         for task in list(local_tasks):
             try:
-                videos = lazy_drive.completed(task)
+                videos = lazy_drive.completed(task, cfg)
                 task.pop("error", None)
                 if task.get("status") == "error":
                     result["failed"] += 1
@@ -542,11 +542,14 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                     if not dst:
                         raise ValueError("无法生成播放地址")
                 result["done"] += 1
+                task.pop("retrieved", None)
+                lazy_drive.finish_transfer(task)
                 _record(dict(task, status="done", strm=dst))
                 local_tasks.remove(task)
                 import notify
-                notify.push("懒猫下载完成", task["title"])
+                notify.push("懒猫下载完成", task["title"] + " " + task.get("warning", ""))
             except (ValueError, OSError) as exc:
+                task.pop("_transfers", None)
                 task["error"] = str(exc)[:140]
                 log("懒猫下载器：" + task["error"])
         if cookies and tasks:

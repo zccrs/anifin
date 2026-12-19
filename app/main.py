@@ -498,6 +498,11 @@ class H(BaseHTTPRequestHandler):
                              "gif": "image/gif"}.get(rp.rsplit(".", 1)[-1].lower(), "image/jpeg")
                     return self._send(200, open(rp, "rb").read(), ctype)
                 return self._send(404, {"ok": False, "error": "not found"})
+            if path == "/api/acceleration":
+                import acceleration
+                cfg = C.load()
+                return self._send(200, {"ok": True, "settings": cfg.get("acceleration"),
+                    "accounts": [{"id": k, "name": v[0]} for k, v in acceleration.accounts(cfg).items()]})
             if path == "/api/mounts":
                 cfg = C.load()
                 return self._send(200, {"ok": True,
@@ -844,6 +849,16 @@ class H(BaseHTTPRequestHandler):
                 if not j:
                     return self._send(200, {"ok": False, "error": "当前没有运行中的元数据任务"})
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
+            if path == "/api/acceleration":
+                import acceleration
+                if self.headers.get("X-HC-User-Role") != "ADMIN":
+                    return self._send(403, {"ok": False, "error": "仅管理员可配置网盘加速"})
+                try:
+                    settings = acceleration.options(C.load(), body)
+                except ValueError as e:
+                    return self._send(200, {"ok": False, "error": str(e)})
+                C.patch({"acceleration": settings})
+                return self._send(200, {"ok": True})
             if path == "/api/video-target":
                 try:
                     target = lazy_drive.configure(self.headers, body)
@@ -855,7 +870,7 @@ class H(BaseHTTPRequestHandler):
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
                 patch = body.get("config") if isinstance(body.get("config"), dict) else body
                 patch = json.loads(json.dumps(patch))
-                for protected in ("video_target", "tasks", "mounts"):
+                for protected in ("video_target", "tasks", "mounts", "acceleration"):
                     patch.pop(protected, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
                     patch.pop("jellyfin", None)

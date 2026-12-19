@@ -971,13 +971,14 @@ export default function App() {
             <Panel className="p-4">
               {(dl.tasks || []).map((t: Any) => t.downloader_id && <div key={t.downloader_id} className="mb-3 break-all text-sm">
                 {t.title} · 懒猫下载器 {t.progress ?? 0}%
+                {t.accel_message && <div>{t.accel_message}</div>}
                 {t.error && <div className="text-red-500">{t.error}</div>}
               </div>)}
               <div className="mb-2 text-sm font-semibold">下载历史</div>
               {((dl && dl.history) || []).slice(0, 30).map((h: Any, i: number) => (
                 <div key={i} className="flex items-center gap-2 border-b border-white/5 py-2 text-xs">
                   <span className="flex-1 truncate">{h.title || h.name || JSON.stringify(h).slice(0, 60)}</span>
-                  <span className="opacity-60">{h.status || h.state || ''}</span>
+                  <span className="opacity-60">{h.warning || h.accel_message || h.status || h.state || ''}</span>
                 </div>
               ))}
               {(!dl || !(dl.history || []).length) && <div className="text-xs text-[color:var(--text-3)]">暂无记录</div>}
@@ -1228,6 +1229,43 @@ const Row = ({ label, k, ph, f, set }: Any) => (
   </div>
 )
 
+function Acceleration({mounts}: Any) {
+  const [enabled, setEnabled] = useState(false)
+  const [minutes, setMinutes] = useState(10)
+  const [order, setOrder] = useState<string[]>([])
+  const [accounts, setAccounts] = useState<Any[]>([])
+  const [msg, setMsg] = useState('')
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    let live = true
+    api('/api/acceleration').then(r => {
+      if (!live || !r?.ok) return
+      setAccounts(r.accounts || [])
+      setEnabled(!!r.settings?.enabled)
+      setOrder((r.settings?.order || []).filter((id: string) => r.accounts?.some((m: Any) => m.id === id)))
+      setMinutes(r.settings?.minutes || 10)
+      setReady(true)
+    })
+    return () => { live = false }
+  }, [mounts])
+  const save = async () => {
+    const r = await post('/api/acceleration', {enabled, minutes, order})
+    setMsg(r?.ok ? '加速设置已保存' : r?.error || '保存失败')
+  }
+  return <div className="mb-4 space-y-2 border-b border-current/10 pb-4 text-sm">
+    <Toggle label="本地下载停滞时尝试网盘加速" labelSide="left" checked={enabled} onChange={(v:boolean) => { setEnabled(v); setMsg('') }} />
+    {enabled && <>
+      <label className="flex items-center gap-2">连续<input className="w-16 rounded-lg bg-current/5 p-2" aria-label="停滞分钟数" type="number" min="1" max="1440" value={minutes} onChange={e => { setMinutes(Number(e.target.value)); setMsg('') }} />分钟无进度后尝试</label>
+      <p className="text-xs leading-5 opacity-75">仅适用于你有权下载的资源。按勾选顺序将资源链接发送给所选 115 账号并消耗离线配额。成功后会暂停本地原任务，云端临时文件需自行清理。</p>
+      {!accounts.length && <p>请先登录 115 或添加支持离线下载的挂载。</p>}
+      {accounts.map(m => <Checkbox key={m.id} checked={order.includes(m.id)} label={(order.includes(m.id) ? (order.indexOf(m.id)+1)+' · ' : '') + m.name}
+        onChange={(v:boolean) => { setMsg(''); setOrder(prev => v ? [...prev,m.id] : prev.filter(id => id !== m.id)) }} />)}
+    </>}
+    <button type="button" className="onboarding-secondary" disabled={!ready || (enabled && !order.length)} onClick={save}>保存加速设置</button>
+    <div role="status">{msg}</div>
+  </div>
+}
+
 function VideoTarget({ cfg, setCfg }: Any) {
   const current = cfg.video_target
   const [path, setPath] = useState(current?.path || '/下载')
@@ -1253,7 +1291,7 @@ function VideoTarget({ cfg, setCfg }: Any) {
       <TreeNode mid="lazycat" name="/懒猫网盘" path="/" pick={(v: string) => { setPath(v); setSaved(false); setError('') }} />
     </details>
     <label className="block text-xs">下载器保存目录（相对懒猫网盘根目录）<input className={fieldCls + ' mt-1'} value={source} onChange={e => { setSource(e.target.value); setSaved(false) }} /></label>
-    <p className="text-xs opacity-75">两个目录不同时，下载完成后会复制视频并保留原文件。</p>
+    <p className="text-xs opacity-75">目录不同时，视频会在校验并入库后从下载器目录移走。</p>
     <div className="flex flex-wrap gap-2">
       <button type="button" className="onboarding-primary" disabled={busy} onClick={() => save('local')}>{busy ? '正在检查…' : '检查下载器并保存本地目录'}</button>
       {current && <button type="button" disabled={busy} onClick={() => save('115')}>改用 115 离线</button>}
@@ -1415,6 +1453,7 @@ function Settings(p: Any) {
       <Panel id="set-mounts" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
         <VideoTarget cfg={cfg} setCfg={setCfg} />
+        {cfg.video_target && <Acceleration mounts={p.mounts} />}
         {p.mounts.filter((m: Any) => !m.fixed).map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
             <span className="font-medium">{m.name}</span>

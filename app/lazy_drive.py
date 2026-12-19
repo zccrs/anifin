@@ -7,6 +7,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path("/lzcapp/run/mnt/home")
@@ -121,13 +122,16 @@ def submit(target, url):
     uid = target["uid"]
     resolve(uid, target["path"])
     resolve(uid, target["source"])
+    started = time.time_ns()
     r = call(ticket(uid), "create_download_task", url=url)
     if not re.fullmatch("[0-9a-f]{32}", r.get("id", "")):
         raise ValueError("下载器未返回有效任务编号")
-    return {"downloader_id": r["id"], "destination": dict(target)}
+    return {"downloader_id": r["id"], "destination": dict(target), "submitted_ns": started}
 
 
-def completed(task):
+def completed(task, cfg=None):
+    if task.get("retrieved"):
+        return task["retrieved"]
     target = task["destination"]
     uid = target["uid"]
     tid = task["downloader_id"]
@@ -136,8 +140,10 @@ def completed(task):
         raise ValueError("下载器任务编号不匹配")
     task.update(progress=result.get("progress", 0), status=result.get("status"))
     if task["status"] != "completed":
-        return []
+        import acceleration
+        return acceleration.attempt(cfg or {}, task, result)
     videos = []
+    transfers = []
     for name in result.get("files") or []:
         if not isinstance(name, str) or not name.lower().endswith(VIDEO) or name.startswith("/"):
             continue
@@ -145,7 +151,8 @@ def completed(task):
         if not src.is_file() or not src.stat().st_size:
             raise ValueError("下载已完成，但未找到视频，请核对下载器保存目录")
         dst = resolve(uid, target["path"] + "/" + name, False)
-        if dst != src:
+        if dst != src and not (dst.exists() and src.samefile(dst)):
+            before = src.stat()
             dst.parent.mkdir(parents=True, exist_ok=True)
             if dst.exists():
                 if not dst.is_file() or not same_content(src, dst):
@@ -155,15 +162,37 @@ def completed(task):
                     try:
                         shutil.copyfileobj(inp, out, 1024 * 1024)
                         out.flush()
+                        os.fsync(out.fileno())
                     except Exception:
                         dst.unlink(missing_ok=True)
                         raise
+            if not same_content(src, dst):
+                raise ValueError("视频校验失败，下载器原文件已保留")
+            transfers.append((src, dst, before))
         key = secrets.token_hex(24)
         save_private(key, [uid, str(dst.relative_to(ROOT / uid))])
         videos.append((dst.name, key))
     if not videos:
         raise ValueError("任务中没有可识别的视频文件")
+    task["_transfers"] = transfers
     return videos
+
+
+def finish_transfer(task):
+    """Only remove files belonging to a completed task after every STRM is written."""
+    for src, dst, before in task.pop("_transfers", []):
+        try:
+            current = src.lstat()
+            if (not task.get("submitted_ns") or before.st_ctime_ns < task["submitted_ns"]
+                    or before.st_ino != current.st_ino or before.st_dev != current.st_dev
+                    or before.st_ctime_ns != current.st_ctime_ns or dst.is_symlink()
+                    or not dst.is_file() or dst.stat().st_size != before.st_size
+                    or src.samefile(dst)):
+                task["warning"] = "无法确认源文件归属或内容发生变化，已保留下载器原件"
+                continue
+            src.unlink()
+        except OSError:
+            task["warning"] = "视频已入库，未能清理下载器原件"
 
 
 def same_content(a, b):
