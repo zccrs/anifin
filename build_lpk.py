@@ -19,7 +19,7 @@ WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = "cloud.lazycat.app.anifin"
-VERSION = "1.0.4"
+VERSION = "1.0.5"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
@@ -191,42 +191,7 @@ def step_make_oci_layout(temp_dir, image_tar_path, info):
     return {"image_id": f"sha256:{info['config_digest']}", "layers": [d["digest"] for d in layer_descs]}
 
 
-NGINX_CONF_TMPL = """map $http_upgrade $connection_upgrade {
-    default upgrade;
-    ''      close;
-}
-
-server {
-    listen 80;
-    server_name _;
-    client_max_body_size 0;
-
-    proxy_http_version 1.1;
-    proxy_buffering off;
-    proxy_request_buffering off;
-    proxy_read_timeout 3600s;
-    proxy_send_timeout 3600s;
-
-    location /jellyfin/ {
-        proxy_pass http://anifin.{pkg}.lzcapp:8787;
-        proxy_set_header Host $host;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location / {
-        proxy_pass http://anifin.{pkg}.lzcapp:8787;
-        proxy_set_header Host $host;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-"""
-
+NGINX_CONF_TMPL = 'map $http_upgrade $connection_upgrade {\n    default upgrade;\n    \'\'      close;\n}\n\nserver {\n    listen 80;\n    server_name _;\n    client_max_body_size 0;\n    resolver 127.0.0.11 valid=5s ipv6=off;\n    resolver_timeout 2s;\n    set $anifin_upstream anifin.{pkg}.lzcapp:8787;\n\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_request_buffering off;\n    proxy_read_timeout 3600s;\n    proxy_send_timeout 3600s;\n    proxy_set_header Host $host;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n\n    location /jellyfin/ {\n        proxy_pass http://$anifin_upstream;\n    }\n\n    location / {\n        proxy_pass http://$anifin_upstream;\n        proxy_connect_timeout 3s;\n        error_page 502 504 = @starting;\n    }\n\n    location @starting {\n        default_type text/html;\n        add_header Cache-Control "no-store" always;\n        add_header Retry-After "3" always;\n        return 503 \'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="3"><title>Anifin 正在启动</title><body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh"><main><h2>Anifin 正在启动</h2><p>首次启动需要准备元数据，页面会自动刷新。</p></main></body></html>\';\n    }\n}\n'
 
 def step_prepare_content():
     """写 nginx 配置到 content 目录（全托管模式下挂载到 nginx 服务）"""

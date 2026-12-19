@@ -21,7 +21,7 @@ function showBanner(text: string) {
 
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
-  { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
+  { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
@@ -1515,6 +1515,7 @@ function Settings(p: Any) {
       <Panel id="set-jellyfin" className="p-4">
         <div className="font-semibold">内置媒体服务</div>
         <div className="mt-3 flex flex-wrap gap-2">
+          <Btn size="sm" onClick={() => copyText(window.location.origin + '/jellyfin', '服务地址')}>复制服务地址</Btn>
           <Btn size="sm" onClick={() => api('/api/jellyfin/test').then((r) => showBanner(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</Btn>
         </div>
         <div className="mt-4">

@@ -142,3 +142,15 @@ test('segment scan appears only on followed detail and in follow menu', async ({
   await page.getByText('番剧菜单').click()
   await expect(page.getByRole('button',{name:'扫描片头片尾'})).toBeVisible()
 })
+
+test('copy built-in media service address', async ({page}) => {
+  await mockApi(page)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {value: {writeText: async (text: string) => { (window as any).__copied = text }}})
+  })
+  await page.goto('/')
+  await page.getByRole('button',{name:'跳过指南'}).click()
+  await page.getByRole('radio',{name:'设置',exact:true}).click()
+  await page.getByRole('button',{name:'复制服务地址'}).click()
+  expect(await page.evaluate(() => (window as any).__copied)).toBe(new URL(page.url()).origin + '/jellyfin')
+})
