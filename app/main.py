@@ -11,6 +11,7 @@ import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark,
 import meta_layout as ML
 import video_store
 import follow_ops
+import source_sites
 import videolayout as VL
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -585,16 +586,18 @@ class H(BaseHTTPRequestHandler):
                                   "available": True,
                                   "note": "离线/直连到该网盘", "recommended": False})
                 src = cfg.get("sources") or {}
-                mk = src.get("mikan") or {}
-                if mk.get("enabled", True):
-                    dom = str(mk.get("base_url") or "https://mikanani.me").replace("https://", "").replace("http://", "").strip("/")
-                    chans.append({"id": "mikan", "name": f"蜜柑计划（{dom}）",
-                                  "available": True, "note": "新番字幕组资源（可配置镜像）", "recommended": False})
-                ny = src.get("nyaa") or {}
-                if ny.get("enabled", True):
-                    dom = str(ny.get("base_url") or "https://nyaa.si").replace("https://", "").replace("http://", "").strip("/")
-                    chans.append({"id": "nyaa", "name": f"Nyaa（{dom}）",
-                                  "available": True, "note": "BD/字幕组资源（可配置镜像）", "recommended": False})
+                for site in source_sites.BUILTIN_SOURCES:
+                    sid = site["id"]
+                    sc = src.get(sid) or {}
+                    if sc.get("enabled", True) is False:
+                        continue
+                    base = str(sc.get("base_url") or site["url"]).strip().rstrip("/")
+                    dom = base.replace("https://", "").replace("http://", "").strip("/")
+                    chans.append({"id": sid, "name": f"{site['name']}（{dom}）",
+                                  "available": True,
+                                  "note": site.get("hint") or "可配置镜像",
+                                  "domestic": bool(site.get("domestic")),
+                                  "recommended": False})
                 for cs in (src.get("custom") or []):
                     if not isinstance(cs, dict) or cs.get("enabled") is False:
                         continue
@@ -952,7 +955,7 @@ class H(BaseHTTPRequestHandler):
                     bb.pop("cookies", None)
                 src = patch.get("sources")
                 if isinstance(src, dict):
-                    for sk in ("mikan", "nyaa"):
+                    for sk in [x["id"] for x in source_sites.BUILTIN_SOURCES]:
                         sv = src.get(sk)
                         if isinstance(sv, dict):
                             bu = str(sv.get("base_url") or "").strip().rstrip("/")

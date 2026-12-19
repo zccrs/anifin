@@ -1,6 +1,8 @@
 """追番管家 配置存储：/data/config.json"""
 import json, os, threading
 
+import source_sites
+
 CFG_PATH = os.environ.get("CHASEANIME_CFG", "/data/config.json")
 _lock = threading.Lock()
 
@@ -29,9 +31,8 @@ DEFAULTS = {
     "quality": {"prefer_4k": True, "prefer_10bit": True, "allow_multi_version": False},
     "sources": {
         "bilibili": {"enabled": False, "cookies": ""},
-        # 下载来源站点；base_url 可改成用户自己的镜像或反向代理
-        "mikan": {"enabled": True, "base_url": "https://mikanani.me"},
-        "nyaa": {"enabled": True, "base_url": "https://nyaa.si"},
+        # 内置下载来源站点（国内直连/镜像优先）；base_url 可改成自己的镜像或反向代理
+        **source_sites.defaults(),
         # 自定义 RSS/Atom 搜索源：[{id, name, url(含 {query}), enabled}]
         "custom": [],
     },

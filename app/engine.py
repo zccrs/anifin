@@ -1,8 +1,10 @@
 """追番下载引擎：找源（蜜柑 / Nyaa）→ 懒猫下载器或 115 离线下载 → 生成 strm → 刷 Jellyfin"""
-import hashlib, json, os, re, time, urllib.parse, urllib.request
+import base64, hashlib, json, os, re, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 
 import library
+import source_sites
 import video_store
 import lazy_drive
 import videolayout as VL
@@ -179,6 +181,19 @@ def group_of(title: str) -> str:
 
 
 # ---------------- 源 ----------------
+def _magnet_infohash(url):
+    m = re.search(r"xt=urn:btih:([0-9A-Za-z]+)", str(url or ""))
+    if not m:
+        return ""
+    h = m.group(1)
+    if len(h) == 32:
+        try:
+            h = base64.b32decode(h.upper()).hex()
+        except Exception:
+            return ""
+    return h.lower() if len(h) == 40 and re.fullmatch(r"[0-9a-fA-F]{40}", h) else ""
+
+
 def _rss_items(xml_bytes):
     try:
         root = ET.fromstring(xml_bytes)
@@ -193,9 +208,13 @@ def _rss_items(xml_bytes):
         for child in it:
             if child.tag.endswith("infoHash") and child.text:
                 infohash = child.text.strip()
+        if torrent.startswith("magnet:") and not infohash:
+            infohash = _magnet_infohash(torrent)
         link = (it.findtext("link") or "").strip()
         if link.endswith(".torrent") and not torrent:
             torrent = link
+        if torrent.startswith("magnet:") and not infohash:
+            infohash = _magnet_infohash(torrent)
         pub = (it.findtext("pubDate") or "").strip()
         out.append({"title": t, "torrent": torrent, "infohash": infohash, "pub": pub})
     return out
@@ -217,8 +236,8 @@ def source_enabled(cfg, key, default=True):
     return bool(v.get("enabled", default))
 
 
-def mikan_search(name, log=_log, base_url="https://mikanani.me"):
-    base = (base_url or "https://mikanani.me").rstrip("/")
+def mikan_search(name, log=_log, base_url="https://mikanime.tv"):
+    base = (base_url or "https://mikanime.tv").rstrip("/")
     url = base + "/RSS/Search?searchstr=" + urllib.parse.quote(name)
     try:
         return _rss_items(_get(url, timeout=25))
@@ -237,6 +256,26 @@ def nyaa_search(name, log=_log, base_url="https://nyaa.si"):
         return []
 
 
+def dmhy_search(name, log=_log, base_url="https://www.dmhy.org"):
+    base = (base_url or "https://www.dmhy.org").rstrip("/")
+    url = base + "/topics/rss/rss.xml?keyword=" + urllib.parse.quote(name)
+    try:
+        return _rss_items(_get(url, timeout=25))
+    except Exception as e:                          # noqa: BLE001
+        log(f"动漫花园搜索失败 {name}: {str(e)[:60]}")
+        return []
+
+
+def acg_rip_search(name, log=_log, base_url="https://acg.rip"):
+    base = (base_url or "https://acg.rip").rstrip("/")
+    url = base + "/.xml?q=" + urllib.parse.quote(name)
+    try:
+        return _rss_items(_get(url, timeout=25))
+    except Exception as e:                          # noqa: BLE001
+        log(f"ACG.RIP 搜索失败 {name}: {str(e)[:60]}")
+        return []
+
+
 def rss_search(name, url_tpl, log=_log, label="自定义 RSS"):
     """通用 RSS/Atom 搜索源：url_tpl 用 {query} 占位；没有占位则自动追加 q= 参数。"""
     q = urllib.parse.quote(name)
@@ -252,6 +291,65 @@ def rss_search(name, url_tpl, log=_log, label="自定义 RSS"):
     except Exception as e:                          # noqa: BLE001
         log(f"{label} 搜索失败 {name}: {str(e)[:60]}")
         return []
+
+
+def search_site(cfg, sid, name, log=_log):
+    site = source_sites.by_id(sid)
+    if not site:
+        return []
+    base = source_base(cfg, sid, site["url"])
+    kind = site.get("kind")
+    if kind == "mikan":
+        return mikan_search(name, log=log, base_url=base)
+    if kind == "dmhy":
+        return dmhy_search(name, log=log, base_url=base)
+    if kind == "acg_rip":
+        return acg_rip_search(name, log=log, base_url=base)
+    if kind == "nyaa":
+        return nyaa_search(name, log=log, base_url=base)
+    return []
+
+
+def collect_sources(cfg, name, chans, log=_log):
+    """按用户渠道选择并发查询内置来源与自定义 RSS 来源。"""
+    chans = list(chans or [])
+    all_sources = not chans
+    mounts = any(str(c).startswith("mount:") for c in chans)
+    jobs = []
+    for site in source_sites.BUILTIN_SOURCES:
+        sid = site["id"]
+        if not source_enabled(cfg, sid):
+            continue
+        include = (all_sources or sid in chans or
+                   (sid in ("mikan_cn", "mikan") and
+                    ("mikan" in chans or "bilibili" in chans or mounts)))
+        if include:
+            jobs.append((site["name"], lambda _sid=sid: search_site(cfg, _sid, name, log=log)))
+    for cs in ((cfg.get("sources") or {}).get("custom") or []):
+        if not isinstance(cs, dict) or cs.get("enabled") is False:
+            continue
+        cid = str(cs.get("id") or cs.get("name") or "").strip()
+        tpl = str(cs.get("url") or "").strip()
+        if not cid or not tpl:
+            continue
+        if all_sources or ("src:" + cid) in chans or cid in chans:
+            label = "自定义源 " + str(cs.get("name") or cid)[:20]
+            jobs.append((label, lambda _tpl=tpl, _label=label: rss_search(name, _tpl, log=log, label=_label)))
+    if not jobs:
+        return []
+    out = []
+    with ThreadPoolExecutor(max_workers=min(6, len(jobs))) as pool:
+        futures = [pool.submit(fn) for _, fn in jobs]
+        for (label, _), fut in zip(jobs, futures):
+            try:
+                got = fut.result()
+            except Exception as e:                  # noqa: BLE001
+                log(f"{label} 搜索异常: {str(e)[:60]}")
+                got = []
+            if got:
+                log(f"来源 {label}: {len(got)} 条")
+            out.extend(got)
+    return out
 
 
 # ---------------- 115 离线 ----------------
@@ -709,28 +807,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                 continue
             result["works"] += 1
             chans = f.get("channels") or []
-            items = []
             # 渠道 → 下载源映射：bilibili 目前走蜜柑源兜底（B站直下未接），mount:* 用该挂载账号离线
             if chans and "bilibili" in chans:
                 bb = ((cfg.get("sources") or {}).get("bilibili") or {})
                 if not bb.get("cookies"):
                     log(f"追番 {name}: 未登录哔哩哔哩，改用蜜柑源")
-            all_sources = not chans
-            if (all_sources or any(c in ("mikan", "bilibili") for c in chans) or
-                    any(str(c).startswith("mount:") for c in chans)) and source_enabled(cfg, "mikan"):
-                items += mikan_search(name, log=log, base_url=source_base(cfg, "mikan", "https://mikanani.me"))
-            if (all_sources or "nyaa" in chans) and source_enabled(cfg, "nyaa"):
-                items += nyaa_search(name, log=log, base_url=source_base(cfg, "nyaa", "https://nyaa.si"))
-            custom = (cfg.get("sources") or {}).get("custom") or []
-            for cs in custom:
-                if not isinstance(cs, dict) or cs.get("enabled") is False:
-                    continue
-                cid = str(cs.get("id") or cs.get("name") or "")
-                if not cid or not str(cs.get("url") or "").strip():
-                    continue
-                if all_sources or ("src:" + cid) in chans or cid in chans:
-                    items += rss_search(name, cs.get("url"), log=log,
-                                        label="自定义源 " + str(cs.get("name") or cid)[:20])
+            items = collect_sources(cfg, name, chans, log=log)
             if not items:
                 log(f"追番 {name}: 没找到发布源")
                 continue

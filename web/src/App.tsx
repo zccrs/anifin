@@ -1287,6 +1287,9 @@ function DirectoryField({ label, value, onSelect, drive = false }: Any) {
   const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
   const [srcName, setSrcName] = useState('')
   const [srcUrl, setSrcUrl] = useState('')
+  const patchBuiltin = (id: string, key: string, val: Any) => set('builtin_sources', {
+    ...(f.builtin_sources || {}), [id]: { ...((f.builtin_sources || {})[id] || {}), [key]: val },
+  })
   const addRssSource = () => {
     const url = srcUrl.trim()
     if (!url) { showBanner('请填写 RSS/Atom 搜索地址（用 {query} 表示关键词）'); return }
@@ -1412,6 +1415,15 @@ function DirectoryFieldVirtual({label, value, onOpen}: Any) {
   </div>
 }
 
+const BUILTIN_SOURCES = [
+  { id: 'mikan_cn', label: '蜜柑计划（国内）', url: 'https://mikanime.tv', hint: '国内直连优先；可改为镜像或反向代理（请求 <地址>/RSS/Search?searchstr=关键词）' },
+  { id: 'dmhy', label: '动漫花园 DMHY', url: 'https://www.dmhy.org', hint: '中文字幕组 RSS 搜索（请求 <地址>/topics/rss/rss.xml?keyword=关键词）' },
+  { id: 'acg_rip', label: 'ACG.RIP', url: 'https://acg.rip', hint: '中文字幕组 RSS 搜索（请求 <地址>/.xml?q=关键词）' },
+  { id: 'mikan', label: '蜜柑计划（国际）', url: 'https://mikanani.me', hint: '原主站，部分地区可能需要代理' },
+  { id: 'nyaa_land', label: 'Nyaa.land（镜像）', url: 'https://nyaa.land', hint: 'Nyaa 镜像，部分网络可能触发 Cloudflare 校验' },
+  { id: 'nyaa', label: 'Nyaa.si', url: 'https://nyaa.si', hint: 'BD/字幕组资源，部分地区可能需要代理' },
+]
+
 function Settings(p: Any) {
   const { cfg, setCfg, theme, setTheme } = p
   const [f, setF] = useState<Any>(() => ({
@@ -1421,10 +1433,10 @@ function Settings(p: Any) {
     f_r18: cfg.filter?.filter_r18 ?? true,
 
     tmdb: '', omdb: '', bgm: '',
-    mikan_on: (cfg.sources?.mikan?.enabled ?? true),
-    mikan_url: cfg.sources?.mikan?.base_url || 'https://mikanani.me',
-    nyaa_on: (cfg.sources?.nyaa?.enabled ?? true),
-    nyaa_url: cfg.sources?.nyaa?.base_url || 'https://nyaa.si',
+    builtin_sources: Object.fromEntries(BUILTIN_SOURCES.map((x) => [x.id, {
+      enabled: (cfg.sources?.[x.id]?.enabled ?? true),
+      base_url: cfg.sources?.[x.id]?.base_url || x.url,
+    }])),
     custom_sources: ((cfg.sources || {}).custom || []).map((x: Any) => ({ ...x })),
     asst_pick: !!(cfg.assistant || {}).pick_source,
     asst_verify: !!(cfg.assistant || {}).post_verify,
@@ -1489,8 +1501,10 @@ function Settings(p: Any) {
       meta_dir: f.meta_dir, public_base: f.public_base,
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
       sources: {
-        mikan: { enabled: !!f.mikan_on, base_url: (f.mikan_url || '').trim() || 'https://mikanani.me' },
-        nyaa: { enabled: !!f.nyaa_on, base_url: (f.nyaa_url || '').trim() || 'https://nyaa.si' },
+        ...Object.fromEntries(BUILTIN_SOURCES.map((x) => {
+          const v = (f.builtin_sources || {})[x.id] || {}
+          return [x.id, { enabled: v.enabled !== false, base_url: String(v.base_url || x.url).trim() || x.url }]
+        })),
         custom: (f.custom_sources || []).map((x: Any) => ({ id: String(x.id || ''), name: String(x.name || '自定义来源').trim(), url: String(x.url || '').trim(), enabled: x.enabled !== false })).filter((x: Any) => x.url),
       },
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '' },
@@ -1673,24 +1687,21 @@ function Settings(p: Any) {
 
       <Panel id="set-sources" className="p-4">
         <div className="mb-1 text-[17px] font-semibold tracking-[-0.01em]">其他视频下载来源与镜像站点</div>
-        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">内置站点在部分地区可能需要代理。可把地址改成自己的镜像域名、局域网镜像或反向代理；只要站点提供 RSS/Atom 搜索接口，也可以添加为自定义来源。</div>
+        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">已内置常用 RSS/BT 来源，优先排列国内可直连站点；在部分地区可能需要代理。可把地址改成自己的镜像域名或反向代理；任意提供 RSS/Atom 搜索接口的站点也可添加为自定义来源。</div>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">蜜柑计划（Mikan）</span>
-              <Toggle label="启用" labelSide="left" checked={!!f.mikan_on} onChange={(v: boolean) => set('mikan_on', v)} />
-            </div>
-            <Inp value={f.mikan_url} onValueChange={(v: string) => set('mikan_url', v)} placeholder="https://mikanani.me 或 https://mikanime.tv" clearable={false} />
-            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">支持主域名、mikanime.tv 备用域名或自建反向代理：请求 <code>&lt;地址&gt;/RSS/Search?searchstr=关键词</code>。</div>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-medium">Nyaa</span>
-              <Toggle label="启用" labelSide="left" checked={!!f.nyaa_on} onChange={(v: boolean) => set('nyaa_on', v)} />
-            </div>
-            <Inp value={f.nyaa_url} onValueChange={(v: string) => set('nyaa_url', v)} placeholder="https://nyaa.si 或 https://nyaa.land" clearable={false} />
-            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">支持 nyaa.si、nyaa.land 等镜像或反向代理：请求 <code>&lt;地址&gt;/?page=rss&amp;q=关键词&amp;c=1_2</code>。</div>
-          </div>
+          {BUILTIN_SOURCES.map((src) => {
+            const v = (f.builtin_sources || {})[src.id] || {}
+            return (
+              <div key={src.id} className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium">{src.label}</span>
+                  <Toggle label="启用" labelSide="left" checked={v.enabled !== false} onChange={(on: boolean) => patchBuiltin(src.id, 'enabled', on)} />
+                </div>
+                <Inp value={v.base_url || ''} onValueChange={(x: string) => patchBuiltin(src.id, 'base_url', x)} placeholder={src.url} clearable={false} />
+                <div className="text-[11px] leading-4 text-[color:var(--text-3)]">{src.hint}</div>
+              </div>
+            )
+          })}
         </div>
         <div className="mt-4 border-t border-current/10 pt-3">
           <div className="mb-2 text-sm font-semibold">自定义 RSS 来源</div>
