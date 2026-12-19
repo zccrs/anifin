@@ -2,6 +2,24 @@
 
 运行在懒猫微服上的媒体追番管理工具。Anifin 管理元数据、追番任务和流地址，Jellyfin 提供媒体库浏览与播放。内置媒体服务随应用一同启动。
 
+## 界面截图
+
+### 桌面端
+
+![首页](docs/screenshots/home-desktop.png)
+
+![作品详情](docs/screenshots/detail-desktop.png)
+
+![设置](docs/screenshots/settings-desktop.png)
+
+### 手机端
+
+<p align="center">
+  <img src="docs/screenshots/home-mobile.jpg" width="30%" alt="手机端首页" />
+  <img src="docs/screenshots/detail-mobile.jpg" width="30%" alt="手机端详情与剧集" />
+  <img src="docs/screenshots/onboarding-mobile.jpg" width="30%" alt="手机端入门指南" />
+</p>
+
 ## 快速开始
 
 1. 安装 LPK。无需选择部署参数。首次启动会初始化内置媒体服务和媒体库。
@@ -41,7 +59,7 @@ flowchart TD
   U --> UC["动漫 / 电视剧 / 电影"]
 ```
 
-镜像包含内建元数据。当前版本首次启动会将其同步到共享卷，供 Jellyfin 访问，因此需要额外约 1.7 GB 空间。默认目录中的软链接按季度或年份建立。用户更新或删除某一分组后，不会在每次启动时重建已删除的链接。追番复制会解引用元数据内部软链接，临时下载文件与原有 .strm 不会复制。
+默认 Docker 镜像包含内建元数据，可将元数据同步到共享卷供 Jellyfin 访问（需要额外约 1.7 GB 空间）；LPK 包内嵌的是不含元数据的小代码镜像，由 LPK 中的 meta 服务从远端的元数据镜像把元数据写入共享卷。默认目录中的软链接按季度或年份建立。用户更新或删除某一分组后，不会在每次启动时重建已删除的链接。追番复制会解引用元数据内部软链接，临时下载文件与原有 .strm 不会复制。
 
 ## 功能与设置
 
