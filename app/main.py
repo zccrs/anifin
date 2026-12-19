@@ -261,6 +261,16 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load()
                 return self._send(200, {"ok": True, "tasks": cfg.get("assistant_tasks") or [],
                                         "results": cfg.get("assistant_results") or []})
+            if path == "/api/builtin/stats":
+                wd = os.path.join(library.BUILTIN_DIR, "works")
+                files = len([f for f in os.listdir(wd)]) if os.path.isdir(wd) else 0
+                cat = os.path.join(library.BUILTIN_DIR, "catalog.json.gz")
+                return self._send(200, {"ok": True, "dir": library.BUILTIN_DIR,
+                                        "work_files": files,
+                                        "catalog": os.path.exists(cat),
+                                        "catalog_size": os.path.getsize(cat) if os.path.exists(cat) else 0,
+                                        "builtin_total": len(library.catalog()),
+                                        "ignored": C.load().get("ignored_builtin") or []})
             if path == "/api/meta/migrate/status":
                 return self._send(200, {"ok": True, "job": MIGRATE_STATE})
             if path == "/api/version":
