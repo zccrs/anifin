@@ -1,6 +1,7 @@
 """追番(meta -> user meta)复制 + JF 喜爱/追番库隐藏联动。"""
 import os
 import shutil
+import tempfile
 import threading
 import time
 
@@ -19,103 +20,90 @@ def _log(msg):
         print(msg, flush=True)
 
 
-def _hide_from_jf_meta(meta_abs):
-    """在 /data/meta 的季度作品下放 .ignore：JF 跳过该作品（追番库立即移除此项）；应用/内置目录照常可浏览。"""
-    try:
-        if os.path.isdir(meta_abs):
-            rp = os.path.join(meta_abs, ".ignore")
-            if not os.path.exists(rp):
-                open(rp, "w", encoding="utf-8").write("anifin: 已追番，元数据已复制到 user meta\n")
-            return True
-    except Exception as e:                          # noqa: BLE001
-        _log(f"写 .ignore 失败 {str(e)[:120]}")
-    return False
-
-
-def _path_match(item_path, target):
+def _path_match(item_path, target, item_type=""):
     p = os.path.normpath(str(item_path or ""))
     t = os.path.normpath(str(target or ""))
-    return p == t or p.startswith(t + os.sep) or t in p
+    return bool(item_path and target) and (p == t or
+           (item_type == "Movie" and os.path.dirname(p) == t))
 
 
-def _find_jf_pair(url, key, title, user_abs, meta_abs, user_id):
+def _find_jf_pair(url, key, title, user_abs, meta_abs, user_id, full_scan=False):
     """按 Path 判断同一作品在 JF 用户库/追番库的条目（搜索结果可能同时有两条）。"""
     want_u = ML.jf_visible_path(user_abs)
     want_m = ML.jf_visible_path(meta_abs)
-    for term in (title, os.path.basename(user_abs.rstrip("/"))):
-        if not term:
-            continue
-        items = jelly.find_items(url, key, term, types="Series,Movie", limit=50)
-        u = m = None
+    u = m = None
+    def match(items):
+        nonlocal u, m
         for it in items:
             if not isinstance(it, dict):
                 continue
             p = it.get("Path") or ""
-            if _path_match(p, want_u):
+            if _path_match(p, want_u, it.get("Type")):
                 u = it
-            elif _path_match(p, want_m):
+            elif _path_match(p, want_m, it.get("Type")):
                 m = it
-        if u or m:
+
+    for term in dict.fromkeys((title, os.path.basename(user_abs.rstrip("/")))):
+        if not term:
+            continue
+        items = jelly.find_items(url, key, term, types="Series,Movie", limit=50)
+        match(items)
+        if u:
             return u, m
-        # 有的版本 Path 只给库内相对/别名字段：用 Name+年兜底
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            if str(it.get("Name") or "") == str(title or ""):
-                if u is None:
-                    u = it
-        if u or m:
-            return u, m
-    return None, None
+    # 搜索标题可能与目录名不同，按分页读取 Path 兜底。
+    if full_scan:
+        for page in jelly.item_pages(url, key):
+            match(page)
+            if u:
+                break
+    return u, m
 
 
-def jf_sync_after_follow(user_root, rel, title, wid=""):
-    """追番后：元数据已复制到 user meta；JF 追番库隐藏该条并刷新，用户库条目加入喜爱。"""
-    cfg = C.load()
-    jf = cfg.get("jellyfin") or {}
+def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id="", attempts=30, notify_failure=True):
+    """Wait for the user library index, then transfer the favorite for the same user."""
+    jf = C.load().get("jellyfin") or {}
     url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
     if not (url and key):
         return {"ok": False, "error": "未配置 JF"}
+    uid = user_id or jf.get("user_id") or jelly.admin_user_id(url, key, jf.get("admin_user") or "anifin")
+    if not uid:
+        return {"ok": False, "error": "缺少 Jellyfin 用户"}
     user_abs = os.path.join(user_root, rel)
-    meta_abs = os.path.join(ML.META_ROOT, rel)
-    # 1) 追番库(meta) 立即移除：.ignore 让 JF 媒体库扫描跳过
-    hidden = _hide_from_jf_meta(meta_abs)
     try:
         jelly.refresh_all(url, key)
-    except Exception:                               # noqa: BLE001
-        pass
-    # 2) 等扫描（最多 ~12s）找条目
-    uid = ""
-    user_item = meta_item = None
-    for i in range(8):
-        time.sleep(1.2)
-        if not uid:
-            try:
-                uid = (jf.get("user_id") or "").strip() or jelly.admin_user_id(url, key, jf.get("admin_user") or "anifin")
-            except Exception:                       # noqa: BLE001
-                uid = ""
-        user_item, meta_item = _find_jf_pair(url, key, title, user_abs, meta_abs, uid)
+    except Exception as e:
+        _log(f"Jellyfin 扫描请求失败 {str(e)[:100]}")
+    for attempt in range(attempts):
+        user_item, meta_item = _find_jf_pair(url, key, title, user_abs, os.path.join(ML.META_ROOT, rel), uid,
+                                             full_scan=attempt in (5, 15, 29) or attempts == 1)
         if user_item:
-            break
-    out = {"ok": bool(user_item and uid), "hidden_meta": hidden, "user_id": uid,
-           "user_item": (user_item or {}).get("Id"), "meta_item": (meta_item or {}).get("Id"),
-           "favorite": False, "unfavorite_meta": False}
-    if meta_item and uid:
-        out["unfavorite_meta"] = jelly.favorite(url, key, uid, meta_item["Id"], on=False)
-    if user_item and uid:
-        out["favorite"] = jelly.favorite(url, key, uid, user_item["Id"], on=True)
-    _log(f"追番 JF 同步《{title}》: {out}")
-    return out
+            if not jelly.favorite(url, key, uid, user_item["Id"], on=True):
+                continue
+            old_id = original_id or (meta_item or {}).get("Id")
+            old_removed = not old_id or old_id == user_item["Id"] or jelly.favorite(url, key, uid, old_id, on=False)
+            result = {"ok": bool(old_removed), "user_item": user_item["Id"], "unfavorite_meta": bool(old_removed)}
+            _log(f"追番喜爱同步《{title}》 {result}")
+            return result
+        if attempt + 1 < attempts:
+            time.sleep(2)
+    msg = f"《{title}》用户库扫描未完成或路径未匹配，未转移喜爱。"
+    _log(msg)
+    if notify_failure:
+        try:
+            notify.push("追番喜爱同步失败", msg, kind="follow_sync_failed")
+        except Exception:
+            pass
+    return {"ok": False, "error": msg}
 
 
 def copy_meta_to_user(user_root, wid, title="", follow_existing=None):
     """若作品来自 meta（user meta 尚无），复制其元数据到 user meta（不移动、不复制 strm）。"""
     work = library.get(user_root, str(wid))
     if not work:
-        return {"ok": True, "copied": False, "work": None}
+        return {"ok": False, "error": "找不到作品", "copied": False, "work": None}
     rel = work.get("path") or ""
     if not rel:
-        return {"ok": True, "copied": False, "work": work}
+        return {"ok": False, "error": "缺少作品路径", "copied": False, "work": work}
     user_abs = os.path.join(user_root, rel)
     meta_abs = os.path.join(ML.META_ROOT, rel)
     user_exists = os.path.isdir(user_abs)
@@ -133,29 +121,118 @@ def copy_meta_to_user(user_root, wid, title="", follow_existing=None):
     if user_exists:
         return {"ok": True, "copied": False, "work": work, "rel": rel}
     if not meta_exists:
-        return {"ok": True, "copied": False, "work": work, "rel": rel}
-    # 复制元数据（不复制 .strm，不复制 .ignore；后续下载会写入 strm）
+        return {"ok": False, "error": "元数据目录不存在", "copied": False, "work": work, "rel": rel}
+    # 先复制到临时目录，确保失败时不会留下不完整的用户元数据。
+    tmp = None
     try:
         os.makedirs(os.path.dirname(user_abs), exist_ok=True)
-        if os.path.exists(user_abs):
-            return {"ok": True, "copied": False, "work": work, "rel": rel}
-        shutil.copytree(meta_abs, user_abs, symlinks=True,
-                        ignore=shutil.ignore_patterns("*.strm", ".ignore", "*.!qB", "*.aria2"))
+        tmp = tempfile.mkdtemp(prefix=".follow-", dir=os.path.dirname(user_abs))
+        staged = os.path.join(tmp, "work")
+        shutil.copytree(meta_abs, staged, symlinks=False,
+                        ignore=shutil.ignore_patterns("*.strm", "*.!qB", "*.aria2"))
+        if os.path.lexists(user_abs):
+            raise FileExistsError("用户元数据目录已存在")
+        os.rename(staged, user_abs)
         library.invalidate()
         _log(f"追番复制元数据 {rel} -> {user_root}/{rel}")
         return {"ok": True, "copied": True, "work": work, "rel": rel}
     except Exception as e:                          # noqa: BLE001
         _log(f"追番复制元数据失败 {rel}: {str(e)[:160]}")
         return {"ok": False, "error": f"复制元数据失败: {str(e)[:120]}", "copied": False, "work": work}
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
-def start_follow(user_root, wid, title="", follow_existing=None):
+def start_follow(user_root, wid, title="", follow_existing=None, user_id="", original_id=""):
     """追番入口：先按 meta/user 规则处理复制，再返回是否允许继续登记追番。"""
     r = copy_meta_to_user(user_root, wid, title=title, follow_existing=follow_existing)
     if not r.get("ok"):
         return r
     rel = r.get("rel")
     if r.get("copied") and rel:
-        t = threading.Thread(target=jf_sync_after_follow, args=(user_root, rel, title or (r.get("work") or {}).get("title") or "", str(wid)), daemon=True)
+        t = threading.Thread(target=jf_sync_after_follow, args=(user_root, rel, title or (r.get("work") or {}).get("title") or "", str(wid), user_id, original_id), daemon=True)
         t.start()
     return r
+
+
+_event_lock = threading.Lock()
+_pending_lock = threading.Lock()
+_last_pending_attempt = 0
+
+
+def process_pending(force=False):
+    """Retry favorite transfer after Jellyfin indexes downloaded media."""
+    global _last_pending_attempt
+    if (not force and time.time() - _last_pending_attempt < 300) or not _pending_lock.acquire(blocking=False):
+        return
+    try:
+        pending = C.load().get("jf_follow_pending") or []
+        if not pending:
+            return
+        _last_pending_attempt = time.time()
+        for entry in pending:
+            result = jf_sync_after_follow(entry["root"], entry["rel"], entry["title"],
+                                         entry["id"], entry["user"], entry["original"],
+                                         attempts=1, notify_failure=False)
+            if result.get("ok"):
+                with _event_lock:
+                    current = C.load().get("jf_follow_pending") or []
+                    C.patch({"jf_follow_pending": [x for x in current if x != entry]})
+    finally:
+        _pending_lock.release()
+
+
+def follow_from_jellyfin(item_id, user_id):
+    """Handle a successful favorite request for a series/movie in the meta library."""
+    with _event_lock:
+        cfg = C.load()
+        jf = cfg.get("jellyfin") or {}
+        url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
+        if not (url and key and user_id):
+            return {"ok": False, "error": "Jellyfin 未配置"}
+        try:
+            _, item = jelly._req(f"{url}/Items/{item_id}?userId={user_id}", key)
+            if isinstance(item, dict) and not item.get("Path"):
+                item = jelly.item_with_path(url, key, item_id, user_id)
+        except Exception as e:
+            _log(f"读取 Jellyfin 条目失败 {str(e)[:100]}")
+            return {"ok": False}
+        path = str((item or {}).get("Path") or "")
+        prefix = "/media/anif/meta/"
+        if not path.startswith(prefix) or (item or {}).get("Type") not in ("Series", "Movie"):
+            return {"ok": True, "ignored": True}
+        rel = path[len(prefix):]
+        if not rel or os.path.normpath(rel) != rel or rel.startswith("../"):
+            return {"ok": False, "error": "非法路径"}
+        user_root = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        works = library.scan(user_root)
+        work = next((w for w in works if w.get("path") == rel), None)
+        if not work and (item or {}).get("Type") == "Movie":
+            work = next((w for w in works if w.get("path") and
+                         rel.startswith(w["path"] + "/") and
+                         os.path.dirname(rel) == w["path"]), None)
+        if not work:
+            _log(f"未找到 Jellyfin 元数据路径 {rel}")
+            return {"ok": False, "error": "未找到作品路径"}
+        wid = str(work["id"])
+        follows = cfg.get("follow") or []
+        title = work.get("title") or (item or {}).get("Name") or rel
+        if os.path.isdir(os.path.join(user_root, work["path"])):
+            msg = f"《{title}》已存在于用户元数据库，已忽略本次追番。"
+            notify.push("追番失败：用户库已存在", msg, kind="follow_conflict")
+            return {"ok": False, "error": msg}
+        if any(str(f.get("id")) == wid for f in follows):
+            return {"ok": True, "ignored": True}
+        rel = work["path"]
+        result = copy_meta_to_user(user_root, wid, title=title, follow_existing=follows)
+        if not result.get("ok"):
+            return result
+        follows = follows + [{"id": wid, "name": title, "channels": ["mikan"], "added": int(time.time())}]
+        pending = cfg.get("jf_follow_pending") or []
+        pending = pending + [{"root": user_root, "rel": rel, "title": title, "id": wid,
+                              "user": user_id, "original": item_id}]
+        C.patch({"follow": follows, "jf_follow_pending": pending})
+        threading.Thread(target=process_pending, daemon=True).start()
+        _log(f"Jellyfin 喜爱触发追番 {title}")
+        return result

@@ -186,6 +186,8 @@ def engine_loop():
         time.sleep(60)
         try:
             cfg = C.load()
+            if cfg.get("jf_follow_pending"):
+                threading.Thread(target=follow_ops.process_pending, daemon=True).start()
             eng = cfg.get("engine") or {}
             if not eng.get("enabled", True) or (not (cfg.get("follow") or []) and not (cfg.get("tasks") or [])):
                 continue
@@ -199,6 +201,8 @@ def engine_loop():
             before = json.loads(json.dumps(cfg0))
             r = engine.run(cfg0, log=log, jf_refresh=_jf, force=False)
             _merge_engine_save(before, cfg0)
+            if r.get("done") and C.load().get("jf_follow_pending"):
+                threading.Thread(target=follow_ops.process_pending, kwargs={"force": True}, daemon=True).start()
             if r.get("queued") or r.get("done") or r.get("failed"):
                 log(f"定时引擎 {r}")
         except Exception as e:                  # noqa: BLE001
@@ -1445,12 +1449,15 @@ def jelly_autosetup():
     if not hint:
         _JF_SETUP_DONE.set()
         return
-    try:
-        _jelly_autosetup_inner(hint)
-    except Exception as e:                      # noqa: BLE001
-        log(f"内嵌 Jellyfin 自动初始化异常 {str(e)[:120]}")
-    finally:
-        _JF_SETUP_DONE.set()
+    for attempt in range(5):
+        try:
+            _jelly_autosetup_inner(hint)
+            break
+        except Exception as e:                  # noqa: BLE001
+            log(f"内嵌 Jellyfin 自动初始化失败，第 {attempt + 1} 次 {str(e)[:120]}")
+            if attempt < 4:
+                time.sleep(15)
+    _JF_SETUP_DONE.set()
 
 
 def _jelly_autosetup_inner(hint):
@@ -1481,8 +1488,26 @@ def _jelly_autosetup_inner(hint):
         log(f"jellyfin.url 对齐为 {base}")
     jf_u = (C.load().get("jellyfin") or {})
     key = jf_u.get("api_key") or ""
+    # 首次启动通过 Jellyfin 自身的 API 创建密钥，避免并发写入其 SQLite 数据库。
+    if not key or not jelly.ping(base, key).get("ok"):
+        key = ""
+        for attempt in range(12):
+            auth = jelly.authenticate(base, jf_u.get("admin_user") or "anifin",
+                                     jf_u.get("admin_password") or "")
+            if auth.get("ok") and auth.get("token"):
+                result = jelly.ensure_api_key(base, auth["token"])
+                if result.get("ok"):
+                    key = result["key"]
+                    C.patch({"jellyfin": {"api_key": key}})
+                    log("Jellyfin Anifin API Key 已就绪")
+                    break
+            time.sleep(5)
+        if not key:
+            raise RuntimeError("无法通过 Jellyfin API 获取 Anifin 密钥，请检查管理员登录")
 
+    admin_ready = False
     # 2) 确保管理员账号与密码可用（持久化卷里已有用户但 app 配置丢了密码时，用 API Key 重置）
+    failures = []
     try:
         jf2 = C.load().get("jellyfin") or {}
         admin_u = jf2.get("admin_user") or "anifin"
@@ -1491,10 +1516,12 @@ def _jelly_autosetup_inner(hint):
         if admin_p:
             r_a = jelly.authenticate(base, admin_u, admin_p)
             ok_auth = bool(r_a.get("ok"))
+        admin_ready = ok_auth
         if not ok_auth and key:
             newp = admin_p or secrets.token_urlsafe(9)
             r_e = jelly.ensure_admin(base, key, admin_u, newp)
             if r_e.get("ok"):
+                admin_ready = True
                 C.patch({"jellyfin": {"admin_user": admin_u, "admin_password": newp}})
                 log(f"内嵌 Jellyfin 管理员已就绪: {admin_u} (重置={r_e.get('reset')} 新建={r_e.get('created')})")
             else:
@@ -1505,7 +1532,7 @@ def _jelly_autosetup_inner(hint):
     # 2.1) 若首次向导仍未标记完成（如 Startup/User 时序失败但管理员已由 API 建好），补一个 Complete
     try:
         info2 = jelly.public_info(base)
-        if not (info2 or {}).get("StartupWizardCompleted"):
+        if admin_ready and not (info2 or {}).get("StartupWizardCompleted"):
             r_c = jelly.complete_wizard(base)
             log(f"内嵌 Jellyfin 补全向导 Complete → {r_c}")
     except Exception as e:                          # noqa: BLE001
@@ -1551,11 +1578,17 @@ def _jelly_autosetup_inner(hint):
                     continue
                 jpaths = [ML.jf_visible_path(x) for x in paths]
                 try:
-                    jelly.book_library(jf_url, jf_key, name, jpaths, ct)
+                    result = jelly.book_library(jf_url, jf_key, name, jpaths, ct)
+                    if not result.get("ok"):
+                        failures.append(name)
                 except Exception as e:          # noqa: BLE001
                     log(f"建媒体库失败 {name}: {str(e)[:80]}")
+                    failures.append(name)
     except Exception as e:                      # noqa: BLE001
         log(f"建库异常 {str(e)[:80]}")
+        failures.append("媒体库")
+    if failures:
+        raise RuntimeError("媒体库初始化失败 " + ", ".join(failures))
 
 
 def sync_builtin_meta_visible():

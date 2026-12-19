@@ -177,6 +177,14 @@ def setup_wizard(url, ui_culture="zh-CN", country="CN", language="zh",
     import time as _t
     import urllib.error as _ue
     base = url.rstrip("/")
+    # Jellyfin 12 initializes its first user in GET /Startup/User.
+    # POST only updates an existing user and returns 404 if none exists.
+    rq = urllib.request.Request(base + "/Startup/User", headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(rq, timeout=30) as response:
+            response.read()
+    except _ue.HTTPError as e:
+        raise RuntimeError(f"Startup/User 初始化失败 HTTP {e.code} {e.reason}") from e
     steps = [("Configuration", "/Startup/Configuration",
               {"UICulture": ui_culture, "MetadataCountryCode": country,
                "PreferredMetadataLanguage": language}),
@@ -298,8 +306,15 @@ def ensure_admin(url, token, admin_name="anifin", new_password=""):
                         "EnableRemoteAccess": True, "EnableContentDownloading": True})
             _req(base + f"/Users/{uid}/Policy", token, method="POST", body=pol)
             # 确保用户能看到所有媒体库（EnabledFolders 空 = 全部）
-        except Exception:
-            pass
+        except Exception as e:
+            return {"ok": False, "error": "设置管理员权限失败 " + str(e)[:100]}
+    try:
+        _, confirmed = _req(base + "/Users", token)
+        actual = next((x for x in confirmed if x.get("Id") == uid), None) if isinstance(confirmed, list) else None
+        if not actual or not (actual.get("Policy") or {}).get("IsAdministrator"):
+            return {"ok": False, "error": "管理员回读验证失败"}
+    except Exception as e:
+        return {"ok": False, "error": "管理员回读失败 " + str(e)[:100]}
     return {"ok": True, "user": admin_name, "user_id": uid, "password": new_password,
             "created": created, "reset": True}
 
@@ -318,6 +333,28 @@ def authenticate(url, username, password):
             d = _j.loads(r.read())
             return {"ok": True, "token": d.get("AccessToken"), "userId": (d.get("User") or {}).get("Id")}
     except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120]}
+
+
+def ensure_api_key(url, access_token):
+    """通过 Jellyfin API 创建或复用 Anifin 专用密钥。"""
+    base = url.rstrip("/")
+    try:
+        def existing_key():
+            _, data = _req(base + "/Auth/Keys", access_token)
+            for item in (data or {}).get("Items", []):
+                key = item.get("AccessToken")
+                if item.get("AppName") == "Anifin" and key and ping(base, key).get("ok"):
+                    return key
+            return ""
+        key = existing_key()
+        if not key:
+            _req(base + "/Auth/Keys?app=Anifin", access_token, method="POST")
+            key = existing_key()
+        if key:
+            return {"ok": True, "key": key}
+        return {"ok": False, "error": "Jellyfin 未返回 API Key"}
+    except Exception as e:
         return {"ok": False, "error": str(e)[:120]}
 
 
@@ -486,6 +523,33 @@ def find_items(url, token, term, types="Series,Movie", limit=30):
         return (d or {}).get("Items") or [] if isinstance(d, dict) else []
     except Exception:                               # noqa: BLE001
         return []
+
+
+def item_with_path(url, token, item_id, user_id=""):
+    q = urllib.parse.urlencode({"Ids": item_id, "Fields": "Path", "UserId": user_id,
+                                "Recursive": "true"})
+    _, data = _req(f"{url.rstrip('/')}/Items?{q}", token)
+    return next((item for item in (data or {}).get("Items", [])
+                 if item.get("Id", "").replace("-", "").lower() == item_id.replace("-", "").lower()), {})
+
+
+def item_pages(url, token, page_size=200):
+    offset = 0
+    while True:
+        q = urllib.parse.urlencode({"Recursive": "true", "IncludeItemTypes": "Series,Movie",
+                                    "Fields": "Path", "StartIndex": offset, "Limit": page_size,
+                                    "EnableImages": "false", "EnableTotalRecordCount": "false"})
+        try:
+            _, data = _req(f"{url.rstrip('/')}/Items?{q}", token)
+            items = (data or {}).get("Items") or []
+        except Exception:
+            return
+        if not items:
+            return
+        yield items
+        if len(items) < page_size:
+            return
+        offset += len(items)
 
 
 def favorite(url, token, user_id, item_id, on=True):

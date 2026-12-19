@@ -274,12 +274,10 @@ services:
       - TZ=Asia/Shanghai
 __IF__
       - CHASEANIME_JELLYFIN_HINT=http://jellyfin.__PKG__.lzcapp:8096
-      - CHASEANIME_JELLYFIN_DB=/jellyfin-config/data/jellyfin.db
 __END__
     binds:
       - /lzcapp/var/anifin:/data
 __IF__
-      - /lzcapp/var/jellyfin-config:/jellyfin-config
   nginx:
     image: registry.lazycat.cloud/nginx:1.27.3
     environment:
@@ -304,7 +302,7 @@ DEPLOY_PARAMS_YML = """params:
     type: bool
     name: "同时部署 Jellyfin（全托管）"
     description: "开启：本应用会一并部署内嵌 Jellyfin 并自动完成初始化（首次部署需拉取 Jellyfin 镜像）。关闭：使用你已有的 Jellyfin，在 设置 里填地址与 API Key。"
-    default_value: "false"
+    default_value: "true"
     optional: false
 """
 

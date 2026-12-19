@@ -113,6 +113,48 @@ def _ws_tunnel(handler, host, port):
     handler.close_connection = True
 
 
+def _favorite_event(path, method):
+    if method != "POST":
+        return None
+    route = urllib.parse.urlsplit(path)
+    p = route.path
+    if p.startswith("/jellyfin/"):
+        p = p[len("/jellyfin"):]
+    uid = ""
+    m = re.fullmatch(r"/Users/([0-9a-fA-F-]{32,36})/FavoriteItems/([0-9a-fA-F-]{32,36})/?", p, re.I)
+    if m:
+        return m.group(2), m.group(1)
+    m = re.fullmatch(r"/UserFavoriteItems/([0-9a-fA-F-]{32,36})/?", p, re.I)
+    if m:
+        uid = (urllib.parse.parse_qs(route.query).get("userId") or [""])[0]
+        return m.group(1), uid
+    return None
+
+
+def _dispatch_favorite(event, host, port, headers):
+    try:
+        item_id, uid = event
+        if not uid:
+            # Resolve the actual Jellyfin user from the same authenticated request.
+            auth = {k: v for k, v in headers.items() if k.lower() in
+                    ("authorization", "x-emby-token", "x-emby-authorization")}
+            conn = http.client.HTTPConnection(host, port, timeout=15)
+            try:
+                conn.request("GET", fwd_path("/jellyfin/Users/Me"), headers=auth)
+                r = conn.getresponse()
+                if r.status != 200:
+                    return
+                import json
+                uid = (json.loads(r.read()) or {}).get("Id") or ""
+            finally:
+                conn.close()
+        if uid:
+            import follow_ops
+            follow_ops.follow_from_jellyfin(item_id, uid)
+    except Exception as e:
+        print(f"[jfproxy] favorite event failed: {str(e)[:100]}", flush=True)
+
+
 def proxy(handler):
     up = upstream()
     if not up:
@@ -140,6 +182,10 @@ def proxy(handler):
     except Exception:
         handler.send_error(502)
         return
+
+    event = _favorite_event(handler.path, handler.command)
+    if event and 200 <= r.status < 300:
+        threading.Thread(target=_dispatch_favorite, args=(event, host, port, headers), daemon=True).start()
 
     cl = r.getheader("Content-Length")
     handler.send_response(r.status, r.reason)

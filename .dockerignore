@@ -1,0 +1,7 @@
+.git
+web
+tests
+__pycache__
+**/__pycache__
+content
+resources
