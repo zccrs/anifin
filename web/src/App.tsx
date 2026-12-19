@@ -1119,6 +1119,12 @@ function Settings(p: Any) {
       if (f.meta_dir && oldMeta && f.meta_dir !== oldMeta) p.openMigrate && p.openMigrate(oldMeta, f.meta_dir)
     } else showBanner('保存失败')
   }
+  const Field = ({ label, className = '', children }: Any) => (
+    <div className={'flex min-w-0 flex-col gap-1 ' + className}>
+      <div className="text-xs font-medium opacity-80">{label}</div>
+      {children}
+    </div>
+  )
   const Row = ({ label, k, ph }: Any) => (
     <div className="flex min-w-0 flex-col gap-1">
       <div className="text-xs font-medium opacity-80">{label}</div>
@@ -1195,15 +1201,23 @@ function Settings(p: Any) {
             </div>
           </div>
         ))}
-        <div className="mt-3 grid gap-2 md:grid-cols-4">
+        <div className={'mt-3 grid grid-cols-1 gap-2 ' + (p.mountForm.type === 'webdav' ? 'md:grid-cols-6' : 'md:grid-cols-2')}>
           <Sel label="类型" value={p.mountForm.type} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, type: v }))}
             options={[{ value: 'webdav', label: 'WebDAV' }, { value: '115', label: '115 网盘' }, { value: 'quark', label: '夸克网盘' }]} className="!w-full" />
-          <Inp placeholder="挂载名字" value={p.mountForm.name} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, name: v }))} clearable={false} />
+          <Field label="挂载名字">
+            <Inp placeholder="挂载名字" value={p.mountForm.name} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, name: v }))} clearable={false} />
+          </Field>
           {p.mountForm.type === 'webdav' ? (
             <>
-              <Inp placeholder="WebDAV 地址 https://..." value={p.mountForm.url} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, url: v }))} clearable={false} />
-              <Inp placeholder="用户名" value={p.mountForm.username} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, username: v }))} clearable={false} />
-              <Inp placeholder="密码" value={p.mountForm.password} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, password: v }))} clearable={false} />
+              <Field label="WebDAV 地址" className="md:col-span-2">
+                <Inp placeholder="https://..." value={p.mountForm.url} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, url: v }))} clearable={false} />
+              </Field>
+              <Field label="用户名">
+                <Inp placeholder="用户名" value={p.mountForm.username} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, username: v }))} clearable={false} />
+              </Field>
+              <Field label="密码">
+                <Inp placeholder="密码" value={p.mountForm.password} onValueChange={(v: string) => p.setMountForm((m: Any) => ({ ...m, password: v }))} clearable={false} />
+              </Field>
             </>
           ) : null}
         </div>
@@ -1265,17 +1279,23 @@ function Settings(p: Any) {
             </div>
           ))}
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-[150px_1fr_auto]">
+        <div className={'mt-3 grid grid-cols-1 gap-2 ' + (nType === 'telegram' ? 'md:grid-cols-[140px_1fr_1fr_auto]' : 'md:grid-cols-[140px_1fr_auto]')}>
           <Sel label="类型" value={nType} onValueChange={setNType} options={[{value:'webhook',label:'Webhook'},{value:'bark',label:'Bark'},{value:'telegram',label:'Telegram'}]} className="!w-full" />
           {nType === 'telegram' ? (
             <>
-              <Inp placeholder="Bot Token" value={nTok} onValueChange={setNTok} clearable={false} />
-              <Inp placeholder="Chat ID" value={nChat} onValueChange={setNChat} clearable={false} />
+              <Field label="Bot Token">
+                <Inp placeholder="Bot Token" value={nTok} onValueChange={setNTok} clearable={false} />
+              </Field>
+              <Field label="Chat ID">
+                <Inp placeholder="Chat ID" value={nChat} onValueChange={setNChat} clearable={false} />
+              </Field>
             </>
           ) : (
-            <div className="md:col-span-2"><Inp placeholder={nType === 'bark' ? 'https://api.day.app/...' : 'https://...'} value={nUrl} onValueChange={setNUrl} clearable={false} /></div>
+            <Field label={nType === 'bark' ? 'Bark 地址' : 'Webhook 地址'}>
+              <Inp placeholder={nType === 'bark' ? 'https://api.day.app/...' : 'https://...'} value={nUrl} onValueChange={setNUrl} clearable={false} />
+            </Field>
           )}
-          <div className="flex items-end gap-2 md:col-span-2">
+          <div className="flex items-end gap-2">
             <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={addChan}>添加渠道</Btn>
             <Btn size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => showBanner(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</Btn>
           </div>
