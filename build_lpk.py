@@ -14,7 +14,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
-WORKSPACE = Path("/home/abc/.hermes/workspace/chaseanime")
+WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = "cloud.lazycat.app.anifin"
