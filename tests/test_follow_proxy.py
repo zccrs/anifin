@@ -90,6 +90,7 @@ class FollowTests(unittest.TestCase):
     def test_transfer_only_after_user_item_exists(self):
         user = {"Id": "new"}
         with patch.object(F.C, "load", return_value={"jellyfin": {"url": "url", "api_key": "key"}}), \
+             patch.object(F.jelly, "book_library"), \
              patch.object(F.jelly, "refresh_all"), \
              patch.object(F, "_find_jf_pair", side_effect=[(None, {"Id": "old"}), (user, {"Id": "old"})]), \
              patch.object(F.time, "sleep"), patch.object(F.jelly, "favorite", return_value=True) as favorite:

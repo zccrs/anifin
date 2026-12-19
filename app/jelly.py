@@ -180,11 +180,20 @@ def setup_wizard(url, ui_culture="zh-CN", country="CN", language="zh",
     # Jellyfin 12 initializes its first user in GET /Startup/User.
     # POST only updates an existing user and returns 404 if none exists.
     rq = urllib.request.Request(base + "/Startup/User", headers={"Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(rq, timeout=30) as response:
-            response.read()
-    except _ue.HTTPError as e:
-        raise RuntimeError(f"Startup/User 初始化失败 HTTP {e.code} {e.reason}") from e
+    for attempt in range(60):
+        try:
+            with urllib.request.urlopen(rq, timeout=30) as response:
+                response.read()
+            break
+        except _ue.HTTPError as e:
+            if e.code in (404, 502, 503, 504) and attempt < 59:
+                _t.sleep(2)
+                continue
+            raise RuntimeError(f"Startup/User 初始化失败 HTTP {e.code} {e.reason}") from e
+        except _ue.URLError:
+            if attempt == 59:
+                raise
+            _t.sleep(2)
     steps = [("Configuration", "/Startup/Configuration",
               {"UICulture": ui_culture, "MetadataCountryCode": country,
                "PreferredMetadataLanguage": language}),
@@ -200,7 +209,7 @@ def setup_wizard(url, ui_culture="zh-CN", country="CN", language="zh",
                 c, r = _post(base + path, body)
             except _ue.HTTPError as e:
                 last = f"HTTP {e.code} {e.reason}"
-                if e.code == 404 and attempt < max_try - 1:
+                if e.code in (404, 502, 503, 504) and attempt < max_try - 1:
                     _t.sleep(1.0)
                     continue
                 if name == "User" and e.code == 403:
@@ -245,7 +254,7 @@ def complete_wizard(url):
 
 
 def book_library(url, token, name, path, collection_type="tvshows"):
-    """创建/校正媒体库。path 可以是 str 或 list（多路径：按年份分组时每个分组一条 path）"""
+    """创建媒体库，已有库通过增减路径校正，保留库 ID 和用户设置。"""
     base = url.rstrip("/")
     paths = [path] if isinstance(path, str) else list(path)
     c, libs = _req(base + "/Library/VirtualFolders", token)
@@ -254,12 +263,20 @@ def book_library(url, token, name, path, collection_type="tvshows"):
             continue
         old = [os.path.normpath(x) for x in (lib.get("Locations") or [])]
         want = [os.path.normpath(x) for x in paths]
-        if old == want:
+        if set(old) == set(want):
             return {"ok": True, "existed": True}
-        # 路径不一致（例如老版本用单路径）→ 删掉重建
-        qq = urllib.parse.urlencode({"name": name, "refreshLibrary": "false"})
-        _req(base + "/Library/VirtualFolders?" + qq, token, method="DELETE")
-        break
+        if not want:
+            return {"ok": False, "error": "媒体库路径不能为空"}
+        # 先添加再移除，避免库在同步过程中没有可用路径。
+        for p in want:
+            if p not in old:
+                _req(base + "/Library/VirtualFolders/Paths?refreshLibrary=false", token,
+                     method="POST", body={"Name": name, "Path": p})
+        for p in old:
+            if p not in want:
+                q = urllib.parse.urlencode({"name": name, "path": p, "refreshLibrary": "false"})
+                _req(base + "/Library/VirtualFolders/Paths?" + q, token, method="DELETE")
+        return {"ok": True, "existed": True, "paths": len(want)}
     pairs = [("name", name), ("collectionType", collection_type), ("refreshLibrary", "true")]
     pairs += [("paths", x) for x in paths]
     q = urllib.parse.urlencode(pairs)

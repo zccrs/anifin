@@ -160,6 +160,22 @@ def mask(cfg):
     return out
 
 
+def _sync_metadata_libraries():
+    """季度增删后同步库路径，保留已有 Jellyfin 库的身份和设置。"""
+    jf = C.load().get("jellyfin") or {}
+    if not (jf.get("url") and jf.get("api_key")):
+        return
+    for cat, name, kind in (("动漫", "Anifin·追番", "tvshows"),
+                            ("电视剧", "Anifin·电视剧", "tvshows"),
+                            ("电影", "Anifin·电影", "movies")):
+        paths = [ML.jf_visible_path(p) for p in ML.meta_category_dirs(cat)]
+        if paths:
+            try:
+                jelly.book_library(jf["url"], jf["api_key"], name, paths, kind)
+            except Exception as e:
+                log(f"同步 {name} 路径失败 {str(e)[:120]}")
+
+
 def _jf_after_download(jf):
     """下载（strm）完成后刷新 Jellyfin 媒体库，并延迟自动触发片头片尾扫描。"""
     url = (jf or {}).get("url") or ""
@@ -1319,6 +1335,13 @@ class H(BaseHTTPRequestHandler):
 
                         r = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
                                                 check=lambda: metajobs.check(jid))
+                        _sync_metadata_libraries()
+                        jf = C.load().get("jellyfin") or {}
+                        if jf.get("url") and jf.get("api_key"):
+                            try:
+                                jelly.refresh_all(jf["url"], jf["api_key"])
+                            except Exception as e:
+                                log(f"新增季度后刷新媒体库失败 {str(e)[:120]}")
                         metajobs.update(jid, summary=r)
                         log(f"季度库完成 {r}")
                         metajobs.finish(jid)
@@ -1386,6 +1409,7 @@ class H(BaseHTTPRequestHandler):
                         jf = (C.load().get("jellyfin") or {})
                         if jf.get("url") and jf.get("api_key"):
                             try:
+                                _sync_metadata_libraries()
                                 jelly.refresh_all(jf["url"], jf["api_key"])
                             except Exception:
                                 pass
@@ -1472,6 +1496,7 @@ class H(BaseHTTPRequestHandler):
                     jf = cfg.get("jellyfin") or {}
                     if jf.get("url") and jf.get("api_key"):
                         try:
+                            _sync_metadata_libraries()
                             jelly.refresh_all(jf["url"], jf["api_key"])
                         except Exception:
                             pass
