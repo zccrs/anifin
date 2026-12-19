@@ -25,7 +25,7 @@ jobs:
           python-version: "3.12"
 
       - name: Build Docker image
-        run: docker build --network host --target with-meta -t lzcapp-chaseanime:latest .
+        run: docker build --network host -t lzcapp-chaseanime:latest .
 
       - name: Start test container
         run: |

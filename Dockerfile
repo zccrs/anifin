@@ -18,7 +18,10 @@ EXPOSE 8787
 
 CMD ["python", "/app/app/main.py"]
 
-# 仅测试/离线开发使用：把内置元数据打进镜像；默认镜像不含元数据（约 100MB）
+# 打包 LPK 时内嵌的小代码镜像（不含元数据，约 70MB）
+FROM base AS lpk-code
+
+# 独立 Docker / 测试使用：把内置元数据打进镜像
 FROM base AS with-meta
 
 COPY builtin_meta/*.json builtin_meta/*.jsonl builtin_meta/*.gz builtin_meta/*.md builtin_meta/REUSE.toml /app/builtin_meta/
@@ -46,5 +49,5 @@ COPY ["builtin_meta/动漫/2026年-夏季番", "/app/builtin_meta/动漫/2026年
 COPY ["builtin_meta/动漫/2026年-春季番", "/app/builtin_meta/动漫/2026年-春季番"]
 COPY ["builtin_meta/动漫/2026年-秋季番", "/app/builtin_meta/动漫/2026年-秋季番"]
 
-# 默认目标：代码镜像（不含元数据，LPK 内嵌）；元数据由 LPK 的 meta 服务提供
-FROM base AS final
+# 默认目标：完整独立 Docker 镜像（含内置元数据）；LPK 用 --target lpk-code 只要小代码镜像
+FROM with-meta AS final
