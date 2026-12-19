@@ -423,6 +423,18 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                                         extra={"work": work.get("id"), "ep": tk.get("ep")})
                                 except Exception:
                                     pass
+                            if dst and (cfg.get("assistant") or {}).get("post_verify"):
+                                try:
+                                    ats = list(cfg.get("assistant_tasks") or [])
+                                    ats.insert(0, {"id": "at_" + str(int(time.time()*1000)), "type": "verify_download",
+                                                   "title": f"检查《{work.get('title') or ''}》第{tk.get('ep') or '?'}集下载结果",
+                                                   "body": "已收尾写入 strm，请核对来源质量/字幕/文件是否正常并汇报。",
+                                                   "status": "pending", "created": int(time.time()),
+                                                   "work_id": work.get("id"), "ep": tk.get("ep"),
+                                                   "strm": dst or ""})
+                                    cfg["assistant_tasks"] = ats[:100]
+                                except Exception:
+                                    pass
                             _record({"status": "done" if dst else "strm_fail",
                                      "title": tk.get("title", ""), "ep": tk.get("ep"),
                                      "work": tk.get("work"), "work_name": work.get("title", ""),

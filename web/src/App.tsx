@@ -318,13 +318,14 @@ export default function App() {
   const openChannel = (w: Any) => { setChTarget(w); setChSel(['mikan']); setHistSel([]); setChOpen(true) }
   const startFollow = async () => {
     if (!chTarget) return
-    await post('/api/follow/start', { id: chTarget.id, name: chTarget.title, channels: chSel })
+    const r0 = await post('/api/follow/start', { id: chTarget.id, name: chTarget.title, channels: chSel })
     const sibs = siblingsOf(chTarget).filter((s) => histSel.includes(s.id))
     for (const s of sibs) await post('/api/follow/start', { id: s.id, name: s.title, channels: chSel })
     if (sibs.length) await post('/api/meta/refresh_batch', { ids: sibs.map((s) => s.id) })
     setChOpen(false)
     await loadFollow()
-    toast.success('已开始追番' + (sibs.length ? '（含历史季度 ' + sibs.length + ' 部）' : ''))
+    const at = r0 && r0.assistant_task
+    toast.success('已开始追番' + (sibs.length ? '（含历史季度 ' + sibs.length + ' 部）' : '') + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
   const addHistory = async (w: Any) => {
     const have = new Set(follow.map((f) => String(f.id)))
@@ -993,22 +994,41 @@ function Settings(p: Any) {
     tmdb: '', omdb: '', bgm: '',
     hook: (cfg.notify || {}).webhook || '', bark: (cfg.notify || {}).bark || '',
     tgtok: (cfg.notify || {}).telegram_token || '', tgchat: (cfg.notify || {}).telegram_chat || '',
-    ai_url: (cfg.hermes || {}).base_url || '', ai_key: '',
+    asst_pick: !!(cfg.assistant || {}).pick_source,
+    asst_verify: !!(cfg.assistant || {}).post_verify,
+    asst_endpoint: (cfg.assistant || {}).endpoint || '',
   }))
   const set = (k: string, v: string) => setF((o: Any) => ({ ...o, [k]: v }))
   const [fs, setFs] = useState<Any>({ open: false, path: '', dirs: [], up: '' })
+  const [connectInfo, setConnectInfo] = useState<Any>(null)
+  useEffect(() => { api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d) }) }, [])
+  const copyConnect = async () => {
+    let t = connectInfo && connectInfo.text
+    if (!t) {
+      const d = await api('/api/assistant/connect')
+      if (d && d.ok) { setConnectInfo(d); t = d.text }
+    }
+    if (!t) { toast.error('获取连接说明失败'); return }
+    try { await navigator.clipboard.writeText(t) }
+    catch (e) {
+      const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'
+      document.body.appendChild(ta); ta.select()
+      try { document.execCommand('copy') } catch (e2) {}
+      ta.remove()
+    }
+    toast.success('已复制连接说明，去小龙猫对话粘贴即可')
+  }
   const save = async () => {
     const patch: Any = {
       meta_dir: f.meta_dir, public_base: f.public_base,
       jellyfin: { url: f.jf_url, user_id: f.jf_uid },
       notify: { enabled: true, webhook: f.hook, bark: f.bark, telegram_token: f.tgtok, telegram_chat: f.tgchat },
-      hermes: { base_url: f.ai_url },
+      assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '' },
     }
     if (f.jf_key) patch.jellyfin.api_key = f.jf_key
     if (f.tmdb) patch.tmdb = { api_key: f.tmdb }
     if (f.omdb) patch.omdb = { api_key: f.omdb }
     if (f.bgm) patch.bangumi = { token: f.bgm }
-    if (f.ai_key) patch.hermes.api_key = f.ai_key
     const r = await post('/api/config', patch)
     if (r.ok) { setCfg(r.config); toast.success('设置已保存') } else toast.error('保存失败')
   }
@@ -1172,10 +1192,25 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel className="p-4">
-        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">AI 设置（可选）</div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Row label="接口地址（Base URL）" k="ai_url" ph="https://api.example.com/v1" />
-          <Row label="API Key（留空不改）" k="ai_key" />
+        <div className="mb-2 text-[17px] font-semibold tracking-[-0.01em]">小龙猫联动（不内嵌 AI）</div>
+        <div className="text-xs leading-5 text-[color:var(--text-3)]">Anifin 不内置 AI：通过 MCP + 技能与小龙猫协作。点下面按钮复制一段连接说明，粘贴到小龙猫对话即可连接（同一设备）。</div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={copyConnect}>复制连接说明给小龙猫</Btn>
+          <Btn onClick={() => window.open('/skill', '_blank')}>查看技能文档</Btn>
+        </div>
+        {connectInfo && (
+          <div className="mt-3 break-all rounded-[12px] bg-black/[0.04] p-2.5 text-[11px] leading-5 text-[color:var(--text-3)] dark:bg-white/[0.06]">
+            <div>MCP：{connectInfo.mcp_url}</div>
+            <div>公网 MCP：{connectInfo.public_mcp}</div>
+            <div>技能：{connectInfo.skill_url}</div>
+          </div>
+        )}
+        <div className="mt-4 flex flex-col gap-3">
+          <Switch label="追番时由小龙猫挑选最佳视频资源" labelSide="left" checked={!!f.asst_pick} onChange={(v: boolean) => set('asst_pick', v as Any)} />
+          <Switch label="下载完成后由小龙猫检查并汇报" labelSide="left" checked={!!f.asst_verify} onChange={(v: boolean) => set('asst_verify', v as Any)} />
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Row label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
         </div>
       </Panel>
 

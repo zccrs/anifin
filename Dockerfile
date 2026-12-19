@@ -7,6 +7,7 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 COPY app /app/app
+COPY skills /app/skills
 
 RUN pip install --no-cache-dir p115client==0.0.9.6.5.1 python-concurrenttools==0.1.8 segno==1.6.1 \
     -i https://pypi.tuna.tsinghua.edu.cn/simple

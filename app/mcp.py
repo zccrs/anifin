@@ -210,6 +210,87 @@ def t_downloads(a=None):
     return {"ok": True, "tasks": cfg.get("tasks") or [], "history": hist[:30]}
 
 
+def t_settings_get(a=None):
+    import assistant as AST
+    cfg = C.load()
+    return {"ok": True, "config": AST._mask_objs(cfg)}
+
+
+_SAFE_SET_KEYS = ("public_base", "meta_dir", "quality", "notify", "assistant",
+                  "engine", "bangumi", "tmdb", "omdb")
+
+
+def t_settings_set(a):
+    a = a or {}
+    patch = a.get("patch") if isinstance(a.get("patch"), dict) else a
+    patch = {k: v for k, v in patch.items() if k in _SAFE_SET_KEYS}
+    if not patch:
+        return {"ok": False, "error": "没有可修改的字段，仅支持：" + ", ".join(_SAFE_SET_KEYS)}
+
+    def _scrub(v):
+        if isinstance(v, dict):
+            return {k: (None if (isinstance(x, str) and x == "***已配置***") else _scrub(x))
+                    for k, x in v.items()}
+        return v
+    patch = _scrub(patch)
+    C.patch(patch)
+    import assistant as AST
+    return {"ok": True, "updated": list(patch.keys()), "config": AST._mask_objs(C.load())}
+
+
+def t_logs(a=None):
+    cfg = C.load()
+    return {"ok": True,
+            "engine": {"running": engine.STATE["running"], "last_run": engine.STATE["last_run"],
+                       "last_result": engine.STATE["last_result"], "log": engine.STATE["log"][-40:]},
+            "tasks": cfg.get("tasks") or [],
+            "history": (cfg.get("history") or [])[:20],
+            "notifications": (cfg.get("notifications") or [])[:15],
+            "meta_job": cfg.get("meta_job") or {}}
+
+
+def t_assistant_tasks(a=None):
+    a = a or {}
+    cfg = C.load()
+    tasks = list(cfg.get("assistant_tasks") or [])
+    if a.get("pending_only"):
+        tasks = [x for x in tasks if x.get("status") != "done"]
+    lim = int(a.get("limit") or 30)
+    return {"ok": True, "tasks": tasks[:lim], "results": (cfg.get("assistant_results") or [])[:lim],
+            "settings": cfg.get("assistant") or {}}
+
+
+def t_assistant_task_done(a):
+    a = a or {}
+    tid = str(a.get("id") or "").strip()
+    if not tid:
+        return {"ok": False, "error": "缺 id"}
+    import assistant as AST
+    t = AST.task_done(tid, a.get("result"))
+    return {"ok": bool(t), "task": t}
+
+
+def t_source_decision(a):
+    a = a or {}
+    if not (a.get("work_id") and (a.get("source") or a.get("channel"))):
+        return {"ok": False, "error": "需要 work_id 与 source/channel"}
+    import assistant as AST
+    item = AST.record_result("source_decision", a)
+    cfg = C.load()
+    for t in cfg.get("assistant_tasks") or []:
+        if t.get("type") == "pick_source" and str(t.get("work_id")) == str(a.get("work_id")) and t.get("status") != "done":
+            AST.task_done(t["id"], a)
+            break
+    try:
+        import notify
+        notify.push("小龙猫选源建议：" + str(a.get("title") or a.get("work_id")),
+                    "渠道=" + str(a.get("channel") or "-") + " 来源=" + str(a.get("source") or "-") +
+                    ("\n" + str(a.get("note")) if a.get("note") else ""), kind="assistant")
+    except Exception:
+        pass
+    return {"ok": True, "result": item}
+
+
 TOOLS = [
     {"name": "anifin_status",
      "description": "Anifin 追番应用的总体状态：媒体库作品数、追番数、引擎运行情况",
@@ -253,6 +334,28 @@ TOOLS = [
     {"name": "anifin_downloads",
      "description": "查看下载任务与历史记录",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_settings_get",
+     "description": "读取 Anifin 当前设置（敏感字段脱敏）",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_settings_set",
+     "description": "修改 Anifin 设置（仅白名单字段：public_base/meta_dir/quality/notify/assistant/engine/bangumi/tmdb/omdb；传 {\"patch\":{...}} 或直接键值）",
+     "inputSchema": {"type": "object", "properties": {"patch": {"type": "object", "description": "要修改的字段对象"}}}},
+    {"name": "anifin_logs",
+     "description": "查看引擎运行日志、任务/历史、通知与元数据任务状态，用于排查故障",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_assistant_tasks",
+     "description": "查看 Anifin 请求小龙猫处理的待办任务（如追番选源、下载质检）与历史结果",
+     "inputSchema": {"type": "object", "properties": {
+         "pending_only": {"type": "boolean"}, "limit": {"type": "integer"}}}},
+    {"name": "anifin_assistant_task_done",
+     "description": "把某个小龙猫任务标记为已完成（可带 result 摘要）",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "result": {}}, "required": ["id"]}},
+    {"name": "anifin_source_decision",
+     "description": "小龙猫提交追番选源结果：推荐渠道/片源与说明（会记录并通知用户）",
+     "inputSchema": {"type": "object", "properties": {
+         "work_id": {"type": "string"}, "title": {"type": "string"},
+         "channel": {"type": "string"}, "source": {"type": "string"},
+         "note": {"type": "string"}, "episode": {"type": "string"}}, "required": ["work_id", "source"]}},
 ]
 
 DISPATCH = {
@@ -267,6 +370,12 @@ DISPATCH = {
     "anifin_engine_status": t_engine_status,
     "anifin_notifications": t_notifications,
     "anifin_downloads": t_downloads,
+    "anifin_settings_get": t_settings_get,
+    "anifin_settings_set": t_settings_set,
+    "anifin_logs": t_logs,
+    "anifin_assistant_tasks": t_assistant_tasks,
+    "anifin_assistant_task_done": t_assistant_task_done,
+    "anifin_source_decision": t_source_decision,
 }
 
 

@@ -403,6 +403,14 @@ def main():
             import shutil as _sh
             _sh.copyfile(WORKSPACE / "icon.png", td / "icon.png")
             step_write_images_lock(td, result)
+            # 导出 Skill / MCP provider（供小龙猫等 agent 原生发现）
+            (_ex := td / "exports" / "mcp-providers" / "default").mkdir(parents=True, exist_ok=True)
+            (_ex / "mcp.yml").write_text("endpoint: /mcp?view=default\n")
+            (_sk := td / "exports" / "skills" / "anifin").mkdir(parents=True, exist_ok=True)
+            _src = WORKSPACE / "skills" / "anifin" / "SKILL.md"
+            if _src.exists():
+                (_sk / "SKILL.md").write_text(_src.read_text(encoding="utf-8"), encoding="utf-8")
+            print("  exports: skills/anifin + mcp-providers/default")
             step_write_manifest(td, result)
             step_write_package_yml(td)
             step_assemble_lpk(td)

@@ -10,3 +10,9 @@ images:
     dockerfile: Dockerfile
     context: .
     builder: local
+
+resource_exports:
+  - kind: skills
+    source: ./resources/skills
+  - kind: mcp-providers
+    source: ./resources/mcp-providers

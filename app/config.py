@@ -15,7 +15,11 @@ DEFAULTS = {
     # 多挂载：每项 {id, type:115|quark|webdav, name, root, video_dir, ...凭据}
     "mounts": [],
     "jellyfin": {"url": "", "api_key": "", "user_id": "", "library_root": ""},
-    "hermes": {"base_url": "", "api_key": ""},
+    "hermes": {"base_url": "", "api_key": ""},          # 旧内置 AI 配置（已废弃，仅兼容）
+    # 小龙猫联动：不内嵌 AI；通过 MCP+Skill 双向协作
+    "assistant": {"pick_source": False, "post_verify": False, "endpoint": ""},
+    "assistant_tasks": [],
+    "assistant_results": [],
     "bangumi": {"token": ""},
     "tmdb": {"api_key": ""},
     "omdb": {"api_key": ""},

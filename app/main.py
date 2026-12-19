@@ -237,6 +237,29 @@ class H(BaseHTTPRequestHandler):
                                         "max_year": time.localtime().tm_year + seasons.MAX_AHEAD})
             if path == "/api/season/status":
                 return self._send(200, {"ok": True, **STATE.get("season", {})})
+            if path == "/skill":
+                for fp in (os.path.join(HERE, "..", "skills", "anifin", "SKILL.md"),
+                           "/app/skills/anifin/SKILL.md"):
+                    if os.path.isfile(fp):
+                        return self._send(200, open(fp, encoding="utf-8").read(),
+                                          "text/markdown; charset=utf-8")
+                return self._send(404, {"ok": False, "error": "skill not found"})
+            if path == "/api/assistant/connect":
+                cfg = C.load()
+                pub = (cfg.get("public_base") or "https://anifin.zccrs.heiyu.space").rstrip("/")
+                pkg = "cloud.lazycat.app.anifin"
+                internal = f"http://app.{pkg}.lzcx/mcp?view=default"
+                public_mcp = pub + "/mcp?view=default"
+                skill_url = pub + "/skill"
+                text = ("连接 Anifin（我的动漫追番库）：MCP " + internal +
+                        "（同设备；不通则用 " + public_mcp + "）。先读取技能 " + skill_url +
+                        " 了解工具用法，然后调用 anifin_* 工具管理我的番剧库（状态/搜索/追番/设置/检查更新/助手任务）。操作前先 anifin_status 看现状。")
+                return self._send(200, {"ok": True, "mcp_url": internal, "public_mcp": public_mcp,
+                                        "skill_url": skill_url, "public_base": pub, "text": text})
+            if path == "/api/assistant/tasks":
+                cfg = C.load()
+                return self._send(200, {"ok": True, "tasks": cfg.get("assistant_tasks") or [],
+                                        "results": cfg.get("assistant_results") or []})
             if path == "/api/version":
                 try:
                     # 以实际服务的 React 入口页为准（含带 hash 的资源名），旧版 static/index.html 只在 /legacy 用
@@ -718,7 +741,21 @@ class H(BaseHTTPRequestHandler):
                               "added": int(time.time())})
                 C.patch({"follow": f})
                 log(f"开始追番 {body.get('name') or wid} 渠道={chans}")
-                return self._send(200, {"ok": True, "follow": f})
+                atask = None
+                try:
+                    cfg2 = C.load()
+                    if (cfg2.get("assistant") or {}).get("pick_source"):
+                        import assistant as _AST
+                        nm = body.get("name") or wid
+                        atask, _sent = _AST.enqueue(
+                            "pick_source",
+                            f"为《{nm}》挑选最佳片源",
+                            f"作品 id={wid}，已开始追番，渠道={chans}。请用 anifin_search / anifin_work 查看候选，"
+                            f"比较画质/字幕/来源后用 anifin_source_decision 提交最佳片源建议。",
+                            {"work_id": wid, "name": nm})
+                except Exception as _e:
+                    log(f"assistant enqueue err {str(_e)[:120]}")
+                return self._send(200, {"ok": True, "follow": f, "assistant_task": atask})
             if path == "/api/follow/update":
                 cfg = C.load()
                 f = cfg.get("follow") or []
