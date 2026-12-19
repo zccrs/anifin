@@ -20,7 +20,7 @@ function showBanner(text: string) {
 }
 
 const SETTINGS_INDEX = [
-  { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
+  { id: 'set-basic', label: '基础设置', keys: '元数据目录 视频存储目录 对外访问地址 meta_dir video_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
   { id: 'set-jellyfin', label: '媒体服务 Jellyfin', keys: 'Jellyfin 地址 API Key 用户 ID 测试连接 扫描片头片尾 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 webdav 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
@@ -1255,7 +1255,7 @@ const Row = ({ label, k, ph, f, set }: Any) => (
 function Settings(p: Any) {
   const { cfg, setCfg, theme, setTheme } = p
   const [f, setF] = useState<Any>(() => ({
-    meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '',
+    meta_dir: cfg.meta_dir || '', video_dir: cfg.video_dir || '', public_base: cfg.public_base || '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: !!(cfg.filter || {}).filter_kids,
     f_r18: !!(cfg.filter || {}).filter_r18,
@@ -1322,7 +1322,7 @@ function Settings(p: Any) {
   }
   const save = async () => {
     const patch: Any = {
-      meta_dir: f.meta_dir, public_base: f.public_base,
+      meta_dir: f.meta_dir, video_dir: f.video_dir, public_base: f.public_base,
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
       jellyfin: { url: f.jf_url, user_id: f.jf_uid },
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '' },
@@ -1355,9 +1355,17 @@ function Settings(p: Any) {
             <div className="text-xs font-medium opacity-80">元数据目录（本地）</div>
             <div className="flex items-center gap-2">
               <div className="min-w-0 flex-1"><Inp placeholder="/lzcapp/document/..." value={f.meta_dir} onValueChange={(v: string) => set('meta_dir', v)} clearable={false} /></div>
-              <Btn size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.meta_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</Btn>
+              <Btn size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.meta_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, target: 'meta', path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, target: 'meta', path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</Btn>
             </div>
             <div className="text-[11px] leading-4 text-[color:var(--text-3)]">内置只读元数据在 /data/builtin_meta（仅调试查看，不能选作用户元数据目录）</div>
+          </div>
+          <div className="flex flex-col gap-1">
+            <div className="text-xs font-medium opacity-80">视频存储目录（本地）</div>
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1"><Inp placeholder="/data/videos" value={f.video_dir} onValueChange={(v: string) => set('video_dir', v)} clearable={false} /></div>
+              <Btn size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.video_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, target: 'video', path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, target: 'video', path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</Btn>
+            </div>
+            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">只放视频本体，自动建立 动漫/电视剧/电影 分类；系列按「剧名 (年份) &#123;tmdb-ID&#125;/Season NN/剧名 - S01E01」、电影按「片名 (年份)/片名 (年份)」命名。</div>
           </div>
           <Row f={f} set={set} label="对外访问地址" k="public_base" ph="https://..." />
         </div>
@@ -1369,7 +1377,7 @@ function Settings(p: Any) {
             <Toggle label="过滤 R18" labelSide="left" checked={!!f.f_r18} onChange={(v: boolean) => set('f_r18', v)} />
           </div>
         </div>
-        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据三目录：内建 /data/builtin_meta、季度元数据 /data/meta（默认软链到内建季度）、用户元数据 {f.meta_dir || '/data/user_meta'}（追番复制与下载 strm 落在这里）。</div>
+        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据三目录：内建 /data/builtin_meta、季度元数据 /data/meta（默认软链到内建季度）、用户元数据 {f.meta_dir || '/data/user_meta'}（追番复制与下载 strm 落在这里）。视频存储目录 {f.video_dir || '/data/videos'} 只放视频本体，元数据不会写入视频目录。</div>
       </Panel>
 
       <Panel id="set-jellyfin" className="p-4">
@@ -1604,7 +1612,7 @@ function Settings(p: Any) {
 
       <GlassDialog open={!!fs.open} onOpenChange={(o: boolean) => setFs((x: Any) => ({ ...x, open: o }))}>
         <GlassDialogContent>
-          <GlassDialogTitle>选择元数据目录</GlassDialogTitle>
+          <GlassDialogTitle>{fs.target === 'video' ? '选择视频存储目录' : '选择元数据目录'}</GlassDialogTitle>
           <GlassDialogDescription className="break-all">{fs.path}</GlassDialogDescription>
           <div className="mt-2 flex min-h-0 flex-col gap-1 overflow-y-auto">
             {fs.up ? (
@@ -1621,7 +1629,7 @@ function Settings(p: Any) {
           </div>
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
-            <GlassDialogClose variant="solid" disabled={fs.path === '/data/builtin_meta' || fs.path.startsWith('/data/builtin_meta/')} onClick={() => { if (fs.path === '/data/builtin_meta' || fs.path.startsWith('/data/builtin_meta/')) return; set('meta_dir', fs.path); setFs((x: Any) => ({ ...x, open: false })) }}>使用此目录</GlassDialogClose>
+            <GlassDialogClose variant="solid" disabled={fs.path === '/data/builtin_meta' || fs.path.startsWith('/data/builtin_meta/')} onClick={() => { if (fs.path === '/data/builtin_meta' || fs.path.startsWith('/data/builtin_meta/')) return; if (fs.target === 'video') set('video_dir', fs.path); else set('meta_dir', fs.path); setFs((x: Any) => ({ ...x, open: false })) }}>使用此目录</GlassDialogClose>
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>

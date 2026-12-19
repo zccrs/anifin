@@ -3,6 +3,7 @@ import hashlib, json, os, re, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
 import library
+import videolayout as VL
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
@@ -395,11 +396,13 @@ def _write_strm(cfg, work, title, fid, fname=""):
     root = os.path.join(meta_dir, work["path"])
     if str(work.get("library") or "") == "电影":
         sdir = root
+        VL.ensure_work_dir(cfg, work, None, log=_log)
     else:
         seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
         season = seasons[-1]
         sdir = os.path.join(root, f"Season {int(season):02d}")
         os.makedirs(sdir, exist_ok=True)
+        VL.ensure_work_dir(cfg, work, season, log=_log)
     base_name = os.path.splitext(fname)[0] if fname else title
     safe = re.sub(r'[\\/:*?"<>|]', "_", base_name).strip()[:150]
     dst = os.path.join(sdir, safe + ".strm")
@@ -463,6 +466,12 @@ def add_video_download(cfg, args, log=_log):
                     + f"</{tag}>\n")
             open(nfo_path, "w", encoding="utf-8").write(body)
         wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
+        try:
+            VL.ensure_work_dir(cfg, VL.work_for(title, lib, year,
+                                str((args or {}).get("tmdb") or "")),
+                               None if lib == "电影" else season, log=_log)
+        except Exception:
+            pass
         try:
             library.invalidate()
         except Exception:

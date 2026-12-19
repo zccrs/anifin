@@ -10,6 +10,7 @@ import config as C
 import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, webdav, engine, jfproxy
 import meta_layout as ML
 import follow_ops
+import videolayout as VL
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
@@ -868,6 +869,18 @@ class H(BaseHTTPRequestHandler):
                     _md = os.path.normpath(str(patch.get("meta_dir")))
                     if _md == "/data/builtin_meta" or _md.startswith("/data/builtin_meta/"):
                         return self._send(200, {"ok": False, "error": "内置元数据目录（/data/builtin_meta）不能作为用户元数据目录"})
+                if "video_dir" in patch:
+                    _vd = str(patch.get("video_dir") or "").strip()
+                    if not _vd:
+                        return self._send(200, {"ok": False, "error": "视频存储目录不能为空"})
+                    _vd = os.path.normpath(os.path.expanduser(_vd))
+                    if _vd in ("/data/builtin_meta", "/data/meta") or _vd.startswith("/data/builtin_meta/") or _vd.startswith("/data/meta/"):
+                        return self._send(200, {"ok": False, "error": "内置/季度元数据目录不能作为视频存储目录"})
+                    probe = dict(C.load(), video_dir=_vd)
+                    vinfo = VL.ensure_video_layout(probe, log=log)
+                    if not vinfo.get("ok"):
+                        return self._send(200, {"ok": False, "error": "创建视频存储目录失败：" + str(vinfo.get("error") or "")})
+                    patch["video_dir"] = _vd
                 for sect in ("115", "quark"):
                     st = (patch.get("storage") or {}).get(sect)
                     if isinstance(st, dict):
@@ -1597,8 +1610,10 @@ def sync_builtin_meta_visible():
     try:
         cfg = C.load()
         r = ML.ensure_layout(cfg, log=log)
+        vl = VL.ensure_video_layout(cfg, log=log)
         library.invalidate()
         log(f"元数据目录布局就绪 user_meta={r.get('user_root')} builtin={r.get('builtin')} meta={r.get('meta_error') or 'ok'}")
+        log(f"视频存储目录布局 {'就绪' if vl.get('ok') else '失败'} root={vl.get('root')} cats={','.join(vl.get('categories') or [])}")
     except Exception as e:                          # noqa: BLE001
         log(f"初始化元数据目录失败 {str(e)[:160]}")
 
