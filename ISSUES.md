@@ -1,5 +1,7 @@
 # Anifin 未解决问题与交接清单（2026-12-19）
 
+> **仓库已拆分**：元数据（约 1.7GB，`builtin_meta`）在独立仓库 https://github.com/zccrs/anifin-meta ；代码仓库 `zccrs/anifin` 的历史已强制重写删除全部 `builtin_meta` 对象，`.gitignore` 已忽略 `builtin_meta/`。构建前先运行 `./tools/fetch_metadata.sh` 拉取元数据到 `builtin_meta/`。
+
 本文件汇总用户反馈的问题、当前代码状态和仍需真机/实测的项，供后续 agent 接手。
 
 ## 一、仍待解决 / 需真机验证（优先）
