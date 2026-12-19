@@ -110,6 +110,19 @@ def run_task(url, token, task_id):
     return {"ok": c in (200, 204), "code": c}
 
 
+def trigger_media_segments_scan(url, token, log=None):
+    """触发 Jellyfin 的片头片尾（MediaSegments）扫描任务；兼容 IntroSkipper 任务名。"""
+    t = task_by_key(url, token, "MediaSegments") or task_by_key(url, token, "IntroSkipper")
+    if not t:
+        return {"ok": False, "error": "找不到媒体分段扫描任务"}
+    r = run_task(url, token, t["Id"])
+    out = {"ok": bool(r.get("ok")), "task": t.get("Name"), "task_id": t.get("Id"),
+           "code": r.get("code")}
+    if log:
+        log(f"触发媒体分段扫描 {t.get('Name')} → {out}")
+    return out
+
+
 # ---------------- 账号管理（仅新建 / 删除） ----------------
 def list_users(url, token):
     base = url.rstrip("/")

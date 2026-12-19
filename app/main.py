@@ -156,6 +156,30 @@ def mask(cfg):
     return out
 
 
+def _jf_after_download(jf):
+    """下载（strm）完成后刷新 Jellyfin 媒体库，并延迟自动触发片头片尾扫描。"""
+    url = (jf or {}).get("url") or ""
+    key = (jf or {}).get("api_key") or ""
+    if not (url and key):
+        return None
+    try:
+        r = jelly.refresh_all(url, key)
+        log(f"下载后刷新媒体库 → {r}")
+    except Exception as e:                          # noqa: BLE001
+        log(f"下载后刷新媒体库失败: {str(e)[:120]}")
+    def _seg():
+        # 等 JF 把新的 strm 扫进库后再触发分段探测
+        time.sleep(12)
+        try:
+            r = jelly.trigger_media_segments_scan(url, key, log=log)
+            if not r.get("ok"):
+                log(f"下载后自动片头片尾扫描未触发: {r}")
+        except Exception as e:                      # noqa: BLE001
+            log(f"下载后自动片头片尾扫描异常: {str(e)[:120]}")
+    threading.Thread(target=_seg, daemon=True).start()
+    return r
+
+
 def engine_loop():
     """追番引擎调度：每 60 秒看一次，各追番按自己的检测频率到期才查"""
     while True:
@@ -170,8 +194,7 @@ def engine_loop():
             jf = cfg.get("jellyfin") or {}
 
             def _jf():
-                if jf.get("url") and jf.get("api_key"):
-                    return jelly.refresh_all(jf["url"], jf["api_key"])
+                return _jf_after_download(jf)
             cfg0 = C.load()
             before = json.loads(json.dumps(cfg0))
             r = engine.run(cfg0, log=log, jf_refresh=_jf, force=False)
@@ -889,8 +912,7 @@ class H(BaseHTTPRequestHandler):
                 jf = cfg.get("jellyfin") or {}
 
                 def _jf():
-                    if jf.get("url") and jf.get("api_key"):
-                        return jelly.refresh_all(jf["url"], jf["api_key"])
+                    return _jf_after_download(jf)
                 def _bg():
                     cfg0 = C.load()
                     before = json.loads(json.dumps(cfg0))
