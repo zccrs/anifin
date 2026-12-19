@@ -22,8 +22,8 @@ PACKAGE = "cloud.lazycat.app.anifin"
 VERSION = "1.0.2"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
-# 默认走远程镜像（LPK 不内嵌 1.7GB 元数据镜像）；本地离线打包用 --embed
-REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/anifin:v1.0.0-pending")
+# 默认走懒猫镜像仓库中的远程镜像（LPK 不内嵌 1.7GB 元数据镜像）；本地离线打包用 --embed
+REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23")
 
 
 def run(cmd, **kwargs):
