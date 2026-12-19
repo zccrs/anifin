@@ -598,7 +598,17 @@ class H(BaseHTTPRequestHandler):
                 if not (jf.get("url") and jf.get("api_key")):
                     return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
                 try:
-                    return self._send(200, jelly.list_users(jf["url"], jf["api_key"]))
+                    r = jelly.list_users(jf["url"], jf["api_key"])
+                    if r.get("ok") and (q.get("with_secrets") or ["0"])[0] == "1":
+                        admin_user = jf.get("admin_user") or ""
+                        admin_pass = jf.get("admin_password") or ""
+                        saved = jf.get("user_passwords") or {}
+                        for u in (r.get("users") or []):
+                            nm = u.get("name") or ""
+                            pwd = admin_pass if (admin_user and nm == admin_user) else (saved.get(nm) or "")
+                            u["password"] = pwd
+                            u["has_password"] = bool(pwd)
+                    return self._send(200, r)
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/jellyfin/libraries":
