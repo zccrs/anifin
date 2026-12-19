@@ -645,7 +645,19 @@ export default function App() {
               <button
                 className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:!size-[17px]"
                 aria-label="打开 Jellyfin"
-                onClick={() => api('/api/jellyfin/autologin').then((d) => { if (d.ok) { localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'Jellyfin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] })); window.open('/jellyfin/web/', '_blank') } })}
+                onClick={() => {
+                  const win = window.open('', '_blank')
+                  api('/api/jellyfin/autologin').then((d: Any) => {
+                    if (d && d.ok) {
+                      localStorage.setItem('jellyfin_credentials', JSON.stringify({ Servers: [{ DateLastAccessed: Date.now(), LastConnectionMode: 2, ManualAddress: location.origin + '/jellyfin', manualAddressOnly: true, Name: d.serverName || 'anifin', Id: d.serverId, LocalAddress: '', AccessToken: d.token, UserId: d.userId }] }))
+                      if (win) win.location.href = '/jellyfin/web/'
+                      else location.href = '/jellyfin/web/'
+                    } else {
+                      try { win && win.close() } catch (e) {}
+                      showBanner('打开 Jellyfin 失败：' + ((d && d.error) || '未知错误'))
+                    }
+                  }).catch(() => { try { win && win.close() } catch (e) {}; showBanner('打开 Jellyfin 失败') })
+                }}
               >
                 {I.jf}
               </button>
@@ -999,7 +1011,7 @@ export default function App() {
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
-        <div className="dockglass relative flex items-center justify-center rounded-full p-1.5">
+        <div className="dockglass relative flex items-center justify-center rounded-full p-1.5" onClickCapture={(e: Any) => { if (page === 'detail' && /首页/.test(String((e.target as Any)?.innerText || (e.target as Any)?.textContent || ''))) { e.stopPropagation(); goPage('home') } }}>
           <GlassTabs
             aria-label="主导航"
             size="lg"

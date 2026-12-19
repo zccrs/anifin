@@ -399,17 +399,21 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/img":
                 cfg = C.load()
                 rel = (q.get("path") or [""])[0]
-                root = os.path.abspath(cfg.get("meta_dir") or "/data/meta")
-                fp = os.path.abspath(os.path.join(root, rel))
-                if not fp.startswith(root + os.sep) or os.path.splitext(fp)[1].lower() not in (
-                        ".jpg", ".jpeg", ".png", ".webp", ".gif"):
+                if os.path.splitext(rel)[1].lower() not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
                     return self._send(404, {"ok": False, "error": "not found"})
-                rp, rr = os.path.realpath(fp), os.path.realpath(root)
-                if not rp.startswith(rr + os.sep) or not os.path.isfile(rp):
-                    return self._send(404, {"ok": False, "error": "not found"})
-                ctype = {"png": "image/png", "webp": "image/webp",
-                         "gif": "image/gif"}.get(rp.rsplit(".", 1)[-1].lower(), "image/jpeg")
-                return self._send(200, open(rp, "rb").read(), ctype)
+                roots = [os.path.abspath(cfg.get("meta_dir") or "/data/meta"),
+                         os.path.abspath(library.builtin_dir())]
+                for root in roots:
+                    fp = os.path.abspath(os.path.join(root, rel))
+                    if not fp.startswith(root + os.sep):
+                        continue
+                    rp, rr = os.path.realpath(fp), os.path.realpath(root)
+                    if not rp.startswith(rr + os.sep) or not os.path.isfile(rp):
+                        continue
+                    ctype = {"png": "image/png", "webp": "image/webp",
+                             "gif": "image/gif"}.get(rp.rsplit(".", 1)[-1].lower(), "image/jpeg")
+                    return self._send(200, open(rp, "rb").read(), ctype)
+                return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/mounts":
                 cfg = C.load()
                 return self._send(200, {"ok": True,
@@ -639,7 +643,7 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load(); jf = cfg.get("jellyfin") or {}
                 if not (jf.get("url") and jf.get("api_key")):
                     return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
-                return self._send(200, jelly.set_server_name(jf["url"], jf["api_key"], body.get("name") or "anifin"))
+                return self._send(200, jelly.set_server_name(jf["url"], jf["api_key"], (q.get("name") or ["anifin"])[0]))
             if path == "/api/jellyfin/test":
                 cfg = C.load(); jf = cfg["jellyfin"]
                 if not (jf.get("url") and jf.get("api_key")):
@@ -1253,6 +1257,16 @@ def jelly_autosetup():
             wiz_ok = False
             log(f"内嵌 Jellyfin 初始化失败 {str(e)[:120]}")
 
+    # 1.5) 把配置里的 jellyfin.url 对齐到实际可用的 base（BaseUrl=/jellyfin 时必须是 .../jellyfin）
+    try:
+        cfg_u = C.load()
+        cur_u = str((cfg_u.get("jellyfin") or {}).get("url") or "").rstrip("/")
+        if base and cur_u.rstrip("/") != base.rstrip("/"):
+            C.patch({"jellyfin": {"url": base}})
+            log(f"jellyfin.url 对齐为 {base}")
+    except Exception:
+        pass
+
     # 2) BaseUrl 设为 /jellyfin（用主域名的 /jellyfin 路径访问，不再用前缀域名）
     cfg = C.load()
     jf = cfg.get("jellyfin") or {}
@@ -1265,6 +1279,7 @@ def jelly_autosetup():
             if r.get("changed"):
                 jelly.restart(base, key)
                 time.sleep(6)
+                C.patch({"jellyfin": {"url": base.rstrip("/") + "/jellyfin"}})
         except Exception as e:                  # noqa: BLE001
             log(f"设 BaseUrl 失败 {str(e)[:100]}")
 
