@@ -1362,10 +1362,10 @@ function Settings(p: Any) {
           <div className="flex flex-col gap-1">
             <div className="text-xs font-medium opacity-80">视频存储目录（本地）</div>
             <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1"><Inp placeholder="/data/videos" value={f.video_dir} onValueChange={(v: string) => set('video_dir', v)} clearable={false} /></div>
+              <div className="min-w-0 flex-1"><Inp placeholder="请选择视频存储目录（网盘挂载目录）" value={f.video_dir} onValueChange={(v: string) => set('video_dir', v)} clearable={false} /></div>
               <Btn size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.video_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, target: 'video', path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, target: 'video', path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</Btn>
             </div>
-            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">只放视频本体，自动建立 动漫/电视剧/电影 分类；系列按「剧名 (年份) &#123;tmdb-ID&#125;/Season NN/剧名 - S01E01」、电影按「片名 (年份)/片名 (年份)」命名。</div>
+            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">必须由用户设置（没有默认值）；只放视频本体，设置后自动建立 动漫/电视剧/电影 分类；系列按「剧名 (年份) &#123;tmdb-ID&#125;/Season NN/剧名 - S01E01」、电影按「片名 (年份)/片名 (年份)」命名。</div>
           </div>
           <Row f={f} set={set} label="对外访问地址" k="public_base" ph="https://..." />
         </div>
@@ -1377,7 +1377,7 @@ function Settings(p: Any) {
             <Toggle label="过滤 R18" labelSide="left" checked={!!f.f_r18} onChange={(v: boolean) => set('f_r18', v)} />
           </div>
         </div>
-        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据三目录：内建 /data/builtin_meta、季度元数据 /data/meta（默认软链到内建季度）、用户元数据 {f.meta_dir || '/data/user_meta'}（追番复制与下载 strm 落在这里）。视频存储目录 {f.video_dir || '/data/videos'} 只放视频本体，元数据不会写入视频目录。</div>
+        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据三目录：内建 /data/builtin_meta、季度元数据 /data/meta（默认软链到内建季度）、用户元数据 {f.meta_dir || '/data/user_meta'}（追番复制与下载 strm 落在这里）。视频存储目录 {f.video_dir || '（未设置，请在设置中先添加网盘挂载并选择目录）'} 只放视频本体，元数据不会写入视频目录。</div>
       </Panel>
 
       <Panel id="set-jellyfin" className="p-4">

@@ -11,14 +11,14 @@ import os
 import re
 
 CATS = ("动漫", "电视剧", "电影")
-DEFAULT_VIDEO_DIR = "/data/videos"
 VIDEO_EXTS = (".mkv", ".mp4", ".avi", ".mov", ".ts", ".m2ts", ".webm",
               ".flv", ".rmvb", ".wmv", ".m4v", ".mpg", ".mpeg")
 
 
 def video_root(cfg=None):
-    root = str((cfg or {}).get("video_dir") or "").strip() or DEFAULT_VIDEO_DIR
-    return os.path.abspath(os.path.expanduser(root))
+    """视频存储目录没有默认值：未设置时返回空串。"""
+    root = str((cfg or {}).get("video_dir") or "").strip()
+    return os.path.abspath(os.path.expanduser(root)) if root else ""
 
 
 def _sanitize(name):
@@ -80,18 +80,23 @@ def _ext(ext):
 
 
 def work_dir(cfg, work):
-    """作品在视频存储目录下的目录（不保证已创建）。"""
+    """作品在视频存储目录下的目录（不保证已创建）；未设置目录返回空串。"""
     cat = _category(work)
-    root = os.path.join(video_root(cfg), cat)
+    base = video_root(cfg)
+    if not base:
+        return ""
+    root = os.path.join(base, cat)
     if cat == "电影":
         return os.path.join(root, movie_folder_name(work))
     return os.path.join(root, series_folder_name(work))
 
 
 def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
-    """返回标准视频落盘路径（纯计算，不创建目录/文件）。"""
+    """返回标准视频落盘路径（纯计算，不创建目录/文件）；未设置目录返回空串。"""
     cat = _category(work)
     wd = work_dir(cfg, work)
+    if not wd:
+        return ""
     title = _base_title(work)
     year = _year_of(work)
     if cat == "电影":
@@ -113,9 +118,13 @@ def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
 
 def ensure_video_layout(cfg=None, log=None):
     """创建视频存储根目录和 动漫/电视剧/电影 三个分类目录。
-    失败只记录错误，不阻塞应用启动。"""
+    未设置 video_dir 时只提示、不创建任何默认目录。失败只记录错误，不阻塞应用启动。"""
     root = video_root(cfg)
-    out = {"ok": True, "root": root, "categories": list(CATS), "created": []}
+    if not root:
+        if log:
+            log("视频存储目录未设置（需用户在设置中选择网盘挂载目录）")
+        return {"ok": True, "configured": False, "root": "", "categories": list(CATS), "created": []}
+    out = {"ok": True, "configured": True, "root": root, "categories": list(CATS), "created": []}
     try:
         os.makedirs(root, exist_ok=True)
         for cat in CATS:
@@ -135,6 +144,10 @@ def ensure_video_layout(cfg=None, log=None):
 def ensure_work_dir(cfg, work, season=None, log=None):
     """下载完成后按标准在视频目录内建好作品/季目录（不写视频文件，实际文件由下载/搬运流程放进去）。"""
     wd = work_dir(cfg, work)
+    if not wd:
+        if log:
+            log("视频存储目录未设置，跳过创建视频子目录")
+        return None
     try:
         os.makedirs(wd, exist_ok=True)
         if _category(work) != "电影" and season is not None:

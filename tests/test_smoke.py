@@ -206,7 +206,7 @@ def main():
         check(st.get("ok"), "GET /api/state 正常")
         cfg = st.get("config") or {}
         check(cfg.get("meta_dir") == "/data/user_meta", "默认用户元数据目录为 /data/user_meta")
-        check(cfg.get("video_dir") == "/data/videos", "默认视频存储目录为 /data/videos")
+        check(not cfg.get("video_dir"), "视频存储目录不应有默认值（未设置）")
         check("/" not in str(v) or isinstance(v.get("v"), str), "version 字段存在")
 
         # 2) 三目录布局与 metadata 初始内容
@@ -218,7 +218,7 @@ def main():
         for c in ("动漫", "电视剧", "电影"):
             check(os.path.isdir(os.path.join(DATA, "user_meta", c)), f"user_meta/{c} 已创建")
             check(os.path.isdir(os.path.join(DATA, "meta", c)), f"meta/{c} 已创建")
-            check(os.path.isdir(os.path.join(DATA, "videos", c)), f"视频目录/{c} 已创建")
+            check(not os.path.exists(os.path.join(DATA, "videos")), "未设置时不创建视频存储目录")
         # 视频存储目录配置：修改后立即建分类目录，禁止覆盖元数据目录，恢复默认
         vr = api("/api/config", "POST", {"video_dir": "/data/video_custom"})
         check(vr.get("ok"), "保存视频存储目录 /data/video_custom")
@@ -226,8 +226,9 @@ def main():
             check(os.path.isdir(os.path.join(DATA, "video_custom", c)), f"新视频目录/{c} 已创建")
         bad = api("/api/config", "POST", {"video_dir": "/data/builtin_meta"})
         check(bad.get("ok") is False, "视频目录不能设为 /data/builtin_meta")
-        back = api("/api/config", "POST", {"video_dir": "/data/videos"})
-        check(back.get("ok") and "/data/video_custom" not in json.dumps(api("/api/state")), "视频目录恢复默认")
+        back = api("/api/config", "POST", {"video_dir": ""})
+        check(back.get("ok"), "保存未设置视频存储目录成功")
+        check(not (api("/api/state").get("config") or {}).get("video_dir"), "视频目录可恢复为未设置")
         md = os.path.join(DATA, "meta", "动漫")
         qs = [x for x in os.listdir(md) if x.startswith("202")]
         check(qs, "meta/动漫 有初始季度条目")
