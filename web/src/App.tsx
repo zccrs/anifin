@@ -834,7 +834,7 @@ export default function App() {
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
         <div className="dockglass relative flex items-center gap-0.5 rounded-full p-1.5">
           {tabs.map((t) => {
-            const sel = (page === 'detail' ? false : (tabs.some((x) => x.value === page) ? page : 'home')) === t.value
+            const sel = (page === 'detail' ? 'home' : (tabs.some((x) => x.value === page) ? page : 'home')) === t.value
             return (
               <button
                 key={t.value}
