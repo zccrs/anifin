@@ -6,4 +6,3 @@ release/
 __pycache__/
 tools/__pycache__/
 
-builtin_meta/

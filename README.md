@@ -78,11 +78,14 @@ MIT
 内置媒体元数据（catalog.json.gz、海报/剧照/NFO，约 1.7GB）已拆到独立仓库，代码仓库不再包含元数据及其历史：
 
 - 元数据仓库：https://github.com/zccrs/anifin-meta
-- 构建或本地运行前拉取到 `builtin_meta/`（已加入 `.gitignore`）：
+- 代码仓库通过 git submodule 引用到 `builtin_meta/`：
 
 ```bash
+git clone --recurse-submodules https://github.com/zccrs/anifin.git
+# 已克隆后拉取元数据：
+git submodule update --init --depth 1 builtin_meta
+# 或运行辅助脚本：
 ./tools/fetch_metadata.sh
-# 或手动: git clone --depth 1 https://github.com/zccrs/anifin-meta.git builtin_meta
 ```
 
-Dockerfile 的 `COPY builtin_meta /app/builtin_meta` 依赖该目录存在。
+Dockerfile 的 `COPY builtin_meta /app/builtin_meta` 依赖 submodule 已初始化。
