@@ -3,10 +3,11 @@ name: Build LazyCat LPK package
 on:
   push:
     branches: [master]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   lpk:
@@ -31,3 +32,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Publish LPK to GitHub Release (tag only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*.lpk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
