@@ -174,6 +174,10 @@ def main():
     check("2026年-秋季番" in qnames and "2022年-冬季番" in qnames, "季度列表包含内置季度")
 
     # 4) 媒体库扫描 + 作品详情/中文翻译/图片
+    check(cfg["filter"]["filter_kids"] and cfg["filter"]["filter_r18"], "默认过滤儿童剧和 R18")
+    check(not cfg.get("video_dir"), "新安装不预设视频目录")
+    check(api("/api/config", "POST", {"filter": {"filter_kids": False, "filter_r18": False}})["ok"],
+          "关闭默认过滤以核对全部内置目录")
     lib = wait_library()
     works = lib.get("works") or []
     check(len(works) == len(cat_works), f"合并媒体库数量 {len(works)} == catalog {len(cat_works)}")
@@ -258,6 +262,10 @@ def main():
     # 8) 固定网盘入口和未授权拒绝
     mount = api("/api/mounts")["mounts"][0]
     check(mount["id"] == "lazycat" and mount["fixed"], "懒猫网盘固定挂载")
+    check(mount["name"] == "懒猫网盘", "固定挂载名不含路径分隔符")
+    for name in ("/电影", "动漫/新番", "网盘/"):
+        r = api("/api/mount/add", "POST", {"name": name, "type": "115"})
+        check(not r["ok"] and "/" in r["error"], "拒绝含分隔符的挂载名 " + name)
     check(not api("/api/mount/remove", "POST", {"id": "lazycat"})["ok"], "禁止移除固定挂载")
     check(not api("/api/mount/add", "POST", {"type": "webdav"})["ok"], "禁用旧挂载")
     check(not api("/api/video-target", "POST", {"mode": "local", "path": "/"})["ok"], "拒绝未授权保存")
