@@ -71,3 +71,18 @@ lzc-cli lpk install release/cloud.lazycat.app.chaseanime-v1.0.0.lpk
 
 ## 许可
 MIT
+
+
+## 元数据仓库（与代码分开）
+
+内置媒体元数据（catalog.json.gz、海报/剧照/NFO，约 1.7GB）已拆到独立仓库，代码仓库不再包含元数据及其历史：
+
+- 元数据仓库：https://github.com/zccrs/anifin-meta
+- 构建或本地运行前拉取到 `builtin_meta/`（已加入 `.gitignore`）：
+
+```bash
+./tools/fetch_metadata.sh
+# 或手动: git clone --depth 1 https://github.com/zccrs/anifin-meta.git builtin_meta
+```
+
+Dockerfile 的 `COPY builtin_meta /app/builtin_meta` 依赖该目录存在。
