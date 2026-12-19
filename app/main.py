@@ -820,6 +820,15 @@ class H(BaseHTTPRequestHandler):
                     r = jelly.create_user(jf["url"], jf["api_key"],
                                           body.get("name") or "", body.get("password") or "")
                     if r.get("ok"):
+                        try:
+                            nm = (r.get("user") or {}).get("name") or (body.get("name") or "").strip()
+                            pwd = body.get("password") or ""
+                            if nm and pwd:
+                                ups = dict(jf.get("user_passwords") or {})
+                                ups[nm] = pwd
+                                C.patch({"jellyfin": {"user_passwords": ups}})
+                        except Exception:
+                            pass
                         log(f"Jellyfin 新建用户 {body.get('name')}")
                     return self._send(200, r)
                 except Exception as e:              # noqa: BLE001

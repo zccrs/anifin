@@ -18,6 +18,19 @@ function showBanner(text: string) {
   try { window.dispatchEvent(new CustomEvent('anifin-banner', { detail: { text } })) } catch (e) {}
 }
 
+async function copyText(t: string, label: string) {
+  if (!t) { showBanner('没有可复制的' + label); return false }
+  try { await navigator.clipboard.writeText(t) }
+  catch (e) {
+    const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'
+    document.body.appendChild(ta); ta.select()
+    try { document.execCommand('copy') } catch (e2) {}
+    ta.remove()
+  }
+  showBanner('已复制' + label)
+  return true
+}
+
 async function api(path: string, opt?: Any): Promise<Any> {
   try {
     const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...(opt || {}) })
@@ -235,7 +248,7 @@ export default function App() {
   const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => d.ok && setWorks(d.works || []))
   const loadMounts = () => api('/api/mounts').then((d) => d.ok && setMounts(d.mounts || []))
   const loadQList = () => api('/api/quarters').then((d) => d.ok && setQList(d.quarters || []))
-  const loadJfUsers = () => api('/api/jellyfin/users').then((d) => { if (d.ok) setJfUsers(d.users || []) })
+  const loadJfUsers = () => api('/api/jellyfin/users?with_secrets=1').then((d) => { if (d.ok) setJfUsers(d.users || []) })
   const loadMetaJob = () => api('/api/meta/job').then((d) => { if (d.ok) { setMetaJob(d.current || null); setMetaHist(d.history || []); setMetaLabels(d.labels || {}) } })
 
   useEffect(() => {
@@ -1150,8 +1163,12 @@ function Settings(p: Any) {
         <div className="mt-4">
           <div className="mb-2 text-xs font-semibold text-[color:var(--text-3)]">Jellyfin 用户（{p.jfUsers.length}）</div>
           {p.jfUsers.map((u: Any) => (
-            <div key={u.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
-              <span className="flex-1">{u.name}{u.admin ? '（管理员）' : ''}</span>
+            <div key={u.id} className="flex items-center gap-1.5 border-b border-current/10 py-1.5 text-sm">
+              <button className="min-w-0 flex-1 truncate text-left" title="点击复制用户名" onClick={() => copyText(u.name, '用户名')}>
+                {u.name}{u.admin ? '（管理员）' : ''}
+              </button>
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => copyText(u.name, '用户名')}>复制用户名</Btn>
+              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => u.password ? copyText(u.password, '密码') : showBanner('该用户没有保存密码（可在媒体服务里重置）')}>复制密码</Btn>
               <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.delJfUser(u)}>删除</Btn>
             </div>
           ))}
