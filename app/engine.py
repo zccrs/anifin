@@ -3,6 +3,7 @@ import hashlib, json, os, re, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
 import library
+import video_store
 import lazy_drive
 import videolayout as VL
 
@@ -493,8 +494,8 @@ def add_video_download(cfg, args, log=_log):
     local = {}
     if target:
         try:
-            local = lazy_drive.submit(target, url)
-        except (ValueError, OSError) as e:
+            local = video_store.submit(cfg, target, url) if target.get("mount_id") else lazy_drive.submit(target, url)
+        except (ValueError, OSError, RuntimeError) as e:
             return {"ok": False, "error": str(e)}
     elif not offline_add_url(cookies, title, url, log=log):
         return {"ok": False, "error": "115 离线添加失败（检查链接/115 登录）"}
@@ -534,6 +535,26 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
             del hist[:-300]
 
         # ---- 1) 收尾 ----
+        cloud_tasks = [t for t in tasks if t.get("cloud_destination")]
+        tasks = [t for t in tasks if not t.get("cloud_destination")]
+        cloud_pending = []
+        for task in cloud_tasks:
+            try:
+                items = video_store.completed(cfg, task)
+                work = library.get(meta_dir, task.get("work"))
+                if items and work:
+                    mid = task["cloud_destination"]["mount_id"]
+                    for item in items:
+                        fid = mid + "~" + str(item.get("pc") or item["fid"])
+                        dst = _write_strm(cfg, work, task["title"], fid, item["n"], "115", task.get("season"))
+                        if not dst:
+                            raise ValueError("无法生成播放地址")
+                    result["done"] += 1
+                    _record(dict(task, status="done", strm=dst))
+                    continue
+            except Exception as exc:
+                task["error"] = str(exc)[:120]
+            cloud_pending.append(task)
         local_tasks = [t for t in tasks if t.get("downloader_id")]
         tasks = [t for t in tasks if not t.get("downloader_id")]
         for task in list(local_tasks):
@@ -633,6 +654,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
             tasks = pending
 
         tasks.extend(local_tasks)
+        tasks.extend(cloud_pending)
         # ---- 2) 找缺集 ----
         now = int(time.time())
         gdef = int(((cfg.get("engine") or {}).get("interval_minutes") or 120))
@@ -688,7 +710,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                 if cfg.get("video_target") and not any(str(c).startswith("mount:") and
                         any(m["id"] == c[6:] and m["type"] == "115" for m in cfg.get("mounts", [])) for c in chans):
                     try:
-                        local = lazy_drive.submit(cfg["video_target"], "magnet:?xt=urn:btih:" + ih)
+                        dest = cfg["video_target"]
+                        url = "magnet:?xt=urn:btih:" + ih
+                        local = video_store.submit(cfg, dest, url) if dest.get("mount_id") else lazy_drive.submit(dest, url)
                     except (ValueError, OSError) as exc:
                         log("懒猫下载器：" + str(exc)[:140])
                         result["failed"] += 1

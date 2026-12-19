@@ -98,7 +98,12 @@ def handle_request(handler, path):
         if kind == "quark":
             r, ua = open_stream_quark(cfg, fid, rng)
         else:
-            cookies = cfg["storage"]["115"]["cookies"]
+            if "~" in fid:
+                import video_store
+                mid, fid = fid.split("~", 1)
+                cookies = video_store.cookies(cfg, mid)
+            else:
+                cookies = cfg["storage"]["115"]["cookies"]
             if not cookies:
                 _jerr(handler, 503, "115 未登录"); return
             r, ua = open_stream(cookies, fid, rng)

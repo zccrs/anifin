@@ -21,7 +21,7 @@ function showBanner(text: string) {
 
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
-  { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 扫描片头片尾 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
+  { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
@@ -444,10 +444,15 @@ export default function App() {
     return () => clearInterval(t)
   }, [heroPool.length, heroPaused])
 
+  const scanSegments = () => post('/api/jellyfin/segments/scan', {}).then((r) =>
+    showBanner(r.ok ? '已触发媒体库片头片尾扫描' : '失败：' + (r.error || '')))
+
   const openDetail = async (id: string) => {
     setPage('detail'); setCur(null)
     const d = await api('/api/work?id=' + encodeURIComponent(id))
     if (d && d.ok) setCur(d.work)
+    setSkip({})
+    if (!follow.some(f => String(f.id) === String(id))) return
     const sk = await api('/api/skip?id=' + encodeURIComponent(id))
     if (sk && sk.ok) { const m: Any = {}; (sk.episodes || []).forEach((x: Any) => { m[x.season + '-' + x.ep] = x.segments || [] }); setSkip(m) } else setSkip({})
   }
@@ -829,6 +834,8 @@ export default function App() {
                 <p className="mt-3 whitespace-pre-wrap text-sm leading-7 opacity-85">{(cur.plot || '暂无简介').slice(0, 800)}</p>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
+                  {follow.some(f => String(f.id) === String(cur.id)) &&
+                    <Btn onClick={scanSegments}>扫描片头片尾</Btn>}
                   <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
                 </div>
                 {(() => {
@@ -899,7 +906,15 @@ export default function App() {
 
         {page === 'follow' && (
           <div>
-            <h2 className="mb-3 text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
+              <details className="relative">
+                <summary className="cursor-pointer rounded-full bg-current/10 px-4 py-2 text-sm">番剧菜单</summary>
+                <div className="absolute right-0 z-10 mt-1 rounded-xl border border-current/10 bg-[var(--surface)] p-1 shadow-lg">
+                  <Btn size="sm" onClick={(e: Any) => { e.currentTarget.closest('details')?.removeAttribute('open'); scanSegments() }}>扫描片头片尾</Btn>
+                </div>
+              </details>
+            </div>
             {follow.length === 0 && <Panel className="flex min-h-[240px] flex-col items-center justify-center gap-2 p-8 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
             <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
               {follow.map((f) => {
@@ -1146,6 +1161,7 @@ export default function App() {
           <div className="fixed z-[61] w-[178px] overflow-hidden rounded-[16px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_14px_36px_rgba(0,0,0,.22)]" style={{ left: ctx.x, top: ctx.y }}>
             {([
               ['查看详情', () => openDetail(ctx.w.id)],
+              ...(follow.some(f => String(f.id) === String(ctx.w.id)) ? [['扫描片头片尾', scanSegments]] : []),
               ['开始追番…', () => openChannel(ctx.w)],
               ['追加历史季度', () => addHistory(ctx.w)],
               ...(ctx.w && ctx.w.local === false ? [['忽略内置番剧（不再显示）', () => post('/api/builtin/ignore', { id: ctx.w.id, ignore: true }).then(() => { showBanner('已忽略《' + (ctx.w.title || ctx.w.id) + '》'); loadLibrary(true) })]] : []),
@@ -1329,34 +1345,58 @@ function DirectoryField({ label, value, onSelect, drive = false }: Any) {
 
 function VideoTarget({ cfg, setCfg }: Any) {
   const current = cfg.video_target
-  const [path, setPath] = useState(current?.path || '')
-  const [source, setSource] = useState(current?.source || '/下载')
-  const [busy, setBusy] = useState(false)
+  const [path, setPath] = useState(current?.virtual || (current?.path ? drivePath(current.path) : ''))
+  const [open, setOpen] = useState(false)
+  const [folder, setFolder] = useState('/')
+  const [items, setItems] = useState<Any[]>([])
   const [error, setError] = useState('')
-  const [saved, setSaved] = useState(false)
-  const save = async (mode: string) => {
-    setBusy(true); setError(''); setSaved(false)
+  const [busy, setBusy] = useState(false)
+  const browse = async (p: string) => {
+    setError('')
+    const r = await api('/api/video-tree?path=' + encodeURIComponent(p))
+    if (!r.ok) { setError(r.error || '无法读取目录'); return }
+    setFolder(p); setItems(r.items || []); setOpen(true)
+  }
+  const save = async () => {
+    setBusy(true); setError('')
     try {
-      if (mode === 'local' && !path) { setError('请选择本地视频目录'); return }
-      const r = await post('/api/video-target', { mode, path, source })
-      if (!r?.ok) { setError(r?.error || '无法检查懒猫下载器，原设置已保留'); return }
-      setCfg((c: Any) => ({ ...c, video_target: r.target }))
-      setSaved(true)
-    } catch { setError('连接失败，原设置已保留') }
+      const r = await post('/api/video-target', {virtual:path})
+      if (!r.ok) { setError(r.error || '保存失败'); return }
+      setCfg((c: Any) => ({...c, video_target:r.target}))
+      showBanner('视频存储目录已保存')
+    } catch { setError('连接失败') }
     finally { setBusy(false) }
   }
   return <div className="mb-4 space-y-2 border-b border-current/10 pb-4 text-sm">
-    <div className="break-all font-medium">当前视频目录 · {current ? drivePath(current.path) : '115 离线下载'}</div>
-    <p className="text-xs leading-5 opacity-75">使用本地目录前请安装懒猫下载器。保存目录请与下载器设置保持一致。</p>
-    <DirectoryField drive label="本地视频目录" value={path} onSelect={(v: string) => { setPath(v); setSaved(false); setError('') }} />
-    <DirectoryField drive label="下载器保存目录" value={source} onSelect={(v: string) => { setSource(v); setSaved(false); setError('') }} />
-    <p className="text-xs opacity-75">目录不同时，视频会在校验并入库后从下载器目录移走。</p>
-    <div className="flex flex-wrap gap-2">
-      <button type="button" className="onboarding-primary" disabled={busy} onClick={() => save('local')}>{busy ? '正在检查…' : '检查下载器并保存本地目录'}</button>
-      {current && <button type="button" disabled={busy} onClick={() => save('115')}>改用 115 离线</button>}
+    <DirectoryFieldVirtual label="视频存储目录" value={path} onOpen={() => browse('/')} />
+    <p className="text-xs opacity-75">从应用虚拟目录树选择存储位置。使用懒猫网盘时需要安装懒猫下载器。</p>
+    <Btn disabled={!path || busy} onClick={save}>检查并保存视频目录</Btn>
+    {error && !open && <div role="alert">{error}</div>}
+    <GlassDialog open={open} onOpenChange={setOpen}>
+      <GlassDialogContent>
+        <GlassDialogTitle>选择视频存储目录</GlassDialogTitle>
+        <GlassDialogDescription className="break-all">{folder}</GlassDialogDescription>
+        <div className="flex min-h-0 flex-col gap-1 overflow-y-auto">
+          {folder !== '/' && <Btn onClick={() => browse(folder.slice(0, folder.lastIndexOf('/')) || '/')}>上一级</Btn>}
+          {items.map(it => <button key={it.path} className="rounded-xl px-3 py-2 text-left hover:bg-current/10" onClick={() => browse(it.path)}>{it.name}</button>)}
+        </div>
+        {error && <div role="alert">{error}</div>}
+        <GlassDialogFooter>
+          <GlassDialogClose>取消</GlassDialogClose>
+          <GlassDialogClose variant="solid" disabled={folder === '/'} onClick={() => setPath(folder)}>使用此目录</GlassDialogClose>
+        </GlassDialogFooter>
+      </GlassDialogContent>
+    </GlassDialog>
+  </div>
+}
+
+function DirectoryFieldVirtual({label, value, onOpen}: Any) {
+  return <div role="group" aria-label={label} className="flex flex-col gap-1">
+    <div className="text-xs font-medium opacity-80">{label}</div>
+    <div className="flex items-center gap-2">
+      <button className={fieldCls + ' !h-auto min-h-11 break-all text-left'} onClick={onOpen}>{value || '请选择目录'}</button>
+      <Btn size="sm" onClick={onOpen}>选择…</Btn>
     </div>
-    {error && <div role="alert" className="text-red-500">{error}</div>}
-    {saved && <div role="status">视频目录已保存</div>}
   </div>
 }
 
@@ -1476,7 +1516,6 @@ function Settings(p: Any) {
         <div className="font-semibold">内置媒体服务</div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Btn size="sm" onClick={() => api('/api/jellyfin/test').then((r) => showBanner(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</Btn>
-          <Btn size="sm" onClick={() => post('/api/jellyfin/segments/scan', {}).then((r) => showBanner(r.ok ? '已触发媒体分段扫描' : '失败：' + (r.error || '')))}>扫描片头片尾</Btn>
         </div>
         <div className="mt-4">
           <div className="mb-2 text-xs font-semibold text-[color:var(--text-3)]">媒体用户（{p.jfUsers.length}）</div>
@@ -1504,7 +1543,7 @@ function Settings(p: Any) {
       <Panel id="set-mounts" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
         <VideoTarget cfg={cfg} setCfg={setCfg} />
-        {cfg.video_target && <Acceleration mounts={p.mounts} />}
+        {cfg.video_target && !cfg.video_target.mount_id && <Acceleration mounts={p.mounts} />}
         {p.mounts.filter((m: Any) => !m.fixed).map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
             <span className="font-medium">{m.name}</span>

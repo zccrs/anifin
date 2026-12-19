@@ -141,3 +141,17 @@ class StorageSettingsTest(unittest.TestCase):
             self.assertEqual(request.get_header("User-agent"), "signed")
             self.assertEqual(request.get_header("Range"), "bytes=1-2")
             self.assertNotIn("Cookie", request.headers)
+
+    def test_virtual_video_store(self):
+        import video_store as store
+        cfg = {"mounts":[{"id":"m1","name":"115网盘","type":"115","root":"42"},
+                         {"id":"m2","name":"夸克","type":"quark"}]}
+        self.assertEqual([x["path"] for x in store.tree(cfg, {}, "/")],
+                         ["/懒猫网盘","/115网盘","/夸克"])
+        with patch.object(store.mounts, "list_children", return_value=[{"name":"电影","id":"123"}]):
+            dest = store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/115网盘/电影")
+            self.assertEqual(dest["cid"], "123")
+        with self.assertRaises(ValueError):
+            store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/夸克")
+        with self.assertRaises(ValueError):
+            store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/115网盘/../电影")

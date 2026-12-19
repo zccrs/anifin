@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
 import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy
 import meta_layout as ML
+import video_store
 import follow_ops
 import videolayout as VL
 
@@ -509,6 +510,11 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True,
                                         "mounts": M.visible(cfg),
                                         "types": M.TYPE_LABEL})
+            if path == "/api/video-tree":
+                try:
+                    return self._send(200, {"ok":True, "items":video_store.tree(C.load(), self.headers, (q.get("path") or ["/"])[0])})
+                except Exception as e:
+                    return self._send(200, {"ok":False, "error":str(e)[:120]})
             if path == "/api/mount/tree":
                 cfg = C.load()
                 mid = (q.get("id") or [""])[0]
@@ -862,19 +868,22 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if path == "/api/video-target":
                 try:
-                    target = lazy_drive.configure(self.headers, body)
-                except (OSError, ValueError) as e:
-                    return self._send(200, {"ok": False, "error": str(e) if isinstance(e, ValueError) else "无法写入视频目录，请检查权限"})
-                changes = {"video_target": target or None}
-                if target:
+                    if body.get("mode") == "115":
+                        target = None
+                    elif "virtual" in body:
+                        target = video_store.target(C.load(), self.headers, body["virtual"])
+                    else:
+                        target = lazy_drive.configure(self.headers, body) or None
+                except Exception as e:
+                    return self._send(200, {"ok":False, "error":str(e)[:120]})
+                changes = {"video_target":target, "video_dir":""}
+                if target and not target.get("mount_id"):
                     root = str(lazy_drive.resolve(target["uid"], target["path"]))
-                    if not VL.ensure_video_layout({"video_dir": root}).get("ok"):
-                        return self._send(200, {"ok": False, "error": "无法创建视频分类目录"})
+                    if not VL.ensure_video_layout({"video_dir":root}).get("ok"):
+                        return self._send(200, {"ok":False, "error":"无法创建视频分类目录"})
                     changes["video_dir"] = root
-                elif C.load().get("video_target"):
-                    changes["video_dir"] = ""
                 C.patch(changes)
-                return self._send(200, {"ok": True, "target": target or None})
+                return self._send(200, {"ok":True, "target":target})
             if path == "/api/config":
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
                 patch = body.get("config") if isinstance(body.get("config"), dict) else body

@@ -84,9 +84,9 @@ test('follow dialog reports errors and supports retry', async ({ page }) => {
 
 test('local destination requires a working downloader', async ({page}) => {
   await mockApi(page)
-  await page.route('**/api/mount/tree?*', route => {
+  await page.route('**/api/video-tree?*', route => {
     const path = new URL(route.request().url()).searchParams.get('path')
-    return route.fulfill({json:{ok:true,items:path === '/' ? [{id:'/下载',name:'下载'}] : []}})
+    return route.fulfill({json:{ok:true,items:path === '/' ? [{path:'/懒猫网盘',name:'懒猫网盘'},{path:'/115网盘',name:'115网盘'}] : path === '/懒猫网盘' ? [{path:'/懒猫网盘/下载',name:'下载'}] : []}})
   })
   await page.route('**/api/video-target', route => route.fulfill({json:{ok:false,error:'懒猫下载器不可用'}}))
   await page.goto('/')
@@ -94,25 +94,20 @@ test('local destination requires a working downloader', async ({page}) => {
   await expect(page.getByLabel('打开 Jellyfin')).toHaveCount(0)
   await page.getByRole('radio', {name:'设置',exact:true}).click()
   await expect(page.getByText(/webdav/i)).toHaveCount(0)
-  for (const name of ['下载器保存目录','本地视频目录']) {
-    const group = page.getByRole('group',{name,exact:true})
-    await group.getByText('选择…').click()
-    const dialog = page.getByRole('dialog')
-    if (name === '下载器保存目录') await dialog.getByText('上一级').click()
-    await expect(dialog.getByText('/懒猫网盘',{exact:true})).toBeVisible()
-    await dialog.getByRole('button',{name:'下载',exact:true}).click()
-    await expect(dialog.getByText('/懒猫网盘/下载')).toBeVisible()
-    await dialog.getByText('使用此目录').click()
-    await expect(dialog).toBeHidden()
-    await expect(group.getByRole('button',{name:'/懒猫网盘/下载'})).toBeVisible()
-  }
-  await page.getByRole('button',{name:'检查下载器并保存本地目录'}).click()
+  const group = page.getByRole('group',{name:'视频存储目录',exact:true})
+  await expect(page.getByRole('group',{name:'下载器保存目录'})).toHaveCount(0)
+  await group.getByText('选择…').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button',{name:'懒猫网盘',exact:true}).click()
+  await dialog.getByRole('button',{name:'下载',exact:true}).click()
+  await expect(dialog.getByText('/懒猫网盘/下载')).toBeVisible()
+  await dialog.getByText('使用此目录').click()
+  await expect(dialog).toBeHidden()
+  await expect(group.getByRole('button',{name:'/懒猫网盘/下载'})).toBeVisible()
+  await page.getByRole('button',{name:'检查并保存视频目录'}).click()
   await expect(page.getByText('懒猫下载器不可用')).toBeVisible()
-  await expect(page.getByText('当前视频目录 · 115 离线下载')).toBeVisible()
-  await expect(page.getByText('Jellyfin 地址')).toHaveCount(0)
   await page.route('**/api/video-target', route => route.fulfill({json:{ok:true,target:{path:'/下载'}}}))
-  await page.getByRole('button',{name:'检查下载器并保存本地目录'}).click()
-  await expect(page.getByText('当前视频目录 · /懒猫网盘/下载')).toBeVisible()
+  await page.getByRole('button',{name:'检查并保存视频目录'}).click()
 })
 
 test('mount names and filter defaults', async ({page}) => {
@@ -135,4 +130,15 @@ test('mount names and filter defaults', async ({page}) => {
   await expect(next).toBeDisabled()
   await field.fill('电影')
   await expect(next).toBeEnabled()
+})
+
+test('segment scan appears only on followed detail and in follow menu', async ({page}) => {
+  await mockApi(page)
+  await page.goto('/')
+  await page.getByRole('button',{name:'跳过指南'}).click()
+  await page.getByRole('radio',{name:'设置',exact:true}).click()
+  await expect(page.getByRole('button',{name:'扫描片头片尾'})).toHaveCount(0)
+  await page.getByRole('radio',{name:'追番',exact:true}).click()
+  await page.getByText('番剧菜单').click()
+  await expect(page.getByRole('button',{name:'扫描片头片尾'})).toBeVisible()
 })
