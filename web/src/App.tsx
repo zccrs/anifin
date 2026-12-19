@@ -357,7 +357,7 @@ export default function App() {
         clearInterval(t)
         const after = qr.after
         setQr((q: Any) => ({ ...(q || {}), open: false, poll: '' }))
-        toast.success(qr.okMsg || '登录成功')
+        showBanner(qr.okMsg || '登录成功')
         if (qr.kind === 'bili') loadLibrary(true)
         if (typeof after === 'function') after()
       }
@@ -421,18 +421,18 @@ export default function App() {
     setChOpen(false)
     await loadFollow()
     const at = r0 && r0.assistant_task
-    toast.success('已开始追番' + (sibs.length ? '（含历史季度 ' + sibs.length + ' 部）' : '') + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
+    showBanner('已开始追番' + (sibs.length ? '（含历史季度 ' + sibs.length + ' 部）' : '') + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
   const addHistory = async (w: Any) => {
     const have = new Set(follow.map((f) => String(f.id)))
     const sibs = siblingsOf(w).filter((s) => !have.has(String(s.id)))
-    if (!sibs.length) { toast('没有可追加的历史季度'); return }
+    if (!sibs.length) { showBanner('没有可追加的历史季度'); return }
     for (const s of sibs) await post('/api/follow/start', { id: s.id, name: s.title, channels: ['mikan'] })
     await post('/api/meta/refresh_batch', { ids: sibs.map((s) => s.id) })
     await loadFollow()
-    toast.success('已追加历史季度 ' + sibs.length + ' 部')
+    showBanner('已追加历史季度 ' + sibs.length + ' 部')
   }
-  const removeFollow = async (id: string) => { await post('/api/follow/remove', { id }); await loadFollow(); toast('已移除追番') }
+  const removeFollow = async (id: string) => { await post('/api/follow/remove', { id }); await loadFollow(); showBanner('已移除追番') }
   const goPage = (p: string, force = false) => {
     if (page === 'settings' && settingsDirty && p !== 'settings' && !force) {
       setConfirmDlg({ title: '有未保存的设置', desc: '当前修改还没保存，离开后会丢失。', okLabel: '放弃并离开', run: async () => { setSettingsDirty(false); goPage(p, true) } })
@@ -470,31 +470,31 @@ export default function App() {
     if (!m.name) m.name = m.type === 'webdav' ? 'WebDAV' : m.type === '115' ? '115' : '夸克'
     const r = await post('/api/mount/add', m)
     if (r.ok) { showBanner('已添加挂载 ' + m.name); setMountForm({ type: 'webdav', name: '', url: '', username: '', password: '' }); loadMounts() }
-    else toast.error('添加失败：' + (r.error || ''))
+    else showBanner('添加失败：' + (r.error || ''))
   }
   const testMount = async (m: Any) => {
     const r = await post('/api/mount/test', { type: m.type, cookies: m.cookies, access_token: m.access_token, url: m.url, username: m.username, password: m.password, root: m.root })
-    if (r.ok) toast.success('连接正常' + (r.count !== undefined ? ' · ' + r.count + ' 项' : ''))
-    else toast.error('连接失败：' + (r.error || ''))
+    if (r.ok) showBanner('连接正常' + (r.count !== undefined ? ' · ' + r.count + ' 项' : ''))
+    else showBanner('连接失败：' + (r.error || ''))
   }
-  const delMount = (m: Any) => setConfirmDlg({ title: '删除挂载？', desc: m.name + ' 的挂载会从列表移除（不影响网盘里的文件）。', okLabel: '删除', run: async () => { await post('/api/mount/remove', { id: m.id }); loadMounts(); toast('已删除挂载 ' + m.name) } })
+  const delMount = (m: Any) => setConfirmDlg({ title: '删除挂载？', desc: m.name + ' 的挂载会从列表移除（不影响网盘里的文件）。', okLabel: '删除', run: async () => { await post('/api/mount/remove', { id: m.id }); loadMounts(); showBanner('已删除挂载 ' + m.name) } })
   const addQuarter = async () => {
     const r = await post('/api/season/add', { year: parseInt(addYear || '0', 10), season: addSeason })
-    if (r.ok) { toast.success('已添加季度库，元数据刷新中'); loadQList(); setTimeout(loadMetaJob, 800) }
-    else toast.error('失败：' + (r.error || ''))
+    if (r.ok) { showBanner('已添加季度库，元数据刷新中'); loadQList(); setTimeout(loadMetaJob, 800) }
+    else showBanner('失败：' + (r.error || ''))
   }
   const refreshQuarter = async (name: string) => {
     const r = await post('/api/meta/refresh_quarter', { name })
-    if (r.ok) { toast.success('已开始刷新 ' + name); setTimeout(loadMetaJob, 800) } else toast.error('失败：' + (r.error || ''))
+    if (r.ok) { showBanner('已开始刷新 ' + name); setTimeout(loadMetaJob, 800) } else showBanner('失败：' + (r.error || ''))
   }
-  const removeQuarter = (q: Any) => setConfirmDlg({ title: '删除季度库？', desc: '会删除「' + q.name + '」下 ' + q.count + ' 部作品的目录（nfo/海报/strm）。', okLabel: '删除', run: async () => { const r = await post('/api/season/remove', { name: q.name }); if (r.ok) { toast.success('已删除 ' + q.name); loadQList(); loadLibrary(true) } else toast.error('失败：' + (r.error || '')) } })
+  const removeQuarter = (q: Any) => setConfirmDlg({ title: '删除季度库？', desc: '会删除「' + q.name + '」下 ' + q.count + ' 部作品的目录（nfo/海报/strm）。', okLabel: '删除', run: async () => { const r = await post('/api/season/remove', { name: q.name }); if (r.ok) { showBanner('已删除 ' + q.name); loadQList(); loadLibrary(true) } else showBanner('失败：' + (r.error || '')) } })
   const addJfUser = async () => {
     if (!jfNewName.trim()) { setJfMsg('请输入用户名'); return }
     const r = await post('/api/jellyfin/users/create', { name: jfNewName.trim(), password: jfNewPass })
     setJfMsg(r.ok ? '已新建用户 ' + jfNewName : '失败：' + (r.error || ''))
-    if (r.ok) { setJfNewName(''); setJfNewPass(''); loadJfUsers(); toast.success('已新建 Jellyfin 用户') }
+    if (r.ok) { setJfNewName(''); setJfNewPass(''); loadJfUsers(); showBanner('已新建 Jellyfin 用户') }
   }
-  const delJfUser = (u: Any) => setConfirmDlg({ title: '删除用户？', desc: '删除 Jellyfin 用户 ' + u.name + '。', okLabel: '删除', run: async () => { const r = await post('/api/jellyfin/users/delete', { id: u.id, name: u.name }); if (r.ok) { toast('已删除用户 ' + u.name); loadJfUsers() } else toast.error('失败：' + (r.error || '')) } })
+  const delJfUser = (u: Any) => setConfirmDlg({ title: '删除用户？', desc: '删除 Jellyfin 用户 ' + u.name + '。', okLabel: '删除', run: async () => { const r = await post('/api/jellyfin/users/delete', { id: u.id, name: u.name }); if (r.ok) { showBanner('已删除用户 ' + u.name); loadJfUsers() } else showBanner('失败：' + (r.error || '')) } })
 
   const toggleTheme = (e: Any) => {
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -783,7 +783,7 @@ export default function App() {
                 <p className="mt-3 whitespace-pre-wrap text-sm leading-7 opacity-85">{(cur.plot || '暂无简介').slice(0, 800)}</p>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
-                  <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { toast(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
+                  <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
                 </div>
                 {(() => {
                   const fl = follow.find((x) => String(x.id) === String(cur.id))
@@ -882,7 +882,7 @@ export default function App() {
             <Panel className="p-4">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold">下载引擎</div>
-                <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => post('/api/engine/run', {}).then(() => { toast.success('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查更新</Btn>
+                <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查更新</Btn>
               </div>
               <div className="mt-2 text-xs text-[color:var(--text-3)]">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条</div>
             </Panel>
@@ -1197,7 +1197,7 @@ function Settings(p: Any) {
       const d = await api('/api/assistant/connect')
       if (d && d.ok) { setConnectInfo(d); t = d.text }
     }
-    if (!t) { toast.error('获取连接说明失败'); return }
+    if (!t) { showBanner('获取连接说明失败'); return }
     try { await navigator.clipboard.writeText(t) }
     catch (e) {
       const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0'
@@ -1272,8 +1272,8 @@ function Settings(p: Any) {
           <Row label="用户 ID" k="jf_uid" />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Btn size="sm" onClick={() => api('/api/jellyfin/test').then((r) => toast(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</Btn>
-          <Btn size="sm" onClick={() => post('/api/jellyfin/segments/scan', {}).then((r) => toast(r.ok ? '已触发媒体分段扫描' : '失败：' + (r.error || '')))}>扫描片头片尾</Btn>
+          <Btn size="sm" onClick={() => api('/api/jellyfin/test').then((r) => showBanner(r.ok ? '连接正常 ' + (r.server || '') + ' ' + (r.version || '') : '连接失败：' + (r.error || '')))}>测试连接</Btn>
+          <Btn size="sm" onClick={() => post('/api/jellyfin/segments/scan', {}).then((r) => showBanner(r.ok ? '已触发媒体分段扫描' : '失败：' + (r.error || '')))}>扫描片头片尾</Btn>
         </div>
         <div className="mt-4">
           <div className="mb-2 text-xs font-semibold text-[color:var(--text-3)]">Jellyfin 用户（{p.jfUsers.length}）</div>
@@ -1415,7 +1415,7 @@ function Settings(p: Any) {
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">视频来源：哔哩哔哩</div>
         <div className="flex items-center gap-3">
           <Btn size="sm" onClick={() => p.startQR('bili')}>B 站扫码登录</Btn>
-          <Btn size="sm" onClick={() => api('/api/bili/nav').then((r) => toast(r.ok ? '已登录：' + r.uname + (r.vip ? '（大会员）' : '') : '未登录：' + (r.error || '')))}>检查登录状态</Btn>
+          <Btn size="sm" onClick={() => api('/api/bili/nav').then((r) => showBanner(r.ok ? '已登录：' + r.uname + (r.vip ? '（大会员）' : '') : '未登录：' + (r.error || '')))}>检查登录状态</Btn>
         </div>
       </Panel>
 
@@ -1539,12 +1539,12 @@ function MountWizard({ p }: Any) {
     if (mid) {
       const d = await api('/api/mount/tree?id=' + encodeURIComponent(mid) + '&path=')
       set({ step: 5, items: (d && d.items) || [], msg: '' })
-    } else { set({ open: false }); toast.success('已添加挂载') }
+    } else { set({ open: false }); showBanner('已添加挂载') }
   }
   const finish = async (root: string) => {
     if (wiz.mountId && root) await post('/api/mount/update', { id: wiz.mountId, root })
     set({ open: false })
-    toast.success('挂载已添加')
+    showBanner('挂载已添加')
     if (p.loadMounts) p.loadMounts()
   }
   const back = async () => {

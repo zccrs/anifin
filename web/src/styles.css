@@ -153,3 +153,8 @@ html[data-theme="dark"] .dockglass {
 @keyframes selPop { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
 .sel-pop { animation: selPop .16s cubic-bezier(.22,.8,.2,1) both; transform-origin: top center; }
 @media (prefers-reduced-motion: reduce) { .sel-pop { animation: none; } }
+
+
+/* 底部导航未选中项文字/图标用前景色（浅色黑、深色白），不用灰色以免看不清 */
+.dockglass [role="radio"][aria-checked="false"] { color: #111 !important; }
+html[data-theme="dark"] .dockglass [role="radio"][aria-checked="false"] { color: #f5f5f7 !important; }
