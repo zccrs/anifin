@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { GlassButton, GlassTabs, GlassCard } from './components/liquid-glass'
+import { GlassButton, GlassTabs, GlassCard, GlassSlideToConfirm } from './components/liquid-glass'
 import { GlassSelect } from './components/liquid-glass/glass-select'
 import {
   GlassDialog, GlassDialogContent, GlassDialogTitle, GlassDialogDescription, GlassDialogFooter, GlassDialogClose,
@@ -526,7 +526,7 @@ export default function App() {
           )}
         </div>
       )}
-      <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}>
+      <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)', display: searchOpen ? 'none' : undefined }}>
         <div className="mx-auto flex h-[56px] w-full max-w-[1080px] items-center gap-2 px-4">
           <button className="gbtn inline-flex size-11 shrink-0 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="搜索" onClick={() => { setSearchQ(''); setSearchOpen(true) }}>
             {I.search}
@@ -1322,7 +1322,19 @@ function Settings(p: Any) {
           <>
             <div className="text-xs leading-5 text-[color:var(--text-3)]">Anifin 不内置 AI。点下面的按钮，复制一段连接说明粘贴到小龙猫对话，小龙猫即可通过 MCP + 技能连接并管理你的番剧库（搜索、追番、改设置、排查问题等）。</div>
             <div className="mt-3">
-              <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => setConnectDlg(true)}>连接小龙猫</Btn>
+              <GlassSlideToConfirm
+                size="lg"
+                shimmer
+                hint
+                resetAfter={1600}
+                pendingLabel="正在打开…"
+                successLabel="已打开"
+                fillClassName="bg-[var(--accent)] text-white"
+                className="w-full max-w-[360px]"
+                onConfirm={() => { setConnectDlg(true) }}
+              >
+                向右滑动连接小龙猫
+              </GlassSlideToConfirm>
             </div>
           </>
         ) : (
