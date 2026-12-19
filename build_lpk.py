@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import tarfile
+import sys
 import tempfile
 from pathlib import Path
 
@@ -21,6 +22,8 @@ PACKAGE = "cloud.lazycat.app.anifin"
 VERSION = "1.0.0"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
+# 默认走远程镜像（LPK 不内嵌 1.7GB 元数据镜像）；本地离线打包用 --embed
+REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/anifin:v1.0.0-pending")
 
 
 def run(cmd, **kwargs):
@@ -384,44 +387,94 @@ def step_verify(lpk_path):
 
 # ─── Main ──────────────────────────────────────────────────────
 
-def main():
-    print("=" * 56)
-    print(f"  LPK Builder: {PACKAGE} v{VERSION}")
-    print("=" * 56)
 
+def step_write_exports(td):
+    """导出 Skill / MCP provider（供小龙猫等 agent 原生发现）"""
+    (td / "exports" / "mcp-providers" / "default").mkdir(parents=True, exist_ok=True)
+    (td / "exports" / "mcp-providers" / "default" / "mcp.yml").write_text(
+        "endpoint: /mcp?view=default\n", encoding="utf-8")
+    (td / "exports" / "skills" / "anifin").mkdir(parents=True, exist_ok=True)
+    _src = WORKSPACE / "skills" / "anifin" / "SKILL.md"
+    if _src.exists():
+        (td / "exports" / "skills" / "anifin" / "SKILL.md").write_text(
+            _src.read_text(encoding="utf-8"), encoding="utf-8")
+    print("  exports: skills/anifin + mcp-providers/default")
+
+
+def step_write_manifest_remote(temp_dir):
+    """写远程镜像 manifest.yml：不包含 images/embed，LPK 体积只有配置与 skill。"""
+    print("\n[5] Writing manifest.yml (remote image, no embedded data)...")
+    text = (MANIFEST_TPL
+            .replace("images:\n  anifin: '__IMG__'\n", "")
+            .replace("    image: embed:anifin@__IMG__", "    image: __REMOTE_IMAGE__"))
+    cond = '{{ if eq (printf "%v" .U.jellyfin) "true" }}'
+    text = (text
+            .replace("__REMOTE_IMAGE__", REMOTE_IMAGE)
+            .replace("__PKG__", PACKAGE)
+            .replace("__IF_INLINE__", cond)
+            .replace("__ELSE_INLINE__", "{{ else }}")
+            .replace("__END_INLINE__", "{{ end }}")
+            .replace("__IF__", "{{- " + cond[3:])
+            .replace("__END__", '{{- end }}'))
+    if "__IMG__" in text or "__REMOTE_IMAGE__" in text:
+        raise RuntimeError("remote manifest template not fully replaced")
+    (temp_dir / "manifest.yml").write_text(text)
+    (temp_dir / "deploy_params.yml").write_text(DEPLOY_PARAMS_YML)
+    print(text)
+
+
+def build_remote():
+    print("\n  mode: remote image (default, no embedded metadata)")
+    print(f"  remote image: {REMOTE_IMAGE}")
+    with tempfile.TemporaryDirectory(prefix="lpk-") as tmp:
+        td = Path(tmp)
+        step_prepare_content()
+        step_content_tar_gz(td)
+        shutil.copyfile(WORKSPACE / "icon.png", td / "icon.png")
+        step_write_exports(td)
+        step_write_manifest_remote(td)
+        step_write_package_yml(td)
+        step_assemble_lpk(td)
+    lpk = OUTPUT_DIR / LPK_NAME
+    step_verify(lpk)
+    return lpk
+
+
+def build_embedded():
+    print("\n  mode: embedded image (--embed)")
     image_tar = step_save_docker_image()
     try:
         info = step_parse_docker_tar(image_tar)
-
         with tempfile.TemporaryDirectory(prefix="lpk-") as tmp:
             td = Path(tmp)
             result = step_make_oci_layout(td, image_tar, info)
             step_prepare_content()
             step_content_tar_gz(td)
-            import shutil as _sh
-            _sh.copyfile(WORKSPACE / "icon.png", td / "icon.png")
+            shutil.copyfile(WORKSPACE / "icon.png", td / "icon.png")
             step_write_images_lock(td, result)
-            # 导出 Skill / MCP provider（供小龙猫等 agent 原生发现）
-            (_ex := td / "exports" / "mcp-providers" / "default").mkdir(parents=True, exist_ok=True)
-            (_ex / "mcp.yml").write_text("endpoint: /mcp?view=default\n")
-            (_sk := td / "exports" / "skills" / "anifin").mkdir(parents=True, exist_ok=True)
-            _src = WORKSPACE / "skills" / "anifin" / "SKILL.md"
-            if _src.exists():
-                (_sk / "SKILL.md").write_text(_src.read_text(encoding="utf-8"), encoding="utf-8")
-            print("  exports: skills/anifin + mcp-providers/default")
+            step_write_exports(td)
             step_write_manifest(td, result)
             step_write_package_yml(td)
             step_assemble_lpk(td)
-
         lpk = OUTPUT_DIR / LPK_NAME
         step_verify(lpk)
-
-        print("\n" + "=" * 56)
-        print(f"  ✅ COMPLETE: {lpk}")
-        print("=" * 56)
+        return lpk
     finally:
         if os.path.exists(image_tar):
             subprocess.run(["sudo", "rm", "-f", image_tar], check=False)
+
+
+def main():
+    print("=" * 56)
+    print(f"  LPK Builder: {PACKAGE} v{VERSION}")
+    print("=" * 56)
+    if "--embed" in sys.argv[1:]:
+        lpk = build_embedded()
+    else:
+        lpk = build_remote()
+    print("\n" + "=" * 56)
+    print(f"  ✅ COMPLETE: {lpk}")
+    print("=" * 56)
 
 
 if __name__ == "__main__":
