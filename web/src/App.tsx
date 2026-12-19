@@ -165,7 +165,7 @@ export default function App() {
   const [page, setPage] = useState<string>('home')
   const [cur, setCur] = useState<Any>(null)
   const [follow, setFollow] = useState<Any[]>([])
-  const [theme, setTheme] = useState<string>(() => localStorage.getItem('anifin_theme') || 'dark')
+  const [theme, setTheme] = useState<string>(() => localStorage.getItem('anifin_theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'))
   const [notes, setNotes] = useState<Any[]>([])
   const [unread, setUnread] = useState(0)
   const [chOpen, setChOpen] = useState(false)
