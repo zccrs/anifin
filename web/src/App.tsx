@@ -1237,7 +1237,7 @@ function Settings(p: Any) {
             </div>
           ))}
         </div>
-        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-4">
+        <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-[150px_1fr_auto]">
           <Sel label="类型" value={nType} onValueChange={setNType} options={[{value:'webhook',label:'Webhook'},{value:'bark',label:'Bark'},{value:'telegram',label:'Telegram'}]} className="!w-full" />
           {nType === 'telegram' ? (
             <>
@@ -1247,10 +1247,10 @@ function Settings(p: Any) {
           ) : (
             <div className="md:col-span-2"><Inp placeholder={nType === 'bark' ? 'https://api.day.app/...' : 'https://...'} value={nUrl} onValueChange={setNUrl} clearable={false} /></div>
           )}
-          <div className="flex items-end"><Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={addChan}>添加渠道</Btn></div>
-        </div>
-        <div className="mt-3">
-          <Btn size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => showBanner(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</Btn>
+          <div className="flex items-end gap-2 md:col-span-2">
+            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={addChan}>添加渠道</Btn>
+            <Btn size="sm" onClick={() => post('/api/notifications/test', {}).then((r) => showBanner(r.ok ? '已发送测试通知' : '发送失败'))}>发送测试</Btn>
+          </div>
         </div>
       </Panel>
 
