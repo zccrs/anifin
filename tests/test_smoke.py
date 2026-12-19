@@ -299,48 +299,51 @@ def main():
         api("/api/mount/remove", "POST", {"id": mid})
         check(not any(x.get("id") == mid for x in (api("/api/mounts").get("mounts") or [])), "删除 WebDAV 挂载成功")
 
-        # 9) 在线元数据拉取：新增 2000 年冬季番
-        r = api("/api/season/add", "POST", {"year": 2000, "season": "冬季番"})
-        check(r.get("ok") and r.get("started"), "POST /api/season/add 已启动")
-        jid = (r.get("job") or {}).get("id")
-        job = wait_meta_job(job_id=jid, timeout=420)
-        check(job.get("kind") == "quarter_add" and "2000年-冬季番" in str(job.get("title") or ""),
-              "元数据任务为新增 2000年-冬季番")
-        check(not job.get("error"), f"新增季度任务无错误: error={job.get('error')}")
-        qdir = os.path.join(DATA, "meta", "动漫", "2000年-冬季番")
-        check(os.path.isdir(qdir) and not os.path.islink(qdir), "在线新增的季度目录为真实目录（非软链）")
-        wdirs = [x for x in os.listdir(qdir) if os.path.isdir(os.path.join(qdir, x))]
-        check(len(wdirs) > 0, f"新增季度目录含 {len(wdirs)} 部作品")
-        check(any(os.path.isfile(os.path.join(qdir, x, "tvshow.nfo")) for x in wdirs),
-              "新增季度作品含 tvshow.nfo")
-        check(any(os.path.isfile(os.path.join(qdir, x, "poster.jpg")) or
-                  os.path.isfile(os.path.join(qdir, x, "poster.webp")) for x in wdirs),
-              "新增季度作品含下载海报")
+        if os.environ.get("TEST_SKIP_ONLINE") == "1":
+            print("SKIP: online metadata pull/update tests (TEST_SKIP_ONLINE=1)", flush=True)
+        else:
+            # 9) 在线元数据拉取：新增 2000 年冬季番
+            r = api("/api/season/add", "POST", {"year": 2000, "season": "冬季番"})
+            check(r.get("ok") and r.get("started"), "POST /api/season/add 已启动")
+            jid = (r.get("job") or {}).get("id")
+            job = wait_meta_job(job_id=jid, timeout=420)
+            check(job.get("kind") == "quarter_add" and "2000年-冬季番" in str(job.get("title") or ""),
+                  "元数据任务为新增 2000年-冬季番")
+            check(not job.get("error"), f"新增季度任务无错误: error={job.get('error')}")
+            qdir = os.path.join(DATA, "meta", "动漫", "2000年-冬季番")
+            check(os.path.isdir(qdir) and not os.path.islink(qdir), "在线新增的季度目录为真实目录（非软链）")
+            wdirs = [x for x in os.listdir(qdir) if os.path.isdir(os.path.join(qdir, x))]
+            check(len(wdirs) > 0, f"新增季度目录含 {len(wdirs)} 部作品")
+            check(any(os.path.isfile(os.path.join(qdir, x, "tvshow.nfo")) for x in wdirs),
+                  "新增季度作品含 tvshow.nfo")
+            check(any(os.path.isfile(os.path.join(qdir, x, "poster.jpg")) or
+                      os.path.isfile(os.path.join(qdir, x, "poster.webp")) for x in wdirs),
+                  "新增季度作品含下载海报")
 
-        # 10) 在线元数据更新：刷新新增季度的第一部作品
-        api("/api/config", "POST", {"filter": {"min_rating": 0}})
-        lib2 = wait_library()
-        new_work = next((x for x in (lib2.get("works") or [])
-                         if "2000年-冬季番" in str(x.get("path") or "")), None)
-        check(new_work is not None, "媒体库可扫描到新增季度作品")
-        old_job = api("/api/meta/job").get("current") or {}
-        r = api("/api/meta/refresh_work", "POST", {"id": new_work["id"]})
-        check(r.get("ok") and r.get("started"), "POST /api/meta/refresh_work 已启动")
-        # 等新任务（id 不同于旧任务）完成
-        deadline = time.time() + 180
-        job2 = None
-        while time.time() < deadline:
-            cur = api("/api/meta/job").get("current") or {}
-            if cur and cur.get("id") != old_job.get("id") and not cur.get("running"):
-                job2 = cur
-                break
-            if cur and cur.get("id") != old_job.get("id") and cur.get("running"):
-                time.sleep(1.5)
-                continue
-            time.sleep(1)
-        check(job2 is not None, "单部元数据刷新任务完成")
-        check(job2.get("kind") == "work_refresh", f"任务类型为 work_refresh: {job2.get('kind')}")
-        check(not job2.get("error"), f"单部元数据刷新无错误: error={job2.get('error')}")
+            # 10) 在线元数据更新：刷新新增季度的第一部作品
+            api("/api/config", "POST", {"filter": {"min_rating": 0}})
+            lib2 = wait_library()
+            new_work = next((x for x in (lib2.get("works") or [])
+                             if "2000年-冬季番" in str(x.get("path") or "")), None)
+            check(new_work is not None, "媒体库可扫描到新增季度作品")
+            old_job = api("/api/meta/job").get("current") or {}
+            r = api("/api/meta/refresh_work", "POST", {"id": new_work["id"]})
+            check(r.get("ok") and r.get("started"), "POST /api/meta/refresh_work 已启动")
+            # 等新任务（id 不同于旧任务）完成
+            deadline = time.time() + 180
+            job2 = None
+            while time.time() < deadline:
+                cur = api("/api/meta/job").get("current") or {}
+                if cur and cur.get("id") != old_job.get("id") and not cur.get("running"):
+                    job2 = cur
+                    break
+                if cur and cur.get("id") != old_job.get("id") and cur.get("running"):
+                    time.sleep(1.5)
+                    continue
+                time.sleep(1)
+            check(job2 is not None, "单部元数据刷新任务完成")
+            check(job2.get("kind") == "work_refresh", f"任务类型为 work_refresh: {job2.get('kind')}")
+            check(not job2.get("error"), f"单部元数据刷新无错误: error={job2.get('error')}")
 
         # 11) 删除内置季度软链（不影响 builtin_meta 原件）
         target = "2023年-冬季番"
