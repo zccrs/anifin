@@ -19,7 +19,7 @@ WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = "cloud.lazycat.app.anifin"
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
 # 默认走远程镜像（LPK 不内嵌 1.7GB 元数据镜像）；本地离线打包用 --embed
