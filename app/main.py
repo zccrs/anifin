@@ -1463,6 +1463,7 @@ def jelly_autosetup():
 def _jelly_autosetup_inner(hint):
     hint = hint.rstrip("/")
     base, info = _find_jellyfin_base(hint, timeout=90)
+    jfproxy.set_upstream_base(base)
     log(f"内嵌 Jellyfin 探测 base={base} wizard={None if info is None else info.get('StartupWizardCompleted')}")
     wiz_ok = True
     if info is not None and not info.get("StartupWizardCompleted"):

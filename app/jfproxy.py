@@ -18,23 +18,18 @@ def upstream():
     return (u.hostname, u.port or (443 if u.scheme == "https" else 80))
 
 
-def _jf_base():
-    """读取内嵌 Jellyfin 实际 BaseUrl（兼容空 base 与 /jellyfin 两种持久化卷）"""
-    for fp in ("/jellyfin-config/config/network.xml", "/lzcapp/var/jellyfin-config/config/network.xml"):
-        try:
-            with open(fp, encoding="utf-8", errors="replace") as f:
-                m = re.search(r"<BaseUrl>(.*?)</BaseUrl>", f.read())
-            if m:
-                return (m.group(1) or "").strip().rstrip("/")
-            return ""
-        except Exception:
-            continue
-    return ""
+# Set by the startup probe. The proxy has no access to Jellyfin's config volume.
+_base_path = ""
+
+
+def set_upstream_base(url):
+    global _base_path
+    _base_path = urllib.parse.urlsplit(url).path.rstrip("/")
 
 
 def fwd_path(p):
     """浏览器/应用统一请求 /jellyfin/...：若 JF BaseUrl 为空则剥掉前缀；若已设 /jellyfin 则原样转发"""
-    base = _jf_base()
+    base = _base_path
     if base:
         if p.startswith(base + "/") or p == base:
             return p

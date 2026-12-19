@@ -11,6 +11,14 @@ import jfproxy
 
 
 class FollowTests(unittest.TestCase):
+    def test_proxy_uses_detected_base(self):
+        with patch.object(jfproxy, "_base_path", ""):
+            path = "/jellyfin/Users/Me?x=1"
+            jfproxy.set_upstream_base("http://jf/")
+            self.assertEqual(jfproxy.fwd_path(path), "/Users/Me?x=1")
+            jfproxy.set_upstream_base("http://jf/jellyfin/")
+            self.assertEqual(jfproxy.fwd_path(path), path)
+
     def test_proxy_routes(self):
         uid, iid = "a" * 32, "b" * 32
         self.assertEqual(jfproxy._favorite_event(f"/jellyfin/Users/{uid}/FavoriteItems/{iid}", "POST"), (iid, uid))

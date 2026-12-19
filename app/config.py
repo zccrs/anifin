@@ -1,5 +1,5 @@
 """追番管家 配置存储：/data/config.json"""
-import json, os, threading, time
+import json, os, threading
 
 CFG_PATH = os.environ.get("CHASEANIME_CFG", "/data/config.json")
 _lock = threading.Lock()
