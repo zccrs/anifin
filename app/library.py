@@ -274,48 +274,29 @@ def get(meta_dir, wid):
 # ---------------- 内置目录（应用自带的番剧元数据） ----------------
 _CATALOG = {"data": None}
 _CAT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "catalog.json.gz")
-BUILTIN_DIR = "/data/meta/builtin"
+BUILTIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "builtin_meta")
 _BUILTIN_DONE = {"done": False}
 
 
 def ensure_builtin():
-    """把安装包自带的内置元数据解压/落盘到 /data/meta/builtin（应用自带，不可变）。
-    内容：catalog.json.gz（完整内置目录）+ works/<id>.json（逐作品完整元数据）。"""
+    """内置元数据已打进应用镜像（/app/builtin_meta），这里无需解压；
+    只做一次兼容清理：若是旧版本曾在 /data/meta/builtin 落过一份副本，删掉它避免混淆。"""
     if _BUILTIN_DONE.get("done"):
         return
     try:
-        os.makedirs(os.path.join(BUILTIN_DIR, "works"), exist_ok=True)
-        dst_cat = os.path.join(BUILTIN_DIR, "catalog.json.gz")
-        src_mt = os.path.getmtime(_CAT_FILE) if os.path.exists(_CAT_FILE) else 0
-        need = True
-        if os.path.exists(dst_cat):
+        old = "/data/meta/builtin"
+        rd = os.path.join(old, "README.txt")
+        if os.path.isdir(old) and os.path.exists(rd):
             try:
-                need = abs(os.path.getmtime(dst_cat) - src_mt) > 0.5
-            except OSError:
-                need = True
-        if need and os.path.exists(_CAT_FILE):
-            import shutil as _sh
-            _sh.copyfile(_CAT_FILE, dst_cat + ".tmp")
-            os.replace(dst_cat + ".tmp", dst_cat)
-            with gzip.open(_CAT_FILE, "rb") as fh:
-                works = json.loads(fh.read()).get("works") or []
-            wd = os.path.join(BUILTIN_DIR, "works")
-            for w in works:
-                wid = str(w.get("id") or "")
-                if not wid:
-                    continue
-                fp = os.path.join(wd, wid + ".json")
-                if not os.path.exists(fp):
-                    with open(fp, "w", encoding="utf-8") as f:
-                        json.dump(w, f, ensure_ascii=False, indent=1)
-            with open(os.path.join(BUILTIN_DIR, "README.txt"), "w", encoding="utf-8") as f:
-                f.write("Anifin 应用自带内置元数据（安装时从安装包解压，永不修改）。\n"
-                        "用户新增的元数据放在设置里的「元数据目录」。\n"
-                        "删除内置番剧只会记录在配置 ignored_builtin 中，不删这里的文件。\n")
-            _CATALOG["data"] = None
-        _BUILTIN_DONE["done"] = True
+                txt = open(rd, encoding="utf-8").read()
+            except Exception:
+                txt = ""
+            if "Anifin 应用自带内置元数据" in txt:
+                import shutil as _sh
+                _sh.rmtree(old, ignore_errors=True)
     except Exception:
         pass
+    _BUILTIN_DONE["done"] = True
 
 
 def catalog():

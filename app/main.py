@@ -265,7 +265,7 @@ class H(BaseHTTPRequestHandler):
                 wd = os.path.join(library.BUILTIN_DIR, "works")
                 files = len([f for f in os.listdir(wd)]) if os.path.isdir(wd) else 0
                 cat = os.path.join(library.BUILTIN_DIR, "catalog.json.gz")
-                return self._send(200, {"ok": True, "dir": library.BUILTIN_DIR,
+                return self._send(200, {"ok": True, "dir": library.BUILTIN_DIR, "in_image": True,
                                         "work_files": files,
                                         "catalog": os.path.exists(cat),
                                         "catalog_size": os.path.getsize(cat) if os.path.exists(cat) else 0,
