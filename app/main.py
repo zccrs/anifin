@@ -41,6 +41,11 @@ def log(msg):
     print(line, flush=True)
 
 
+def _builtin_poster_dirs():
+    return [os.path.join(library.builtin_dir(), "posters"),
+            os.path.join(os.path.dirname(os.path.abspath(library.__file__)), "data", "builtin_posters")]
+
+
 def _apply_poster_cache(w):
     """内置目录/无目录作品：封面缓存在 /data/posters/<id>.(jpg|png)，标记可用"""
     if not isinstance(w, dict) or w.get("has_poster"):
@@ -48,8 +53,9 @@ def _apply_poster_cache(w):
     wid = str(w.get("id") or "")
     if not re.match(r"^[0-9a-fA-F]{6,24}$", wid):
         return w
+    bdir = _builtin_poster_dirs()
     for ext in (".jpg", ".png", ".webp"):
-        if os.path.isfile(f"/data/posters/{wid}{ext}"):
+        if os.path.isfile(f"/data/posters/{wid}{ext}") or any(os.path.isfile(os.path.join(d, wid + ext)) for d in bdir):
             w["has_poster"] = True
             w["poster_cache"] = True
             break
@@ -109,7 +115,7 @@ def engine_loop():
         try:
             cfg = C.load()
             eng = cfg.get("engine") or {}
-            if not eng.get("enabled", True) or not (cfg.get("follow") or []):
+            if not eng.get("enabled", True) or (not (cfg.get("follow") or []) and not (cfg.get("tasks") or [])):
                 continue
             if engine.STATE["running"]:
                 continue
@@ -199,9 +205,12 @@ class H(BaseHTTPRequestHandler):
                 wid = (q.get("id") or [""])[0]
                 if not re.match(r"^[0-9a-fA-F]{6,24}$", wid or ""):
                     return self._send(404, {"ok": False, "error": "bad id"})
+                bdirs = _builtin_poster_dirs()
                 for ext, ct in ((".jpg", "image/jpeg"), (".png", "image/png"), (".webp", "image/webp")):
                     fp = f"/data/posters/{wid}{ext}"
-                    if os.path.isfile(fp):
+                    if not os.path.isfile(fp):
+                        fp = next((os.path.join(d, wid + ext) for d in bdirs if os.path.isfile(os.path.join(d, wid + ext))), "")
+                    if fp and os.path.isfile(fp):
                         return self._send(200, open(fp, "rb").read(), ct)
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/notifications":
@@ -274,11 +283,12 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "tasks": cfg.get("assistant_tasks") or [],
                                         "results": cfg.get("assistant_results") or []})
             if path == "/api/builtin/stats":
-                wd = os.path.join(library.BUILTIN_DIR, "works")
-                files = len([f for f in os.listdir(wd)]) if os.path.isdir(wd) else 0
-                cat = os.path.join(library.BUILTIN_DIR, "catalog.json.gz")
-                return self._send(200, {"ok": True, "dir": library.BUILTIN_DIR, "in_image": True,
-                                        "work_files": files,
+                bd = library.builtin_dir()
+                cats = {c: sum(len(fs) for _, _, fs in os.walk(os.path.join(bd, c)))
+                        for c in ("动漫", "电影", "电视剧")}
+                cat = os.path.join(bd, "catalog.json.gz")
+                return self._send(200, {"ok": True, "dir": bd, "in_image": True,
+                                        "work_files": sum(cats.values()), "categories": cats,
                                         "catalog": os.path.exists(cat),
                                         "catalog_size": os.path.getsize(cat) if os.path.exists(cat) else 0,
                                         "builtin_total": len(library.catalog()),
@@ -317,7 +327,7 @@ class H(BaseHTTPRequestHandler):
                           "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),
                           "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
                           "last_ep": w.get("last_ep"),
-                          "poster": w.get("poster_name", ""),
+                          "poster": w.get("poster_name", ""), "poster_cache": w.get("poster_cache", False),
                           "path": w.get("path", ""), "local": w.get("local", True)} for w in works]
                 for _w in light:
                     _apply_poster_cache(_w)
@@ -686,6 +696,10 @@ class H(BaseHTTPRequestHandler):
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
                 patch = body.get("config") if isinstance(body.get("config"), dict) else body
                 patch = json.loads(json.dumps(patch))
+                if "meta_dir" in patch and str(patch.get("meta_dir") or ""):
+                    _md = os.path.normpath(str(patch.get("meta_dir")))
+                    if _md == "/data/builtin_meta" or _md.startswith("/data/builtin_meta/"):
+                        return self._send(200, {"ok": False, "error": "内置元数据目录（/data/builtin_meta）不能作为用户元数据目录"})
                 for sect in ("115", "quark"):
                     st = (patch.get("storage") or {}).get(sect)
                     if isinstance(st, dict):
@@ -948,6 +962,8 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/meta/migrate":
                 src = str(body.get("from") or "").strip()
                 dst = str(body.get("to") or "").strip()
+                if dst and (os.path.normpath(dst) == "/data/builtin_meta" or os.path.normpath(dst).startswith("/data/builtin_meta/")):
+                    return self._send(200, {"ok": False, "error": "内置元数据目录（/data/builtin_meta）不能作为目标目录"})
                 if not src or not dst or src == dst:
                     return self._send(200, {"ok": False, "error": "源/目标目录无效"})
                 if not os.path.isdir(src):
@@ -1260,10 +1276,8 @@ def jelly_autosetup():
             for name, ct in (("动漫", "tvshows"), ("新番点播", "tvshows"),
                              ("电视剧", "tvshows"), ("电影", "movies")):
                 libdir = os.path.join(meta_dir, name)
-                try:
-                    os.makedirs(libdir, exist_ok=True)
-                except Exception:
-                    pass
+                if not os.path.isdir(libdir):
+                    continue
                 # Jellyfin 只把「库根/作品/Season」当剧集；我们中间还有一层年份分组，
                 # 所以把每个分组目录都作为该库的路径（多路径库）
                 try:
@@ -1277,8 +1291,35 @@ def jelly_autosetup():
         log(f"建库异常 {str(e)[:80]}")
 
 
+def sync_builtin_meta_visible():
+    """把镜像内内置只读元数据同步到 /data/builtin_meta，便于调试查看（不随用户元数据目录扫描）。"""
+    import hashlib
+    import shutil
+    src = library.IMAGE_BUILTIN_DIR
+    dst = "/data/builtin_meta"
+    try:
+        if not os.path.isdir(src) or os.path.abspath(src) == os.path.abspath(dst):
+            return
+        cf = os.path.join(src, "catalog.json.gz")
+        if not os.path.isfile(cf):
+            return
+        ver = hashlib.sha1(open(cf, "rb").read()).hexdigest()
+        vf = os.path.join(dst, "VERSION")
+        old = open(vf, encoding="utf-8").read().strip() if os.path.isfile(vf) else ""
+        if old == ver and os.path.isdir(dst):
+            return
+        if os.path.isdir(dst):
+            shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(src, dst)
+        open(vf, "w", encoding="utf-8").write(ver + "\n")
+        log(f"内置元数据已同步到 {dst} ({ver[:8]})")
+    except Exception as e:                        # noqa: BLE001
+        log(f"同步内置元数据失败 {str(e)[:100]}")
+
+
 def main():
     port = int(os.environ.get("CHASEANIME_PORT", "8787"))
+    sync_builtin_meta_visible()
     threading.Thread(target=jelly_autosetup, daemon=True).start()
     threading.Thread(target=engine_loop, daemon=True).start()
     log(f"anifin 启动 → http://0.0.0.0:{port}")

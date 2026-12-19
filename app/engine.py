@@ -251,6 +251,38 @@ def offline_add(cookies, name, infohash, log=_log):
     return bool(ok)
 
 
+def offline_add_url(cookies, name, url, log=_log):
+    """把任意 115 离线支持的链接（magnet/ed2k/HTTP）加入离线下载"""
+    try:
+        c = _client(cookies)
+        r = c.clouddownload_task_add_url({"url": url})
+        ok = isinstance(r, dict) and (r.get("state") or r.get("errno") == 0 or r.get("data"))
+        if not ok:
+            log(f"离线添加失败 {name[:40]}: {str(r)[:120]}")
+        else:
+            log(f"已加入 115 离线：{name[:60]}")
+        return bool(ok)
+    except Exception as e:                        # noqa: BLE001
+        log(f"离线添加异常 {name[:30]}: {str(e)[:120]}")
+        return False
+
+
+def infohash_of_url(url):
+    m = re.search(r"xt=urn:btih:([0-9A-Za-z]+)", str(url or ""))
+    if not m:
+        return ""
+    h = m.group(1)
+    if len(h) == 40 and re.fullmatch(r"[0-9a-fA-F]{40}", h):
+        return h.lower()
+    if len(h) == 32:
+        try:
+            import base64
+            return base64.b32decode(h.upper()).hex()
+        except Exception:
+            return ""
+    return ""
+
+
 def offline_tasks(cookies):
     try:
         c = _client(cookies)
@@ -358,10 +390,13 @@ def _write_strm(cfg, work, title, fid, fname=""):
     if not base:
         return None
     root = os.path.join(meta_dir, work["path"])
-    seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
-    season = seasons[-1]
-    sdir = os.path.join(root, f"Season {int(season):02d}")
-    os.makedirs(sdir, exist_ok=True)
+    if str(work.get("library") or "") == "电影":
+        sdir = root
+    else:
+        seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
+        season = seasons[-1]
+        sdir = os.path.join(root, f"Season {int(season):02d}")
+        os.makedirs(sdir, exist_ok=True)
     base_name = os.path.splitext(fname)[0] if fname else title
     safe = re.sub(r'[\\/:*?"<>|]', "_", base_name).strip()[:150]
     dst = os.path.join(sdir, safe + ".strm")
@@ -373,6 +408,81 @@ def _write_strm(cfg, work, title, fid, fname=""):
     except Exception:
         pass
     return dst
+
+
+def add_video_download(cfg, args, log=_log):
+    """通用视频下载（电影/电视剧/动漫/其他）：用 115 离线下载任意链接，完成后自动写 strm 入库。"""
+    import hashlib
+    title = str((args or {}).get("title") or "").strip()
+    url = str((args or {}).get("url") or (args or {}).get("link") or "").strip()
+    if not title or not url:
+        return {"ok": False, "error": "需要 title 和 url（magnet / ed2k / HTTP 链接）"}
+    kind = str((args or {}).get("kind") or "video").lower()
+    lib = str((args or {}).get("library") or
+              {"movie": "电影", "tv": "电视剧", "anime": "动漫", "video": "电影"}.get(kind, "电影"))
+    if lib not in ("电影", "电视剧", "动漫"):
+        return {"ok": False, "error": "library 只支持 电影/电视剧/动漫"}
+    meta_dir = cfg.get("meta_dir") or "/data/meta"
+    year = str((args or {}).get("year") or "").strip()
+    season = int((args or {}).get("season") or 1)
+    episode = int((args or {}).get("episode") or 1)
+    norm = lambda x: re.sub(r"\W+", "", str(x or "").lower())
+    found = None
+    try:
+        for w in (library.scan(meta_dir) or []):
+            if norm(w.get("title")) == norm(title) and str(w.get("library") or "") == lib:
+                found = w
+                break
+    except Exception:
+        pass
+    if found:
+        wid, rel = found["id"], found["path"]
+    else:
+        grp = year if lib == "电影" else (f"{year}年-春季番" if year else "其他")
+        if not grp:
+            grp = "其他"
+        folder = f"{title} ({year})" if year else title
+        rel = f"{lib}/{grp}/{folder}"
+        root = os.path.join(meta_dir, rel)
+        os.makedirs(root, exist_ok=True)
+        if lib != "电影":
+            os.makedirs(os.path.join(root, f"Season {season:02d}"), exist_ok=True)
+        nfo_path = os.path.join(root, "movie.nfo" if lib == "电影" else "tvshow.nfo")
+        if not os.path.exists(nfo_path):
+            tmdb = str((args or {}).get("tmdb") or "")
+            plot = str((args or {}).get("plot") or "")
+            from xml.sax.saxutils import escape as _esc
+            tag = "movie" if lib == "电影" else "tv"
+            body = (f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<{tag}>\n"
+                    f"  <title>{_esc(title)}</title>\n  <year>{_esc(year)}</year>\n"
+                    f"  <plot>{_esc(plot)}</plot>\n"
+                    + (f"  <uniqueid type=\"tmdb\" default=\"true\">{_esc(tmdb)}</uniqueid>\n  <tmdbid>{_esc(tmdb)}</tmdbid>\n" if tmdb else "")
+                    + f"</{tag}>\n")
+            open(nfo_path, "w", encoding="utf-8").write(body)
+        wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
+        try:
+            library.invalidate()
+        except Exception:
+            pass
+    cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
+    if not cookies:
+        return {"ok": False, "error": "未配置 115 cookies，无法离线下载"}
+    ih = infohash_of_url(url)
+    tasks = cfg.get("tasks") or []
+    if ih and any(t.get("hash") == ih for t in tasks):
+        return {"ok": True, "duplicate": True, "task": next(t for t in tasks if t.get("hash") == ih)}
+    if not offline_add_url(cookies, title, url, log=log):
+        return {"ok": False, "error": "115 离线添加失败（检查链接/115 登录）"}
+    name = str((args or {}).get("name") or title)
+    tk = {"hash": ih, "title": name, "work": wid, "rel": rel, "library": lib,
+          "ep": episode if lib != "电影" else 1, "season": season, "kind": kind,
+          "generic": True, "added": int(time.time())}
+    if not ih:
+        tk["match_name"] = name
+    tasks.append(tk)
+    cfg["tasks"] = tasks
+    log(f"通用视频下载已加入：{title[:50]} → {lib}")
+    return {"ok": True, "task": tk, "work": wid, "rel": rel, "library": lib, "infohash": ih}
 
 
 def run(cfg, log=_log, jf_refresh=None, force=False):
@@ -397,17 +507,29 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
 
         # ---- 1) 收尾 ----
         if cookies and tasks:
-            otasks = {t.get("info_hash"): t for t in offline_tasks(cookies)}
+            otlist = offline_tasks(cookies)
+            otasks = {t.get("info_hash"): t for t in otlist}
             dl_cid = offline_dir_cid(cookies)
             pending = []
             for tk in tasks:
                 ih = tk.get("hash")
-                ot = otasks.get(ih)
+                ot = otasks.get(ih) if ih else None
+                if not ot and tk.get("match_name"):
+                    mn = str(tk.get("match_name"))
+                    ot = next((x for x in otlist if str(x.get("name") or "") == mn), None) \
+                        or next((x for x in otlist if mn and mn[:16] in str(x.get("name") or "")), None)
                 if ot and (ot.get("percentDone") == 100 or str(ot.get("status")) == "2"
                            or "完成" in str(ot.get("status_text", ""))):
                     fid_info = locate_downloaded(cookies, ot)
                     if fid_info:
                         work = library.get(meta_dir, tk.get("work"))
+                        if not work and tk.get("rel"):
+                            try:
+                                work = library._scan_work(os.path.join(meta_dir, tk["rel"]), tk["rel"], episode_detail=True)
+                                if work:
+                                    work["library"] = tk.get("library") or ""
+                            except Exception:
+                                work = None
                         if work:
                             dst = _write_strm(cfg, work, tk.get("title", ""),
                                               fid_info["fid"], fid_info.get("name", ""))
@@ -416,8 +538,11 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                             if dst:
                                 try:
                                     import notify
+                                    _done_title = (f"《{work.get('title') or ''}》 下载完成"
+                                                   if (tk.get("generic") and work.get("library") == "电影")
+                                                   else f"{work.get('title') or ''} 第{tk.get('ep') or '?'}集 下载完成")
                                     notify.push(
-                                        f"{work.get('title') or ''} 第{tk.get('ep') or '?'}集 下载完成",
+                                        _done_title,
                                         f"来源：{str(tk.get('title') or '')[:90]}",
                                         kind="download",
                                         extra={"work": work.get("id"), "ep": tk.get("ep")})

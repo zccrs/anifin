@@ -81,8 +81,10 @@ def t_status(a=None):
 def t_search(a):
     kw = str((a or {}).get("keyword") or "").strip().lower()
     qtr = str((a or {}).get("quarter") or "").strip()
+    kind = str((a or {}).get("kind") or "").strip().lower()
     limit = int((a or {}).get("limit") or 20)
     works, _ = library.merged(_meta())
+    kind_libs = {"movie": ("电影",), "tv": ("电视剧",), "anime": ("动漫", "新番点播")}
 
     def inq(w):
         if not qtr:
@@ -90,11 +92,20 @@ def t_search(a):
         path = str(w.get("path") or "")
         return qtr.lower() in path.lower()
 
+    def inkind(w):
+        if not kind or kind == "video":
+            return True
+        libs = kind_libs.get(kind)
+        if not libs:
+            return True
+        lib = str(w.get("library") or (str(w.get("path") or "").split("/", 1)[0]))
+        return lib in libs
+
     out = []
     for w in works:
         if kw and kw not in str(w.get("title") or "").lower():
             continue
-        if not inq(w):
+        if not inq(w) or not inkind(w):
             continue
         out.append(_light(w))
         if len(out) >= limit:
@@ -210,6 +221,15 @@ def t_downloads(a=None):
     return {"ok": True, "tasks": cfg.get("tasks") or [], "history": hist[:30]}
 
 
+def t_video_download(a):
+    """通用视频下载：电影/电视剧/动漫/其他，任意 magnet/ed2k/HTTP 链接走 115 离线下载。"""
+    cfg = C.load()
+    r = engine.add_video_download(cfg, a or {})
+    if r.get("ok") and not r.get("duplicate"):
+        C.patch({"tasks": cfg.get("tasks") or []})
+    return r
+
+
 def t_settings_get(a=None):
     import assistant as AST
     cfg = C.load()
@@ -296,10 +316,11 @@ TOOLS = [
      "description": "Anifin 追番应用的总体状态：媒体库作品数、追番数、引擎运行情况",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "anifin_search",
-     "description": "按关键词/季度搜索 Anifin 媒体库里的番剧",
+     "description": "按关键词/季度/类型搜索 Anifin 媒体库（动漫、电影、电视剧都支持）",
      "inputSchema": {"type": "object", "properties": {
-         "keyword": {"type": "string", "description": "番剧标题关键词（可空）"},
+         "keyword": {"type": "string", "description": "标题关键词（可空）"},
          "quarter": {"type": "string", "description": "季度，如 2026年-秋季番（可空）"},
+         "kind": {"type": "string", "description": "类型过滤：movie/tv/anime/video（可空=全部）"},
          "limit": {"type": "integer", "description": "最多返回条数，默认20"}}}},
     {"name": "anifin_quarters",
      "description": "列出 Anifin 媒体库里的所有季度（含元数据目录里的季度）",
@@ -334,6 +355,20 @@ TOOLS = [
     {"name": "anifin_downloads",
      "description": "查看下载任务与历史记录",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_video_download",
+     "description": "下载电影/电视剧/动漫/其他视频资源：传入标题与下载链接（magnet/ed2k/HTTP，115 离线支持即可），应用会加入 115 离线下载、自动创建元数据目录/NFO，完成后写 strm 入库并通知。电视剧/动漫多集请每集调用一次并传 season/episode。",
+     "inputSchema": {"type": "object", "properties": {
+         "title": {"type": "string", "description": "作品标题"},
+         "kind": {"type": "string", "description": "类型：movie / tv / anime / video（默认 video）"},
+         "url": {"type": "string", "description": "下载链接：magnet / ed2k / HTTP（115 离线支持）"},
+         "name": {"type": "string", "description": "离线任务名/发布名（可空，默认用标题）"},
+         "year": {"type": "string", "description": "年份（可空）"},
+         "season": {"type": "integer", "description": "季号（电视剧/动漫，可空默认1）"},
+         "episode": {"type": "integer", "description": "集号（电视剧/动漫，可空默认1）"},
+         "tmdb": {"type": "string", "description": "TMDB id（可空）"},
+         "plot": {"type": "string", "description": "简介（可空）"},
+         "library": {"type": "string", "description": "入库分类 电影/电视剧/动漫（可空按 kind 推断）"}},
+         "required": ["title", "url"]}},
     {"name": "anifin_settings_get",
      "description": "读取 Anifin 当前设置（敏感字段脱敏）",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -370,6 +405,7 @@ DISPATCH = {
     "anifin_engine_status": t_engine_status,
     "anifin_notifications": t_notifications,
     "anifin_downloads": t_downloads,
+    "anifin_video_download": t_video_download,
     "anifin_settings_get": t_settings_get,
     "anifin_settings_set": t_settings_set,
     "anifin_logs": t_logs,

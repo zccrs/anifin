@@ -142,6 +142,28 @@ def _scan_work(root, rel, episode_detail=False):
         except OSError:
             pass
         seasons.append({"season": num, "episodes": episodes})
+    if not seasons:
+        # 电影等没有 Season 目录的作品：根目录下的 strm 当作第 1 季
+        root_eps = []
+        for f in entries:
+            if not f.lower().endswith(".strm"):
+                continue
+            base = os.path.splitext(f)[0]
+            g, q = _groups_and_quality(f)
+            groups.update(g)
+            if q != "-":
+                quals.add(q)
+            ep = {"ep": len(root_eps) + 1, "name": base, "groups": g[:3], "quality": q, "file": f}
+            if episode_detail:
+                en = {}
+                pp = os.path.join(root, base + ".nfo")
+                if os.path.exists(pp):
+                    en = _parse_nfo(pp)
+                ep.update(name=en.get("title") or base, plot=en.get("plot") or "",
+                          aired=en.get("aired") or "", rating=en.get("rating") or "", thumb="")
+            root_eps.append(ep)
+        if root_eps:
+            seasons.append({"season": 1, "episodes": root_eps})
     seasons.sort(key=lambda s: s["season"])
     last_ep = None
     for _s in reversed(seasons):
@@ -274,13 +296,23 @@ def get(meta_dir, wid):
 # ---------------- 内置目录（应用自带的番剧元数据） ----------------
 _CATALOG = {"data": None}
 _CAT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "catalog.json.gz")
-BUILTIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "builtin_meta")
+IMAGE_BUILTIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "builtin_meta")
+
+
+def builtin_dir():
+    """内置只读元数据目录：优先 /data/builtin_meta（启动时从镜像同步过来，便于调试），否则用镜像内路径。"""
+    if os.path.isfile("/data/builtin_meta/catalog.json.gz"):
+        return "/data/builtin_meta"
+    return IMAGE_BUILTIN_DIR
+
+
+BUILTIN_DIR = IMAGE_BUILTIN_DIR
 
 
 def catalog():
     """应用内置番剧目录（来自安装包解压到 /data/meta/builtin 的数据）。"""
     if _CATALOG["data"] is None:
-        path = os.path.join(BUILTIN_DIR, "catalog.json.gz")
+        path = os.path.join(builtin_dir(), "catalog.json.gz")
         if not os.path.exists(path):
             path = _CAT_FILE
         try:

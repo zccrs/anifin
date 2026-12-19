@@ -1281,6 +1281,7 @@ function Settings(p: Any) {
               <div className="min-w-0 flex-1"><Inp placeholder="/lzcapp/document/..." value={f.meta_dir} onValueChange={(v: string) => set('meta_dir', v)} clearable={false} /></div>
               <Btn size="sm" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(f.meta_dir || '/lzcapp/document')); if (d.ok) { setFs({ open: true, path: d.path, dirs: d.dirs || [], up: d.up || '' }) } else { const d2 = await api('/api/fs?path=' + encodeURIComponent('/lzcapp/document')); if (d2.ok) setFs({ open: true, path: d2.path, dirs: d2.dirs || [], up: d2.up || '' }) } }}>选择…</Btn>
             </div>
+            <div className="text-[11px] leading-4 text-[color:var(--text-3)]">内置只读元数据在 /data/builtin_meta（仅调试查看，不能选作用户元数据目录）</div>
           </div>
           <Row label="对外访问地址" k="public_base" ph="https://..." />
         </div>
@@ -1526,14 +1527,18 @@ function Settings(p: Any) {
             {fs.up ? (
               <button className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={async () => { const d = await api('/api/fs?path=' + encodeURIComponent(fs.up)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}><svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>上一级</button>
             ) : null}
-            {(fs.dirs || []).map((n: string) => (
-              <button key={n} className="rounded-xl px-3 py-2 text-left text-sm active:bg-current/10" onClick={async () => { const p = (fs.path.replace(/\/$/, '') + '/' + n); const d = await api('/api/fs?path=' + encodeURIComponent(p)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}>{n}</button>
-            ))}
+            {(fs.dirs || []).map((n: string) => {
+              const np = (fs.path.replace(/\/$/, '') + '/' + n)
+              const forbidden = np === '/data/builtin_meta' || np.startsWith('/data/builtin_meta/')
+              return (
+                <button key={n} disabled={forbidden} className={'rounded-xl px-3 py-2 text-left text-sm ' + (forbidden ? 'cursor-not-allowed opacity-40' : 'active:bg-current/10')} onClick={async () => { if (forbidden) return; const d = await api('/api/fs?path=' + encodeURIComponent(np)); if (d.ok) setFs((x: Any) => ({ ...x, path: d.path, dirs: d.dirs || [], up: d.up || '' })) }}>{n}{forbidden ? '（内置只读，不可选）' : ''}</button>
+              )
+            })}
             {!(fs.dirs || []).length && <div className="py-2 text-xs text-[color:var(--text-3)]">（无子目录）</div>}
           </div>
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
-            <GlassDialogClose variant="solid" onClick={() => { set('meta_dir', fs.path); setFs((x: Any) => ({ ...x, open: false })) }}>使用此目录</GlassDialogClose>
+            <GlassDialogClose variant="solid" disabled={fs.path === '/data/builtin_meta' || fs.path.startsWith('/data/builtin_meta/')} onClick={() => { if (fs.path === '/data/builtin_meta' || fs.path.startsWith('/data/builtin_meta/')) return; set('meta_dir', fs.path); setFs((x: Any) => ({ ...x, open: false })) }}>使用此目录</GlassDialogClose>
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>

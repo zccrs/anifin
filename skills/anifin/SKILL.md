@@ -1,6 +1,6 @@
 ---
 name: anifin
-description: 连接并操作 Anifin（追番/媒体库应用）：查番、追番、改设置、查日志排障、处理追番选源等小龙猫任务。
+description: 连接并操作 Anifin（追番/媒体库应用）：查番、追番、下载电影/电视剧/其他视频、改设置、查日志排障、处理追番选源等小龙猫任务。
 ---
 
 # Anifin 追番应用（小龙猫技能）
@@ -29,7 +29,7 @@ curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp" \
 | 工具 | 作用 | 参数 |
 |---|---|---|
 | `anifin_status` | 媒体库/追番/引擎总体状态 | 无 |
-| `anifin_search` | 全库搜索番剧（不受季度限制） | `keyword?`, `quarter?`（如 `2026年-秋季番`）, `limit?` |
+| `anifin_search` | 全库搜索（动漫/电影/电视剧都支持，不受季度限制） | `keyword?`, `quarter?`, `kind?`（movie/tv/anime/video）, `limit?` |
 | `anifin_quarters` | 列出所有季度 | 无 |
 | `anifin_work` | 作品详情（简介/评分/集数/分季剧集/是否已追番） | `id` |
 | `anifin_follow_list` | 追番列表（含渠道） | 无 |
@@ -39,6 +39,7 @@ curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp" \
 | `anifin_engine_status` | 引擎状态、最近日志、任务 | 无 |
 | `anifin_notifications` | 通知列表（新集下载完成等） | `limit?`, `unread_only?` |
 | `anifin_downloads` | 下载任务与历史 | 无 |
+| `anifin_video_download` | 下载电影/电视剧/动漫/其他视频（任意 magnet/ed2k/HTTP 链接，走 115 离线下载，自动建元数据/写 strm/通知） | `title`, `url`, `kind?`（movie/tv/anime/video）, `name?`, `year?`, `season?`, `episode?`, `tmdb?`, `plot?`, `library?` |
 | `anifin_settings_get` | 读取设置（敏感字段已脱敏） | 无 |
 | `anifin_settings_set` | 修改设置（白名单字段） | `patch: {public_base,meta_dir,quality,notify,assistant,engine,bangumi,tmdb,omdb}` |
 | `anifin_logs` | 引擎日志、任务/历史、通知、元数据任务，用于排查故障 | 无 |
@@ -52,6 +53,7 @@ curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp" \
 - **找番**：`anifin_search(keyword="药屋少女")` → 得到 `items[].id`
 - **看详情**：`anifin_work(id="...")`
 - **追番**：`anifin_follow_start(id="...", channels=["mikan"])`；若用户开启了「追番时由小龙猫挑选片源」，应用会生成一条 `pick_source` 任务
+- **下载电影/电视剧/其他视频**：你自己找到资源链接（magnet/ed2k/HTTP）后调用 `anifin_video_download(title="...", kind="movie", url="magnet:...", year="2024")`；电视剧/动漫多集每集调用一次并传 `season`/`episode`。应用会加入 115 离线下载、自动在用户元数据目录创建作品目录与 NFO，完成后写 strm 入库并推送通知。先用 `anifin_search(keyword="...", kind="movie")` 看媒体库里是否已有。
 - **改设置**：先 `anifin_settings_get`，再 `anifin_settings_set` 只传要改的字段（脱敏占位 `***已配置***` 不会被覆盖）
 - **排障**：`anifin_logs` + `anifin_engine_status` + `anifin_notifications`，结合 `anifin_work`/`anifin_downloads` 判断问题，向用户给出结论与建议
 - **处理小龙猫任务**：`anifin_assistant_tasks(pending_only=true)` 拉取待办 → 逐项处理 → 用 `anifin_source_decision` 或 `anifin_assistant_task_done` 回写结果
