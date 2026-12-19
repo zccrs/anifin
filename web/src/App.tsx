@@ -29,6 +29,22 @@ const SETTINGS_INDEX = [
   { id: 'set-assistant', label: '小龙猫联动', keys: '小龙猫 AI 助手 MCP 技能 选源 质检 连接' },
 ]
 
+function scrollToSetting(id: string) {
+  requestAnimationFrame(() => {
+    const el = document.getElementById(id)
+    if (!el) return
+    const top = Math.max(0, el.getBoundingClientRect().top + window.scrollY - 90)
+    const y0 = window.scrollY
+    try { window.scrollTo({ top, behavior: 'smooth' }) } catch (e) { window.scrollTo(0, top) }
+    el.classList.add('search-flash')
+    setTimeout(() => el.classList.remove('search-flash'), 1600)
+    // 有些 WebView/桌面 Safari 平滑滚动不生效：350ms 后仍在原地则直接跳转
+    setTimeout(() => {
+      if (Math.abs(window.scrollY - y0) < 3 && Math.abs(window.scrollY - top) > 10) window.scrollTo(0, top)
+    }, 350)
+  })
+}
+
 async function copyText(t: string, label: string) {
   if (!t) { showBanner('没有可复制的' + label); return false }
   try { await navigator.clipboard.writeText(t) }
@@ -1067,7 +1083,7 @@ export default function App() {
                 </button>
               ))}
               {searchScope === 'settings' && (searchResults as Any[]).map((it) => (
-                <button key={it.id} className="flex w-full items-center gap-3 rounded-[12px] p-2.5 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06]" onClick={() => { setSearchOpen(false); const el = document.getElementById(it.id); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('search-flash'); setTimeout(() => el.classList.remove('search-flash'), 1600) } }}>
+                <button key={it.id} className="flex w-full items-center gap-3 rounded-[12px] p-2.5 text-left hover:bg-black/[0.04] dark:hover:bg-white/[0.06]" onClick={() => { setSearchOpen(false); scrollToSetting(it.id) }}>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[15px] font-semibold">{it.label}</span>
                     <span className="block truncate text-xs text-[color:var(--text-3)]">{it.keys.split(' ').slice(0, 6).join(' · ')}</span>
@@ -1476,11 +1492,14 @@ function Settings(p: Any) {
         )}
       </Panel>
 
+      <div className="dockglass sticky bottom-[calc(96px+env(safe-area-inset-bottom,0px))] z-10 flex items-center gap-3 rounded-full px-3 py-2 md:hidden">
+        <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
+        <span className="text-xs text-[color:var(--text-3)]">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
+      </div>
       {typeof document !== 'undefined' && createPortal(
         <div className="savebar-wrap">
-          <div className="dockglass pointer-events-auto flex h-[52px] items-center gap-2 rounded-full px-3 md:h-[60px]">
+          <div className="dockglass pointer-events-auto flex h-[60px] items-center rounded-full px-2">
             <Btn material={dirty ? 'tinted' : undefined} disabled={!dirty} className={(dirty ? 'bg-[var(--accent)] text-white ' : 'opacity-45 ') + ''} onClick={save}>保存设置</Btn>
-            <span className="hidden text-xs text-[color:var(--text-3)] sm:inline">{dirty ? '有未保存的修改' : '当前没有需要保存的修改'}</span>
           </div>
         </div>,
         document.body

@@ -217,14 +217,28 @@ def managed_library_name(name):
 
 
 def rename_library(url, token, old_name, new_name):
-    """重命名 Jellyfin 资源库（Library/VirtualFolders/Name）。"""
+    """重命名 Jellyfin 资源库（Library/VirtualFolders/Name）。返回 {ok, code, error}。"""
     base = url.rstrip("/")
     q = urllib.parse.urlencode({"name": old_name, "newName": new_name})
     try:
         c, _ = _req(f"{base}/Library/VirtualFolders/Name?{q}", token, method="POST", body={})
-        return c in (200, 204)
-    except Exception:
-        return False
+        return {"ok": c in (200, 204), "code": c}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "code": e.code, "error": str(e)[:120]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:120]}
+
+
+def delete_library(url, token, name):
+    base = url.rstrip("/")
+    q = urllib.parse.urlencode({"name": name, "refreshLibrary": "false"})
+    try:
+        c, _ = _req(f"{base}/Library/VirtualFolders?{q}", token, method="DELETE")
+        return {"ok": c in (200, 204), "code": c}
+    except urllib.error.HTTPError as e:
+        return {"ok": False, "code": e.code, "error": str(e)[:120]}
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:120]}
 
 
 def ensure_managed_library_names(url, token, log=None):
@@ -242,10 +256,10 @@ def ensure_managed_library_names(url, token, log=None):
     names = {str(x.get("Name") or "") for x in libs if isinstance(x, dict)}
     for old, new in legacy.items():
         if old in names and new not in names:
-            ok = rename_library(url, token, old, new)
+            r = rename_library(url, token, old, new)
             if log:
-                log(f"资源库改名 {old} → {new}：{'ok' if ok else 'failed'}")
-            if ok:
+                log(f"资源库改名 {old} → {new}：{r}")
+            if r.get("ok"):
                 changed.append((old, new))
     return changed
 

@@ -588,6 +588,35 @@ class H(BaseHTTPRequestHandler):
                     log("哔哩哔哩 登录成功")
                     return self._send(200, {"ok": True, "state": 2})
                 return self._send(200, {"ok": True, **r})
+            if path == "/api/jellyfin/libraries/fix":
+                cfg = C.load(); jf = cfg.get("jellyfin") or {}
+                if not (jf.get("url") and jf.get("api_key")):
+                    return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
+                url, key = jf["url"], jf["api_key"]
+                c, libs = jelly._req(url.rstrip("/") + "/Library/VirtualFolders", key)
+                names = [str(x.get("Name") or "") for x in (libs if isinstance(libs, list) else []) if isinstance(x, dict)]
+                out = {"before": names, "renames": [], "deletes": []}
+                # 1) 清理重复的旧（无前缀）库：只要已有对应的 Anifin 库
+                legacy_map = {"动漫": ["Anifin/追番", "Anifin 追番", "Anifin 动漫", "Anifin/动漫"],
+                              "新番点播": ["Anifin/新番点播", "Anifin 新番点播"],
+                              "电视剧": ["Anifin/电视剧", "Anifin 电视剧"],
+                              "电影": ["Anifin/电影", "Anifin 电影"]}
+                for old, cands in legacy_map.items():
+                    if old in names and any(x in names for x in cands):
+                        r = jelly.delete_library(url, key, old)
+                        out["deletes"].append([old, r])
+                        names = [x for x in names if x != old]
+                # 2) 规范命名到 Anifin/ 前缀
+                target = {"Anifin 追番": "Anifin/追番", "Anifin 动漫": "Anifin/追番", "Anifin/动漫": "Anifin/追番",
+                          "Anifin 新番点播": "Anifin/新番点播", "Anifin 电视剧": "Anifin/电视剧", "Anifin 电影": "Anifin/电影"}
+                for old, new in target.items():
+                    if old in names and new not in names:
+                        r = jelly.rename_library(url, key, old, new)
+                        out["renames"].append([old, new, r])
+                        if r.get("ok"):
+                            names = [new if x == old else x for x in names]
+                out["after"] = names
+                return self._send(200, {"ok": True, **out})
             if path == "/api/jellyfin/plugins":
                 cfg = C.load(); jf = cfg.get("jellyfin") or {}
                 if not (jf.get("url") and jf.get("api_key")):
