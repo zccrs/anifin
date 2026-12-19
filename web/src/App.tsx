@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { Onboarding, hasSeenOnboarding } from './Onboarding'
 import { createPortal } from 'react-dom'
 import { GlassTabs, GlassCard, GlassSlideToConfirm } from './components/liquid-glass'
 import {
@@ -261,6 +262,7 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
 )
 
 export default function App() {
+  const [onboardingOpen, setOnboardingOpen] = useState(() => !hasSeenOnboarding())
   const [cfg, setCfg] = useState<Any>(null)
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
@@ -458,13 +460,21 @@ export default function App() {
   const startFollow = async () => {
     if (!chTarget) return
     const r0 = await post('/api/follow/start', { id: chTarget.id, name: chTarget.title, channels: chSel })
+    if (!r0 || !r0.ok) {
+      showBanner('追番失败：' + ((r0 && r0.error) || '请求失败'))
+      return
+    }
     const sibs = siblingsOf(chTarget).filter((s) => histSel.includes(s.id))
-    for (const s of sibs) await post('/api/follow/start', { id: s.id, name: s.title, channels: chSel })
-    if (sibs.length) await post('/api/meta/refresh_batch', { ids: sibs.map((s) => s.id) })
+    const added = []
+    for (const s of sibs) {
+      const r = await post('/api/follow/start', { id: s.id, name: s.title, channels: chSel })
+      if (r && r.ok) added.push(s)
+    }
+    if (added.length) await post('/api/meta/refresh_batch', { ids: added.map((s) => s.id) })
     setChOpen(false)
     await loadFollow()
     const at = r0 && r0.assistant_task
-    showBanner('已开始追番' + (sibs.length ? '（含历史季度 ' + sibs.length + ' 部）' : '') + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
+    showBanner('已开始追番' + (added.length ? '（含历史季度 ' + added.length + ' 部）' : '') + (added.length < sibs.length ? '，部分历史季度追番失败' : '') + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
   const addHistory = async (w: Any) => {
     const have = new Set(follow.map((f) => String(f.id)))
@@ -546,7 +556,7 @@ export default function App() {
     const next = theme === 'dark' ? 'light' : 'dark'
     let played = false
     try {
-      if (!reduce) played = sweepPage({ at: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: window.innerWidth / 2, y: window.innerHeight / 2 }, keep: el || undefined, work: () => new Promise((res) => setTimeout(res, 240)), change: () => setTheme(next) })
+      if (!reduce) played = sweepPage({ at: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : { x: window.innerWidth / 2, y: window.innerHeight / 2 }, keep: el || undefined, work: new Promise((res) => setTimeout(res, 240)), change: () => setTheme(next) })
     } catch (err) { played = false }
     if (!played) setTheme(next)
   }
@@ -630,6 +640,8 @@ export default function App() {
       onTouchCancel={() => { pageTouch.current.dragging = false; pageTouch.current.axis = ''; pagePullRef.current = 0; setPagePull(0) }}
     >
       <GlassToaster />
+      <Onboarding open={onboardingOpen} onClose={() => setOnboardingOpen(false)}
+        onNavigate={(destination) => goPage(destination)} />
       {(newVer || banner) && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
           {newVer ? (
@@ -662,6 +674,8 @@ export default function App() {
             <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-3 size-[16px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
           </span>
           <div className="ml-auto flex items-center gap-1.5">
+            <button className="gbtn inline-flex size-11 items-center justify-center rounded-full text-lg font-semibold"
+              aria-label="帮助" onClick={() => goPage('help')}>?</button>
             <button className="gbtn relative inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="通知" onClick={() => setNoteOpen((v) => !v)}>
               {I.bell}
               {unread > 0 && <span className="absolute right-2.5 top-2.5 size-2 rounded-full bg-red-500" />}
@@ -698,7 +712,10 @@ export default function App() {
             <div className="absolute right-4 top-[calc(56px+env(safe-area-inset-top,0px))] z-50 w-80 max-w-[calc(100vw-2rem)] rounded-[22px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-[color:var(--fg)] shadow-[0_10px_30px_rgba(0,0,0,.14)]">
               <div className="mb-2 flex items-center justify-between px-1">
                 <span className="text-[15px] font-semibold">通知</span>
-                <button className="rounded-full px-2 py-1 text-xs text-[color:var(--text-3)] hover:bg-black/5" onClick={async () => { await post('/api/notifications/read', { all: true }); loadNotes() }}>全部已读</button>
+                <div className="flex items-center">
+                  <button className="rounded-full px-2 py-1 text-xs text-[color:var(--text-3)] hover:bg-black/5" onClick={async () => { await post('/api/notifications/read', { all: true }); loadNotes() }}>全部已读</button>
+                  <button className="rounded-full px-2 py-1 text-xs" aria-label="关闭通知" onClick={() => setNoteOpen(false)}>关闭</button>
+                </div>
               </div>
               <div className="max-h-72 overflow-auto">
                 {notes.length === 0 && <div className="py-6 text-center text-xs text-[color:var(--text-3)]">暂无通知</div>}
@@ -1028,6 +1045,9 @@ export default function App() {
         {page === 'help' && (
           <Panel className="p-5 text-sm leading-7">
             <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">帮助</h2>
+            <button type="button" className="onboarding-primary mb-3" onClick={() => setOnboardingOpen(true)}>
+              重新打开入门指南
+            </button>
             <p>Anifin 是懒猫微服上的追番管家：媒体库浏览、季度筛选、追番、离线下载（115/夸克）、Jellyfin 联动。</p>
             <p className="mt-2 opacity-80">在首页点季度选择切换季度；点海报进详情；「开始追番」后引擎会定时检查新集。</p>
             <h3 className="mt-4 text-base font-semibold">Jellyfin 对接说明</h3>
@@ -1181,13 +1201,13 @@ export default function App() {
           </div>
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
-            <GlassDialogClose variant="solid" onClick={startFollow}>开始追番</GlassDialogClose>
+            <button type="button" className="onboarding-primary" onClick={startFollow}>开始追番</button>
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>
 
-      <GlassDialog open={!!confirmDlg} onOpenChange={(o: boolean) => { if (!o) setConfirmDlg(null) }}>
-        <GlassDialogContent alert>
+      <GlassDialog alert open={!!confirmDlg} onOpenChange={(o: boolean) => { if (!o) setConfirmDlg(null) }}>
+        <GlassDialogContent>
           <GlassDialogTitle>{confirmDlg ? confirmDlg.title : ''}</GlassDialogTitle>
           <GlassDialogDescription>{confirmDlg ? confirmDlg.desc : ''}</GlassDialogDescription>
           <GlassDialogFooter>

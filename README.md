@@ -1,4 +1,92 @@
-# 追番管家 (chaseanime)
+# Anifin
+
+运行在懒猫微服上的媒体追番管理工具。Anifin 管理元数据、追番任务和流地址，Jellyfin 提供媒体库浏览与播放。可选择同包部署 Jellyfin，或连接已有服务。
+
+## 快速开始
+
+1. 安装 LPK。全托管默认关闭。需要内嵌 Jellyfin 时，在部署向导开启「同时部署 Jellyfin（全托管）」。
+2. 打开 Anifin。首次进入会显示入门指南，可以跳过，也可以在「帮助」重新打开。
+3. 在「设置」添加并测试存储挂载。115 离线下载需要有效的 115 账号。WebDAV 用于访问已有文件。
+4. 在首页选择季度或搜索作品，进入详情，选择「开始追番」及渠道。
+5. 在追番页检查更新。下载完成后，Anifin 写入 .strm 并请求 Jellyfin 刷新。也可在设置中测试通知。
+
+## 运行方式
+
+```mermaid
+flowchart LR
+  U[用户] --> A[Anifin 网页]
+  A --> M[元数据与追番配置]
+  M --> E[定时下载引擎]
+  E --> S[发布源与网盘]
+  S --> F[下载完成与 STRM]
+  F --> J[Jellyfin 媒体库]
+  U --> J
+  J --> P[Anifin 取流代理]
+  P --> S
+  J -->|通过 Anifin 反代收藏| A
+```
+
+通过 Anifin 的 Jellyfin 入口收藏元数据作品时，反代捕获成功的收藏请求并登记追番。应用复制作品元数据，随后等待 Jellyfin 识别用户库中的对应条目，再转移该用户的收藏。扫描未完成时会重试。已有用户元数据时保留原文件并发送冲突通知。
+
+取消原条目的收藏只改变收藏状态。Jellyfin 的媒体库条目仍由其扫描机制管理，Anifin 不调用删除媒体文件的接口。直接访问外部 Jellyfin 地址时，请求不会经过 Anifin 反代。
+
+## 目录布局
+
+```mermaid
+flowchart TD
+  B["/data/builtin_meta<br/>内建元数据"] -->|季度或年份软链接| M["/data/meta<br/>可更新元数据"]
+  M -->|追番时完整复制并解引用软链接| U["/data/user_meta<br/>用户元数据与 STRM"]
+  B --> BC["动漫 / 电视剧 / 电影"]
+  M --> MC["动漫 / 电视剧 / 电影"]
+  U --> UC["动漫 / 电视剧 / 电影"]
+```
+
+镜像包含内建元数据。当前版本首次启动会将其同步到共享卷，供 Jellyfin 访问，因此需要额外约 1.7 GB 空间。默认目录中的软链接按季度或年份建立。用户更新或删除某一分组后，不会在每次启动时重建已删除的链接。追番复制会解引用元数据内部软链接，临时下载文件与原有 .strm 不会复制。
+
+## 功能与设置
+
+- 首页支持季度筛选、搜索、海报详情和右键菜单。详情展示分集、演职员与可用的媒体分段信息。
+- 追番引擎支持定时检查和手动检查。默认检查间隔为 120 分钟，可在设置或作品配置中调整。
+- 存储支持 115、夸克和 WebDAV 挂载。离线下载及取流能力取决于所选存储与账号权限。
+- 元数据设置可按最低评分、儿童剧和 R18 过滤展示。季度更新可在任务进行时暂停或取消。
+- 通知支持站内通知、Webhook、Bark 和 Telegram。Webhook 接收包含 title、body、kind、time 的 JSON。
+- Jellyfin 可使用内嵌服务或已有服务。已有服务需填写地址和 API Key，并确认 Jellyfin 能访问配置的媒体路径。
+- 小龙猫可通过 MCP 和技能连接 Anifin，辅助搜索、选源和质检。连接配置位于设置页。
+
+## 开发
+
+```bash
+git clone --recurse-submodules https://github.com/zccrs/anifin.git
+cd anifin
+git submodule update --init --depth 1 builtin_meta
+cd web
+npm ci
+npm run build
+npx tsc --noEmit
+npx playwright install chromium --only-shell
+npm run test:e2e
+cd ..
+python3 -B -m unittest discover -s tests -v
+```
+
+界面测试使用模拟 API，覆盖桌面和移动视口。真实网盘、媒体库与通知需在懒猫上另行验证。
+
+前端源码位于 `web/src`，构建产物位于 `app/static_web`。后端入口为 `app/main.py`，默认监听 8787。开发环境可通过 `CHASEANIME_CFG` 指定配置文件位置。内嵌 Jellyfin 集成需要实际的 Jellyfin 地址和对应卷映射。
+
+```bash
+docker build --platform linux/amd64 -t lzcapp-chaseanime:latest .
+python3 build_lpk.py
+lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.0.lpk
+```
+
+打包需要 Docker、足够的临时磁盘空间和懒猫 CLI。元数据由独立的 [anifin-meta](https://github.com/zccrs/anifin-meta) 子模块管理。选择全托管时，首次安装需要下载内嵌 Jellyfin 镜像，启动与扫描可能需要较长时间。测试真实下载、网盘登录和外部通知需要用户自己的账号或服务。
+
+## 排查
+
+- 首次打开时等待懒猫部署参数页面完成部署。确认已开启内嵌 Jellyfin，或在设置中配置已有服务。
+- 首页暂时没有作品时检查应用日志和元数据目录初始化状态。
+- 收藏后未播放时，检查下载任务、用户库中的 .strm、Jellyfin 扫描状态和收藏转移通知。
+- 下载失败时检查挂载登录状态、渠道和 115 离线权限。通知测试失败时检查目标地址和网络。
 
 ## 许可（REUSE）
 
@@ -9,93 +97,3 @@
 - `builtin_meta/` 是独立仓库 `zccrs/anifin-meta` 的 submodule，其许可见该仓库的 `REUSE.toml` / `NOTICE.md`
 
 可用 `uv tool run reuse lint` 校验。
-
-懒猫微服（LazyCat MicroServer）上的追番 / 老剧自动化应用：扫描本地元数据生成 strm，内置取流反代代理，支持 115 / 夸克 / WebDAV 多存储挂载，并有媒体库首页、详情页、追番渠道选择与 Jellyfin 集成。
-
-## 功能
-
-- **媒体库首页**：读取本地元数据目录（nfo / poster / fanart / strm），顶部大海报，封面评分，鼠标悬停看简介，右键菜单可开始追番。
-- **详情页**：演员列表、每集简介（可展开）、视频信息（画质 / 字幕组 / 季集数量 / 最近更新 / TMDB 链接）、追番与添加渠道。
-- **追番渠道**：追番时给出推荐渠道（哔哩哔哩 / 网盘离线 / 蜜柑计划 / Nyaa），可另选其它渠道，追番后可追加渠道（多版本）。
-- **下载引擎**：对每个追番，从蜜柑 / Nyaa 搜发布 → 解析集号打分择优 → 磁力交 115 离线下载 → 完成后按 file_id 定位视频 → 写入 strm（`/v/115/<fid>/<名>`）→ 刷 Jellyfin；定时执行（默认 120 分钟），追番页可「立即检查更新」。
-- **存储**：与 Alist 类似的目录树；支持 **115 / 夸克 / WebDAV**，同类型可挂载多个；添加时向导式逐步配置（类型 → 名称 → 登录/凭据 → 测试 → 根目录 → 完成）。
-- **挂载镜像**：对某个挂载选一个目录「镜像到媒体库」，把其中视频批量写成 strm（结构 `<库>/_镜像_/<作品>/Season NN/*.strm`，指向本服务代理），完成后自动刷新 Jellyfin。
-- **登录**：115 支持 10 种设备端扫码（web / android / ios / windows / mac / linux / tv / wechatmini / alipaymini / qandroid）或粘贴 cookies；夸克使用 QuarkTV 授权（参考 OpenList 实现）；WebDAV 用户名密码。
-- **视频来源**：哔哩哔哩扫码登录。
-- **元数据源**：Bangumi（免 key）、TMDB（免费 key）、OMDb（免费 key）。
-- **Jellyfin 集成**：连通性测试、库刷新、**片头片尾（媒体分段）**：详情页每集显示 OP/ED 时间点（读可 Jellyfin MediaSegments），设置页可触发「扫描片头片尾」。
-- **内置番剧目录**：`app/data/catalog.json.gz` 自带 1775 部近年番剧元数据（标题/年份/评分/简介/TMDB/集数/剧集），本地没有媒体库也能直接浏览；本地扫到的优先。
-- **内置目录数据清洗**：去掉无剧集空壳、同名同年去重、被去重挪走的作品恢复原目录（`tools/export_catalog.py`）。
-- **内置取流代理**：`/v/115/<fid>/<name>`、`/v/quark/<fid>/<name>`，strm 指向本服务，无需 Alist。
-- **明暗主题**：右上角切换，记住偏好。
-
-## 安装选项（部署参数）
-只有一个应用包 `cloud.lazycat.app.anifin`。安装 / 重新配置时有一个开关：
-
-- **同时部署 Jellyfin（全托管）**（默认关）
-  - 开：同包再拉起 `jellyfin` + `nginx` 两个服务，入口 `/jellyfin/` 走 nginx 反代，应用启动时自动完成 Jellyfin 初始化（管理员 anifin、建 4 个媒体库、BaseUrl=/jellyfin）
-  - 关：只跑应用本身，Jellyfin 用你已有的（设置页填地址 + API Key）
-
-实现：`lzc-deploy-params.yml`（打包为 `deploy_params.yml`）+ `manifest.yml` 用 Go 模板按 `{{ .U.jellyfin }}` 条件渲染（路由 / nginx / jellyfin 服务 / 环境变量 / binds）。
-
-## 运行
-
-```bash
-# 本地开发
-cd app && python3 main.py          # 默认 0.0.0.0:8787
-# 环境变量
-CHASEANIME_PORT=8787
-CHASEANIME_CFG=/data/config.json   # 配置与凭据
-```
-
-## 目录
-
-```
-app/
-  main.py         HTTP 服务与路由
-  config.py       配置存取（/data/config.json）
-  library.py      媒体库扫描（nfo 解析、缓存）
-  v115.py         115 网盘：扫码登录 / 列目录 / 直链
-  vquark.py       夸克网盘（QuarkTV 接口）：扫码 / 列目录 / 直链
-  vbili.py        哔哩哔哩扫码登录
-  bgm.py          Bangumi 查询
-  tmdb.py         TMDB / OMDb
-  mounts.py       多存储挂载与目录树
-  webdav.py       极简 WebDAV 客户端
-  strmgen.py      115 目录 → 本地 strm 镜像
-  proxy.py        取流反代
-  jelly.py        Jellyfin 客户端
-  static/index.html  前端单页
-build_lpk.py      LPK 打包脚本
-lzc-manifest.yml  懒猫应用清单
-Dockerfile        应用镜像
-```
-
-## 打包与安装
-
-```bash
-docker build --network host -t lzcapp-chaseanime:latest .
-python3 build_lpk.py
-lzc-cli lpk install release/cloud.lazycat.app.chaseanime-v1.0.0.lpk
-```
-
-## 许可
-MIT
-
-
-## 元数据仓库（与代码分开）
-
-内置媒体元数据（catalog.json.gz、海报/剧照/NFO，约 1.7GB）已拆到独立仓库，代码仓库不再包含元数据及其历史：
-
-- 元数据仓库：https://github.com/zccrs/anifin-meta
-- 代码仓库通过 git submodule 引用到 `builtin_meta/`：
-
-```bash
-git clone --recurse-submodules https://github.com/zccrs/anifin.git
-# 已克隆后拉取元数据：
-git submodule update --init --depth 1 builtin_meta
-# 或运行辅助脚本：
-./tools/fetch_metadata.sh
-```
-
-Dockerfile 的 `COPY builtin_meta /app/builtin_meta` 依赖 submodule 已初始化。

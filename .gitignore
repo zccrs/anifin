@@ -6,3 +6,5 @@ release/
 __pycache__/
 tools/__pycache__/
 
+web/test-results/
+web/playwright-report/

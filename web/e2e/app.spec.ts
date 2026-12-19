@@ -1,0 +1,83 @@
+import { test, expect, type Page } from '@playwright/test'
+
+const work = {
+  id: 'demo1', title: '测试作品', path: '动漫/2024年-冬季番/测试作品',
+  year: 2024, rating: '8.5', plot: '用于界面测试的作品简介', episodes: 1,
+  seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集' }] }],
+}
+
+async function mockApi(page: Page, failFollow = false) {
+  let follows: any[] = []
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname
+    let data: any = { ok: true }
+    if (path === '/api/state') data = { ok: true, config: { meta_dir: '/data/user_meta', jellyfin: {}, notify: {}, filter: {}, engine: {} } }
+    if (path === '/api/library') data = { ok: true, works: [work] }
+    if (path === '/api/work') data = { ok: true, work }
+    if (path === '/api/follow') data = { ok: true, follow: follows }
+    if (path === '/api/follow/start') {
+      if (failFollow) data = { ok: false, error: '用户库已存在' }
+      else { follows = [{ id: work.id, name: work.title, channels: ['mikan'] }]; data = { ok: true, follow: follows } }
+    }
+    if (path === '/api/notifications') data = { ok: true, items: [], unread: 0 }
+    if (path === '/api/downloads') data = { ok: true, tasks: [], history: [] }
+    if (path === '/api/mounts') data = { ok: true, mounts: [] }
+    if (path === '/api/quarters') data = { ok: true, quarters: [] }
+    if (path === '/api/meta/job') data = { ok: true, current: null, history: [] }
+    if (path === '/api/version') data = { ok: true, v: 'test' }
+    await route.fulfill({ json: data })
+  })
+}
+
+test('first visit guide, navigation, persistence and help replay', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/')
+  const guide = page.getByRole('dialog', { name: '认识 Anifin' })
+  await expect(guide).toBeVisible()
+  await expect(guide.getByRole('button', { name: '上一步' })).toBeDisabled()
+  await guide.getByRole('button', { name: '下一步' }).click()
+  await expect(page.getByRole('heading', { name: '准备存储' })).toBeFocused()
+  await page.getByRole('button', { name: '上一步' }).click()
+  await page.getByRole('button', { name: '第 4 步，连接 Jellyfin 和通知' }).click()
+  await page.getByRole('button', { name: '前往设置' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.getByRole('button', { name: '帮助', exact: true }).click()
+  await page.getByRole('button', { name: '重新打开入门指南' }).click()
+  await expect(page.getByRole('heading', { name: '认识 Anifin' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+})
+
+test('skip guide and inspect navigation, search, theme and notifications', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '切换主题' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', /light|dark/)
+  await page.getByRole('button', { name: '通知' }).click()
+  await expect(page.getByText('暂无通知')).toBeVisible()
+  await page.getByRole('button', { name: '全部已读' }).click()
+  await page.getByRole('button', { name: '关闭通知' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await expect(page.getByText('测试作品', { exact: true }).first()).toBeVisible()
+  await page.getByRole('button', { name: '取消搜索' }).click()
+  for (const name of ['追番', '下载', '存储', '设置', '首页']) {
+    await page.getByRole('radio', { name, exact: true }).click()
+  }
+})
+
+test('follow dialog reports errors and supports retry', async ({ page }) => {
+  await mockApi(page, true)
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: '开始追番' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '开始追番' }).click()
+  await expect(page.getByText('追番失败：用户库已存在')).toBeVisible()
+  await expect(page.getByRole('dialog')).toBeVisible()
+})

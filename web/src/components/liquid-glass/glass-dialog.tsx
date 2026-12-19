@@ -145,7 +145,7 @@ export function GlassDialog(props: GlassDialogProps) {
       </AlertDialog>
     )
   }
-  const { alert: _, children, modal = true, ...options } = props
+  const { alert: _, children, modal = true, ...options } = props as Extract<GlassDialogProps, { alert?: false }>
   return (
     <Dialog modal={modal} {...options}>
       <Modal.Provider value={modal}>{children}</Modal.Provider>
