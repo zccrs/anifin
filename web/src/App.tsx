@@ -194,6 +194,7 @@ export default function App() {
   const [confirmDlg, setConfirmDlg] = useState<Any>(null)
   const [banner, setBanner] = useState('')
   const [settingsDirty, setSettingsDirty] = useState(false)
+  const [navDir, setNavDir] = useState('fade')
   const bannerTimer = useRef<Any>(null)
   useEffect(() => {
     const h = (e: Any) => {
@@ -373,6 +374,10 @@ export default function App() {
       setConfirmDlg({ title: '有未保存的设置', desc: '当前修改还没保存，离开后会丢失。', okLabel: '放弃并离开', run: async () => { setSettingsDirty(false); goPage(p, true) } })
       return
     }
+    const ORDER = ['home', 'follow', 'downloads', 'storage', 'settings']
+    const fi = ORDER.indexOf(page), ti = ORDER.indexOf(p)
+    setNavDir(fi >= 0 && ti >= 0 && fi !== ti ? (ti > fi ? 'left' : 'right') : 'fade')
+    if (p !== page) { try { window.scrollTo(0, 0) } catch (e) {} }
     setPage(p)
     if (p === 'downloads') api('/api/downloads').then((d) => d.ok && setDl(d))
     if (p === 'storage') loadMounts()
@@ -583,6 +588,7 @@ export default function App() {
       <main
         className={"mx-auto w-full overflow-x-clip px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'max-w-[1600px] pt-0' : 'max-w-[1080px] pt-[calc(68px+env(safe-area-inset-top,0px))]')}
       >
+        <div key={page} className={'page-anim page-anim-' + navDir}>
         {page === 'detail' && !cur && (
           <div className="flex flex-col gap-3" aria-busy="true">
             <div className="h-9 w-24 rounded-full bg-current/10" />
@@ -890,6 +896,7 @@ export default function App() {
             <p className="mt-2 text-[color:var(--text-3)]">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
           </Panel>
         )}
+        </div>
       </main>
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>

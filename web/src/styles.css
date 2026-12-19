@@ -132,3 +132,13 @@ html[data-theme="dark"] .dockglass {
 @media (max-width: 767px) {
   input, select, textarea { font-size: 16px !important; }
 }
+
+
+/* 底栏页面切换动画：相邻 tab 方向滑动，其他页面淡入 */
+@keyframes pageInLeft { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+@keyframes pageInRight { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }
+@keyframes pageInFade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.page-anim-left { animation: pageInLeft .28s cubic-bezier(.22,.8,.2,1) both; }
+.page-anim-right { animation: pageInRight .28s cubic-bezier(.22,.8,.2,1) both; }
+.page-anim-fade { animation: pageInFade .24s cubic-bezier(.22,.8,.2,1) both; }
+@media (prefers-reduced-motion: reduce) { .page-anim-left, .page-anim-right, .page-anim-fade { animation: none; } }
