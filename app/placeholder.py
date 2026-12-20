@@ -333,6 +333,24 @@ def _find_font():
     return ""
 
 
+def _ffmpeg_env(ff):
+    """FFmpeg 运行环境：内置 jellyfin-ffmpeg 需要它自己的共享库目录。"""
+    env = os.environ.copy()
+    ff_dir = os.path.dirname(os.path.abspath(ff))
+    if os.path.basename(ff_dir) == "ffmpeg":
+        runtime = os.path.dirname(ff_dir)
+        lib = os.path.join(runtime, "lib")
+        if os.path.isdir(lib):
+            cur = env.get("LD_LIBRARY_PATH") or ""
+            parts = [p for p in cur.split(os.pathsep) if p]
+            if lib not in parts:
+                env["LD_LIBRARY_PATH"] = os.pathsep.join([lib] + parts) if parts else lib
+            fonts_conf = os.path.join(runtime, "fonts.conf")
+            if os.path.isfile(fonts_conf):
+                env.setdefault("FONTCONFIG_FILE", fonts_conf)
+    return env
+
+
 def _cache_dir():
     d = os.environ.get("ANIFIN_PLACEHOLDER_CACHE", "").strip()
     if not d:
@@ -389,9 +407,11 @@ def make_clip(text, cache_dir=None):
             [ff, "-y", "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:d=6", "-vf", filt,
              "-r", "24", "-c:v", "mpeg4", "-q:v", "5", "-pix_fmt", "yuv420p", "-t", "6", tmp],
         ]
+        env = _ffmpeg_env(ff)
         for cmd in cmds:
             try:
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40, check=True)
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=40, check=True, env=env)
                 if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
                     os.replace(tmp, out)
                     try:
