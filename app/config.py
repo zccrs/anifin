@@ -21,6 +21,8 @@ DEFAULTS = {
     # 多挂载：每项 {id, type:115|quark, name, root, video_dir, ...凭据}
     "mounts": [],
     "video_target": None,
+    "video_fallback_target": None,     # 备用视频存储目录：主用不可达或下载失败时使用
+    "video_fallback_dir": "",          # 备用目录为本地路径时的实际根目录（内部字段）
     "jellyfin": {"url": "", "api_key": "", "user_id": "", "library_root": ""},
     "hermes": {"base_url": "", "api_key": ""},          # 旧内置 AI 配置（已废弃，仅兼容）
     # 小龙猫联动：不内嵌 AI；通过 MCP+Skill 双向协作

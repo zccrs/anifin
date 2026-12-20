@@ -1430,8 +1430,8 @@ function DirectoryField({ label, value, onSelect, drive = false }: Any) {
   )
 }
 
-function VideoTarget({ cfg, setCfg }: Any) {
-  const current = cfg.video_target
+function VideoTarget({ cfg, setCfg, fallback = false }: Any) {
+  const current = fallback ? cfg.video_fallback_target : cfg.video_target
   const [path, setPath] = useState(current?.virtual || (current?.path ? drivePath(current.path) : ''))
   const [open, setOpen] = useState(false)
   const [folder, setFolder] = useState('/')
@@ -1459,17 +1459,31 @@ function VideoTarget({ cfg, setCfg }: Any) {
   const save = async () => {
     setBusy(true); setError('')
     try {
-      const r = await post('/api/video-target', {virtual:path})
+      const r = await post('/api/video-target', {virtual:path, fallback: !!fallback})
       if (!r.ok) { setError(r.error || '保存失败'); return }
-      setCfg((c: Any) => ({...c, video_target:r.target}))
-      showBanner('视频存储目录已保存')
+      setCfg((c: Any) => ({...c, [fallback ? 'video_fallback_target' : 'video_target']: r.target}))
+      showBanner(fallback ? '备用视频存储目录已保存' : '视频存储目录已保存')
+    } catch { setError('连接失败') }
+    finally { setBusy(false) }
+  }
+  const clearFallback = async () => {
+    setBusy(true); setError('')
+    try {
+      const r = await post('/api/video-target', {fallback: true, virtual: ''})
+      if (!r.ok) { setError(r.error || '清除失败'); return }
+      setCfg((c: Any) => ({...c, video_fallback_target: null}))
+      setPath('')
+      showBanner('备用视频存储目录已清除')
     } catch { setError('连接失败') }
     finally { setBusy(false) }
   }
   return <div className="mb-4 space-y-2 border-b border-current/10 pb-4 text-sm">
-    <DirectoryFieldVirtual label="视频存储目录" value={path} onOpen={() => browse('/')} />
-    <p className="text-xs opacity-75">从应用虚拟目录树选择存储位置。使用懒猫网盘时需要安装懒猫下载器。</p>
-    <Btn disabled={!path || busy} onClick={save}>检查并保存视频目录</Btn>
+    <DirectoryFieldVirtual label={fallback ? '备用视频存储目录（可选）' : '视频存储目录'} value={path} onOpen={() => browse('/')} />
+    <p className="text-xs opacity-75">{fallback ? '主用目录连不上或下载失败时自动回退到这里；留空表示不启用备用目录。' : '从应用虚拟目录树选择存储位置。使用懒猫网盘时需要安装懒猫下载器。'}</p>
+    <div className="flex flex-wrap gap-2">
+      <Btn disabled={!path || busy} onClick={save}>{fallback ? '检查并保存备用目录' : '检查并保存视频目录'}</Btn>
+      {fallback && current && <Btn disabled={busy} onClick={clearFallback}>清除备用目录</Btn>}
+    </div>
     {error && !open && <div role="alert">{error}</div>}
     <GlassDialog open={open} onOpenChange={setOpen}>
       <GlassDialogContent>
@@ -1791,6 +1805,7 @@ function Settings(p: Any) {
       <Panel id="set-mounts" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
         <VideoTarget cfg={cfg} setCfg={setCfg} />
+        <VideoTarget cfg={cfg} setCfg={setCfg} fallback />
         {cfg.video_target && !cfg.video_target.mount_id && <Acceleration mounts={p.mounts} />}
         {p.mounts.filter((m: Any) => !m.fixed).map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">

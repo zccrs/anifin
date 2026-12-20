@@ -10,11 +10,8 @@ import videolayout as layout
 ROOT = "/懒猫网盘"
 
 
-def has_video(cfg, work, season=None, episode=None):
-    """Check the intended work/season folder for a matching video before download."""
-    target = cfg.get("video_target")
-    if not target:
-        return False
+def _has_video_one(cfg, target, work, season=None, episode=None):
+    """Check one storage target for a matching video."""
     expected = layout.target_path({"video_dir": "/virtual"}, work, season, episode)
     relative = os.path.relpath(os.path.dirname(expected), "/virtual").split(os.sep)
     movie = layout._category(work) == "电影"
@@ -48,6 +45,25 @@ def has_video(cfg, work, season=None, episode=None):
         match = re.search(r"(?i)S(\d+)E(\d+)", stem)
         if match and int(match[1]) == int(season or 1) and int(match[2]) == int(episode or 1):
             return True
+    return False
+
+
+def has_video(cfg, work, season=None, episode=None, target=None):
+    """Check primary and backup storage targets before downloading a duplicate."""
+    targets = [target] if target is not None else [cfg.get("video_target"), cfg.get("video_fallback_target")]
+    last_error = None
+    for item in targets:
+        if not isinstance(item, dict) or not item:
+            continue
+        try:
+            if _has_video_one(cfg, item, work, season, episode):
+                return True
+        except (ValueError, OSError, RuntimeError) as exc:
+            last_error = exc
+            if target is not None:
+                raise
+    if target is not None and last_error is not None:
+        raise last_error
     return False
 
 

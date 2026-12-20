@@ -655,6 +655,80 @@ def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=N
     return dst
 
 
+
+def _video_targets(cfg):
+    out = []
+    for role, key in (("primary", "video_target"), ("fallback", "video_fallback_target")):
+        target = cfg.get(key)
+        if isinstance(target, dict) and target:
+            out.append((role, target))
+    return out
+
+
+def _submit_target(cfg, target, url):
+    return video_store.submit(cfg, target, url) if target.get("mount_id") else lazy_drive.submit(target, url)
+
+
+def _submit_video_target(cfg, url, log=_log):
+    """Submit to the primary storage target, then fall back to the backup target."""
+    targets = _video_targets(cfg)
+    if not targets:
+        raise ValueError("请配置视频存储目录")
+    errors = []
+    for role, target in targets:
+        try:
+            local = _submit_target(cfg, target, url)
+            local["storage_role"] = role
+            if role == "fallback":
+                log("主用视频存储目录不可用，已改用备用视频存储目录")
+            return local
+        except Exception as exc:                  # noqa: BLE001
+            errors.append(str(exc)[:120])
+            if role == "primary":
+                log("主用视频存储目录提交失败：" + str(exc)[:140])
+    raise ValueError("视频存储目录不可用：" + (errors[0] if errors else "提交失败"))
+
+
+def _task_source_url(task):
+    url = str(task.get("source_url") or task.get("url") or "").strip()
+    if url:
+        return url
+    ih = str(task.get("hash") or "").strip()
+    return "magnet:?xt=urn:btih:" + ih if ih else ""
+
+
+def _submit_video_fallback(cfg, task, log=_log):
+    """Retry a failed primary task on the configured backup target once."""
+    if task.get("storage_role") == "fallback" or task.get("using_fallback"):
+        return ""
+    backup = cfg.get("video_fallback_target")
+    if not isinstance(backup, dict) or not backup or backup == cfg.get("video_target"):
+        return ""
+    url = _task_source_url(task)
+    if not url:
+        return ""
+    try:
+        local = _submit_target(cfg, backup, url)
+    except Exception as exc:                      # noqa: BLE001
+        log("备用视频存储目录提交失败：" + str(exc)[:140])
+        task["fallback_error"] = str(exc)[:120]
+        return ""
+    for key in ("cloud_destination", "cloud_hash", "downloader_id", "destination",
+                "submitted_ns", "status", "progress", "retrieved", "_transfers",
+                "error", "fallback_error"):
+        task.pop(key, None)
+    task.update(local)
+    task["storage_role"] = "fallback"
+    task["using_fallback"] = True
+    if not task.get("layout"):
+        try:
+            task["layout"] = VL.work_for(task.get("title", ""), task.get("library", "电影"),
+                                          task.get("year", ""), task.get("tmdb", ""))
+        except Exception:
+            pass
+    log("主用视频存储目录下载失败，已切换到备用目录：" + str(task.get("title", ""))[:50])
+    return "cloud" if local.get("cloud_destination") else "local"
+
 def add_video_download(cfg, args, log=_log):
     """通用视频下载（电影/电视剧/动漫/其他）：按视频目录选择下载器，完成后自动写 strm 入库。"""
     import hashlib
@@ -726,17 +800,17 @@ def add_video_download(cfg, args, log=_log):
         except Exception:
             pass
     cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
-    target = cfg.get("video_target")
-    if not target and not cookies:
+    targets = _video_targets(cfg)
+    if not targets and not cookies:
         return {"ok": False, "error": "请配置懒猫网盘视频目录或登录 115"}
     ih = infohash_of_url(url)
     tasks = cfg.get("tasks") or []
     if ih and any(t.get("hash") == ih for t in tasks):
         return {"ok": True, "duplicate": True, "task": next(t for t in tasks if t.get("hash") == ih)}
     local = {}
-    if target:
+    if targets:
         try:
-            local = video_store.submit(cfg, target, url) if target.get("mount_id") else lazy_drive.submit(target, url)
+            local = _submit_video_target(cfg, url, log=log)
         except (ValueError, OSError, RuntimeError) as e:
             return {"ok": False, "error": str(e)}
     elif not offline_add_url(cookies, title, url, log=log):
@@ -744,8 +818,8 @@ def add_video_download(cfg, args, log=_log):
     name = str((args or {}).get("name") or title)
     tk = {"hash": ih, "title": name, "work": wid, "rel": rel, "library": lib,
           "ep": episode if lib != "电影" else 1, "season": season, "kind": kind,
-          "generic": True, "added": int(time.time())}
-    if local and cfg.get("video_dir"):
+          "generic": True, "added": int(time.time()), "source_url": url}
+    if local and not local.get("cloud_destination") and (cfg.get("video_dir") or cfg.get("video_fallback_dir")):
         tk["layout"] = VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
     tk.update(local)
     if not ih:
@@ -806,6 +880,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         pass
                     continue
             except video_store.CloudTaskFailed as exc:
+                kind = _submit_video_fallback(cfg, task, log=log)
+                if kind == "cloud":
+                    cloud_pending.append(task)
+                    continue
+                if kind == "local":
+                    tasks.append(task)
+                    continue
                 result["failed"] += 1
                 _record(dict(task, status="failed", error=str(exc)))
                 continue
@@ -819,6 +900,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 videos = lazy_drive.completed(task, cfg)
                 task.pop("error", None)
                 if task.get("status") == "error":
+                    kind = _submit_video_fallback(cfg, task, log=log)
+                    if kind == "cloud":
+                        local_tasks.remove(task)
+                        cloud_pending.append(task)
+                        continue
+                    if kind == "local":
+                        continue
                     result["failed"] += 1
                     _record(dict(task, status="failed"))
                     local_tasks.remove(task)
@@ -841,6 +929,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 task.pop("_transfers", None)
                 task["error"] = str(exc)[:140]
                 log("懒猫下载器：" + task["error"])
+                kind = _submit_video_fallback(cfg, task, log=log)
+                if kind == "cloud":
+                    local_tasks.remove(task)
+                    cloud_pending.append(task)
+                elif kind != "local":
+                    pass
         if cookies and tasks:
             otlist = offline_tasks(cookies)
             otasks = {t.get("info_hash"): t for t in otlist}
@@ -973,7 +1067,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
             for ep in sorted(best):
                 it, sc = best[ep]
                 season = max([s["season"] for s in work.get("seasons") or []] or [1])
-                if cfg.get("video_target"):
+                if cfg.get("video_target") or cfg.get("video_fallback_target"):
                     try:
                         if video_store.has_video(cfg, work, season, ep):
                             log(f"追番 {name} S{season}E{ep}：目标目录已有视频，跳过")
@@ -987,21 +1081,20 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     continue
                 if any(t.get("hash") == ih for t in tasks):
                     continue
-                if cfg.get("video_target") and not any(str(c).startswith("mount:") and
+                if (cfg.get("video_target") or cfg.get("video_fallback_target")) and not any(str(c).startswith("mount:") and
                         any(m["id"] == c[6:] and m["type"] == "115" for m in cfg.get("mounts", [])) for c in chans):
                     try:
-                        dest = cfg["video_target"]
                         url = "magnet:?xt=urn:btih:" + ih
-                        local = video_store.submit(cfg, dest, url) if dest.get("mount_id") else lazy_drive.submit(dest, url)
+                        local = _submit_video_target(cfg, url, log=log)
                     except (ValueError, OSError) as exc:
-                        log("懒猫下载器：" + str(exc)[:140])
+                        log("视频目录提交失败：" + str(exc)[:140])
                         result["failed"] += 1
                         break
                     tasks.append(dict(local, hash=ih, title=it.get("title", ""), work=wid,
                                       layout={k: work.get(k) for k in ("title", "year", "tmdb", "library")},
                                       rel=work["path"], library=work.get("library", "动漫"),
                                       season=max([s["season"] for s in work.get("seasons") or []] or [1]),
-                                      ep=ep, added=int(time.time())))
+                                      ep=ep, added=int(time.time()), source_url=url))
                     result["queued"] += 1
                     continue
                 chan_cookies = _cookies_for(cfg, chans, cookies)

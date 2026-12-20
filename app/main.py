@@ -954,21 +954,34 @@ class H(BaseHTTPRequestHandler):
                 except (OSError, ValueError, RuntimeError) as e:
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/video-target":
+                fallback = bool(body.get("fallback") or body.get("role") == "fallback")
+                cfg_now = C.load()
+                if fallback and not str(body.get("virtual") or "").strip() and not body.get("mode"):
+                    C.patch({"video_fallback_target": None, "video_fallback_dir": ""})
+                    return self._send(200, {"ok": True, "target": None})
                 try:
                     if body.get("mode") == "115":
                         target = None
                     elif "virtual" in body:
-                        target = video_store.target(C.load(), self.headers, body["virtual"])
+                        target = video_store.target(cfg_now, self.headers, body["virtual"])
                     else:
                         target = lazy_drive.configure(self.headers, body) or None
                 except Exception as e:
                     return self._send(200, {"ok":False, "error":str(e)[:120]})
-                changes = {"video_target":target, "video_dir":""}
+                if fallback and not target:
+                    return self._send(200, {"ok": False, "error": "请选择备用视频存储目录"})
+                if fallback and target == cfg_now.get("video_target"):
+                    return self._send(200, {"ok": False, "error": "备用视频存储目录不能与主用目录相同"})
+                changes = ({"video_fallback_target": target, "video_fallback_dir": ""} if fallback
+                           else {"video_target": target, "video_dir": ""})
                 if target and not target.get("mount_id"):
                     root = str(lazy_drive.resolve(target["uid"], target["path"]))
                     if not VL.ensure_video_layout({"video_dir":root}).get("ok"):
                         return self._send(200, {"ok":False, "error":"无法创建视频分类目录"})
-                    changes["video_dir"] = root
+                    changes["video_fallback_dir" if fallback else "video_dir"] = root
+                if fallback:
+                    C.patch(changes)
+                    return self._send(200, {"ok":True, "target":target})
                 C.patch(changes)
                 return self._send(200, {"ok":True, "target":target})
             if path == "/api/config":
@@ -985,7 +998,7 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": str(exc)})
                 if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
                     return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
-                for protected in ("video_target", "tasks", "mounts", "acceleration"):
+                for protected in ("video_target", "video_fallback_target", "video_fallback_dir", "tasks", "mounts", "acceleration"):
                     patch.pop(protected, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
                     patch.pop("jellyfin", None)
