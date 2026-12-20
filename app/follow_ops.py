@@ -1,4 +1,5 @@
 """追番(meta -> user meta)复制 + JF 喜爱/追番库隐藏联动。"""
+import timing
 import os
 import shutil
 import tempfile
@@ -190,7 +191,7 @@ _last_pending_attempt = 0
 def process_pending(force=False):
     """Retry favorite transfer after Jellyfin indexes downloaded media."""
     global _last_pending_attempt
-    if (not force and time.time() - _last_pending_attempt < 300) or not _pending_lock.acquire(blocking=False):
+    if (not force and time.time() - _last_pending_attempt < timing.seconds("pending_retry_seconds")) or not _pending_lock.acquire(blocking=False):
         return
     try:
         pending = C.load().get("jf_follow_pending") or []

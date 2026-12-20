@@ -1,5 +1,7 @@
 """115 网盘：扫码登录 + 目录浏览 + 直链解析（供代理取流）"""
+import timing
 import re
+from functools import lru_cache
 import base64, io, json, time, urllib.parse, urllib.request
 
 # 115 已下架电脑端（windows/mac/linux 会提示「电脑端已下架」）
@@ -12,24 +14,24 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36 115Browser/27.0.0.1")
 
 
-def _get(url, retries=3, timeout=30):
+def _get(url, retries=3, timeout=None):
     last = None
     for i in range(retries):
         try:
             rq = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://115.com/"})
-            return urllib.request.urlopen(rq, timeout=timeout).read()
+            return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("network_seconds")).read()
         except Exception as e:                      # noqa: BLE001
             last = e
             time.sleep(1 + i)
     raise last
 
 
-def _post_form(url, data, timeout=30):
+def _post_form(url, data, timeout=None):
     body = urllib.parse.urlencode(data).encode()
     rq = urllib.request.Request(url, data=body, headers={
         "User-Agent": UA, "Referer": "https://115.com/",
         "Content-Type": "application/x-www-form-urlencoded"})
-    return urllib.request.urlopen(rq, timeout=timeout).read()
+    return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("network_seconds")).read()
 
 
 def qr_start(app="web"):
@@ -38,7 +40,7 @@ def qr_start(app="web"):
     d = json.loads(_get(QR_TOKEN.format(app=app)).decode())
     data = d.get("data") or {}
     uid, ts, sign = str(data.get("uid")), str(data.get("time")), str(data.get("sign"))
-    png = _get(QR_IMAGE.format(app=app, uid=uid), timeout=45)
+    png = _get(QR_IMAGE.format(app=app, uid=uid), timeout=timing.seconds("cloud_seconds"))
     return {"uid": uid, "time": ts, "sign": sign, "app": app,
             "qr_png": "data:image/png;base64," + base64.b64encode(png).decode()}
 
@@ -47,7 +49,7 @@ def qr_poll(uid, ts, sign, app="web"):
     """返回 {state:0待扫/1已扫待确认/2成功, cookies?}"""
     app = app if app in APPS else "web"
     # 115 的 /get/status/ 是长轮询（服务端 hold ~30s），超时必须给足
-    d = json.loads(_get(QR_STATUS.format(uid=uid, time=ts, sign=sign), retries=2, timeout=55).decode())
+    d = json.loads(_get(QR_STATUS.format(uid=uid, time=ts, sign=sign), retries=2, timeout=timing.seconds("qr_poll_seconds")).decode())
     code = d.get("code", 0)
     data = d.get("data") or {}
     if code in (40199002,):
@@ -79,9 +81,21 @@ def account_id(cookies):
     return match[1] if match else cookies
 
 
-def client(cookies: str):
+@lru_cache(maxsize=1)
+def _client_class():
     from p115client import P115Client
-    return P115Client(cookies)
+
+    class Timed115Client(P115Client):
+        def request(self, *args, **kwargs):
+            if "timeout" not in kwargs:
+                kwargs["timeout"] = timing.seconds("cloud_seconds")
+            return super().request(*args, **kwargs)
+
+    return Timed115Client
+
+
+def client(cookies: str):
+    return _client_class()(cookies)
 
 
 DL_UA = "curl/8.5.0"   # ⚠️ 直链带 f=1：取流 UA 必须与请求直链时一致

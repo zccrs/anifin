@@ -1,4 +1,5 @@
 """取流代理：/v/115/{fid}/{name} —— 解析直链并按 115 能接受的 UA 转发，支持 Range。"""
+import timing
 import http.server, json, socketserver, threading, urllib.request, urllib.parse, urllib.error, sys, os
 import hashlib, time
 from collections import OrderedDict
@@ -65,7 +66,7 @@ def open_stream(cookies: str, fid: str, rng=None):
                     rq.add_unredirected_header(key, value)
                 else:
                     rq.add_header(key, value)
-            r = urllib.request.urlopen(rq, timeout=40)
+            r = urllib.request.urlopen(rq, timeout=timing.seconds("stream_seconds"))
             if r.status in (200, 206):
                 return r, ua
             last = f"HTTP {r.status}"
@@ -98,7 +99,7 @@ def open_stream_quark(cfg, fid, rng=None):
         if rng:
             hdr["Range"] = rng
         try:
-            r = urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=40)
+            r = urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=timing.seconds("stream_seconds"))
             if r.status not in (200, 206):
                 r.close()
                 raise RuntimeError(f"夸克取流 HTTP {r.status}")

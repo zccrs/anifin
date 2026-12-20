@@ -2,6 +2,7 @@
 """追番管家 —— 单文件 HTTP 服务（标准库 + p115client）
 路由：/ 界面；/api/* 配置与操作；/v/115/<fid>/<name> 取流代理
 """
+import timing
 import json, os, re, secrets, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -189,7 +190,7 @@ def _jf_after_download(jf):
         log(f"下载后刷新媒体库失败: {str(e)[:120]}")
     def _seg():
         # 等 JF 把新的 strm 扫进库后再触发分段探测
-        time.sleep(12)
+        time.sleep(timing.seconds("segment_delay_seconds"))
         try:
             r = jelly.trigger_media_segments_scan(url, key, log=log)
             if not r.get("ok"):
@@ -201,15 +202,17 @@ def _jf_after_download(jf):
 
 
 def engine_loop():
-    """追番引擎调度：每 60 秒看一次，各追番按自己的检测频率到期才查"""
+    """按轮询间隔处理下载，并按设置检查追番。"""
     while True:
-        time.sleep(60)
+        time.sleep(timing.seconds("scheduler_poll_seconds"))
         try:
             cfg = C.load()
             if cfg.get("jf_follow_pending"):
                 threading.Thread(target=follow_ops.process_pending, daemon=True).start()
             eng = cfg.get("engine") or {}
-            if not eng.get("enabled", True) or (not (cfg.get("follow") or []) and not (cfg.get("tasks") or [])):
+            enabled = eng.get("enabled", True)
+            follows = bool(cfg.get("follow"))
+            if not (enabled and follows) and not cfg.get("tasks"):
                 continue
             if engine.STATE["running"]:
                 continue
@@ -219,7 +222,14 @@ def engine_loop():
                 return _jf_after_download(jf)
             cfg0 = C.load()
             before = json.loads(json.dumps(cfg0))
-            r = engine.run(cfg0, log=log, jf_refresh=_jf, force=False)
+            daily = eng.get("schedule_mode") == "daily"
+            day = timing.daily_due(eng) if daily and enabled and follows else ""
+            r = engine.run(cfg0, log=log, jf_refresh=_jf, force=bool(day),
+                           follow_check=bool(enabled and follows and (not daily or day)))
+            if day and r.get("ok"):
+                current = C.load().get("engine") or {}
+                if all(current.get(k) == eng.get(k) for k in ("schedule_mode", "daily_time", "timezone")):
+                    C.patch({"engine": {"last_daily": day}})
             _merge_engine_save(before, cfg0)
             if r.get("done") and C.load().get("jf_follow_pending"):
                 threading.Thread(target=follow_ops.process_pending, kwargs={"force": True}, daemon=True).start()
@@ -392,7 +402,7 @@ class H(BaseHTTPRequestHandler):
                             "text": "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效。请等待用户重新发送新的 Anifin 连接说明。",
                             "event": "assistant_disconnected"}, ensure_ascii=False).encode(),
                             headers={"Content-Type": "application/json"}, method="POST")
-                        urllib.request.urlopen(rq, timeout=8).read()
+                        urllib.request.urlopen(rq, timeout=timing.seconds("notify_seconds")).read()
                     except Exception:
                         pass
                 return self._send(200, {"ok": True, "message": "已断开小龙猫连接；重新连接需把新的连接说明发给小龙猫"})
@@ -880,7 +890,7 @@ class H(BaseHTTPRequestHandler):
                             "text": "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效。请等待用户重新发送新的 Anifin 连接说明。",
                             "event": "assistant_disconnected"}, ensure_ascii=False).encode(),
                             headers={"Content-Type": "application/json"}, method="POST")
-                        urllib.request.urlopen(rq, timeout=8).read()
+                        urllib.request.urlopen(rq, timeout=timing.seconds("notify_seconds")).read()
                     except Exception:
                         pass
                 return self._send(200, {"ok": True, "message": "已断开小龙猫连接；重新连接需把新的连接说明发给小龙猫"})
@@ -926,6 +936,14 @@ class H(BaseHTTPRequestHandler):
                 # 只更新传入的字段（cookies 等为 ***已配置*** 时忽略，避免覆盖）
                 patch = body.get("config") if isinstance(body.get("config"), dict) else body
                 patch = json.loads(json.dumps(patch))
+                try:
+                    if "timing" in patch:
+                        timing.validate(patch["timing"])
+                    if "engine" in patch:
+                        timing.validate_engine(patch["engine"])
+                        patch["engine"].pop("last_daily", None)
+                except ValueError as exc:
+                    return self._send(200, {"ok": False, "error": str(exc)})
                 if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
                     return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
                 for protected in ("video_target", "tasks", "mounts", "acceleration"):
@@ -1595,7 +1613,7 @@ def jelly_autosetup():
 
 def _jelly_autosetup_inner(hint):
     hint = hint.rstrip("/")
-    base, info = _find_jellyfin_base(hint, timeout=90)
+    base, info = _find_jellyfin_base(hint, timeout=timing.seconds("startup_seconds"))
     jfproxy.set_upstream_base(base)
     log(f"内嵌 Jellyfin 探测 base={base} wizard={None if info is None else info.get('StartupWizardCompleted')}")
     wiz_ok = True

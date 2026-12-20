@@ -1,4 +1,5 @@
 """可选 Jellyfin 直连。仅为已验证有播放权限的用户处理原始流请求。"""
+import timing
 import ipaddress
 import os
 import re
@@ -97,21 +98,21 @@ def redirect_target(handler, cfg=None):
         return ""
     try:
         # 使用请求者自己的令牌校验用户及媒体播放权限。
-        _, user = jelly._req(base + "/Users/Me", token, timeout=8)
+        _, user = jelly._req(base + "/Users/Me", token, timeout=timing.seconds("direct_seconds"))
         uid = user.get("Id")
         policy = user.get("Policy") or {}
         if not uid or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
             return ""
         item_id = match.group(1)
         _, info = jelly._req(base + "/Items/" + item_id + "/PlaybackInfo?UserId=" + uid,
-                             token, method="POST", body={"UserId": uid, "IsPlayback": True}, timeout=12)
+                             token, method="POST", body={"UserId": uid, "IsPlayback": True}, timeout=timing.seconds("direct_seconds"))
         sources = (info or {}).get("MediaSources") or []
         selected = (query.get("mediasourceid") or [""])[0]
         if len(sources) != 1 or (selected and str(sources[0].get("Id", "")).lower() != selected.lower()):
             return ""
         if not any(s.get("SupportsDirectPlay") or s.get("SupportsDirectStream") for s in sources):
             return ""
-        _, item = jelly._req(base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path", token, timeout=8)
+        _, item = jelly._req(base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path", token, timeout=timing.seconds("direct_seconds"))
         source = _source_file(cfg, (item or {}).get("Path"))
         ua = handler.headers.get("User-Agent") or ""
         if not source or not ua:
@@ -121,7 +122,7 @@ def redirect_target(handler, cfg=None):
             return ""
         # 重定向后的客户端无法携带网盘 Cookie，先验证无凭据的分段请求。
         request = urllib.request.Request(url, headers={"User-Agent": ua, "Range": "bytes=0-0"})
-        with urllib.request.urlopen(request, timeout=8) as response:
+        with urllib.request.urlopen(request, timeout=timing.seconds("direct_seconds")) as response:
             if response.status not in (200, 206) or not _https_public(response.geturl()):
                 return ""
             if not response.read(1):

@@ -1,4 +1,5 @@
 """把 /jellyfin/* 反代到内嵌 Jellyfin（支持流式响应与 WebSocket）"""
+import timing
 import http.client
 import os
 import re
@@ -55,7 +56,7 @@ def _is_ws(handler):
 
 def _ws_tunnel(handler, host, port):
     try:
-        s = socket.create_connection((host, port), timeout=30)
+        s = socket.create_connection((host, port), timeout=timing.seconds("network_seconds"))
     except Exception:
         handler.send_error(502)
         return
@@ -135,7 +136,7 @@ def _dispatch_favorite(event, host, port, headers):
             # Resolve the actual Jellyfin user from the same authenticated request.
             auth = {k: v for k, v in headers.items() if k.lower() in
                     ("authorization", "x-emby-token", "x-emby-authorization")}
-            conn = http.client.HTTPConnection(host, port, timeout=15)
+            conn = http.client.HTTPConnection(host, port, timeout=timing.seconds("network_seconds"))
             try:
                 conn.request("GET", fwd_path("/jellyfin/Users/Me"), headers=auth)
                 r = conn.getresponse()
@@ -178,7 +179,7 @@ def proxy(handler):
     headers["Host"] = f"{host}:{port}"
     headers["Accept-Encoding"] = "identity"
 
-    conn = http.client.HTTPConnection(host, port, timeout=600)
+    conn = http.client.HTTPConnection(host, port, timeout=timing.seconds("stream_seconds"))
     try:
         conn.request(handler.command, fwd_path(handler.path), body=body, headers=headers)
         r = conn.getresponse()

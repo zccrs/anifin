@@ -198,3 +198,24 @@ test('copy built-in media service address', async ({page}) => {
   await page.getByRole('button',{name:'复制服务地址'}).click()
   expect(await page.evaluate(() => (window as any).__copied)).toBe(new URL(page.url()).origin + '/jellyfin')
 })
+
+test('timing settings save daily schedule and request timeouts', async ({ page }) => {
+  await mockApi(page)
+  let saved: any
+  await page.route('**/api/config', async route => {
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true, config: saved } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByLabel('追番调度模式').selectOption('daily')
+  await page.getByLabel('每日执行时间').fill('22:45')
+  await page.getByLabel('时区', { exact: true }).fill('Asia/Shanghai')
+  await page.getByLabel('普通网络请求', { exact: true }).fill('48')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect.poll(() => saved?.engine?.daily_time).toBe('22:45')
+  expect(saved.engine.schedule_mode).toBe('daily')
+  expect(saved.timing.network_seconds).toBe(48)
+})

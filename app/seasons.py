@@ -1,4 +1,5 @@
 """季度番剧库（新番点播的 年-季度 目录）：列出 / 新增（Bangumi 抓取占位）/ 删除"""
+import timing
 import os, re, shutil, time, urllib.request
 from xml.sax.saxutils import escape
 
@@ -68,7 +69,7 @@ def _grab(url, dst):
     for i in range(3):
         try:
             b = urllib.request.urlopen(
-                urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=25).read()
+                urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timing.seconds("search_seconds")).read()
             if len(b) > 800:
                 open(dst, "wb").write(b)
                 return True

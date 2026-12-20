@@ -1,0 +1,35 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+import video_store as V
+import engine
+
+class CloudCompletionTest(unittest.TestCase):
+    def test_pagination_and_failed_status(self):
+        c=Mock()
+        c.clouddownload_task_list.side_effect=[
+            {"tasks":[{"status":0}]*100},
+            {"tasks":[{"status":-1,"wp_path_id":"123"}]}]
+        with patch.object(V,"cookies",return_value="test"), patch.object(V.v115,"client",return_value=c):
+            with self.assertRaises(V.CloudTaskFailed):
+                V.completed({},{"cloud_destination":{"mount_id":"m","task_cid":"123"}})
+        self.assertEqual(c.clouddownload_task_list.call_args.args[0]["page"],2)
+
+    def test_rejected_submission_cleans_own_folder(self):
+        c=Mock()
+        c.fs_mkdir.return_value={"state":True,"cid":"123"}
+        c.clouddownload_task_add_url.return_value={"state":False}
+        with patch.object(V,"cookies",return_value="test"), patch.object(V.v115,"client",return_value=c):
+            with self.assertRaises(ValueError):V.submit({},{"mount_id":"m","cid":"0"},"https://example.org/a")
+        c.fs_delete.assert_called_once_with("123")
+
+    def test_failed_task_is_recorded_and_removed(self):
+        cfg={"tasks":[{"cloud_destination":{"mount_id":"m"},"title":"test"}],"follow":[]}
+        with patch.object(V,"completed",side_effect=V.CloudTaskFailed("failed")):
+            result=engine.run(cfg,log=lambda *a:None)
+        self.assertEqual(result["failed"],1)
+        self.assertEqual(cfg["tasks"],[])
+        self.assertEqual(cfg["history"][0]["status"],"failed")

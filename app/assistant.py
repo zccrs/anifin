@@ -6,6 +6,7 @@
     若配置了 assistant.endpoint 则同时 POST 一条文本消息过去；
     小龙猫读取技能后可用 MCP 工具 anifin_assistant_tasks 拉取并处理。
 """
+import timing
 import json
 import time
 import urllib.request
@@ -46,7 +47,7 @@ def enqueue(kind, title, body="", extra=None):
             payload = {"text": (title + ("\n" + body if body else "")).strip(), "task": t}
             rq = urllib.request.Request(ep, data=json.dumps(payload, ensure_ascii=False).encode(),
                                         headers={"Content-Type": "application/json"}, method="POST")
-            urllib.request.urlopen(rq, timeout=8).read()
+            urllib.request.urlopen(rq, timeout=timing.seconds("notify_seconds")).read()
             sent = True
         except Exception:
             sent = False

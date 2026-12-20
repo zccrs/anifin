@@ -1,4 +1,5 @@
 """单部作品元数据刷新（Bangumi）：重写 tvshow.nfo + 更新海报"""
+import timing
 import os, re, time, urllib.request
 from xml.sax.saxutils import escape
 
@@ -50,7 +51,7 @@ def _grab(url, dst):
     for i in range(3):
         try:
             b = urllib.request.urlopen(
-                urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=25).read()
+                urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=timing.seconds("search_seconds")).read()
             if len(b) > 800:
                 open(dst, "wb").write(b)
                 return True

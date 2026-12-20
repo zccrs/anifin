@@ -7,10 +7,18 @@ import xml.etree.ElementTree as ET
 _CACHE = {"ts": 0, "data": None, "dir": "", "stale": False}
 _SCAN = {"on": False, "t0": 0}
 _LOCK = threading.Lock()
+_GENERATION = 0
 # 不再按时间自动重扫本地库（太折腾 FUSE）：缓存常驻，只有事件（写完 strm / 手动刷新 /
 # 首次无缓存）才失效重扫
 def invalidate():
-    _CACHE.update(ts=0, data=None, stale=True)
+    global _GENERATION
+    with _LOCK:
+        _GENERATION += 1
+        _CACHE.update(ts=0, data=None, stale=True)
+        try:
+            os.unlink(_cache_file(""))
+        except OSError:
+            pass
 CACHE_NAME = ".chaseanime_library_cache.json"
 
 
@@ -270,19 +278,23 @@ def _canonicalize_ids(works):
     return works
 
 
-def _worker(meta_dir):
+def _worker(meta_dir, generation):
     try:
         works = _canonicalize_ids(_scan_all(meta_dir))
-        _CACHE.update(ts=time.time(), data=works, dir=meta_dir, stale=False)
-        try:
-            json.dump({"ts": _CACHE["ts"], "works": works},
-                      open(_cache_file(meta_dir), "w", encoding="utf-8"), ensure_ascii=False)
-        except Exception:
-            pass
+        with _LOCK:
+            if generation != _GENERATION or _CACHE.get("dir") != meta_dir:
+                return
+            _CACHE.update(ts=time.time(), data=works, dir=meta_dir, stale=False)
+            try:
+                with open(_cache_file(meta_dir), "w", encoding="utf-8") as out:
+                    json.dump({"ts": _CACHE["ts"], "works": works}, out, ensure_ascii=False)
+            except OSError:
+                pass
     except Exception:
         pass
     finally:
-        _SCAN["on"] = False
+        with _LOCK:
+            _SCAN["on"] = False
 
 
 def ensure(meta_dir, force=False):
@@ -303,7 +315,7 @@ def ensure(meta_dir, force=False):
     with _LOCK:
         if not _SCAN["on"]:
             _SCAN.update(on=True, t0=now)
-            threading.Thread(target=_worker, args=(meta_dir,), daemon=True).start()
+            threading.Thread(target=_worker, args=(meta_dir, _GENERATION), daemon=True).start()
     return (_CACHE["data"] or []), True
 
 

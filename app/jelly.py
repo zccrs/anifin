@@ -1,8 +1,9 @@
 """Jellyfin 极简客户端：连通性测试 / 全库刷新 / 按名刷新"""
+import timing
 import json, os, time, urllib.error, urllib.parse, urllib.request
 
 
-def _req(url, token, method="GET", body=None, timeout=40):
+def _req(url, token, method="GET", body=None, timeout=None):
     # Jellyfin 12.x 只认 Authorization: MediaBrowser Token=...（X-Emby-Token 会 401）
     hdr = {"Authorization": 'MediaBrowser Token="%s"' % token,
            "X-Emby-Token": token, "Accept": "application/json"}
@@ -11,7 +12,7 @@ def _req(url, token, method="GET", body=None, timeout=40):
         hdr["Content-Type"] = "application/json"
         data = json.dumps(body).encode()
     rq = urllib.request.Request(url, data=data, headers=hdr, method=method)
-    with urllib.request.urlopen(rq, timeout=timeout) as r:
+    with urllib.request.urlopen(rq, timeout=timeout or timing.seconds("cloud_seconds")) as r:
         raw = r.read()
         return r.status, (json.loads(raw) if raw[:1] in (b"{", b"[") else raw.decode("utf-8", "replace"))
 
@@ -166,7 +167,7 @@ def public_info(url):
     base = url.rstrip("/")
     rq = urllib.request.Request(base + "/System/Info/Public",
                                 headers={"Accept": "application/json"})
-    return json.loads(urllib.request.urlopen(rq, timeout=15).read() or b"{}")
+    return json.loads(urllib.request.urlopen(rq, timeout=timing.seconds("network_seconds")).read() or b"{}")
 
 
 def _post(url, body=None):
@@ -174,7 +175,7 @@ def _post(url, body=None):
     rq = urllib.request.Request(url, data=data, method="POST",
                                 headers={"Content-Type": "application/json",
                                          "Accept": "application/json"})
-    with urllib.request.urlopen(rq, timeout=30) as r:
+    with urllib.request.urlopen(rq, timeout=timing.seconds("network_seconds")) as r:
         raw = r.read()
         return r.status, (json.loads(raw) if raw[:1] in (b"{", b"[") else raw)
 
@@ -190,7 +191,7 @@ def setup_wizard(url, ui_culture="zh-CN", country="CN", language="zh",
     rq = urllib.request.Request(base + "/Startup/User", headers={"Accept": "application/json"})
     for attempt in range(60):
         try:
-            with urllib.request.urlopen(rq, timeout=30) as response:
+            with urllib.request.urlopen(rq, timeout=timing.seconds("network_seconds")) as response:
                 response.read()
             break
         except _ue.HTTPError as e:
@@ -354,7 +355,7 @@ def authenticate(url, username, password):
                     data=_j.dumps({"Username": username, "Pw": password}).encode(),
                     headers=hdr, method="POST")
     try:
-        with _u.urlopen(rq, timeout=15) as r:
+        with _u.urlopen(rq, timeout=timing.seconds("network_seconds")) as r:
             d = _j.loads(r.read())
             return {"ok": True, "token": d.get("AccessToken"), "userId": (d.get("User") or {}).get("Id")}
     except Exception as e:                          # noqa: BLE001

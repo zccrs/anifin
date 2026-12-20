@@ -1,4 +1,5 @@
 """懒猫网盘与下载器。只通过平台委托入口访问当前用户的下载器。"""
+import timing
 import http.client
 import json
 import mimetypes
@@ -60,7 +61,7 @@ def ticket(uid):
 def rpc(auth, method, params):
     if not auth:
         raise ValueError("未获得懒猫下载器访问授权，请重新打开 Anifin 并检查应用间访问权限")
-    conn = http.client.HTTPConnection(HOST, timeout=12)
+    conn = http.client.HTTPConnection(HOST, timeout=timing.seconds("network_seconds"))
     try:
         conn.request("POST", "/api/mcp", json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
                      {"X-HC-USER-TICKET": auth, "Content-Type": "application/json",

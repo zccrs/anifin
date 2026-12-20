@@ -1,4 +1,5 @@
 """可选的本地下载停滞回退。每个挂载只尝试一次，限定到任务独享的云端目录。"""
+import timing
 import os
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ from urllib.parse import urlsplit
 import lazy_drive as drive
 import proxy
 import v115
+import video_store
 
 
 def accounts(cfg):
@@ -63,7 +65,7 @@ def _fetch(cookies, item, target, tid, task=None):
     response, _ = proxy.open_stream(cookies, str(item.get("pc") or item["fid"]))
     with response, dst.open("xb") as out:
         try:
-            deadline = time.monotonic() + 3600
+            deadline = time.monotonic() + timing.seconds("transfer_seconds")
             while True:
                 chunk = response.read(1024 * 1024)
                 if not chunk:
@@ -137,7 +139,7 @@ def attempt(cfg, task, result, now=None):
                              cloud_hash=r.get("info_hash") or task.get("hash") or "")
                 task["accel_message"] = label + " 离线下载中"
                 return []
-            rows = client.clouddownload_task_list({"page":1, "page_size":100}).get("tasks") or []
+            rows = video_store.offline_rows(client)
             row = next((r for r in rows if
                         (state["cloud_hash"] and str(r.get("info_hash") or "").lower() == state["cloud_hash"].lower())
                         or r.get("url") == source or str(r.get("wp_path_id")) == state["cid"]), {})

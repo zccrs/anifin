@@ -1,4 +1,5 @@
 """Bangumi（api.bgm.tv）：搜索 / 章节列表 / 今日放送"""
+import timing
 import json, os, urllib.request
 
 BASE = "https://api.bgm.tv"
@@ -15,7 +16,7 @@ def _proxy_handler():
 _OPENER = urllib.request.build_opener(_proxy_handler())
 
 
-def _req(path, data=None, method="GET", timeout=30):
+def _req(path, data=None, method="GET", timeout=None):
     hdr = {"User-Agent": UA, "Accept": "application/json"}
     import config as C
     token = ((C.load().get("bangumi") or {}).get("token") or "").strip()
@@ -25,7 +26,7 @@ def _req(path, data=None, method="GET", timeout=30):
         hdr["Content-Type"] = "application/json"
         data = json.dumps(data).encode()
     rq = urllib.request.Request(BASE + path, data=data, headers=hdr, method=method)
-    with _OPENER.open(rq, timeout=timeout) as r:
+    with _OPENER.open(rq, timeout=timeout or timing.seconds("network_seconds")) as r:
         return json.loads(r.read())
 
 

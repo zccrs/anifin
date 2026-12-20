@@ -1,4 +1,5 @@
 """追番下载引擎：找源（蜜柑 / Nyaa）→ 懒猫下载器或 115 离线下载 → 生成 strm → 刷 Jellyfin"""
+import timing
 import base64, hashlib, json, os, re, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -22,7 +23,7 @@ def _log(msg):
     print(line, flush=True)
 
 
-def _get(url, timeout=30, headers=None, retries=3):
+def _get(url, timeout=None, headers=None, retries=3):
     """带重试：蜜柑/nyaa 偶发 SSL EOF / 连接重置，不重试会误判“没找到发布源”"""
     h = {"User-Agent": UA, "Accept": "*/*"}
     if headers:
@@ -31,7 +32,7 @@ def _get(url, timeout=30, headers=None, retries=3):
     for i in range(retries):
         try:
             rq = urllib.request.Request(url, headers=h)
-            return urllib.request.urlopen(rq, timeout=timeout).read()
+            return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("network_seconds")).read()
         except Exception as e:                      # noqa: BLE001
             last = e
             time.sleep(1.2 * (i + 1))
@@ -253,7 +254,7 @@ def mikan_search(name, log=_log, base_url="https://mikanime.tv"):
     base = (base_url or "https://mikanime.tv").rstrip("/")
     url = base + "/RSS/Search?searchstr=" + urllib.parse.quote(name)
     try:
-        return _rss_items(_get(url, timeout=25))
+        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
     except Exception as e:                          # noqa: BLE001
         log(f"蜜柑搜索失败 {name}: {str(e)[:60]}")
         return []
@@ -263,7 +264,7 @@ def nyaa_search(name, log=_log, base_url="https://nyaa.si"):
     base = (base_url or "https://nyaa.si").rstrip("/")
     url = base + "/?page=rss&q=" + urllib.parse.quote(name) + "&c=1_2"
     try:
-        return _rss_items(_get(url, timeout=25))
+        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
     except Exception as e:                          # noqa: BLE001
         log(f"Nyaa 搜索失败 {name}: {str(e)[:60]}")
         return []
@@ -273,7 +274,7 @@ def dmhy_search(name, log=_log, base_url="https://www.dmhy.org"):
     base = (base_url or "https://www.dmhy.org").rstrip("/")
     url = base + "/topics/rss/rss.xml?keyword=" + urllib.parse.quote(name)
     try:
-        return _rss_items(_get(url, timeout=25))
+        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
     except Exception as e:                          # noqa: BLE001
         log(f"动漫花园搜索失败 {name}: {str(e)[:60]}")
         return []
@@ -283,7 +284,7 @@ def acg_rip_search(name, log=_log, base_url="https://acg.rip"):
     base = (base_url or "https://acg.rip").rstrip("/")
     url = base + "/.xml?term=" + urllib.parse.quote(name)
     try:
-        return _rss_items(_get(url, timeout=25))
+        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
     except Exception as e:                          # noqa: BLE001
         log(f"ACG.RIP 搜索失败 {name}: {str(e)[:60]}")
         return []
@@ -300,7 +301,7 @@ def rss_search(name, url_tpl, log=_log, label="自定义 RSS"):
     else:
         url = tpl + ("&" if "?" in tpl else "?") + "q=" + q
     try:
-        return _rss_items(_get(url, timeout=25))
+        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
     except Exception as e:                          # noqa: BLE001
         log(f"{label} 搜索失败 {name}: {str(e)[:60]}")
         return []
@@ -367,8 +368,8 @@ def collect_sources(cfg, name, chans, log=_log):
 
 # ---------------- 115 离线 ----------------
 def _client(cookies):
-    from p115client import P115Client
-    return P115Client(cookies)
+    import v115
+    return v115.client(cookies)
 
 
 def _magnet(infohash, name):
@@ -382,7 +383,7 @@ def _resolve_infohash(item):
         return item["infohash"]
     if item.get("torrent"):
         try:
-            raw = _get(item["torrent"], timeout=25)
+            raw = _get(item["torrent"], timeout=timing.seconds("search_seconds"))
             return infohash_of_torrent(raw)
         except Exception:
             return ""
@@ -716,7 +717,7 @@ def add_video_download(cfg, args, log=_log):
     return {"ok": True, "task": tk, "work": wid, "rel": rel, "library": lib, "infohash": ih}
 
 
-def run(cfg, log=_log, jf_refresh=None, force=False):
+def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
     """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线
     force=False 时按每个追番自己的 interval_minutes 判定是否到期（到期才查）"""
     if STATE["running"]:
@@ -743,7 +744,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
         for task in cloud_tasks:
             try:
                 items = video_store.completed(cfg, task)
+                task.pop("error", None)
                 work = library.get(meta_dir, task.get("work"))
+                if not work and task.get("rel"):
+                    root = os.path.join(meta_dir, task["rel"])
+                    work = library._scan_work(root, task["rel"], episode_detail=True)
+                    if work:
+                        work["library"] = task.get("library", "")
                 if items and work:
                     mid = task["cloud_destination"]["mount_id"]
                     for item in items:
@@ -753,7 +760,16 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
                             raise ValueError("无法生成播放地址")
                     result["done"] += 1
                     _record(dict(task, status="done", strm=dst))
+                    try:
+                        import notify
+                        notify.push("网盘下载完成", task["title"], kind="download")
+                    except Exception:
+                        pass
                     continue
+            except video_store.CloudTaskFailed as exc:
+                result["failed"] += 1
+                _record(dict(task, status="failed", error=str(exc)))
+                continue
             except Exception as exc:
                 task["error"] = str(exc)[:120]
             cloud_pending.append(task)
@@ -860,7 +876,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False):
         # ---- 2) 找缺集 ----
         now = int(time.time())
         gdef = int(((cfg.get("engine") or {}).get("interval_minutes") or 120))
-        for f in cfg.get("follow") or []:
+        for f in (cfg.get("follow") or []) if follow_check else []:
             wid = str(f.get("id") or "")
             name = f.get("name") or ""
             if not wid or not name:

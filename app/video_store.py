@@ -102,6 +102,24 @@ def quark_url(cfg, fid):
     return url, token, device
 
 
+class CloudTaskFailed(ValueError):
+    """115 已明确报告任务失败。"""
+
+
+def offline_rows(client, page_size=100):
+    rows = []
+    for page in range(1, 101):
+        response = client.clouddownload_task_list({"page": page, "page_size": page_size})
+        batch = response.get("tasks") or []
+        if not batch:
+            break
+        rows.extend(batch)
+        pages = int(response.get("page_count") or 0)
+        if (pages and page >= pages) or (not pages and len(batch) < page_size):
+            break
+    return rows
+
+
 def submit(cfg, dest, url):
     client = v115.client(cookies(cfg, dest["mount_id"]))
     import secrets
@@ -109,20 +127,27 @@ def submit(cfg, dest, url):
     cid = str(made.get("cid") or "")
     if not made.get("state") or not cid.isdigit() or cid == "0":
         raise ValueError("无法创建任务目录")
-    r = client.clouddownload_task_add_url({"url":url, "wp_path_id":cid})
-    if not r.get("state"):
-        raise ValueError("115 未接受离线任务")
+    try:
+        r = client.clouddownload_task_add_url({"url":url, "wp_path_id":cid})
+        if not r.get("state"):
+            raise ValueError("115 未接受离线任务")
+    except Exception:
+        try:
+            client.fs_delete(cid)
+        except Exception:
+            pass
+        raise
     return {"cloud_destination":dict(dest, task_cid=cid), "cloud_hash":r.get("info_hash") or ""}
 
 
 def completed(cfg, task):
     dest = task["cloud_destination"]
     client = v115.client(cookies(cfg, dest["mount_id"]))
-    rows = client.clouddownload_task_list({"page":1,"page_size":100}).get("tasks") or []
+    rows = offline_rows(client)
     row = next((r for r in rows if str(r.get("wp_path_id")) == dest["task_cid"] and
                 (not task.get("cloud_hash") or r.get("info_hash") == task["cloud_hash"])), None)
     if row and str(row.get("status")) == "-1":
-        raise ValueError("115 离线任务失败")
+        raise CloudTaskFailed("115 离线任务失败")
     if not row or str(row.get("status")) != "2":
         return None
     from acceleration import _files

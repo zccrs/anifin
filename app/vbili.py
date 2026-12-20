@@ -2,6 +2,7 @@
 - generate → {url, qrcode_key}
 - poll    → code 86101 待扫 / 86090 已扫待确认 / 0 成功（Set-Cookie 含 SESSDATA 等）
 """
+import timing
 import base64, io, json, urllib.parse, urllib.request, http.cookiejar
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -17,7 +18,7 @@ def _json(url, cookies=None):
     if cookies:
         h["Cookie"] = cookies
     rq = urllib.request.Request(url, headers=h)
-    return json.loads(urllib.request.urlopen(rq, timeout=30).read() or b"{}")
+    return json.loads(urllib.request.urlopen(rq, timeout=timing.seconds("network_seconds")).read() or b"{}")
 
 
 def qr_start():
@@ -41,7 +42,7 @@ def qr_poll(qrcode_key):
     jar = http.cookiejar.CookieJar()
     op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     rq = urllib.request.Request(POLL.format(k=urllib.parse.quote(qrcode_key)), headers=HDR)
-    d = json.loads(op.open(rq, timeout=30).read() or b"{}")
+    d = json.loads(op.open(rq, timeout=timing.seconds("network_seconds")).read() or b"{}")
     data = d.get("data") or {}
     code = data.get("code")
     if code == 0:

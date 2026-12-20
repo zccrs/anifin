@@ -4,6 +4,7 @@
 - 列目录  ：GET /file?method=list&parent_fid=...
 - 直链    ：GET /file?method=download&fid=...
 """
+import timing
 import base64, hashlib, io, json, time, urllib.error, urllib.parse, urllib.request, uuid
 
 API = "https://open-api-drive.quark.cn"
@@ -49,7 +50,7 @@ def _req(path, method="GET", params=None, body=None, token="", device_id=""):
         hdr["Content-Type"] = "application/json"
     rq = urllib.request.Request(url, data=data, headers=hdr, method=method)
     try:
-        raw = urllib.request.urlopen(rq, timeout=40).read()
+        raw = urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read()
     except urllib.error.HTTPError as e:
         body = ""
         try:
@@ -99,7 +100,7 @@ def qr_poll(query_token, device_id):
         "Accept": "application/json, text/plain, */*", "User-Agent": UA,
         "x-pan-tm": tm, "x-pan-token": sig, "x-pan-client-id": CLIENT_ID})
     try:
-        d = json.loads(urllib.request.urlopen(rq, timeout=40).read() or b"{}")
+        d = json.loads(urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
             d = json.loads(e.read() or b"{}")
@@ -120,7 +121,7 @@ def qr_poll(query_token, device_id):
     rq = urllib.request.Request(CODE_API + "/token", data=json.dumps(body).encode(),
                                headers={"Content-Type": "application/json", "User-Agent": UA},
                                method="POST")
-    t = json.loads(urllib.request.urlopen(rq, timeout=40).read() or b"{}")
+    t = json.loads(urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read() or b"{}")
     if t.get("code") != 200:
         return {"state": 0, "msg": (t.get("message") or "换 token 失败")[:120]}
     dd = t.get("data") or {}
@@ -136,7 +137,7 @@ def refresh_token(rt, device_id):
     rq = urllib.request.Request(CODE_API + "/token", data=json.dumps(body).encode(),
                                headers={"Content-Type": "application/json", "User-Agent": UA},
                                method="POST")
-    t = json.loads(urllib.request.urlopen(rq, timeout=40).read() or b"{}")
+    t = json.loads(urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read() or b"{}")
     if t.get("code") != 200:
         raise RuntimeError(t.get("message") or "刷新 token 失败")
     dd = t.get("data") or {}
@@ -187,7 +188,7 @@ def _off_call(path, body=None, token=None, method="POST"):
     rq = urllib.request.Request(OFF_API + path + "?req_id=" + rid, data=data,
                                 headers=hdr, method=method)
     try:
-        raw = urllib.request.urlopen(rq, timeout=40).read()
+        raw = urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read()
     except urllib.error.HTTPError as e:
         raw = e.read()
     d = json.loads(raw or b"{}")

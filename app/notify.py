@@ -1,13 +1,14 @@
 """新集下载完成通知：站内通知列表（config.notifications）+ 可选 Webhook / Bark / Telegram 推送"""
+import timing
 import json, time, urllib.parse, urllib.request
 
 import config as C
 
 
-def _post_json(url, payload, timeout=8):
+def _post_json(url, payload, timeout=None):
     rq = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode(),
                                 headers={"Content-Type": "application/json"}, method="POST")
-    return urllib.request.urlopen(rq, timeout=timeout).read()
+    return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("notify_seconds")).read()
 
 
 def _send_one(kind_, cfg_, title, body, payload):
@@ -27,7 +28,7 @@ def _send_one(kind_, cfg_, title, body, payload):
             else:
                 u = "%s/%s/%s?group=Anifin" % (base, urllib.parse.quote(title, safe=""),
                                               urllib.parse.quote(body or title, safe=""))
-                urllib.request.urlopen(u, timeout=8).read()
+                urllib.request.urlopen(u, timeout=timing.seconds("notify_seconds")).read()
             return True
         if kind_ == "telegram":
             tok = (cfg_.get("token") or "").strip()
@@ -66,7 +67,7 @@ def _send_external(nt, title, body, kind):
             else:
                 u = "%s/%s/%s?group=Anifin" % (base, urllib.parse.quote(title, safe=""),
                                               urllib.parse.quote(body or title, safe=""))
-                urllib.request.urlopen(u, timeout=8).read()
+                urllib.request.urlopen(u, timeout=timing.seconds("notify_seconds")).read()
             results["bark"] = True
         except Exception as e:            # noqa: BLE001
             results["bark"] = str(e)[:120]

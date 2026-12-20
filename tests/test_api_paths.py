@@ -59,6 +59,14 @@ class ApiPathsTest(unittest.TestCase):
         self.assertFalse(self.call("/api/fs?path=/etc")["ok"])
         self.assertFalse(self.call("/api/video-target", {"mode": "local"})["ok"])
 
+    def test_timing_settings_validation(self):
+        r=self.call("/api/config", {"timing":{"network_seconds":45},
+                     "engine":{"schedule_mode":"daily","daily_time":"22:45","timezone":"Asia/Shanghai"}})
+        self.assertTrue(r["ok"])
+        self.assertEqual(self.call("/api/state")["config"]["timing"]["network_seconds"],45)
+        self.assertFalse(self.call("/api/config", {"timing":{"network_seconds":0}})["ok"])
+        self.assertFalse(self.call("/api/config", {"engine":{"daily_time":"25:00"}})["ok"])
+
     def test_mount_lifecycle(self):
         r = self.call("/api/mount/add", {"type": "115", "name": "测试", "cookies": "test"})
         self.assertTrue(r["ok"])

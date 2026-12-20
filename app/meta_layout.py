@@ -6,6 +6,7 @@
 - <meta_dir>（默认 /data/user_meta）  用户元数据：追番复制过来的元数据、小龙猫放的作品、以及下载后的 strm
   三级目录统一为 动漫 / 电视剧 / 电影
 """
+import timing
 import hashlib
 import os
 import shutil
@@ -78,7 +79,7 @@ def sync_builtin_root(log=None):
     src = _image_builtin()
     if not src or not os.path.isdir(src):
         # 代码镜像默认不内嵌元数据：由 LPK 中的 meta 服务从镜像仓库拉取元数据镜像并写入共享卷
-        timeout = float(os.environ.get("CHASEANIME_EXTERNAL_META_TIMEOUT", "600") or 600)
+        timeout = float(os.environ.get("CHASEANIME_EXTERNAL_META_TIMEOUT") or timing.seconds("startup_seconds"))
         return _wait_external_builtin(log, timeout)
     want = _catalog_hash(src)
     if not want:

@@ -1,13 +1,14 @@
 """TMDB / OMDb 客户端（需要用户填免费 key）"""
+import timing
 import json, urllib.parse, urllib.request
 
 TMDB = "https://api.themoviedb.org/3"
 
 
-def _get(url, timeout=25):
+def _get(url, timeout=None):
     rq = urllib.request.Request(url, headers={"Accept": "application/json",
                                               "User-Agent": "ChaseAnime/1.0"})
-    return json.loads(urllib.request.urlopen(rq, timeout=timeout).read() or b"{}")
+    return json.loads(urllib.request.urlopen(rq, timeout=timeout or timing.seconds("search_seconds")).read() or b"{}")
 
 
 def tmdb_detail(api_key, kind, tid, lang="zh-CN"):

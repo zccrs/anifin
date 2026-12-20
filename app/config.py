@@ -2,6 +2,7 @@
 import json, os, threading
 
 import source_sites
+import timing
 
 CFG_PATH = os.environ.get("CHASEANIME_CFG", "/data/config.json")
 _lock = threading.Lock()
@@ -40,7 +41,9 @@ DEFAULTS = {
     "follow": [],                       # [{id, name, channels:[...]}]
     "tasks": [],                        # 离线下载中/待收尾任务
     "history": [],                      # 下载历史（完成/失败）
-    "engine": {"enabled": True, "interval_minutes": 120},
+    "engine": {"enabled": True, "interval_minutes": 120, "schedule_mode": "interval",
+               "daily_time": "09:00", "timezone": "Asia/Shanghai", "last_daily": ""},
+    "timing": dict(timing.DEFAULTS),
     "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": "", "channels": []},
     "ignored_builtin": [],          # 用户隐藏的内置番剧 id（不改包内文件）
     "notifications": [],
