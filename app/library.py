@@ -120,6 +120,116 @@ def work_quarters(work):
     return sorted(qs, key=_quarter_sort_key)
 
 
+
+_CN_SEASON = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
+
+
+def season_numbers(work):
+    return sorted({int(s.get("season") or 1) for s in (work or {}).get("seasons") or []
+                   if isinstance(s, dict) and s.get("episodes") is not None} or [])
+
+
+def season_title(work, sn):
+    """多季合并作品的季度展示标题：冰之城墙 -> 冰之城墙 第二季。"""
+    work = work or {}
+    base = str(work.get("title") or work.get("name") or "").strip()
+    nums = season_numbers(work)
+    sn = int(sn or 1)
+    if len(nums) > 1 and not re.search(r"第\s*[一二三四五六七八九十\d]+\s*[季部期]|season\s*\d+|\bS\d+\b", base, re.I):
+        cn = _CN_SEASON.get(sn, str(sn))
+        return f"{base} 第{cn}季"
+    return base
+
+
+def season_overview(work, sn):
+    """单季简介：优先季级 overview/plot，其次首集简介，最后回退作品总简介。"""
+    work = work or {}
+    sn = int(sn or 1)
+    seasons = [x for x in (work.get("seasons") or []) if isinstance(x, dict)]
+    obj = next((x for x in seasons if int(x.get("season") or 1) == sn), None)
+    if obj:
+        for k in ("overview", "plot", "summary"):
+            v = str(obj.get(k) or "").strip()
+            if v:
+                return v
+        for e in obj.get("episodes") or []:
+            if isinstance(e, dict):
+                v = str(e.get("plot") or e.get("overview") or "").strip()
+                if v:
+                    return v
+    nums = season_numbers(work)
+    if len(nums) <= 1:
+        return str(work.get("plot") or "")
+    return ""
+
+
+def season_quarters(work, sn):
+    sn = int(sn or 1)
+    qs = set()
+    for s in (work or {}).get("seasons") or []:
+        if not isinstance(s, dict) or int(s.get("season") or 1) != sn:
+            continue
+        for e in s.get("episodes") or []:
+            if isinstance(e, dict):
+                q = quarter_of_date(e.get("aired"))
+                if q:
+                    qs.add(q)
+    return sorted(qs, key=_quarter_sort_key)
+
+
+def work_quarter_seasons(work):
+    """季度 -> 对应的季号（同季取该季度内集数最多的季号）。"""
+    counts = {}
+    for s in (work or {}).get("seasons") or []:
+        if not isinstance(s, dict):
+            continue
+        sn = int(s.get("season") or 1)
+        for e in s.get("episodes") or []:
+            if not isinstance(e, dict):
+                continue
+            q = quarter_of_date(e.get("aired"))
+            if not q:
+                continue
+            bucket = counts.setdefault(q, {})
+            bucket[sn] = bucket.get(sn, 0) + 1
+    out = {q: max(b, key=b.get) for q, b in counts.items() if b}
+    # 无分集日期时，按 quarters 归属到对应季（多季按顺序兜底）
+    nums = season_numbers(work)
+    for q in work_quarters(work):
+        if q in out or not nums:
+            continue
+        for sn in nums:
+            if q in season_quarters(work, sn):
+                out[q] = sn
+                break
+        if q not in out:
+            out[q] = nums[0]
+    return out
+
+
+def season_meta(work):
+    out = []
+    for sn in season_numbers(work):
+        obj = next((s for s in (work.get("seasons") or [])
+                    if isinstance(s, dict) and int(s.get("season") or 1) == sn), {})
+        eps = obj.get("episodes") or []
+        out.append({
+            "season": sn,
+            "title": season_title(work, sn),
+            "overview": season_overview(work, sn)[:600],
+            "episodes": len(eps),
+            "quarters": season_quarters(work, sn),
+        })
+    return out
+
+
+def attach_season_meta(work):
+    if isinstance(work, dict):
+        work["season_meta"] = season_meta(work)
+        work["season_by_quarter"] = work_quarter_seasons(work)
+    return work
+
+
 def work_weekdays(work):
     """作品在各播出季度内最常见的播出星期（0=周一 … 6=周日；无日期不返回该季度）。"""
     counts = {}
@@ -527,6 +637,7 @@ def _enrich_work(w):
             out["seasons"] = _merge_episodes(out.get("seasons"), c.get("seasons"))
             out["episodes"] = sum(len(s.get("episodes") or []) for s in out["seasons"])
     out["quarters"] = work_quarters(out)
+    attach_season_meta(out)
     try:
         import translations as _TR
         out = _TR.apply_work(out)
@@ -566,6 +677,7 @@ def merged(meta_dir, force=False):
         except Exception:
             pass
         c["quarters"] = work_quarters(c)
+        attach_season_meta(c)
         c["local"] = False
         c.setdefault("updated", 0)
         out.append(c)

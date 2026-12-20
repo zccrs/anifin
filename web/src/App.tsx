@@ -104,6 +104,18 @@ function quarterForDate(d: Date = new Date()): string {
   const season = m <= 3 ? '冬季番' : m <= 6 ? '春季番' : m <= 9 ? '夏季番' : '秋季番'
   return `${y}年-${season}`
 }
+function seasonForQuarter(w: Any, q: string | null): number | null {
+  if (!w || !q) return null
+  const m = w.season_by_quarter
+  if (m && m[q] != null) return Number(m[q])
+  const meta = Array.isArray(w.season_meta) ? w.season_meta : []
+  if (meta.length === 1) return Number(meta[0].season)
+  return null
+}
+function seasonMetaOf(w: Any, sn: number | null): Any | null {
+  if (!w || sn == null || !Array.isArray(w.season_meta)) return null
+  return w.season_meta.find((x: Any) => Number(x.season) === Number(sn)) || null
+}
 function qkey(q: string): number {
   const m = /(\d{4})年-(冬季番|春季番|夏季番|秋季番)/.exec(q || '')
   if (!m) return 0
@@ -285,6 +297,7 @@ export default function App() {
   const [about, setAbout] = useState<Any>(null)
   const [sortBy, setSortBy] = useState<string>(() => localStorage.getItem('anifin_home_sort') || 'updated')
   const [followTimeline, setFollowTimeline] = useState<Any>(null)
+  const [detailSeason, setDetailSeason] = useState<number | null>(null)
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
@@ -537,11 +550,16 @@ export default function App() {
   const scanSegments = () => post('/api/jellyfin/segments/scan', {}).then((r) =>
     showBanner(r.ok ? '已触发媒体库片头片尾扫描' : '失败：' + (r.error || '')))
 
-  const openDetail = async (id: string) => {
+  const openDetail = async (id: string, season?: number | null) => {
     setPage('detail'); setCur(null)
+    setDetailSeason(season == null ? null : Number(season))
     const d = await api('/api/work?id=' + encodeURIComponent(id))
     if (d && d.ok) {
       setCur(d.work)
+      if (season == null) {
+        const sq = seasonForQuarter(d.work, quarter)
+        if (sq != null) setDetailSeason(sq)
+      }
       if (d.work.library === '动漫' && (!(d.work.actors || []).length || (d.work.actors || []).some((a: Any) => !a.image))) {
         setCastStatus({ id, state: 'loading' })
         api('/api/work/cast?id=' + encodeURIComponent(id)).then(r => {
@@ -741,19 +759,38 @@ export default function App() {
       items: arr.filter((x) => (x.weekday == null ? 7 : x.weekday) === idx),
     })).filter((g) => g.items.length)
   }, [homeIsCurrent, list, quarter])
-  const renderWorkCard = (w: Any) => (
-    <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id) }}>
+  const titleForQuarter = (w: Any): string => {
+    const sm = seasonMetaOf(w, seasonForQuarter(w, quarter))
+    return (sm && sm.title) || (w && w.title) || ''
+  }
+  const curSeasonList: Any[] = (cur && Array.isArray(cur.seasons)) ? cur.seasons : []
+  const detailSn = detailSeason != null ? Number(detailSeason)
+    : (curSeasonList.length ? Number(curSeasonList[0].season || 1) : null)
+  const detailSeasonObj = curSeasonList.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonList[0] || null
+  const detailMeta = seasonMetaOf(cur, detailSn)
+  const detailTitle = (detailMeta && detailMeta.title) || (cur && cur.title) || ''
+  const detailPlot = (detailMeta && detailMeta.overview) || (cur && cur.plot) || ''
+  const detailEpCount = detailSeasonObj
+    ? ((detailSeasonObj.episodes || detailSeasonObj.eps || []) as Any[]).length
+    : (cur && cur.episodes) || 0
+  const renderWorkCard = (w: Any) => {
+    const sqSn = seasonForQuarter(w, quarter)
+    const sqMeta = seasonMetaOf(w, sqSn)
+    const cardTitle = (sqMeta && sqMeta.title) || w.title
+    const cardEps = sqMeta && sqMeta.episodes ? sqMeta.episodes : w.episodes
+    return (
+    <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id, sqSn) }}>
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
-        {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+        {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(cardTitle || '?').slice(0, 1)}</div>}
       </div>
       <div className="px-2 py-1.5">
-        <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
+        <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{cardTitle}</div>
         <div className="truncate text-xs tabular-nums text-[color:var(--text-3)]">
-          {w.year}{(parseInt(w.episodes, 10) || 0) > 0 ? ' · ' + w.episodes + ' 集' : ''}{parseFloat(w.rating) > 0 ? ' · ★ ' + w.rating : ''}
+          {w.year}{(parseInt(cardEps, 10) || 0) > 0 ? ' · ' + cardEps + ' 集' : ''}{parseFloat(w.rating) > 0 ? ' · ★ ' + w.rating : ''}
         </div>
       </div>
     </Panel>
-  )
+  ) }
 
   return (
     <div
@@ -929,12 +966,12 @@ export default function App() {
                     <div
                       key={h.id + '-' + i}
                       className="relative h-full w-full shrink-0 cursor-pointer"
-                      onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } openDetail(h.id) }}
+                      onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } openDetail(h.id, seasonForQuarter(h, quarter)) }}
                     >
                       <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
                       <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                       <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-2 px-4 text-center">
-                        <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{h.title}</h1>
+                        <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{titleForQuarter(h)}</h1>
                         <div className="flex items-center gap-2">
                           {parseFloat(h.rating) > 0 && <span className="text-xs font-medium tabular-nums text-white/90">{'★ ' + h.rating}</span>}
                           <span className="text-xs text-white/90 drop-shadow">{h.year}</span>
@@ -990,16 +1027,16 @@ export default function App() {
             <div className="flex min-w-0 flex-col gap-3">
               <Panel className="p-4">
                 <CorrectionTarget label="作品标题与评分" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
-                  <h1 className="pr-10 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{cur.title}</h1>
+                  <h1 className="pr-10 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{detailTitle}</h1>
                 </CorrectionTarget>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
                   {cur.year && <span>{cur.year}</span>}
                   {parseFloat(cur.rating) > 0 && <span className="text-xs font-medium tabular-nums">{'★ ' + cur.rating}</span>}
-                  {cur.episodes ? <span>{cur.episodes} 集</span> : null}
+                  {detailEpCount ? <span>{detailEpCount} 集</span> : null}
                   {(cur.genres || []).length ? <span>{(cur.genres || []).join(' / ')}</span> : null}
                 </div>
                 <CorrectionTarget className="mt-3" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
-                  <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(cur.plot || '暂无简介').slice(0, 800)}</p>
+                  <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
@@ -1051,10 +1088,30 @@ export default function App() {
                 </Panel>
                 </CorrectionTarget>
               })()}
+              {curSeasonList.length > 1 && (
+                <Panel className="p-4">
+                  <div className="mb-2 text-sm font-semibold">季度切换</div>
+                  <div className="flex flex-wrap gap-2">
+                    {curSeasonList.map((s: Any) => {
+                      const sn = Number(s.season || 1)
+                      const sm = seasonMetaOf(cur, sn) || {}
+                      const qs = ((sm.quarters || []) as string[]).join(' / ').replace(/年-/g, '年 ')
+                      const active = Number(sn) === Number(detailSn)
+                      return (
+                        <button key={sn} onClick={() => { setDetailSeason(sn); setEpOpen('') }}
+                          className={'rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ' + (active ? 'bg-[var(--accent)] text-white' : 'bg-current/[0.08] text-[color:var(--text-2)] hover:bg-current/[0.12]')}>
+                          {sm.title || ('第' + sn + '季')}
+                          {qs ? <span className={'ml-1 font-normal ' + (active ? 'text-white/75' : 'text-[color:var(--text-3)]')}>{qs}</span> : null}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </Panel>
+              )}
               <Panel className="p-4">
                 <div className="mb-2 text-sm font-semibold">剧集</div>
                 <div className="flex flex-col gap-2">
-                  {(cur.seasons || []).flatMap((s: Any) => {
+                  {(detailSeasonObj ? [detailSeasonObj] : []).flatMap((s: Any) => {
                     const eps = s.episodes || (s.eps || []).map((x: Any) => Array.isArray(x) ? ({ ep: x[0], name: x[1] }) : x)
                     return eps.map((e: Any) => {
                       const key = s.season + '-' + e.ep

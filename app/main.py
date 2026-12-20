@@ -624,6 +624,8 @@ class H(BaseHTTPRequestHandler):
                           "poster": w.get("poster_name", ""), "poster_cache": w.get("poster_cache", False),
                           "path": w.get("path", ""), "quarters": w.get("quarters") or library.work_quarters(w),
                           "weekdays": library.work_weekdays(w),
+                          "season_meta": w.get("season_meta") or library.season_meta(w),
+                          "season_by_quarter": w.get("season_by_quarter") or library.work_quarter_seasons(w),
                           "local": w.get("local", True)} for w in works]
                 for _w in light:
                     _apply_poster_cache(_w)
@@ -659,6 +661,7 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": "找不到这个作品"})
                 import copy
                 w = copy.deepcopy(w)
+                library.attach_season_meta(w)
                 try:
                     import download_sources as _DS
                     root = (library._work_root(cfg.get("meta_dir") or "/data/user_meta", w)
