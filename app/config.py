@@ -47,6 +47,7 @@ DEFAULTS = {
                "daily_time": "09:00", "timezone": "Asia/Shanghai", "last_daily": ""},
     "timing": dict(timing.DEFAULTS),
     "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": "", "channels": []},
+    "auto_meta": {"enabled": True, "interval_minutes": 180, "recent_days": 60},  # 自动检查连载番剧元数据
     "ignored_builtin": [],          # 用户隐藏的内置番剧 id（不改包内文件）
     "notifications": [],
 }

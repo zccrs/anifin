@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy, meta_auto
 import quark_offline
 import meta_layout as ML
 import video_store
@@ -502,6 +502,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, **notify.snapshot()})
             if path == "/api/meta/job":
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
+            if path == "/api/meta/auto":
+                return self._send(200, {"ok": True, **meta_auto.snapshot()})
             if path == "/api/quarters":
                 cfg = C.load()
                 meta = cfg.get("meta_dir") or "/data/user_meta"
@@ -2070,6 +2072,7 @@ def initialize_background():
     _LAYOUT_READY.set()
     threading.Thread(target=engine.repair_stream_urls, args=(C.load(),), daemon=True).start()
     threading.Thread(target=engine_loop, daemon=True).start()
+    threading.Thread(target=meta_auto.loop, kwargs={"log": log}, daemon=True).start()
     jelly_autosetup()
     if needs_refresh:
         jf = C.load().get("jellyfin") or {}
