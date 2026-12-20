@@ -1325,12 +1325,33 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 except Exception as exc:
                     log(f"追番 {name}: B站直下探测失败：{str(exc)[:120]}")
                     bili_eps = {}
-                for _bep, _binfo in (bili_eps or {}).items():
+                # 存储是本地下载目录（下载器/Torrent 易死种）时 B站官方可提高优先级；
+                # 存储是网盘离线（115/夸克）时官方仅作找源失败/缺资源备选，UP 主 4K 重制版时长校验通过才作首选。
+                _brole, _btarget, _bkind = _bili_storage_target(cfg)
+                _bili_primary = (_bkind == "local")
+                _remaster = {}
+                if bili_eps:
+                    try:
+                        _durs = {int(k): int(v.get("duration_ms") or 0)
+                                 for k, v in bili_eps.items() if int(k) not in have}
+                        _remaster = vbili.find_remaster_videos(bb["cookies"], name, _durs, log=log)
+                    except Exception as exc:
+                        log(f"追番 {name}: B站4K重制探测失败：{str(exc)[:100]}")
+                if not bili_primary and not _remaster and bili_eps:
+                    log(f"追番 {name}: B站官方源仅作备选（网盘离线优先）")
+                for _bep, _binfo in _remaster.items():
                     if _bep in have:
                         continue
+                    items.append({"title": f"{name} 4K - S01E{int(_bep):02d}", "ep": _bep,
+                                  "direct": True, "bili_ep": _binfo, "score": 20000,
+                                  "remaster": True, "source": "bilibili"})
+                for _bep, _binfo in (bili_eps or {}).items():
+                    if _bep in have or _bep in _remaster:
+                        continue
                     items.append({"title": f"{name} - S01E{int(_bep):02d}", "ep": _bep,
-                                  "direct": True, "bili_ep": _binfo, "score": 10000,
-                                  "source": "bilibili"})
+                                  "direct": True, "bili_ep": _binfo,
+                                  "score": 500 if _bili_primary else -1,
+                                  "remaster": False, "source": "bilibili"})
             if not items:
                 log(f"追番 {name}: 没找到发布源")
                 continue
@@ -1385,11 +1406,15 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                       "bili_dir_parts": parts, "bili_filename": fname})
                     if any(t.get("bili_job") == job_id for t in tasks):
                         continue
-                    tk = {"bili": True, "bili_job": job_id, "bili_ep": it["bili_ep"], "bili_hash": job_id,
+                    _biep = it["bili_ep"]
+                    _surl = (f"https://www.bilibili.com/video/{_biep.get('bvid')}"
+                             if _biep.get("bvid") else
+                             f"https://www.bilibili.com/bangumi/play/ep{_biep.get('ep_id')}")
+                    tk = {"bili": True, "bili_job": job_id, "bili_ep": _biep, "bili_hash": job_id,
                           "title": it.get("title", ""), "work": wid, "rel": work["path"],
                           "library": work.get("library", "动漫"), "season": season, "ep": ep,
                           "layout": {k: work.get(k) for k in ("title", "year", "tmdb", "library")},
-                          "source_url": f"https://www.bilibili.com/bangumi/play/ep{it['bili_ep'].get('ep_id')}",
+                          "source_url": _surl, "bili_remaster": bool(it.get("remaster")),
                           "added": int(time.time())}
                     tk.update(extra)
                     try:
@@ -1400,7 +1425,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         continue
                     tasks.append(tk)
                     result["queued"] += 1
-                    log(f"追番 {name}: 已开始 B站直下 S{season:02d}E{ep:02d}")
+                    _tag = "B站4K重制首选" if it.get("remaster") else ("B站官方源优先" if _bili_primary else "B站官方源备选")
+                    log(f"追番 {name}: 已开始 {_tag} S{season:02d}E{ep:02d}")
                     continue
                 ih = _resolve_infohash(it)
                 if not ih:

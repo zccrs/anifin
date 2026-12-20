@@ -169,6 +169,78 @@ def search_bangumi(cookies, keyword):
     return out
 
 
+def _duration_seconds(value):
+    s = str(value or "").strip()
+    if not s:
+        return 0
+    try:
+        if ":" in s:
+            total = 0
+            for part in s.split(":"):
+                total = total * 60 + int(part or 0)
+            return total
+        return int(float(s))
+    except (TypeError, ValueError):
+        return 0
+
+
+def search_videos(cookies, keyword):
+    """搜索 UGC 视频（用于侦查 UP 主 4K 重制版）。"""
+    d = _get_json(SEARCH + "?" + _signed(
+        {"search_type": "video", "keyword": keyword, "page": 1}, _wbi_key(cookies)), cookies)
+    if d.get("code") not in (0, None):
+        raise RuntimeError(d.get("message") or "B站视频搜索失败")
+    out = []
+    for x in ((d.get("data") or {}).get("result") or []):
+        if not x.get("bvid"):
+            continue
+        out.append({"bvid": str(x.get("bvid")), "title": _clean_title(x.get("title")),
+                    "duration": _duration_seconds(x.get("duration")),
+                    "author": x.get("author") or "", "play": int(x.get("play") or 0),
+                    "desc": _clean_title(x.get("description"))[:200]})
+    return out
+
+
+def find_remaster_videos(cookies, title, durations, log=None):
+    """按官方分集时长核对 UP 主 4K 重制版；只有时长正确才作为高质量首选。"""
+    if not durations:
+        return {}
+    nt = _norm_title(title)
+    seen, candidates = set(), []
+    for kw in (str(title) + " 4K", str(title) + " 4K 修复"):
+        try:
+            rs = search_videos(cookies, kw)
+        except Exception:
+            rs = []
+        for x in rs:
+            if x["bvid"] in seen:
+                continue
+            seen.add(x["bvid"])
+            if nt and nt not in _norm_title(x["title"]):
+                continue
+            if not re.search(r"(4k|2160|uhd|超分|超清修复|修复版|重制|修复)", x["title"], re.I):
+                continue
+            if not re.search(r"(4k|2160|uhd)", x["title"], re.I):
+                continue
+            candidates.append(x)
+    # 优先时长精确匹配；同集多条取播放量最高
+    matched = {}
+    for ep, ms in durations.items():
+        if not ms:
+            continue
+        ok = [x for x in candidates if x.get("duration") and
+              abs(x["duration"] * 1000 - int(ms)) <= max(90000, int(ms) * 0.02)]
+        if not ok:
+            continue
+        best = max(ok, key=lambda x: x.get("play") or 0)
+        matched[int(ep)] = {"ep": int(ep), "bvid": best["bvid"], "title": best["title"],
+                            "duration_ms": best["duration"] * 1000, "remaster": True,
+                            "author": best.get("author") or "", "play": best.get("play") or 0}
+        if log:
+            log(f"B站4K重制候选：第{ep}集 {best['title'][:40]}（{best.get('author','')}）")
+    return matched
+
+
 def season_episodes(cookies, season_id):
     """拉番剧分集：{ep:int, ep_id, cid, bvid, title, long_title} 列表（仅正片）。"""
     d = _get_json(f"{SEASON}?season_id={int(season_id)}", cookies)
@@ -235,10 +307,29 @@ def find_work_episodes(cookies, work, log=None):
     return {e["ep"]: e for e in eps}, season
 
 
-def playurl(cookies, ep_id, cid, qn=127):
-    """取分集播放流（优先 DASH 最高码率 H.264 视频 + 最高码率音频）。"""
-    url = (f"{PLAYURL}?ep_id={int(ep_id)}&cid={int(cid)}&qn={int(qn)}&fnval=4048&fourk=1"
-           "&fnver=0&platform=pc")
+def _ugc_page(cookies, bvid):
+    d = _get_json("https://api.bilibili.com/x/web-interface/view?bvid=" + urllib.parse.quote(str(bvid)),
+                  cookies)
+    if d.get("code") != 0:
+        raise RuntimeError(d.get("message") or "B站获取视频信息失败")
+    data = d.get("data") or {}
+    pages = data.get("pages") or []
+    cid = (pages[0].get("cid") if pages else data.get("cid")) or 0
+    if not cid:
+        raise RuntimeError("B站视频缺少 cid")
+    return int(cid)
+
+
+def playurl(cookies, ep_id=0, cid=0, qn=127, bvid=""):
+    """取分集播放流（优先 DASH 最高码率 H.264 视频 + 最高码率音频）。支持 PGC ep_id 与 UGC bvid。"""
+    if bvid:
+        if not cid:
+            cid = _ugc_page(cookies, bvid)
+        url = (f"https://api.bilibili.com/x/player/playurl?bvid={urllib.parse.quote(str(bvid))}"
+               f"&cid={int(cid)}&qn={int(qn)}&fnval=4048&fourk=1&fnver=0&platform=pc")
+    else:
+        url = (f"{PLAYURL}?ep_id={int(ep_id)}&cid={int(cid)}&qn={int(qn)}&fnval=4048&fourk=1"
+               "&fnver=0&platform=pc")
     d = _get_json(url, cookies)
     if d.get("code") != 0:
         raise RuntimeError(d.get("message") or "B站取流失败")
@@ -298,7 +389,8 @@ def download_episode(cookies, epinfo, dest_path, progress=None):
     dest_path = str(dest_path)
     parent = os.path.dirname(dest_path)
     os.makedirs(parent, exist_ok=True)
-    stream = playurl(cookies, epinfo["ep_id"], epinfo["cid"])
+    stream = playurl(cookies, epinfo.get("ep_id") or 0, epinfo.get("cid") or 0,
+                     bvid=epinfo.get("bvid") or "")
     tmpdir = tempfile.mkdtemp(prefix="anifin_bili_")
     try:
         out_tmp = dest_path + ".part.mp4"

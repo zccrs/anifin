@@ -79,6 +79,28 @@ class WeekdayAndBiliTests(unittest.TestCase):
         self.assertEqual(parts, ["动漫", "金牌得主 (2025)", "Season 01"])
         self.assertEqual(fname, "金牌得主 - S01E01.mp4")
 
+    def test_search_videos_parses_mmss_duration(self):
+        data = {"code": 0, "data": {"result": [
+            {"bvid": "BV1x", "title": "作品 4K 修复", "duration": "23:00",
+             "author": "up", "play": 10}]}}
+        with patch.object(vbili, "_wbi_key", return_value="k"), \
+                patch.object(vbili, "_get_json", return_value=data):
+            rs = vbili.search_videos("SESSDATA=x", "作品 4K")
+        self.assertEqual(rs[0]["duration"], 1380)
+
+    def test_remaster_requires_matching_duration_and_4k(self):
+        rs = [
+            {"bvid": "BVgood", "title": "金牌得主 4K修复 第1话", "duration": 1380,
+             "author": "up", "play": 100},
+            {"bvid": "BVcomp", "title": "金牌得主 4K 全集合集", "duration": 20000,
+             "author": "up", "play": 9999},
+            {"bvid": "BVplain", "title": "金牌得主 1080p", "duration": 1380,
+             "author": "up", "play": 99999},
+        ]
+        with patch.object(vbili, "search_videos", return_value=rs):
+            got = vbili.find_remaster_videos("SESSDATA=x", "金牌得主", {1: 1380000})
+        self.assertEqual(got[1]["bvid"], "BVgood")
+
 
 if __name__ == "__main__":
     unittest.main()
