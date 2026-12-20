@@ -19,13 +19,13 @@ WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = "cloud.lazycat.app.anifin"
-VERSION = "1.0.9"
+VERSION = "1.0.10"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
 # 可选：--remote / ANIFIN_IMAGE 使用远程代码镜像（调试用）。
-REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:cbe62163294f10e5")
-META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:cbe62163294f10e5")
+REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:943102ba9bfcad75")
+META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:943102ba9bfcad75")
 
 JELLYFIN_IMAGE = "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2"
 JF_KEY = hashlib.sha256(JELLYFIN_IMAGE.encode()).hexdigest()
