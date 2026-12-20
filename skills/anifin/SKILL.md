@@ -31,9 +31,13 @@ Anifin 是懒猫微服上的番剧媒体库与追番应用，包名 `cloud.lazyc
   - MCP 返回「key 无效或已失效」：立刻 POST `state=key_invalid` 告知 Anifin 侧连接已断开，再让用户重新发送连接说明；不要继续用旧 key 重试。
   - 无法访问/连接失败但状态通道可通：POST `state=offline`；恢复后 POST `state=online`。
   - 超过 10 分钟无任何活动，Anifin 侧会显示离线，不再显示「已连接」。
+  - 设置页滚到小龙猫区域时 Anifin 会向消息接口发 `{"event":"assistant_ping","ping_id":...,"status_url":...}`；
+    收到后应立即 `GET <base>/api/assistant/status`，并按结果用工况 POST `state=online`（或 `key_invalid`）让它显示当前响应状态。
+  - 该状态通道只用于状态通告，不能调用任何工具；工具调用一律走带 `key` 的 `/mcp`。
 
 ```bash
-curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp" \
+KEY='把连接说明里的 key 填这里'
+curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp?key=$KEY" \
   -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"anifin_status","arguments":{}}}'
 ```

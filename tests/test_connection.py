@@ -3,7 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import assistant as AST
@@ -66,6 +66,29 @@ class ConnectionStatusTest(unittest.TestCase):
         st = AST.connection_status(C.load())
         self.assertTrue(st["online"])
         self.assertEqual(st["offline_reason"], "")
+
+
+    def test_ping_client_sends_probe_to_endpoint_and_records(self):
+        C.patch({"assistant": {"endpoint": "http://127.0.0.1:9/hook"}})
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        with patch.object(AST.urllib.request, "urlopen", return_value=resp) as send:
+            r = AST.ping_client(now=3000)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["sent"])
+        self.assertTrue(r["endpoint"])
+        payload = AST.json.loads(send.call_args.args[0].data)
+        self.assertEqual(payload["event"], "assistant_ping")
+        self.assertIn("/api/assistant/status", payload["status_url"])
+        lp = C.load()["assistant"]["connection"]["last_ping"]
+        self.assertEqual(lp["at"], 3000)
+        self.assertTrue(lp["sent"])
+
+    def test_ping_client_without_endpoint(self):
+        r = AST.ping_client(now=3001)
+        self.assertTrue(r["ok"])
+        self.assertFalse(r["sent"])
+        self.assertFalse(r["endpoint"])
 
 
 if __name__ == "__main__":

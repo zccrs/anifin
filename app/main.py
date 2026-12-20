@@ -890,6 +890,9 @@ class H(BaseHTTPRequestHandler):
                 # 无需 key 的状态上报通道：小龙猫可报告自己侧 key 失效/离线/在线，
                 # 只影响连接状态展示，不能执行任何工具或修改配置。
                 return self._send(200, AST.report_client_status(body))
+            if path == "/api/assistant/ping":
+                # 设置页滚动到小龙猫区域时调用：主动向已配置的小龙猫消息接口发探测
+                return self._send(200, AST.ping_client(body))
             if path == "/mcp":
                 import mcp as _MCP
                 res = _MCP.handle(body, key=(q.get("key") or [""])[0])

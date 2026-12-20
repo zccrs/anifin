@@ -1616,6 +1616,8 @@ function Settings(p: Any) {
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
+  const [asstPing, setAsstPing] = useState<Any>(null)
+  const asstPingRef = useRef(0)
   const reloadConnectInfo = () => api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d); return d })
   useEffect(() => { reloadConnectInfo() }, [])
   useEffect(() => {
@@ -1624,6 +1626,27 @@ function Settings(p: Any) {
     load()
     const t = setInterval(load, 4000)
     return () => { live = false; clearInterval(t) }
+  }, [])
+  useEffect(() => {
+    const el = document.getElementById('set-assistant')
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    let live = true
+    let clearTimer: any = null
+    const obs = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return
+      const now = Date.now()
+      if (now - asstPingRef.current < 30000) return
+      asstPingRef.current = now
+      post('/api/assistant/ping', {}).then((r: Any) => {
+        if (!live) return
+        setAsstPing(r)
+        if (clearTimer) clearTimeout(clearTimer)
+        clearTimer = setTimeout(() => { if (live) setAsstPing(null) }, 10000)
+        setTimeout(() => { if (live) api('/api/assistant/status').then((d) => { if (live && d && d.ok) setAsstStatus(d) }) }, 1500)
+      }).catch(() => { if (live) setAsstPing({ sent: false, endpoint: false, error: 'ping failed' }) })
+    }, { threshold: 0.15 })
+    obs.observe(el)
+    return () => { live = false; obs.disconnect(); if (clearTimer) clearTimeout(clearTimer) }
   }, [])
   useEffect(() => { if (connectDlg) reloadConnectInfo() }, [connectDlg])
   const agoText = (sec: number) => sec == null ? '' : sec < 60 ? sec + ' 秒' : sec < 3600 ? Math.floor(sec / 60) + ' 分钟' : Math.floor(sec / 3600) + ' 小时'
@@ -1937,6 +1960,16 @@ function Settings(p: Any) {
         {asstStatus && asstStatus.status === 'disconnected' && (
           <div role="alert" className="mb-3 rounded-xl border border-current/20 bg-current/5 px-3 py-2 text-xs leading-5 text-[color:var(--text-2)]">
             已与小龙猫断开连接；需要重新发送新的连接说明才能再次连接。
+          </div>
+        )}
+        {asstPing && asstPing.endpoint === false && (
+          <div role="status" className="mb-3 rounded-xl border border-current/20 bg-current/5 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
+            尚未配置小龙猫消息接口，无法主动发探测消息；可在下方填写“小龙猫消息接口”并保存。
+          </div>
+        )}
+        {asstPing && asstPing.sent && !(asstStatus && asstStatus.online) && (
+          <div role="status" className="mb-3 rounded-xl border border-current/20 bg-current/5 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
+            已向小龙猫发送探测消息，正在等待它上报状态…
           </div>
         )}
         {!(asstStatus && asstStatus.connected) ? (
