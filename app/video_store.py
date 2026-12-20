@@ -1,6 +1,7 @@
 """视频存储虚拟路径与网盘任务。"""
 import lazy_drive as drive
 import mounts
+import quark_offline
 import v115
 import vquark
 import os
@@ -49,6 +50,43 @@ def target_error(cfg, live=False):
         errors.append(error)
     return errors[0] if errors else "请先在设置中选择视频存储目录"
 
+def mount_type(cfg, mid):
+    m = mounts.find(cfg or {}, mid)
+    return (m or {}).get("type") or ""
+
+
+def quark_cookie(cfg, mid=None):
+    """Return the web Cookie for a quark mount (or global account)."""
+    cfg = cfg or {}
+    storage = cfg.get("storage") or {}
+    if not mid:
+        return (storage.get("quark") or {}).get("cookies") or ""
+    m = mounts.find(cfg, mid)
+    if not m or m.get("type") != "quark":
+        raise ValueError("夸克挂载不存在")
+    global_account = storage.get("quark") or {}
+    own = m.get("cookies")
+    if own and own != "***已配置***":
+        return own
+    if mounts.quark_uses_global(m, global_account) and global_account.get("cookies"):
+        return global_account.get("cookies") or ""
+    filled = mounts._fill(m)
+    return filled.get("cookies") or ""
+
+
+def _video_names_match(names, movie, season, episode):
+    for name in names:
+        stem, ext = os.path.splitext(name)
+        if ext.lower() not in layout.VIDEO_EXTS or re.search(
+                r"(?i)(?:^|[ ._-])(sample|trailer|preview)(?:$|[ ._-])", stem):
+            continue
+        if movie:
+            return True
+        match = re.search(r"(?i)S(\d+)E(\d+)", stem)
+        if match and int(match[1]) == int(season or 1) and int(match[2]) == int(episode or 1):
+            return True
+    return False
+
 
 def _has_video_one(cfg, target, work, season=None, episode=None):
     """Check one storage target for a matching video."""
@@ -56,8 +94,25 @@ def _has_video_one(cfg, target, work, season=None, episode=None):
     relative = os.path.relpath(os.path.dirname(expected), "/virtual").split(os.sep)
     movie = layout._category(work) == "电影"
     if target.get("mount_id"):
-        cookie = cookies(cfg, target["mount_id"])
+        typ = target.get("type") or mount_type(cfg, target["mount_id"])
         cid = target["cid"]
+        if typ == "quark":
+            cookie = quark_cookie(cfg, target["mount_id"])
+            if not cookie:
+                raise ValueError("夸克挂载未登录网页 Cookie")
+            for part in relative:
+                children = quark_offline.list_dir(cookie, str(cid)).get("files") or []
+                child = next((x for x in children if x.get("name") == part and x.get("is_dir")), None)
+                if not child:
+                    return False
+                cid = str(child.get("fid") or "")
+                if not cid:
+                    raise ValueError("夸克目录信息无效")
+            names = [x.get("name", "") for x in
+                     (quark_offline.list_dir(cookie, str(cid)).get("files") or [])
+                     if not x.get("is_dir")]
+            return _video_names_match(names, movie, season, episode)
+        cookie = cookies(cfg, target["mount_id"])
         for part in relative:
             children = v115.list_dir(cookie, cid)
             child = next((x for x in children if x.get("n") == part and not x.get("fid")), None)
@@ -67,25 +122,16 @@ def _has_video_one(cfg, target, work, season=None, episode=None):
             if not cid:
                 raise ValueError("115 目录信息无效")
         names = [x.get("n", "") for x in v115.list_dir(cookie, cid) if x.get("fid")]
-    else:
-        root = drive.resolve(target["uid"], target["path"])
-        folder = root.joinpath(*relative)
-        # resolve rejects symlinks in every path component.
-        folder = drive.resolve(target["uid"], "/" + "/".join(
-            [p for p in target["path"].split("/") if p] + relative), directory=False)
-        if not folder.exists():
-            return False
-        names = [p.name for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
-    for name in names:
-        stem, ext = os.path.splitext(name)
-        if ext.lower() not in layout.VIDEO_EXTS or re.search(r"(?i)(?:^|[ ._-])(sample|trailer|preview)(?:$|[ ._-])", stem):
-            continue
-        if movie:
-            return True
-        match = re.search(r"(?i)S(\d+)E(\d+)", stem)
-        if match and int(match[1]) == int(season or 1) and int(match[2]) == int(episode or 1):
-            return True
-    return False
+        return _video_names_match(names, movie, season, episode)
+    root = drive.resolve(target["uid"], target["path"])
+    folder = root.joinpath(*relative)
+    # resolve rejects symlinks in every path component.
+    folder = drive.resolve(target["uid"], "/" + "/".join(
+        [p for p in target["path"].split("/") if p] + relative), directory=False)
+    if not folder.exists():
+        return False
+    names = [p.name for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
+    return _video_names_match(names, movie, season, episode)
 
 
 def has_video(cfg, work, season=None, episode=None, target=None):
@@ -142,7 +188,7 @@ def target(cfg, headers, path):
     m = next((m for m in cfg.get("mounts") or [] if m["name"] == parts[0]), None)
     if not m:
         raise ValueError("挂载不存在")
-    if m["type"] != "115":
+    if m["type"] not in ("115", "quark"):
         raise ValueError("此网盘暂不支持离线写入")
     parent = m.get("root") or "0"
     for part in parts[1:]:
@@ -152,7 +198,8 @@ def target(cfg, headers, path):
         parent = child["id"]
     if headers.get("X-HC-User-Role") != "ADMIN":
         raise ValueError("仅管理员可设置视频目录")
-    return {"mode":"mount", "mount_id":m["id"], "cid":str(parent), "virtual":path}
+    return {"mode": "mount", "type": m["type"], "mount_id": m["id"],
+            "cid": str(parent), "virtual": path}
 
 
 def cookies(cfg, mid):
@@ -178,7 +225,10 @@ def quark_url(cfg, fid):
     mid, fid = fid.split("~", 1) if "~" in fid else (None, fid)
     account = quark_account(cfg, mid)
     token, device = account.get("access_token") or "", account.get("device_id") or ""
+    cookie = account.get("cookies") or ""
     if not token:
+        if cookie:
+            return quark_offline.download_url(cookie, fid), cookie, ""
         raise ValueError("夸克未登录")
     if not mid or account is not mounts.find(cfg, mid):
         return vquark.download_url(token, device, fid), token, device
@@ -220,7 +270,7 @@ def offline_rows(client, page_size=100):
     return rows
 
 
-def submit(cfg, dest, url):
+def _submit_115(cfg, dest, url):
     client = v115.client(cookies(cfg, dest["mount_id"]))
     import secrets
     made = client.fs_mkdir("Anifin-" + secrets.token_hex(8), pid=dest["cid"])
@@ -240,7 +290,39 @@ def submit(cfg, dest, url):
     return {"cloud_destination":dict(dest, task_cid=cid), "cloud_hash":r.get("info_hash") or ""}
 
 
-def completed(cfg, task):
+def _submit_quark(cfg, dest, url):
+    cookie = quark_cookie(cfg, dest.get("mount_id"))
+    if not cookie:
+        raise ValueError("夸克挂载未登录网页 Cookie，请重新扫码登录")
+    pdir = str(dest.get("cid") or "0")
+    parsed = quark_offline.parse_url(cookie, url, title=str(dest.get("title") or ""))
+    files = parsed.get("files") or []
+    if not files:
+        raise ValueError("夸克离线解析未返回可下载文件")
+    selected = quark_offline.selected_file_nos(files)
+    if not selected:
+        raise ValueError("夸克离线解析未返回有效文件编号")
+    result = quark_offline.submit(cookie, parsed.get("token") or "", pdir,
+                                  title=parsed.get("title") or str(dest.get("title") or ""),
+                                  selected_files=selected)
+    task_id = str(result.get("task_id") or "")
+    if not task_id:
+        raise ValueError("夸克离线提交未返回任务编号")
+    saved = dict(dest, type="quark", task_id=task_id, parse_fid=pdir,
+                 submit_dir_fid=str(result.get("dir_fid") or ""),
+                 submit_fid=str(result.get("fid") or ""))
+    return {"cloud_destination": saved, "cloud_hash": "",
+            "progress": 0, "progress_text": "已提交夸克离线下载"}
+
+
+def submit(cfg, dest, url):
+    typ = dest.get("type") or mount_type(cfg, dest.get("mount_id"))
+    if typ == "quark":
+        return _submit_quark(cfg, dest, url)
+    return _submit_115(cfg, dest, url)
+
+
+def _completed_115(cfg, task):
     dest = task["cloud_destination"]
     client = v115.client(cookies(cfg, dest["mount_id"]))
     rows = offline_rows(client)
@@ -266,6 +348,61 @@ def completed(cfg, task):
     return list(_files(cookies(cfg, dest["mount_id"]), dest["task_cid"]))
 
 
+def _completed_quark(cfg, task):
+    dest = task["cloud_destination"]
+    cookie = quark_cookie(cfg, dest.get("mount_id"))
+    if not cookie:
+        raise ValueError("夸克挂载未登录网页 Cookie")
+    data = quark_offline.task_status(cookie, dest.get("task_id") or "")
+    raw_status = data.get("status")
+    try:
+        status = int(raw_status)
+    except (TypeError, ValueError):
+        status = None
+    raw_progress = data.get("progress")
+    try:
+        pct = float(raw_progress)
+        if pct > 100:
+            pct = pct / 10.0
+    except (TypeError, ValueError):
+        pct = 0.0
+    pct = max(0, min(100, int(pct)))
+    if status == 2:
+        pct = 100
+    task["progress"] = pct
+    if status == 3:
+        task["progress_text"] = "夸克离线任务失败"
+        raise CloudTaskFailed("夸克离线任务失败")
+    if status == 4:
+        task["progress_text"] = "夸克离线任务已取消"
+        raise CloudTaskFailed("夸克离线任务已取消")
+    if status == 0:
+        task["progress_text"] = "夸克离线排队中"
+        return None
+    if status == 1:
+        task["progress_text"] = "夸克离线下载中 %d%%" % pct
+        return None
+    if status != 2:
+        task["progress_text"] = "夸克离线下载中"
+        return None
+    items = quark_offline.staged_videos(cookie, dest, data)
+    if not items:
+        task["progress_text"] = "夸克离线下载完成，等待文件就绪"
+        return None
+    task["progress"] = 100
+    task["progress_text"] = "夸克离线下载完成"
+    return [{"fid": item["fid"], "n": item.get("name", ""), "s": item.get("size", 0),
+             "path": item.get("path", "")} for item in items]
+
+
+def completed(cfg, task):
+    dest = task.get("cloud_destination") or {}
+    typ = dest.get("type") or mount_type(cfg, dest.get("mount_id"))
+    if typ == "quark":
+        return _completed_quark(cfg, task)
+    return _completed_115(cfg, task)
+
+
 def create_directory(cfg, headers, path, name):
     """Create one directory inside a configured virtual storage mount."""
     if headers.get("X-HC-User-Role") != "ADMIN":
@@ -286,8 +423,8 @@ def create_directory(cfg, headers, path, name):
         dest = drive.resolve(uid, parent) / name
         dest.mkdir()  # Never replace an existing entry.
     else:
-        m = next((m for m in cfg.get("mounts") or [] if m.get("name") == parts[0]), None)
-        if not m or m.get("type") != "115":
+        m = next((m for m in cfg.get("mounts") or [] if m["name"] == parts[0]), None)
+        if not m or m.get("type") not in ("115", "quark"):
             raise ValueError("此挂载不支持创建视频目录")
         parent = m.get("root") or "0"
         for part in parts[1:]:
@@ -297,7 +434,13 @@ def create_directory(cfg, headers, path, name):
             parent = child["id"]
         if any(x["name"] == name for x in mounts.list_children(m, parent)):
             raise ValueError("目录已存在")
-        result = v115.client(mounts._fill(m).get("cookies", "")).fs_mkdir(name, pid=parent)
-        if not result.get("state"):
-            raise ValueError("115 创建目录失败")
+        if m["type"] == "quark":
+            cookie = quark_cookie(cfg, m["id"])
+            if not cookie:
+                raise ValueError("夸克挂载未登录网页 Cookie")
+            quark_offline.mkdir(cookie, str(parent), name)
+        else:
+            result = v115.client(mounts._fill(m).get("cookies", "")).fs_mkdir(name, pid=parent)
+            if not result.get("state"):
+                raise ValueError("115 创建目录失败")
     return path + "/" + name

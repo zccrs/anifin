@@ -16,7 +16,7 @@ DEFAULTS = {
     "storage": {
         "115": {"enabled": False, "cookies": ""},
         "quark": {"enabled": False, "access_token": "", "refresh_token": "",
-                  "device_id": "", "root_fid": "0", "library": "动漫"},
+                  "cookies": "", "device_id": "", "root_fid": "0", "library": "动漫"},
     },
     # 多挂载：每项 {id, type:115|quark, name, root, video_dir, ...凭据}
     "mounts": [],

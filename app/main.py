@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
 import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy
+import quark_offline
 import meta_layout as ML
 import video_store
 import follow_ops
@@ -21,7 +22,7 @@ LOGS = []
 MIGRATE_STATE = {"running": False, "done": False}
 _QR = {}            # uid -> {time, sign}
 _TMDB_CACHE = {}
-_QKQ = {}           # query_token -> device_id
+_QKQ = {}           # query_token -> True（夸克网页扫码会话）
 _MIRROR_LOCK = threading.Lock()
 STATE = {"season": {"running": False, "log": [], "result": None}}
 
@@ -229,11 +230,13 @@ def mask(cfg):
             st[k]["cookies"] = "***已配置***"
             st[k]["has_cookies"] = True
     qk = st.get("quark", {})
-    for f in ("access_token", "refresh_token"):
+    for f in ("access_token", "refresh_token", "cookies"):
         if qk.get(f):
             qk[f] = "***已配置***"
     if qk.get("access_token") or qk.get("refresh_token"):
         qk["has_token"] = True
+    if st.get("quark", {}).get("cookies") == "***已配置***":
+        qk["has_cookies"] = True
     src = out.get("sources", {})
     bb = src.get("bilibili", {})
     if bb.get("cookies"):
@@ -819,18 +822,30 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, _QR[uid]["state"])
             if path == "/api/quark/qr/status":
                 qt = (q.get("query_token") or [""])[0]
-                dev = _QKQ.get(qt) or ""
-                if not qt or not dev:
+                if not qt or qt not in _QKQ:
                     return self._send(200, {"ok": False, "error": "扫码会话不存在"})
-                r = vquark.qr_poll(qt, dev)
+                try:
+                    r = quark_offline.web_qr_poll(qt)
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": True, "state": 0, "msg": str(e)[:120]})
                 if r.get("state") == 2:
                     C.patch({"storage": {"quark": {
-                        "access_token": r["access_token"], "refresh_token": r["refresh_token"],
-                        "device_id": dev, "enabled": True}}})
-                    log("夸克 登录成功")
+                        "cookies": r["cookies"], "access_token": "", "refresh_token": "",
+                        "device_id": "", "enabled": True}}})
+                    _QKQ.pop(qt, None)
+                    log("夸克 网页扫码登录成功")
+                    return self._send(200, {"ok": True, "state": 2})
                 return self._send(200, {"ok": True, **r})
             if path == "/api/quark/test":
-                qk = C.load()["storage"]["quark"]
+                qk = (C.load().get("storage") or {}).get("quark") or {}
+                if qk.get("cookies"):
+                    try:
+                        r = quark_offline.list_entries(qk["cookies"], qk.get("root_fid") or "0",
+                                                       page_size=5, page=1)
+                        return self._send(200, {"ok": True, "total": r["total"],
+                                                "sample": [f.get("name") for f in r["files"]]})
+                    except Exception as e:          # noqa: BLE001
+                        return self._send(200, {"ok": False, "error": str(e)[:160]})
                 if not qk.get("access_token"):
                     return self._send(200, {"ok": False, "error": "未登录夸克"})
                 try:
@@ -841,12 +856,21 @@ class H(BaseHTTPRequestHandler):
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/quark/list":
-                qk = C.load()["storage"]["quark"]
+                qk = (C.load().get("storage") or {}).get("quark") or {}
                 fid = (q.get("fid") or ["0"])[0]
                 try:
                     pg = (q.get("page") or ["1"])[0] or 1
                     if not str(pg).isdigit():
                         return self._send(200, {"ok": False, "error": "page 参数无效"})
+                    if qk.get("cookies"):
+                        r = quark_offline.list_entries(qk["cookies"], fid, page_size=100,
+                                                       page=int(pg))
+                        files = [{"filename": f["name"], "fid": f["fid"],
+                                  "isdir": 1 if f["is_dir"] else 0, "size": f["size"]}
+                                 for f in r["files"]]
+                        return self._send(200, {"ok": True, "files": files, "total": r["total"]})
+                    if not qk.get("access_token"):
+                        return self._send(200, {"ok": False, "error": "未登录夸克"})
                     r = vquark.list_dir(qk["access_token"], qk.get("device_id") or "", fid, page=int(pg))
                     return self._send(200, {"ok": True, **r})
                 except Exception as e:              # noqa: BLE001
@@ -882,11 +906,16 @@ class H(BaseHTTPRequestHandler):
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/quark/dirs":
-                qk = C.load()["storage"]["quark"]
-                if not qk.get("access_token"):
+                qk = (C.load().get("storage") or {}).get("quark") or {}
+                if not qk.get("access_token") and not qk.get("cookies"):
                     return self._send(200, {"ok": False, "error": "未登录夸克"})
                 fid = (q.get("fid") or ["0"])[0]
                 try:
+                    if qk.get("cookies"):
+                        r = quark_offline.list_dir(qk["cookies"], fid, page_size=100)
+                        dirs = [{"name": f["name"], "id": str(f["fid"])}
+                                for f in (r.get("files") or []) if f.get("is_dir")]
+                        return self._send(200, {"ok": True, "dirs": dirs})
                     r = vquark.list_dir(qk["access_token"], qk.get("device_id") or "", fid,
                                         page=1, page_size=100)
                     dirs = [{"name": f.get("filename"), "id": str(f.get("fid"))}
@@ -1254,12 +1283,15 @@ class H(BaseHTTPRequestHandler):
                 _QR[r["uid"]] = {"time": r["time"], "sign": r["sign"], "app": r.get("app", "web")}
                 return self._send(200, {"ok": True, **r})
             if path == "/api/quark/qr":
-                dev = vquark.new_device_id()
-                r = vquark.qr_start(dev)
-                _QKQ[r["query_token"]] = dev
-                return self._send(200, {"ok": True, "query_token": r["query_token"],
+                try:
+                    r = quark_offline.web_qr_start()
+                except Exception as e:              # noqa: BLE001
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+                _QKQ[r["token"]] = True
+                return self._send(200, {"ok": True, "query_token": r["token"],
+                                        "qr_url": r.get("url", ""),
                                         "qr_data": r.get("qr_data", ""),
-                                        "qr_png": vquark.qr_png(r.get("qr_data", ""))})
+                                        "qr_png": r.get("qr_png", "")})
             if path == "/api/bili/qr":
                 r = vbili.qr_start()
                 return self._send(200, {"ok": True, **r})
@@ -1311,9 +1343,9 @@ class H(BaseHTTPRequestHandler):
                     except ValueError as e:
                         return self._send(200, {"ok": False, "error": str(e)})
                 tb = dict(M.find(C.load(), body["id"]) or body) if body.get("id") else dict(body)
-                if tb.get("type") == "quark" and not tb.get("access_token"):
+                if tb.get("type") == "quark" and not tb.get("access_token") and not tb.get("cookies"):
                     qk = (C.load().get("storage") or {}).get("quark") or {}
-                    for k in ("access_token", "device_id"):
+                    for k in ("access_token", "device_id", "cookies"):
                         if qk.get(k):
                             tb[k] = qk[k]
                 return self._send(200, M.test_conn(tb))

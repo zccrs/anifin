@@ -83,19 +83,26 @@ def open_stream_quark(cfg, fid, rng=None):
     mid, file_id = fid.split("~", 1) if "~" in fid else (None, fid)
     qk = video_store.quark_account(cfg, mid)
     tok = qk.get("access_token") or ""
-    if not tok:
+    cookie = qk.get("cookies") or ""
+    if not tok and not cookie:
         raise RuntimeError("夸克未登录")
-    ua = vquark.UA
+    use_cookie = not tok
+    import quark_offline
+    ua = quark_offline.DOWNLOAD_UA if use_cookie else vquark.UA
     # 夸克 CDN 要求带 Cookie（缺了会 412 Precondition Failed）
     device = qk.get("device_id") or ""
-    cache_key = _link_key("quark:" + device, tok, file_id)
+    credential = "cookie:" + cookie if use_cookie else tok
+    cache_key = _link_key("quark:" + device, credential, file_id)
     for attempt in range(2):
         result = _cached_link(cache_key, lambda: video_store.quark_url(cfg, fid), refresh=bool(attempt))
         url, active_token, _ = result
         if not url:
             raise RuntimeError("夸克直链解析失败")
-        hdr = {"User-Agent": ua, "Referer": "https://pan.quark.cn/",
-               "Cookie": f"x_pan_client_id=third_party_agent;x_pan_access_token={active_token}"}
+        if use_cookie:
+            hdr = {"User-Agent": ua, "Referer": "https://pan.quark.cn/", "Cookie": cookie}
+        else:
+            hdr = {"User-Agent": ua, "Referer": "https://pan.quark.cn/",
+                   "Cookie": f"x_pan_client_id=third_party_agent;x_pan_access_token={active_token}"}
         if rng:
             hdr["Range"] = rng
         try:

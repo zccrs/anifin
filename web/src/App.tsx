@@ -579,7 +579,7 @@ export default function App() {
     } else if (kind === 'quark') {
       const d = await post('/api/quark/qr', {})
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
-      setQr({ open: true, kind, img: d.qr_png, msg: '请用夸克 App 扫码', poll: '/api/quark/qr/status?query_token=' + encodeURIComponent(d.query_token), okMsg: '夸克登录成功', after })
+      setQr({ open: true, kind, img: d.qr_png, msg: '请用夸克 App 扫码（网页版登录，用于离线下载）', poll: '/api/quark/qr/status?query_token=' + encodeURIComponent(d.query_token), okMsg: '夸克登录成功', after })
     } else {
       const d = await post('/api/bili/qr', {})
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
@@ -1582,7 +1582,7 @@ function VideoTarget({ cfg, setCfg, fallback = false }: Any) {
   }
   return <div className="mb-4 space-y-2 border-b border-current/10 pb-4 text-sm">
     <DirectoryFieldVirtual label={fallback ? '备用视频存储目录（可选）' : '视频存储目录'} value={path} onOpen={() => browse('/')} />
-    <p className="text-xs opacity-75">{fallback ? '主用目录连不上或下载失败时自动回退到这里；留空表示不启用备用目录。' : '从应用虚拟目录树选择存储位置。使用懒猫网盘时需要安装懒猫下载器。'}</p>
+    <p className="text-xs opacity-75">{fallback ? '主用目录连不上或下载失败时自动回退到这里；留空表示不启用备用目录。' : '从应用虚拟目录树选择存储位置。懒猫网盘需要安装懒猫下载器；115 / 夸克挂载支持离线下载到所选目录。'}</p>
     <div className="flex flex-wrap gap-2">
       <Btn disabled={!path || busy} onClick={save}>{fallback ? '检查并保存备用目录' : '检查并保存视频目录'}</Btn>
       {fallback && current && <Btn disabled={busy} onClick={clearFallback}>清除备用目录</Btn>}
@@ -2219,7 +2219,7 @@ function MountWizard({ p }: Any) {
         <div className="mt-3 flex min-h-0 flex-col gap-3 overflow-y-auto">
           {step === 1 && (
             <div className="flex flex-col gap-2">
-              {[['115', '115 网盘', '扫码登录后挂载'], ['quark', '夸克网盘', '扫码授权后挂载']].map(([k, t, d]) => (
+              {[['115', '115 网盘', '扫码登录后挂载'], ['quark', '夸克网盘', '网页扫码登录，支持离线下载']].map(([k, t, d]) => (
                 <button key={k} className={'rounded-2xl border px-4 py-3 text-left text-sm ' + (wiz.type === k ? 'border-sky-400 bg-[var(--accent)]/10' : 'border-current/10')} onClick={() => set({ type: k })}>
                   <div className="font-semibold">{t}</div>
                   <div className="text-xs text-[color:var(--text-3)]">{d}</div>
@@ -2252,9 +2252,9 @@ function MountWizard({ p }: Any) {
                     <Btn size="sm" onClick={() => startWizardQR('115')}>115 扫码登录</Btn>
                   </>
                 ) : (
-                  <Btn size="sm" onClick={() => startWizardQR('quark')}>夸克扫码登录</Btn>
+                  <Btn size="sm" onClick={() => startWizardQR('quark')}>夸克网页扫码登录</Btn>
                 )}
-                <div className="text-xs text-[color:var(--text-3)]">扫码登录成功后会自动测试连接并创建挂载。</div>
+                <div className="text-xs text-[color:var(--text-3)]">扫码登录成功后会自动测试连接并创建挂载；夸克使用网页 Cookie 以支持列目录与离线下载。</div>
               </>
             )
           )}

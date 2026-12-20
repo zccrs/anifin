@@ -151,8 +151,8 @@ class StorageSettingsTest(unittest.TestCase):
         with patch.object(store.mounts, "list_children", return_value=[{"name":"电影","id":"123"}]):
             dest = store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/115网盘/电影")
             self.assertEqual(dest["cid"], "123")
-        with self.assertRaises(ValueError):
-            store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/夸克")
+        dest = store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/夸克")
+        self.assertEqual((dest["type"], dest["mount_id"], dest["cid"]), ("quark", "m2", "0"))
         with self.assertRaises(ValueError):
             store.target(cfg, {"X-HC-User-Role":"ADMIN"}, "/115网盘/../电影")
 

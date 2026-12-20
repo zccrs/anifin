@@ -119,7 +119,7 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(self.call("/api/jellyfin/segments/scan", {})["ok"])
 
     def test_login_qr_and_invalid_inputs(self):
-        with patch.object(A.v115, "qr_start", return_value={"uid": "u", "time": 1, "sign": "s"}), patch.object(A.vquark, "qr_start", return_value={"query_token": "q", "qr_data": "test"}), patch.object(A.vquark, "qr_png", return_value="png"), patch.object(A.vbili, "qr_start", return_value={"url": "test"}):
+        with patch.object(A.v115, "qr_start", return_value={"uid": "u", "time": 1, "sign": "s"}), patch.object(A.quark_offline, "web_qr_start", return_value={"token": "q", "query_token": "q", "url": "test", "qr_data": "test", "qr_png": "png"}), patch.object(A.vbili, "qr_start", return_value={"url": "test"}):
             self.assertTrue(self.call("/api/115/qr", {})["ok"])
             self.assertTrue(self.call("/api/quark/qr", {})["ok"])
             self.assertTrue(self.call("/api/bili/qr", {})["ok"])

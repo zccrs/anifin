@@ -714,7 +714,7 @@ def _submit_video_fallback(cfg, task, log=_log):
         task["fallback_error"] = str(exc)[:120]
         return ""
     for key in ("cloud_destination", "cloud_hash", "downloader_id", "destination",
-                "submitted_ns", "status", "progress", "retrieved", "_transfers",
+                "submitted_ns", "status", "progress", "progress_text", "retrieved", "_transfers",
                 "error", "fallback_error"):
         task.pop(key, None)
     task.update(local)
@@ -963,10 +963,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     if work:
                         work["library"] = task.get("library", "")
                 if items and work:
-                    mid = task["cloud_destination"]["mount_id"]
+                    dest = task["cloud_destination"]
+                    mid = dest["mount_id"]
+                    provider = dest.get("type") or video_store.mount_type(cfg, mid) or "115"
                     for item in items:
                         fid = mid + "~" + str(item.get("pc") or item["fid"])
-                        dst = _write_strm(cfg, work, task["title"], fid, item["n"], "115", task.get("season"))
+                        fname = item.get("n") or item.get("name") or ""
+                        dst = _write_strm(cfg, work, task["title"], fid, fname, provider, task.get("season"))
                         if not dst:
                             raise ValueError("无法生成播放地址")
                     result["done"] += 1

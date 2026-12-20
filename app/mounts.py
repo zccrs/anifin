@@ -3,6 +3,7 @@ import hashlib, time
 import uuid
 
 import config as C
+import quark_offline
 import v115, vquark
 import lazy_drive
 
@@ -23,10 +24,18 @@ def masked(m):
 
 
 def quark_uses_global(m, q):
+    q = q or {}
     token = m.get("access_token")
-    return (not token or token == "***已配置***" or
-            bool(m.get("device_id") and m.get("device_id") == q.get("device_id")) or
-            bool(q.get("access_token") and token == q.get("access_token")))
+    cookie = m.get("cookies")
+    own_token = token and token != "***已配置***"
+    own_cookie = cookie and cookie != "***已配置***"
+    if own_token:
+        return (bool(m.get("device_id") and m.get("device_id") == q.get("device_id")) or
+                bool(q.get("access_token") and token == q.get("access_token")) or
+                bool(own_cookie and q.get("cookies") and cookie == q.get("cookies")))
+    if own_cookie:
+        return bool(q.get("cookies") and cookie == q.get("cookies"))
+    return True
 
 
 def _fill(m):
@@ -43,9 +52,13 @@ def _fill(m):
     if m.get("type") == "quark":
         q = st.get("quark") or {}
         # 未指定独立账号的挂载使用全局登录态。
-        if quark_uses_global(m, q) and q.get("access_token"):
-            m["access_token"] = q.get("access_token") or ""
-            m["device_id"] = q.get("device_id") or ""
+        if quark_uses_global(m, q):
+            if q.get("access_token") and _empty(m.get("access_token")):
+                m["access_token"] = q.get("access_token") or ""
+            if q.get("device_id"):
+                m["device_id"] = q.get("device_id") or ""
+            if _empty(m.get("cookies")):
+                m["cookies"] = q.get("cookies") or ""
     return m
 
 
@@ -58,6 +71,9 @@ def test_conn(m):
             items = v115.list_dir(m.get("cookies", ""), m.get("root") or "0")
             return {"ok": True, "count": len(items)}
         if t == "quark":
+            if m.get("cookies"):
+                r = quark_offline.list_dir(m.get("cookies", ""), m.get("root") or "0", page_size=5)
+                return {"ok": True, "count": r.get("total", 0)}
             r = vquark.list_dir(m.get("access_token", ""), m.get("device_id", ""),
                                  m.get("root") or "0", page_size=5)
             return {"ok": True, "count": r.get("total", 0)}
@@ -76,6 +92,10 @@ def list_children(m, path=None):
         return [{"name": x.get("n"), "id": str(x.get("cid")),
                  "has_children": True} for x in items if x.get("cid") and not x.get("fid")]
     if t == "quark":
+        if m.get("cookies"):
+            r = quark_offline.list_dir(m.get("cookies", ""), str(p), page_size=100)
+            return [{"name": x.get("name"), "id": str(x.get("fid"))}
+                    for x in (r.get("files") or []) if x.get("is_dir")]
         items = []
         page = 1
         while True:
@@ -127,8 +147,10 @@ def add(cfg, data):
     _st = C.load().get("storage") or {}
     if t == "115" and not m.get("cookies") and not (_st.get("115") or {}).get("cookies"):
         return {"ok": False, "error": "115 未登录：请先扫码/粘贴 cookies，或在设置页登录 115"}
-    if t == "quark" and not m.get("access_token") and not (_st.get("quark") or {}).get("access_token"):
-        return {"ok": False, "error": "夸克未登录：请先扫码或填写 token"}
+    if t == "quark" and not m.get("access_token") and not m.get("cookies"):
+        q_global = _st.get("quark") or {}
+        if not q_global.get("access_token") and not q_global.get("cookies"):
+            return {"ok": False, "error": "夸克未登录：请先扫码登录（网页 Cookie）"}
     if t == "115":
         m = _fill(m)
     ms = cfg.get("mounts") or []
