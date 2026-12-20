@@ -205,7 +205,8 @@ export function ReportIssueDialog({ work, onClose, onConnect }: { work?: Any, on
         '- 年份：' + (work?.year || '') + '\n' +
         '- 类型：' + info.label + (info.ep ? ' ' + info.ep : '') + '\n' +
         '- 路径：' + (work?.path || '-')
-      const d = await request('draft-issue', { title, description })
+      const d = await request('draft-issue', { title, description, work_id: work?.id || '',
+        target: (work && (work as Any).contributionTarget) || {} })
       if (!d.ok) { setMessage(err(d)); return }
       const r = await request('submit', { draft_id: d.draft_id, confirm: true })
       if (r.ok) setDone(r.url); else setMessage(err(r))

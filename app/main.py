@@ -1147,7 +1147,9 @@ class H(BaseHTTPRequestHandler):
                         result = G.draft_pr(uid, body.get("title"), body.get("description"), body.get("files"),
                                             report=body.get("report"), as_draft=body.get("as_draft") is True)
                     elif action == "draft-issue":
-                        result = G.draft_issue(uid, body.get("title"), body.get("description"), report=body.get("report"))
+                        result = G.draft_issue(uid, body.get("title"), body.get("description"), report=body.get("report"),
+                                               work_id=body.get("work_id"), target=body.get("target"),
+                                               meta_dir=C.load().get("meta_dir") or "/data/user_meta")
                     elif action == "auto-pr":
                         result = G.auto_draft_pr(uid, body.get("work_id"),
                                                  C.load().get("meta_dir") or "/data/user_meta")

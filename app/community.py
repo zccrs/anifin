@@ -576,7 +576,143 @@ def draft_pr(uid, title, description, files, hashed=False, report=None, as_draft
             "body": _report_body(description, report, files)}
 
 
-def draft_issue(uid, title, description, hashed=False, report=None):
+def _issue_image(name, raw):
+    ext = Path(str(name or "")).suffix.lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        return None
+    if len(raw) > MAX_FILE or len(raw) < 8:
+        return None
+    valid = ((ext in (".jpg", ".jpeg") and raw.startswith(b"\xff\xd8\xff")) or
+             (ext == ".png" and raw.startswith(b"\x89PNG\r\n\x1a\n")) or
+             (ext == ".webp" and raw.startswith(b"RIFF") and raw[8:12] == b"WEBP"))
+    if not valid:
+        return None
+    safe = str(name).replace("\\", "/").split("/")[-1][:100]
+    return {"name": safe, "ext": ext, "raw": raw, "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+def _local_issue_context(work_id, target, meta_dir):
+    """读取当前本地元数据，为纠错 Issue 生成上下文和当前图片证据。"""
+    if not work_id:
+        return "", []
+    try:
+        import library as _lib
+    except Exception:
+        return "", []
+    meta_dir = meta_dir or "/data/user_meta"
+    try:
+        work = _lib.get(meta_dir, str(work_id)) or _lib.catalog_entry(str(work_id))
+    except Exception:
+        work = None
+    if not work:
+        return "", []
+    target = target if isinstance(target, dict) else {}
+    kind = str(target.get("kind") or "other")
+    root = None
+    try:
+        root = _lib._work_root(meta_dir, work)
+    except Exception:
+        root = None
+    lines = ["- 当前本地作品：" + str(work.get("title") or ""),
+             "- 年份：" + str(work.get("year") or ""),
+             "- 本地路径：" + str(work.get("path") or "-")]
+    qs = work.get("quarters") or []
+    if isinstance(qs, list) and qs:
+        lines.append("- 本地季度：" + " / ".join(str(x) for x in qs))
+    if work.get("tmdb") or work.get("imdb"):
+        lines.append("- 外部 ID：TMDB " + str(work.get("tmdb") or "-") + " / IMDb " + str(work.get("imdb") or "-"))
+    if kind == "episode":
+        sn = int(target.get("season") or 1)
+        epn = int(target.get("episode") or 1)
+        lines.append(f"- 当前本地分集：Season {sn:02d} E{epn:02d}")
+        ep_obj = None
+        for ss in work.get("seasons") or []:
+            if int(ss.get("season") or 1) != sn:
+                continue
+            for ee in ss.get("episodes") or []:
+                if int(ee.get("ep") or 0) == epn:
+                    ep_obj = ee
+                    break
+        if ep_obj:
+            lines.extend(["- 当前分集标题：" + str(ep_obj.get("name") or "-"),
+                          "- 当前分集播出日期：" + str(ep_obj.get("aired") or "-"),
+                          "- 当前分集评分：" + str(ep_obj.get("rating") or "-"),
+                          "- 当前分集简介：" + (str(ep_obj.get("plot") or "-")[:1500])])
+            thumb = str(ep_obj.get("thumb") or "")
+            if root and thumb:
+                tp = Path(root) / thumb
+                try:
+                    raw = tp.read_bytes()
+                    ev = _issue_image(Path(thumb).name, raw)
+                    if ev:
+                        ev["name"] = "当前本地分集剧照" + ev["ext"]
+                        return "\n".join(lines), [ev]
+                except OSError:
+                    pass
+        else:
+            lines.append("- 当前分集信息：本地未找到该集")
+    elif kind == "poster":
+        lines.append("- 纠错目标：当前本地作品海报")
+        poster_name = str(work.get("poster") or work.get("poster_name") or "")
+        candidates = [poster_name] if poster_name else []
+        candidates += ["poster.webp", "poster.jpg", "poster.jpeg", "poster.png", "folder.jpg", "folder.png"]
+        seen = set()
+        for name in candidates:
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            if not root:
+                break
+            path = Path(root) / name
+            try:
+                raw = path.read_bytes()
+                ev = _issue_image(path.name, raw)
+                if ev:
+                    lines.append("- 当前本地海报文件：" + path.name + f"（{len(raw)} 字节）")
+                    ev["name"] = "当前本地海报" + ev["ext"]
+                    return "\n".join(lines), [ev]
+            except OSError:
+                continue
+        lines.append("- 当前本地海报文件：未找到")
+    elif kind == "source":
+        lines.append("- 纠错目标：当前本地视频来源")
+        snippets = []
+        for ss in work.get("seasons") or []:
+            for ee in ss.get("episodes") or []:
+                srcs = ee.get("sources") or []
+                if srcs:
+                    snippets.append(f"S{int(ss.get('season') or 1):02d}E{int(ee.get('ep') or 0):02d}: " +
+                                    "、".join(str(x.get("source") or x.get("release_title") or "未知来源") for x in srcs[:4]))
+        lines.append("- 当前本地来源记录：" + ("；".join(snippets[:8]) if snippets else "本地暂无来源记录"))
+    else:
+        lines.append("- 当前本地标题：" + str(work.get("title") or "-"))
+        lines.append("- 当前本地评分：" + str(work.get("rating") or "-"))
+        lines.append("- 当前本地简介：" + (str(work.get("plot") or "-")[:2000]))
+        genres = work.get("genres") or []
+        if genres:
+            lines.append("- 当前本地分类：" + " / ".join(str(x) for x in genres[:8]))
+    return "\n".join(lines), []
+
+
+def draft_issue(uid, title, description, hashed=False, report=None, work_id="", target=None, meta_dir=""):
+    key = uid if hashed else _uid(uid)
+    _account(uid, hashed)
+    title = _title(title)
+    description = str(description or "").strip()
+    ctx, auto_evidence = _local_issue_context(work_id, target, meta_dir)
+    if ctx:
+        description = (description + "\n\n### 当前本地元数据（自动读取）\n" + ctx).strip()
+    if len(description) > 10000:
+        description = description[:10000]
+    if not 1 <= len(description) <= 10000:
+        raise ValueError("请填写错误描述，最多 10000 字")
+    report = _report(report) if report else None
+    did = _remember(key, {"kind": "issue", "title": title, "description": description, "report": report,
+                          "auto_evidence": auto_evidence})
+    return {"ok": True, "draft_id": did, "title": title, "description": description,
+            "body": _report_body(description, report),
+            "local_evidence": [e["name"] for e in auto_evidence]}
+
     key = uid if hashed else _uid(uid)
     _account(uid, hashed)
     title = _title(title)
@@ -738,7 +874,21 @@ def submit(uid, did, confirm=False, hashed=False):
             links = _upload_evidence(report, a["login"], token) if report else {}
             with LOCK:
                 d["evidence_links"] = links
+        auto_ev = d.get("auto_evidence") or []
+        auto_links = d.get("auto_evidence_links")
+        if auto_links is None:
+            auto_links = _upload_evidence({"evidence": auto_ev}, a["login"], token) if auto_ev else {}
+            with LOCK:
+                d["auto_evidence_links"] = auto_links
         body = _report_body(d["description"], report, d.get("files"), links)
+        if auto_ev:
+            shots = []
+            for ev in auto_ev:
+                url = auto_links.get(ev.get("sha256"), "")
+                if url:
+                    shots.append("![当前本地文件：" + ev.get("name", "图片") + "](" + url + ")")
+            if shots:
+                body = body + "\n\n## 当前本地文件截图\n" + "\n\n".join(shots)
         if d["kind"] == "issue":
             result = api("/repos/" + REPO + "/issues", token, "POST",
                          {"title": d["title"], "body": body})
