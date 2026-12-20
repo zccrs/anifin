@@ -481,7 +481,7 @@ export default function App() {
     const d = await api('/api/work?id=' + encodeURIComponent(id))
     if (d && d.ok) {
       setCur(d.work)
-      if (d.work.library === '动漫' && !(d.work.actors || []).length) {
+      if (d.work.library === '动漫' && (!(d.work.actors || []).length || (d.work.actors || []).some((a: Any) => !a.image))) {
         setCastStatus({ id, state: 'loading' })
         api('/api/work/cast?id=' + encodeURIComponent(id)).then(r => {
           if (r.ok && r.actors?.length) setCur((c: Any) => c && String(c.id) === String(id) ? { ...c, actors: r.actors } : c)
@@ -904,7 +904,9 @@ export default function App() {
                     <div className="flex gap-3 overflow-x-auto pb-1">
                     {(cur.actors || []).map((a: Any, i: number) => (
                       <div key={i} className="flex w-16 shrink-0 flex-col items-center gap-1 text-center">
-                        <div className="flex size-12 items-center justify-center rounded-full bg-white/10 text-base font-bold">{(a.name || '?').slice(0, 1)}</div>
+                        <div className="flex size-12 items-center justify-center overflow-hidden rounded-full bg-white/10 text-base font-bold">
+                          {a.image ? <img src={a.image} alt="" loading="lazy" className="size-full object-cover" onError={(e: Any) => { e.currentTarget.style.display = 'none' }} /> : (a.name || '?').slice(0, 1)}
+                        </div>
                         <div className="w-full truncate text-[11px] font-medium">{a.name}</div>
                         <div className="w-full truncate text-xs text-[color:var(--text-3)]">{a.role || ''}</div>
                       </div>

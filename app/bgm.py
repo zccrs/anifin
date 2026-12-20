@@ -122,5 +122,7 @@ def cast_for_work(title, year="", original_title="", subject_id=None):
             name, role = actor.get("name"), character.get("name")
             if name and (name, role) not in seen:
                 seen.add((name, role))
-                result.append({"name": name, "role": role or ""})
+                images = actor.get("images") or {}
+                result.append({"name": name, "role": role or "",
+                               "image": images.get("small") or images.get("medium") or ""})
     return result

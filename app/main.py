@@ -456,12 +456,14 @@ class H(BaseHTTPRequestHandler):
                 w = library.get(cfg.get("meta_dir") or "/data/user_meta", wid) or library.catalog_entry(wid)
                 if not w or w.get("library") != "动漫":
                     return self._send(200, {"ok": True, "actors": []})
-                if w.get("actors"):
+                if w.get("actors") and all(a.get("image") for a in w["actors"] if isinstance(a, dict)):
                     return self._send(200, {"ok": True, "actors": w["actors"]})
                 try:
                     import bgm
                     actors = bgm.cast_for_work(w.get("title") or "", str(w.get("year") or ""),
                                                w.get("original_title") or "")
+                    if not actors:
+                        actors = w.get("actors") or []
                     return self._send(200, {"ok": True, "actors": actors, "source": "Bangumi"})
                 except Exception:
                     return self._send(200, {"ok": False, "error": "演员信息查询失败"})
