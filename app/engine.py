@@ -722,7 +722,7 @@ def _bili_upload_115(cfg, mount_id, root_cid, parts, local_path, filename, log=_
             raise ValueError("115 目录无效")
     r = client.upload_file(local_path, pid=cid, filename=filename, partsize=-1)
     data = (r.get("data") or {}) if isinstance(r, dict) else {}
-    fid = str(data.get("file_id") or data.get("fid") or "")
+    fid = str(data.get("file_id") or data.get("fid") or data.get("id") or "")
     if not (isinstance(r, dict) and r.get("state")) or not fid:
         raise ValueError("115 上传失败：" + str((r or {}).get("message") if isinstance(r, dict) else r)[:80])
     if log:
