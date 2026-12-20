@@ -301,7 +301,13 @@ export default function App() {
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
-  const [quarter, setQuarter] = useState<string | null>(null)
+  const [quarter, setQuarterState] = useState<string | null>(() => {
+    try { return localStorage.getItem('anifin_home_quarter') || quarterForDate() } catch (e) { return quarterForDate() }
+  })
+  const setQuarter = (q: string | null) => {
+    setQuarterState(q)
+    try { if (q) localStorage.setItem('anifin_home_quarter', q) } catch (e) {}
+  }
   const [page, setPage] = useState<string>('home')
   const [cur, setCur] = useState<Any>(null)
   const [communityWork, setCommunityWork] = useState<Any>(null)
@@ -481,6 +487,7 @@ export default function App() {
   }, [qr && qr.poll])
 
   useEffect(() => { try { localStorage.setItem('anifin_home_sort', sortBy) } catch (e) {} }, [sortBy])
+  useEffect(() => { try { if (quarter) localStorage.setItem('anifin_home_quarter', quarter) } catch (e) {} }, [quarter])
   const sortWorks = (arr: Any[]) => {
     const out = [...arr]
     const num = (v: Any) => parseFloat(v) || 0
@@ -497,7 +504,13 @@ export default function App() {
     works.forEach((w) => { quarterListOf(w).forEach((q) => set.add(q)) })
     return Array.from(set).sort((a, b) => qkey(b) - qkey(a))
   }, [works])
-  useEffect(() => { if (!quarter && quarters.length) setQuarter(quarters[0]) }, [quarters])
+  useEffect(() => {
+    if (!quarters.length) return
+    if (!quarter || !quarters.includes(quarter)) {
+      const cur = quarterForDate()
+      setQuarter(quarters.includes(cur) ? cur : quarters[0])
+    }
+  }, [quarters, quarter])
 
   const qw = useMemo(() => sortWorks(works.filter((w) => inQuarter(w, quarter))), [works, quarter, sortBy])
   const list = qw.length ? qw : sortWorks(works)
