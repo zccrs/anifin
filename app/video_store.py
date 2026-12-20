@@ -206,10 +206,22 @@ def completed(cfg, task):
     rows = offline_rows(client)
     row = next((r for r in rows if str(r.get("wp_path_id")) == dest["task_cid"] and
                 (not task.get("cloud_hash") or r.get("info_hash") == task["cloud_hash"])), None)
+    if row:
+        try:
+            pct = max(0, min(100, int(row.get("percentDone") or 0)))
+        except (TypeError, ValueError):
+            pct = 0
+        task["progress"] = pct
+        task["cloud_status"] = str(row.get("status"))
+        task["progress_text"] = "115 离线下载 %d%%" % pct
+        if row.get("status_text"):
+            task["status_text"] = str(row.get("status_text"))[:80]
     if row and str(row.get("status")) == "-1":
         raise CloudTaskFailed("115 离线任务失败")
     if not row or str(row.get("status")) != "2":
         return None
+    task["progress"] = 100
+    task["progress_text"] = "115 离线下载完成，正在写入播放地址"
     from acceleration import _files
     return list(_files(cookies(cfg, dest["mount_id"]), dest["task_cid"]))
 

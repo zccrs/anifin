@@ -123,14 +123,17 @@ def _find_real_url(cfg, work, season, ep, movie=False):
 def _task_progress(task):
     if not isinstance(task, dict):
         return ""
-    if task.get("cloud_destination"):
-        return "已提交 115 离线下载，等待完成"
+    if task.get("progress_text"):
+        return str(task["progress_text"])
+    p = task.get("progress")
+    try:
+        p = int(p) if p is not None else None
+    except (TypeError, ValueError):
+        p = None
+    if task.get("cloud_destination") or task.get("quark_destination"):
+        label = "夸克离线下载" if task.get("quark_destination") or str(task.get("storage_type") or "") == "quark" else "115 离线下载"
+        return ((label + " %d%%") % p) if p is not None else ("已提交 " + label + "，等待完成")
     if task.get("downloader_id"):
-        p = task.get("progress")
-        try:
-            p = int(p)
-        except (TypeError, ValueError):
-            p = None
         return ("正在下载 %d%%" % p) if p is not None else "懒猫下载器下载中"
     return "等待开始下载"
 

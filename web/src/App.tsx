@@ -1069,11 +1069,17 @@ export default function App() {
               )}
             </Panel>
             <Panel className="p-4">
-              {(dl.tasks || []).map((t: Any) => t.downloader_id && <div key={t.downloader_id} className="mb-3 break-all text-sm">
-                {t.title} · 懒猫下载器 {t.progress ?? 0}%
-                {t.accel_message && <div>{t.accel_message}</div>}
-                {t.error && <div className="text-red-500">{t.error}</div>}
-              </div>)}
+              {(dl.tasks || []).map((t: Any, i: number) => (
+                <div key={(t.downloader_id || t.cloud_destination?.task_cid || t.quark_destination?.task_cid || t.hash || i) + ''} className="mb-3 break-all text-sm">
+                  {t.title}
+                  {t.downloader_id ? <span> · 懒猫下载器 {t.progress ?? 0}%</span> : null}
+                  {t.cloud_destination ? <span> · 115 离线下载 {t.progress ?? 0}%</span> : null}
+                  {t.quark_destination ? <span> · 夸克离线下载 {t.progress ?? 0}%</span> : null}
+                  {t.status_text ? <div className="text-xs opacity-70">{t.status_text}</div> : null}
+                  {t.accel_message && <div>{t.accel_message}</div>}
+                  {t.error && <div className="text-red-500">{t.error}</div>}
+                </div>
+              ))}
               <div className="mb-2 text-sm font-semibold">下载历史</div>
               {((dl && dl.history) || []).slice(0, 30).map((h: Any, i: number) => (
                 <div key={i} className="flex items-center gap-2 border-b border-white/5 py-2 text-xs">

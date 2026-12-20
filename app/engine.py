@@ -1028,6 +1028,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     mn = str(tk.get("match_name"))
                     ot = next((x for x in otlist if str(x.get("name") or "") == mn), None) \
                         or next((x for x in otlist if mn and mn[:16] in str(x.get("name") or "")), None)
+                if ot:
+                    try:
+                        tk["progress"] = max(0, min(100, int(ot.get("percentDone") or 0)))
+                    except (TypeError, ValueError):
+                        tk["progress"] = 0
+                    tk["progress_text"] = "115 离线下载 %d%%" % tk["progress"]
+                    tk["cloud_status"] = str(ot.get("status"))
                 if ot and (ot.get("percentDone") == 100 or str(ot.get("status")) == "2"
                            or "完成" in str(ot.get("status_text", ""))):
                     fid_info = locate_downloaded(cookies, ot)
