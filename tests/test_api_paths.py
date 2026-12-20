@@ -50,6 +50,14 @@ class ApiPathsTest(unittest.TestCase):
         Path(A.C.CFG_PATH).unlink(missing_ok=True)
         A.C.load()
 
+    def test_about_info(self):
+        r = self.call("/api/about")
+        self.assertTrue(r["ok"])
+        self.assertIn("repo", r.get("project") or {})
+        self.assertEqual(r["stats"]["works"], len(A.library.catalog()))
+        self.assertGreater(r["stats"]["episodes"], 0)
+        self.assertIn("avatars", r["stats"])
+
     def test_configuration_and_validation(self):
         self.assertTrue(self.call("/api/config", {"stream_mode": "direct"})["ok"])
         self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")

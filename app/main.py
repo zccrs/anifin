@@ -47,6 +47,108 @@ def log(msg):
     del LOGS[:-200]
 
 
+_ABOUT_CACHE = {"key": None, "data": None}
+
+
+def _app_version():
+    v = os.environ.get("ANIFIN_VERSION", "").strip()
+    if v:
+        return v
+    for fp in ("/lzcapp/pkg/package.yml", "/app/package.yml"):
+        try:
+            with open(fp, encoding="utf-8") as fh:
+                m = re.search(r"^version:\s*(\S+)", fh.read(), re.M)
+            if m:
+                return m.group(1)
+        except OSError:
+            pass
+    return ""
+
+
+def _about_payload():
+    bd = library.builtin_dir()
+    works = library.catalog()
+    try:
+        stamp = (os.path.getmtime(os.path.join(bd, "catalog.json.gz")),
+                 os.path.getmtime(os.path.join(bd, "cast")))
+    except OSError:
+        stamp = (0, 0)
+    key = (bd, stamp)
+    if _ABOUT_CACHE["key"] == key and _ABOUT_CACHE["data"]:
+        return _ABOUT_CACHE["data"]
+    libs = {}
+    episodes, quarters = 0, set()
+    cast_works, cast_records = 0, 0
+    for w in works:
+        lib = str(w.get("library") or "")
+        libs[lib] = libs.get(lib, 0) + 1
+        parts = str(w.get("path") or "").split("/")
+        if len(parts) > 1 and parts[1]:
+            quarters.add(parts[1])
+        count = 0
+        for s in w.get("seasons") or []:
+            eps = s.get("episodes") if isinstance(s, dict) else None
+            if eps is None and isinstance(s, dict):
+                eps = s.get("eps")
+            if isinstance(eps, list):
+                count += len(eps)
+        if not count:
+            try:
+                count = int(w.get("episodes") or 0)
+            except (TypeError, ValueError):
+                count = 0
+        episodes += count
+        rel = str(w.get("path") or "")
+        fp = os.path.join(bd, rel, "cast.json") if rel else ""
+        if fp and os.path.isfile(fp):
+            try:
+                with open(fp, encoding="utf-8") as fh:
+                    actors = json.load(fh).get("actors") or []
+                cast_works += 1
+                cast_records += len(actors)
+            except (OSError, ValueError):
+                pass
+    avatars = 0
+    cast_dir = os.path.join(bd, "cast")
+    if os.path.isdir(cast_dir):
+        try:
+            avatars = sum(1 for n in os.listdir(cast_dir) if n.lower().endswith(".webp"))
+        except OSError:
+            avatars = 0
+    data = {
+        "version": _app_version(),
+        "project": {
+            "name": "Anifin",
+            "package": "cloud.lazycat.app.anifin",
+            "description": "运行在懒猫微服上的媒体追番管理工具：内置季度番剧元数据与媒体库浏览，支持 115 离线下载、夸克挂载、本地下载与自动追番入库，并集成内置媒体服务与小龙猫联动。",
+            "license": "MIT",
+            "repo": "https://github.com/zccrs/anifin",
+            "meta_repo": "https://github.com/zccrs/anifin-meta",
+            "releases": "https://github.com/zccrs/anifin/releases",
+            "issues": "https://github.com/zccrs/anifin/issues",
+        },
+        "stats": {
+            "works": len(works),
+            "anime": libs.get("动漫", 0),
+            "movies": libs.get("电影", 0),
+            "tv": libs.get("电视剧", 0),
+            "episodes": episodes,
+            "quarters": len(quarters),
+            "cast_works": cast_works,
+            "cast_records": cast_records,
+            "avatars": avatars,
+        },
+        "credits": [
+            {"name": "Liquid Glass 控件库", "detail": "bilalgursen/liquid-glass · MIT"},
+            {"name": "内置媒体服务", "detail": "媒体库浏览、播放与片头片尾识别"},
+            {"name": "网盘与下载", "detail": "115 / 夸克挂载、懒猫下载器、p115client"},
+            {"name": "元数据", "detail": "Bangumi、TMDB、AniList 等（详见 NOTICE）"},
+        ],
+    }
+    _ABOUT_CACHE["key"], _ABOUT_CACHE["data"] = key, data
+    return data
+
+
 def _apply_work_filter(works, cfg):
     """设置页过滤规则：评分下限 / 过滤儿童剧 / 过滤 R18。只影响展示（库/搜索），不删除数据。"""
     f = cfg.get("filter") or {}
@@ -412,6 +514,8 @@ class H(BaseHTTPRequestHandler):
                                         "ignored": C.load().get("ignored_builtin") or []})
             if path == "/api/meta/migrate/status":
                 return self._send(200, {"ok": True, "job": MIGRATE_STATE})
+            if path == "/api/about":
+                return self._send(200, {"ok": True, **_about_payload()})
             if path == "/api/version":
                 try:
                     # 以实际服务的 React 入口页为准（含带 hash 的资源名）

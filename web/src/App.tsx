@@ -269,6 +269,7 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
 export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !hasSeenOnboarding())
   const [cfg, setCfg] = useState<Any>(null)
+  const [about, setAbout] = useState<Any>(null)
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
@@ -363,6 +364,7 @@ export default function App() {
   }, [theme])
 
   const loadFollow = () => api('/api/follow').then((d) => d.ok && setFollow(d.follow || []))
+  const loadAbout = () => api('/api/about').then((d) => { if (d && d.ok) setAbout(d) })
   const loadNotes = () => api('/api/notifications').then((d) => { if (d.ok) { setNotes(d.items || []); setUnread(d.unread || 0) } })
   const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => {
     if (d && d.ok) { setWorks(d.works || []); return !!d.scanning }
@@ -392,7 +394,7 @@ export default function App() {
     (async () => {
       const st = await api('/api/state')
       if (st && st.ok) setCfg(st.config || {})
-      await Promise.all([loadLibrary(), loadFollow(), loadNotes(), loadBili()])
+      await Promise.all([loadLibrary(), loadFollow(), loadNotes(), loadBili(), loadAbout()])
     })()
   }, [])
 
@@ -562,6 +564,7 @@ export default function App() {
     if (p !== page) { try { window.scrollTo(0, 0) } catch (e) {} }
     setPage(p)
     if (p === 'downloads') api('/api/downloads').then((d) => d.ok && setDl(d))
+    if (p === 'help') loadAbout()
     if (p === 'storage') loadMounts()
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
     if (p === 'follow') loadFollow()
@@ -1146,19 +1149,92 @@ export default function App() {
         )}
         {page === 'help' && (
           <Panel className="p-5 text-sm leading-7">
-            <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">帮助</h2>
-            <button type="button" className="onboarding-primary mb-3" onClick={() => setOnboardingOpen(true)}>
-              重新打开入门指南
-            </button>
-            <p>Anifin 是懒猫微服上的追番管家：媒体库浏览、季度筛选、追番、115 离线下载、懒猫下载器和小龙猫联动。</p>
-            <p className="mt-2 opacity-80">在首页点季度选择切换季度；点海报进详情；「开始追番」后引擎会定时检查新集。</p>
-            <p>在 Jellyfin 客户端收藏元数据作品即可触发追番。用户库扫描到对应作品后，收藏会转移到用户库。</p>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold tracking-[-0.01em]">帮助与项目信息</h2>
+                <p className="mt-1 text-xs text-[color:var(--text-3)]">
+                  {about?.version ? 'Anifin v' + about.version + ' · ' : ''}
+                  {about?.project?.package || 'cloud.lazycat.app.anifin'}
+                </p>
+              </div>
+              <button type="button" className="onboarding-primary" onClick={() => setOnboardingOpen(true)}>
+                重新打开入门指南
+              </button>
+            </div>
+
+            <section className="mt-4 rounded-[16px] border border-[color:var(--hairline)] bg-black/[0.02] p-4 dark:bg-white/[0.03]">
+              <h3 className="mb-1 text-[15px] font-semibold">项目介绍</h3>
+              <p className="opacity-85">
+                {about?.project?.description || 'Anifin 是运行在懒猫微服上的媒体追番管理工具：内置季度番剧元数据与媒体库浏览，支持 115 离线下载、夸克挂载、本地下载与自动追番入库，并集成内置媒体服务与小龙猫联动。'}
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2 text-[13px]">
+                <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                  href={about?.project?.repo || 'https://github.com/zccrs/anifin'} target="_blank" rel="noreferrer">
+                  项目地址 · GitHub ↗
+                </a>
+                <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                  href={about?.project?.meta_repo || 'https://github.com/zccrs/anifin-meta'} target="_blank" rel="noreferrer">
+                  元数据仓库 anifin-meta ↗
+                </a>
+                <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                  href={about?.project?.releases || 'https://github.com/zccrs/anifin/releases'} target="_blank" rel="noreferrer">
+                  版本发布 ↗
+                </a>
+                <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                  href={about?.project?.issues || 'https://github.com/zccrs/anifin/issues'} target="_blank" rel="noreferrer">
+                  问题反馈 ↗
+                </a>
+              </div>
+            </section>
+
+            <section className="mt-4 rounded-[16px] border border-[color:var(--hairline)] bg-black/[0.02] p-4 dark:bg-white/[0.03]">
+              <div className="flex items-baseline justify-between gap-3">
+                <h3 className="text-[15px] font-semibold">项目成绩</h3>
+                <span className="text-xs text-[color:var(--text-3)]">内置元数据与整理成果</span>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                {([
+                  ['收录作品', about?.stats?.works, '部'],
+                  ['收录分集', about?.stats?.episodes, '集'],
+                  ['收录季度', about?.stats?.quarters, '季'],
+                  ['覆盖作品声优', about?.stats?.cast_works, '部'],
+                  ['演职员记录', about?.stats?.cast_records, '条'],
+                  ['声优头像', about?.stats?.avatars, '张'],
+                ] as [string, any, string][]).map(([label, value, unit]) => (
+                  <div key={label} className="rounded-[12px] border border-[color:var(--hairline)] bg-[color:var(--surface)]/55 px-3 py-2.5">
+                    <div className="text-[11px] text-[color:var(--text-3)]">{label}</div>
+                    <div className="mt-0.5 text-[20px] font-semibold leading-7 tracking-[-0.02em]">
+                      {value == null ? '—' : Number(value).toLocaleString()}
+                      <span className="ml-1 text-xs font-normal opacity-60">{unit}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="mt-4 rounded-[16px] border border-[color:var(--hairline)] bg-black/[0.02] p-4 dark:bg-white/[0.03]">
+              <h3 className="mb-1 text-[15px] font-semibold">使用帮助</h3>
+              <p>Anifin 是懒猫微服上的追番管家：媒体库浏览、季度筛选、追番、115 离线下载、懒猫下载器和小龙猫联动。</p>
+              <p className="mt-1 opacity-80">在首页点季度选择切换季度；点海报进详情；「开始追番」后引擎会定时检查新集。</p>
+              <p className="mt-1 opacity-80">在媒体客户端收藏元数据作品即可触发追番。用户库扫描到对应作品后，收藏会转移到用户库。</p>
+            </section>
+
+            <section className="mt-4 rounded-[16px] border border-[color:var(--hairline)] bg-black/[0.02] p-4 dark:bg-white/[0.03]">
+              <h3 className="mb-1 text-[15px] font-semibold">致谢与许可</h3>
+              <p className="opacity-80">应用代码采用 MIT 许可。前端界面使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT），支持明暗主题与液态玻璃外观。元数据来自 Bangumi、TMDB、AniList 等公开来源，详见项目仓库的 NOTICE 与 REUSE 声明。</p>
+              <div className="mt-2 flex flex-wrap gap-2 text-xs text-[color:var(--text-3)]">
+                {((about?.credits || []) as Any[]).map((c: Any) => (
+                  <span key={c.name} className="rounded-full border border-[color:var(--hairline)] px-2.5 py-1">{c.name} · {c.detail}</span>
+                ))}
+              </div>
+            </section>
           </Panel>
         )}
         {page === 'about' && (
           <Panel className="p-5 text-sm leading-7">
             <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">关于 Anifin</h2>
-            <p>版本 1.0 · 懒猫应用 cloud.lazycat.app.anifin</p>
+            <p>版本 {about?.version || '1.0'} · 懒猫应用 {about?.project?.package || 'cloud.lazycat.app.anifin'}</p>
+            <p className="mt-2">项目地址：<a className="underline decoration-current/30 underline-offset-2" href={about?.project?.repo || 'https://github.com/zccrs/anifin'} target="_blank" rel="noreferrer">{about?.project?.repo || 'https://github.com/zccrs/anifin'}</a></p>
             <p className="mt-2 text-[color:var(--text-3)]">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
           </Panel>
         )}

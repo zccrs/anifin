@@ -31,6 +31,7 @@ async function mockApi(page: Page, failFollow = false) {
     if (path === '/api/quarters') data = { ok: true, quarters: [] }
     if (path === '/api/meta/job') data = { ok: true, current: null, history: [] }
     if (path === '/api/version') data = { ok: true, v: 'test' }
+    if (path === '/api/about') data = { ok: true, version: '1.0.12', project: { name: 'Anifin', package: 'cloud.lazycat.app.anifin', description: '项目介绍测试文案', repo: 'https://github.com/zccrs/anifin', meta_repo: 'https://github.com/zccrs/anifin-meta', releases: 'https://github.com/zccrs/anifin/releases', issues: 'https://github.com/zccrs/anifin/issues' }, stats: { works: 1753, episodes: 25177, quarters: 21, cast_works: 946, cast_records: 19146, avatars: 3298 }, credits: [{ name: 'Liquid Glass 控件库', detail: 'MIT' }] }
     await route.fulfill({ json: data })
   })
 }
@@ -282,4 +283,20 @@ test('video picker creates and enters a virtual directory', async ({ page }) => 
   await dialog.getByRole('button', { name: '创建并进入' }).click()
   await expect.poll(() => created).toBe(true)
   await expect(dialog.getByText('/懒猫网盘/新视频')).toBeVisible()
+})
+
+
+test('help page shows project info and stats', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('button', { name: '帮助', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '项目介绍' })).toBeVisible()
+  await expect(page.getByText('项目介绍测试文案')).toBeVisible()
+  await expect(page.getByRole('heading', { name: '项目成绩' })).toBeVisible()
+  await expect(page.getByText('1,753')).toBeVisible()
+  await expect(page.getByRole('link', { name: /项目地址/ })).toHaveAttribute('href', 'https://github.com/zccrs/anifin')
+  await expect(page.getByRole('heading', { name: '致谢与许可' })).toBeVisible()
+  await expect(page.getByText('Liquid Glass 控件库 · MIT')).toBeVisible()
 })
