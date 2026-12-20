@@ -929,7 +929,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 bb = ((cfg.get("sources") or {}).get("bilibili") or {})
                 if not bb.get("cookies"):
                     log(f"追番 {name}: 未登录哔哩哔哩，改用蜜柑源")
-            pre = DS.defaults_for_work(wid)
+            pre = DS.defaults_for_work(wid, meta_dir=meta_dir, rel_path=work.get("path"))
             if pre:
                 log(f"追番 {name}: 使用原数据默认下载源（{len(pre)} 集）")
                 items = []

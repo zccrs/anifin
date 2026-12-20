@@ -1,77 +1,90 @@
-"""读取内置元数据里的下载来源汇总（download_sources.json）。
+"""读取元数据目录中每集对应的下载来源文件：<剧集基名>.sources.json。
 
-每个作品按季/集保存候选来源，sources 按质量分降序，default_index 指向默认下载。
-未找到文件时返回空，不阻塞应用运行。
+每个剧集文件（strm/nfo）旁边有一个同名 .sources.json，包含该集候选来源和默认下载。
 """
+import glob
+import gzip
 import json
 import os
 import threading
 
 _lock = threading.Lock()
-_cache = {"path": "", "mtime": 0.0, "data": None}
+_cat_cache = {"path": "", "mtime": 0.0, "map": None}
 
 
-def _candidates():
-    env = os.environ.get("CHASEANIME_DOWNLOAD_SOURCES", "").strip()
+def _repo_meta_root():
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "builtin_meta")
+
+
+def _meta_roots():
+    env = os.environ.get("CHASEANIME_DOWNLOAD_SOURCES_ROOT", "").strip()
     out = []
     if env:
         out.append(env)
-    out.append("/data/builtin_meta/download_sources.json")
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    out.append(os.path.join(here, "builtin_meta", "download_sources.json"))
+    out += ["/data/builtin_meta", _repo_meta_root()]
     return out
 
 
-def data_path():
-    for p in _candidates():
-        if os.path.isfile(p):
-            return p
+def _catalog_path(wid):
+    wid = str(wid or "")
+    if not wid:
+        return ""
+    for root in _meta_roots():
+        p = os.path.join(root, "catalog.json.gz")
+        if not os.path.isfile(p):
+            continue
+        try:
+            mt = os.path.getmtime(p)
+        except OSError:
+            continue
+        with _lock:
+            if _cat_cache["path"] == p and _cat_cache["mtime"] == mt and _cat_cache["map"] is not None:
+                m = _cat_cache["map"]
+            else:
+                try:
+                    d = json.loads(gzip.open(p, "rb").read())
+                    m = {str(x.get("id") or ""): str(x.get("path") or "")
+                         for x in (d.get("works") or [])}
+                except Exception:
+                    m = {}
+                _cat_cache.update(path=p, mtime=mt, map=m)
+        if wid in m:
+            return m[wid]
     return ""
 
 
-def load():
-    p = data_path()
-    if not p:
-        return None
-    try:
-        mt = os.path.getmtime(p)
-    except OSError:
-        return None
-    with _lock:
-        if _cache["path"] == p and _cache["mtime"] == mt and _cache["data"] is not None:
-            return _cache["data"]
-        try:
-            with open(p, encoding="utf-8") as fh:
-                d = json.load(fh)
-        except Exception:
-            return None
-        _cache.update(path=p, mtime=mt, data=d)
-        return d
+def _work_dirs(wid, meta_dir=None, rel_path=None):
+    rel = rel_path or _catalog_path(wid)
+    if not rel:
+        return []
+    roots = []
+    if meta_dir:
+        roots.append(meta_dir)
+    for r in _meta_roots():
+        if r not in roots:
+            roots.append(r)
+    out = []
+    for r in roots:
+        d = os.path.join(r, rel)
+        if os.path.isdir(d) and d not in out:
+            out.append(d)
+    return out
 
 
-def work_recon(wid):
-    d = load()
-    if not d:
-        return None
-    return (d.get("works") or {}).get(str(wid))
-
-
-def defaults_for_work(wid):
-    """返回 {(season, ep): candidate}，candidate 已带 season/ep。"""
-    w = work_recon(wid)
-    if not w:
-        return {}
+def defaults_for_work(wid, meta_dir=None, rel_path=None):
+    """返回 {(season, ep): candidate}；优先用户目录中随元数据复制过去的文件。"""
     out = {}
-    for s_key, s_obj in (w.get("seasons") or {}).items():
-        try:
-            season = int(s_key)
-        except Exception:
-            season = 1
-        for e_key, e_obj in ((s_obj or {}).get("episodes") or {}).items():
-            srcs = (e_obj or {}).get("sources") or []
+    for wd in _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
+        found_here = False
+        for fp in glob.glob(os.path.join(wd, "**", "*.sources.json"), recursive=True):
+            try:
+                obj = json.load(open(fp, encoding="utf-8"))
+            except Exception:
+                continue
+            srcs = obj.get("sources") or []
             if not srcs:
                 continue
-            idx = e_obj.get("default_index", 0)
+            idx = obj.get("default_index", 0)
             try:
                 idx = int(idx)
             except Exception:
@@ -80,32 +93,38 @@ def defaults_for_work(wid):
                 idx = 0
             c = dict(srcs[idx])
             try:
-                ep = int(e_key)
+                season = int(obj.get("season") or 1)
+                ep = int(obj.get("episode"))
             except Exception:
                 continue
             c["season"] = season
             c["ep"] = ep
-            out[(season, ep)] = c
+            key = (season, ep)
+            if key not in out:
+                out[key] = c
+                found_here = True
+        if found_here:
+            break
     return out
 
 
-def sources_for_work(wid):
-    w = work_recon(wid)
-    if not w:
-        return []
+def sources_for_work(wid, meta_dir=None, rel_path=None):
     out = []
-    for s_key, s_obj in (w.get("seasons") or {}).items():
-        for e_obj in ((s_obj or {}).get("episodes") or {}).values():
-            out.extend((e_obj or {}).get("sources") or [])
+    for wd in _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
+        for fp in glob.glob(os.path.join(wd, "**", "*.sources.json"), recursive=True):
+            try:
+                obj = json.load(open(fp, encoding="utf-8"))
+                out.extend(obj.get("sources") or [])
+            except Exception:
+                continue
+        if out:
+            break
     return out
 
 
-def summary():
-    d = load()
-    if not d:
-        return {"ok": False, "path": data_path(), "works": 0, "episodes": 0}
-    works = d.get("works") or {}
-    eps = sum(sum(len(se.get("episodes") or {}) for se in (v.get("seasons") or {}).values())
-              for v in works.values())
-    return {"ok": True, "path": data_path(), "schema": d.get("schema"),
-            "generated_at": d.get("generated_at"), "works": len(works), "episodes": eps}
+def summary(wid=None, meta_dir=None, rel_path=None):
+    dirs = _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path) if wid else []
+    files = []
+    for d in dirs:
+        files += glob.glob(os.path.join(d, "**", "*.sources.json"), recursive=True)
+    return {"ok": bool(files), "work_id": wid, "files": len(files), "dirs": dirs}
