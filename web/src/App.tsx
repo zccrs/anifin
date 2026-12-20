@@ -1,3 +1,4 @@
+import { CommunitySettings, ContributionDialog, CorrectionTarget } from './Community'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Onboarding, hasSeenOnboarding } from './Onboarding'
 import { createPortal } from 'react-dom'
@@ -28,6 +29,7 @@ const SETTINGS_INDEX = [
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
   { id: 'set-bili', label: '视频下载来源：哔哩哔哩', keys: '视频下载来源 哔哩哔哩 bilibili B站 扫码登录 大会员 镜像 站点 RSS 蜜柑 mikan nyaa' },
   { id: 'set-meta', label: '元数据与评分源（可选）', keys: 'TMDB OMDb Bangumi 评分源 元数据' },
+  { id: 'set-community', label: 'GitHub 社区', keys: 'GitHub 登录 授权 元数据 纠错 PR 贡献' },
   { id: 'set-assistant', label: '小龙猫联动', keys: '小龙猫 AI 助手 MCP 技能 选源 质检 连接' },
 ]
 
@@ -273,6 +275,7 @@ export default function App() {
   const [quarter, setQuarter] = useState<string | null>(null)
   const [page, setPage] = useState<string>('home')
   const [cur, setCur] = useState<Any>(null)
+  const [communityWork, setCommunityWork] = useState<Any>(null)
   const [castStatus, setCastStatus] = useState<{ id: string, state: string } | null>(null)
   const [follow, setFollow] = useState<Any[]>([])
   const [theme, setTheme] = useState<string>(() => localStorage.getItem('anifin_theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'))
@@ -536,7 +539,7 @@ export default function App() {
     setChOpen(false)
     await loadFollow()
     const at = r0 && r0.assistant_task
-    showBanner('已开始追番' + (added.length ? '（含历史季度 ' + added.length + ' 部）' : '') + (added.length < sibs.length ? '，部分历史季度追番失败' : '') + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
+    showBanner('已开始追番' + (!cfg?.video_target ? '，请在设置中选择视频存储目录后才能下载' : '') + (added.length ? '（含历史季度 ' + added.length + ' 部）' : '') + (added.length < sibs.length ? '，部分历史季度追番失败' : '') + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
   const addHistory = async (w: Any) => {
     const have = new Set(follow.map((f) => String(f.id)))
@@ -872,25 +875,32 @@ export default function App() {
         {page === 'detail' && cur && (
           <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
+            <CorrectionTarget label="作品海报" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster' } })}>
             <Panel className="mx-auto w-[168px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
               <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
                 {cur.has_poster ? <img src={posterUrl(cur)} alt={cur.title || ''} className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-3xl font-bold opacity-50">{(cur.title || '?').slice(0, 1)}</div>}
               </div>
             </Panel>
+            </CorrectionTarget>
             <div className="flex min-w-0 flex-col gap-3">
               <Panel className="p-4">
-                <h1 className="text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{cur.title}</h1>
+                <CorrectionTarget label="作品标题与评分" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' } })}>
+                  <h1 className="pr-10 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{cur.title}</h1>
+                </CorrectionTarget>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
                   {cur.year && <span>{cur.year}</span>}
                   {parseFloat(cur.rating) > 0 && <span className="text-xs font-medium tabular-nums">{'★ ' + cur.rating}</span>}
                   {cur.episodes ? <span>{cur.episodes} 集</span> : null}
                   {(cur.genres || []).length ? <span>{(cur.genres || []).join(' / ')}</span> : null}
                 </div>
-                <p className="mt-3 whitespace-pre-wrap text-sm leading-7 opacity-85">{(cur.plot || '暂无简介').slice(0, 800)}</p>
+                <CorrectionTarget className="mt-3" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' } })}>
+                  <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(cur.plot || '暂无简介').slice(0, 800)}</p>
+                </CorrectionTarget>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
                   {follow.some(f => String(f.id) === String(cur.id)) &&
                     <Btn onClick={scanSegments}>扫描片头片尾</Btn>}
+                  <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' } })}>纠错 / 贡献元数据</Btn>
                   <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
                 </div>
                 {(() => {
@@ -899,7 +909,7 @@ export default function App() {
                   return <div className="mt-3 text-xs text-[color:var(--text-3)]">追番渠道：{(fl.channels || []).join(' / ')}</div>
                 })()}
                 {(cur.actors || []).length > 0 && (
-                  <div className="mt-4">
+                  <CorrectionTarget className="mt-4" label="演员与配音" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' } })}>
                     <div className="mb-2 text-sm font-semibold">演员与配音</div>
                     <div className="flex gap-3 overflow-x-auto pb-1">
                     {(cur.actors || []).map((a: Any, i: number) => (
@@ -912,7 +922,7 @@ export default function App() {
                       </div>
                     ))}
                     </div>
-                  </div>
+                  </CorrectionTarget>
                 )}
                 {!(cur.actors || []).length && castStatus?.id === String(cur.id) &&
                   <div className="mt-3 text-xs opacity-70">{castStatus.state === 'loading' ? '正在查询演员与配音…' :
@@ -926,12 +936,14 @@ export default function App() {
                     counts[label] = (counts[label] || 0) + 1
                   }
                 }
-                return <Panel className="p-4">
+                return <CorrectionTarget label="视频来源" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source' } })}>
+                <Panel className="p-4">
                   <div className="mb-2 text-sm font-semibold">视频来源</div>
                   {Object.keys(counts).length ? <div className="flex flex-wrap gap-2">
                     {Object.entries(counts).map(([name, count]) => <span key={name} className="rounded-full bg-current/10 px-3 py-1 text-xs">{name} · {count} 个候选</span>)}
                   </div> : <div className="text-xs opacity-70">暂无来源记录</div>}
                 </Panel>
+                </CorrectionTarget>
               })()}
               <Panel className="p-4">
                 <div className="mb-2 text-sm font-semibold">剧集</div>
@@ -945,7 +957,10 @@ export default function App() {
                       const open = epOpen === key
                       const thumbUrl = e.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + e.thumb)) : ''
                       return (
-                        <div key={key} className="overflow-hidden rounded-xl bg-current/[0.04]">
+                        <CorrectionTarget key={key} label={'S' + s.season + ' E' + e.ep}
+                          className="rounded-xl bg-current/[0.04]"
+                          onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep } })}>
+                        <div className="overflow-hidden rounded-xl">
                           <button className="flex w-full items-start gap-3 p-2 text-left" onClick={() => setEpOpen(open ? '' : key)}>
                             <span className="relative block aspect-video w-[112px] shrink-0 overflow-hidden rounded-lg bg-black/10">
                               {thumbUrl ? (
@@ -977,6 +992,7 @@ export default function App() {
                             </span>
                           </button>
                         </div>
+                        </CorrectionTarget>
                       )
                     })
                   })}
@@ -1163,6 +1179,9 @@ export default function App() {
         </div>
       </div>
 
+      {communityWork && <ContributionDialog work={communityWork} onClose={() => setCommunityWork(null)} onConnect={() => {
+        setCommunityWork(null); goPage('settings'); scrollToSetting('set-community')
+      }} />}
       {searchOpen && (
         <div className="fixed inset-0 z-[70] bg-black/35" onClick={() => setSearchOpen(false)}>
           <div className="mx-auto flex w-full max-w-[720px] flex-col px-4" style={{ paddingTop: 'calc(8px + env(safe-area-inset-top, 0px))' }} onClick={(e) => e.stopPropagation()}>
@@ -1967,6 +1986,8 @@ function Settings(p: Any) {
           <Row f={f} set={set} label="Bangumi Token" k="bgm" />
         </div>
       </Panel>
+
+      <CommunitySettings />
 
       <Panel id="set-assistant" className="p-4">
         <div className="mb-2 text-[17px] font-semibold tracking-[-0.01em]">小龙猫联动</div>

@@ -96,3 +96,13 @@ curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp?key=$KEY
 - 操作前先 `anifin_status`；修改类操作（追番/取消/改设置/触发更新）要确认对应用户意图。
 - 不要试图读取或回显敏感字段（cookie/token/api_key）；设置接口已自动脱敏。
 - 应用不内置 AI；一切智能判断由你（小龙猫）完成。
+
+## 元数据社区贡献
+
+用户希望纠错或共享元数据时，先确认 GitHub 社区账号已连接，并在设置中明确允许小龙猫使用该账号。工具不会返回 GitHub 凭证。
+
+- 报错先调用 `anifin_community_draft_issue`，传标题与包含作品路径、错误和依据的说明。
+- 修改或新增时，先用 `anifin_community_read` 读取仓库相对路径，保留返回的 `sha`。不存在的文件返回 `sha: null`。目录为 `动漫/季度/作品/tvshow.nfo` 等。
+- 用 `anifin_community_draft_pr` 传标题、说明和文件列表，每项包含 path、sha、content，图片使用 encoding=base64。NFO 必须是有效 XML，分集来源文件必须是 JSON。
+- 向用户展示草稿和变更内容，获得明确同意后才调用 `anifin_community_submit`，传 draft_id 和 confirm=true。提交会创建公开 Issue 或在用户派生仓库创建分支并向上游发起 PR。返回链接应告知用户。
+- 上游发生变化时重新读取并生成草稿。不要把私人凭证、带签名直链或个人资料放进贡献。

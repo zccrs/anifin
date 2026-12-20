@@ -423,6 +423,12 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "v": _v})
             if path == "/api/startup":
                 return self._send(200, {"ok": True, **_STARTUP})
+            if path == "/api/community/status":
+                import community as G
+                try:
+                    return self._send(200, G.status(self.headers.get("X-HC-User-ID")))
+                except ValueError as e:
+                    return self._send(200, {"ok": False, "error": str(e)})
             if path == "/api/state":
                 cfg = C.load()
                 dom = os.environ.get("LAZYCAT_APP_DOMAIN", "")
@@ -883,8 +889,64 @@ class H(BaseHTTPRequestHandler):
             return jfproxy.proxy(self)
         if os.environ.get("ANIFIN_OVERLAY_REQUIRED") == "1" and not _LAYOUT_READY.is_set() and path != "/api/clientlog":
             return self._send(503, {"ok": False, "error": "元数据正在初始化，请稍后重试"})
+        if path.startswith("/api/community/"):
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._send(400, {"ok": False, "error": "请求长度无效"})
+            if size > 16 * 1024 * 1024 or size < 0:
+                return self._send(413, {"ok": False, "error": "请求过大"})
         body = self._json_body()
         try:
+            if path.startswith("/api/community/"):
+                import community as G
+                uid = self.headers.get("X-HC-User-ID")
+                if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
+                    return self._send(415, {"ok": False, "error": "需要 JSON 请求"})
+                origin = self.headers.get("Origin")
+                if origin and urllib.parse.urlparse(origin).netloc != self.headers.get("Host"):
+                    return self._send(403, {"ok": False, "error": "请求来源无效"})
+                if not isinstance(body, dict):
+                    return self._send(400, {"ok": False, "error": "请求格式无效"})
+                try:
+                    action = path.rsplit("/", 1)[-1]
+                    if action == "configure":
+                        if self.headers.get("X-HC-User-Role") != "ADMIN":
+                            return self._send(403, {"ok": False, "error": "仅管理员可配置 GitHub 应用"})
+                        result = G.configure(body.get("client_id"))
+                    elif action == "start":
+                        result = G.start(uid)
+                    elif action == "poll":
+                        result = G.poll(uid, body.get("flow"))
+                    elif action == "disconnect":
+                        result = G.disconnect(uid)
+                    elif action == "star":
+                        result = G.star_project(uid)
+                    elif action == "star-dismiss":
+                        result = G.dismiss_star_prompt(uid)
+                    elif action == "bind-mcp":
+                        key = (C.load().get("assistant") or {}).get("key") or ""
+                        result = G.bind_mcp(uid, key, body.get("enabled") is True)
+                    elif action == "read":
+                        result = G.read_file(uid, body.get("path"))
+                    elif action == "files":
+                        result = G.list_work_files(uid, body.get("path"), body.get("work_id"),
+                                                   C.load().get("meta_dir") or "/data/user_meta")
+                    elif action == "local":
+                        result = G.local_file(uid, body.get("work_id"), body.get("path"),
+                                              C.load().get("meta_dir") or "/data/user_meta")
+                    elif action == "draft-pr":
+                        result = G.draft_pr(uid, body.get("title"), body.get("description"), body.get("files"),
+                                            report=body.get("report"), as_draft=body.get("as_draft") is True)
+                    elif action == "draft-issue":
+                        result = G.draft_issue(uid, body.get("title"), body.get("description"), report=body.get("report"))
+                    elif action == "submit":
+                        result = G.submit(uid, body.get("draft_id"), body.get("confirm"))
+                    else:
+                        return self._send(404, {"ok": False, "error": "未知操作"})
+                    return self._send(200, result)
+                except (ValueError, OSError, KeyError) as e:
+                    return self._send(200, {"ok": False, "error": str(e)[:200]})
             if path == "/api/clientlog":
                 try:
                     log("CLIENTLOG " + json.dumps(body, ensure_ascii=False)[:600])
@@ -966,7 +1028,7 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, "target": None})
                 try:
                     if body.get("mode") == "115":
-                        target = None
+                        return self._send(200, {"ok": False, "error": "请从虚拟目录树选择已挂载的 115 目录"})
                     elif "virtual" in body:
                         target = video_store.target(cfg_now, self.headers, body["virtual"])
                     else:

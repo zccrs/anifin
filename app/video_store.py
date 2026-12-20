@@ -10,6 +10,46 @@ import videolayout as layout
 ROOT = "/懒猫网盘"
 
 
+def _target_error_one(cfg, dest, live=False):
+    """Check the selected destination before creating metadata or submitting tasks."""
+    if not isinstance(dest, dict) or not dest:
+        return "请先在设置中选择视频存储目录"
+    try:
+        if dest.get("mount_id"):
+            if not str(dest.get("cid") or "").isdigit():
+                return "115 视频目录无效，请重新选择"
+            if not cookies(cfg, dest["mount_id"]):
+                return "115 网盘未登录，请重新登录"
+        else:
+            uid = dest.get("uid")
+            if not uid or not dest.get("path") or not dest.get("source"):
+                return "本地视频目录配置不完整，请重新选择"
+            lazy = drive
+            lazy.resolve(uid, dest["path"])
+            lazy.resolve(uid, dest["source"])
+            auth = lazy.ticket(uid)
+            if not auth:
+                return "懒猫下载器授权已失效，请重新保存视频存储目录"
+            if live:
+                lazy.check(auth)
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
+        return "视频目录不可用，请重新选择：" + str(exc)[:100]
+    return ""
+
+
+def target_error(cfg, live=False):
+    targets = [cfg.get("video_target"), cfg.get("video_fallback_target")]
+    errors = []
+    for target in targets:
+        if not isinstance(target, dict) or not target:
+            continue
+        error = _target_error_one(cfg, target, live)
+        if not error:
+            return ""
+        errors.append(error)
+    return errors[0] if errors else "请先在设置中选择视频存储目录"
+
+
 def _has_video_one(cfg, target, work, season=None, episode=None):
     """Check one storage target for a matching video."""
     expected = layout.target_path({"video_dir": "/virtual"}, work, season, episode)

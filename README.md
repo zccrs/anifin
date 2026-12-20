@@ -140,3 +140,7 @@ lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 - `builtin_meta/` 是独立仓库 `zccrs/anifin-meta` 的 submodule，其许可见该仓库的 `REUSE.toml` / `NOTICE.md`
 
 可用 `uv tool run reuse lint` 校验。
+
+## GitHub 社区贡献
+
+连接 GitHub 后，可在作品详情报告元数据错误、编辑并提交 PR，也可在设置中新增作品。小龙猫可在用户授权后准备和提交贡献。详见 [GitHub 社区贡献说明](docs/github-community.md)。

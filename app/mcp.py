@@ -14,6 +14,7 @@ import engine
 import library
 import notify
 import seasons
+import video_store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _PLOT_ZH = {"mt": 0, "map": {}}
@@ -184,7 +185,8 @@ def t_follow_start(a):
             name = w.get("title") or wid
         f.append({"id": wid, "name": name, "channels": list(chans), "added": int(time.time())})
     C.patch({"follow": f})
-    return {"ok": True, "follow": f}
+    warning = video_store.target_error(cfg)
+    return {"ok": True, "follow": f, **({"warning": warning + "，配置后才会下载新视频"} if warning else {})}
 
 
 def t_follow_remove(a):
@@ -356,6 +358,55 @@ def t_translation_save(a=None):
     return r
 
 
+def _community_call(name, args, key):
+    import community as G
+    try:
+        uid = G.mcp_uid(key)
+        if name == "anifin_community_read":
+            return G.read_file(uid, args.get("path"), hashed=True)
+        if name in ("anifin_community_draft_pr", "anifin_community_draft_issue") and not args.get("report"):
+            raise ValueError("请提供详细纠错报告及公开来源或证据图片")
+        if name == "anifin_community_draft_pr":
+            return G.draft_pr(uid, args.get("title"), args.get("description"), args.get("files"), hashed=True,
+                              report=args.get("report"), as_draft=args.get("as_draft") is True)
+        if name == "anifin_community_draft_issue":
+            return G.draft_issue(uid, args.get("title"), args.get("description"), hashed=True, report=args.get("report"))
+        if name == "anifin_community_submit":
+            return G.submit(uid, args.get("draft_id"), args.get("confirm"), hashed=True)
+        return {"ok": False, "error": "未知贡献操作"}
+    except (ValueError, OSError, KeyError) as e:
+        return {"ok": False, "error": str(e)[:200]}
+
+
+_REPORT_SCHEMA = {"type": "object", "properties": {
+    "category": {"type": "string", "enum": ["poster", "work", "episode", "source", "other"]},
+    "target": {"type": "string"}, "actual": {"type": "string"}, "expected": {"type": "string"},
+    "sources": {"type": "array", "items": {"type": "string"}},
+    "evidence": {"type": "array", "items": {"type": "object", "properties": {
+        "name": {"type": "string"}, "content": {"type": "string", "description": "图片的 base64"}},
+        "required": ["name", "content"]}}},
+    "required": ["category", "target", "actual", "expected"]}
+
+_COMMUNITY_TOOLS = [
+    {"name": "anifin_community_read", "description": "读取元数据仓库文件，获得内容和 SHA。路径为 分类/季度或年份/作品/文件。",
+     "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}},
+    {"name": "anifin_community_draft_pr", "description": "预览元数据 PR 草稿，不会发布。先读取文件获得 sha，新文件 sha 为 null。仅提交用户确认的内容。",
+     "inputSchema": {"type": "object", "properties": {
+         "title": {"type": "string"}, "description": {"type": "string"}, "report": _REPORT_SCHEMA,
+         "as_draft": {"type": "boolean"},
+         "files": {"type": "array", "items": {"type": "object", "properties": {
+             "path": {"type": "string"}, "sha": {"type": ["string", "null"]},
+             "content": {"type": "string"}, "encoding": {"type": "string", "enum": ["utf-8", "base64"]}},
+             "required": ["path", "sha", "content"]}}}, "required": ["title", "description", "files", "report"]}},
+    {"name": "anifin_community_draft_issue", "description": "生成元数据错误报告草稿，不会发布。",
+     "inputSchema": {"type": "object", "properties": {"title": {"type": "string"},
+         "description": {"type": "string"}, "report": _REPORT_SCHEMA}, "required": ["title", "description", "report"]}},
+    {"name": "anifin_community_submit", "description": "发布已预览的草稿到 GitHub。必须先向用户展示内容并取得明确同意。",
+     "inputSchema": {"type": "object", "properties": {"draft_id": {"type": "string"},
+         "confirm": {"type": "boolean"}}, "required": ["draft_id", "confirm"]}},
+]
+
+
 TOOLS = [
     {"name": "anifin_status",
      "description": "Anifin 追番应用的总体状态：媒体库作品数、追番数、引擎运行情况",
@@ -480,6 +531,11 @@ DISPATCH = {
 }
 
 
+for _tool in _COMMUNITY_TOOLS:
+    _name = _tool["name"]
+    DISPATCH[_name] = lambda args, key=None, name=_name: _community_call(name, args, key)
+
+
 def _connection_gate(rpc, key=None):
     """断开后只允许携带新 key 的连接重新接入；错误 key 一律拒绝。"""
     try:
@@ -581,7 +637,7 @@ def handle(rpc, key=None):
         elif method == "ping":
             res = {}
         elif method == "tools/list":
-            res = {"tools": TOOLS}
+            res = {"tools": TOOLS + _COMMUNITY_TOOLS}
         elif method == "tools/call":
             name = params.get("name")
             args = params.get("arguments") or {}
@@ -591,7 +647,7 @@ def handle(rpc, key=None):
                     {"ok": False, "error": "unknown tool " + str(name)}, ensure_ascii=False)}],
                     "isError": True}
             else:
-                out = fn(args)
+                out = fn(args, key) if name in {t["name"] for t in _COMMUNITY_TOOLS} else fn(args)
                 res = {"content": [{"type": "text",
                                     "text": json.dumps(out, ensure_ascii=False)}],
                        "isError": False if out.get("ok", True) else True}

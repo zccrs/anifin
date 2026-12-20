@@ -43,7 +43,7 @@ class DriveTest(unittest.TestCase):
             target = drive.configure(self.headers, self.body)
         cfg = {"video_target":target, "meta_dir":str(self.root / "meta"), "public_base":"http://test"}
         task = {"id":"a"*32, "status":"completed", "files":["sample.mp4"], "progress":100}
-        with patch.object(engine.library, "scan", return_value=[]), patch.object(drive, "call", return_value=task), patch("notify.push"):
+        with patch.object(engine.library, "scan", return_value=[]), patch.object(drive, "check"), patch.object(drive, "call", return_value=task), patch("notify.push"):
             r = engine.add_video_download(cfg, {"title":"Demo","url":"https://example.org/sample.mp4"})
             self.assertTrue(r["ok"])
             (self.home / "下载/sample.mp4").write_bytes(b"test")

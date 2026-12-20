@@ -736,6 +736,17 @@ def add_video_download(cfg, args, log=_log):
     url = str((args or {}).get("url") or (args or {}).get("link") or "").strip()
     if not title or not url:
         return {"ok": False, "error": "需要 title 和 url（magnet / ed2k / HTTP 链接）"}
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme.lower() not in ("magnet", "ed2k", "http", "https") or
+                (parsed.scheme.lower() in ("http", "https") and not parsed.hostname) or
+                len(url) > 16384 or any(ord(c) < 32 for c in url)):
+            raise ValueError()
+    except ValueError:
+        return {"ok": False, "error": "下载链接无效，请使用 magnet、ed2k 或 HTTP(S) 链接"}
+    problem = video_store.target_error(cfg, live=True)
+    if problem:
+        return {"ok": False, "error": problem}
     kind = str((args or {}).get("kind") or "video").lower()
     lib = str((args or {}).get("library") or
               {"movie": "电影", "tv": "电视剧", "anime": "动漫", "video": "电影"}.get(kind, "电影"))
@@ -743,10 +754,16 @@ def add_video_download(cfg, args, log=_log):
         return {"ok": False, "error": "library 只支持 电影/电视剧/动漫"}
     meta_dir = cfg.get("meta_dir") or "/data/user_meta"
     year = str((args or {}).get("year") or "").strip()
-    if title in (".", "..") or "/" in title or "\\" in title or (year and not re.fullmatch(r"\d{4}", year)):
+    if (title in (".", "..") or len(title) > 200 or any(ord(c) < 32 for c in title) or
+            "/" in title or "\\" in title or (year and not re.fullmatch(r"\d{4}", year))):
         return {"ok": False, "error": "标题或年份无效"}
-    season = int((args or {}).get("season") or 1)
-    episode = int((args or {}).get("episode") or 1)
+    try:
+        season = int((args or {}).get("season", 1))
+        episode = int((args or {}).get("episode", 1))
+        if not 1 <= season <= 999 or not 1 <= episode <= 9999:
+            raise ValueError()
+    except (ValueError, TypeError, OverflowError):
+        return {"ok": False, "error": "季数或集数无效"}
     norm = lambda x: re.sub(r"\W+", "", str(x or "").lower())
     found = None
     want_wid = str((args or {}).get("work_id") or "").strip()
@@ -763,7 +780,7 @@ def add_video_download(cfg, args, log=_log):
                     found = w; break
     except Exception:
         pass
-    if cfg.get("video_target"):
+    if cfg.get("video_target") or cfg.get("video_fallback_target"):
         layout_work = found or VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
         try:
             if video_store.has_video(cfg, layout_work, season, episode):
@@ -1095,9 +1112,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
         tasks.extend(local_tasks)
         tasks.extend(cloud_pending)
         # ---- 2) 找缺集 ----
+        destination_error = video_store.target_error(cfg, live=True) if follow_check and cfg.get("follow") else ""
+        if destination_error:
+            log("跳过本轮新视频下载：" + destination_error)
         now = int(time.time())
         gdef = int(((cfg.get("engine") or {}).get("interval_minutes") or 120))
-        for f in (cfg.get("follow") or []) if follow_check else []:
+        for f in (cfg.get("follow") or []) if follow_check and not destination_error else []:
             wid = str(f.get("id") or "")
             name = f.get("name") or ""
             if not wid or not name:
