@@ -103,3 +103,98 @@ def record_result(kind, data):
     res.insert(0, item)
     C.patch({"assistant_results": res[:100]})
     return item
+
+
+ONLINE_TIMEOUT = 600
+CLIENT_STATES = {
+    "online": "online", "connected": "online", "alive": "online", "ok": "online",
+    "key_invalid": "key_invalid", "invalid_key": "key_invalid", "auth_failed": "key_invalid",
+    "disconnected": "disconnected", "closed": "disconnected",
+    "offline": "offline", "stale": "offline", "unreachable": "offline", "error": "offline",
+}
+
+
+def connection_status(cfg=None, now=None):
+    """返回给 UI/小龙猫的统一连接状态；connected 仅在最近有活动时为真。"""
+    cfg = cfg if cfg is not None else C.load()
+    now = int(now if now is not None else time.time())
+    conn = dict(((cfg.get("assistant") or {}).get("connection") or {}))
+    raw_connected = bool(conn.get("connected")) and not bool(conn.get("disconnected"))
+    ls = int(conn.get("last_seen") or 0)
+    ago = (now - ls) if ls else None
+    online = bool(raw_connected and ago is not None and 0 <= ago < ONLINE_TIMEOUT)
+    offline_reason = str(conn.get("offline_reason") or "")
+    if online:
+        status = "online"
+    elif conn.get("disconnected"):
+        status = "disconnected"
+        offline_reason = offline_reason or "user_disconnected"
+    elif offline_reason == "key_invalid":
+        status = "key_invalid"
+    elif raw_connected:
+        status = "offline"
+        offline_reason = offline_reason or "stale"
+    elif offline_reason:
+        status = offline_reason
+    else:
+        status = "never"
+    report = conn.get("last_client_report") or {}
+    return {
+        "connected": bool(online),
+        "online": bool(online),
+        "raw_connected": bool(raw_connected),
+        "disconnected": bool(conn.get("disconnected")),
+        "status": status,
+        "offline_reason": offline_reason,
+        "last_seen": ls,
+        "ago": ago,
+        "client": conn.get("client") or "",
+        "first_at": conn.get("first_at") or 0,
+        "disconnected_at": conn.get("disconnected_at") or 0,
+        "offline_timeout": ONLINE_TIMEOUT,
+        "client_report": report,
+        "client_reported_at": int(report.get("at") or 0) if isinstance(report, dict) else 0,
+        "server_time": now,
+        "pending": sum(1 for t in (cfg.get("assistant_tasks") or []) if t.get("status") != "done"),
+    }
+
+
+def report_client_status(body, now=None):
+    """无 key 状态通道：小龙猫上报自己这侧看到的连接状态（不授权任何工具操作）。"""
+    body = body if isinstance(body, dict) else {}
+    raw = str(body.get("state") or body.get("status") or "").strip().lower()
+    mapped = CLIENT_STATES.get(raw)
+    if not mapped:
+        return {"ok": False, "error": "state 仅支持 online / key_invalid / disconnected / offline"}
+    cfg = C.load()
+    now = int(now if now is not None else time.time())
+    a = dict(cfg.get("assistant") or {})
+    conn = dict(a.get("connection") or {})
+    client = str(body.get("client") or "").strip()[:80]
+    detail = str(body.get("detail") or "").strip()[:300]
+    conn["last_client_report"] = {"at": now, "state": mapped, "client": client, "detail": detail}
+    if mapped == "online":
+        conn["connected"] = True
+        conn["disconnected"] = False
+        conn["disconnected_at"] = 0
+        conn["offline_reason"] = ""
+        if not conn.get("first_at"):
+            conn["first_at"] = now
+        conn["last_seen"] = now
+        if client:
+            conn["client"] = client
+    elif mapped == "key_invalid":
+        conn["connected"] = False
+        conn["offline_reason"] = "key_invalid"
+        conn["client_key_invalid_at"] = now
+    elif mapped == "disconnected":
+        conn["connected"] = False
+        conn["offline_reason"] = "client_disconnected"
+        conn["client_disconnected_at"] = now
+    else:
+        conn["connected"] = False
+        conn["offline_reason"] = "client_offline"
+        conn["client_offline_at"] = now
+    a["connection"] = conn
+    C.patch({"assistant": a})
+    return {"ok": True, "status": connection_status(C.load(), now=now)}

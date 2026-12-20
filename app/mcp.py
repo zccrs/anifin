@@ -491,7 +491,19 @@ def _connection_gate(rpc, key=None):
         conn = a.get("connection") or {}
         akey = str(a.get("key") or "")
         key = str(key or "")
-        if akey and key and key != akey:
+        if akey and key != akey:
+            # 记录无效 key 尝试：让设置页知道连接已经不成立，而不是一直显示已连接
+            try:
+                cfg2 = C.load()
+                a2 = dict(cfg2.get("assistant") or {})
+                c2 = dict(a2.get("connection") or {})
+                c2["connected"] = False
+                c2["offline_reason"] = "key_invalid"
+                c2["last_bad_key_at"] = int(time.time())
+                a2["connection"] = c2
+                C.patch({"assistant": a2})
+            except Exception:
+                pass
             return "Anifin 连接 key 无效或已失效，请让用户重新复制并发送新的 Anifin 连接说明。"
         if conn.get("disconnected") and (not akey or key != akey):
             return "用户已在 Anifin 中断开小龙猫连接。请告知用户重新发送新的 Anifin 连接说明（含新 key）后再继续操作。"
@@ -525,6 +537,10 @@ def _touch_connection(rpc, key=None):
             changed = True
         if not conn.get("connected"):
             conn["connected"] = True; conn.setdefault("first_at", now); changed = True
+        if conn.get("offline_reason"):
+            conn["offline_reason"] = ""; changed = True
+        if conn.get("disconnected"):
+            conn["disconnected"] = False; conn["disconnected_at"] = 0; changed = True
         if client and conn.get("client") != client:
             conn["client"] = client; changed = True
         if now - prev >= 5:

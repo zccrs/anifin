@@ -1924,6 +1924,21 @@ function Settings(p: Any) {
 
       <Panel id="set-assistant" className="p-4">
         <div className="mb-2 text-[17px] font-semibold tracking-[-0.01em]">小龙猫联动</div>
+        {asstStatus && (asstStatus.status === 'key_invalid' || (asstStatus.client_report && asstStatus.client_report.state === 'key_invalid')) && (
+          <div role="alert" className="mb-3 rounded-xl border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-500">
+            小龙猫已报告连接 key 失效/连接断开，当前不视为已连接。请重新复制连接说明发给小龙猫。
+          </div>
+        )}
+        {asstStatus && asstStatus.status === 'offline' && (
+          <div role="alert" className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-600">
+            小龙猫当前离线（已超过 {Math.round((asstStatus.offline_timeout || 600) / 60)} 分钟无活动{asstStatus.ago != null ? '，最近活动 ' + agoText(asstStatus.ago) + '前' : ''}），连接已视为断开。可重新复制连接说明唤醒它。
+          </div>
+        )}
+        {asstStatus && asstStatus.status === 'disconnected' && (
+          <div role="alert" className="mb-3 rounded-xl border border-current/20 bg-current/5 px-3 py-2 text-xs leading-5 text-[color:var(--text-2)]">
+            已与小龙猫断开连接；需要重新发送新的连接说明才能再次连接。
+          </div>
+        )}
         {!(asstStatus && asstStatus.connected) ? (
           <>
             <div className="text-xs leading-5 text-[color:var(--text-3)]">Anifin 不内置 AI。点下面的按钮，复制一段连接说明粘贴到小龙猫对话，小龙猫即可通过 MCP + 技能连接并管理你的番剧库（搜索、追番、改设置、排查问题等）。</div>
@@ -1946,11 +1961,10 @@ function Settings(p: Any) {
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className={'inline-block size-2.5 rounded-full ' + (asstStatus.online ? 'bg-emerald-500' : 'bg-neutral-400')} />
+              <span className="inline-block size-2.5 rounded-full bg-emerald-500" />
               <span className="font-semibold">已连接小龙猫</span>
               <span className="text-xs text-[color:var(--text-3)]">
-                {asstStatus.online ? '在线' : ('当前离线' + (asstStatus.ago != null ? ' · 最近活动 ' + agoText(asstStatus.ago) + '前' : ''))}
-                {asstStatus.client ? ' · ' + asstStatus.client : ''}
+                在线{asstStatus.client ? ' · ' + asstStatus.client : ''}{asstStatus.ago != null ? ' · 最近活动 ' + agoText(asstStatus.ago) + '前' : ''}
               </span>
               <button className="ml-auto text-xs font-medium text-[var(--accent)]" onClick={() => setConnectDlg(true)}>连接说明</button>
               <button className="text-xs font-medium text-red-500" onClick={() => {

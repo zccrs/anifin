@@ -12,6 +12,7 @@ import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark,
 import meta_layout as ML
 import video_store
 import follow_ops
+import assistant as AST
 import source_sites
 import videolayout as VL
 
@@ -345,18 +346,9 @@ class H(BaseHTTPRequestHandler):
                                           "text/markdown; charset=utf-8")
                 return self._send(404, {"ok": False, "error": "skill not found"})
             if path == "/api/assistant/status":
+                # 无需 key 的状态读取通道：只返回连接状态，不执行任何操作
                 cfg = C.load()
-                conn = ((cfg.get("assistant") or {}).get("connection") or {})
-                now = int(time.time())
-                ls = int(conn.get("last_seen") or 0)
-                connected = bool(conn.get("connected"))
-                online = connected and ls > 0 and (now - ls) < 600
-                pending = sum(1 for t in (cfg.get("assistant_tasks") or []) if t.get("status") != "done")
-                return self._send(200, {"ok": True, "connected": connected, "online": online,
-                                        "disconnected": bool(conn.get("disconnected")),
-                                        "last_seen": ls, "ago": (now - ls) if ls else None,
-                                        "client": conn.get("client") or "",
-                                        "first_at": conn.get("first_at") or 0, "pending": pending})
+                return self._send(200, {"ok": True, **AST.connection_status(cfg)})
             if path == "/api/assistant/connect":
                 cfg = C.load()
                 a = dict(cfg.get("assistant") or {})
@@ -894,6 +886,10 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 return self._send(200, {"ok": True})
+            if path in ("/api/assistant/status", "/api/assistant/client-status"):
+                # 无需 key 的状态上报通道：小龙猫可报告自己侧 key 失效/离线/在线，
+                # 只影响连接状态展示，不能执行任何工具或修改配置。
+                return self._send(200, AST.report_client_status(body))
             if path == "/mcp":
                 import mcp as _MCP
                 res = _MCP.handle(body, key=(q.get("key") or [""])[0])

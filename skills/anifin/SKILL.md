@@ -20,6 +20,18 @@ Anifin 是懒猫微服上的番剧媒体库与追番应用，包名 `cloud.lazyc
 > 凭证与断开：用户发来的 Anifin 连接说明里会带 `key=...`（例如 `/mcp?view=default&key=xxxx`），调用 MCP 时请使用说明里的完整地址并保留 key。用户在 Anifin 设置里点「断开连接」后旧 key 会失效，MCP 会返回「用户已在 Anifin 中断开小龙猫连接」，此时请告知用户重新复制新的连接说明并发送给你，再用新 key 重连；不要继续用旧地址重试。
 返回格式：`{"jsonrpc":"2.0","id":N,"result":{"content":[{"type":"text","text":"<JSON 字符串>"}]}}`，把 `text` 再 JSON 解析一次即可。
 
+## 连接状态通道（无需 key，仅状态，不授权任何操作）
+
+- 读取状态：`GET <base>/api/assistant/status` → `status` 为 `online` / `offline` / `key_invalid` / `disconnected` / `never`；只有 `online=true` 才算当前在线。
+- 上报状态：`POST <base>/api/assistant/status`（或 `/api/assistant/client-status`），Body：
+  `{"state":"online|key_invalid|disconnected|offline","client":"hermes 1.0","detail":"说明"}`
+  该接口不需要 key，只更新连接状态；**所有工具操作仍然必须通过带 key 的 `/mcp`**。
+- 通信规则（双向活跃检查）：
+  - MCP 调用成功：服务端自动更新 `last_seen/online`；小龙猫也可 POST `state=online`。
+  - MCP 返回「key 无效或已失效」：立刻 POST `state=key_invalid` 告知 Anifin 侧连接已断开，再让用户重新发送连接说明；不要继续用旧 key 重试。
+  - 无法访问/连接失败但状态通道可通：POST `state=offline`；恢复后 POST `state=online`。
+  - 超过 10 分钟无任何活动，Anifin 侧会显示离线，不再显示「已连接」。
+
 ```bash
 curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp" \
   -H 'Content-Type: application/json' \
