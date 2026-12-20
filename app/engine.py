@@ -10,6 +10,7 @@ import download_sources as DS
 import video_store
 import lazy_drive
 import videolayout as VL
+import vbili
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
@@ -674,6 +675,79 @@ def _bili_dest_path(target, work, season, ep):
     return path, rel
 
 
+def _bili_storage_target(cfg):
+    """B站直下支持本地视频目录（懒猫网盘）与 115 挂载目录。"""
+    for role, target in _video_targets(cfg):
+        if not target.get("mount_id") and target.get("uid") and target.get("path"):
+            return role, target, "local"
+        if target.get("mount_id"):
+            typ = target.get("type") or video_store.mount_type(cfg, target["mount_id"])
+            if typ == "115" and target.get("cid"):
+                return role, target, "115"
+    return "", None, ""
+
+
+def _bili_115_plan(work, season, ep):
+    import videolayout as VL
+    layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+    path = VL.target_path({"video_dir": "/virtual"}, layout, season, ep, ".mp4")
+    rel = os.path.relpath(path, "/virtual").replace(os.sep, "/")
+    parts = rel.split("/")
+    return parts[:-1], parts[-1]
+
+
+def _bili_temp_path(job_id):
+    import tempfile
+    base = "/data/.anifin-bili-tmp" if os.path.isdir("/data") else tempfile.gettempdir()
+    return os.path.join(base, str(job_id) + ".mp4")
+
+
+def _bili_upload_115(cfg, mount_id, root_cid, parts, local_path, filename, log=_log):
+    import v115
+    cookie = video_store.cookies(cfg, mount_id)
+    client = v115.client(cookie)
+    cid = str(root_cid)
+    for part in parts or []:
+        children = v115.list_dir(cookie, cid)
+        child = next((x for x in children
+                      if (x.get("n") or x.get("name")) == part and not x.get("fid")), None)
+        if child:
+            cid = str(child.get("cid") or child.get("fid") or "")
+        else:
+            made = client.fs_mkdir(part, pid=cid)
+            if not made.get("state") or not made.get("cid"):
+                raise ValueError("115 创建目录失败：" + str(part))
+            cid = str(made.get("cid") or "")
+        if not cid.isdigit() or cid == "0":
+            raise ValueError("115 目录无效")
+    r = client.upload_file(local_path, pid=cid, filename=filename, partsize=-1)
+    data = (r.get("data") or {}) if isinstance(r, dict) else {}
+    fid = str(data.get("file_id") or data.get("fid") or "")
+    if not (isinstance(r, dict) and r.get("state")) or not fid:
+        raise ValueError("115 上传失败：" + str((r or {}).get("message") if isinstance(r, dict) else r)[:80])
+    if log:
+        log(f"B站直下已上传 115：{filename}")
+    return fid
+
+
+def _bili_start_job(cfg, tk, cookies, log=_log):
+    jid = tk.get("bili_job") or ""
+    epinfo = tk.get("bili_ep")
+    dest = tk.get("bili_dest") or ""
+    if not jid or not epinfo or not dest or not cookies:
+        return
+    kind = tk.get("bili_kind") or "local"
+    if kind == "115":
+        def _upload(path, _tk=tk):
+            return _bili_upload_115(cfg, _tk["bili_mount_id"], _tk["bili_cid"],
+                                    _tk.get("bili_dir_parts") or [], path,
+                                    _tk.get("bili_filename") or os.path.basename(str(_tk.get("bili_dest") or "")),
+                                    log=log)
+        vbili.start_job(jid, cookies, epinfo, dest, log=log, upload=_upload)
+    else:
+        vbili.start_job(jid, cookies, epinfo, dest, log=log)
+
+
 def _video_targets(cfg):
     out = []
     for role, key in (("primary", "video_target"), ("fallback", "video_fallback_target")):
@@ -1018,7 +1092,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
         for tk in direct_tasks:
             jid = tk.get("bili_job") or ""
             dest = tk.get("bili_dest") or ""
-            st = vbili.job_state(jid, dest)
+            kind = tk.get("bili_kind") or "local"
+            st = vbili.job_state(jid, dest if kind == "local" else "")
             if st.get("state") == "running":
                 tk["progress"] = int(st.get("progress") or 0)
                 tk["progress_text"] = "B站直下 %d%%" % tk["progress"]
@@ -1026,15 +1101,20 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 continue
             if st.get("state") == "not_found":
                 bb2 = ((cfg.get("sources") or {}).get("bilibili") or {})
+                if kind == "115" and dest and os.path.isfile(dest):
+                    try:
+                        os.remove(dest)
+                    except OSError:
+                        pass
                 if tk.get("bili_ep") and bb2.get("cookies") and dest:
                     try:
-                        vbili.start_job(jid, bb2["cookies"], tk["bili_ep"], dest, log=log)
+                        _bili_start_job(cfg, tk, bb2["cookies"], log=log)
                     except Exception:
                         pass
                     direct_pending.append(tk)
                     continue
                 tk["bili_error"] = "B站直下任务丢失"
-            if st.get("state") == "done" or (os.path.isfile(dest) and os.path.getsize(dest) > 0):
+            if st.get("state") == "done" or (kind == "local" and os.path.isfile(dest) and os.path.getsize(dest) > 0):
                 try:
                     work = library.get(meta_dir, tk.get("work"))
                     if not work and tk.get("rel"):
@@ -1043,11 +1123,18 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                             work["library"] = tk.get("library") or ""
                     if not work:
                         raise ValueError("找不到作品")
-                    import secrets
-                    key = secrets.token_hex(24)
-                    lazy_drive.save_private(key, [tk["bili_uid"], tk["bili_dest_rel"]])
-                    fname = os.path.basename(tk["bili_dest_rel"])
-                    dst = _write_strm(cfg, work, tk.get("title", ""), key, fname, "local", tk.get("season"))
+                    if kind == "115":
+                        fid = str(st.get("fid") or tk.get("bili_fid") or "")
+                        if not fid:
+                            raise ValueError("B站上传后未返回文件 id")
+                        fname = tk.get("bili_filename") or os.path.basename(dest)
+                        dst = _write_strm(cfg, work, tk.get("title", ""), fid, fname, "115", tk.get("season"))
+                    else:
+                        import secrets
+                        key = secrets.token_hex(24)
+                        lazy_drive.save_private(key, [tk["bili_uid"], tk["bili_dest_rel"]])
+                        fname = os.path.basename(tk["bili_dest_rel"])
+                        dst = _write_strm(cfg, work, tk.get("title", ""), key, fname, "local", tk.get("season"))
                     if not dst:
                         raise ValueError("无法生成播放地址")
                     result["done"] += 1
@@ -1272,36 +1359,46 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         result["failed"] += 1
                         continue
                 if it.get("direct"):
-                    brole, btarget = _bili_local_target(cfg)
+                    brole, btarget, bkind = _bili_storage_target(cfg)
                     if not btarget:
-                        log("B站直下需要配置本地视频存储目录")
-                        continue
-                    try:
-                        bdest, brel = _bili_dest_path(btarget, work, season, ep)
-                    except Exception as exc:
-                        log(f"追番 {name}: B站直下目标路径无效：{str(exc)[:120]}")
-                        result["failed"] += 1
-                        continue
-                    if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
-                        log(f"追番 {name} S{season}E{ep}：本地目标已有视频，跳过")
+                        log("B站直下需要配置本地或 115 视频存储目录")
                         continue
                     job_id = f"bili-{wid}-{season}-{ep}"
+                    extra = {"bili_kind": bkind}
+                    if bkind == "local":
+                        try:
+                            bdest, brel = _bili_dest_path(btarget, work, season, ep)
+                        except Exception as exc:
+                            log(f"追番 {name}: B站直下目标路径无效：{str(exc)[:120]}")
+                            result["failed"] += 1
+                            continue
+                        if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
+                            log(f"追番 {name} S{season}E{ep}：本地目标已有视频，跳过")
+                            continue
+                        extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
+                                      "bili_filename": os.path.basename(brel)})
+                    else:
+                        parts, fname = _bili_115_plan(work, season, ep)
+                        bdest = _bili_temp_path(job_id)
+                        extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
+                                      "bili_mount_id": btarget.get("mount_id") or "",
+                                      "bili_dir_parts": parts, "bili_filename": fname})
                     if any(t.get("bili_job") == job_id for t in tasks):
                         continue
+                    tk = {"bili": True, "bili_job": job_id, "bili_ep": it["bili_ep"], "bili_hash": job_id,
+                          "title": it.get("title", ""), "work": wid, "rel": work["path"],
+                          "library": work.get("library", "动漫"), "season": season, "ep": ep,
+                          "layout": {k: work.get(k) for k in ("title", "year", "tmdb", "library")},
+                          "source_url": f"https://www.bilibili.com/bangumi/play/ep{it['bili_ep'].get('ep_id')}",
+                          "added": int(time.time())}
+                    tk.update(extra)
                     try:
-                        vbili.start_job(job_id, bb.get("cookies") or "", it["bili_ep"], bdest, log=log)
+                        _bili_start_job(cfg, tk, bb.get("cookies") or "", log=log)
                     except Exception as exc:
                         log(f"追番 {name}: B站直下启动失败：{str(exc)[:120]}")
                         result["failed"] += 1
                         continue
-                    tasks.append({"bili": True, "bili_job": job_id, "bili_dest": bdest,
-                                  "bili_dest_rel": brel, "bili_uid": btarget["uid"],
-                                  "bili_ep": it["bili_ep"], "bili_hash": job_id,
-                                  "title": it.get("title", ""), "work": wid, "rel": work["path"],
-                                  "library": work.get("library", "动漫"), "season": season, "ep": ep,
-                                  "layout": {k: work.get(k) for k in ("title", "year", "tmdb", "library")},
-                                  "source_url": f"https://www.bilibili.com/bangumi/play/ep{it['bili_ep'].get('ep_id')}",
-                                  "added": int(time.time())})
+                    tasks.append(tk)
                     result["queued"] += 1
                     log(f"追番 {name}: 已开始 B站直下 S{season:02d}E{ep:02d}")
                     continue

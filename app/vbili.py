@@ -342,20 +342,32 @@ def download_episode(cookies, epinfo, dest_path, progress=None):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-def start_job(job_id, cookies, epinfo, dest_path, log=None):
-    """后台线程下载一集，状态供引擎轮询。"""
+def start_job(job_id, cookies, epinfo, dest_path, log=None, upload=None):
+    """后台线程下载一集，状态供引擎轮询；upload 非空时下载完成后再调用 upload(path)->fid。"""
     with _JOBS_LOCK:
         cur = _JOBS.get(job_id)
         if cur and cur.get("state") == "running":
             return
-        _JOBS[job_id] = {"state": "running", "progress": 0, "dest": str(dest_path), "error": ""}
+        _JOBS[job_id] = {"state": "running", "progress": 0, "dest": str(dest_path), "error": "", "fid": ""}
 
     def run():
         try:
             r = download_episode(cookies, epinfo, dest_path,
                                  progress=lambda p: _JOBS.get(job_id, {}).update(progress=int(p)))
+            fid = ""
+            if upload:
+                with _JOBS_LOCK:
+                    _JOBS[job_id].update(progress=99)
+                fid = str(upload(r.get("path") or dest_path) or "")
+                if not fid:
+                    raise RuntimeError("上传网盘后未返回文件 id")
+                try:
+                    os.remove(str(dest_path))
+                except OSError:
+                    pass
             with _JOBS_LOCK:
-                _JOBS[job_id].update(state="done", progress=100, size=r.get("size", 0), path=r.get("path"))
+                _JOBS[job_id].update(state="done", progress=100, size=r.get("size", 0),
+                                     path=r.get("path"), fid=fid)
             if log:
                 log(f"B站直下完成：{os.path.basename(str(dest_path))}")
         except Exception as exc:                      # noqa: BLE001
