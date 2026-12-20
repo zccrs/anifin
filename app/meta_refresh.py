@@ -64,11 +64,18 @@ def _cdata(s):
     return str(s or "").replace("]]>", "] ]>")
 
 
-def refresh_work(meta_dir, work_dir_rel, log=print):
-    """刷新一部作品的 nfo + 海报。返回 (status, note)，status ∈ ok/skip/fail"""
+def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
+    """刷新一部作品的 nfo + 海报（写入本地自更新层）。返回 (status, note)，status ∈ ok/skip/fail"""
     root = os.path.join(meta_dir, work_dir_rel)
+    view_root = os.path.join(fallback_dir, work_dir_rel) if fallback_dir else ""
     if not os.path.isdir(root):
-        return "fail", "目录不存在"
+        if view_root and os.path.isdir(view_root):
+            try:
+                os.makedirs(root, exist_ok=True)
+            except OSError as e:
+                return "fail", f"创建本地更新目录失败: {str(e)[:50]}"
+        else:
+            return "fail", "目录不存在"
     title, year = parse_work_dir(os.path.basename(root.rstrip("/")))
     try:
         best, bs = match(title, year)
@@ -82,9 +89,12 @@ def refresh_work(meta_dir, work_dir_rel, log=print):
         sub = {}
     nfo_path = os.path.join(root, "tvshow.nfo")
     old = ""
-    if os.path.exists(nfo_path):
+    read_nfo = nfo_path
+    if not os.path.exists(read_nfo) and view_root:
+        read_nfo = os.path.join(view_root, "tvshow.nfo")
+    if os.path.exists(read_nfo):
         try:
-            old = open(nfo_path, encoding="utf-8", errors="replace").read()
+            old = open(read_nfo, encoding="utf-8", errors="replace").read()
         except Exception:
             old = ""
 

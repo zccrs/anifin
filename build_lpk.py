@@ -19,7 +19,7 @@ WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = "cloud.lazycat.app.anifin"
-VERSION = "1.0.16"
+VERSION = "1.1.0"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
@@ -282,6 +282,8 @@ services:
       - CHASEANIME_JELLYFIN_HINT=http://127.0.0.1:8096
       - ANIFIN_OVERLAY_REQUIRED=1
       - ANIFIN_META_ROOT=/data/meta-view
+      - ANIFIN_META_LOCAL_ROOT=/data/meta-local
+      - ANIFIN_OFFICIAL_META_ROOT=/data/meta-official/current
       - ANIFIN_BUILTIN_ROOT=/app/builtin_meta
       - ANIFIN_BUILTIN_VERSION=__META_KEY__
       - ANIFIN_VERSION=__VERSION__

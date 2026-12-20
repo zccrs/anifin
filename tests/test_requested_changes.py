@@ -55,6 +55,7 @@ class RequestedChanges(unittest.TestCase):
         import shutil
         shutil.copytree(lower / "动漫" / name, view / "动漫" / name)
         with patch.object(seasons, "META_ROOT", str(view)), patch.object(ml, "BUILTIN_ROOT", str(lower)), \
+             patch.object(ml, "LOCAL_ROOT", str(view)), \
              patch.object(seasons.bgm, "season_subjects", return_value=[]):
             seasons.remove_quarter("", name, log=lambda _: None)
             self.assertFalse((view / "动漫" / name).exists())
@@ -70,11 +71,12 @@ class RequestedChanges(unittest.TestCase):
         q = lower / "动漫" / "2018年-冬季番"
         q.mkdir(parents=True)
         (q / "one.nfo").write_text("one")
-        with patch.object(seasons, "META_ROOT", str(view)), patch.object(ml, "BUILTIN_ROOT", str(lower)):
+        with patch.object(seasons, "META_ROOT", str(view)), patch.object(ml, "BUILTIN_ROOT", str(lower)), \
+             patch.object(ml, "LOCAL_ROOT", str(view)):
             with self.assertRaises(Exception):
                 seasons.add_quarter("", 2018, "冬季番", check=lambda: False)
         self.assertFalse((view / "动漫" / q.name).exists())
-        self.assertEqual(list((view / "动漫").iterdir()), [])
+        self.assertEqual([p for p in (view / "动漫").iterdir() if p.is_dir()], [])
 
     def test_create_directory_validates_and_never_overwrites(self):
         (self.root / "u").mkdir()

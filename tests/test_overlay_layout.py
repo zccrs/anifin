@@ -40,11 +40,14 @@ class OverlayLayoutTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             paths = [Path(tmp) / n for n in ("lower", "upper", "work", "view")]
             paths[0].mkdir()
-            with patch.object(supervisor, "mount", side_effect=[None, None, OSError("failed")]), \
+            with patch.object(supervisor, "_layer_sources",
+                              return_value=[("base", str(paths[0]))]), \
+                 patch.object(supervisor, "mount", side_effect=[None, None, OSError("failed")]), \
                  patch.object(supervisor, "unmount") as unmount:
                 with self.assertRaises(OSError):
-                    supervisor.mount_overlay(*paths)
-            unmount.assert_called_once_with(paths[0])
+                    supervisor.mount_overlay(*paths, local=str(Path(tmp) / "local"))
+            self.assertEqual(unmount.call_count, 1)
+            self.assertIn("lower-layers", str(unmount.call_args.args[0]))
 
     def test_quarter_add_keeps_existing_and_adds_new(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -53,6 +56,7 @@ class OverlayLayoutTest(unittest.TestCase):
             (q / "Existing (2024)/tvshow.nfo").write_text("user data")
             items = [{"name": "Existing"}, {"name": "New"}]
             with patch.object(seasons, "META_ROOT", tmp), \
+                 patch.object(ml, "LOCAL_ROOT", tmp), \
                  patch.object(seasons.bgm, "season_subjects", return_value=items), \
                  patch.object(seasons, "_grab", return_value=True):
                 result = seasons.add_quarter("", 2024, "冬季番", log=lambda _: None)

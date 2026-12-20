@@ -1,8 +1,10 @@
 """媒体元数据目录布局：
 
-- 内建层只读，按版本存放于共享卷。
-- meta-view 是 OverlayFS 视图，写入和删除保存在持久化上层。
-- <meta_dir>（默认 /data/user_meta）  用户元数据：追番复制过来的元数据、小龙猫放的作品、以及下载后的 strm
+- 镜像 builtin 层只读（按年度/季度分层）。
+- meta-view 是 OverlayFS 合并视图：
+    lower = 官方 Git 增量层 : 镜像 builtin 年度层
+    upper = 用户可写层（追番、下载 strm、自动补充/手动修改、删除 whiteout）
+- <meta_dir> 默认就是合并视图 META_ROOT（不再另设 user_meta / meta 双目录）
   三级目录统一为 动漫 / 电视剧 / 电影
 """
 import timing
@@ -13,9 +15,66 @@ import time
 
 META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
 BUILTIN_ROOT = os.environ.get("ANIFIN_BUILTIN_ROOT", "/data/builtin_meta")
-DEFAULT_USER_ROOT = "/data/user_meta"
+DEFAULT_USER_ROOT = META_ROOT
+# 本地自更新层（自动补集、本地刷新、小龙猫修改）与官方 Git 增量层
+LOCAL_ROOT = os.environ.get("ANIFIN_META_LOCAL_ROOT", "/data/meta-local")
+OFFICIAL_ROOT = os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")
+RELOAD_FILE = os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/reload")
+MOUNT_MARKER = os.environ.get("ANIFIN_META_MOUNT_MARKER", "/data/.anifin-overlay/mounted_version")
 CATS = ("动漫", "电视剧", "电影")
 LEGACY_CATS = {"新番点播": "动漫"}
+
+
+def local_root():
+    return LOCAL_ROOT
+
+
+def local_work_root(rel, create=False):
+    """本地自更新层的作品目录（直接写 backing 目录，绕开合并视图）。"""
+    p = os.path.join(local_root(), str(rel or "").strip("/"))
+    if create:
+        os.makedirs(p, exist_ok=True)
+    return p
+
+
+def local_layer_path(rel=""):
+    return os.path.join(local_root(), str(rel or "").strip("/"))
+
+
+def request_view_reload(wait=False, timeout=15, log=None):
+    """通知 overlay_supervisor 按当前配置重新挂载 meta-view。"""
+    import time
+    try:
+        reload_file = RELOAD_FILE
+        parent = os.path.dirname(reload_file) or "."
+        if not os.path.isdir(parent):
+            return False
+        with open(reload_file, "w", encoding="utf-8") as f:
+            f.write(str(time.time()))
+    except OSError as exc:
+        if log:
+            try:
+                log(f"请求 OverlayFS 重挂载失败: {exc}")
+            except Exception:
+                pass
+        return False
+    if not wait:
+        return True
+    marker = MOUNT_MARKER
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if os.path.isfile(marker) and os.path.getmtime(marker) >= os.path.getmtime(reload_file) - 2:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.5)
+    if log:
+        try:
+            log("等待 OverlayFS 重挂载超时")
+        except Exception:
+            pass
+    return False
 
 
 def _log_default(msg):
@@ -112,8 +171,9 @@ def is_managed_path(path):
     if not path:
         return False
     candidate = os.path.realpath(os.path.expanduser(str(path)))
-    protected = (META_ROOT, BUILTIN_ROOT, "/data/.builtin_layers",
-                 "/data/.anifin-overlay", "/data/.anifin-runtime", "/data/meta", "/data/builtin_meta")
+    protected = (META_ROOT, BUILTIN_ROOT, LOCAL_ROOT, OFFICIAL_ROOT,
+                 "/data/meta-official", "/data/.anifin-overlay",
+                 "/data/.anifin-runtime", "/data/meta", "/data/builtin_meta")
     for root in protected:
         root = os.path.realpath(root)
         try:
@@ -129,9 +189,13 @@ def ensure_layout(cfg=None, log=None):
     log = log or _log_default
     cfg = cfg or {}
     user_root = (cfg.get("meta_dir") or "").strip() or DEFAULT_USER_ROOT
-    if user_root == META_ROOT:
+    if user_root == "/data/user_meta":
         user_root = DEFAULT_USER_ROOT
     info = {"user_root": user_root}
+    try:
+        os.makedirs(LOCAL_ROOT, exist_ok=True)
+    except OSError as e:
+        log(f"创建本地自更新层失败 {LOCAL_ROOT}: {str(e)[:80]}")
     try:
         if os.environ.get("ANIFIN_OVERLAY_REQUIRED") == "1":
             info["builtin"] = {"ok": os.path.isfile(os.path.join(BUILTIN_ROOT, "catalog.json.gz"))}
@@ -151,6 +215,8 @@ def ensure_layout(cfg=None, log=None):
             info["meta_error"] = str(e)[:160]
             return info
     for base in (user_root,):
+        if os.path.realpath(base) == os.path.realpath(META_ROOT):
+            continue
         for cat in CATS:
             try:
                 os.makedirs(os.path.join(base, cat), exist_ok=True)

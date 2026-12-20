@@ -62,6 +62,9 @@ def _find_jf_pair(url, key, title, user_abs, meta_abs, user_id, full_scan=False)
 
 def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id="", attempts=30, notify_failure=True):
     """Wait for the user library index, then transfer the favorite for the same user."""
+    # 统一元数据视图：只有一份条目，不存在 meta -> user 的收藏转移。
+    if os.path.realpath(user_root) == os.path.realpath(ML.META_ROOT):
+        return {"ok": True, "unified": True, "user_item": original_id or "", "unfavorite_meta": False}
     jf = C.load().get("jellyfin") or {}
     url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
     if not (url and key):
@@ -125,6 +128,11 @@ def _get_work_wait(user_root, wid, tries=40):
 
 def copy_meta_to_user(user_root, wid, title="", follow_existing=None):
     """若作品来自 meta（user meta 尚无），复制其元数据到 user meta（不移动、不复制 strm）。"""
+    if os.path.realpath(user_root) == os.path.realpath(ML.META_ROOT):
+        # 统一视图：作品本来就在合并目录里，无需复制；后续写入落用户层。
+        work = _get_work_wait(user_root, str(wid))
+        rel = (work or {}).get("path") or ""
+        return {"ok": bool(work), "copied": False, "unified": True, "work": work, "rel": rel}
     work = _get_work_wait(user_root, str(wid))
     if not work:
         return {"ok": False, "error": "找不到作品", "copied": False, "work": None}
@@ -263,13 +271,19 @@ def follow_from_jellyfin(item_id, user_id):
         wid = str(work["id"])
         follows = cfg.get("follow") or []
         title = work.get("title") or (item or {}).get("Name") or rel
-        if os.path.isdir(os.path.join(user_root, work["path"])):
+        unified = os.path.realpath(user_root) == os.path.realpath(ML.META_ROOT)
+        if not unified and os.path.isdir(os.path.join(user_root, work["path"])):
             msg = f"《{title}》已存在于用户元数据库，已忽略本次追番。"
             notify.push("追番失败：用户库已存在", msg, kind="follow_conflict")
             return {"ok": False, "error": msg}
         if any(str(f.get("id")) == wid for f in follows):
             return {"ok": True, "ignored": True}
         rel = work["path"]
+        if unified:
+            follows = follows + [{"id": wid, "name": title, "channels": ["mikan"], "added": int(time.time())}]
+            C.patch({"follow": follows})
+            _log(f"Jellyfin 喜爱触发追番 {title}（统一元数据层）")
+            return {"ok": True, "copied": False, "unified": True, "work": work, "rel": rel}
         result = copy_meta_to_user(user_root, wid, title=title, follow_existing=follows)
         if not result.get("ok"):
             return result

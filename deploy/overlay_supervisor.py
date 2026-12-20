@@ -1,5 +1,6 @@
 """Run Anifin and Jellyfin in one mount namespace over a persistent OverlayFS."""
 import ctypes
+import json
 import os
 import signal
 import subprocess
@@ -10,11 +11,13 @@ import uuid
 from pathlib import Path
 
 MS_RDONLY, MS_REMOUNT, MS_BIND = 1, 32, 4096
+MNT_DETACH = 2
 libc = ctypes.CDLL(None, use_errno=True) if sys.platform == "linux" else None
 if libc is not None:
     libc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
                            ctypes.c_ulong, ctypes.c_void_p]
     libc.umount.argtypes = [ctypes.c_char_p]
+    libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
 
 
 def mount(source, target, fs=None, flags=0, options=None):
@@ -25,26 +28,128 @@ def mount(source, target, fs=None, flags=0, options=None):
         raise OSError(code, os.strerror(code), str(target))
 
 
-def unmount(path):
+def unmount(path, lazy=False):
+    if lazy:
+        if libc.umount2(os.fsencode(path), MNT_DETACH):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), str(path))
+        return
     if libc.umount(os.fsencode(path)):
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), str(path))
 
 
-def mount_overlay(lower, upper, work, view):
-    """Only the merged view is exposed to applications. Never mutate lower."""
+def _meta_priority():
+    """Read same-name metadata priority from app config (default local)."""
+    cfg_path = os.environ.get("CHASEANIME_CFG", "/data/config.json")
+    try:
+        with open(cfg_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        value = ((data or {}).get("meta_sync") or {}).get("priority") or "local"
+        return "official" if str(value).lower() == "official" else "local"
+    except Exception:
+        return "local"
+
+
+def _layer_sources(base, local, official, priority):
+    """Return lower layer (name, source dir) from highest to lowest priority.
+
+    User layer is always the writable upperdir, never in this list.
+    """
+    out = []
+    off_src = None
+    if official:
+        try:
+            p = Path(official)
+            if p.exists() and p.is_dir():
+                off_src = os.path.realpath(p)
+        except OSError:
+            off_src = None
+    loc_src = os.path.realpath(str(local)) if local else None
+    if priority == "official":
+        if off_src:
+            out.append(("official", off_src))
+        if loc_src:
+            out.append(("local", loc_src))
+    else:
+        if loc_src:
+            out.append(("local", loc_src))
+        if off_src:
+            out.append(("official", off_src))
+    out.append(("base", os.path.realpath(str(base))))
+    return out
+
+
+def mount_overlay(lower, upper, work, view, official=None, local=None, priority=None):
+    """Only the merged view is exposed to applications. Never mutate lower.
+
+    Layers (high -> low): user upperdir / local auto-refresh lower /
+    official Git delta lower / readonly image base lower.
+    Returns the list of bind-mounted lower mountpoints for later detach.
+    """
+    upper, work, view = str(upper), str(work), str(view)
     for path in (upper, work, view):
         Path(path).mkdir(parents=True, exist_ok=True)
     if os.stat(upper).st_dev != os.stat(work).st_dev:
         raise RuntimeError("OverlayFS upper and work must share a filesystem")
-    mount(lower, lower, flags=MS_BIND)
+    if priority is None:
+        priority = _meta_priority()
+    local_path = local or os.environ.get("ANIFIN_META_LOCAL_ROOT", "/data/meta-local")
     try:
-        mount(None, lower, flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
-        opts = f"lowerdir={lower},upperdir={upper},workdir={work},redirect_dir=off,metacopy=off,index=off"
+        Path(local_path).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    sources = _layer_sources(lower, local_path, official, priority)
+    layer_root = Path(work).parent / "lower-layers" / str(int(time.time() * 1000))
+    boundary = []
+    mountpoints = []
+    try:
+        for i, (name, src) in enumerate(sources):
+            mp = layer_root / f"{i}-{name}"
+            mp.mkdir(parents=True, exist_ok=True)
+            mount(src, str(mp), flags=MS_BIND)
+            mount(None, str(mp), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
+            boundary.append(mp)
+            mountpoints.append(str(mp))
+        opts = (f"lowerdir={':'.join(mountpoints)},upperdir={upper},workdir={work},"
+                "redirect_dir=off,metacopy=off,index=off")
         mount("overlay", view, "overlay", options=opts)
     except BaseException:
-        unmount(lower)
+        for path in reversed(boundary):
+            try:
+                unmount(str(path), lazy=True)
+            except OSError:
+                pass
+        try:
+            layer_root.rmdir()
+        except OSError:
+            pass
         raise
+    return mountpoints
+
+
+def _file_mtime(path):
+    try:
+        return Path(path).stat().st_mtime
+    except OSError:
+        return None
+
+
+def _write_mount_marker(path, official, base, priority=None, local=None):
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if official and Path(official).is_dir():
+            value = os.path.basename(os.path.realpath(official))
+        else:
+            value = "base"
+        if priority or local:
+            value += f"|{priority or 'local'}|{os.path.basename(str(local or ''))}"
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(value, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def wait_ready(path):
@@ -91,10 +196,16 @@ def main():
     key = os.environ["ANIFIN_CODE_KEY"]
     runtime = data / ".anifin-runtime" / key
     lower = Path(os.environ["ANIFIN_BUILTIN_ROOT"])
+    official = os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")
+    local_meta = os.environ.get("ANIFIN_META_LOCAL_ROOT", "/data/meta-local")
+    reload_file = Path(os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/reload"))
+    mount_marker = Path(os.environ.get("ANIFIN_META_MOUNT_MARKER", "/data/.anifin-overlay/mounted_version"))
     wait_ready(runtime / ".ready")
     view = data / "meta-view"
     storage = data / ".anifin-overlay"
     mounted = False
+    mounted_lowers = []
+    last_reload_mtime = None
     children = []
     stopping = False
 
@@ -104,6 +215,40 @@ def main():
         for child in children:
             if child.poll() is None:
                 child.terminate()
+
+    def do_mount():
+        nonlocal mounted, mounted_lowers, last_reload_mtime
+        priority = _meta_priority()
+        mounted_lowers = mount_overlay(lower, storage / "upper", storage / "work", view,
+                                       official=official, local=local_meta, priority=priority)
+        mounted = True
+        last_reload_mtime = _file_mtime(reload_file)
+        _write_mount_marker(mount_marker, official, lower, priority=priority, local=local_meta)
+
+    def do_reload():
+        """Recompose lower layers when official/local/priority changes."""
+        nonlocal mounted, mounted_lowers
+        old_lowers = list(mounted_lowers)
+        try:
+            unmount(view, lazy=True)
+        except OSError as exc:
+            print(f"Overlay reload: detach view: {exc}", file=sys.stderr, flush=True)
+        for path in old_lowers:
+            try:
+                unmount(path, lazy=True)
+            except OSError as exc:
+                print(f"Overlay reload: detach lower {path}: {exc}", file=sys.stderr, flush=True)
+            try:
+                Path(path).parent.rmdir()
+            except OSError:
+                pass
+        mounted_lowers = []
+        mounted = False
+        do_mount()
+        print("Overlay reloaded: priority=%s official=%s local=%s" % (
+            _meta_priority(),
+            os.path.realpath(official) if Path(official).is_dir() else "base",
+            os.path.realpath(local_meta)), flush=True)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
@@ -122,8 +267,7 @@ def main():
             time.sleep(2)
         if stopping:
             return 0
-        mount_overlay(lower, storage / "upper", storage / "work", view)
-        mounted = True
+        do_mount()
         # Jellyfin runs in this namespace and reads the same mounted view.
         preserve_server_id("/config", data)
         jf_env = os.environ.copy()
@@ -140,6 +284,18 @@ def main():
         )
         children.append(subprocess.Popen([str(jf_runtime / "jellyfin/jellyfin")], env=jf_env))
         while not stopping and all(p.poll() is None for p in children):
+            rm = _file_mtime(reload_file)
+            if rm is not None and rm != last_reload_mtime:
+                last_reload_mtime = rm
+                try:
+                    do_reload()
+                except Exception as exc:  # noqa: BLE001
+                    print(f"Overlay reload failed: {exc}", file=sys.stderr, flush=True)
+                    stopping = True
+                    for child in children:
+                        if child.poll() is None:
+                            child.terminate()
+                    return 1
             time.sleep(1)
         return 0 if stopping else 1
     finally:
@@ -152,9 +308,10 @@ def main():
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-        for path in ((view, lower) if mounted else ()):
+        paths = ([view] + list(mounted_lowers)) if mounted else []
+        for path in paths:
             try:
-                unmount(path)
+                unmount(path, lazy=True)
             except OSError as exc:
                 print(f"Unmount {path}: {exc}", file=sys.stderr, flush=True)
 

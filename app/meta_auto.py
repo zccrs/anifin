@@ -295,10 +295,16 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
     new_rows.sort(key=lambda x: (x["season"], x["ep"]))
     roots = []
     rel = str(work.get("path") or "")
-    for base_root in (ML.META_ROOT, str(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)):
-        rp = os.path.join(base_root, rel) if base_root and rel else ""
-        if rp and os.path.isdir(rp) and os.path.realpath(rp) not in [os.path.realpath(x) for x in roots]:
-            roots.append(rp)
+    # 自动补集属于“本地自更新层”，直接写 backing 目录（绕开合并视图，
+    # 不进入用户追番层，也不会覆盖用户下载写入的 strm/NFO）。
+    view_root = os.path.join(ML.META_ROOT, rel) if rel else ""
+    if view_root and os.path.isdir(view_root):
+        try:
+            local_root = ML.local_work_root(rel, create=True)
+            if local_root and os.path.realpath(local_root) not in [os.path.realpath(x) for x in roots]:
+                roots.append(local_root)
+        except OSError:
+            pass
     if not roots:
         return 0
     added = 0
@@ -349,6 +355,8 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
             if log:
                 log(f"元数据自动更新：{work.get('title')} S{sn:02d}E{ep:02d}（{x.get('aired')}）")
     if added:
+        # 单部测试/直接 caller：写入本地层 backing 后标记库缓存失效；
+        # 批量 run_once 会在全部写完后统一重挂载一次视图。
         try:
             library.invalidate()
         except Exception:
@@ -383,6 +391,13 @@ def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
             added_total += n or 0
             if err:
                 errors.append((w.get("title"), err))
+    if added_total:
+        # 写入本地自更新层 backing 后重挂载 OverlayFS，让合并视图立即看到新集。
+        ML.request_view_reload(wait=True, log=log)
+        try:
+            library.invalidate()
+        except Exception:
+            pass
     with _STATE_LOCK:
         st = _state_load()
         st.update(last_run=int(time.time()), last_day=today, checked=checked,
@@ -406,8 +421,11 @@ def loop(log=None, stop_event=None):
     while True:
         try:
             cfg = C.load()
-            am = cfg.get("auto_meta") or {}
-            if am.get("enabled", True):
+            ms = cfg.get("meta_sync") or {}
+            if str(ms.get("mode") or "local") == "git":
+                # Git 仓库模式：元数据由 meta_git 增量同步，本地自动检查模式停用。
+                pass
+            elif (cfg.get("auto_meta") or {}).get("enabled", True):
                 r = run_once(cfg, log=log, workers=4)
                 if r.get("added"):
                     jf = cfg.get("jellyfin") or {}

@@ -348,10 +348,12 @@ def list_work_files(uid, path, wid=None, meta_dir=None):
                     add_file(path + "/" + name + "/" + n)
     if wid and meta_dir:
         import library
+        import meta_layout as _ML
         work = library.get(meta_dir, str(wid))
         if work and work.get("path") == path:
-            local_root = library._work_root(meta_dir, work)
-            if local_root:
+            # 贡献只读取本地自更新层（不含用户追番/下载写入的视频地址层）。
+            local_root = os.path.join(_ML.local_root(), path)
+            if os.path.isdir(local_root):
                 for parent, dirs, names in os.walk(local_root, followlinks=False):
                     rel = Path(parent).relative_to(local_root)
                     dirs[:] = [d for d in dirs if rel == Path(".") and re.fullmatch(r"Season [0-9]{2}", d, re.I)]
@@ -732,7 +734,8 @@ def auto_draft_pr(uid, wid, meta_dir=None):
     token = a["token"]
     import os as _os
     import library as _lib
-    meta_dir = meta_dir or "/data/user_meta"
+    import meta_layout as _ML
+    meta_dir = meta_dir or _ML.META_ROOT
     work = _lib.get(meta_dir, str(wid)) or _lib.catalog_entry(wid)
     if not work:
         raise ValueError("找不到作品")
@@ -740,9 +743,10 @@ def auto_draft_pr(uid, wid, meta_dir=None):
     if not path:
         raise ValueError("作品缺少元数据路径")
     valid_path(path + "/tvshow.nfo")
-    local_root = _lib._work_root(meta_dir, work)
-    if not local_root or not _os.path.isdir(local_root):
-        raise ValueError("本地没有可贡献的元数据")
+    # 贡献源固定为本地自更新层；用户层可能含下载视频的 strm/本地地址，绝不参与。
+    local_root = _os.path.join(_ML.local_root(), path)
+    if not _os.path.isdir(local_root):
+        raise ValueError("本地自更新层没有可贡献的元数据")
     branch, head = _head(token)
     allowed = (".nfo", ".jpg", ".jpeg", ".png", ".webp", ".json")
     local_files = []
@@ -798,8 +802,8 @@ def auto_draft_pr(uid, wid, meta_dir=None):
     if not files:
         raise ValueError("本地元数据与仓库一致，没有可贡献的修改")
     name = str(work.get("title") or path.split("/")[-1]).strip()
-    title = ("同步本地元数据：" + name)[:200]
-    description = "自动提交本地元数据修改（共 %d 个文件）：\n%s" % (
+    title = ("同步本地更新层元数据：" + name)[:200]
+    description = "自动提交本地更新层元数据修改（共 %d 个文件）：\n%s" % (
         len(files), "\n".join("- " + p for p in changed))
     result = draft_pr(uid, title, description, files, hashed=False, report=None, as_draft=False)
     result["auto"] = True
@@ -925,15 +929,17 @@ def local_file(uid, wid, path, meta_dir):
     _account(uid)
     path = valid_path(path)
     import library
+    import meta_layout as _ML
     w = library.get(meta_dir, str(wid))
     if not w:
         raise ValueError("作品不存在")
     rel = w.get("path") or ""
     if not path.startswith(rel + "/"):
         raise ValueError("文件不属于此作品")
-    root = library._work_root(meta_dir, w)
-    if not root:
-        raise ValueError("没有本地作品目录")
+    # 贡献预览只读取本地自更新层，不读取用户追番层。
+    root = os.path.join(_ML.local_root(), str(rel).strip("/"))
+    if not os.path.isdir(root):
+        raise ValueError("本地自更新层没有该作品元数据")
     file = Path(root) / path[len(rel) + 1:]
     try:
         file.resolve().relative_to(Path(root).resolve())

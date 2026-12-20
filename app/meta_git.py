@@ -1,0 +1,478 @@
+"""增量元数据同步：单 commit blobless Git 基座 + 官方中间只读层。
+
+镜像里的 ``/app/meta_git/base.git`` 只包含当前元数据发布 commit 的
+commit/tree 对象（不带 blob，体积很小）。运行时把它复制到可写的
+``/data/meta-official/repo.git``，按需从配置的 Git 仓库抓取新 commit/
+tree，计算与基座 commit 的文件差异，只把有变化的文件写入
+``/data/meta-official/versions/<commit>/``。OverlayFS 再用
+
+    lowerdir = 官方中间层 : 镜像内置年度数据层
+
+把三层叠加成同一个 ``/data/meta-view``（最上层是用户可写层）。用户自己
+的追番/下载/手动修改始终落在用户层，不会与仓库更新冲突。
+"""
+import fcntl
+import json
+import os
+import shutil
+import stat
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import config as C
+import meta_layout as ML
+
+DEFAULT_SETTINGS = {
+    "mode": "local",                 # local=本机自检自刷新；git=从 Git 仓库增量拉取
+    "enabled": True,
+    "repo": "zccrs/anifin-meta",     # owner/repo、完整 URL 或 file:// / 本地路径
+    "branch": "master",
+    "token": "",
+    "interval_minutes": 360,
+    "priority": "local",
+}
+
+BASE_ROOT = os.environ.get("ANIFIN_META_GIT_BASE", "/app/meta_git")
+OFFICIAL_ROOT = os.environ.get("ANIFIN_META_OFFICIAL_ROOT", "/data/meta-official")
+RELOAD_FILE = os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/reload")
+MOUNT_MARKER = os.environ.get("ANIFIN_META_MOUNT_MARKER", "/data/.anifin-overlay/mounted_version")
+STATE_FILE = "state.json"
+
+_lock = threading.Lock()
+_running = threading.Event()
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def settings(cfg):
+    """Return normalized meta_sync settings from the app config dict."""
+    raw = (cfg or {}).get("meta_sync") or {}
+    out = dict(DEFAULT_SETTINGS)
+    for key in DEFAULT_SETTINGS:
+        if key in raw and raw[key] is not None:
+            out[key] = raw[key]
+    out["mode"] = "git" if str(out.get("mode") or "").lower() == "git" else "local"
+    out["repo"] = str(out.get("repo") or DEFAULT_SETTINGS["repo"]).strip()
+    out["branch"] = str(out.get("branch") or DEFAULT_SETTINGS["branch"]).strip()
+    out["token"] = str(out.get("token") or "")
+    try:
+        out["interval_minutes"] = max(1, int(out.get("interval_minutes") or DEFAULT_SETTINGS["interval_minutes"]))
+    except (TypeError, ValueError):
+        out["interval_minutes"] = DEFAULT_SETTINGS["interval_minutes"]
+    out["enabled"] = bool(out.get("enabled", True))
+    out["priority"] = "official" if str(out.get("priority") or "").lower() == "official" else "local"
+    return out
+
+
+def _git(git_dir, args, *, input_bytes=None, timeout=900, check=True):
+    cmd = ["git", "-c", "safe.directory=*", "-c", "http.version=HTTP/1.1",
+           "--git-dir", str(git_dir)] + list(args)
+    env = os.environ.copy()
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    env["LC_ALL"] = "C"
+    try:
+        proc = subprocess.run(cmd, input=input_bytes, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=timeout, env=env)
+    except FileNotFoundError:
+        raise GitError("系统缺少 git 命令（镜像应内置 git）")
+    except subprocess.TimeoutExpired:
+        raise GitError("git 操作超时：" + " ".join(str(x) for x in args[:3]))
+    if check and proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise GitError((err[-1] if err else f"git exit {proc.returncode}")[:300])
+    return proc
+
+
+def repo_url(repo, token=""):
+    repo = str(repo or "").strip()
+    if not repo:
+        raise GitError("未配置元数据 Git 仓库")
+    if "://" in repo or repo.startswith("git@") or repo.startswith("/"):
+        url = repo
+    elif repo.count("/") == 1:
+        url = f"https://github.com/{repo}.git"
+    else:
+        raise GitError("仓库格式应为 owner/repo 或完整 URL")
+    if token and url.startswith(("https://", "http://")):
+        if "@" not in url.split("://", 1)[1].split("/", 1)[0]:
+            prefix, rest = url.split("://", 1)
+            url = f"{prefix}://x-access-token:{token}@{rest}"
+    return url
+
+
+def _redact(text):
+    text = str(text or "")
+    # Avoid leaking a configured token into status/errors/logs.
+    for token in _TOKEN_CACHE:
+        if token and len(token) >= 4:
+            text = text.replace(token, "***")
+    return text
+
+
+_TOKEN_CACHE = []
+
+
+def _base_paths(base_root):
+    root = Path(base_root)
+    return root / "base.git", root / "BASE_COMMIT"
+
+
+def base_commit(base_root=None):
+    """Return commit hash described by the image's blobless git base."""
+    base_repo, commit_file = _base_paths(base_root or BASE_ROOT)
+    if not base_repo.is_dir():
+        raise GitError("当前应用镜像不含 Git 元数据基座（/app/meta_git/base.git）")
+    if commit_file.is_file():
+        value = commit_file.read_text(encoding="utf-8").strip()
+        if value:
+            return value
+    proc = _git(base_repo, ["rev-parse", "HEAD"])
+    return proc.stdout.decode().strip()
+
+
+def _load_state(official_root):
+    p = Path(official_root) / STATE_FILE
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp-" + uuid.uuid4().hex[:8])
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _state_path(official_root):
+    return Path(official_root) / STATE_FILE
+
+
+def ensure_image_base(base_root=None, official_root=None, log=None):
+    """Validate/reset official layer against the image's embedded git base.
+
+    Needed after app image upgrades: old official delta belongs to the old base
+    commit and must not override the newly embedded annual metadata.
+    """
+    log = log or (lambda *_: None)
+    try:
+        base = base_commit(base_root)
+        official_root = Path(official_root or OFFICIAL_ROOT)
+        before = _load_state(official_root).get("base_commit")
+        _refresh_state_for_base(official_root, base, log, base_root=base_root)
+        changed = before != base
+        if changed and os.path.isdir("/data/.anifin-overlay"):
+            ML.request_view_reload(wait=False, log=log)
+        return {"ok": True, "base_commit": base, "reset": changed}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:200]}
+
+
+def _refresh_state_for_base(official_root, base, log, base_root=None):
+    official_root = Path(official_root)
+    root_repo = official_root / "repo.git"
+    state = _load_state(official_root)
+    if state.get("base_commit") != base or not root_repo.is_dir():
+        log(f"元数据 Git 基座初始化 commit={base[:12]}")
+        if root_repo.exists():
+            shutil.rmtree(root_repo)
+        official_root.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(Path(base_root or BASE_ROOT) / "base.git", root_repo, symlinks=True)
+        versions = official_root / "versions"
+        if versions.exists():
+            shutil.rmtree(versions)
+        versions.mkdir(parents=True, exist_ok=True)
+        cur = official_root / "current"
+        if cur.is_symlink() or cur.exists():
+            if cur.is_dir() and not cur.is_symlink():
+                shutil.rmtree(cur)
+            else:
+                cur.unlink()
+        state = {"base_commit": base, "active_commit": base,
+                 "version": base[:12], "updated_at": int(time.time())}
+        _write_json(_state_path(official_root), state)
+    return state
+
+
+def _set_remote(root_repo, url):
+    proc = _git(root_repo, ["remote", "get-url", "origin"], check=False)
+    if proc.returncode == 0:
+        _git(root_repo, ["remote", "set-url", "origin", url])
+    else:
+        _git(root_repo, ["remote", "add", "origin", url])
+
+
+def _fetch_target(root_repo, branch):
+    ref = branch if branch.startswith("refs/") else f"refs/heads/{branch}"
+    # blob:none + depth=1 只拉目标 commit 和 tree，不拉历史与文件 blob。
+    proc = _git(root_repo, ["fetch", "--filter=blob:none", "--depth=1", "--no-tags",
+                            "origin", ref], check=False, timeout=300)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise GitError("拉取仓库失败：" + ((err[-1] if err else f"exit {proc.returncode}")[:220]))
+    return _git(root_repo, ["rev-parse", "FETCH_HEAD"]).stdout.decode().strip()
+
+
+def _parse_diff(raw):
+    parts = raw.split(b"\x00")
+    out = []
+    i = 0
+    while i + 1 < len(parts):
+        status = parts[i].decode("ascii", "replace").strip()
+        path = parts[i + 1]
+        i += 2
+        if not status:
+            i -= 1
+            continue
+        if not path:
+            continue
+        out.append((status, path.decode("utf-8", "surrogateescape")))
+    return out
+
+
+def _target_entries(root_repo, commit):
+    proc = _git(root_repo, ["ls-tree", "-r", "-z", commit])
+    entries = {}
+    for chunk in proc.stdout.split(b"\x00"):
+        if not chunk:
+            continue
+        try:
+            meta, raw_path = chunk.split(b"\t", 1)
+            mode, typ, sha = meta.decode("ascii").split(" ", 2)
+        except ValueError:
+            continue
+        entries[raw_path.decode("utf-8", "surrogateescape")] = (mode, typ, sha)
+    return entries
+
+
+def _make_whiteout(path, log):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.mknod(path, stat.S_IFCHR | 0o000, os.makedev(0, 0))
+        return True
+    except OSError as exc:
+        # 非特权环境的兜底：记录待删路径，虽然底层文件仍在，但至少不崩。
+        log(f"创建 OverlayFS whiteout 失败 {path.name}: {exc}")
+        return False
+
+
+def _cleanup_old_versions(official_root, keep):
+    versions = Path(official_root) / "versions"
+    if not versions.is_dir():
+        return
+    for child in versions.iterdir():
+        if child.name.startswith(".tmp-") or child.name == keep:
+            continue
+        try:
+            if child.is_symlink() or child.is_file():
+                child.unlink()
+            else:
+                shutil.rmtree(child)
+        except OSError:
+            pass
+
+
+def _reload_overlay(log, wait=15):
+    reload_file = Path(RELOAD_FILE)
+    try:
+        reload_file.parent.mkdir(parents=True, exist_ok=True)
+        reload_file.write_text(str(time.time()), encoding="utf-8")
+    except OSError as exc:
+        log(f"请求 OverlayFS 重挂载失败: {exc}")
+        return False
+    marker = Path(MOUNT_MARKER)
+    if not Path("/data/.anifin-overlay").is_dir():
+        return False
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        try:
+            if marker.is_file() and marker.stat().st_mtime >= reload_file.stat().st_mtime - 2:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.5)
+    log("等待 OverlayFS 重挂载超时，元数据将在下次重启后生效")
+    return False
+
+
+def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
+               wait_reload=True, trigger_reload=True):
+    """Fetch metadata repo and materialize changed files into official layer.
+
+    Returns a small status dict; never raises for normal network/git failures.
+    """
+    cfg = cfg or C.load()
+    s = settings(cfg)
+    if s.get("token"):
+        _TOKEN_CACHE[:] = [s["token"]]
+    base_root = base_root or BASE_ROOT
+    official_root = Path(official_root or OFFICIAL_ROOT)
+    if not _lock.acquire(blocking=False):
+        return {"ok": False, "busy": True, "error": "已有同步任务在运行"}
+    _running.set()
+    result = {"ok": False, "checked_at": int(time.time())}
+    state = {}
+    try:
+        base = base_commit(base_root)
+        state = _refresh_state_for_base(official_root, base, log, base_root=base_root)
+        root_repo = official_root / "repo.git"
+        url = repo_url(s["repo"], s.get("token") or "")
+        _set_remote(root_repo, url)
+        target = _fetch_target(root_repo, s["branch"])
+        result["target"] = target[:12]
+        if target == state.get("active_commit"):
+            result.update(ok=True, up_to_date=True, version=target[:12])
+            state.update(last_check=int(time.time()), last_error="", target_commit=target)
+            _write_json(_state_path(official_root), state)
+            return result
+
+        # 以镜像基座 commit 为基准做树差异；不要求自定义仓库与官方有共同祖先。
+        diff_raw = _git(root_repo, ["diff", "--name-status", "--no-renames", "-z",
+                                    base, target]).stdout
+        changes = _parse_diff(diff_raw)
+        entries = _target_entries(root_repo, target)
+        versions = official_root / "versions"
+        versions.mkdir(parents=True, exist_ok=True)
+        name = target[:16]
+        final = versions / name
+        tmp = versions / (".tmp-" + name + "-" + uuid.uuid4().hex[:6])
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        tmp.mkdir(parents=True)
+        failed_whiteouts = 0
+        files_written = 0
+        try:
+            for status, rel in changes:
+                # Git 路径不允许绝对路径/越界，这里再防御一次。
+                norm = os.path.normpath(rel)
+                if norm.startswith("..") or os.path.isabs(norm):
+                    continue
+                dst = tmp / norm
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if status.startswith("D"):
+                    if dst.exists():
+                        if dst.is_dir():
+                            shutil.rmtree(dst)
+                        else:
+                            dst.unlink()
+                    if not _make_whiteout(dst, log):
+                        failed_whiteouts += 1
+                    continue
+                entry = entries.get(rel)
+                if not entry:
+                    continue
+                mode, typ, sha = entry
+                if typ != "blob" or mode == "160000":
+                    continue
+                content = _git(root_repo, ["cat-file", "blob", sha], timeout=300).stdout
+                if os.path.lexists(dst):
+                    if dst.is_dir() and not dst.is_symlink():
+                        shutil.rmtree(dst)
+                    else:
+                        dst.unlink()
+                if mode == "120000":
+                    os.symlink(os.fsdecode(content), dst)
+                else:
+                    with open(dst, "wb") as fh:
+                        fh.write(content)
+                    if mode.endswith("755"):
+                        os.chmod(dst, 0o755)
+                files_written += 1
+            if final.exists() or final.is_symlink():
+                if final.is_dir() and not final.is_symlink():
+                    shutil.rmtree(final)
+                else:
+                    final.unlink()
+            os.replace(tmp, final)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+
+        cur = official_root / "current"
+        tmp_link = official_root / (".current-" + uuid.uuid4().hex[:6])
+        os.symlink(os.path.join("versions", name), tmp_link)
+        os.replace(tmp_link, cur)
+        state.update(active_commit=target, target_commit=target, version=target[:12],
+                     last_check=int(time.time()), last_error="",
+                     files=files_written, whiteouts_failed=failed_whiteouts,
+                     updated_at=int(time.time()))
+        _write_json(_state_path(official_root), state)
+        _cleanup_old_versions(official_root, name)
+        reloaded = True
+        if trigger_reload:
+            reloaded = _reload_overlay(log) if wait_reload else _reload_overlay(log, wait=2)
+        result.update(ok=True, updated=True, version=target[:12],
+                      files=files_written, whiteouts_failed=failed_whiteouts,
+                      reloaded=reloaded)
+        return result
+    except Exception as exc:  # noqa: BLE001
+        msg = _redact(exc)
+        result.update(ok=False, error=msg)
+        try:
+            state = state or _load_state(official_root)
+            state.update(last_check=int(time.time()), last_error=msg)
+            _write_json(_state_path(official_root), state)
+        except Exception:
+            pass
+        log("元数据 Git 检查失败：" + msg)
+        return result
+    finally:
+        _running.clear()
+        _lock.release()
+
+
+def status(cfg=None):
+    cfg = cfg or C.load()
+    s = settings(cfg)
+    official_root = Path(OFFICIAL_ROOT)
+    state = _load_state(official_root)
+    repo_ok = (Path(BASE_ROOT) / "base.git").is_dir()
+    return {
+        "ok": True,
+        "settings": {k: ("" if k == "token" and s.get(k) else s.get(k)) for k in s},
+        "has_token": bool(s.get("token")),
+        "is_running": _running.is_set(),
+        "has_git_base": repo_ok,
+        "base_commit": (state.get("base_commit") or "")[:12],
+        "active_commit": (state.get("active_commit") or "")[:12],
+        "version": state.get("version") or "",
+        "last_check": state.get("last_check") or 0,
+        "updated_at": state.get("updated_at") or 0,
+        "last_error": state.get("last_error") or "",
+        "files": state.get("files") or 0,
+        "whiteouts_failed": state.get("whiteouts_failed") or 0,
+    }
+
+
+def loop(stop_event=None, log=print, on_updated=None):
+    """Background loop; only active in git mode, configured interval."""
+    stop_event = stop_event or threading.Event()
+    while not stop_event.is_set():
+        try:
+            cfg = C.load()
+            s = settings(cfg)
+            if s["enabled"] and s["mode"] == "git":
+                state = _load_state(Path(OFFICIAL_ROOT))
+                last = int(state.get("last_check") or 0)
+                if not last or time.time() - last >= s["interval_minutes"] * 60:
+                    res = check_once(cfg, log)
+                    if res.get("ok") and res.get("updated"):
+                        log(f"元数据已更新到 {res.get('version')}（{res.get('files', 0)} 个文件）")
+                        if on_updated:
+                            try:
+                                on_updated(res)
+                            except Exception as exc:  # noqa: BLE001
+                                log("元数据更新后刷新失败：" + str(exc)[:160])
+            interval = 60
+        except Exception as exc:  # noqa: BLE001
+            log("元数据 Git 定时任务异常：" + type(exc).__name__ + ": " + str(exc)[:160])
+            interval = 300
+        stop_event.wait(interval)

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy, meta_auto
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy, meta_auto, meta_git
 import quark_offline
 import meta_layout as ML
 import video_store
@@ -323,6 +323,10 @@ def mask(cfg):
     if h.get("api_key"):
         h["api_key"] = "***已配置***"
         h["has_key"] = True
+    ms = out.get("meta_sync") or {}
+    if ms.get("token"):
+        ms["token"] = "***已配置***"
+        ms["has_token"] = True
     out.pop("storage", None)
     out["storage"] = st
     return out
@@ -336,6 +340,25 @@ def _sync_metadata_libraries():
     import jf_libraries
     return jf_libraries.sync(jf["url"], jf["api_key"],
                              C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT, log=log)
+
+
+def _after_meta_git_update(res):
+    """After the official Git delta layer is mounted, refresh app/JF views."""
+    try:
+        library.invalidate()
+    except Exception as exc:                      # noqa: BLE001
+        log(f"元数据 Git 更新后清缓存失败：{str(exc)[:100]}")
+    try:
+        _sync_metadata_libraries()
+    except Exception as exc:                      # noqa: BLE001
+        log(f"元数据 Git 更新后同步媒体库失败：{str(exc)[:120]}")
+    try:
+        jf = C.load().get("jellyfin") or {}
+        if jf.get("url") and jf.get("api_key"):
+            jelly.refresh_all(jf["url"], jf["api_key"])
+            log(f"元数据 Git 更新到 {res.get('version')}，已请求刷新媒体库")
+    except Exception as exc:                      # noqa: BLE001
+        log(f"元数据 Git 更新后刷新 JF 失败：{str(exc)[:120]}")
 
 
 def _jf_after_download(jf):
@@ -504,6 +527,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/meta/auto":
                 return self._send(200, {"ok": True, **meta_auto.snapshot()})
+            if path == "/api/meta/sync":
+                return self._send(200, meta_git.status(C.load()))
             if path == "/api/quarters":
                 cfg = C.load()
                 meta = cfg.get("meta_dir") or "/data/user_meta"
@@ -1288,10 +1313,37 @@ class H(BaseHTTPRequestHandler):
                     patch.pop(protected, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
                     patch.pop("jellyfin", None)
-                if "meta_dir" in patch and str(patch.get("meta_dir") or ""):
-                    _md = os.path.normpath(str(patch.get("meta_dir")))
-                    if ML.is_managed_path(_md):
-                        return self._send(200, {"ok": False, "error": "用户元数据目录不能与内建层或元数据视图重叠"})
+                priority_changed = False
+                if "meta_dir" in patch:
+                    # 元数据统一为 OverlayFS 合并视图；不再允许另选 user_meta 目录。
+                    patch.pop("meta_dir", None)
+                if "meta_sync" in patch:
+                    ms = patch.get("meta_sync")
+                    if not isinstance(ms, dict):
+                        return self._send(200, {"ok": False, "error": "无效的元数据同步设置"})
+                    if str(ms.get("token", "")).strip() in ("", "***已配置***"):
+                        ms.pop("token", None)
+                    if "mode" in ms:
+                        ms["mode"] = str(ms.get("mode") or "local").lower()
+                        if ms["mode"] not in ("local", "git"):
+                            return self._send(200, {"ok": False, "error": "元数据更新方式只能是 local 或 git"})
+                    if "repo" in ms:
+                        ms["repo"] = str(ms.get("repo") or "").strip() or "zccrs/anifin-meta"
+                    if "branch" in ms:
+                        ms["branch"] = str(ms.get("branch") or "").strip() or "master"
+                    if "interval_minutes" in ms:
+                        try:
+                            ms["interval_minutes"] = int(ms.get("interval_minutes"))
+                        except (TypeError, ValueError):
+                            return self._send(200, {"ok": False, "error": "元数据刷新间隔必须为分钟数"})
+                        if not 1 <= ms["interval_minutes"] <= 10080:
+                            return self._send(200, {"ok": False, "error": "元数据刷新间隔需在 1–10080 分钟之间"})
+                    if "priority" in ms:
+                        ms["priority"] = str(ms.get("priority") or "local").lower()
+                        if ms["priority"] not in ("local", "official"):
+                            return self._send(200, {"ok": False, "error": "同名元数据优先级只能是 local 或 official"})
+                    priority_changed = (ms.get("priority") is not None and
+                                        ms.get("priority") != (C.load().get("meta_sync") or {}).get("priority", "local"))
                 if "video_dir" in patch:
                     _vd = str(patch.get("video_dir") or "").strip()
                     if _vd:
@@ -1361,8 +1413,21 @@ class H(BaseHTTPRequestHandler):
                                           "enabled": cs.get("enabled") is not False})
                         src["custom"] = clean
                 cfg = C.patch(patch)
+                if priority_changed:
+                    ML.request_view_reload(wait=False, log=log)
+                    log("元数据同名优先级已更改，已请求重新挂载元数据视图")
                 log("配置已保存")
                 return self._send(200, {"ok": True, "config": mask(cfg)})
+            if path == "/api/meta/sync/check":
+                if meta_git._running.is_set():
+                    return self._send(200, {"ok": True, "started": False, "busy": True})
+                def _msg():
+                    r = meta_git.check_once(C.load(), log=log)
+                    log(f"手动元数据 Git 检查：{r}")
+                    if r.get("ok") and r.get("updated"):
+                        _after_meta_git_update(r)
+                threading.Thread(target=_msg, daemon=True).start()
+                return self._send(200, {"ok": True, "started": True})
             if path == "/api/115/qr":
                 app = body.get("app") or "web"
                 r = v115.qr_start(app)
@@ -1695,6 +1760,7 @@ class H(BaseHTTPRequestHandler):
 
                         r = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
                                                 check=lambda: metajobs.check(jid))
+                        ML.request_view_reload(wait=True, log=log)
                         _sync_metadata_libraries()
                         jf = C.load().get("jellyfin") or {}
                         if jf.get("url") and jf.get("api_key"):
@@ -1750,13 +1816,15 @@ class H(BaseHTTPRequestHandler):
                             if not metajobs.check(jid):
                                 break
                             rel = f"动漫/{name}/{d}"
-                            st, note = meta_refresh.refresh_work(ML.META_ROOT, rel, log=log)
+                            st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, rel, log=log,
+                                                                 fallback_dir=ML.META_ROOT)
                             metajobs.add_result(jid, d, st, note)
                             if st == "ok":
                                 okn += 1
                         metajobs.update(jid, summary=result)
                         metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
                         log(f"季度元数据刷新完成 {name}: ok={okn}/{len(works)}, 新增={added}")
+                        ML.request_view_reload(wait=True, log=log)
                         try:
                             library.invalidate()
                         except Exception:
@@ -1795,9 +1863,11 @@ class H(BaseHTTPRequestHandler):
                                 metajobs.add_result(jid, (w or {}).get("title") or str(wid), "skip", "无本地目录")
                                 continue
                             root = meta if os.path.isdir(os.path.join(meta, w["path"])) else ML.META_ROOT
-                            st, note = meta_refresh.refresh_work(root, w["path"], log=log)
+                            st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, w["path"], log=log,
+                                                                 fallback_dir=ML.META_ROOT)
                             metajobs.add_result(jid, w.get("title") or str(wid), st, note)
                         metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
+                        ML.request_view_reload(wait=True, log=log)
                         try:
                             library.invalidate()
                         except Exception:
@@ -1822,9 +1892,11 @@ class H(BaseHTTPRequestHandler):
                 def _wbg():
                     try:
                         root = meta if os.path.isdir(os.path.join(meta, w["path"])) else ML.META_ROOT
-                        st, note = meta_refresh.refresh_work(root, w["path"], log=log)
+                        st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, w["path"], log=log,
+                                                             fallback_dir=ML.META_ROOT)
                         metajobs.add_result(jid, w.get("title") or wid, st, note)
                         metajobs.finish(jid, error="" if st == "ok" else note)
+                        ML.request_view_reload(wait=True, log=log)
                         try:
                             library.invalidate()
                         except Exception:
@@ -2071,6 +2143,12 @@ def sync_builtin_meta_visible():
 
 def initialize_background():
     # HTTP 服务先启动，元数据服务可能仍在复制内建数据。
+    try:
+        r = meta_git.ensure_image_base(log=log)
+        if r.get("reset"):
+            log("检测到镜像元数据基座变化，已重置官方增量层")
+    except Exception as e:                          # noqa: BLE001
+        log(f"检查元数据 Git 基座失败: {str(e)[:120]}")
     marker = os.path.join("/data/.anifin-overlay", ".indexed-" + os.environ.get("ANIFIN_BUILTIN_VERSION", os.path.basename(ML.BUILTIN_ROOT)))
     needs_refresh = not os.path.isfile(marker)
     while not sync_builtin_meta_visible():
@@ -2081,6 +2159,8 @@ def initialize_background():
     threading.Thread(target=engine.repair_stream_urls, args=(C.load(),), daemon=True).start()
     threading.Thread(target=engine_loop, daemon=True).start()
     threading.Thread(target=meta_auto.loop, kwargs={"log": log}, daemon=True).start()
+    threading.Thread(target=meta_git.loop, kwargs={"log": log, "on_updated": _after_meta_git_update},
+                     daemon=True).start()
     jelly_autosetup()
     if needs_refresh:
         jf = C.load().get("jellyfin") or {}

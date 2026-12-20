@@ -44,6 +44,7 @@ class MetaAutoTests(unittest.TestCase):
             cfg = {"meta_dir": os.path.join(td, "user"), "auto_meta": {"enabled": True}}
             os.makedirs(cfg["meta_dir"], exist_ok=True)
             with patch.object(meta_auto.ML, "META_ROOT", td), \
+                    patch.object(meta_auto.ML, "LOCAL_ROOT", td), \
                     patch.object(meta_auto, "_tmdb_fetch", return_value=src), \
                     patch.object(meta_auto, "_http_bytes", return_value=b""):
                 added = meta_auto.sync_work(work, cfg, today="2026-12-10", log=lambda *_: None)

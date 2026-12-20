@@ -87,12 +87,11 @@ def add_quarter(meta_dir, year, season, log=print, progress=None, check=None):
     if year < MIN_YEAR:
         raise ValueError(f"最早只支持 {MIN_YEAR} 年")
     qname = f"{year}年-{season}"
-    qdir = _quarter_dir(meta_dir, qname)
-    # A deleted built-in quarter is restored in full, including episodes,
-    # artwork and source sidecars. Stage first so cancellation leaves no
-    # partially restored quarter.
+    # 季度新增/恢复元数据属于“本地自更新层”，写 local backing 后重挂载视图。
+    qdir = os.path.join(ML.LOCAL_ROOT, META_CAT, qname)
+    view_dir = os.path.join(META_ROOT, META_CAT, qname)
     builtin = os.path.join(ML.BUILTIN_ROOT, META_CAT, qname)
-    if not os.path.lexists(qdir) and os.path.isdir(builtin):
+    if not os.path.lexists(view_dir) and os.path.isdir(builtin):
         parent = os.path.dirname(qdir)
         os.makedirs(parent, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix=".restore-", dir=parent)
@@ -113,9 +112,12 @@ def add_quarter(meta_dir, year, season, log=print, progress=None, check=None):
             shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(qdir, exist_ok=True)
     existing = set()
-    for d in os.listdir(qdir):
-        if os.path.isdir(os.path.join(qdir, d)):
-            existing.add(re.sub(r"\s*\(\d{4}\)\s*$", "", d).strip())
+    for base in (view_dir, qdir):
+        if not os.path.isdir(base):
+            continue
+        for d in os.listdir(base):
+            if os.path.isdir(os.path.join(base, d)):
+                existing.add(re.sub(r"\s*\(\d{4}\)\s*$", "", d).strip())
     items = bgm.season_subjects(year, season)
     log(f"季度库 {qname}: Bangumi 返回 {len(items)} 部")
     if progress:

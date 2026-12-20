@@ -1911,6 +1911,13 @@ function Settings(p: Any) {
     schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
     schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', stream_mode: cfg.stream_mode || 'proxy',
+    meta_mode: (cfg.meta_sync || {}).mode || 'local',
+    meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
+    meta_repo: (cfg.meta_sync || {}).repo || 'zccrs/anifin-meta',
+    meta_branch: (cfg.meta_sync || {}).branch || 'master',
+    meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
+    meta_priority: (cfg.meta_sync || {}).priority || 'local',
+    meta_token: '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: cfg.filter?.filter_kids ?? true,
     f_r18: cfg.filter?.filter_r18 ?? true,
@@ -1967,6 +1974,14 @@ function Settings(p: Any) {
     const r = await post('/api/notify/channels/remove', { id })
     if (r.ok) { setCfg((c: Any) => ({ ...c, notify: { ...(c.notify || {}), channels: r.channels } })); showBanner('已删除通知渠道') }
   }
+  const [metaSt, setMetaSt] = useState<Any>(null)
+  const loadMetaSt = () => api('/api/meta/sync').then((d) => { if (d && d.ok) setMetaSt(d); return d })
+  useEffect(() => { loadMetaSt() }, [])
+  useEffect(() => {
+    let live = true
+    const t = setInterval(() => api('/api/meta/sync').then((d) => { if (live && d && d.ok) setMetaSt(d) }), 5000)
+    return () => { live = false; clearInterval(t) }
+  }, [])
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
@@ -2026,6 +2041,14 @@ function Settings(p: Any) {
       engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
         schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
       meta_dir: f.meta_dir, public_base: f.public_base, stream_mode: f.stream_mode,
+      meta_sync: {
+        mode: f.meta_mode, enabled: !!f.meta_enabled,
+        repo: String(f.meta_repo || '').trim() || 'zccrs/anifin-meta',
+        branch: String(f.meta_branch || '').trim() || 'master',
+        interval_minutes: Number(f.meta_interval) || 360,
+        priority: f.meta_priority,
+        ...(f.meta_token ? { token: f.meta_token } : {}),
+      },
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
       sources: {
         ...Object.fromEntries(BUILTIN_SOURCES.map((x) => {
@@ -2040,15 +2063,15 @@ function Settings(p: Any) {
     if (f.tmdb) patch.tmdb = { api_key: f.tmdb }
     if (f.omdb) patch.omdb = { api_key: f.omdb }
     if (f.bgm) patch.bangumi = { token: f.bgm }
-    const oldMeta = cfg.meta_dir || ''
     const r = await post('/api/config', patch)
     if (r.ok) {
       setCfg(r.config)
-      initRef.current = JSON.stringify(f)
+      setF((o: Any) => ({ ...o, meta_token: '' }))
+      initRef.current = JSON.stringify({ ...f, meta_token: '' })
       setDirty(false)
       p.setSettingsDirty && p.setSettingsDirty(false)
       showBanner('设置已保存')
-      if (f.meta_dir && oldMeta && f.meta_dir !== oldMeta) p.openMigrate && p.openMigrate(oldMeta, f.meta_dir)
+      loadMetaSt()
     } else showBanner('保存失败：' + (r.error || ''))
   }
 
@@ -2060,7 +2083,9 @@ function Settings(p: Any) {
       <Panel id="set-basic" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">基础设置</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <DirectoryField label="元数据目录（本地）" value={f.meta_dir} onSelect={(v: string) => set('meta_dir', v)} />
+          <Field label="元数据目录（OverlayFS 合并视图）">
+            <div className="rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-sm opacity-80">{f.meta_dir || '/data/meta-view'}</div>
+          </Field>
           <Row f={f} set={set} label="对外访问地址" k="public_base" ph="https://..." />
         </div>
         <div className="mt-4 text-xs font-semibold text-[color:var(--text-3)]">过滤规则（仅影响首页/库的展示与搜索，不删除元数据或视频）</div>
@@ -2071,7 +2096,7 @@ function Settings(p: Any) {
             <Toggle label="过滤 R18" labelSide="left" checked={!!f.f_r18} onChange={(v: boolean) => set('f_r18', v)} />
           </div>
         </div>
-        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据三目录：内建 /data/builtin_meta、季度元数据 /data/meta（默认软链到内建季度）、用户元数据 {f.meta_dir || '/data/user_meta'}（追番复制与下载 strm 落在这里）。本地视频目录在「存储与下载」中选择，保存后自动建立动漫、电视剧和电影分类。</div>
+        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在 OverlayFS 合并视图中，分三层：镜像内置只读年度层、官方 Git 增量只读层、用户可写层（追番、下载 strm、自动补充与手动修改都落在这里，删除也只在用户层生效）。本地视频目录在「存储与下载」中选择。</div>
       </Panel>
 
       <Panel id="set-timing" className="p-4">
@@ -2292,7 +2317,69 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel id="set-meta" className="p-4">
-        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据与评分源（可选）</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据更新与评分源</div>
+        <div className="mb-4 rounded-xl border border-current/10 p-3">
+          <div className="mb-2 text-sm font-semibold">元数据更新方式</div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field label="更新方式">
+              <select aria-label="元数据更新方式" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                value={f.meta_mode} onChange={e => set('meta_mode', e.target.value)}>
+                <option value="local">本地自下载 / 自刷新</option>
+                <option value="git">从 Git 仓库增量拉取</option>
+              </select>
+            </Field>
+            <div className="flex items-end">
+              <Toggle label="启用元数据自动检查" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
+            </div>
+          </div>
+          {f.meta_mode === 'git' && (
+            <>
+              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
+                <Field label="Git 仓库（owner/repo 或完整地址）">
+                  <Inp value={f.meta_repo} onValueChange={(v: string) => set('meta_repo', v)} placeholder="zccrs/anifin-meta" clearable={false} />
+                </Field>
+                <Field label="分支">
+                  <Inp value={f.meta_branch} onValueChange={(v: string) => set('meta_branch', v)} placeholder="master" clearable={false} />
+                </Field>
+                <Field label="定时刷新间隔（分钟）">
+                  <input aria-label="元数据刷新间隔（分钟）" type="number" min={1} max={10080} className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                    value={f.meta_interval} onChange={e => set('meta_interval', e.target.value)} />
+                </Field>
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <Field label="Git Token（私有仓库可选）">
+                  <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
+                </Field>
+              </div>
+              <p className="mt-2 text-xs leading-5 opacity-75">默认使用官方仓库 zccrs/anifin-meta；可改成自己的 fork 或镜像地址。只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。</p>
+            </>
+          )}
+          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field label="同名元数据优先级（本地层 vs 官方Git层；用户层永远最高）">
+              <select aria-label="同名元数据优先级" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                value={f.meta_priority} onChange={e => set('meta_priority', e.target.value)}>
+                <option value="local">本地自更新层优先</option>
+                <option value="official">官方 Git 仓库层优先</option>
+              </select>
+            </Field>
+          </div>
+          {f.meta_mode === 'local' && (
+            <p className="mt-2 text-xs leading-5 opacity-75">使用内置元数据，并由本机在线检查新集元数据写入本地自更新层（位于官方层之上、用户追番层之下）。</p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
+            <span>当前版本：{metaSt?.version || metaSt?.active_commit || '内置基座'}</span>
+            {metaSt?.last_check ? <span>· 最近检查：{new Date(metaSt.last_check * 1000).toLocaleString()}</span> : null}
+            {metaSt?.is_running ? <span>· 正在检查更新…</span> : null}
+            {metaSt?.last_error ? <span className="text-red-500">· 上次失败：{metaSt.last_error}</span> : null}
+            {metaSt && metaSt.has_git_base === false ? <span className="text-amber-500">· 当前镜像不含 Git 基座</span> : null}
+            <Btn size="sm" className="!h-9 !px-3 !text-xs" onClick={async () => {
+              const r = await post('/api/meta/sync/check', {})
+              showBanner(r.busy ? '正在检查更新…' : (r.ok ? '已开始检查元数据更新' : '检查失败：' + (r.error || '')))
+              setTimeout(loadMetaSt, 800)
+            }}>检查更新</Btn>
+          </div>
+        </div>
+        <div className="mb-2 text-sm font-semibold">评分源（可选）</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <Row f={f} set={set} label="TMDB API Key" k="tmdb" />
           <Row f={f} set={set} label="OMDb API Key" k="omdb" />

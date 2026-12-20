@@ -10,6 +10,7 @@ import threading
 import time
 
 import config as C
+import meta_layout as ML
 
 _LOCK = threading.Lock()
 _CACHE = {"path": "", "mtime": 0, "seed_mtime": 0, "data": None}
@@ -18,11 +19,11 @@ SEED = os.path.join(HERE, "data", "translations_seed.json")
 
 
 def store_path():
+    """翻译覆盖层也属于“本地自更新层”，落在 local 层的 backing 目录。"""
     p = os.environ.get("CHASEANIME_TRANSLATIONS", "").strip()
     if p:
         return p
-    cfgdir = os.path.dirname(os.environ.get("CHASEANIME_CFG", C.CFG_PATH)) or "/data"
-    return os.path.join(cfgdir, "translations.json")
+    return os.path.join(ML.local_root(), ".anifin", "translations.json")
 
 
 def _load_file(p):
@@ -106,6 +107,100 @@ def apply_work(w):
     return w
 
 
+def _xml_cdata(s):
+    return str(s or "").replace("]]>", "] ]>")
+
+
+def _xml_escape(s):
+    return (str(s or "").replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;"))
+
+
+def _replace_tag(xml, tag, value, cdata=False):
+    if cdata:
+        repl = f"<{tag}><![CDATA[{_xml_cdata(value)}]]></{tag}>"
+    else:
+        repl = f"<{tag}>{_xml_escape(value)}</{tag}>"
+    out, n = re.subn(rf"<{tag}>.*?</{tag}>", lambda _m: repl, xml, flags=re.S)
+    if n == 0:
+        out = re.sub(r"</(?:tvshow|episodedetails)>", f"  {repl}\n</\\g<0>", out, count=1) if False else out
+    return out
+
+
+def _materialize_local_nfo(wid, tw):
+    """把小龙猫/人工翻译同步写成本地自更新层的 NFO 文件，供贡献功能读取。
+
+    翻译覆盖层 JSON 本身仍供界面读取；这里把 title/plot 写进 local 层
+    backing 的作品/分集 NFO，避免贡献源读取用户追番层（含视频地址）。
+    """
+    try:
+        import library
+        work = library.get(ML.META_ROOT, str(wid)) or library.catalog_entry(str(wid))
+        if not work or not work.get("path"):
+            return
+        rel = str(work.get("path")).strip("/")
+        view_root = os.path.join(ML.META_ROOT, rel)
+        local_root = ML.local_work_root(rel, create=True)
+        # 作品 NFO
+        name = "movie.nfo" if rel.startswith("电影/") else "tvshow.nfo"
+        src = os.path.join(local_root, name)
+        if not os.path.isfile(src):
+            src = os.path.join(view_root, name)
+        if os.path.isfile(src):
+            try:
+                xml = open(src, encoding="utf-8", errors="replace").read()
+                if tw.get("title"):
+                    xml = _replace_tag(xml, "title", tw["title"])
+                if tw.get("plot"):
+                    xml = _replace_tag(xml, "plot", tw["plot"], cdata=True)
+                    xml = _replace_tag(xml, "outline", tw["plot"], cdata=True)
+                dst = os.path.join(local_root, name)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(dst, "w", encoding="utf-8") as f:
+                    f.write(xml)
+            except OSError:
+                pass
+        # 分集 NFO
+        eps = tw.get("episodes") or []
+        if not eps:
+            return
+        for e in eps:
+            try:
+                sn = int(e.get("season") or 1)
+                ep = int(e.get("ep") if e.get("ep") is not None else e.get("episode"))
+            except Exception:
+                continue
+            sdir = f"Season {sn:02d}"
+            view_sdir = os.path.join(view_root, sdir)
+            local_sdir = os.path.join(local_root, sdir)
+            if not os.path.isdir(view_sdir) and not os.path.isdir(local_sdir):
+                continue
+            pat = re.compile(rf"S{sn:02d}E{ep:02d}.*\.nfo$", re.I)
+            cands = []
+            for d in (local_sdir, view_sdir):
+                if os.path.isdir(d):
+                    cands += [f for f in os.listdir(d) if pat.search(f)]
+            if not cands:
+                continue
+            fname = sorted(cands)[0]
+            src2 = os.path.join(local_sdir, fname)
+            if not os.path.isfile(src2):
+                src2 = os.path.join(view_sdir, fname)
+            try:
+                xml = open(src2, encoding="utf-8", errors="replace").read()
+                if e.get("name"):
+                    xml = _replace_tag(xml, "title", e["name"])
+                if e.get("plot"):
+                    xml = _replace_tag(xml, "plot", e["plot"], cdata=True)
+                os.makedirs(local_sdir, exist_ok=True)
+                with open(os.path.join(local_sdir, fname), "w", encoding="utf-8") as f:
+                    f.write(xml)
+            except OSError:
+                continue
+    except Exception:
+        pass
+
+
 def save_work(wid, plot=None, episodes=None, title=None, source="assistant"):
     """写入/合并一部作品的翻译（小龙猫/人工）。episodes: [{season?,ep,plot?,name?}]"""
     wid = str(wid or "").strip()
@@ -154,6 +249,11 @@ def save_work(wid, plot=None, episodes=None, title=None, source="assistant"):
         except Exception as e:                      # noqa: BLE001
             return {"ok": False, "error": f"保存翻译失败: {str(e)[:120]}"}
         _CACHE["data"] = None
+        try:
+            _materialize_local_nfo(wid, tw)
+            ML.request_view_reload(wait=False)
+        except Exception:
+            pass
     try:
         import library
         library.invalidate()

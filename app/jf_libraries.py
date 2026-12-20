@@ -10,8 +10,18 @@ QUARTER = re.compile(r"^\d{4}年-(冬季番|春季番|夏季番|秋季番)$")
 
 
 def plan(user_root):
-    result = [(cat, [ML.jf_visible_path(p) for p in ML.user_category_dirs(user_root, cat)],
-               "movies" if cat == "电影" else "tvshows") for cat in USER_CATEGORIES]
+    unified = os.path.realpath(str(user_root)) == os.path.realpath(str(ML.META_ROOT))
+    result = []
+    if unified:
+        # 统一元数据视图：动漫按季度拆成多个库；电影/电视剧各一个多路径库
+        # （元数据目录内按年份分组，直接交给多路径媒体库，避免年份目录被当成条目）。
+        for cat in ("电影", "电视剧"):
+            paths = [ML.jf_visible_path(p) for p in ML.meta_category_dirs(cat)]
+            if paths:
+                result.append((cat, paths, "movies" if cat == "电影" else "tvshows"))
+    else:
+        result = [(cat, [ML.jf_visible_path(p) for p in ML.user_category_dirs(user_root, cat)],
+                   "movies" if cat == "电影" else "tvshows") for cat in USER_CATEGORIES]
     seasons = {"冬季番": 1, "春季番": 2, "夏季番": 3, "秋季番": 4}
     quarters = [n for n in ML.meta_quarters("动漫") if QUARTER.fullmatch(n)]
     for name in sorted(quarters, key=lambda n: (int(n[:4]), seasons[n[6:]]), reverse=True):
@@ -78,12 +88,13 @@ def sync(url, key, user_root, log=print):
             old = (lib.get("Locations") or [])
             root = (ML.jf_visible_path(os.path.join(user_root, name)) if name in USER_CATEGORIES
                     else paths[0])
+            if name in USER_CATEGORIES:
+                if set(map(os.path.normpath, old)) != set(map(os.path.normpath, paths)):
+                    jelly.book_library(url, key, name, paths, kind, owned_root=root)
+                    changed = True
+                continue
             if not old or not all(_inside(p, root) for p in old):
                 raise ValueError("同名媒体库路径冲突：" + name)
-            if name in USER_CATEGORIES and set(map(os.path.normpath, old)) != set(map(os.path.normpath, paths)):
-                jelly.book_library(url, key, name, paths, kind, owned_root=root)
-                changed = True
-            continue
         pairs = [("name", name), ("collectionType", kind), ("refreshLibrary", "false")]
         pairs.extend(("paths", p) for p in paths)
         import urllib.parse

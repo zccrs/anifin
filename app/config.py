@@ -5,10 +5,21 @@ import source_sites
 import timing
 
 CFG_PATH = os.environ.get("CHASEANIME_CFG", "/data/config.json")
+UNIFIED_META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
 _lock = threading.Lock()
 
 DEFAULTS = {
-    "meta_dir": "/data/user_meta",      # 用户元数据/strm 目录（user meta，Jellyfin 可见）
+    # 统一元数据目录 = OverlayFS 合并视图（镜像只读层 + 官方Git增量层 + 用户可写层）
+    "meta_dir": UNIFIED_META_ROOT,
+    "meta_sync": {
+        "mode": "local",             # local=本机自检自刷新；git=从 Git 仓库增量拉取
+        "enabled": True,
+        "repo": "zccrs/anifin-meta",
+        "branch": "master",
+        "token": "",
+        "interval_minutes": 360,
+        "priority": "local",         # 同名元数据优先级：local=本地自更新层；official=官方Git层
+    },
     "video_dir": "",                   # 视频存储目录：无默认值，必须由用户设置（取决于用户加的网盘挂载）
     "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},
     "public_base": "",                  # 对播放器可见的本服务地址，如 http://192.168.1.10:8787
@@ -97,9 +108,11 @@ def load():
             cur = {}
         cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
         cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
-        # 旧默认 meta_dir=/data/meta 现拆分为：/data/meta（季度元数据软链目录）+ user meta
-        if not cfg.get("meta_dir") or cfg.get("meta_dir") == "/data/meta":
-            cfg["meta_dir"] = "/data/user_meta"
+        # 元数据不再分 user_meta / meta：统一落到 OverlayFS 合并视图。
+        # 历史默认路径直接归一到 ANIFIN_META_ROOT 指向的合并视图。
+        md = (cfg.get("meta_dir") or "").strip()
+        if not md or md in ("/data/meta", "/data/user_meta"):
+            cfg["meta_dir"] = UNIFIED_META_ROOT
         return apply_auto_public(apply_auto_jellyfin(cfg))
 
 
