@@ -72,13 +72,13 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
     user_abs = os.path.join(user_root, rel)
     try:
         category = rel.split("/", 1)[0]
-        library_name = {"动漫": "Anifin·我的追番", "电视剧": "Anifin·我的电视剧",
-                        "电影": "Anifin·我的电影"}.get(category)
+        library_name = {"动漫": "动漫", "电视剧": "电视剧", "电影": "电影"}.get(category)
         if library_name:
             paths = [ML.jf_visible_path(p) for p in ML.user_category_dirs(user_root, category)]
             if paths:
                 jelly.book_library(url, key, library_name, paths,
-                                   "movies" if category == "电影" else "tvshows")
+                                   "movies" if category == "电影" else "tvshows",
+                                   owned_root=ML.jf_visible_path(os.path.join(user_root, category)))
         jelly.refresh_all(url, key)
     except Exception as e:
         _log(f"Jellyfin 扫描请求失败 {str(e)[:100]}")

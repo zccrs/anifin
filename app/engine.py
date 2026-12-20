@@ -682,6 +682,13 @@ def add_video_download(cfg, args, log=_log):
                 break
     except Exception:
         pass
+    if cfg.get("video_target"):
+        layout_work = found or VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
+        try:
+            if video_store.has_video(cfg, layout_work, season, episode):
+                return {"ok": True, "duplicate": True, "message": "目标目录已有视频，已跳过下载"}
+        except (ValueError, OSError, RuntimeError) as exc:
+            return {"ok": False, "error": "检查视频目录失败：" + str(exc)}
     if found:
         wid, rel = found["id"], found["path"]
     else:
@@ -965,6 +972,16 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 continue
             for ep in sorted(best):
                 it, sc = best[ep]
+                season = max([s["season"] for s in work.get("seasons") or []] or [1])
+                if cfg.get("video_target"):
+                    try:
+                        if video_store.has_video(cfg, work, season, ep):
+                            log(f"追番 {name} S{season}E{ep}：目标目录已有视频，跳过")
+                            continue
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        log("检查视频目录失败：" + str(exc)[:120])
+                        result["failed"] += 1
+                        continue
                 ih = _resolve_infohash(it)
                 if not ih:
                     continue

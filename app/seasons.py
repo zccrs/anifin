@@ -1,6 +1,6 @@
 """季度番剧库（新番点播的 年-季度 目录）：列出 / 新增（Bangumi 抓取占位）/ 删除"""
 import timing
-import os, re, shutil, time, urllib.request
+import os, re, shutil, time, urllib.request, tempfile
 from xml.sax.saxutils import escape
 
 import bgm
@@ -88,6 +88,29 @@ def add_quarter(meta_dir, year, season, log=print, progress=None, check=None):
         raise ValueError(f"最早只支持 {MIN_YEAR} 年")
     qname = f"{year}年-{season}"
     qdir = _quarter_dir(meta_dir, qname)
+    # A deleted built-in quarter is restored in full, including episodes,
+    # artwork and source sidecars. Stage first so cancellation leaves no
+    # partially restored quarter.
+    builtin = os.path.join(ML.BUILTIN_ROOT, META_CAT, qname)
+    if not os.path.lexists(qdir) and os.path.isdir(builtin):
+        parent = os.path.dirname(qdir)
+        os.makedirs(parent, exist_ok=True)
+        tmp = tempfile.mkdtemp(prefix=".restore-", dir=parent)
+        def copy_file(src, dst):
+            if check and not check():
+                raise RuntimeError("已取消")
+            return shutil.copy2(src, dst)
+        try:
+            if progress:
+                progress({"phase": "restore", "message": "正在完整恢复内建季度"})
+            shutil.copytree(builtin, os.path.join(tmp, "quarter"), symlinks=False,
+                            copy_function=copy_file)
+            if check and not check():
+                raise RuntimeError("已取消")
+            os.replace(os.path.join(tmp, "quarter"), qdir)
+            log(f"已完整恢复内建季度 {qname}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(qdir, exist_ok=True)
     existing = set()
     for d in os.listdir(qdir):

@@ -219,3 +219,67 @@ test('timing settings save daily schedule and request timeouts', async ({ page }
   expect(saved.engine.schedule_mode).toBe('daily')
   expect(saved.timing.network_seconds).toBe(48)
 })
+
+test('detail shows cast, source candidates and episode rating', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/work?*', async route => {
+    await route.fulfill({ json: { ok: true, work: {
+      ...work, actors: [{ name: '演员甲', role: '角色甲' }],
+      seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', rating: '8.4',
+        sources: [{ source: 'mikan', release_title: '测试片源', score: 42 }], default_index: 0 }] }]
+    } } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品', { exact: true }).first().click()
+  await expect(page.getByText('演员甲')).toBeVisible()
+  await expect(page.getByText('视频来源', { exact: true })).toBeVisible()
+  await expect(page.getByText('★ 8.4')).toBeVisible()
+  await page.getByRole('button', { name: /第一集/ }).click()
+  await expect(page.getByText(/测试片源/)).toBeVisible()
+})
+
+test('settings explain timers and send assistant test', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/assistant/status', route => route.fulfill({ json: { ok: true, connected: true, online: true } }))
+  let sent = false
+  await page.route('**/api/assistant/test', route => {
+    sent = true
+    return route.fulfill({ json: { ok: true, sent: false, message: '消息已加入 MCP 待办，请让小龙猫读取待办并确认' } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await expect(page.getByText('后台多久检查一次是否有到期的追番或下载任务。')).toBeVisible()
+  await page.getByRole('button', { name: '测试小龙猫联动' }).click()
+  await expect.poll(() => sent).toBe(true)
+  await expect(page.getByText(/消息已加入 MCP 待办/)).toBeVisible()
+})
+
+test('video picker creates and enters a virtual directory', async ({ page }) => {
+  await mockApi(page)
+  let created = false
+  await page.route('**/api/video-tree?*', route => {
+    const path = new URL(route.request().url()).searchParams.get('path')
+    return route.fulfill({ json: { ok: true, items: path === '/' ? [{ name: '懒猫网盘', path: '/懒猫网盘' }] : [] } })
+  })
+  await page.route('**/api/video-directory/create', route => {
+    const body = route.request().postDataJSON()
+    created = body.path === '/懒猫网盘' && body.name === '新视频'
+    return route.fulfill({ json: { ok: true, path: '/懒猫网盘/新视频' } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByRole('group', { name: '视频存储目录', exact: true }).getByText('选择…').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: '懒猫网盘', exact: true }).click()
+  await dialog.getByRole('button', { name: '新建目录' }).click()
+  await dialog.getByLabel('新目录名称').fill('新视频')
+  await dialog.getByRole('button', { name: '创建并进入' }).click()
+  await expect.poll(() => created).toBe(true)
+  await expect(dialog.getByText('/懒猫网盘/新视频')).toBeVisible()
+})

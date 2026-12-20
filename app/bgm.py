@@ -1,5 +1,6 @@
 """Bangumi（api.bgm.tv）：搜索 / 章节列表 / 今日放送"""
 import timing
+from functools import lru_cache
 import json, os, urllib.request
 
 BASE = "https://api.bgm.tv"
@@ -89,6 +90,37 @@ def season_subjects(year, season):
         out += data
         total = d.get("total") or 0
         offset += len(data)
-        if not data or offset >= total or len(out) > 600:
+        if not data or offset >= total:
             break
     return out
+
+
+@lru_cache(maxsize=256)
+def cast_for_work(title, year="", original_title="", subject_id=None):
+    """Resolve an unambiguous anime subject and return voice cast with roles."""
+    if not subject_id:
+        wanted = {str(x).strip().casefold() for x in (title, original_title) if x}
+        matches = {}
+        for query in dict.fromkeys(x for x in (original_title, title) if x):
+            for item in search(query, limit=20):
+                names = {str(item.get(k) or "").strip().casefold() for k in ("name", "name_origin")}
+                date = str(item.get("date") or "")
+                if wanted.intersection(names) and (not year or date.startswith(str(year))):
+                    matches[item["id"]] = item
+        if len(matches) != 1:
+            return []
+        subject_id = next(iter(matches))
+    if not str(subject_id).isdigit():
+        return []
+    characters = _req(f"/v0/subjects/{subject_id}/characters",
+                      timeout=timing.seconds("search_seconds"))
+    result, seen = [], set()
+    for character in characters or []:
+        if character.get("type") != 1:
+            continue
+        for actor in character.get("actors") or []:
+            name, role = actor.get("name"), character.get("name")
+            if name and (name, role) not in seen:
+                seen.add((name, role))
+                result.append({"name": name, "role": role or ""})
+    return result

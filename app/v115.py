@@ -36,18 +36,24 @@ def _post_form(url, data, timeout=None):
 
 def qr_start(app="web"):
     """申请二维码，返回 uid/time/sign 与 PNG(base64)。app 为设备端：web/android/ios/tv/..."""
-    app = app if app in APPS else "web"
-    d = json.loads(_get(QR_TOKEN.format(app=app)).decode())
+    if app not in APPS:
+        raise ValueError("不支持的 115 登录客户端")
+    # A scan token is shared across device types. Bind the selected device
+    # when exchanging the confirmed token for cookies.
+    d = json.loads(_get(QR_TOKEN.format(app="web")).decode())
     data = d.get("data") or {}
+    if not all(data.get(k) for k in ("uid", "time", "sign")):
+        raise ValueError("115 未返回有效二维码信息")
     uid, ts, sign = str(data.get("uid")), str(data.get("time")), str(data.get("sign"))
-    png = _get(QR_IMAGE.format(app=app, uid=uid), timeout=timing.seconds("cloud_seconds"))
+    png = _get(QR_IMAGE.format(app="web", uid=uid), timeout=timing.seconds("cloud_seconds"))
     return {"uid": uid, "time": ts, "sign": sign, "app": app,
             "qr_png": "data:image/png;base64," + base64.b64encode(png).decode()}
 
 
 def qr_poll(uid, ts, sign, app="web"):
     """返回 {state:0待扫/1已扫待确认/2成功, cookies?}"""
-    app = app if app in APPS else "web"
+    if app not in APPS:
+        raise ValueError("不支持的 115 登录客户端")
     # 115 的 /get/status/ 是长轮询（服务端 hold ~30s），超时必须给足
     d = json.loads(_get(QR_STATUS.format(uid=uid, time=ts, sign=sign), retries=2, timeout=timing.seconds("qr_poll_seconds")).decode())
     code = d.get("code", 0)
@@ -58,15 +64,14 @@ def qr_poll(uid, ts, sign, app="web"):
         return {"state": 0}
     status = data.get("status")
     if status == 2:
-        cookie = data.get("cookie") or {}
-        if not cookie:
-            # App 端：POST form 到 login/qrcode 拿 cookie（GET 是不行的）
-            try:
-                raw2 = _post_form(QR_LOGIN.format(app=app), {"app": app, "account": uid})
-                r2 = json.loads(raw2.decode())
-                cookie = ((r2.get("data") or {}).get("cookie")) or {}
-            except Exception as e:              # noqa: BLE001
-                return {"state": 0, "msg": f"换 cookie 出错: {str(e)[:80]}"}
+        # The status response may contain a web cookie. Always exchange
+        # the confirmed UID using the selected device to bind the right type.
+        try:
+            raw2 = _post_form(QR_LOGIN.format(app=app), {"app": app, "account": uid})
+            r2 = json.loads(raw2.decode())
+            cookie = ((r2.get("data") or {}).get("cookie")) or {}
+        except Exception as e:                  # noqa: BLE001
+            return {"state": 0, "msg": f"换取所选客户端登录状态失败: {str(e)[:80]}"}
         pairs = [f"{k}={cookie[k]}" for k in ("UID", "CID", "SEID", "KID") if cookie.get(k)]
         if not pairs:
             return {"state": 0, "msg": "已确认但没拿到 cookie，请重试"}

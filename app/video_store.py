@@ -3,8 +3,52 @@ import lazy_drive as drive
 import mounts
 import v115
 import vquark
+import os
+import re
+import videolayout as layout
 
 ROOT = "/懒猫网盘"
+
+
+def has_video(cfg, work, season=None, episode=None):
+    """Check the intended work/season folder for a matching video before download."""
+    target = cfg.get("video_target")
+    if not target:
+        return False
+    expected = layout.target_path({"video_dir": "/virtual"}, work, season, episode)
+    relative = os.path.relpath(os.path.dirname(expected), "/virtual").split(os.sep)
+    movie = layout._category(work) == "电影"
+    if target.get("mount_id"):
+        cookie = cookies(cfg, target["mount_id"])
+        cid = target["cid"]
+        for part in relative:
+            children = v115.list_dir(cookie, cid)
+            child = next((x for x in children if x.get("n") == part and not x.get("fid")), None)
+            if not child:
+                return False
+            cid = str(child.get("cid") or "")
+            if not cid:
+                raise ValueError("115 目录信息无效")
+        names = [x.get("n", "") for x in v115.list_dir(cookie, cid) if x.get("fid")]
+    else:
+        root = drive.resolve(target["uid"], target["path"])
+        folder = root.joinpath(*relative)
+        # resolve rejects symlinks in every path component.
+        folder = drive.resolve(target["uid"], "/" + "/".join(
+            [p for p in target["path"].split("/") if p] + relative), directory=False)
+        if not folder.exists():
+            return False
+        names = [p.name for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
+    for name in names:
+        stem, ext = os.path.splitext(name)
+        if ext.lower() not in layout.VIDEO_EXTS or re.search(r"(?i)(?:^|[ ._-])(sample|trailer|preview)(?:$|[ ._-])", stem):
+            continue
+        if movie:
+            return True
+        match = re.search(r"(?i)S(\d+)E(\d+)", stem)
+        if match and int(match[1]) == int(season or 1) and int(match[2]) == int(episode or 1):
+            return True
+    return False
 
 
 def tree(cfg, headers, path):
@@ -152,3 +196,40 @@ def completed(cfg, task):
         return None
     from acceleration import _files
     return list(_files(cookies(cfg, dest["mount_id"]), dest["task_cid"]))
+
+
+def create_directory(cfg, headers, path, name):
+    """Create one directory inside a configured virtual storage mount."""
+    if headers.get("X-HC-User-Role") != "ADMIN":
+        raise ValueError("仅管理员可创建视频目录")
+    name = str(name or "").strip()
+    if not name or name in (".", "..") or any(c in name for c in ("/", "\\", "\0")):
+        raise ValueError("目录名无效，不能包含路径分隔符")
+    if len(name) > 200 or name.startswith("."):
+        raise ValueError("目录名不能以点开头或超过 200 字符")
+    if not isinstance(path, str) or not path.startswith("/") or path == "/" or path.endswith("/"):
+        raise ValueError("请先进入一个存储挂载")
+    parts = path[1:].split("/")
+    if any(p in ("", ".", "..") or "\\" in p or "\0" in p for p in parts):
+        raise ValueError("无效虚拟路径")
+    if parts[0] == ROOT[1:]:
+        parent = "/" + "/".join(parts[1:])
+        uid = headers.get("X-HC-User-ID")
+        dest = drive.resolve(uid, parent) / name
+        dest.mkdir()  # Never replace an existing entry.
+    else:
+        m = next((m for m in cfg.get("mounts") or [] if m.get("name") == parts[0]), None)
+        if not m or m.get("type") != "115":
+            raise ValueError("此挂载不支持创建视频目录")
+        parent = m.get("root") or "0"
+        for part in parts[1:]:
+            child = next((x for x in mounts.list_children(m, parent) if x["name"] == part), None)
+            if not child:
+                raise ValueError("目录不存在")
+            parent = child["id"]
+        if any(x["name"] == name for x in mounts.list_children(m, parent)):
+            raise ValueError("目录已存在")
+        result = v115.client(mounts._fill(m).get("cookies", "")).fs_mkdir(name, pid=parent)
+        if not result.get("state"):
+            raise ValueError("115 创建目录失败")
+    return path + "/" + name

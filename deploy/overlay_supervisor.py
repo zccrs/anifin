@@ -4,7 +4,9 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 MS_RDONLY, MS_REMOUNT, MS_BIND = 1, 32, 4096
@@ -50,6 +52,40 @@ def wait_ready(path):
         time.sleep(2)
 
 
+def _read_server_id(path):
+    try:
+        value = path.read_text(encoding="utf-8-sig").strip()
+        uuid.UUID(value)
+        return value
+    except (FileNotFoundError, ValueError, UnicodeError):
+        return None
+
+
+def _write_server_id(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+        temp = Path(f.name)
+        f.write(value)
+    try:
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def preserve_server_id(config_dir, data_dir):
+    """Keep Jellyfin's installation identity across application image updates."""
+    device = Path(config_dir) / "data" / "device.txt"
+    backup = Path(data_dir) / ".jellyfin-server-id"
+    current = _read_server_id(device)
+    saved = _read_server_id(backup)
+    identity = current or saved or uuid.uuid4().hex
+    if not current:
+        _write_server_id(device, identity)
+    if saved != identity:
+        _write_server_id(backup, identity)
+    return identity
+
+
 def main():
     data = Path("/data")
     key = os.environ["ANIFIN_CODE_KEY"]
@@ -89,6 +125,7 @@ def main():
         mount_overlay(lower, storage / "upper", storage / "work", view)
         mounted = True
         # Jellyfin runs in this namespace and reads the same mounted view.
+        preserve_server_id("/config", data)
         jf_env = os.environ.copy()
         jf_env.pop("PYTHONHOME", None)
         jf_env.update(

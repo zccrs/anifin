@@ -262,15 +262,18 @@ def complete_wizard(url):
     return {"ok": False, "code": 404}
 
 
-def book_library(url, token, name, path, collection_type="tvshows"):
+def book_library(url, token, name, path, collection_type="tvshows", owned_root=None):
     """创建媒体库，已有库通过增减路径校正，保留库 ID 和用户设置。"""
     base = url.rstrip("/")
     paths = [path] if isinstance(path, str) else list(path)
     c, libs = _req(base + "/Library/VirtualFolders", token)
+    wanted = {os.path.normpath(x) for x in paths}
     for lib in (libs or []):
         if (lib.get("Name") or "") != name:
             continue
         old = [os.path.normpath(x) for x in (lib.get("Locations") or [])]
+        if owned_root and any(os.path.commonpath([p, os.path.normpath(owned_root)]) != os.path.normpath(owned_root) for p in old):
+            raise ValueError("同名媒体库的路径不属于当前应用")
         want = [os.path.normpath(x) for x in paths]
         if set(old) == set(want):
             return {"ok": True, "existed": True}
@@ -430,9 +433,9 @@ def rename_library(url, token, old_name, new_name):
         return {"ok": False, "error": str(e)[:120]}
 
 
-def delete_library(url, token, name):
+def delete_library(url, token, name, refresh=False):
     base = url.rstrip("/")
-    q = urllib.parse.urlencode({"name": name, "refreshLibrary": "false"})
+    q = urllib.parse.urlencode({"name": name, "refreshLibrary": str(bool(refresh)).lower()})
     try:
         c, _ = _req(f"{base}/Library/VirtualFolders?{q}", token, method="DELETE")
         return {"ok": c in (200, 204), "code": c}
@@ -443,49 +446,29 @@ def delete_library(url, token, name):
 
 
 def normalize_managed_libraries(url, token, log=None):
-    """应用管理的库统一成 Anifin·xxx，清理遗留/重复库（只处理应用自己的别名库，不动用户自建库）。"""
-    base = url.rstrip("/")
-    out = {"renamed": [], "deleted": [], "kept": []}
+    """Rename only explicitly prefixed libraries; preserve IDs and never delete libraries."""
     try:
-        c, libs = _req(f"{base}/Library/VirtualFolders", token)
-    except Exception as e:
-        return {"error": str(e)[:120]}
-    if c >= 300 or not isinstance(libs, list):
-        return {"error": "读库列表失败 HTTP %s" % c}
-    names = [str(x.get("Name") or "") for x in libs if isinstance(x, dict)]
-    import re as _re
-    patterns = {
-        "Anifin·追番": _re.compile(r"^(Anifin[ /·]?(追番|动漫)|动漫)\d*$"),
-        "Anifin·新番点播": _re.compile(r"^(Anifin[ /·]?新番点播|新番点播)\d*$"),
-        "Anifin·电视剧": _re.compile(r"^(Anifin[ /·]?电视剧|电视剧)\d*$"),
-        "Anifin·电影": _re.compile(r"^(Anifin[ /·]?电影|电影)\d*$"),
-    }
-    for target, aliases in MANAGED_ALIASES.items():
-        pat = patterns.get(target)
-        present = [n for n in names if (n in aliases or (pat is not None and pat.match(n)))]
-        present = sorted(set(present), key=lambda n: (n != target, n))
-        if not present:
-            continue
-        keep = target if target in present else present[0]
-        if keep != target:
-            r = rename_library(url, token, keep, target)
-            if r.get("ok"):
-                out["renamed"].append([keep, target])
-                names = [target if x == keep else x for x in names]
-                keep = target
+        code, libs = _req(url.rstrip("/") + "/Library/VirtualFolders", token)
+    except Exception as exc:
+        return {"error": str(exc)[:120]}
+    if code >= 300 or not isinstance(libs, list):
+        return {"error": "读取媒体库失败"}
+    names = {x.get("Name") for x in libs if isinstance(x, dict)}
+    out = {"renamed": [], "conflicts": []}
+    for target in ("追番", "电视剧", "电影", "我的追番", "我的电视剧", "我的电影", "新番点播"):
+        for old in ("Anifin·" + target, "Anifin " + target, "Anifin/" + target):
+            if old not in names:
+                continue
+            if target in names:
+                out["conflicts"].append([old, target])
+                continue
+            result = rename_library(url, token, old, target)
+            if result.get("ok"):
+                names.remove(old)
+                names.add(target)
+                out["renamed"].append([old, target])
             elif log:
-                log(f"库改名失败 {keep} -> {target}: {r}")
-        if keep in names:
-            out["kept"].append(keep)
-        for other in present:
-            if other != keep and other in names:
-                r = delete_library(url, token, other)
-                if r.get("ok"):
-                    out["deleted"].append(other)
-                    names = [x for x in names if x != other]
-                elif log:
-                    log(f"删重复库失败 {other}: {r}")
-    out["names"] = names
+                log(f"媒体库改名失败 {old}: {result}")
     return out
 
 

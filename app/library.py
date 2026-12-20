@@ -38,6 +38,13 @@ def _parse_nfo(path):
         el = root.find(tag)
         if el is not None and _x(el.text):
             out[tag] = _x(el.text)
+    if not out.get("rating"):
+        for rating in root.findall("./ratings/rating"):
+            value = _x(rating.findtext("value"))
+            if value:
+                out["rating"] = value
+                if rating.get("default") == "true":
+                    break
     out["genres"] = [_x(g.text) for g in root.findall("genre") if _x(g.text)]
     out["studios"] = [_x(s.text) for s in root.findall("studio") if _x(s.text)]
     actors = []
@@ -186,6 +193,7 @@ def _scan_work(root, rel, episode_detail=False):
     wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
     return {
         "id": wid, "path": rel, "title": disp, "year": year,
+        "original_title": nfo.get("originaltitle") or "",
         "tmdb": nfo.get("tmdbid") or tmdb, "imdb": nfo.get("imdb_id", ""),
         "rating": nfo.get("rating", ""), "plot": nfo.get("plot") or nfo.get("outline") or "",
         "genres": nfo.get("genres", []), "studios": nfo.get("studios", [])[:4],

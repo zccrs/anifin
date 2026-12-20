@@ -62,6 +62,8 @@ curl -s -X POST "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp" \
 - **排障**：`anifin_logs` + `anifin_engine_status` + `anifin_notifications`，结合 `anifin_work`/`anifin_downloads` 判断问题，向用户给出结论与建议
 - **处理小龙猫任务**：`anifin_assistant_tasks(pending_only=true)` 拉取待办 → 逐项处理 → 用 `anifin_source_decision` 或 `anifin_assistant_task_done` 回写结果
 
+当待办类型为 `connection_test` 时，请在当前对话告诉用户已收到 Anifin 联动测试消息，然后调用 `anifin_assistant_task_done` 标记完成。无需修改设置或执行其他操作。
+
 ## 翻译元数据（小龙猫给 Anifin 做翻译）
 
 用户要求给应用做翻译时：

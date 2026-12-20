@@ -136,3 +136,32 @@ def summary(wid=None, meta_dir=None, rel_path=None):
     for d in dirs:
         files += glob.glob(os.path.join(d, "**", "*.sources.json"), recursive=True)
     return {"ok": bool(files), "work_id": wid, "files": len(files), "dirs": dirs}
+
+
+def episode_sources(root):
+    """Read source sidecars for a single work, indexed by season and episode."""
+    out = {}
+    if not root or not os.path.isdir(root):
+        return out
+    for directory, dirs, files in os.walk(root, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if not name.endswith(".sources.json"):
+                continue
+            try:
+                path = os.path.join(directory, name)
+                if os.path.getsize(path) > 2**20:
+                    continue
+                with open(path, encoding="utf-8") as f:
+                    obj = json.load(f)
+                key = (int(obj.get("season") or 1), int(obj["episode"]))
+                sources = obj.get("sources") or []
+                if not isinstance(sources, list):
+                    continue
+                out[key] = {"sources": [{k: s.get(k) for k in
+                            ("source", "release_title", "title", "score", "size", "quality")
+                            if s.get(k) is not None} for s in sources if isinstance(s, dict)],
+                            "default_index": obj.get("default_index", 0)}
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+    return out

@@ -273,6 +273,7 @@ export default function App() {
   const [quarter, setQuarter] = useState<string | null>(null)
   const [page, setPage] = useState<string>('home')
   const [cur, setCur] = useState<Any>(null)
+  const [castStatus, setCastStatus] = useState<{ id: string, state: string } | null>(null)
   const [follow, setFollow] = useState<Any[]>([])
   const [theme, setTheme] = useState<string>(() => localStorage.getItem('anifin_theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'))
   const [notes, setNotes] = useState<Any[]>([])
@@ -478,7 +479,16 @@ export default function App() {
   const openDetail = async (id: string) => {
     setPage('detail'); setCur(null)
     const d = await api('/api/work?id=' + encodeURIComponent(id))
-    if (d && d.ok) setCur(d.work)
+    if (d && d.ok) {
+      setCur(d.work)
+      if (d.work.library === '动漫' && !(d.work.actors || []).length) {
+        setCastStatus({ id, state: 'loading' })
+        api('/api/work/cast?id=' + encodeURIComponent(id)).then(r => {
+          if (r.ok && r.actors?.length) setCur((c: Any) => c && String(c.id) === String(id) ? { ...c, actors: r.actors } : c)
+          setCastStatus({ id, state: r.ok ? 'done' : 'error' })
+        }).catch(() => setCastStatus({ id, state: 'error' }))
+      }
+    }
     setSkip({})
     if (!follow.some(f => String(f.id) === String(id))) return
     const sk = await api('/api/skip?id=' + encodeURIComponent(id))
@@ -889,22 +899,43 @@ export default function App() {
                   return <div className="mt-3 text-xs text-[color:var(--text-3)]">追番渠道：{(fl.channels || []).join(' / ')}</div>
                 })()}
                 {(cur.actors || []).length > 0 && (
-                  <div className="mt-4 flex gap-2 overflow-x-auto pb-1">
-                    {(cur.actors || []).slice(0, 12).map((a: Any, i: number) => (
+                  <div className="mt-4">
+                    <div className="mb-2 text-sm font-semibold">演员与配音</div>
+                    <div className="flex gap-3 overflow-x-auto pb-1">
+                    {(cur.actors || []).map((a: Any, i: number) => (
                       <div key={i} className="flex w-16 shrink-0 flex-col items-center gap-1 text-center">
                         <div className="flex size-12 items-center justify-center rounded-full bg-white/10 text-base font-bold">{(a.name || '?').slice(0, 1)}</div>
                         <div className="w-full truncate text-[11px] font-medium">{a.name}</div>
                         <div className="w-full truncate text-xs text-[color:var(--text-3)]">{a.role || ''}</div>
                       </div>
                     ))}
+                    </div>
                   </div>
                 )}
+                {!(cur.actors || []).length && castStatus?.id === String(cur.id) &&
+                  <div className="mt-3 text-xs opacity-70">{castStatus.state === 'loading' ? '正在查询演员与配音…' :
+                    castStatus.state === 'error' ? '演员信息查询失败' : '暂无匹配的演员信息'}</div>}
               </Panel>
+              {(() => {
+                const counts: Record<string, number> = {}
+                for (const s of cur.seasons || []) for (const e of s.episodes || s.eps || []) {
+                  for (const src of e.sources || []) {
+                    const label = src.source || '未知来源'
+                    counts[label] = (counts[label] || 0) + 1
+                  }
+                }
+                return <Panel className="p-4">
+                  <div className="mb-2 text-sm font-semibold">视频来源</div>
+                  {Object.keys(counts).length ? <div className="flex flex-wrap gap-2">
+                    {Object.entries(counts).map(([name, count]) => <span key={name} className="rounded-full bg-current/10 px-3 py-1 text-xs">{name} · {count} 个候选</span>)}
+                  </div> : <div className="text-xs opacity-70">暂无来源记录</div>}
+                </Panel>
+              })()}
               <Panel className="p-4">
                 <div className="mb-2 text-sm font-semibold">剧集</div>
                 <div className="flex flex-col gap-2">
                   {(cur.seasons || []).flatMap((s: Any) => {
-                    const eps = s.episodes || (s.eps || []).map((x: Any) => ({ ep: Array.isArray(x) ? x[0] : x.ep, name: Array.isArray(x) ? x[1] : x.name }))
+                    const eps = s.episodes || (s.eps || []).map((x: Any) => Array.isArray(x) ? ({ ep: x[0], name: x[1] }) : x)
                     return eps.map((e: Any) => {
                       const key = s.season + '-' + e.ep
                       const segs = skip[key] || []
@@ -925,6 +956,7 @@ export default function App() {
                                 {(cur.seasons || []).length > 1 && <span className="shrink-0 text-[11px] font-semibold tabular-nums text-[color:var(--text-3)]">{'S' + s.season}</span>}
                                 <span className="shrink-0 text-[13px] font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
                                 <span className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-snug">{e.name || ''}</span>
+                                {parseFloat(e.rating) > 0 && <span className="shrink-0 text-xs tabular-nums">★ {e.rating}</span>}
                               </span>
                               <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
                               {(e.aired || segs.length > 0) && (
@@ -933,6 +965,13 @@ export default function App() {
                                   {segs.length > 0 && <span className="rounded-full bg-current/10 px-2 py-0.5">{segs.map((sg: Any) => (sg.type === 'Intro' ? 'OP ' : sg.type === 'Outro' ? 'ED ' : sg.type + ' ') + fmt(sg.start) + '-' + fmt(sg.end)).join(' · ')}</span>}
                                 </span>
                               )}
+                              {open && (e.sources || []).length > 0 && <span className="flex flex-col gap-1 text-xs">
+                                <span className="font-semibold">候选视频来源</span>
+                                {(e.sources || []).map((src: Any, i: number) => <span key={i} className="break-words text-[color:var(--text-3)]">
+                                  {i === Number(e.default_index || 0) ? '默认 · ' : ''}{src.source || '未知来源'} · {src.release_title || src.title || ''}
+                                  {src.score != null ? ' · 选源分 ' + src.score : ''}
+                                </span>)}
+                              </span>}
                             </span>
                           </button>
                         </div>
@@ -1399,11 +1438,23 @@ function VideoTarget({ cfg, setCfg }: Any) {
   const [items, setItems] = useState<Any[]>([])
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [newName, setNewName] = useState('')
   const browse = async (p: string) => {
     setError('')
     const r = await api('/api/video-tree?path=' + encodeURIComponent(p))
     if (!r.ok) { setError(r.error || '无法读取目录'); return }
-    setFolder(p); setItems(r.items || []); setOpen(true)
+    setFolder(p); setItems(r.items || []); setOpen(true); setCreating(false); setNewName('')
+  }
+  const createFolder = async () => {
+    if (!newName.trim()) return
+    setBusy(true); setError('')
+    try {
+      const r = await post('/api/video-directory/create', { path: folder, name: newName.trim() })
+      if (!r.ok) { setError(r.error || '创建失败'); return }
+      await browse(r.path)
+    } catch { setError('创建目录失败') }
+    finally { setBusy(false) }
   }
   const save = async () => {
     setBusy(true); setError('')
@@ -1428,6 +1479,12 @@ function VideoTarget({ cfg, setCfg }: Any) {
           {folder !== '/' && <Btn onClick={() => browse(folder.slice(0, folder.lastIndexOf('/')) || '/')}>上一级</Btn>}
           {items.map(it => <button key={it.path} className="rounded-xl px-3 py-2 text-left hover:bg-current/10" onClick={() => browse(it.path)}>{it.name}</button>)}
         </div>
+        {folder !== '/' && (creating ? <div className="flex flex-wrap gap-2">
+          <input aria-label="新目录名称" className={fieldCls} value={newName} onChange={e => setNewName(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') createFolder() }} placeholder="输入目录名称" />
+          <Btn disabled={busy || !newName.trim()} onClick={createFolder}>创建并进入</Btn>
+          <Btn onClick={() => { setCreating(false); setError('') }}>取消新建</Btn>
+        </div> : <Btn onClick={() => { setCreating(true); setError('') }}>新建目录</Btn>)}
         {error && <div role="alert">{error}</div>}
         <GlassDialogFooter>
           <GlassDialogClose>取消</GlassDialogClose>
@@ -1471,6 +1528,26 @@ const TIMING_FIELDS = [
   ['pending_retry_seconds', '收藏转移重试间隔', 300, 5, 86400],
   ['segment_delay_seconds', '下载后片头片尾扫描延迟', 12, 0, 600],
 ] as const
+
+const TIMING_HELP: Record<string, string> = {
+  network_seconds: '普通 HTTP 请求等待响应的上限。',
+  search_seconds: '搜索资源和查询元数据时，每次请求的等待上限。',
+  cloud_seconds: '调用网盘和媒体服务接口时，每次请求的等待上限。',
+  stream_seconds: '视频代理连接和读取数据时允许的等待时间。',
+  direct_seconds: '生成和探测网盘直连地址的等待上限。',
+  notify_seconds: '发送通知或联动消息时等待接口响应的上限。',
+  qr_poll_seconds: '等待 115 扫码状态的长请求上限，包含服务端等待时间。',
+  startup_seconds: '等待内置媒体服务启动的最长时间。',
+  transfer_seconds: '从网盘取回视频的总时限。',
+  scheduler_poll_seconds: '后台多久检查一次是否有到期的追番或下载任务。',
+  pending_retry_seconds: '收藏转移失败后，两次重试之间至少等待多久。',
+  segment_delay_seconds: '下载完成并刷新媒体库后，等待多久再扫描片头片尾。',
+}
+const TIMING_GROUPS = [
+  { title: '后台检查与延迟', keys: ['scheduler_poll_seconds', 'pending_retry_seconds', 'segment_delay_seconds'] },
+  { title: '请求等待上限', keys: ['network_seconds', 'search_seconds', 'cloud_seconds', 'stream_seconds', 'direct_seconds', 'notify_seconds', 'qr_poll_seconds'] },
+  { title: '启动与传输时限', keys: ['startup_seconds', 'transfer_seconds'] },
+]
 
 function Settings(p: Any) {
   const { cfg, setCfg, theme, setTheme } = p
@@ -1637,14 +1714,17 @@ function Settings(p: Any) {
             onChange={e => set('engine_interval', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>}
         </div>
         <p className="mt-2 text-xs opacity-75">每日模式按所选时区执行，停机错过后会在当天恢复时补查。下载任务始终按轮询间隔检查。</p>
-        <div className="mt-4 text-sm font-semibold">请求超时与轮询（秒）</div>
+        {TIMING_GROUPS.map(group => <div key={group.title}>
+        <div className="mt-4 text-sm font-semibold">{group.title}（秒）</div>
         <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
-          {TIMING_FIELDS.map(([key, label, , min, max]) => <Field key={key} label={label}>
+          {TIMING_FIELDS.filter(([key]) => group.keys.includes(key)).map(([key, label, , min, max]) => <Field key={key} label={label}>
             <input aria-label={label} type="number" min={min} max={max} value={f.timing[key]}
               onChange={e => set('timing', { ...f.timing, [key]: e.target.value })}
               className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+            <span className="text-xs leading-5 opacity-70">{TIMING_HELP[key]}</span>
           </Field>)}
         </div>
+        </div>)}
       </Panel>
 
       <Panel id="set-jellyfin" className="p-4">
@@ -1893,6 +1973,15 @@ function Settings(p: Any) {
             </div>
             <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
               <Row f={f} set={set} label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <Btn disabled={f.asst_endpoint !== ((cfg.assistant || {}).endpoint || '')} onClick={async () => {
+                try {
+                  const r = await post('/api/assistant/test', {})
+                  showBanner(r.ok ? r.message : '测试失败：' + (r.error || ''))
+                } catch { showBanner('测试请求失败') }
+              }}>测试小龙猫联动</Btn>
+              <span className="text-xs opacity-75">先保存消息接口设置。测试会发送一条消息并加入 MCP 待办，请在小龙猫对话确认收到。</span>
             </div>
           </>
         )}

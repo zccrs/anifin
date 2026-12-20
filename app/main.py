@@ -162,19 +162,13 @@ def mask(cfg):
 
 
 def _sync_metadata_libraries():
-    """季度增删后同步库路径，保留已有 Jellyfin 库的身份和设置。"""
+    """Synchronize user libraries and per-quarter anime libraries."""
     jf = C.load().get("jellyfin") or {}
     if not (jf.get("url") and jf.get("api_key")):
         return
-    for cat, name, kind in (("动漫", "Anifin·追番", "tvshows"),
-                            ("电视剧", "Anifin·电视剧", "tvshows"),
-                            ("电影", "Anifin·电影", "movies")):
-        paths = [ML.jf_visible_path(p) for p in ML.meta_category_dirs(cat)]
-        if paths:
-            try:
-                jelly.book_library(jf["url"], jf["api_key"], name, paths, kind)
-            except Exception as e:
-                log(f"同步 {name} 路径失败 {str(e)[:120]}")
+    import jf_libraries
+    return jf_libraries.sync(jf["url"], jf["api_key"],
+                             C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT, log=log)
 
 
 def _jf_after_download(jf):
@@ -464,6 +458,21 @@ class H(BaseHTTPRequestHandler):
                     _apply_poster_cache(_w)
                 return self._send(200, {"ok": True, "works": light, "scanning": scanning,
                                         "meta_dir": cfg.get("meta_dir")})
+            if path == "/api/work/cast":
+                wid = (q.get("id") or [""])[0]
+                cfg = C.load()
+                w = library.get(cfg.get("meta_dir") or "/data/user_meta", wid) or library.catalog_entry(wid)
+                if not w or w.get("library") != "动漫":
+                    return self._send(200, {"ok": True, "actors": []})
+                if w.get("actors"):
+                    return self._send(200, {"ok": True, "actors": w["actors"]})
+                try:
+                    import bgm
+                    actors = bgm.cast_for_work(w.get("title") or "", str(w.get("year") or ""),
+                                               w.get("original_title") or "")
+                    return self._send(200, {"ok": True, "actors": actors, "source": "Bangumi"})
+                except Exception:
+                    return self._send(200, {"ok": False, "error": "演员信息查询失败"})
             if path == "/api/work":
                 wid = (q.get("id") or [""])[0]
                 cfg = C.load()
@@ -475,6 +484,26 @@ class H(BaseHTTPRequestHandler):
                         w["local"] = False
                 if not w:
                     return self._send(200, {"ok": False, "error": "找不到这个作品"})
+                import copy
+                w = copy.deepcopy(w)
+                try:
+                    import download_sources as _DS
+                    root = (library._work_root(cfg.get("meta_dir") or "/data/user_meta", w)
+                            if w.get("local", True) else os.path.join(library.builtin_dir(), w.get("path") or ""))
+                    sources = _DS.episode_sources(root)
+                    for s in w.get("seasons") or []:
+                        if "episodes" in s:
+                            episodes = s["episodes"]
+                        else:
+                            episodes = s.get("eps") or []
+                        for i, e in enumerate(episodes):
+                            if isinstance(e, dict):
+                                e.update(sources.get((s.get("season"), e.get("ep")), {}))
+                            elif isinstance(e, list) and len(e) >= 2:
+                                episodes[i] = dict({"ep": e[0], "name": e[1]},
+                                                   **sources.get((s.get("season"), e[0]), {}))
+                except (OSError, ValueError, TypeError):
+                    pass
                 # 中文简介覆盖表（离线翻译结果 data/plot_zh.json.gz）
                 try:
                     pz = os.path.join(HERE, "data", "plot_zh.json.gz")
@@ -492,7 +521,7 @@ class H(BaseHTTPRequestHandler):
                 # 可选 TMDB 补充（有 key 才查）
                 key = (cfg.get("tmdb") or {}).get("api_key") or ""
                 if key and w.get("tmdb") and wid not in _TMDB_CACHE:
-                    _TMDB_CACHE[wid] = tmdb.tmdb_detail(key, "tv", w["tmdb"])
+                    _TMDB_CACHE[wid] = tmdb.tmdb_detail(key, "movie" if w.get("library") == "电影" else "tv", w["tmdb"])
                 if key and w.get("tmdb"):
                     info = _TMDB_CACHE.get(wid) or {}
                     if info.get("ok"):
@@ -781,7 +810,7 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load(); jf = cfg.get("jellyfin") or {}
                 if not (jf.get("url") and jf.get("api_key")):
                     return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
-                r = jelly.normalize_managed_libraries(jf["url"], jf["api_key"], log=log)
+                r = _sync_metadata_libraries()
                 return self._send(200, {"ok": "error" not in r, **r})
             if path == "/api/jellyfin/plugins":
                 cfg = C.load(); jf = cfg.get("jellyfin") or {}
@@ -792,7 +821,7 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load(); jf = cfg.get("jellyfin") or {}
                 if not (jf.get("url") and jf.get("api_key")):
                     return self._send(200, {"ok": False, "error": "未配置 Jellyfin"})
-                ch = jelly.ensure_managed_library_names(jf["url"], jf["api_key"], log=log)
+                ch = _sync_metadata_libraries()
                 return self._send(200, {"ok": True, "changed": ch})
             if path == "/api/jellyfin/server_name":
                 cfg = C.load(); jf = cfg.get("jellyfin") or {}
@@ -896,6 +925,9 @@ class H(BaseHTTPRequestHandler):
                     except Exception:
                         pass
                 return self._send(200, {"ok": True, "message": "已断开小龙猫连接；重新连接需把新的连接说明发给小龙猫"})
+            if path == "/api/assistant/test":
+                import assistant as _AST
+                return self._send(200, _AST.test_connection())
             if path == "/api/meta/pause":
                 j = metajobs.pause(body.get("job_id"), bool(body.get("paused", True)))
                 if not j:
@@ -916,6 +948,12 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": str(e)})
                 C.patch({"acceleration": settings})
                 return self._send(200, {"ok": True})
+            if path == "/api/video-directory/create":
+                try:
+                    created = video_store.create_directory(C.load(), self.headers, body.get("path"), body.get("name"))
+                    return self._send(200, {"ok": True, "path": created})
+                except (OSError, ValueError, RuntimeError) as e:
+                    return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/video-target":
                 try:
                     if body.get("mode") == "115":
@@ -1687,16 +1725,6 @@ def _jelly_autosetup_inner(hint):
     except Exception as e:                          # noqa: BLE001
         log(f"补全向导异常 {str(e)[:100]}")
 
-    # 2.4) 历史资源库统一改名为 Anifin/xxx（避免和用户自建库冲突）
-    try:
-        jf2 = (C.load().get("jellyfin") or {})
-        if jf2.get("url") and jf2.get("api_key"):
-            ch = jelly.ensure_managed_library_names(jf2["url"], jf2["api_key"], log=log)
-            if ch:
-                log(f"资源库更名完成 {ch}")
-    except Exception as e:                        # noqa: BLE001
-        log(f"资源库更名失败 {str(e)[:80]}")
-
     # 2.5) 服务器名字统一为应用名 anifin
     try:
         jf2 = (C.load().get("jellyfin") or {})
@@ -1713,26 +1741,7 @@ def _jelly_autosetup_inner(hint):
         meta_dir = cfg.get("meta_dir") or "/data/user_meta"
         jf_url, jf_key = jf.get("url") or "", jf.get("api_key") or ""
         if jf_url and jf_key:
-            # 追番库(meta) + 用户库(user meta)：JF 容器路径需转成 /media/anif/...
-            plan = [
-                ("Anifin·追番", ML.meta_category_dirs("动漫"), "tvshows"),
-                ("Anifin·电视剧", ML.meta_category_dirs("电视剧"), "tvshows"),
-                ("Anifin·电影", ML.meta_category_dirs("电影"), "movies"),
-                ("Anifin·我的追番", ML.user_category_dirs(meta_dir, "动漫"), "tvshows"),
-                ("Anifin·我的电视剧", ML.user_category_dirs(meta_dir, "电视剧"), "tvshows"),
-                ("Anifin·我的电影", ML.user_category_dirs(meta_dir, "电影"), "movies"),
-            ]
-            for name, paths, ct in plan:
-                if not paths:
-                    continue
-                jpaths = [ML.jf_visible_path(x) for x in paths]
-                try:
-                    result = jelly.book_library(jf_url, jf_key, name, jpaths, ct)
-                    if not result.get("ok"):
-                        failures.append(name)
-                except Exception as e:          # noqa: BLE001
-                    log(f"建媒体库失败 {name}: {str(e)[:80]}")
-                    failures.append(name)
+            _sync_metadata_libraries()
     except Exception as e:                      # noqa: BLE001
         log(f"建库异常 {str(e)[:80]}")
         failures.append("媒体库")
