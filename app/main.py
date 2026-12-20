@@ -855,6 +855,8 @@ class H(BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(p.query, keep_blank_values=True)
         if path.startswith("/jellyfin"):
             return jfproxy.proxy(self)
+        if os.environ.get("ANIFIN_OVERLAY_REQUIRED") == "1" and not _LAYOUT_READY.is_set() and path != "/api/clientlog":
+            return self._send(503, {"ok": False, "error": "元数据正在初始化，请稍后重试"})
         body = self._json_body()
         try:
             if path == "/api/clientlog":
@@ -952,13 +954,13 @@ class H(BaseHTTPRequestHandler):
                     patch.pop("jellyfin", None)
                 if "meta_dir" in patch and str(patch.get("meta_dir") or ""):
                     _md = os.path.normpath(str(patch.get("meta_dir")))
-                    if _md == "/data/builtin_meta" or _md.startswith("/data/builtin_meta/"):
-                        return self._send(200, {"ok": False, "error": "内置元数据目录（/data/builtin_meta）不能作为用户元数据目录"})
+                    if ML.is_managed_path(_md):
+                        return self._send(200, {"ok": False, "error": "用户元数据目录不能与内建层或元数据视图重叠"})
                 if "video_dir" in patch:
                     _vd = str(patch.get("video_dir") or "").strip()
                     if _vd:
                         _vd = os.path.normpath(os.path.expanduser(_vd))
-                        if _vd in ("/data/builtin_meta", "/data/meta") or _vd.startswith("/data/builtin_meta/") or _vd.startswith("/data/meta/"):
+                        if ML.is_managed_path(_vd):
                             return self._send(200, {"ok": False, "error": "内置/季度元数据目录不能作为视频存储目录"})
                         probe = dict(C.load(), video_dir=_vd)
                         vinfo = VL.ensure_video_layout(probe, log=log)
@@ -1290,7 +1292,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/meta/migrate":
                 src = str(body.get("from") or "").strip()
                 dst = str(body.get("to") or "").strip()
-                if dst and (os.path.normpath(dst) == "/data/builtin_meta" or os.path.normpath(dst).startswith("/data/builtin_meta/")):
+                if dst and ML.is_managed_path(dst):
                     return self._send(200, {"ok": False, "error": "内置元数据目录（/data/builtin_meta）不能作为目标目录"})
                 if not src or not dst or src == dst:
                     return self._send(200, {"ok": False, "error": "源/目标目录无效"})
@@ -1384,43 +1386,38 @@ class H(BaseHTTPRequestHandler):
                 qdir = os.path.join(ML.META_ROOT, "动漫", name)
                 if not os.path.isdir(qdir):
                     return self._send(200, {"ok": False, "error": "该季度不存在"})
-                is_link = os.path.islink(qdir)
                 works = sorted(d for d in os.listdir(qdir) if os.path.isdir(os.path.join(qdir, d)))
-                job = metajobs.start("quarter_refresh", name, total=0 if is_link else len(works))
+                job = metajobs.start("quarter_refresh", name, total=len(works))
                 if not job:
                     return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
                 jid = job["id"]
 
                 def _qbg():
                     try:
-                        if is_link:
-                            # 更新内置季度：删掉软链，从网上重新拉取真实元数据目录
-                            os.unlink(qdir)
-                            m = seasons.QNAME_RE.match(name)
-                            year, season = int(m.group(1)), m.group(2)
-                            def _prog(ev):
-                                if ev.get("total") is not None:
-                                    metajobs.update(jid, total=int(ev["total"]))
-                                if ev.get("title"):
-                                    metajobs.add_result(jid, ev["title"], ev.get("status", "ok"), ev.get("note", ""))
-                            r = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
-                                                    check=lambda: metajobs.check(jid))
-                            metajobs.update(jid, summary=r)
-                            metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
-                            log(f"内置季度软链已替换为在线元数据 {name}: {r}")
-                        else:
-                            root = ML.META_ROOT
-                            okn = 0
-                            for d in works:
-                                if not metajobs.check(jid):
-                                    break
-                                rel = f"动漫/{name}/{d}"
-                                st, note = meta_refresh.refresh_work(root, rel, log=log)
-                                metajobs.add_result(jid, d, st, note)
-                                if st == "ok":
-                                    okn += 1
-                            metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
-                            log(f"季度元数据刷新完成 {name}: ok={okn}/{len(works)}")
+                        # Discover new works online and preserve existing overlay changes.
+                        m = seasons.QNAME_RE.match(name)
+                        year, season = int(m.group(1)), m.group(2)
+                        added = 0
+                        def _prog(ev):
+                            nonlocal added
+                            if ev.get("title") and ev.get("status") == "ok":
+                                added += 1
+                                metajobs.update(jid, total=len(works) + added)
+                                metajobs.add_result(jid, ev["title"], "ok", ev.get("note", ""))
+                        result = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
+                                                     check=lambda: metajobs.check(jid))
+                        okn = 0
+                        for d in works:
+                            if not metajobs.check(jid):
+                                break
+                            rel = f"动漫/{name}/{d}"
+                            st, note = meta_refresh.refresh_work(ML.META_ROOT, rel, log=log)
+                            metajobs.add_result(jid, d, st, note)
+                            if st == "ok":
+                                okn += 1
+                        metajobs.update(jid, summary=result)
+                        metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
+                        log(f"季度元数据刷新完成 {name}: ok={okn}/{len(works)}, 新增={added}")
                         try:
                             library.invalidate()
                         except Exception:
@@ -1436,7 +1433,7 @@ class H(BaseHTTPRequestHandler):
                         metajobs.finish(jid, error=str(e)[:200])
 
                 threading.Thread(target=_qbg, daemon=True).start()
-                return self._send(200, {"ok": True, "started": True, "total": 0 if is_link else len(works)})
+                return self._send(200, {"ok": True, "started": True, "total": len(works)})
             if path == "/api/meta/refresh_batch":
                 ids = body.get("ids") or []
                 if not isinstance(ids, list) or not ids:
@@ -1760,7 +1757,8 @@ def sync_builtin_meta_visible():
 
 def initialize_background():
     # HTTP 服务先启动，元数据服务可能仍在复制内建数据。
-    needs_refresh = not os.path.isfile(os.path.join(ML.META_ROOT, ".seeded"))
+    marker = os.path.join("/data/.anifin-overlay", ".indexed-" + os.environ.get("ANIFIN_BUILTIN_VERSION", os.path.basename(ML.BUILTIN_ROOT)))
+    needs_refresh = not os.path.isfile(marker)
     while not sync_builtin_meta_visible():
         _STARTUP.update(state="retrying", error="元数据准备失败，正在重试")
         time.sleep(10)
@@ -1776,6 +1774,11 @@ def initialize_background():
                 try:
                     jelly.refresh_all(jf["url"], jf["api_key"])
                     log("元数据准备完成，已通知 Jellyfin 刷新媒体库")
+                    try:
+                        with open(marker, "w", encoding="utf-8") as f:
+                            f.write("ready")
+                    except OSError as e:
+                        log(f"保存媒体库刷新标记失败: {e}")
                     break
                 except Exception as e:
                     log(f"元数据就绪后刷新 Jellyfin 失败: {str(e)[:100]}")

@@ -52,14 +52,16 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  B["/data/builtin_meta<br/>内建元数据"] -->|季度或年份软链接| M["/data/meta<br/>可更新元数据"]
-  M -->|追番时完整复制并解引用软链接| U["/data/user_meta<br/>用户元数据与 STRM"]
-  B --> BC["动漫 / 电视剧 / 电影"]
-  M --> MC["动漫 / 电视剧 / 电影"]
-  U --> UC["动漫 / 电视剧 / 电影"]
+  B["内建元数据层<br/>只读"] --> M["/data/meta-view<br/>OverlayFS 视图"]
+  W["/data/.anifin-overlay/upper<br/>用户修改与删除记录"] --> M
+  M -->|追番时完整复制| U["/data/user_meta<br/>用户元数据与 STRM"]
 ```
 
-默认 Docker 镜像包含内建元数据，可将元数据同步到共享卷供 Jellyfin 访问（需要额外约 1.7 GB 空间）；LPK 包内嵌的是不含元数据的小代码镜像，由 LPK 中的 meta 服务从远端的元数据镜像把元数据写入共享卷。默认目录中的软链接按季度或年份建立。用户更新或删除某一分组后，不会在每次启动时重建已删除的链接。追番复制会解引用元数据内部软链接，临时下载文件与原有 .strm 不会复制。
+内建元数据直接来自元数据镜像中的 `/app/builtin_meta`，作为 OverlayFS 只读下层。Anifin 与内置 Jellyfin 共用挂载视图，修改写入持久化上层，删除保留删除标记。工作目录和上层位于同一文件系统，重启后继续生效。追番复制会解引用内部软链接。
+
+LPK 使用懒猫支持的 `sysbox-runc` 运行时自动挂载 OverlayFS。安装时无需手动配置挂载。旧版 `/data/meta` 和 `/data/builtin_meta` 不自动迁移或删除。请勿手动修改上层、工作目录或正在使用的内建层。
+
+元数据不复制到共享卷。为让 Jellyfin 和 Anifin 在同一挂载命名空间运行，首次启动会将 Jellyfin 程序及其运行库准备到共享卷，约需数百 MB 空间。代码镜像内嵌于 LPK，元数据和 Jellyfin 镜像从镜像仓库获取。首次准备期间网页可打开，写操作会在视图就绪后启用。
 
 ## 功能与设置
 
@@ -120,7 +122,7 @@ python3 build_lpk.py --embed
 lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 ```
 
-默认 `build_lpk.py` 内嵌**代码镜像**（不含元数据，约 100MB），同时在 manifest 中声明远程 `meta` 服务（`registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23`）提供内置元数据；应用启动后立即监听 HTTP，后台初始化元数据并刷新媒体库。LPK 不内嵌 1.7GB 元数据，也无需从网上拉取代码镜像。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像（调试用）；测试使用 `docker build --target with-meta`。元数据由独立的 [anifin-meta](https://github.com/zccrs/anifin-meta) 子模块管理，版本标签见其 `v1.0.0`。首次安装需要下载内嵌 Jellyfin 镜像，启动与扫描可能需要较长时间。测试真实下载、网盘登录和外部通知需要用户自己的账号或服务。
+默认 `build_lpk.py` 内嵌不含元数据的代码镜像。Jellyfin 运行时服务准备程序文件，元数据镜像服务通过懒猫的 sysbox 运行时直接挂载内建层并启动 Anifin 和 Jellyfin。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像调试。独立 Docker 测试需自行提供 OverlayFS 挂载和对应环境变量。元数据由 [anifin-meta](https://github.com/zccrs/anifin-meta) 管理。
 
 ## 排查
 

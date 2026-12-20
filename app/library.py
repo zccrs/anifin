@@ -2,6 +2,7 @@
 扫描在后台线程进行并落盘缓存（FUSE 上全量扫描较慢）。
 """
 import gzip, hashlib, json, os, re, threading, time
+import meta_layout as ML
 import xml.etree.ElementTree as ET
 
 _CACHE = {"ts": 0, "data": None, "dir": "", "stale": False}
@@ -238,7 +239,7 @@ def _scan_all(meta_dir):
     works = []
     seen = set()
     roots = [meta_dir]
-    season_root = "/data/meta"
+    season_root = ML.META_ROOT
     if os.path.abspath(season_root) != os.path.abspath(meta_dir):
         roots.append(season_root)
     for root in roots:
@@ -328,7 +329,7 @@ def _work_root(meta_dir, work):
     p = os.path.join(meta_dir, rel)
     if os.path.isdir(p):
         return p
-    p2 = os.path.join("/data/meta", rel)
+    p2 = os.path.join(ML.META_ROOT, rel)
     if os.path.isdir(p2):
         return p2
     return None
@@ -358,8 +359,8 @@ IMAGE_BUILTIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath
 
 def builtin_dir():
     """内置只读元数据目录：优先 /data/builtin_meta（启动时从镜像同步过来，便于调试），否则用镜像内路径。"""
-    if os.path.isfile("/data/builtin_meta/catalog.json.gz"):
-        return "/data/builtin_meta"
+    if os.path.isfile(os.path.join(ML.BUILTIN_ROOT, "catalog.json.gz")):
+        return ML.BUILTIN_ROOT
     return IMAGE_BUILTIN_DIR
 
 

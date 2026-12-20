@@ -4,13 +4,14 @@ import os, re, shutil, time, urllib.request
 from xml.sax.saxutils import escape
 
 import bgm
+import meta_layout as ML
 
 SEASON_NAMES = ("冬季番", "春季番", "夏季番", "秋季番")
 MIN_YEAR = 2000
 MAX_AHEAD = 1
 QNAME_RE = re.compile(r"^(\d{4})年-(冬季番|春季番|夏季番|秋季番)$")
 VIDEO_DIR = "Season 01"
-META_ROOT = "/data/meta"
+META_ROOT = ML.META_ROOT
 META_CAT = "动漫"
 
 

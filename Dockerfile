@@ -12,6 +12,7 @@ RUN pip install --no-cache-dir p115client==0.0.9.6.5.1 python-concurrenttools==0
 
 COPY app /app/app
 COPY skills /app/skills
+COPY deploy /app/deploy
 
 VOLUME ["/data"]
 EXPOSE 8787

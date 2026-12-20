@@ -21,7 +21,15 @@ def _meta_roots():
     out = []
     if env:
         out.append(env)
-    out += ["/data/builtin_meta", _repo_meta_root()]
+    view = os.environ.get("ANIFIN_META_ROOT", "").strip()
+    builtin = os.environ.get("ANIFIN_BUILTIN_ROOT", "").strip()
+    if view:
+        # Reading the lower layer directly would bypass overlay deletions.
+        out.append(view)
+    elif builtin:
+        out.append(builtin)
+    else:
+        out += ["/data/builtin_meta", _repo_meta_root()]
     return out
 
 

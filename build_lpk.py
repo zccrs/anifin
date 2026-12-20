@@ -19,13 +19,16 @@ WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = "cloud.lazycat.app.anifin"
-VERSION = "1.0.6"
+VERSION = "1.0.7"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
 # 可选：--remote / ANIFIN_IMAGE 使用远程代码镜像（调试用）。
 REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23")
 META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:37a82e7d803cbf23")
+
+JELLYFIN_IMAGE = "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2"
+JF_KEY = hashlib.sha256(JELLYFIN_IMAGE.encode()).hexdigest()
 
 
 def run(cmd, **kwargs):
@@ -191,7 +194,7 @@ def step_make_oci_layout(temp_dir, image_tar_path, info):
     return {"image_id": f"sha256:{info['config_digest']}", "layers": [d["digest"] for d in layer_descs]}
 
 
-NGINX_CONF_TMPL = 'map $http_upgrade $connection_upgrade {\n    default upgrade;\n    \'\'      close;\n}\n\nserver {\n    listen 80;\n    server_name _;\n    client_max_body_size 0;\n    resolver 127.0.0.11 valid=5s ipv6=off;\n    resolver_timeout 2s;\n    set $anifin_upstream anifin.{pkg}.lzcapp:8787;\n\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_request_buffering off;\n    proxy_read_timeout 3600s;\n    proxy_send_timeout 3600s;\n    proxy_set_header Host $host;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n\n    location /jellyfin/ {\n        proxy_pass http://$anifin_upstream;\n    }\n\n    location / {\n        proxy_pass http://$anifin_upstream;\n        proxy_connect_timeout 3s;\n        error_page 502 504 = @starting;\n    }\n\n    location @starting {\n        default_type text/html;\n        add_header Cache-Control "no-store" always;\n        add_header Retry-After "3" always;\n        return 503 \'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="3"><title>Anifin 正在启动</title><body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh"><main><h2>Anifin 正在启动</h2><p>首次启动需要准备元数据，页面会自动刷新。</p></main></body></html>\';\n    }\n}\n'
+NGINX_CONF_TMPL = 'map $http_upgrade $connection_upgrade {\n    default upgrade;\n    \'\'      close;\n}\n\nserver {\n    listen 80;\n    server_name _;\n    client_max_body_size 0;\n    resolver 127.0.0.11 valid=5s ipv6=off;\n    resolver_timeout 2s;\n    set $anifin_upstream jellyfin.{pkg}.lzcapp:8787;\n\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_request_buffering off;\n    proxy_read_timeout 3600s;\n    proxy_send_timeout 3600s;\n    proxy_set_header Host $host;\n    proxy_set_header Upgrade $http_upgrade;\n    proxy_set_header Connection $connection_upgrade;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n\n    location /jellyfin/ {\n        proxy_pass http://$anifin_upstream;\n    }\n\n    location / {\n        proxy_pass http://$anifin_upstream;\n        proxy_connect_timeout 3s;\n        error_page 502 504 = @starting;\n    }\n\n    location @starting {\n        default_type text/html;\n        add_header Cache-Control "no-store" always;\n        add_header Retry-After "3" always;\n        return 503 \'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="3"><title>Anifin 正在启动</title><body style="font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:90vh"><main><h2>Anifin 正在启动</h2><p>首次启动需要准备元数据，页面会自动刷新。</p></main></body></html>\';\n    }\n}\n'
 
 def step_prepare_content():
     """写 nginx 配置到 content 目录（全托管模式下挂载到 nginx 服务）"""
@@ -241,18 +244,23 @@ application:
 services:
   anifin:
     image: embed:anifin@__IMG__
+    entrypoint: python
+    command: /app/deploy/stage_runtime.py
     environment:
-      - CHASEANIME_PORT=8787
-      - TZ=Asia/Shanghai
-      - CHASEANIME_JELLYFIN_HINT=http://jellyfin.__PKG__.lzcapp:8096
+      - ANIFIN_CODE_KEY=__CODE_KEY__
     binds:
       - /lzcapp/var/anifin:/data
-  meta:
-    image: __META_IMAGE__
-    command: >-
-      sh -c 'set -e; if [ ! -f /data/builtin_meta/.anifin_meta_ready ] || [ ! -f /data/builtin_meta/catalog.json.gz ]; then rm -rf /data/builtin_meta.tmp; cp -a /app/builtin_meta /data/builtin_meta.tmp; touch /data/builtin_meta.tmp/.anifin_meta_ready; rm -rf /data/builtin_meta; mv /data/builtin_meta.tmp /data/builtin_meta; else touch /data/builtin_meta/.anifin_meta_ready; fi; while true; do sleep 3600; done'
+  jellyfin-runtime:
+    image: __JF_IMAGE__
+    entrypoint: /bin/sh
+    command: /usr/local/share/anifin/stage-jellyfin.sh
+    environment:
+      - ANIFIN_JF_KEY=__JF_KEY__
     binds:
       - /lzcapp/var/anifin:/data
+      - /lzcapp/pkg/content/stage-jellyfin.sh:/usr/local/share/anifin/stage-jellyfin.sh
+    healthcheck:
+      disable: true
   nginx:
     image: registry.lazycat.cloud/nginx:1.27.3
     environment:
@@ -260,13 +268,26 @@ services:
     binds:
       - /lzcapp/pkg/content/nginx.conf:/etc/nginx/conf.d/default.conf
   jellyfin:
-    image: registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2
+    image: __META_IMAGE__
+    runtime: sysbox-runc
+    entrypoint: /bin/sh
+    command: /usr/local/share/anifin/start-overlay.sh
     environment:
       - TZ=Asia/Shanghai
+      - CHASEANIME_PORT=8787
+      - CHASEANIME_CFG=/data/config.json
+      - CHASEANIME_JELLYFIN_HINT=http://127.0.0.1:8096
+      - ANIFIN_OVERLAY_REQUIRED=1
+      - ANIFIN_META_ROOT=/data/meta-view
+      - ANIFIN_BUILTIN_ROOT=/app/builtin_meta
+      - ANIFIN_BUILTIN_VERSION=__META_KEY__
+      - ANIFIN_JF_KEY=__JF_KEY__
+      - ANIFIN_CODE_KEY=__CODE_KEY__
     binds:
       - /lzcapp/var/jellyfin-config:/config
       - /lzcapp/var/jellyfin-cache:/cache
-      - /lzcapp/var/anifin:/media/anif
+      - /lzcapp/var/anifin:/data
+      - /lzcapp/pkg/content/start-overlay.sh:/usr/local/share/anifin/start-overlay.sh
     healthcheck:
       disable: true
 """
@@ -274,6 +295,10 @@ services:
 def step_write_manifest(temp_dir, result):
     text = (MANIFEST_TPL.replace("__IMG__", result["image_id"])
             .replace("__META_IMAGE__", META_IMAGE)
+            .replace("__CODE_KEY__", hashlib.sha256(result["image_id"].encode()).hexdigest())
+            .replace("__META_KEY__", hashlib.sha256(META_IMAGE.encode()).hexdigest())
+            .replace("__JF_KEY__", JF_KEY)
+            .replace("__JF_IMAGE__", JELLYFIN_IMAGE)
             .replace("__PKG__", PACKAGE))
     if "__META_IMAGE__" in text:
         raise RuntimeError("manifest template not fully replaced")
@@ -291,7 +316,7 @@ def step_write_package_yml(temp_dir):
         "author": "zccrs",
         "license": "MIT",
         "homepage": "https://lazycat.cloud/",
-        "min_os_version": "1.5.2",
+        "min_os_version": "1.6.3",
         "locales": {
             "zh": {"name": "Anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
             "zh-CN": {"name": "Anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
@@ -362,7 +387,11 @@ def step_write_manifest_remote(temp_dir):
             .replace("    image: embed:anifin@__IMG__", "    image: __REMOTE_IMAGE__"))
     text = (text.replace("__REMOTE_IMAGE__", REMOTE_IMAGE)
                 .replace("__META_IMAGE__", META_IMAGE)
-                .replace("__PKG__", PACKAGE))
+                .replace("__PKG__", PACKAGE)
+                .replace("__CODE_KEY__", hashlib.sha256(REMOTE_IMAGE.encode()).hexdigest())
+                .replace("__META_KEY__", hashlib.sha256(META_IMAGE.encode()).hexdigest())
+                .replace("__JF_KEY__", JF_KEY)
+                .replace("__JF_IMAGE__", JELLYFIN_IMAGE))
     if "__IMG__" in text or "__REMOTE_IMAGE__" in text or "__META_IMAGE__" in text:
         raise RuntimeError("remote manifest template not fully replaced")
     (temp_dir / "manifest.yml").write_text(text)

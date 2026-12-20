@@ -1,8 +1,7 @@
 """媒体元数据目录布局：
 
-- /data/builtin_meta            内建只读元数据（镜像 /app/builtin_meta 复制到共享卷，JF 容器才能沿软链读取）
-- /data/meta/<动漫|电视剧|电影>/<季度|年份分组>   元数据目录：默认是指向 builtin 的相对软链；
-                                  用户刷新/删除/新增季度后由应用写入真实目录
+- 内建层只读，按版本存放于共享卷。
+- meta-view 是 OverlayFS 视图，写入和删除保存在持久化上层。
 - <meta_dir>（默认 /data/user_meta）  用户元数据：追番复制过来的元数据、小龙猫放的作品、以及下载后的 strm
   三级目录统一为 动漫 / 电视剧 / 电影
 """
@@ -12,8 +11,8 @@ import os
 import shutil
 import time
 
-META_ROOT = "/data/meta"
-BUILTIN_ROOT = "/data/builtin_meta"
+META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
+BUILTIN_ROOT = os.environ.get("ANIFIN_BUILTIN_ROOT", "/data/builtin_meta")
 DEFAULT_USER_ROOT = "/data/user_meta"
 CATS = ("动漫", "电视剧", "电影")
 LEGACY_CATS = {"新番点播": "动漫"}
@@ -108,67 +107,25 @@ def sync_builtin_root(log=None):
     return {"ok": True, "copied": True, "seconds": int(time.time() - t0)}
 
 
-def _migrate_legacy_meta(user_root, log):
-    """旧版本把用户元数据放在 /data/meta 下（真实目录）；首次建新布局时搬到 user meta。"""
-    if os.path.exists(os.path.join(META_ROOT, ".seeded")):
-        return
-    for legacy, cat in LEGACY_CATS.items():
-        legacy = "新番点播" if legacy == "新番点播" else legacy
-    for src_name in ("新番点播", "动漫", "电视剧", "电影"):
-        src = os.path.join(META_ROOT, src_name)
-        if not (os.path.isdir(src) and not os.path.islink(src)):
-            continue
-        cat = LEGACY_CATS.get(src_name, src_name)
-        dst = os.path.join(user_root, cat)
+def is_managed_path(path):
+    """Reject user destinations that overlap the built-in or overlay storage."""
+    if not path:
+        return False
+    candidate = os.path.realpath(os.path.expanduser(str(path)))
+    protected = (META_ROOT, BUILTIN_ROOT, "/data/.builtin_layers",
+                 "/data/.anifin-overlay", "/data/.anifin-runtime", "/data/meta", "/data/builtin_meta")
+    for root in protected:
+        root = os.path.realpath(root)
         try:
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            if not os.path.exists(dst):
-                shutil.move(src, dst)
-                log(f"迁移旧元数据目录 {src} -> {dst}")
-            else:
-                for x in os.listdir(src):
-                    sp = os.path.join(src, x)
-                    dp = os.path.join(dst, x)
-                    if not os.path.exists(dp):
-                        shutil.move(sp, dp)
-                _remove_path(src)
-                log(f"合并旧元数据目录 {src} -> {dst}")
-        except Exception as e:                      # noqa: BLE001
-            log(f"迁移旧元数据目录失败 {src}: {str(e)[:100]}")
-
-
-def _seed_meta_symlinks(log):
-    os.makedirs(META_ROOT, exist_ok=True)
-    seeded = os.path.exists(os.path.join(META_ROOT, ".seeded"))
-    for cat in CATS:
-        catdir = os.path.join(META_ROOT, cat)
-        os.makedirs(catdir, exist_ok=True)
-        if seeded:
+            if os.path.commonpath((candidate, root)) in (candidate, root):
+                return True
+        except ValueError:
             continue
-        bcat = os.path.join(BUILTIN_ROOT, cat)
-        if not os.path.isdir(bcat):
-            continue
-        for name in sorted(os.listdir(bcat)):
-            bp = os.path.join(bcat, name)
-            if not os.path.isdir(bp) or name.startswith("."):
-                continue
-            lp = os.path.join(catdir, name)
-            if os.path.lexists(lp):
-                continue
-            rel = os.path.relpath(bp, catdir)
-            try:
-                os.symlink(rel, lp)
-            except OSError as e:
-                log(f"创建元数据软链失败 {lp}: {str(e)[:80]}")
-    if not seeded:
-        try:
-            open(os.path.join(META_ROOT, ".seeded"), "w", encoding="utf-8").write(str(int(time.time())))
-        except OSError:
-            pass
+    return False
 
 
 def ensure_layout(cfg=None, log=None):
-    """启动时调用：内建同步共享卷、建立 meta 软链农场、建立 user meta 三级目录。"""
+    """检查 OverlayFS 挂载并创建用户元数据目录。"""
     log = log or _log_default
     cfg = cfg or {}
     user_root = (cfg.get("meta_dir") or "").strip() or DEFAULT_USER_ROOT
@@ -176,17 +133,23 @@ def ensure_layout(cfg=None, log=None):
         user_root = DEFAULT_USER_ROOT
     info = {"user_root": user_root}
     try:
-        info["builtin"] = sync_builtin_root(log)
+        if os.environ.get("ANIFIN_OVERLAY_REQUIRED") == "1":
+            info["builtin"] = {"ok": os.path.isfile(os.path.join(BUILTIN_ROOT, "catalog.json.gz"))}
+        else:
+            info["builtin"] = sync_builtin_root(log)
     except Exception as e:                          # noqa: BLE001
         info["builtin"] = {"ok": False, "error": str(e)[:160]}
         log(f"内置元数据同步失败: {str(e)[:160]}")
     if info["builtin"].get("ok"):
+        if not os.path.ismount(META_ROOT):
+            info["meta_error"] = "OverlayFS 未挂载"
+            return info
         try:
-            _migrate_legacy_meta(user_root, log)
-            _seed_meta_symlinks(log)
-        except Exception as e:                          # noqa: BLE001
+            for cat in CATS:
+                os.makedirs(os.path.join(META_ROOT, cat), exist_ok=True)
+        except OSError as e:
             info["meta_error"] = str(e)[:160]
-            log(f"元数据目录初始化失败: {str(e)[:160]}")
+            return info
     for base in (user_root,):
         for cat in CATS:
             try:
