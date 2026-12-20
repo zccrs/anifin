@@ -121,7 +121,41 @@ def work_quarters(work):
 
 
 
-_CN_SEASON = {1: "一", 2: "二", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
+_CN_DIGITS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"]
+
+
+def _cn_num(n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return str(n)
+    if n < 0:
+        return str(n)
+    if n < 10:
+        return _CN_DIGITS[n]
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return ("" if tens == 1 else _CN_DIGITS[tens]) + "十" + ("" if ones == 0 else _CN_DIGITS[ones])
+    return str(n)
+
+
+def _season_from_title(base):
+    m = re.search(r"第\s*([一二三四五六七八九十\d]+)\s*([季部期])", base)
+    if m:
+        v = m.group(1)
+        if v.isdigit():
+            return int(v)
+        cn = {c: i for i, c in enumerate(_CN_DIGITS)}
+        if v == "十":
+            return 10
+        if v.startswith("十"):
+            return 10 + cn.get(v[1:], 0)
+        if "十" in v:
+            a, b = v.split("十", 1)
+            return cn.get(a, 0) * 10 + (cn.get(b, 0) if b else 0)
+        return cn.get(v, 0)
+    m = re.search(r"(?:season|\bS)\s*(\d+)", base, re.I)
+    return int(m.group(1)) if m else None
 
 
 def season_numbers(work):
@@ -130,15 +164,23 @@ def season_numbers(work):
 
 
 def season_title(work, sn):
-    """多季合并作品的季度展示标题：冰之城墙 -> 冰之城墙 第二季。"""
+    """多季合并作品的季度展示标题：冰之城墙 -> 冰之城墙 第二季；标题自带季号时替换为实际季号。"""
     work = work or {}
     base = str(work.get("title") or work.get("name") or "").strip()
     nums = season_numbers(work)
     sn = int(sn or 1)
-    if len(nums) > 1 and not re.search(r"第\s*[一二三四五六七八九十\d]+\s*[季部期]|season\s*\d+|\bS\d+\b", base, re.I):
-        cn = _CN_SEASON.get(sn, str(sn))
-        return f"{base} 第{cn}季"
-    return base
+    if len(nums) <= 1:
+        return base
+    marker = re.search(r"第\s*[一二三四五六七八九十\d]+\s*[季部期]", base)
+    if marker:
+        unit = marker.group(0).strip()[-1]
+        return base[:marker.start()] + f"第{_cn_num(sn)}{unit}" + base[marker.end():]
+    marker = re.search(r"(?:season|\bS)\s*\d+", base, re.I)
+    if marker:
+        matched = marker.group(0)
+        prefix = re.match(r"(?:season|S)\s*", matched, re.I).group(0)
+        return base[:marker.start()] + prefix + str(sn) + base[marker.end():]
+    return f"{base} 第{_cn_num(sn)}季"
 
 
 def season_overview(work, sn):
