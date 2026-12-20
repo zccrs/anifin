@@ -266,14 +266,27 @@ def book_library(url, token, name, path, collection_type="tvshows", owned_root=N
     """创建媒体库，已有库通过增减路径校正，保留库 ID 和用户设置。"""
     base = url.rstrip("/")
     paths = [path] if isinstance(path, str) else list(path)
+    roots = []
+    if owned_root:
+        vals = [owned_root] if isinstance(owned_root, (str, bytes)) else list(owned_root)
+        roots = [os.path.normpath(str(x)) for x in vals if x]
     c, libs = _req(base + "/Library/VirtualFolders", token)
     wanted = {os.path.normpath(x) for x in paths}
     for lib in (libs or []):
         if (lib.get("Name") or "") != name:
             continue
         old = [os.path.normpath(x) for x in (lib.get("Locations") or [])]
-        if owned_root and any(os.path.commonpath([p, os.path.normpath(owned_root)]) != os.path.normpath(owned_root) for p in old):
-            raise ValueError("同名媒体库的路径不属于当前应用")
+        if roots:
+            def _owned(p):
+                for r in roots:
+                    try:
+                        if os.path.commonpath([p, r]) == r:
+                            return True
+                    except ValueError:
+                        continue
+                return False
+            if any(not _owned(p) for p in old):
+                raise ValueError("同名媒体库的路径不属于当前应用")
         want = [os.path.normpath(x) for x in paths]
         if set(old) == set(want):
             return {"ok": True, "existed": True}

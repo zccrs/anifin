@@ -90,7 +90,8 @@ def sync(url, key, user_root, log=print):
                     else paths[0])
             if name in USER_CATEGORIES:
                 if set(map(os.path.normpath, old)) != set(map(os.path.normpath, paths)):
-                    jelly.book_library(url, key, name, paths, kind, owned_root=root)
+                    allowed = [root, ML.jf_visible_path(os.path.join("/data/user_meta", name))]
+                    jelly.book_library(url, key, name, paths, kind, owned_root=allowed)
                     changed = True
                 continue
             if not old or not all(_inside(p, root) for p in old):
