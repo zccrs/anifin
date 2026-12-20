@@ -41,8 +41,9 @@ def _source_file(cfg, item_path):
     if not isinstance(item_path, str) or not item_path.startswith("/media/anif/"):
         return ""
     path = os.path.realpath("/data/" + item_path[len("/media/anif/"):])
-    root = os.path.realpath(cfg.get("meta_dir") or "/data/user_meta")
-    if not path.startswith(root + os.sep) or not path.lower().endswith(".strm"):
+    roots = [os.path.realpath(cfg.get("meta_dir") or "/data/user_meta"),
+             os.path.realpath("/data/meta-view")]
+    if not any(path.startswith(root + os.sep) for root in roots) or not path.lower().endswith(".strm"):
         return ""
     with open(path, encoding="utf-8") as f:
         value = f.read(8193).strip()
@@ -117,23 +118,56 @@ def redirect_target(handler, cfg=None):
         ua = handler.headers.get("User-Agent") or ""
         if not source or not ua:
             return ""
-        url = _resolve(cfg, source, ua)
-        if not _https_public(url):
+        return _checked_url(cfg, source, ua)
+    except Exception:
+        return ""
+
+
+def _checked_url(cfg, source, ua):
+    if not ua:
+        return ""
+    url = _resolve(cfg, source, ua)
+    if not _https_public(url):
+        return ""
+    request = urllib.request.Request(url, headers={"User-Agent": ua, "Range": "bytes=0-0"})
+    with urllib.request.urlopen(request, timeout=timing.seconds("direct_seconds")) as response:
+        if response.status not in (200, 206) or not _https_public(response.geturl()) or not response.read(1):
             return ""
-        # 重定向后的客户端无法携带网盘 Cookie，先验证无凭据的分段请求。
-        request = urllib.request.Request(url, headers={"User-Agent": ua, "Range": "bytes=0-0"})
-        with urllib.request.urlopen(request, timeout=timing.seconds("direct_seconds")) as response:
-            if response.status not in (200, 206) or not _https_public(response.geturl()):
+    return url
+
+
+def signed_target(path, item_id, user_id, cfg, ua):
+    """Recheck the requesting user's permissions before issuing a cloud redirect."""
+    import playback_urls
+    base = ((cfg.get("jellyfin") or {}).get("url") or "").rstrip("/")
+    key = (cfg.get("jellyfin") or {}).get("api_key") or ""
+    if not base or not key or not ua:
+        return ""
+    try:
+        _, user = jelly._req(base + "/Users/" + user_id, key, timeout=timing.seconds("direct_seconds"))
+        policy = (user or {}).get("Policy") or {}
+        if not user or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
+            return ""
+        _, item = jelly._req(base + "/Users/" + user_id + "/Items/" + item_id + "?Fields=Path",
+                             key, timeout=timing.seconds("direct_seconds"))
+        source = _source_file(cfg, (item or {}).get("Path"))
+        parsed = playback_urls.owned_url(source, cfg)
+        if parsed and parsed.path.startswith("/v/placeholder/"):
+            import placeholder
+            p = placeholder.parse_path(parsed.path)
+            if not p:
                 return ""
-            if not response.read(1):
-                return ""
-        return url
+            source = (placeholder.status_for(cfg, p["work_id"], p["season"], p["episode"], p["movie"]) or {}).get("real_url") or ""
+            parsed = playback_urls.owned_url(source, cfg)
+        if not parsed or parsed.path != path:
+            return ""
+        return _checked_url(cfg, source, ua)
     except Exception:
         return ""
 
 
 def send_redirect(handler, url):
-    handler.send_response(301)
+    handler.send_response(302)
     handler.send_header("Location", url)
     handler.send_header("Cache-Control", "private, no-store")
     handler.send_header("Vary", "Authorization, User-Agent, X-Emby-Token")

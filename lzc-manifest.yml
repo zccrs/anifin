@@ -24,6 +24,7 @@ application:
   usb_accel: false
   public_path:
     - /jellyfin
+    - /v/signed
   routes:
     - /=http://chaseanime.cloud.lazycat.app.chaseanime.lzcapp:8787/
 services:

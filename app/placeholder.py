@@ -233,7 +233,7 @@ def on_playback(item_id, user_id=""):
         return {"ok": False}
     path = str(item.get("Path") or "")
     rel = ""
-    for prefix in ("/media/anif/meta/", "/media/anif/user_meta/", "/media/anif/builtin_meta/"):
+    for prefix in ("/media/anif/meta-view/", "/media/anif/meta/", "/media/anif/user_meta/", "/media/anif/builtin_meta/"):
         if path.startswith(prefix):
             rel = path[len(prefix):]
             break
@@ -257,7 +257,23 @@ def on_playback(item_id, user_id=""):
             return {"ok": True, "ignored": True}
     else:
         season, ep = 1, 1
+    return _queue_playback(work, season, ep, movie)
+
+
+def on_placeholder_playback(path):
+    """A signed direct-play URL can be opened without a PlaybackInfo request."""
+    parsed = parse_path(path)
+    if not parsed:
+        return {"ok": False}
+    work = library.catalog_entry(parsed["work_id"])
+    if not work:
+        return {"ok": False}
+    return _queue_playback(work, parsed["season"], parsed["episode"], parsed["movie"])
+
+
+def _queue_playback(work, season, ep, movie=False):
     cfg = C.load()
+    wid = str(work.get("id") or "")
     if _find_real_url(cfg, work, season, ep, movie=movie):
         return {"ok": True, "real": True}
     follows = cfg.get("follow") or []
@@ -467,7 +483,7 @@ def _serve_file(handler, path):
         pass
 
 
-def serve(handler, path, query=None):
+def serve(handler, path, query=None, redirect_url=None):
     parsed = parse_path(path)
     if not parsed:
         handler.send_error(404)
@@ -487,7 +503,7 @@ def serve(handler, path, query=None):
     real = info.get("real_url")
     if real:
         handler.send_response(302)
-        handler.send_header("Location", real)
+        handler.send_header("Location", redirect_url(real) if redirect_url else real)
         handler.send_header("Content-Length", "0")
         handler.end_headers()
         return

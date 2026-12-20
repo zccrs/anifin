@@ -1,0 +1,145 @@
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import playback_urls as P
+import jfproxy
+import direct_stream
+import placeholder
+
+CFG = {"public_base": "https://anifin.example", "jellyfin": {"api_key": "secret"}}
+INTERNAL = "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787"
+PATH = "/v/placeholder/336d316f770c/S01E01"
+
+
+class PlaybackUrlsTest(unittest.TestCase):
+    def test_rewrites_nested_sources_using_request_host(self):
+        data = {"Items": [{"MediaSources": [{"Path": INTERNAL + PATH},
+            {"Path": INTERNAL + "/v/115/m1~123/episode.mkv"},
+            {"Path": INTERNAL + "/v/quark/m1~abc/video.mkv"},
+            {"Path": INTERNAL + "/v/local/key/video.mkv"},
+            {"Path": "https://other.example/v/115/123/a.mkv"}]}]}
+        self.assertTrue(P.rewrite(data, {"Host": "anifin.zccrs.heiyu.space"}, CFG))
+        sources = data["Items"][0]["MediaSources"]
+        for s, expected in zip(sources, [PATH, "/v/115/m1~123/episode.mkv",
+                "/v/quark/m1~abc/video.mkv", "/v/local/key/video.mkv"]):
+            self.assertTrue(s["Path"].startswith("https://anifin.zccrs.heiyu.space/v/signed/"))
+            self.assertEqual(P.verify(s["Path"].split(P.PREFIX)[1], CFG), expected)
+            self.assertNotIn("secret", s["Path"])
+        self.assertEqual(sources[-1]["Path"], "https://other.example/v/115/123/a.mkv")
+
+    def test_signature_expiry_and_path_validation(self):
+        url = P.signed_url(PATH, "https://example.test", CFG, now=100)
+        token = url.split(P.PREFIX)[1]
+        self.assertEqual(P.verify(token, CFG, now=101), PATH)
+        self.assertFalse(P.verify(token, CFG, now=86501))
+        self.assertFalse(P.verify(token[:-1] + ("0" if token[-1] != "0" else "1"), CFG))
+        self.assertFalse(P.signed_url("/v/115/id/%2e%2e", "https://example.test", CFG))
+        self.assertFalse(P.signed_url(PATH, "https://example.test", {}))
+        self.assertFalse(P.owned_url("http://evil.example" + PATH, CFG))
+        self.assertFalse(P.owned_url(INTERNAL + PATH + "?x=1", CFG))
+
+    def test_host_validation_and_fallback(self):
+        self.assertEqual(P.origin({"Host": "evil\r\nX: bad"}, CFG), "https://anifin.example")
+        self.assertEqual(P.origin({"Host": "media.example:8080", "X-Forwarded-Proto": "http"}, CFG),
+                         "http://media.example:8080")
+
+    def test_signed_cloud_dispatch_and_invalid_rejected(self):
+        url = P.signed_url("/v/115/abc/test.mkv", "https://example.test", CFG)
+        h = SimpleNamespace(path=url.split("example.test")[1], command="GET", headers={},
+                            send_error=MagicMock())
+        with patch("config.load", return_value=CFG), patch("proxy.handle_request") as stream:
+            P.serve(h)
+            stream.assert_called_once_with(h, "115/abc/test.mkv")
+            h.path = P.PREFIX + "invalid"
+            P.serve(h)
+            h.send_error.assert_called_once_with(403)
+
+    def test_placeholder_redirect_is_signed(self):
+        url = P.signed_url(PATH, "https://example.test", CFG)
+        h = SimpleNamespace(path=url.split("example.test")[1], command="HEAD", headers={"Host": "anifin.example"})
+        with patch("config.load", return_value=CFG), patch("placeholder.serve") as serve:
+            P.serve(h)
+            args, kwargs = serve.call_args
+            self.assertEqual(args, (h, PATH))
+            redirect = kwargs["redirect_url"](INTERNAL + "/v/115/abc/test.mkv")
+            self.assertTrue(redirect.startswith("https://anifin.example/v/signed/"))
+            self.assertEqual(P.verify(redirect.split(P.PREFIX)[1], CFG), "/v/115/abc/test.mkv")
+
+    def test_placeholder_direct_play_queues_work(self):
+        work = {"id": "336d316f770c"}
+        with patch("library.catalog_entry", return_value=work), patch.object(placeholder, "_queue_playback") as queue:
+            placeholder.on_placeholder_playback(PATH)
+            queue.assert_called_once_with(work, 1, 1, False)
+
+    def test_direct_context_redirect_and_fallback(self):
+        uid, iid = "a" * 32, "b" * 32
+        cfg = dict(CFG, stream_mode="direct")
+        data = {"MediaSources": [{"Path": INTERNAL + "/v/115/m1~123/test.mkv"}]}
+        P.rewrite(data, {"Host": "anifin.example"}, cfg, user_id=uid, item_id=iid)
+        url = data["MediaSources"][0]["Path"]
+        h = SimpleNamespace(path=url.split("anifin.example")[1], command="GET",
+            headers={"User-Agent": "player"}, send_response=MagicMock(),
+            send_header=MagicMock(), end_headers=MagicMock())
+        self.assertEqual(P.claims(h.path[len(P.PREFIX):], cfg)[2:], [iid, uid])
+        with patch("config.load", return_value=cfg), patch.object(direct_stream, "signed_target",
+                return_value="https://cdn.example/video") as resolve, patch("proxy.handle_request") as proxy:
+            P.serve(h)
+            resolve.assert_called_once_with("/v/115/m1~123/test.mkv", iid, uid, cfg, "player")
+            h.send_response.assert_called_once_with(302)
+            h.send_header.assert_any_call("Location", "https://cdn.example/video")
+            proxy.assert_not_called()
+        with patch("config.load", return_value=cfg), patch.object(direct_stream, "signed_target", return_value=""),              patch("proxy.handle_request") as proxy:
+            P.serve(h)
+            proxy.assert_called_once_with(h, "115/m1~123/test.mkv")
+
+    def test_direct_rechecks_user_and_source(self):
+        cfg = dict(CFG, jellyfin={"api_key": "secret", "url": "http://jf"})
+        path = "/v/115/m1~123/test.mkv"
+        with patch.object(direct_stream.jelly, "_req", side_effect=[
+                (200, {"Policy": {"EnableMediaPlayback": True}}), (200, {"Path": "/media/anif/user_meta/a.strm"})]),              patch.object(direct_stream, "_source_file", return_value=INTERNAL + path),              patch.object(direct_stream, "_checked_url", return_value="https://cdn.example/video") as check:
+            self.assertEqual(direct_stream.signed_target(path, "b"*32, "a"*32, cfg, "player"), "https://cdn.example/video")
+            check.assert_called_once()
+        with patch.object(direct_stream.jelly, "_req", return_value=(200, {"Policy": {"IsDisabled": True}})),              patch.object(direct_stream, "_checked_url") as check:
+            self.assertFalse(direct_stream.signed_target(path, "b"*32, "a"*32, cfg, "player"))
+            check.assert_not_called()
+
+    def test_proxy_rewrites_json_and_preserves_binary(self):
+        class Response:
+            status = 200
+            reason = "OK"
+            def __init__(self, data, ctype):
+                self.data = io.BytesIO(data)
+                self.ctype = ctype
+                self.length = str(len(data))
+            def getheader(self, k):
+                return {"Content-Type": self.ctype, "Content-Length": self.length}.get(k)
+            def getheaders(self):
+                return [("Content-Type", self.ctype), ("Content-Length", self.length)]
+            def read(self, n=-1):
+                return self.data.read(n)
+            def read1(self, n):
+                return self.data.read(n)
+        def run(data, ctype):
+            h = SimpleNamespace(command="GET", path="/jellyfin/Items", headers={"Host": "anifin.example"},
+                rfile=io.BytesIO(), wfile=io.BytesIO(), send_response=MagicMock(),
+                send_header=MagicMock(), end_headers=MagicMock())
+            conn = MagicMock()
+            conn.getresponse.return_value = Response(data, ctype)
+            with patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+                 patch("jfproxy.http.client.HTTPConnection", return_value=conn), \
+                 patch("direct_stream.redirect_target", return_value=""), patch("config.load", return_value=CFG),                  patch.object(jfproxy, "_playback_identity", return_value="a"*32):
+                jfproxy.proxy(h)
+            return h.wfile.getvalue()
+        data = json.dumps({"MediaSources": [{"Path": INTERNAL + PATH}]}).encode()
+        result = json.loads(run(data, "application/json"))
+        self.assertIn(P.PREFIX, result["MediaSources"][0]["Path"])
+        self.assertEqual(run(b"binary-video", "video/mp4"), b"binary-video")
+
+
+if __name__ == "__main__":
+    unittest.main()

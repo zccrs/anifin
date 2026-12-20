@@ -181,6 +181,32 @@ def _dispatch_playback(event):
         print(f"[jfproxy] playback event failed: {str(exc)[:120]}", flush=True)
 
 
+def _playback_identity(handler, host, port):
+    """Resolve the Jellyfin identity used to request media sources."""
+    import json
+    import direct_stream
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query)
+    token = direct_stream._token(handler.headers, query)
+    if not token:
+        return ""
+    conn = http.client.HTTPConnection(host, port, timeout=timing.seconds("direct_seconds"))
+    try:
+        conn.request("GET", fwd_path("/jellyfin/Users/Me"),
+                     headers={"Authorization": 'MediaBrowser Token="%s"' % token})
+        response = conn.getresponse()
+        if response.status != 200:
+            return ""
+        user = json.loads(response.read())
+        policy = user.get("Policy") or {}
+        if policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
+            return ""
+        return str(user.get("Id") or "")
+    except Exception:
+        return ""
+    finally:
+        conn.close()
+
+
 def proxy(handler):
     import direct_stream
     target = direct_stream.redirect_target(handler)
@@ -222,6 +248,43 @@ def proxy(handler):
     if event and 200 <= r.status < 300:
         threading.Thread(target=_dispatch_favorite, args=(event, host, port, headers), daemon=True).start()
 
+    # Jellyfin exposes STRM URLs as direct-play paths. Translate our internal
+    # URLs before clients see them, including cached metadata and PlaybackInfo.
+    prefix = b""
+    content_type = (r.getheader("Content-Type") or "").lower()
+    if (handler.command != "HEAD" and r.status == 200 and
+            "application/json" in content_type and
+            not r.getheader("Content-Encoding")):
+        prefix = r.read(16 * 1024 * 1024 + 1)
+        if len(prefix) <= 16 * 1024 * 1024:
+            try:
+                import json
+                import config as C
+                import playback_urls
+                data = json.loads(prefix)
+                cfg = C.load()
+                user_id = ""
+                if b'"MediaSources"' in prefix:
+                    user_id = _playback_identity(handler, host, port)
+                match = re.search(r"/(?:Items|Videos)/([0-9a-fA-F-]{32,36})/PlaybackInfo(?:\?|$)", handler.path, re.I)
+                item_id = match.group(1) if match else ""
+                if user_id and playback_urls.rewrite(data, handler.headers, cfg, user_id=user_id, item_id=item_id):
+                    out = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+                    handler.send_response(r.status, r.reason)
+                    handler.send_header("Content-Type", "application/json; charset=utf-8")
+                    handler.send_header("Content-Length", str(len(out)))
+                    handler.send_header("Cache-Control", "private, no-store")
+                    handler.end_headers()
+                    try:
+                        handler.wfile.write(out)
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    finally:
+                        conn.close()
+                    return
+            except (ValueError, TypeError, OSError):
+                pass
+
     cl = r.getheader("Content-Length")
     handler.send_response(r.status, r.reason)
     for k, v in r.getheaders():
@@ -235,6 +298,11 @@ def proxy(handler):
     try:
         if handler.command == "HEAD":
             return
+        if prefix:
+            if cl is None:
+                handler.wfile.write(b"%x\r\n" % len(prefix) + prefix + b"\r\n")
+            else:
+                handler.wfile.write(prefix)
         read = getattr(r, "read1", r.read)
         while True:
             chunk = read(65536)

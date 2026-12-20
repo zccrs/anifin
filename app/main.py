@@ -429,6 +429,9 @@ class H(BaseHTTPRequestHandler):
         p = urllib.parse.urlparse(self.path)
         path, q = p.path, urllib.parse.parse_qs(p.query)
         try:
+            if path.startswith("/v/signed/"):
+                import playback_urls
+                return playback_urls.serve(self)
             if path.startswith("/v/local/"):
                 return lazy_drive.stream(self, path.split("/")[3])
             if path.startswith("/v/placeholder/"):
@@ -1853,6 +1856,8 @@ class H(BaseHTTPRequestHandler):
             self._send(500, {"ok": False, "error": str(e)[:200]})
 
     def do_HEAD(self):
+        if self.path.startswith("/v/signed/"):
+            return self.do_GET()
         if self.path.startswith("/v/local/"):
             return self.do_GET()
         if self.path.startswith("/v/placeholder/"):

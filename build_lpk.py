@@ -241,6 +241,7 @@ application:
   gpu_accel: true
   public_path:
     - /jellyfin
+    - /v/signed
   routes:
     - /=http://nginx.__PKG__.lzcapp:80/
 services:

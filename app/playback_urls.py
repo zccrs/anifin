@@ -1,0 +1,170 @@
+"""Signed public URLs for Anifin streams returned through Jellyfin."""
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import re
+import time
+import urllib.parse
+
+PREFIX = "/v/signed/"
+_INTERNAL = {"anifin.cloud.lazycat.app.anifin.lzcapp:8787", "anifin:8787",
+             "127.0.0.1:8787", "localhost:8787"}
+_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?)$")
+
+
+def valid_path(path):
+    if not isinstance(path, str) or len(path) > 2048 or not _PATH.fullmatch(path):
+        return False
+    decoded = urllib.parse.unquote(path)
+    return not any(ord(c) < 32 or ord(c) == 127 for c in decoded) and "\\" not in decoded and ".." not in decoded and decoded.count("/") == path.count("/")
+
+
+def _key(cfg):
+    return str((cfg.get("jellyfin") or {}).get("api_key") or "").encode()
+
+
+def origin(headers, cfg):
+    """Use the request Host, with the configured public scheme as fallback."""
+    configured = urllib.parse.urlsplit(str(cfg.get("public_base") or ""))
+    host = (headers.get("Host") or "").strip()
+    if not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", host):
+        host = configured.netloc
+    if not host:
+        return ""
+    if host.lower() == configured.netloc.lower() and configured.scheme in ("http", "https"):
+        scheme = configured.scheme
+    elif host.lower().split(":")[0].endswith(".heiyu.space"):
+        scheme = "https"
+    else:
+        scheme = (headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if scheme not in ("http", "https"):
+            scheme = configured.scheme if configured.scheme in ("http", "https") else "https"
+    return scheme + "://" + host
+
+
+def owned_url(value, cfg):
+    try:
+        u = urllib.parse.urlsplit(value)
+        public = urllib.parse.urlsplit(str(cfg.get("public_base") or "")).netloc.lower()
+        allowed = _INTERNAL | ({public} if public else set())
+        return u if u.scheme in ("http", "https") and u.netloc.lower() in allowed and not u.query and not u.fragment and valid_path(u.path) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _signature(key, payload):
+    return hmac.new(key, b"anifin-playback-v1:" + payload.encode(), hashlib.sha256).hexdigest()
+
+
+def signed_url(path, base, cfg, now=None, item_id="", user_id=""):
+    key = _key(cfg)
+    if not key or not base or not valid_path(path):
+        return ""
+    expires = int(time.time() if now is None else now) + 86400
+    claims = [expires, path]
+    if re.fullmatch(r"[0-9a-fA-F-]{32,36}", item_id or "") and re.fullmatch(r"[0-9a-fA-F-]{32,36}", user_id or ""):
+        claims.extend([item_id, user_id])
+    payload = base64.urlsafe_b64encode(json.dumps(claims, ensure_ascii=False, separators=(",", ":")).encode()).decode().rstrip("=")
+    return base.rstrip("/") + PREFIX + payload + "." + _signature(key, payload)
+
+
+def claims(token, cfg, now=None):
+    key = _key(cfg)
+    if not key or len(token) > 4096:
+        return []
+    try:
+        payload, sig = token.rsplit(".", 1)
+        if not hmac.compare_digest(_signature(key, payload), sig):
+            return []
+        values = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if not isinstance(values, list) or len(values) not in (2, 4):
+            return []
+        expires, path = values[:2]
+        if int(expires) < int(time.time() if now is None else now) or not valid_path(path):
+            return []
+        return values
+    except (ValueError, TypeError, UnicodeError):
+        return []
+
+
+def verify(token, cfg, now=None):
+    values = claims(token, cfg, now)
+    return values[1] if values else ""
+
+
+def rewrite(data, headers, cfg, user_id="", item_id=""):
+    """Rewrite only Anifin-owned media source paths in Jellyfin JSON."""
+    base = origin(headers, cfg)
+    if not base or not _key(cfg):
+        return False
+    changed = False
+
+    def visit(obj, parent_id=""):
+        nonlocal changed
+        if isinstance(obj, dict):
+            candidate = str(obj.get("Id") or "")
+            current_id = candidate if re.fullmatch(r"[0-9a-fA-F-]{32,36}", candidate) else parent_id
+            sources = obj.get("MediaSources")
+            if isinstance(sources, list):
+                for source in sources:
+                    if not isinstance(source, dict):
+                        continue
+                    value = source.get("Path")
+                    if not isinstance(value, str):
+                        continue
+                    u = owned_url(value, cfg)
+                    if not u:
+                        continue
+                    url = signed_url(u.path, base, cfg, item_id=current_id, user_id=user_id)
+                    if url:
+                        source["Path"] = url
+                        changed = True
+            for value in obj.values():
+                visit(value, current_id)
+        elif isinstance(obj, list):
+            for value in obj:
+                visit(value, parent_id)
+    visit(data, item_id)
+    return changed
+
+
+def serve(handler):
+    import config as C
+    import lazy_drive
+    import placeholder
+    import proxy
+    cfg = C.load()
+    path = urllib.parse.urlsplit(handler.path).path
+    token = path[len(PREFIX):] if path.startswith(PREFIX) else ""
+    values = claims(token, cfg)
+    target = values[1] if values else ""
+    if not target:
+        handler.send_error(403)
+        return
+    if len(values) == 4 and target.startswith(("/v/115/", "/v/quark/")) and cfg.get("stream_mode") == "direct":
+        import direct_stream
+        url = direct_stream.signed_target(target, values[2], values[3], cfg, handler.headers.get("User-Agent") or "")
+        if url:
+            return direct_stream.send_redirect(handler, url)
+    if target.startswith("/v/placeholder/"):
+        if handler.command == "GET":
+            import threading
+            def trigger():
+                try:
+                    placeholder.on_placeholder_playback(target)
+                except Exception:
+                    pass
+            threading.Thread(target=trigger, daemon=True).start()
+        def redirect(url):
+            u = owned_url(url, cfg)
+            if u:
+                context = values[2:] if len(values) == 4 else ["", ""]
+                return signed_url(u.path, origin(handler.headers, cfg), cfg,
+                                  item_id=context[0], user_id=context[1]) or url
+            return url
+        return placeholder.serve(handler, target, redirect_url=redirect)
+    if target.startswith("/v/local/"):
+        return lazy_drive.stream(handler, target.split("/")[3])
+    return proxy.handle_request(handler, target[3:])
