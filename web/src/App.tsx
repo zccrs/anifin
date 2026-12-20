@@ -1104,21 +1104,19 @@ export default function App() {
               {curSeasonList.length > 1 && (
                 <Panel className="p-4">
                   <div className="mb-2 text-sm font-semibold">季度切换</div>
-                  <div className="flex flex-wrap gap-2">
-                    {curSeasonList.map((s: Any) => {
+                  <Sel
+                    aria-label="季度切换"
+                    value={Number(detailSn)}
+                    onValueChange={(v: Any) => { setDetailSeason(Number(v)); setEpOpen('') }}
+                    options={curSeasonList.map((s: Any) => {
                       const sn = Number(s.season || 1)
                       const sm = seasonMetaOf(cur, sn) || {}
                       const qs = ((sm.quarters || []) as string[]).join(' / ').replace(/年-/g, '年 ')
-                      const active = Number(sn) === Number(detailSn)
-                      return (
-                        <button key={sn} onClick={() => { setDetailSeason(sn); setEpOpen('') }}
-                          className={'rounded-full px-3 py-1.5 text-xs font-semibold transition-colors ' + (active ? 'bg-[var(--accent)] text-white' : 'bg-current/[0.08] text-[color:var(--text-2)] hover:bg-current/[0.12]')}>
-                          {sm.title || ('第' + sn + '季')}
-                          {qs ? <span className={'ml-1 font-normal ' + (active ? 'text-white/75' : 'text-[color:var(--text-3)]')}>{qs}</span> : null}
-                        </button>
-                      )
+                      const title = sm.title || ('第' + sn + '季')
+                      return { value: sn, label: title + (qs ? ' · ' + qs : '') }
                     })}
-                  </div>
+                    className="!w-full"
+                  />
                 </Panel>
               )}
               <Panel className="p-4">
