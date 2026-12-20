@@ -239,6 +239,8 @@ application:
   subdomain: anifin
   multi_instance: false
   gpu_accel: true
+  public_path:
+    - /jellyfin
   routes:
     - /=http://nginx.__PKG__.lzcapp:80/
 services:

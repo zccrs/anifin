@@ -22,6 +22,8 @@ application:
   gpu_accel: false
   kvm_accel: false
   usb_accel: false
+  public_path:
+    - /jellyfin
   routes:
     - /=http://chaseanime.cloud.lazycat.app.chaseanime.lzcapp:8787/
 services:
