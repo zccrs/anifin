@@ -1,0 +1,461 @@
+#!/usr/bin/env python3
+"""收集内置元数据中所有作品的下载来源（种子/磁力），并选出默认下载。
+
+输出单一 JSON 文件：builtin_meta/download_sources.json
+格式见 docs/download_sources_format.md。
+
+用法:
+  python3 tools/collect_download_sources.py --limit 5 --workers 2
+  python3 tools/collect_download_sources.py --workers 10
+"""
+import argparse
+import base64
+import concurrent.futures
+import difflib
+import gzip
+import json
+import os
+import re
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "app"))
+import engine  # noqa: E402
+
+META = ROOT / "builtin_meta"
+CATALOG = META / "catalog.json.gz"
+OUT = META / "download_sources.json"
+SCHEMA_VERSION = 1
+
+SOURCES = [
+    {"id": "mikan_cn", "name": "蜜柑计划（国内）", "url": "https://mikanime.tv"},
+    {"id": "dmhy", "name": "动漫花园 DMHY", "url": "https://www.dmhy.org"},
+    {"id": "acg_rip", "name": "ACG.RIP", "url": "https://acg.rip"},
+    {"id": "nyaa", "name": "Nyaa.si", "url": "https://nyaa.si"},
+]
+SOURCE_BY_ID = {s["id"]: s for s in SOURCES}
+
+TRUSTED_GROUPS = (
+    "lolihouse", "喵萌", "豌豆", "桜都", "樱都", "nekomoe", "ani", "千夏", "幻樱",
+    "极影", "dmg", "cass", "caso", "vcb", "dbd", "ai-raws", "shr", "诸神",
+    "天月", "雪飘", "白月", "星空", "花语", "轻之国度", "漫猫", "爱恋", "kita",
+    "北宇治", "sweetsub", "霜庭", "动漫国", "天使动漫", "haruhana", "mce",
+    "记录", "loli", "7³acg", "xy-sub", "comicat", "sakurato", "subsplease",
+)
+
+BAD_TOKENS = (
+    "预告", "pv", "cm ", "ncop", "nced", "menu", "ost", "ova", "oad",
+    "特典", "sp", "总集篇", "總集篇", "剧场版", "劇場版", "广告", "广告片段",
+)
+REJECT_QUALITY = ("cam", "ts版", "枪版", "槍版", "广告", "watermark", "水印")
+QUALITY_POLICY = {
+    "preference": [
+        "clean_4k_restoration",
+        "anime_10bit",
+        "chinese_subtitles",
+        "trusted_group",
+        "resolution",
+        "bitrate",
+    ],
+    "reject": ["CAM/TS/枪版/广告/水印", "VOSTFR-only"],
+    "notes": "4K 修复/重制优先且需干净；动漫优先 10bit；中文字幕优先；可信字幕组优先；再按分辨率、码率/大小排序。",
+}
+
+
+def norm_title(s):
+    s = str(s or "").lower()
+    s = s.replace("：", ":").replace("（", "(").replace("）", ")")
+    s = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", s)
+    s = re.sub(r"[^\w\u3040-\u30ff\u4e00-\u9fff]+", "", s)
+    return s
+
+
+def alias_titles(work):
+    out = []
+    for x in (work.get("title"), work.get("originaltitle")):
+        x = str(x or "").strip()
+        if x and x not in out:
+            out.append(x)
+    p = META / str(work.get("path") or "") / "tvshow.nfo"
+    try:
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        for tag in ("title", "originaltitle"):
+            m = re.search(rf"<{tag}>(.*?)</{tag}>", txt, re.S)
+            if m:
+                val = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", m.group(1), flags=re.S).strip()
+                if val and val not in out:
+                    out.append(val)
+    except OSError:
+        pass
+    return out
+
+
+def release_variants(title):
+    t = str(title or "")
+    out = [t]
+    # 取 "/" 分开的译名片段
+    for part in re.split(r"\s*/\s*", t):
+        if part.strip():
+            out.append(part.strip())
+    # 去掉开头的 [字幕组] 标记
+    stripped = re.sub(r"^\s*(?:[\[【][^\]】]{1,24}[\]】]\s*)+", "", t)
+    if stripped and stripped != t:
+        out.append(stripped)
+    return out
+
+
+def season_of(title):
+    t = str(title or "")
+    m = re.search(r"第\s*([0-9一二三四五六七八九十]+)\s*季", t)
+    if m:
+        s = m.group(1)
+        zh = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6,
+              "七": 7, "八": 8, "九": 9, "十": 10}
+        return int(s) if s.isdigit() else zh.get(s)
+    m = re.search(r"(?:season|s)\s*(\d{1,2})\b", t, re.I)
+    return int(m.group(1)) if m else None
+
+
+def pub_year(pub):
+    m = re.search(r"(20\d{2})", str(pub or ""))
+    return int(m.group(1)) if m else None
+
+
+def title_relevant(work, release_title, pub=""):
+    rel = str(release_title or "")
+    nrel = norm_title(rel)
+    if not nrel:
+        return False
+    aliases = [norm_title(x) for x in alias_titles(work) if norm_title(x)]
+    if not aliases:
+        return False
+    ws = season_of(work.get("title") or "")
+    rs = season_of(rel)
+    if ws is not None and rs is not None and ws != rs:
+        return False
+    wy = work.get("year")
+    ry = pub_year(pub)
+    if ws is not None and rs is None and ry and wy and abs(ry - int(wy)) > 1:
+        return False
+    if wy and wy.isdigit() and ry and ry < int(wy) - 1:
+        return False
+    best = 0.0
+    for a in aliases:
+        if a in nrel or nrel in a:
+            return True
+        for v in release_variants(rel):
+            nv = norm_title(v)
+            if not nv:
+                continue
+            if a in nv or nv in a:
+                return True
+            best = max(best, difflib.SequenceMatcher(None, a, nv).ratio())
+    return best >= 0.52
+
+
+def parse_range(title):
+    t = str(title or "")
+    m = re.search(r"S\d+E(\d{1,3})\s*[-~]\s*E?(\d{1,3})", t, re.I)
+    if not m:
+        m = re.search(r"(?<![0-9])(\d{1,3})\s*[-~]\s*(\d{1,3})(?![0-9])", t)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        if 1 <= a < b <= 300:
+            return a, b
+    if any(x in t for x in ("全集", "合集", "合集", "Fin", "完结")):
+        return None
+    return None
+
+
+def is_batch(title):
+    t = str(title or "")
+    if parse_range(t):
+        return True
+    return any(x in t for x in ("合集", "全集", "总集篇", "總集篇", "全集", "Fin"))
+
+
+def reject_release(title):
+    low = str(title or "").lower()
+    t = str(title or "")
+    if any(x in low for x in REJECT_QUALITY):
+        return True
+    for b in BAD_TOKENS:
+        if b == "sp":
+            if re.search(r"(?<![a-z])sp(?![a-z])", low):
+                return True
+        elif b in low:
+            return True
+    if "vostfr" in low and not any(x in t for x in ("简", "繁", "中字", "中文字幕", "内嵌", "内封", "双语")):
+        return True
+    return False
+
+
+def quality_info(title):
+    t = str(title or "")
+    low = t.lower()
+    sc = 0
+    q = {}
+    reasons = []
+    if "2160p" in low or "4k" in low:
+        sc += 1000
+        q["resolution"] = "2160p"
+        reasons.append("4K/2160p")
+    elif "1080p" in low or "1080" in low:
+        sc += 500
+        q["resolution"] = "1080p"
+        reasons.append("1080p")
+    elif "720p" in low:
+        sc += 150
+        q["resolution"] = "720p"
+        reasons.append("720p")
+    elif "480p" in low:
+        sc += 30
+        q["resolution"] = "480p"
+        reasons.append("480p")
+    if any(x in low for x in ("10bit", "hi10", "ma10")):
+        sc += 160
+        q["bit_depth"] = 10
+        reasons.append("10bit")
+    elif "8bit" in low:
+        q["bit_depth"] = 8
+    if "hevc" in low or "x265" in low or "h.265" in low:
+        sc += 25
+        q["video_codec"] = "HEVC"
+        reasons.append("HEVC")
+    elif "avc" in low or "x264" in low or "h.264" in low:
+        q["video_codec"] = "AVC"
+    if "bdrip" in low or "bd-rip" in low or re.search(r"\bbd\b", low):
+        sc += 80
+        q["media"] = "BDRip"
+        reasons.append("BDRip")
+    elif "webrip" in low or "web-dl" in low or "webdl" in low or "web dl" in low:
+        sc += 50
+        q["media"] = "WEB-DL"
+        reasons.append("WEB-DL")
+    if any(x in t for x in ("简", "繁", "中字", "中文字幕", "简体", "繁体", "内嵌", "内封")):
+        sc += 70
+        q["subtitles"] = "中文"
+        reasons.append("中文字幕")
+    if any(x in t for x in ("双语", "双語", "简日", "繁日", "简繁", "繁简")):
+        sc += 20
+        reasons.append("双语/多语")
+    if "4k" in low and any(x in t for x in ("修复", "修復", "重制", "重製", "remaster")):
+        sc += 300
+        reasons.append("4K修复/重制")
+    grp = ""
+    m = re.match(r"\s*[\[【]([^\]】]{1,32})[\]】]", t)
+    if m:
+        grp = m.group(1)
+        q["group"] = grp
+        if any(g in grp.lower() for g in TRUSTED_GROUPS):
+            sc += 50
+            reasons.append("可信字幕组")
+    return sc, q, reasons
+
+
+def candidate_from_item(source, item, ep, batch=False, ep_range=None, season=1):
+    title = str(item.get("title") or "").strip()
+    if not title or reject_release(title):
+        return None
+    torrent = str(item.get("torrent") or "").strip()
+    infohash = str(item.get("infohash") or "").strip()
+    magnet = torrent if torrent.startswith("magnet:") else ""
+    if not magnet and infohash:
+        dn = urllib.parse.quote(title[:80])
+        magnet = f"magnet:?xt=urn:btih:{infohash}&dn={dn}"
+    if not magnet and torrent and not torrent.startswith("http"):
+        return None
+    if not magnet and not (torrent.startswith("http://") or torrent.startswith("https://")):
+        return None
+    sc, q, reasons = quality_info(title)
+    size = item.get("size")
+    try:
+        size = int(size) if size else None
+    except Exception:
+        size = None
+    out = {
+        "source": source["id"],
+        "season": int(season or 1),
+        "release_title": title,
+        "magnet": magnet,
+        "infohash": infohash,
+        "torrent_url": "" if magnet else torrent,
+        "size": size or 0,
+        "pub": str(item.get("pub") or ""),
+        "score": sc,
+        "quality": q,
+    }
+    if batch:
+        out["batch"] = True
+        out["episode_range"] = list(ep_range) if ep_range else None
+    else:
+        out["episode"] = ep
+    return out
+
+
+def search_one(source, title):
+    if source["id"] == "mikan_cn":
+        return engine.mikan_search(title, log=lambda m: None, base_url=source["url"])
+    if source["id"] == "dmhy":
+        return engine.dmhy_search(title, log=lambda m: None, base_url=source["url"])
+    if source["id"] == "acg_rip":
+        return engine.acg_rip_search(title, log=lambda m: None, base_url=source["url"])
+    if source["id"] == "nyaa":
+        return engine.nyaa_search(title, log=lambda m: None, base_url=source["url"])
+    return []
+
+
+def collect_work(work):
+    wid = str(work.get("id") or "")
+    title = str(work.get("title") or "")
+    episodes = {}
+    batches = []
+    errors = []
+    source_stats = {}
+    expected = {}
+    for sn in (work.get("seasons") or []):
+        try:
+            expected[int(sn.get("season") or 1)] = len(sn.get("episodes") or [])
+        except Exception:
+            pass
+
+    def query_src(src):
+        try:
+            return src, search_one(src, title), ""
+        except Exception as e:                      # noqa: BLE001
+            return src, [], f"{src['id']}: {str(e)[:80]}"
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(SOURCES)) as qpool:
+        results = list(qpool.map(query_src, SOURCES))
+    for src, items, err in results:
+        if err:
+            errors.append(err)
+        kept = 0
+        for it in items:
+            rt = str(it.get("title") or "")
+            if not title_relevant(work, rt, it.get("pub") or ""):
+                continue
+            if reject_release(rt):
+                continue
+            if is_batch(rt):
+                rg = parse_range(rt)
+                ws0 = season_of(title)
+                rs0 = season_of(rt)
+                season0 = ws0 if ws0 is not None else (rs0 if rs0 is not None else 1)
+                c = candidate_from_item(src, it, None, batch=True, ep_range=rg, season=season0)
+                if c:
+                    batches.append(c)
+                    kept += 1
+                continue
+            ep = engine.parse_ep(rt)
+            if not ep or ep < 1 or ep > 300:
+                continue
+            ws = season_of(title)
+            rs = season_of(rt)
+            season = ws if ws is not None else (rs if rs is not None else 1)
+            if expected and season in expected and expected[season] and ep > expected[season]:
+                continue
+            c = candidate_from_item(src, it, ep, season=season)
+            if not c:
+                continue
+            episodes.setdefault(str(season), {}).setdefault(str(ep), []).append(c)
+            kept += 1
+        source_stats[src["id"]] = kept
+
+    def dedupe(lst, limit=3):
+        seen = set()
+        out = []
+        for c in sorted(lst, key=lambda x: (x.get("score", 0), x.get("size") or 0), reverse=True):
+            key = (c.get("source"), norm_title(c.get("release_title"))) or c.get("release_title")
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(c)
+            if len(out) >= limit:
+                break
+        return out
+
+    out_seasons = {}
+    for s_key, eps_map in episodes.items():
+        out_eps = {}
+        for ep, cands in eps_map.items():
+            cands = dedupe(cands, limit=3)
+            if not cands:
+                continue
+            out_eps[ep] = {"default_index": 0, "sources": cands}
+        if out_eps:
+            out_seasons[s_key] = {"episodes": out_eps}
+    batches = dedupe(batches, limit=5)
+    ep_count = sum(len(x.get("episodes") or {}) for x in out_seasons.values())
+    return wid, {
+        "title": title,
+        "year": str(work.get("year") or ""),
+        "tmdb": str(work.get("tmdb") or ""),
+        "path": str(work.get("path") or ""),
+        "seasons": out_seasons,
+        "batches": batches,
+        "stats": {"sources": source_stats, "season_count": len(out_seasons),
+                  "episode_count": ep_count, "batch_count": len(batches), "errors": errors},
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--resume", action="store_true")
+    args = ap.parse_args()
+    cat = json.loads(gzip.open(CATALOG, "rb").read())["works"]
+    if args.limit:
+        cat = cat[:args.limit]
+    out_path = Path(args.out)
+    data = None
+    if args.resume and out_path.exists():
+        try:
+            data = json.loads(out_path.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+    if not data:
+        data = {"schema": SCHEMA_VERSION, "generated_at": "", "quality_policy": QUALITY_POLICY, "works": {}}
+    works = data.setdefault("works", {})
+    done = set(works.keys()) if args.resume else set()
+    todo = [w for w in cat if str(w.get("id") or "") not in done]
+    print(f"works total={len(cat)} done={len(done)} todo={len(todo)} workers={args.workers}", flush=True)
+    t0 = time.time()
+    completed = 0
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futs = {pool.submit(collect_work, w): w for w in todo}
+        for fut in concurrent.futures.as_completed(futs):
+            w = futs[fut]
+            try:
+                wid, rec = fut.result()
+            except Exception as e:                  # noqa: BLE001
+                wid = str(w.get("id") or "")
+                rec = {"title": str(w.get("title") or ""), "episodes": {}, "batches": [],
+                       "stats": {"errors": [str(e)[:120]]}}
+            works[wid] = rec
+            completed += 1
+            if completed % 20 == 0 or completed == len(todo):
+                data["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+                tmp = out_path.with_suffix(out_path.suffix + ".tmp")
+                tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                os.replace(tmp, out_path)
+                eps = sum(sum(len(se.get("episodes") or {}) for se in (v.get("seasons") or {}).values())
+                          for v in works.values())
+                bt = sum(len(v.get("batches") or []) for v in works.values())
+                print(f"{completed}/{len(todo)} works={len(works)} eps={eps} batches={bt} "
+                      f"{out_path.stat().st_size/1024/1024:.1f}MB elapsed={int(time.time()-t0)}s", flush=True)
+    data["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    out_path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    eps = sum(sum(len(se.get("episodes") or {}) for se in (v.get("seasons") or {}).values())
+              for v in works.values())
+    bt = sum(len(v.get("batches") or []) for v in works.values())
+    print(f"DONE works={len(works)} eps={eps} batches={bt} size={out_path.stat().st_size/1024/1024:.1f}MB", flush=True)
+
+
+if __name__ == "__main__":
+    main()

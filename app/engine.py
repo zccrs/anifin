@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import library
 import source_sites
+import download_sources as DS
 import video_store
 import lazy_drive
 import videolayout as VL
@@ -217,7 +218,23 @@ def _rss_items(xml_bytes):
         if torrent.startswith("magnet:") and not infohash:
             infohash = _magnet_infohash(torrent)
         pub = (it.findtext("pubDate") or "").strip()
-        out.append({"title": t, "torrent": torrent, "infohash": infohash, "pub": pub})
+        if not pub:
+            chp = next((c for c in it.iter() if c.tag.endswith("pubDate") and c.text), None)
+            if chp is not None:
+                pub = chp.text.strip()
+        size = 0
+        if enc is not None:
+            try:
+                size = int(str(enc.get("length") or "0").strip() or 0)
+            except Exception:
+                size = 0
+        for c in it.iter():
+            if c.tag.endswith("contentLength") and c.text and not size:
+                try:
+                    size = int(c.text.strip())
+                except Exception:
+                    pass
+        out.append({"title": t, "torrent": torrent, "infohash": infohash, "pub": pub, "size": size})
     # Atom 使用命名空间、entry 和带 href 的 link。
     for entry in (e for e in root.iter() if e.tag.rsplit("}", 1)[-1] == "entry"):
         fields = {e.tag.rsplit("}", 1)[-1]: (e.text or "").strip() for e in entry}
@@ -230,7 +247,7 @@ def _rss_items(xml_bytes):
                 break
         ih = fields.get("infoHash") or fields.get("infohash") or _magnet_infohash(torrent)
         out.append({"title": fields.get("title", ""), "torrent": torrent, "infohash": ih,
-                    "pub": fields.get("published") or fields.get("updated") or ""})
+                    "pub": fields.get("published") or fields.get("updated") or "", "size": 0})
     return out
 
 
@@ -378,12 +395,27 @@ def _magnet(infohash, name):
 
 
 def _resolve_infohash(item):
-    """RSS 里没直接给 infohash 时，下 .torrent 自己算"""
+    """解析条目 infohash：优先直接用，其次磁力，再下 .torrent 或解 base64 种子。"""
     if item.get("infohash"):
-        return item["infohash"]
-    if item.get("torrent"):
+        return str(item["infohash"]).lower()
+    if item.get("magnet"):
+        ih = _magnet_infohash(item.get("magnet"))
+        if ih:
+            return ih
+    if item.get("torrent_b64"):
         try:
-            raw = _get(item["torrent"], timeout=timing.seconds("search_seconds"))
+            raw = base64.b64decode(item["torrent_b64"])
+            ih = infohash_of_torrent(raw)
+            if ih:
+                return ih
+        except Exception:
+            pass
+    torrent = item.get("torrent") or item.get("torrent_url") or ""
+    if torrent.startswith("magnet:"):
+        return _magnet_infohash(torrent)
+    if torrent:
+        try:
+            raw = _get(torrent, timeout=timing.seconds("search_seconds"))
             return infohash_of_torrent(raw)
         except Exception:
             return ""
@@ -897,17 +929,35 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 bb = ((cfg.get("sources") or {}).get("bilibili") or {})
                 if not bb.get("cookies"):
                     log(f"追番 {name}: 未登录哔哩哔哩，改用蜜柑源")
-            items = collect_sources(cfg, name, chans, log=log)
+            pre = DS.defaults_for_work(wid)
+            if pre:
+                log(f"追番 {name}: 使用原数据默认下载源（{len(pre)} 集）")
+                items = []
+                for (_sn, _ep), src in pre.items():
+                    items.append({
+                        "title": src.get("release_title") or src.get("title") or "",
+                        "torrent": src.get("magnet") or src.get("torrent_url") or "",
+                        "torrent_url": src.get("torrent_url") or "",
+                        "torrent_b64": src.get("torrent_b64") or "",
+                        "magnet": src.get("magnet") or "",
+                        "infohash": src.get("infohash") or "",
+                        "size": src.get("size") or 0,
+                        "ep": _ep,
+                        "source": src.get("source") or "",
+                        "score": src.get("score") or 0,
+                    })
+            else:
+                items = collect_sources(cfg, name, chans, log=log)
             if not items:
                 log(f"追番 {name}: 没找到发布源")
                 continue
-            # 每个集号挑一个最高分
+            # 每个集号挑一个最高分（原数据默认源每个集只有一条）
             best = {}
             for it in items:
-                ep = parse_ep(it.get("title", ""))
+                ep = it.get("ep") or parse_ep(it.get("title", ""))
                 if not ep or ep in have:
                     continue
-                sc = score(it.get("title", ""))
+                sc = it.get("score") if it.get("score") is not None else score(it.get("title", ""))
                 if ep not in best or sc > best[ep][1]:
                     best[ep] = (it, sc)
             if not best:

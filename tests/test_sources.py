@@ -85,7 +85,7 @@ class SourceTest(unittest.TestCase):
         joined = " ".join(urls)
         self.assertIn("mikanime.tv/RSS/Search", joined)
         self.assertIn("dmhy.org/topics/rss", joined)
-        self.assertIn("acg.rip/.xml", joined)
+        self.assertIn("acg.rip/.xml?term", joined)
         self.assertIn("nyaa.si/?page=rss", joined)
 
     def test_source_helpers(self):
