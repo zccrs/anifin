@@ -27,6 +27,7 @@ FROM base AS with-meta
 
 COPY builtin_meta/*.json builtin_meta/*.jsonl builtin_meta/*.gz builtin_meta/*.md builtin_meta/REUSE.toml /app/builtin_meta/
 COPY builtin_meta/LICENSES /app/builtin_meta/LICENSES
+COPY builtin_meta/cast /app/builtin_meta/cast
 COPY builtin_meta/电影 /app/builtin_meta/电影
 COPY builtin_meta/电视剧 /app/builtin_meta/电视剧
 COPY ["builtin_meta/动漫/2022年-冬季番", "/app/builtin_meta/动漫/2022年-冬季番"]
