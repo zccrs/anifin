@@ -749,11 +749,18 @@ def add_video_download(cfg, args, log=_log):
     episode = int((args or {}).get("episode") or 1)
     norm = lambda x: re.sub(r"\W+", "", str(x or "").lower())
     found = None
+    want_wid = str((args or {}).get("work_id") or "").strip()
+    want_rel = str((args or {}).get("rel") or "").strip()
+    if want_wid and want_rel:
+        found = {"id": want_wid, "path": want_rel, "title": title, "library": lib,
+                 "year": year, "tmdb": str((args or {}).get("tmdb") or "")}
     try:
-        for w in (library.scan(meta_dir) or []):
-            if norm(w.get("title")) == norm(title) and str(w.get("library") or "") == lib:
-                found = w
-                break
+        if not found:
+            for w in (library.scan(meta_dir) or []):
+                if want_wid and str(w.get("id")) == want_wid:
+                    found = w; break
+                if norm(w.get("title")) == norm(title) and str(w.get("library") or "") == lib:
+                    found = w; break
     except Exception:
         pass
     if cfg.get("video_target"):
@@ -818,7 +825,8 @@ def add_video_download(cfg, args, log=_log):
     name = str((args or {}).get("name") or title)
     tk = {"hash": ih, "title": name, "work": wid, "rel": rel, "library": lib,
           "ep": episode if lib != "电影" else 1, "season": season, "kind": kind,
-          "generic": True, "added": int(time.time()), "source_url": url}
+          "generic": True, "added": int(time.time()), "source_url": url,
+          "trial": bool(args.get("trial"))}
     if local and not local.get("cloud_destination") and (cfg.get("video_dir") or cfg.get("video_fallback_dir")):
         tk["layout"] = VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
     tk.update(local)
@@ -829,6 +837,79 @@ def add_video_download(cfg, args, log=_log):
     log(f"通用视频下载已加入：{title[:50]} → {lib}")
     return {"ok": True, "task": tk, "work": wid, "rel": rel, "library": lib, "infohash": ih}
 
+
+
+def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log):
+    """Queue one episode for a single-episode playback trial without following the series."""
+    import config as C
+    import follow_ops
+    meta_dir = cfg.get("meta_dir") or "/data/user_meta"
+    try:
+        season, episode = int(season), int(episode)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "无效的集号"}
+    if season < 0 or episode < 1:
+        return {"ok": False, "error": "无效的集号"}
+    work = library.catalog_entry(wid) or library.get(meta_dir, wid)
+    if not work:
+        return {"ok": False, "error": "找不到作品"}
+    title = work.get("title") or ""
+    lib = work.get("library") or "动漫"
+    rel = work.get("path") or ""
+    if not rel:
+        return {"ok": False, "error": "作品缺少元数据路径"}
+    user_abs = os.path.join(meta_dir, rel)
+    if not os.path.isdir(user_abs):
+        r = follow_ops.copy_meta_to_user(meta_dir, wid, title=title)
+        if not r.get("ok"):
+            return {"ok": False, "error": r.get("error") or "复制元数据失败"}
+        # ensure placeholder strm files exist in the copied work for JF discovery
+        try:
+            c = C.load()
+            c.setdefault("meta_dir", meta_dir)
+        except Exception:
+            pass
+    pre = DS.defaults_for_work(wid, meta_dir=meta_dir, rel_path=rel)
+    cand = pre.get((season, episode))
+    url = ""
+    if cand:
+        url = cand.get("magnet") or cand.get("torrent_url") or ""
+        if not url and cand.get("torrent") and str(cand.get("torrent")).startswith("magnet:"):
+            url = cand.get("torrent")
+        if not url:
+            ih = cand.get("infohash") or _resolve_infohash(cand)
+            if ih:
+                url = _magnet(ih, cand.get("release_title") or title)
+    if not url:
+        chans = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or ["mikan"]
+        items = collect_sources(cfg, title, chans, log=log)
+        best = None
+        for it in items:
+            ep = it.get("ep") or parse_ep(it.get("title", ""))
+            if not ep or int(ep) != episode:
+                continue
+            ih = _resolve_infohash(it)
+            if not ih:
+                continue
+            sc = it.get("score") if it.get("score") is not None else score(it.get("title", ""))
+            if best is None or sc > best[0]:
+                best = (sc, ih, it.get("title", ""))
+        if best:
+            url = _magnet(best[1], best[2] or title)
+    if not url:
+        return {"ok": False, "error": "未找到这一集的片源"}
+    args = {"title": title, "url": url, "library": lib, "year": str(work.get("year") or ""),
+            "tmdb": str(work.get("tmdb") or ""), "season": season, "episode": episode,
+            "work_id": str(wid), "rel": rel, "trial": True}
+    result = add_video_download(cfg, args, log=log)
+    if not result.get("ok"):
+        return result
+    try:
+        C.patch({"tasks": cfg.get("tasks") or []})
+    except Exception:
+        pass
+    log(f"单集试看已排队：{title} S{season:02d}E{episode:02d}")
+    return result
 
 def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
     """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线

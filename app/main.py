@@ -265,6 +265,9 @@ class H(BaseHTTPRequestHandler):
         try:
             if path.startswith("/v/local/"):
                 return lazy_drive.stream(self, path.split("/")[3])
+            if path.startswith("/v/placeholder/"):
+                import placeholder
+                return placeholder.serve(self, path, q)
             if path.startswith("/v/"):
                 return proxy.handle_request(self, path[3:])
             if path.startswith("/jellyfin"):
@@ -1580,6 +1583,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         if self.path.startswith("/v/local/"):
+            return self.do_GET()
+        if self.path.startswith("/v/placeholder/"):
             return self.do_GET()
         if self.path.startswith("/v/"):
             return proxy.handle_request(self, urllib.parse.urlparse(self.path).path[3:])

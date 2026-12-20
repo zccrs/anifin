@@ -155,8 +155,26 @@ def copy_meta_to_user(user_root, wid, title="", follow_existing=None):
         os.makedirs(os.path.dirname(user_abs), exist_ok=True)
         tmp = tempfile.mkdtemp(prefix=".follow-", dir=os.path.dirname(user_abs))
         staged = os.path.join(tmp, "work")
-        shutil.copytree(meta_abs, staged, symlinks=False,
-                        ignore=shutil.ignore_patterns("*.strm", "*.!qB", "*.aria2"))
+        def _ignore(src, names):
+            out = []
+            try:
+                import placeholder as _PH
+            except Exception:
+                _PH = None
+            for name in names:
+                if name.endswith(("!.qB", ".aria2")):
+                    out.append(name)
+                elif name.lower().endswith(".strm"):
+                    fp = os.path.join(src, name)
+                    try:
+                        with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                            content = fh.read(512)
+                    except OSError:
+                        content = ""
+                    if not (_PH and _PH.is_placeholder_url(content)):
+                        out.append(name)
+            return out
+        shutil.copytree(meta_abs, staged, symlinks=False, ignore=_ignore)
         if os.path.lexists(user_abs):
             raise FileExistsError("用户元数据目录已存在")
         os.rename(staged, user_abs)

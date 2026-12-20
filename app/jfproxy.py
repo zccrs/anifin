@@ -148,9 +148,37 @@ def _dispatch_favorite(event, host, port, headers):
                 conn.close()
         if uid:
             import follow_ops
-            follow_ops.follow_from_jellyfin(item_id, uid)
+            r = follow_ops.follow_from_jellyfin(item_id, uid)
+            if isinstance(r, dict) and r.get("ok") and not r.get("ignored"):
+                try:
+                    import config as _C
+                    import engine
+                    threading.Thread(target=lambda: engine.run(_C.load(), log=print, force=True), daemon=True).start()
+                except Exception:
+                    pass
     except Exception as e:
         print(f"[jfproxy] favorite event failed: {str(e)[:100]}", flush=True)
+
+
+def _playback_event(path, method):
+    route = urllib.parse.urlsplit(path)
+    p = route.path
+    if p.startswith("/jellyfin/"):
+        p = p[len("/jellyfin"):]
+    m = re.match(r"^/(?:Items|Videos)/([0-9a-fA-F-]{32,36})/(?:PlaybackInfo|stream)(?:/|$)", p, re.I)
+    if not m:
+        return None
+    qs = urllib.parse.parse_qs(route.query)
+    uid = (qs.get("UserId") or qs.get("userId") or [""])[0]
+    return m.group(1), uid
+
+
+def _dispatch_playback(event):
+    try:
+        import placeholder
+        placeholder.on_playback(event[0], event[1] or "")
+    except Exception as exc:
+        print(f"[jfproxy] playback event failed: {str(exc)[:120]}", flush=True)
 
 
 def proxy(handler):
@@ -165,6 +193,9 @@ def proxy(handler):
     host, port = up
     if _is_ws(handler):
         return _ws_tunnel(handler, host, port)
+    playback = _playback_event(handler.path, handler.command)
+    if playback:
+        threading.Thread(target=_dispatch_playback, args=(playback,), daemon=True).start()
 
     length = int(handler.headers.get("Content-Length") or 0)
     body = handler.rfile.read(length) if length else None

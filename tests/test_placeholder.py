@@ -1,0 +1,94 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import engine
+import library
+import placeholder
+
+
+class PlaceholderTest(unittest.TestCase):
+    def test_url_parse_and_movie(self):
+        u = placeholder.make_url({"public_base": "http://example.test"}, "4b0b3b2e4f0a", 2, 3)
+        self.assertEqual(u, "http://example.test/v/placeholder/4b0b3b2e4f0a/S02E03")
+        self.assertEqual(placeholder.parse_path(u), {"work_id": "4b0b3b2e4f0a", "movie": False, "season": 2, "episode": 3})
+        m = placeholder.make_url({"public_base": "http://example.test"}, "4b0b3b2e4f0a", movie=True)
+        self.assertEqual(placeholder.parse_path(m), {"work_id": "4b0b3b2e4f0a", "movie": True, "season": 1, "episode": 1})
+        self.assertTrue(placeholder.is_placeholder_url(u))
+        self.assertFalse(placeholder.is_placeholder_url("http://example.test/v/115/123/a.mkv"))
+
+    def test_placeholder_strm_is_not_owned_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rel = "动漫/2026年-春季番/Test (2026) {tmdb-1}"
+            wd = root / rel
+            season = wd / "Season 01"
+            season.mkdir(parents=True)
+            (wd / "tvshow.nfo").write_text("<tv><title>Test</title><year>2026</year></tv>", encoding="utf-8")
+            (season / "Test - S01E01.nfo").write_text("<episodedetails><title>One</title><season>1</season><episode>1</episode></episodedetails>", encoding="utf-8")
+            (season / "Test - S01E01.strm").write_text(
+                "http://example.test/v/placeholder/abcdef123456/S01E01", encoding="utf-8")
+            (season / "Test - S01E02.strm").write_text("http://example.test/v/115/fid/Test.mkv", encoding="utf-8")
+            w = library._scan_work(str(wd), rel, episode_detail=True)
+            eps = w["seasons"][0]["episodes"]
+            self.assertEqual([e["ep"] for e in eps], [1, 2])
+            self.assertEqual(eps[0]["file"], "")
+            self.assertTrue(eps[0]["placeholder"])
+            self.assertTrue(eps[1]["file"])
+
+    def test_status_prefers_real_and_reports_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rel = "动漫/Test (2026)"
+            wd = root / rel
+            season = wd / "Season 01"
+            season.mkdir(parents=True)
+            work = {"id": "abcdef123456", "title": "Test", "path": rel, "library": "动漫", "year": "2026",
+                    "seasons": [{"season": 1, "episodes": [{"ep": 1, "name": "One"}]}]}
+            cfg = {"meta_dir": str(root), "tasks": [], "follow": []}
+            with patch.object(library, "catalog_entry", return_value=work), \
+                 patch.object(library, "builtin_dir", return_value=str(root)):
+                st = placeholder.status_for(cfg, "abcdef123456", 1, 1)
+                self.assertIn("尚未下载", st["text"])
+                (season / "Test - S01E01.strm").write_text("http://example.test/v/115/abc/a.mp4", encoding="utf-8")
+                st2 = placeholder.status_for(cfg, "abcdef123456", 1, 1)
+                self.assertEqual(st2["real_url"], "http://example.test/v/115/abc/a.mp4")
+            (season / "Test - S01E01.strm").unlink()
+            cfg["tasks"] = [{"work": "abcdef123456", "ep": 1, "cloud_destination": {"mount_id": "m"}}]
+            with patch.object(library, "catalog_entry", return_value=work), \
+                 patch.object(library, "builtin_dir", return_value=str(root)):
+                st3 = placeholder.status_for(cfg, "abcdef123456", 1, 1)
+                self.assertIn("115 离线下载", st3["text"])
+
+    def test_dynamic_clip_renders_if_ffmpeg_available(self):
+        if not placeholder._find_ffmpeg():
+            self.skipTest("ffmpeg unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = placeholder.make_clip("测试：正在下载 45%\n请稍候", cache_dir=tmp)
+            self.assertTrue(p and os.path.isfile(p))
+            with open(p, "rb") as fh:
+                self.assertIn(b"ftyp", fh.read(64))
+
+    def test_enqueue_trial_episode_queues_one_episode(self):
+        work = {"id": "abcdef123456", "title": "Trial", "path": "动漫/Trial", "library": "动漫", "year": "2026"}
+        cfg = {"meta_dir": "/tmp/meta", "tasks": [], "follow": []}
+        with patch.object(library, "catalog_entry", return_value=work), \
+             patch.object(engine.DS, "defaults_for_work", return_value={(1, 2): {
+                 "magnet": "magnet:?xt=urn:btih:" + "a" * 40, "release_title": "Trial - S01E02"}}), \
+             patch.object(engine.follow_ops, "copy_meta_to_user", return_value={"ok": True}) if hasattr(engine, "follow_ops") else patch("follow_ops.copy_meta_to_user", return_value={"ok": True}), \
+             patch.object(engine, "add_video_download", return_value={"ok": True, "task": {"work": "abcdef123456", "ep": 2}}) as add, \
+             patch.object(engine.C, "patch") if hasattr(engine, "C") else patch("config.patch"):
+            r = engine.enqueue_trial_episode(cfg, "abcdef123456", 1, 2)
+        self.assertTrue(r["ok"])
+        args = add.call_args.args[1]
+        self.assertEqual(args["episode"], 2)
+        self.assertTrue(args["trial"])
+        self.assertEqual(args["magnet"] if "magnet" in args else args["url"], "magnet:?xt=urn:btih:" + "a" * 40)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -97,6 +97,13 @@ def _scan_work(root, rel, episode_detail=False):
     year = ym.group(1) if ym else ""
     disp = re.sub(r"\s*\(\d{4}\)", "", clean).strip() or clean
 
+    def _is_ph(path):
+        try:
+            import placeholder as _PH
+            return _PH.is_placeholder_file(path)
+        except Exception:
+            return False
+
     nfo = {}
     for cand in ("tvshow.nfo", "movie.nfo"):
         p = os.path.join(root, cand)
@@ -128,6 +135,7 @@ def _scan_work(root, rel, episode_detail=False):
         for f in files:
             if not f.lower().endswith(".strm"):
                 continue
+            ph = _is_ph(os.path.join(sp, f))
             em = re.search(r"S(\d+)E(\d+)", f, re.I)
             ep = int(em.group(2)) if em else len(episodes) + 1
             base = os.path.splitext(f)[0]
@@ -148,7 +156,8 @@ def _scan_work(root, rel, episode_detail=False):
                 episodes.append({"ep": ep, "name": en.get("title") or base,
                                  "plot": en.get("plot") or "", "aired": en.get("aired") or "",
                                  "rating": en.get("rating") or "", "groups": g[:3],
-                                 "quality": q, "file": f, "thumb": thumb})
+                                 "quality": q, "file": "" if ph else f, "thumb": thumb,
+                                 "placeholder": ph})
             else:
                 episodes.append({"ep": ep, "name": base, "groups": g[:3], "quality": q})
         episodes.sort(key=lambda x: x["ep"])
@@ -164,12 +173,14 @@ def _scan_work(root, rel, episode_detail=False):
         for f in entries:
             if not f.lower().endswith(".strm"):
                 continue
+            ph = _is_ph(os.path.join(root, f))
             base = os.path.splitext(f)[0]
             g, q = _groups_and_quality(f)
             groups.update(g)
             if q != "-":
                 quals.add(q)
-            ep = {"ep": len(root_eps) + 1, "name": base, "groups": g[:3], "quality": q, "file": f}
+            ep = {"ep": len(root_eps) + 1, "name": base, "groups": g[:3], "quality": q,
+                  "file": "" if ph else f, "placeholder": ph}
             if episode_detail:
                 en = {}
                 pp = os.path.join(root, base + ".nfo")
