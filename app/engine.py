@@ -656,6 +656,24 @@ def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=N
 
 
 
+def _bili_local_target(cfg):
+    """B站直下只需本地可写视频目录（懒猫网盘）。"""
+    for role, target in _video_targets(cfg):
+        if not target.get("mount_id") and target.get("uid") and target.get("path"):
+            return role, target
+    return "", None
+
+
+def _bili_dest_path(target, work, season, ep):
+    import lazy_drive
+    import videolayout as VL
+    root = lazy_drive.resolve(target["uid"], target["path"])
+    layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+    path = VL.target_path({"video_dir": str(root)}, layout, season, ep, ".mp4")
+    rel = os.path.relpath(path, root)
+    return path, rel
+
+
 def _video_targets(cfg):
     out = []
     for role, key in (("primary", "video_target"), ("fallback", "video_fallback_target")):
@@ -994,6 +1012,60 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
             except Exception as exc:
                 task["error"] = str(exc)[:120]
             cloud_pending.append(task)
+        direct_tasks = [t for t in tasks if t.get("bili")]
+        tasks = [t for t in tasks if not t.get("bili")]
+        direct_pending = []
+        for tk in direct_tasks:
+            jid = tk.get("bili_job") or ""
+            dest = tk.get("bili_dest") or ""
+            st = vbili.job_state(jid, dest)
+            if st.get("state") == "running":
+                tk["progress"] = int(st.get("progress") or 0)
+                tk["progress_text"] = "B站直下 %d%%" % tk["progress"]
+                direct_pending.append(tk)
+                continue
+            if st.get("state") == "not_found":
+                bb2 = ((cfg.get("sources") or {}).get("bilibili") or {})
+                if tk.get("bili_ep") and bb2.get("cookies") and dest:
+                    try:
+                        vbili.start_job(jid, bb2["cookies"], tk["bili_ep"], dest, log=log)
+                    except Exception:
+                        pass
+                    direct_pending.append(tk)
+                    continue
+                tk["bili_error"] = "B站直下任务丢失"
+            if st.get("state") == "done" or (os.path.isfile(dest) and os.path.getsize(dest) > 0):
+                try:
+                    work = library.get(meta_dir, tk.get("work"))
+                    if not work and tk.get("rel"):
+                        work = library._scan_work(os.path.join(meta_dir, tk["rel"]), tk["rel"], episode_detail=True)
+                        if work:
+                            work["library"] = tk.get("library") or ""
+                    if not work:
+                        raise ValueError("找不到作品")
+                    import secrets
+                    key = secrets.token_hex(24)
+                    lazy_drive.save_private(key, [tk["bili_uid"], tk["bili_dest_rel"]])
+                    fname = os.path.basename(tk["bili_dest_rel"])
+                    dst = _write_strm(cfg, work, tk.get("title", ""), key, fname, "local", tk.get("season"))
+                    if not dst:
+                        raise ValueError("无法生成播放地址")
+                    result["done"] += 1
+                    _record(dict(tk, status="done", strm=dst))
+                    try:
+                        import notify
+                        notify.push("B站下载完成", f"{tk.get('title') or ''} 第{tk.get('ep') or '?'}集 下载完成", kind="download")
+                    except Exception:
+                        pass
+                except Exception as exc:
+                    result["failed"] += 1
+                    _record(dict(tk, status="failed", error=str(exc)[:140]))
+                continue
+            # failed
+            log(f"B站直下失败 {tk.get('title','')[:40]}: {st.get('error') or tk.get('bili_error') or ''}")
+            result["failed"] += 1
+            _record(dict(tk, status="failed", error=st.get("error") or tk.get("bili_error") or ""))
+        tasks.extend(direct_pending)
         local_tasks = [t for t in tasks if t.get("downloader_id")]
         tasks = [t for t in tasks if not t.get("downloader_id")]
         for task in list(local_tasks):
@@ -1136,11 +1208,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 continue
             result["works"] += 1
             chans = f.get("channels") or []
-            # 渠道 → 下载源映射：bilibili 目前走蜜柑源兜底（B站直下未接），mount:* 用该挂载账号离线
-            if chans and "bilibili" in chans:
-                bb = ((cfg.get("sources") or {}).get("bilibili") or {})
-                if not bb.get("cookies"):
-                    log(f"追番 {name}: 未登录哔哩哔哩，改用蜜柑源")
+            bb = ((cfg.get("sources") or {}).get("bilibili") or {})
+            if chans and "bilibili" in chans and not bb.get("cookies"):
+                log(f"追番 {name}: 未登录哔哩哔哩，改用蜜柑源")
             pre = DS.defaults_for_work(wid, meta_dir=meta_dir, rel_path=work.get("path"))
             if pre:
                 log(f"追番 {name}: 使用原数据默认下载源（{len(pre)} 集）")
@@ -1160,6 +1230,20 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     })
             else:
                 items = collect_sources(cfg, name, chans, log=log)
+            if not items:
+                items = []
+            if chans and "bilibili" in chans and bb.get("cookies"):
+                try:
+                    bili_eps, _biseason = vbili.find_work_episodes(bb["cookies"], work, log=log)
+                except Exception as exc:
+                    log(f"追番 {name}: B站直下探测失败：{str(exc)[:120]}")
+                    bili_eps = {}
+                for _bep, _binfo in (bili_eps or {}).items():
+                    if _bep in have:
+                        continue
+                    items.append({"title": f"{name} - S01E{int(_bep):02d}", "ep": _bep,
+                                  "direct": True, "bili_ep": _binfo, "score": 10000,
+                                  "source": "bilibili"})
             if not items:
                 log(f"追番 {name}: 没找到发布源")
                 continue
@@ -1187,6 +1271,40 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         log("检查视频目录失败：" + str(exc)[:120])
                         result["failed"] += 1
                         continue
+                if it.get("direct"):
+                    brole, btarget = _bili_local_target(cfg)
+                    if not btarget:
+                        log("B站直下需要配置本地视频存储目录")
+                        continue
+                    try:
+                        bdest, brel = _bili_dest_path(btarget, work, season, ep)
+                    except Exception as exc:
+                        log(f"追番 {name}: B站直下目标路径无效：{str(exc)[:120]}")
+                        result["failed"] += 1
+                        continue
+                    if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
+                        log(f"追番 {name} S{season}E{ep}：本地目标已有视频，跳过")
+                        continue
+                    job_id = f"bili-{wid}-{season}-{ep}"
+                    if any(t.get("bili_job") == job_id for t in tasks):
+                        continue
+                    try:
+                        vbili.start_job(job_id, bb.get("cookies") or "", it["bili_ep"], bdest, log=log)
+                    except Exception as exc:
+                        log(f"追番 {name}: B站直下启动失败：{str(exc)[:120]}")
+                        result["failed"] += 1
+                        continue
+                    tasks.append({"bili": True, "bili_job": job_id, "bili_dest": bdest,
+                                  "bili_dest_rel": brel, "bili_uid": btarget["uid"],
+                                  "bili_ep": it["bili_ep"], "bili_hash": job_id,
+                                  "title": it.get("title", ""), "work": wid, "rel": work["path"],
+                                  "library": work.get("library", "动漫"), "season": season, "ep": ep,
+                                  "layout": {k: work.get(k) for k in ("title", "year", "tmdb", "library")},
+                                  "source_url": f"https://www.bilibili.com/bangumi/play/ep{it['bili_ep'].get('ep_id')}",
+                                  "added": int(time.time())})
+                    result["queued"] += 1
+                    log(f"追番 {name}: 已开始 B站直下 S{season:02d}E{ep:02d}")
+                    continue
                 ih = _resolve_infohash(it)
                 if not ih:
                     continue

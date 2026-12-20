@@ -87,6 +87,61 @@ def _poster_name(root):
     return ""
 
 
+_QUARTER_SEASONS = {"冬季番": 1, "春季番": 4, "夏季番": 7, "秋季番": 10}
+
+
+def quarter_of_date(value):
+    m = re.match(r"^(\d{4})-(\d{1,2})", str(value or ""))
+    if not m:
+        return ""
+    month = int(m.group(2))
+    if not 1 <= month <= 12:
+        return ""
+    name = "冬季番" if month <= 3 else "春季番" if month <= 6 else "夏季番" if month <= 9 else "秋季番"
+    return f"{int(m.group(1))}年-{name}"
+
+
+def _quarter_sort_key(q):
+    m = re.match(r"^(\d{4})年-(冬季番|春季番|夏季番|秋季番)$", str(q or ""))
+    return (int(m.group(1)) * 10 + _QUARTER_SEASONS[m.group(2)]) if m else 0
+
+
+def work_quarters(work):
+    """作品覆盖的播出季度：合并分集播出日期（同一年内）与目录季度。"""
+    work = work or {}
+    qs = set()
+    if isinstance(work.get("quarters"), list):
+        qs.update(str(q) for q in work["quarters"] if isinstance(q, str))
+    qs.update(q for q in (quarter_of_date(e.get("aired")) for s in (work.get("seasons") or [])
+                          for e in (s.get("episodes") or []) if isinstance(e, dict)) if q)
+    m = re.search(r"(\d{4})年-(冬季番|春季番|夏季番|秋季番)", str(work.get("path") or ""))
+    if m:
+        qs.add(m.group(0))
+    return sorted(qs, key=_quarter_sort_key)
+
+
+def work_weekdays(work):
+    """作品在各播出季度内最常见的播出星期（0=周一 … 6=周日；无日期不返回该季度）。"""
+    counts = {}
+    for s in (work or {}).get("seasons") or []:
+        for e in (s.get("episodes") or []):
+            if not isinstance(e, dict):
+                continue
+            d = str(e.get("aired") or "")[:10]
+            try:
+                y, m, dd = (int(x) for x in d.split("-"))
+                import datetime
+                wd = datetime.date(y, m, dd).weekday()
+            except Exception:
+                continue
+            q = quarter_of_date(d)
+            if not q:
+                continue
+            bucket = counts.setdefault(q, {})
+            bucket[wd] = bucket.get(wd, 0) + 1
+    return {q: max(b, key=b.get) for q, b in counts.items() if b}
+
+
 def _scan_work(root, rel, episode_detail=False):
     """episode_detail=False 时只数集数（快），True 时解析每集 nfo（详情页用）"""
     wname = os.path.basename(root.rstrip("/"))
@@ -239,7 +294,7 @@ def _scan_root(root):
                     continue
                 for name in names:
                     wp = os.path.join(gp, name)
-                    if not os.path.isdir(wp):
+                    if not os.path.isdir(wp) or os.path.islink(wp):
                         continue
                     rel = os.path.relpath(wp, root)
                     try:
@@ -465,12 +520,13 @@ def _enrich_work(w):
     if c:
         if c.get("id") and c.get("id") != out.get("id"):
             out["id"] = c["id"]
-        for k in ("plot", "rating", "tmdb", "imdb", "genres", "actors", "studios", "year"):
+        for k in ("plot", "rating", "tmdb", "imdb", "genres", "actors", "studios", "year", "quarters"):
             if (not out.get(k)) and c.get(k):
                 out[k] = c.get(k)
         if c.get("seasons"):
             out["seasons"] = _merge_episodes(out.get("seasons"), c.get("seasons"))
             out["episodes"] = sum(len(s.get("episodes") or []) for s in out["seasons"])
+    out["quarters"] = work_quarters(out)
     try:
         import translations as _TR
         out = _TR.apply_work(out)
@@ -509,6 +565,7 @@ def merged(meta_dir, force=False):
             c = _TR.apply_work(c)
         except Exception:
             pass
+        c["quarters"] = work_quarters(c)
         c["local"] = False
         c.setdefault("updated", 0)
         out.append(c)

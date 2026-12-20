@@ -48,6 +48,67 @@ def log(msg):
     del LOGS[:-200]
 
 
+def _date_weekday(value):
+    import datetime as _dt
+    try:
+        return _dt.date.fromisoformat(str(value)[:10]).weekday()
+    except (ValueError, TypeError):
+        return None
+
+
+def _follow_timeline_payload(cfg):
+    follows = cfg.get("follow") or []
+    meta_dir = cfg.get("meta_dir") or "/data/user_meta"
+    today_q = library.quarter_of_date(time.strftime("%F", time.localtime()))
+    entries = []
+    for f in follows:
+        wid = str(f.get("id") or "")
+        if not wid:
+            continue
+        try:
+            work = library.get(meta_dir, wid) or library.catalog_entry(wid) or {}
+        except Exception:
+            work = library.catalog_entry(wid) or {}
+        work = dict(work)
+        qlist = library.work_quarters(work)
+        by_q = {}
+        for s in work.get("seasons") or []:
+            for e in s.get("episodes") or []:
+                day = str(e.get("aired") or "")[:10]
+                q = library.quarter_of_date(day)
+                if not q:
+                    continue
+                item = by_q.setdefault(q, {"dates": [], "weekdays": []})
+                item["dates"].append(day)
+                wd = _date_weekday(day)
+                if wd is not None:
+                    item["weekdays"].append(wd)
+        qs = []
+        for q in qlist:
+            info = by_q.get(q) or {}
+            dates = sorted(info.get("dates") or [])
+            weekdays = info.get("weekdays") or []
+            weekday = None
+            if weekdays:
+                counts = {}
+                for wd in weekdays:
+                    counts[wd] = counts.get(wd, 0) + 1
+                weekday = max(counts, key=lambda k: (counts[k], -k))
+            qs.append({"quarter": q, "weekday": weekday,
+                       "air_start": dates[0] if dates else "", "air_end": dates[-1] if dates else ""})
+        entries.append({
+            "id": wid, "name": f.get("name") or work.get("title") or wid,
+            "channels": f.get("channels") or [], "added": f.get("added") or 0,
+            "work": {"id": wid, "title": work.get("title") or f.get("name") or wid,
+                     "year": work.get("year") or "", "rating": work.get("rating") or "",
+                     "path": work.get("path") or "", "library": work.get("library") or "动漫",
+                     "has_poster": bool(work.get("has_poster")), "poster": work.get("poster_name") or "",
+                     "poster_cache": bool(work.get("poster_cache"))},
+            "quarters": qs,
+        })
+    return {"ok": True, "current_quarter": today_q, "entries": entries}
+
+
 _ABOUT_CACHE = {"key": None, "data": None}
 
 
@@ -561,7 +622,9 @@ class H(BaseHTTPRequestHandler):
                           "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
                           "last_ep": w.get("last_ep"),
                           "poster": w.get("poster_name", ""), "poster_cache": w.get("poster_cache", False),
-                          "path": w.get("path", ""), "local": w.get("local", True)} for w in works]
+                          "path": w.get("path", ""), "quarters": w.get("quarters") or library.work_quarters(w),
+                          "weekdays": library.work_weekdays(w),
+                          "local": w.get("local", True)} for w in works]
                 for _w in light:
                     _apply_poster_cache(_w)
                 return self._send(200, {"ok": True, "works": light, "scanning": scanning,
@@ -739,13 +802,17 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/follow":
                 cfg = C.load()
                 return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
+            if path == "/api/follow/timeline":
+                cfg = C.load()
+                return self._send(200, _follow_timeline_payload(cfg))
             if path == "/api/channels":
                 cfg = C.load()
                 bb = (cfg.get("sources") or {}).get("bilibili") or {}
                 chans = []
                 chans.append({"id": "bilibili", "name": "哔哩哔哩（大会员）",
                               "available": bool(bb.get("cookies")),
-                              "note": "需登录 B 站；自动追番目前通过蜜柑找源，尚未接入 B 站直下",
+                              "note": ("已登录哔哩哔哩；追番会结合已启用来源查找资源" if bb.get("cookies")
+                                       else "需登录 B 站；未登录时使用蜜柑等已启用来源"),
                               "recommended": bool(bb.get("cookies"))})
                 for m in (cfg.get("mounts") or []):
                     if m["type"] != "115":
@@ -1073,6 +1140,9 @@ class H(BaseHTTPRequestHandler):
                                             report=body.get("report"), as_draft=body.get("as_draft") is True)
                     elif action == "draft-issue":
                         result = G.draft_issue(uid, body.get("title"), body.get("description"), report=body.get("report"))
+                    elif action == "auto-pr":
+                        result = G.auto_draft_pr(uid, body.get("work_id"),
+                                                 C.load().get("meta_dir") or "/data/user_meta")
                     elif action == "submit":
                         result = G.submit(uid, body.get("draft_id"), body.get("confirm"))
                     else:

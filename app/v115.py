@@ -38,14 +38,14 @@ def qr_start(app="web"):
     """申请二维码，返回 uid/time/sign 与 PNG(base64)。app 为设备端：web/android/ios/tv/..."""
     if app not in APPS:
         raise ValueError("不支持的 115 登录客户端")
-    # A scan token is shared across device types. Bind the selected device
-    # when exchanging the confirmed token for cookies.
-    d = json.loads(_get(QR_TOKEN.format(app="web")).decode())
+    # QR token/identity must use the selected client app; using web here makes
+    # every QR code show 「115 浏览器 Windows 版」 regardless of the chosen device.
+    d = json.loads(_get(QR_TOKEN.format(app=app)).decode())
     data = d.get("data") or {}
     if not all(data.get(k) for k in ("uid", "time", "sign")):
         raise ValueError("115 未返回有效二维码信息")
     uid, ts, sign = str(data.get("uid")), str(data.get("time")), str(data.get("sign"))
-    png = _get(QR_IMAGE.format(app="web", uid=uid), timeout=timing.seconds("cloud_seconds"))
+    png = _get(QR_IMAGE.format(app=app, uid=uid), timeout=timing.seconds("cloud_seconds"))
     return {"uid": uid, "time": ts, "sign": sign, "app": app,
             "qr_png": "data:image/png;base64," + base64.b64encode(png).decode()}
 

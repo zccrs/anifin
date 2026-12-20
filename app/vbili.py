@@ -70,3 +70,310 @@ def nav(cookies):
         return {"ok": False, "error": d.get("message") or "未登录"}
     vip = data.get("vipStatus") == 1
     return {"ok": True, "uname": data.get("uname"), "mid": data.get("mid"), "vip": vip}
+
+
+# ---------------- B 站直下引擎 ----------------
+import hashlib
+import html
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+
+SEARCH = "https://api.bilibili.com/x/web-interface/wbi/search/type"
+SEASON = "https://api.bilibili.com/pgc/view/web/season"
+PLAYURL = "https://api.bilibili.com/pgc/player/web/playurl"
+MIXIN = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+         33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61,
+         26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36,
+         20, 34, 44, 52]
+_WBI = {"at": 0, "key": ""}
+_JOBS = {}
+_JOBS_LOCK = threading.Lock()
+
+
+def _hdrs(cookies=None):
+    h = dict(HDR)
+    if cookies:
+        h["Cookie"] = cookies
+    return h
+
+
+def _get_json(url, cookies=None, timeout=20):
+    rq = urllib.request.Request(url, headers=_hdrs(cookies))
+    try:
+        raw = urllib.request.urlopen(rq, timeout=timeout).read()
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"B站接口 HTTP {exc.code}") from None
+    except Exception as exc:                          # noqa: BLE001
+        raise RuntimeError(f"B站接口请求失败：{str(exc)[:100]}") from None
+    try:
+        return json.loads(raw)
+    except Exception:
+        raise RuntimeError("B站接口返回不是 JSON（可能触发风控）") from None
+
+
+def _wbi_key(cookies):
+    if _WBI["key"] and time.time() - _WBI["at"] < 1800:
+        return _WBI["key"]
+    d = _get_json(NAV, cookies)
+    img = (((d.get("data") or {}).get("wbi_img") or {}).get("img_url") or "")
+    sub = (((d.get("data") or {}).get("wbi_img") or {}).get("sub_url") or "")
+    a = img.rsplit("/", 1)[-1].split(".")[0]
+    b = sub.rsplit("/", 1)[-1].split(".")[0]
+    s = a + b
+    key = "".join(s[i] for i in MIXIN if i < len(s))[:32]
+    if not key:
+        raise RuntimeError("无法获取 B站 wbi 签名密钥")
+    _WBI.update(at=time.time(), key=key)
+    return key
+
+
+def _signed(params, key):
+    ps = dict(params)
+    ps["wts"] = str(int(time.time()))
+    q = "&".join(f"{urllib.parse.quote(str(k))}={urllib.parse.quote(str(v))}"
+                 for k, v in sorted(ps.items()))
+    return q + "&w_rid=" + hashlib.md5((q + key).encode()).hexdigest()
+
+
+def _clean_title(t):
+    return html.unescape(re.sub(r"<[^>]+>", "", str(t or ""))).strip()
+
+
+def _norm_title(t):
+    return re.sub(r"\W+", "", _clean_title(t).lower())
+
+
+def search_bangumi(cookies, keyword):
+    """返回番剧搜索结果 [{season_id,title,...}]。"""
+    d = _get_json(SEARCH + "?" + _signed(
+        {"search_type": "media_bangumi", "keyword": keyword, "page": 1}, _wbi_key(cookies)), cookies)
+    if d.get("code") not in (0, None):
+        raise RuntimeError(d.get("message") or "B站搜索失败")
+    out = []
+    for x in ((d.get("data") or {}).get("result") or []):
+        try:
+            sid = int(x.get("season_id") or 0)
+        except (TypeError, ValueError):
+            sid = 0
+        if sid <= 0:
+            continue
+        out.append({"season_id": sid, "title": _clean_title(x.get("title")),
+                    "index_show": _clean_title(x.get("index_show")),
+                    "season_type_name": x.get("season_type_name") or ""})
+    return out
+
+
+def season_episodes(cookies, season_id):
+    """拉番剧分集：{ep:int, ep_id, cid, bvid, title, long_title} 列表（仅正片）。"""
+    d = _get_json(f"{SEASON}?season_id={int(season_id)}", cookies)
+    if d.get("code") != 0:
+        raise RuntimeError(d.get("message") or "B站番剧信息失败")
+    res = d.get("result") or {}
+    out = []
+    for idx, e in enumerate(res.get("episodes") or [], 1):
+        title = _clean_title(e.get("title"))
+        m = re.fullmatch(r"\d+(?:\.\d+)?", title)
+        if not m:
+            continue
+        ep = int(float(title))
+        ep_id = e.get("ep_id") or e.get("id")
+        cid = e.get("cid")
+        if not ep_id or not cid:
+            continue
+        out.append({"ep": ep, "ep_id": int(ep_id), "cid": int(cid),
+                    "bvid": e.get("bvid") or "", "title": title,
+                    "long_title": _clean_title(e.get("long_title")),
+                    "duration_ms": e.get("duration") or 0})
+    out.sort(key=lambda x: x["ep"])
+    return out
+
+
+def match_season(cookies, titles):
+    """按作品标题/别名严格匹配唯一 B站番剧季。"""
+    wanted = {_norm_title(t) for t in titles if _norm_title(t)}
+    found = {}
+    for t in titles:
+        if not t:
+            continue
+        try:
+            rs = search_bangumi(cookies, str(t))
+        except Exception:
+            continue
+        for x in rs:
+            if _norm_title(x["title"]) in wanted:
+                found[x["season_id"]] = x
+        if found:
+            break
+    if not found:
+        return None
+    return sorted(found.values(), key=lambda x: x["season_id"])[0]
+
+
+def find_work_episodes(cookies, work, log=None):
+    """给作品找 B站番剧并返回 {ep: epinfo}；找不到返回 {}。"""
+    titles = []
+    for k in ("title", "name"):
+        if work.get(k):
+            titles.append(work.get(k))
+    for a in (work.get("aliases") or work.get("alias") or []):
+        if a:
+            titles.append(a)
+    season = match_season(cookies, titles)
+    if not season:
+        if log:
+            log(f"B站直下：未匹配到《{work.get('title') or ''}》的番剧")
+        return {}, None
+    eps = season_episodes(cookies, season["season_id"])
+    if log:
+        log(f"B站直下：匹配《{season['title']}》 season_id={season['season_id']}（{len(eps)} 集）")
+    return {e["ep"]: e for e in eps}, season
+
+
+def playurl(cookies, ep_id, cid, qn=127):
+    """取分集播放流（优先 DASH 最高码率 H.264 视频 + 最高码率音频）。"""
+    url = (f"{PLAYURL}?ep_id={int(ep_id)}&cid={int(cid)}&qn={int(qn)}&fnval=4048&fourk=1"
+           "&fnver=0&platform=pc")
+    d = _get_json(url, cookies)
+    if d.get("code") != 0:
+        raise RuntimeError(d.get("message") or "B站取流失败")
+    res = d.get("result") or d.get("data") or {}
+    if res.get("is_preview"):
+        raise RuntimeError("该集需要大会员或购买后才能播放")
+    dash = res.get("dash") or {}
+    videos = dash.get("video") or []
+    audios = dash.get("audio") or []
+    if videos:
+        h264 = [v for v in videos if "avc" in str(v.get("codecs") or "").lower()
+                or "h264" in str(v.get("codecs") or "").lower()]
+        pool = h264 or videos
+        v = max(pool, key=lambda x: int(x.get("bandwidth") or 0))
+        a = max(audios, key=lambda x: int(x.get("bandwidth") or 0)) if audios else None
+        return {"kind": "dash", "video_url": v.get("baseUrl") or v.get("base_url") or "",
+                "video_backups": v.get("backupUrl") or v.get("backup_url") or [],
+                "audio_url": (a.get("baseUrl") or a.get("base_url") or "") if a else "",
+                "audio_backups": (a.get("backupUrl") or a.get("backup_url") or []) if a else [],
+                "quality": v.get("id"), "codecs": v.get("codecs"),
+                "bandwidth": v.get("bandwidth"), "width": v.get("width"), "height": v.get("height")}
+    durl = res.get("durl") or []
+    if durl:
+        return {"kind": "durl", "urls": [x.get("url") for x in durl if x.get("url")],
+                "backups": [u for x in durl for u in (x.get("backup_url") or x.get("backupUrl") or [])]}
+    raise RuntimeError("B站未返回可播放流（可能需要大会员或该集受限）")
+
+
+def _download(url, out_path, cookies, backups=None, progress=None):
+    urls = [url] + [u for u in (backups or []) if u]
+    last = None
+    for u in urls:
+        try:
+            rq = urllib.request.Request(u, headers=_hdrs(cookies))
+            with urllib.request.urlopen(rq, timeout=60) as resp, open(out_path, "wb") as fh:
+                total = int(resp.headers.get("Content-Length") or 0)
+                done = 0
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if progress and total:
+                        progress(min(99, int(done * 100 / total)))
+            if os.path.getsize(out_path) > 0:
+                return out_path
+            last = "空文件"
+        except Exception as exc:                      # noqa: BLE001
+            last = str(exc)[:120]
+    raise RuntimeError("B站视频流下载失败：" + (last or "无可用地址"))
+
+
+def download_episode(cookies, epinfo, dest_path, progress=None):
+    """下载一集到 dest_path（先下载临时 DASH 视频/音频，再用 ffmpeg 合流为 mp4）。"""
+    import placeholder as PH
+    dest_path = str(dest_path)
+    parent = os.path.dirname(dest_path)
+    os.makedirs(parent, exist_ok=True)
+    stream = playurl(cookies, epinfo["ep_id"], epinfo["cid"])
+    tmpdir = tempfile.mkdtemp(prefix="anifin_bili_")
+    try:
+        out_tmp = dest_path + ".part.mp4"
+        ff = PH._find_ffmpeg()
+        env = PH._ffmpeg_env(ff)
+        if stream["kind"] == "dash":
+            vpath = os.path.join(tmpdir, "video.m4s")
+            _download(stream["video_url"], vpath, cookies, stream.get("video_backups"),
+                      progress=lambda p: progress(int(p * 0.7)) if progress else None)
+            args = [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", vpath]
+            if stream.get("audio_url"):
+                apath = os.path.join(tmpdir, "audio.m4s")
+                _download(stream["audio_url"], apath, cookies, stream.get("audio_backups"),
+                          progress=lambda p: progress(70 + int(p * 0.25)) if progress else None)
+                args += ["-i", apath]
+            args += ["-c", "copy", "-movflags", "+faststart", out_tmp]
+        else:
+            paths = []
+            for i, u in enumerate(stream.get("urls") or []):
+                p = os.path.join(tmpdir, f"part{i}.m4s")
+                _download(u, p, cookies, stream.get("backups"), progress=progress)
+                paths.append(p)
+            if len(paths) == 1:
+                shutil.move(paths[0], out_tmp)
+            else:
+                listfile = os.path.join(tmpdir, "concat.txt")
+                with open(listfile, "w", encoding="utf-8") as fh:
+                    for p in paths:
+                        fh.write("file '" + p.replace("'", "'\\''") + "'\n")
+                args = [ff, "-y", "-hide_banner", "-loglevel", "error", "-f", "concat",
+                        "-safe", "0", "-i", listfile, "-c", "copy", "-movflags", "+faststart", out_tmp]
+        if stream["kind"] == "dash" or len(stream.get("urls") or []) > 1:
+            cp = subprocess.run(args, capture_output=True, env=env)
+            if cp.returncode != 0 or not os.path.exists(out_tmp) or os.path.getsize(out_tmp) == 0:
+                raise RuntimeError("ffmpeg 合流失败：" + (cp.stderr or b"").decode("utf-8", "ignore")[:120])
+        os.replace(out_tmp, dest_path)
+        if progress:
+            progress(100)
+        return {"path": dest_path, "size": os.path.getsize(dest_path), "stream": stream}
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def start_job(job_id, cookies, epinfo, dest_path, log=None):
+    """后台线程下载一集，状态供引擎轮询。"""
+    with _JOBS_LOCK:
+        cur = _JOBS.get(job_id)
+        if cur and cur.get("state") == "running":
+            return
+        _JOBS[job_id] = {"state": "running", "progress": 0, "dest": str(dest_path), "error": ""}
+
+    def run():
+        try:
+            r = download_episode(cookies, epinfo, dest_path,
+                                 progress=lambda p: _JOBS.get(job_id, {}).update(progress=int(p)))
+            with _JOBS_LOCK:
+                _JOBS[job_id].update(state="done", progress=100, size=r.get("size", 0), path=r.get("path"))
+            if log:
+                log(f"B站直下完成：{os.path.basename(str(dest_path))}")
+        except Exception as exc:                      # noqa: BLE001
+            with _JOBS_LOCK:
+                _JOBS[job_id].update(state="failed", error=str(exc)[:180])
+            if log:
+                log(f"B站直下失败：{str(exc)[:120]}")
+
+    threading.Thread(target=run, daemon=True, name="bili-" + str(job_id)[:20]).start()
+
+
+def job_state(job_id, dest_path=""):
+    st = _JOBS.get(job_id)
+    if st:
+        return dict(st)
+    try:
+        if dest_path and os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0:
+            return {"state": "done", "progress": 100, "dest": str(dest_path), "size": os.path.getsize(dest_path)}
+    except OSError:
+        pass
+    return {"state": "not_found", "progress": 0, "error": ""}

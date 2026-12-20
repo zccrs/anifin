@@ -1,4 +1,4 @@
-import { CommunitySettings, ContributionDialog, CorrectionTarget } from './Community'
+import { CommunitySettings, ContributionDialog, CorrectionTarget, ReportIssueDialog } from './Community'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Onboarding, hasSeenOnboarding } from './Onboarding'
 import { createPortal } from 'react-dom'
@@ -87,9 +87,22 @@ const I = {
   about: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7.6" r=".6" fill="currentColor" /></svg>,
 }
 
-function quarterOf(w: Any): string {
+function quarterListOf(w: Any): string[] {
+  const qs = Array.isArray(w && w.quarters) ? (w.quarters as Any[]).filter((x) => /^\d{4}年-(冬季番|春季番|夏季番|秋季番)$/.test(String(x || ''))) : []
+  if (qs.length) return qs.map(String)
   const m = /(\d{4})年-(冬季番|春季番|夏季番|秋季番)/.exec((w && w.path) || '')
-  return m ? m[1] + '年-' + m[2] : ''
+  return m ? [m[1] + '年-' + m[2]] : []
+}
+function quarterOf(w: Any): string {
+  return quarterListOf(w)[0] || ''
+}
+function inQuarter(w: Any, q: string): boolean {
+  return quarterListOf(w).includes(q)
+}
+function quarterForDate(d: Date = new Date()): string {
+  const y = d.getFullYear(), m = d.getMonth() + 1
+  const season = m <= 3 ? '冬季番' : m <= 6 ? '春季番' : m <= 9 ? '夏季番' : '秋季番'
+  return `${y}年-${season}`
 }
 function qkey(q: string): number {
   const m = /(\d{4})年-(冬季番|春季番|夏季番|秋季番)/.exec(q || '')
@@ -270,6 +283,8 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !hasSeenOnboarding())
   const [cfg, setCfg] = useState<Any>(null)
   const [about, setAbout] = useState<Any>(null)
+  const [sortBy, setSortBy] = useState<string>(() => localStorage.getItem('anifin_home_sort') || 'updated')
+  const [followTimeline, setFollowTimeline] = useState<Any>(null)
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
@@ -363,7 +378,11 @@ export default function App() {
     localStorage.setItem('anifin_theme', theme)
   }, [theme])
 
-  const loadFollow = () => api('/api/follow').then((d) => d.ok && setFollow(d.follow || []))
+  const loadFollow = () => {
+    const a = api('/api/follow').then((d) => { if (d.ok) setFollow(d.follow || []) })
+    const b = api('/api/follow/timeline').then((d) => { if (d && d.ok) setFollowTimeline(d) })
+    return Promise.all([a, b])
+  }
   const loadAbout = () => api('/api/about').then((d) => { if (d && d.ok) setAbout(d) })
   const loadNotes = () => api('/api/notifications').then((d) => { if (d.ok) { setNotes(d.items || []); setUnread(d.unread || 0) } })
   const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => {
@@ -448,20 +467,57 @@ export default function App() {
     return () => clearInterval(t)
   }, [qr && qr.poll])
 
+  useEffect(() => { try { localStorage.setItem('anifin_home_sort', sortBy) } catch (e) {} }, [sortBy])
+  const sortWorks = (arr: Any[]) => {
+    const out = [...arr]
+    const num = (v: Any) => parseFloat(v) || 0
+    if (sortBy === 'rating') out.sort((a, b) => num(b.rating) - num(a.rating) || (b.updated || 0) - (a.updated || 0))
+    else if (sortBy === 'rating_asc') out.sort((a, b) => num(a.rating) - num(b.rating) || (b.updated || 0) - (a.updated || 0))
+    else if (sortBy === 'title') out.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN'))
+    else if (sortBy === 'title_desc') out.sort((a, b) => String(b.title || '').localeCompare(String(a.title || ''), 'zh-Hans-CN'))
+    else if (sortBy === 'episodes') out.sort((a, b) => (parseInt(b.episodes, 10) || 0) - (parseInt(a.episodes, 10) || 0) || (b.updated || 0) - (a.updated || 0))
+    else out.sort((a, b) => (b.updated || 0) - (a.updated || 0))
+    return out
+  }
   const quarters = useMemo(() => {
     const set = new Set<string>()
-    works.forEach((w) => { const q = quarterOf(w); if (q) set.add(q) })
+    works.forEach((w) => { quarterListOf(w).forEach((q) => set.add(q)) })
     return Array.from(set).sort((a, b) => qkey(b) - qkey(a))
   }, [works])
   useEffect(() => { if (!quarter && quarters.length) setQuarter(quarters[0]) }, [quarters])
 
-  const qw = useMemo(() => works.filter((w) => quarterOf(w) === quarter).sort((a, b) => (b.updated || 0) - (a.updated || 0)), [works, quarter])
-  const list = qw.length ? qw : works
+  const qw = useMemo(() => sortWorks(works.filter((w) => inQuarter(w, quarter))), [works, quarter, sortBy])
+  const list = qw.length ? qw : sortWorks(works)
   const heroPool = useMemo(() => {
     const withImg = list.filter((w) => w.has_poster || w.poster)
     const fan = withImg.filter((w) => w.has_fanart)
     return (fan.length ? fan.concat(withImg.filter((w) => !w.has_fanart)) : withImg).slice(0, 8)
   }, [list])
+  const timelineEntries = useMemo(() => {
+    const defs = followTimeline && Array.isArray(followTimeline.entries) ? followTimeline.entries : []
+    if (defs.length) return defs
+    return follow.map((f) => {
+      const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
+      return { ...f, id: f.id, name: f.name || w.title, added: f.added || 0,
+        work: w, quarters: quarterListOf(w).map((q) => ({ quarter: q, weekday: null, air_start: '' })) }
+    })
+  }, [followTimeline, follow, works])
+  const addedEntries = useMemo(() => [...timelineEntries].sort((a, b) => (b.added || 0) - (a.added || 0)), [timelineEntries])
+  const quarterGroups = useMemo(() => {
+    const map = new Map<string, Any[]>()
+    timelineEntries.forEach((e) => {
+      const seen = new Set<string>()
+      ;((e.quarters || []) as Any[]).forEach((q) => {
+        if (!q || !q.quarter || seen.has(q.quarter)) return
+        seen.add(q.quarter)
+        const arr = map.get(q.quarter) || []
+        arr.push({ e, weekday: q.weekday, air_start: q.air_start || '' })
+        map.set(q.quarter, arr)
+      })
+    })
+    return Array.from(map.entries()).sort((a, b) => qkey(b[0]) - qkey(a[0]))
+  }, [timelineEntries])
+  const currentQuarter = (followTimeline && followTimeline.current_quarter) || ''
   useEffect(() => { setHeroIdx(0) }, [quarter])
   const [heroPaused, setHeroPaused] = useState(false)
   const [heroDx, setHeroDx] = useState(0)
@@ -673,6 +729,32 @@ export default function App() {
     onTouchCancel: () => { clearTimeout(lpRef.current) },
   })
 
+  const homeIsCurrent = !!quarter && quarter === (currentQuarter || quarterForDate())
+  const homeWeekdayGroups = useMemo(() => {
+    if (!homeIsCurrent) return []
+    const arr = list.map((w) => {
+      const wd = w.weekdays && typeof w.weekdays[quarter as string] === 'number' ? Number(w.weekdays[quarter as string]) : null
+      return { w, weekday: wd }
+    })
+    return ['周一', '周二', '周三', '周四', '周五', '周六', '周日', '未定'].map((label, idx) => ({
+      label,
+      items: arr.filter((x) => (x.weekday == null ? 7 : x.weekday) === idx),
+    })).filter((g) => g.items.length)
+  }, [homeIsCurrent, list, quarter])
+  const renderWorkCard = (w: Any) => (
+    <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id) }}>
+      <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
+        {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+      </div>
+      <div className="px-2 py-1.5">
+        <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
+        <div className="truncate text-xs tabular-nums text-[color:var(--text-3)]">
+          {w.year}{(parseInt(w.episodes, 10) || 0) > 0 ? ' · ' + w.episodes + ' 集' : ''}{parseFloat(w.rating) > 0 ? ' · ★ ' + w.rating : ''}
+        </div>
+      </div>
+    </Panel>
+  )
+
   return (
     <div
       className="min-h-screen w-full overflow-x-clip"
@@ -733,6 +815,22 @@ export default function App() {
               ))}
             </select>
             <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-3 size-[16px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+          </span>
+          <span className="relative inline-flex items-center" style={{ display: page === 'home' ? 'inline-flex' : 'none' }}>
+            <select
+              aria-label="排序"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              className="gbtn h-11 max-w-[128px] appearance-none rounded-full pr-7 pl-3 text-[13px] font-semibold outline-none"
+            >
+              <option value="updated">最近更新</option>
+              <option value="rating">评分最高</option>
+              <option value="rating_asc">评分最低</option>
+              <option value="title">名称 A–Z</option>
+              <option value="title_desc">名称 Z–A</option>
+              <option value="episodes">集数最多</option>
+            </select>
+            <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
           </span>
           <div className="ml-auto flex items-center gap-1.5">
             <button className="gbtn inline-flex size-11 items-center justify-center rounded-full text-lg font-semibold"
@@ -857,28 +955,32 @@ export default function App() {
             {list.length === 0 && (
               <Panel className="p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
             )}
-            <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
-              {list.map((w) => (
-                <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id) }}>
-                  <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
-                    {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
-                  </div>
-                  <div className="px-2 py-1.5">
-                    <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
-                    <div className="truncate text-xs tabular-nums text-[color:var(--text-3)]">
-                      {w.year}{(parseInt(w.episodes, 10) || 0) > 0 ? ' · ' + w.episodes + ' 集' : ''}{parseFloat(w.rating) > 0 ? ' · ★ ' + w.rating : ''}
+            {homeIsCurrent && homeWeekdayGroups.length ? (
+              <div className="flex flex-col gap-4">
+                {homeWeekdayGroups.map((g) => (
+                  <section key={g.label}>
+                    <div className="mb-2 flex items-center gap-2">
+                      <span className="rounded-full bg-current/[0.07] px-2.5 py-0.5 text-[11px] font-semibold text-[color:var(--text-2)]">{g.label}</span>
+                      <span className="text-[11px] text-[color:var(--text-3)]">{g.items.length} 部</span>
                     </div>
-                  </div>
-                </Panel>
-              ))}
-            </div>
+                    <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
+                      {g.items.map(({ w }) => renderWorkCard(w))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
+                {list.map((w) => renderWorkCard(w))}
+              </div>
+            )}
           </>
         )}
 
         {page === 'detail' && cur && (
           <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
-            <CorrectionTarget label="作品海报" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster' } })}>
+            <CorrectionTarget label="作品海报" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster' }, communityMode: 'issue' })}>
             <Panel className="mx-auto w-[168px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
               <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
                 {cur.has_poster ? <img src={posterUrl(cur)} alt={cur.title || ''} className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-3xl font-bold opacity-50">{(cur.title || '?').slice(0, 1)}</div>}
@@ -887,7 +989,7 @@ export default function App() {
             </CorrectionTarget>
             <div className="flex min-w-0 flex-col gap-3">
               <Panel className="p-4">
-                <CorrectionTarget label="作品标题与评分" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' } })}>
+                <CorrectionTarget label="作品标题与评分" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
                   <h1 className="pr-10 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{cur.title}</h1>
                 </CorrectionTarget>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
@@ -896,14 +998,15 @@ export default function App() {
                   {cur.episodes ? <span>{cur.episodes} 集</span> : null}
                   {(cur.genres || []).length ? <span>{(cur.genres || []).join(' / ')}</span> : null}
                 </div>
-                <CorrectionTarget className="mt-3" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' } })}>
+                <CorrectionTarget className="mt-3" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
                   <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(cur.plot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
                   {follow.some(f => String(f.id) === String(cur.id)) &&
                     <Btn onClick={scanSegments}>扫描片头片尾</Btn>}
-                  <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' } })}>纠错 / 贡献元数据</Btn>
+                  <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>纠错</Btn>
+                  <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'pr' })}>贡献元数据</Btn>
                   <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
                 </div>
                 {(() => {
@@ -912,7 +1015,7 @@ export default function App() {
                   return <div className="mt-3 text-xs text-[color:var(--text-3)]">追番渠道：{(fl.channels || []).join(' / ')}</div>
                 })()}
                 {(cur.actors || []).length > 0 && (
-                  <CorrectionTarget className="mt-4" label="演员与配音" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' } })}>
+                  <CorrectionTarget className="mt-4" label="演员与配音" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
                     <div className="mb-2 text-sm font-semibold">演员与配音</div>
                     <div className="flex gap-3 overflow-x-auto pb-1">
                     {(cur.actors || []).map((a: Any, i: number) => (
@@ -939,7 +1042,7 @@ export default function App() {
                     counts[label] = (counts[label] || 0) + 1
                   }
                 }
-                return <CorrectionTarget label="视频来源" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source' } })}>
+                return <CorrectionTarget label="视频来源" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source' }, communityMode: 'issue' })}>
                 <Panel className="p-4">
                   <div className="mb-2 text-sm font-semibold">视频来源</div>
                   {Object.keys(counts).length ? <div className="flex flex-wrap gap-2">
@@ -962,7 +1065,7 @@ export default function App() {
                       return (
                         <CorrectionTarget key={key} label={'S' + s.season + ' E' + e.ep}
                           className="rounded-xl bg-current/[0.04]"
-                          onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep } })}>
+                          onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep }, communityMode: 'issue' })}>
                         <div className="overflow-hidden rounded-xl">
                           <button className="flex w-full items-start gap-3 p-2 text-left" onClick={() => setEpOpen(open ? '' : key)}>
                             <span className="relative block aspect-video w-[112px] shrink-0 overflow-hidden rounded-lg bg-black/10">
@@ -1021,25 +1124,85 @@ export default function App() {
               </details>
             </div>
             {follow.length === 0 && <Panel className="flex min-h-[240px] flex-col items-center justify-center gap-2 p-8 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
-            <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
-              {follow.map((f) => {
-                const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
-                return (
-                  <Panel key={f.id} className="relative overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
-                    <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(f.id) }}>
-                      {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+            {follow.length > 0 && (
+              <div className="flex flex-col gap-4">
+                <section>
+                  <div className="mb-2 flex items-baseline justify-between gap-2">
+                    <h3 className="text-sm font-semibold opacity-90">按加入追番时间</h3>
+                    <span className="text-[11px] text-[color:var(--text-3)]">最新加入 · 横向滑动</span>
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-2" style={{ scrollbarWidth: 'thin' }}>
+                    {addedEntries.map((e: Any) => {
+                      const w = e.work || works.find((x) => String(x.id) === String(e.id)) || { id: e.id, title: e.name || e.id }
+                      return (
+                        <Panel key={'added-' + e.id} className="w-[124px] shrink-0 overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
+                          <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id)}>
+                            {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                          </div>
+                          <div className="px-2 py-1.5">
+                            <div className="truncate text-xs font-semibold leading-snug" title={w.title}>{w.title}</div>
+                            <div className="mt-0.5 flex items-center gap-1">
+                              <div className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--text-3)]">{(e.channels || []).join(' / ') || '默认渠道'}</div>
+                              <button className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] text-[color:var(--text-3)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]" onClick={() => removeFollow(e.id)}>移除</button>
+                            </div>
+                          </div>
+                        </Panel>
+                      )
+                    })}
+                  </div>
+                </section>
+                {quarterGroups.map(([q, items]: [string, Any[]]) => {
+                  const isCurrent = q === currentQuarter
+                  const sortedItems = [...items].sort((a, b) => String(a.air_start || '').localeCompare(String(b.air_start || '')) || String(a.e.work?.title || a.e.name || '').localeCompare(String(b.e.work?.title || b.e.name || ''), 'zh-Hans-CN'))
+                  const renderCards = (list: Any[]) => (
+                    <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
+                      {list.map(({ e }: Any) => {
+                        const w = e.work || works.find((x) => String(x.id) === String(e.id)) || { id: e.id, title: e.name || e.id }
+                        return (
+                          <Panel key={q + '-' + e.id} className="relative overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
+                            <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id)}>
+                              {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                            </div>
+                            <div className="px-2 py-1.5">
+                              <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
+                              <div className="mt-0.5 flex items-center gap-1">
+                                <div className="min-w-0 flex-1 truncate text-xs text-[color:var(--text-3)]">{(e.channels || []).join(' / ') || '默认渠道'}</div>
+                                <button className="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] text-[color:var(--text-3)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]" onClick={() => removeFollow(e.id)}>移除</button>
+                              </div>
+                            </div>
+                          </Panel>
+                        )
+                      })}
                     </div>
-                    <div className="px-2 py-1.5">
-                      <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
-                      <div className="mt-0.5 flex items-center gap-1">
-                        <div className="min-w-0 flex-1 truncate text-xs text-[color:var(--text-3)]">{(f.channels || []).join(' / ') || '默认渠道'}</div>
-                        <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => removeFollow(f.id)}>移除</Btn>
+                  )
+                  return (
+                    <section key={q}>
+                      <div className="mb-2 flex items-baseline justify-between gap-2">
+                        <h3 className="text-sm font-semibold opacity-90">{q.replace('年-', '年 ')}</h3>
+                        <span className="text-[11px] text-[color:var(--text-3)]">{items.length} 部{isCurrent ? ' · 正在播出' : ''}</span>
                       </div>
-                    </div>
-                  </Panel>
-                )
-              })}
-            </div>
+                      {isCurrent ? (
+                        <div className="flex flex-col gap-3">
+                          {['周一', '周二', '周三', '周四', '周五', '周六', '周日', '未定'].map((label, idx) => {
+                            const sub = sortedItems.filter((x: Any) => (x.weekday == null ? 7 : Number(x.weekday)) === idx)
+                            if (!sub.length) return null
+                            return (
+                              <div key={q + '-' + label}>
+                                <div className="mb-1.5 flex items-center gap-2">
+                                  <span className="rounded-full bg-current/[0.07] px-2.5 py-0.5 text-[11px] font-semibold text-[color:var(--text-2)]">{label}</span>
+                                  <span className="text-[11px] text-[color:var(--text-3)]">{sub.length} 部</span>
+                                </div>
+                                {renderCards(sub)}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : renderCards(sortedItems)}
+                    </section>
+                  )
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -1248,16 +1411,20 @@ export default function App() {
             size="lg"
             className="!bg-transparent max-w-full [&_[role=radio]]:!h-11 [&_[role=radio]]:!px-2 [&_[role=radio]]:!gap-1 [&_[role=radio]]:!text-[11px] [&_svg]:!size-6"
             highlightClassName="bg-white/90 dark:bg-white/[0.18]"
-            value={(page === 'detail' ? '__detail' : (tabs.some((t) => t.value === page) ? page : 'home')) as Any}
+            value={(page === 'detail' ? '__detail' : (tabs.some((t) => t.value === page) ? page : '__other')) as Any}
             onValueChange={(v) => goPage(v)}
             options={tabs.map((t) => ({ value: t.value, label: t.label, icon: t.icon }))}
           />
         </div>
       </div>
 
-      {communityWork && <ContributionDialog work={communityWork} onClose={() => setCommunityWork(null)} onConnect={() => {
-        setCommunityWork(null); goPage('settings'); scrollToSetting('set-community')
-      }} />}
+      {communityWork && (communityWork.communityMode === 'pr'
+        ? <ContributionDialog work={communityWork} onClose={() => setCommunityWork(null)} onConnect={() => {
+            setCommunityWork(null); goPage('settings'); scrollToSetting('set-community')
+          }} />
+        : <ReportIssueDialog work={communityWork} onClose={() => setCommunityWork(null)} onConnect={() => {
+            setCommunityWork(null); goPage('settings'); scrollToSetting('set-community')
+          }} />)}
       {searchOpen && (
         <div className="fixed inset-0 z-[70] bg-black/35" onClick={() => setSearchOpen(false)}>
           <div className="mx-auto flex w-full max-w-[720px] flex-col px-4" style={{ paddingTop: 'calc(8px + env(safe-area-inset-top, 0px))' }} onClick={(e) => e.stopPropagation()}>
@@ -2001,7 +2168,7 @@ function Settings(p: Any) {
 
       <Panel id="set-bili" className="p-4">
         <div className="mb-1 text-[17px] font-semibold tracking-[-0.01em]">视频下载来源：哔哩哔哩</div>
-        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">扫码可检查哔哩哔哩登录状态。自动追番目前通过蜜柑查找资源，B 站直下尚未接入。其他下载来源和镜像站点可在下方配置。</div>
+        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">扫码登录后可查看哔哩哔哩账号与大会员状态；追番会结合已启用的下载来源查找资源。其他下载来源和镜像站点可在下方配置。</div>
         <div className="mb-2 text-xs text-[color:var(--text-3)]">
           {p.biliSt ? (p.biliSt.ok ? '已登录：' + (p.biliSt.uname || '') + (p.biliSt.vip ? '（大会员）' : '') : '未登录') : '正在检查登录状态…'}
         </div>

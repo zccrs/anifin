@@ -539,7 +539,7 @@ def draft_pr(uid, title, description, files, hashed=False, report=None, as_draft
     key = uid if hashed else _uid(uid)
     a = _account(uid, hashed)
     title = _title(title)
-    report = _report(report)
+    report = _report(report) if report else None
     description = str(description or "").strip()
     if not 1 <= len(description) <= 10000:
         raise ValueError("请填写修改说明，最多 10000 字")
@@ -583,10 +583,92 @@ def draft_issue(uid, title, description, hashed=False, report=None):
     description = str(description or "").strip()
     if not 1 <= len(description) <= 10000:
         raise ValueError("请填写错误描述，最多 10000 字")
-    report = _report(report)
+    report = _report(report) if report else None
     did = _remember(key, {"kind": "issue", "title": title, "description": description, "report": report})
     return {"ok": True, "draft_id": did, "title": title, "description": description,
             "body": _report_body(description, report)}
+
+
+def auto_draft_pr(uid, wid, meta_dir=None):
+    """自动比对本地作品元数据与官方仓库，生成待确认的 PR 草稿（无需用户填写内容）。"""
+    key = uid
+    a = _account(uid)
+    token = a["token"]
+    import os as _os
+    import library as _lib
+    meta_dir = meta_dir or "/data/user_meta"
+    work = _lib.get(meta_dir, str(wid)) or _lib.catalog_entry(wid)
+    if not work:
+        raise ValueError("找不到作品")
+    path = str(work.get("path") or "").strip("/")
+    if not path:
+        raise ValueError("作品缺少元数据路径")
+    valid_path(path + "/tvshow.nfo")
+    local_root = _lib._work_root(meta_dir, work)
+    if not local_root or not _os.path.isdir(local_root):
+        raise ValueError("本地没有可贡献的元数据")
+    branch, head = _head(token)
+    allowed = (".nfo", ".jpg", ".jpeg", ".png", ".webp", ".json")
+    local_files = []
+    total = 0
+    for parent, dirs, names in _os.walk(local_root, followlinks=False):
+        rel_dir = _os.path.relpath(parent, local_root)
+        dirs[:] = [d for d in dirs if rel_dir == "." and re.fullmatch(r"Season [0-9]{2}", d, re.I)]
+        for name in sorted(names):
+            if name.startswith("."):
+                continue
+            low = name.lower()
+            if not low.endswith(allowed):
+                continue
+            if low.endswith(".json") and not low.endswith(".sources.json"):
+                continue
+            fp = _os.path.join(parent, name)
+            if not _os.path.isfile(fp) or _os.path.islink(fp):
+                continue
+            arc = path + "/" + ("" if rel_dir == "." else rel_dir.replace(_os.sep, "/") + "/") + name
+            try:
+                valid_path(arc)
+                raw = open(fp, "rb").read()
+            except (ValueError, OSError):
+                continue
+            if len(raw) > MAX_FILE or total + len(raw) > MAX_TOTAL:
+                continue
+            total += len(raw)
+            local_files.append((arc, raw))
+    if not local_files:
+        raise ValueError("本地没有可贡献的元数据文件")
+    files, changed = [], []
+    for arc, raw in local_files:
+        remote_sha, remote_raw = None, b""
+        try:
+            obj = api("/repos/" + REPO + "/contents/" + _quoted(arc) + "?ref=" + head, token)
+            if obj.get("type") == "file":
+                remote_sha = obj.get("sha")
+                if obj.get("encoding") == "base64" and obj.get("content"):
+                    remote_raw = base64.b64decode(obj.get("content") or "")
+                elif remote_sha:
+                    blob = api("/repos/" + REPO + "/git/blobs/" + remote_sha, token)
+                    remote_raw = base64.b64decode(blob.get("content") or "") if blob.get("encoding") == "base64" else b""
+        except ValueError as e:
+            if "HTTP 404" not in str(e):
+                raise
+        if remote_sha and remote_raw == raw:
+            continue
+        image = arc.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
+        files.append({"path": arc, "sha": remote_sha,
+                      "content": base64.b64encode(raw).decode() if image else raw.decode("utf-8"),
+                      "encoding": "base64" if image else "utf-8"})
+        changed.append(arc)
+    if not files:
+        raise ValueError("本地元数据与仓库一致，没有可贡献的修改")
+    name = str(work.get("title") or path.split("/")[-1]).strip()
+    title = ("同步本地元数据：" + name)[:200]
+    description = "自动提交本地元数据修改（共 %d 个文件）：\n%s" % (
+        len(files), "\n".join("- " + p for p in changed))
+    result = draft_pr(uid, title, description, files, hashed=False, report=None, as_draft=False)
+    result["auto"] = True
+    result["work_id"] = str(wid)
+    return result
 
 
 def _ensure_fork(login, token):
