@@ -335,6 +335,10 @@ def mask(cfg):
         ms["has_token"] = True
     out.pop("storage", None)
     out["storage"] = st
+    try:
+        out["user_meta_host_default"] = C.default_user_meta_host(cfg)
+    except Exception:
+        out["user_meta_host_default"] = ""
     return out
 
 
@@ -1507,6 +1511,13 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": str(exc)})
                 if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
                     return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
+                old_cfg_for_host = C.load()
+                old_meta_host = C.user_meta_host(old_cfg_for_host)
+                if "user_meta_host" in patch:
+                    try:
+                        patch["user_meta_host"] = C.normalize_user_meta_host(patch.get("user_meta_host"))
+                    except ValueError as exc:
+                        return self._send(200, {"ok": False, "error": str(exc)})
                 for protected in ("video_target", "video_fallback_target", "video_fallback_dir", "tasks", "mounts", "acceleration"):
                     patch.pop(protected, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
@@ -1611,11 +1622,23 @@ class H(BaseHTTPRequestHandler):
                                           "enabled": cs.get("enabled") is not False})
                         src["custom"] = clean
                 cfg = C.patch(patch)
+                meta_host_updated = None
+                if C.user_meta_host(cfg) != old_meta_host:
+                    try:
+                        import engine as _eng
+                        meta_host_updated = _eng.update_user_meta_host(cfg, log=log)
+                        log(f"用户元数据 Host 已改为 {C.user_meta_host(cfg)}，更新 {meta_host_updated} 个 .strm")
+                    except Exception as exc:              # noqa: BLE001
+                        log("更新用户元数据 Host 失败：" + str(exc)[:120])
+                        meta_host_updated = -1
                 if priority_changed:
                     ML.request_view_reload(wait=False, log=log)
                     log("元数据同名优先级已更改，已请求重新挂载元数据视图")
                 log("配置已保存")
-                return self._send(200, {"ok": True, "config": mask(cfg)})
+                resp = {"ok": True, "config": mask(cfg)}
+                if meta_host_updated is not None:
+                    resp["user_meta_host_updated"] = meta_host_updated
+                return self._send(200, resp)
             if path == "/api/meta/sync/check":
                 if meta_git._running.is_set():
                     return self._send(200, {"ok": True, "started": False, "busy": True})
@@ -2482,7 +2505,6 @@ def initialize_background():
         time.sleep(10)
     _STARTUP.update(state="ready", error="")
     _LAYOUT_READY.set()
-    threading.Thread(target=engine.repair_stream_urls, args=(C.load(),), daemon=True).start()
     threading.Thread(target=engine_loop, daemon=True).start()
     threading.Thread(target=meta_auto.loop, kwargs={"log": log}, daemon=True).start()
     threading.Thread(target=meta_git.loop, kwargs={"log": log, "on_updated": _after_meta_git_update},

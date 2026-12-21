@@ -30,6 +30,9 @@ def allowed_hosts(cfg=None):
     pb = C.public_base(cfg)
     if pb:
         hosts.add(urllib.parse.urlsplit(pb).netloc.lower())
+    um = C.user_meta_host(cfg)
+    if um:
+        hosts.add(urllib.parse.urlsplit(um).netloc.lower())
     return hosts
 _PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
 

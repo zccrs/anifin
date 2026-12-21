@@ -2193,7 +2193,7 @@ function Settings(p: Any) {
     favorite_download_mode: cfg.engine?.favorite_download_mode || 'latest',
     schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
     schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
-    meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', stream_mode: cfg.stream_mode || 'proxy',
+    meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'proxy',
     meta_mode: (cfg.meta_sync || {}).mode || 'git',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_repo: (cfg.meta_sync || {}).repo || 'zccrs/anifin-meta',
@@ -2325,7 +2325,8 @@ function Settings(p: Any) {
         follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30),
         favorite_download_mode: f.favorite_download_mode === 'all' ? 'all' : 'latest',
         schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
-      meta_dir: f.meta_dir, public_base: f.public_base, stream_mode: f.stream_mode,
+      meta_dir: f.meta_dir, public_base: f.public_base,
+      user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       meta_sync: {
         mode: f.meta_mode, enabled: !!f.meta_enabled,
         repo: String(f.meta_repo || '').trim() || 'zccrs/anifin-meta',
@@ -2355,7 +2356,11 @@ function Settings(p: Any) {
       initRef.current = JSON.stringify({ ...f, meta_token: '' })
       setDirty(false)
       p.setSettingsDirty && p.setSettingsDirty(false)
-      showBanner('设置已保存')
+      if (typeof r.user_meta_host_updated === 'number') {
+        showBanner(r.user_meta_host_updated >= 0 ? `设置已保存，已更新 ${r.user_meta_host_updated} 个用户元数据地址` : '设置已保存，但更新用户元数据地址失败，请查看日志')
+      } else {
+        showBanner('设置已保存')
+      }
       loadMetaSt()
     } else showBanner('保存失败：' + (r.error || ''))
   }
@@ -2373,6 +2378,17 @@ function Settings(p: Any) {
           </span>
         </label>
         <div className="mt-1 text-xs leading-5 text-[color:var(--text-3)]">开启后显示超时参数、季度番剧库、下载来源与评分源等高级设置。</div>
+        {adv && (
+          <div className="mt-3 border-t border-current/10 pt-3">
+            <Field label="用户元数据 Host（高级）">
+              <input aria-label="用户元数据 Host" value={f.user_meta_host || ''}
+                placeholder={cfg.user_meta_host_default || '留空自动（懒猫环境优先）'}
+                onChange={e => set('user_meta_host', e.target.value)}
+                className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+              <span className="text-xs leading-5 opacity-70">写入用户元数据里已下载视频 .strm 的地址前缀。留空默认以懒猫环境为主（当前默认：{cfg.user_meta_host_default || '—'}）；保存后会自动更新用户元数据里的 .strm。播放反代地址仍按访问方 Host 动态计算，支持多域名，不写死。</span>
+            </Field>
+          </div>
+        )}
       </Panel>
 
       <Panel id="set-basic" className="p-4">

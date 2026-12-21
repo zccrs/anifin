@@ -879,56 +879,102 @@ def _stream_base(cfg):
     return C.stream_base(cfg)
 
 
-def repair_stream_urls(cfg, log=_log):
-    """仅迁移指向本应用旧公开地址的用户库 STRM。"""
+def user_meta_roots(cfg):
+    """用户元数据（已下载视频的 .strm）所在的真实可写目录。"""
+    roots = []
+    seen = set()
+
+    def add(path):
+        if not path:
+            return
+        rp = os.path.realpath(str(path))
+        if rp not in seen and os.path.isdir(rp):
+            seen.add(rp)
+            roots.append(rp)
+
+    add(getattr(ML, "USER_LAYER_ROOT", ""))
+    try:
+        import jf_libraries
+        add(getattr(jf_libraries, "USER_LIBRARY_UPPER", ""))
+    except Exception:
+        pass
+    # 独立部署（无 OverlayFS）或非 mount 模式：真实已下载 .strm 就在 meta_dir 里
+    if os.environ.get("ANIFIN_STANDALONE") == "1" or not os.path.ismount(ML.META_ROOT):
+        add(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
+    return roots
+
+
+def update_user_meta_host(cfg, log=_log, roots=None):
+    """用户修改「用户元数据 Host」后，重写用户元数据里已下载视频的 .strm。
+
+    只处理真实视频 URL（115/quark/local/signed），不碰占位 /v/placeholder/ URL，
+    也不会在启动时自动运行（没有启动检查/迁移）。
+    """
     import tempfile
-    old = (cfg.get("public_base") or "").rstrip("/")
-    new = _stream_base(cfg)
-    if not os.environ.get("CHASEANIME_JELLYFIN_HINT") or not old or old == new:
+    import urllib.parse as _up
+
+    new = (_stream_base(cfg) or "").rstrip("/")
+    if not new:
         return 0
-    root = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-    prefixes = tuple(old + "/v/" + p + "/" for p in ("115", "quark", "local"))
+    try:
+        target = _up.urlsplit(new)
+    except ValueError:
+        return 0
+    if not target.netloc:
+        return 0
+    video_prefixes = ("/v/115/", "/v/quark/", "/v/local/", "/v/signed/")
+    scan_roots = roots if roots is not None else user_meta_roots(cfg)
     count = 0
-
-    def dirs(path):
-        try:
-            with os.scandir(path) as entries:
-                return [e.path for e in entries if e.is_dir(follow_symlinks=False)]
-        except OSError:
-            return []
-
-    for category in ("动漫", "电视剧", "电影"):
-        for group in dirs(os.path.join(root, category)):
-            for work in dirs(group):
-                locations = [work] + [p for p in dirs(work)
-                                      if os.path.basename(p).lower().startswith("season ")]
-                for location in locations:
+    done_resolved = set()
+    for root in scan_roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            for fn in filenames:
+                if not fn.lower().endswith(".strm"):
+                    continue
+                path = os.path.join(dirpath, fn)
+                try:
+                    if os.path.islink(path) or not os.path.isfile(path):
+                        continue
+                    real = os.path.realpath(path)
+                    if real in done_resolved:
+                        continue
+                    done_resolved.add(real)
+                    with open(path, "r", encoding="utf-8") as f:
+                        content = f.read(8193)
+                    text = content.strip()
+                    if len(content) > 8192 or not text or "\n" in text:
+                        continue
+                    u = _up.urlsplit(text)
+                    if u.scheme not in ("http", "https") or u.query or u.fragment:
+                        continue
+                    if not any(u.path.startswith(p) for p in video_prefixes):
+                        continue
+                    if u.netloc.lower() == target.netloc.lower() and u.scheme.lower() == target.scheme.lower():
+                        continue
+                    mode = os.stat(path, follow_symlinks=False).st_mode & 0o777
+                    tmp = None
                     try:
-                        with os.scandir(location) as entries:
-                            files = [e.path for e in entries if e.name.lower().endswith(".strm")
-                                     and e.is_file(follow_symlinks=False)]
-                        for path in files:
-                            with open(path, "r", encoding="utf-8") as f:
-                                content = f.read(8193)
-                            if len(content) > 8192 or not content.startswith(prefixes) or "\n" in content.strip():
-                                continue
-                            mode = os.stat(path, follow_symlinks=False).st_mode & 0o777
-                            tmp = None
+                        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                                                         dir=dirpath, delete=False) as fh:
+                            tmp = fh.name
+                            fh.write(new + u.path)
+                        os.chmod(tmp, mode)
+                        os.replace(tmp, path)
+                        count += 1
+                    except OSError as e:
+                        log(f"用户元数据 Host 更新失败 {str(e)[:100]}")
+                    finally:
+                        if tmp and os.path.exists(tmp):
                             try:
-                                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
-                                                                 dir=location, delete=False) as f:
-                                    tmp = f.name
-                                    f.write(new + content[len(old):])
-                                os.chmod(tmp, mode)
-                                os.replace(tmp, path)
-                                count += 1
-                            finally:
-                                if tmp and os.path.exists(tmp):
-                                    os.unlink(tmp)
-                    except (OSError, UnicodeError) as e:
-                        log(f"STRM 地址迁移失败 {str(e)[:100]}")
+                                os.unlink(tmp)
+                            except OSError:
+                                pass
+                except (OSError, UnicodeError) as e:
+                    log(f"用户元数据 Host 更新失败 {str(e)[:100]}")
     if count:
-        log(f"已迁移 {count} 个 STRM 到内网取流地址")
+        log(f"已更新 {count} 个用户元数据 .strm 地址 -> {target.netloc}")
     return count
 
 

@@ -1,5 +1,6 @@
 """追番管家 配置存储：/data/config.json"""
 import json, os, threading
+import urllib.parse
 
 import source_sites
 import timing
@@ -23,6 +24,7 @@ DEFAULTS = {
     "video_dir": "",                   # 视频存储目录：无默认值，必须由用户设置（取决于用户加的网盘挂载）
     "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},
     "public_base": "",                  # 对播放器可见的本服务地址，如 http://192.168.1.10:8787
+    "user_meta_host": "",               # 高级：写入用户元数据 .strm 的地址前缀；空=自动（懒猫内网地址优先，否则 public_base）
     "stream_mode": "proxy",             # proxy 或 direct；直连不可用时自动回退代理
     "storage": {
         "115": {"enabled": False, "cookies": ""},
@@ -113,23 +115,47 @@ def public_base(cfg=None):
     return ""
 
 
-def stream_base(cfg=None):
-    """Base URL written into .strm files.
+def normalize_user_meta_host(value):
+    """规范化高级设置 user_meta_host（地址前缀）。"""
+    v = str(value or "").strip().rstrip("/")
+    if not v:
+        return ""
+    if "://" not in v:
+        v = "http://" + v
+    u = urllib.parse.urlsplit(v)
+    if u.scheme not in ("http", "https") or not u.netloc or u.query or u.fragment:
+        raise ValueError("用户元数据 Host 需为 http(s)://host[:port]")
+    if u.path not in ("", "/"):
+        raise ValueError("用户元数据 Host 只填写协议、主机和端口，不要带路径")
+    return (u.scheme + "://" + u.netloc).rstrip("/")
 
-    External metadata/API URLs use public_base; inside the bundled-JF container
-    we derive the platform service name from env (for JF server side probing)
-    instead of hardcoding a personal domain.  Never use loopback in .strm,
-    because .strm URLs are handed to playback clients too.
-    """
-    if not os.environ.get("CHASEANIME_JELLYFIN_HINT"):
-        return public_base(cfg)
-    svc = str(os.environ.get("LAZYCAT_APP_SERVICE_NAME") or "").strip()
-    app_id = str(os.environ.get("LAZYCAT_APP_ID") or "").strip()
-    if svc and app_id:
-        return f"http://{svc}.{app_id}.lzcapp:8787"
-    # Non-LazyCat (docker compose): embedded/external JF runs in another container,
-    # so never hand out loopback; use the configured public base.
+
+def default_user_meta_host(cfg=None):
+    """默认用户元数据 .strm 地址：懒猫内网服务地址优先，独立部署用 public_base。"""
+    if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
+        svc = str(os.environ.get("LAZYCAT_APP_SERVICE_NAME") or "").strip()
+        app_id = str(os.environ.get("LAZYCAT_APP_ID") or "").strip()
+        if svc and app_id:
+            return f"http://{svc}.{app_id}.lzcapp:8787"
     return public_base(cfg)
+
+
+def user_meta_host(cfg=None):
+    """Effective host/base written into user metadata .strm (advanced override aware)."""
+    cfg = cfg if cfg is not None else load()
+    v = str((cfg or {}).get("user_meta_host") or "").strip().rstrip("/")
+    if v:
+        return v
+    return default_user_meta_host(cfg)
+
+
+def stream_base(cfg=None):
+    """Base URL written into user metadata .strm files (advanced setting with auto default).
+
+    Reverse-proxy playback URLs are NOT built from this value; they use the
+    requester's Host header so multiple domains keep working.
+    """
+    return user_meta_host(cfg)
 
 
 def internal_base():

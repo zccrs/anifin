@@ -142,7 +142,8 @@ docker compose up -d --build
 - 默认使用同 compose 的 jellyfin（共享 `./data` 挂载到 `/media/anif`，Anifin 自动初始化并接管）；已有外部 jellyfin 时可删掉 `jellyfin` 服务，把 `ANIFIN_JELLYFIN_HINT` 指向外部地址，并把 `./data` 挂载到外部 jellyfin 的 `/media/anif`。
 - 不使用 Jellyfin 也可以只用 `anifin` 服务（移除 `CHASEANIME_JELLYFIN_HINT` 和 `depends_on`），前端、搜索、下载和视频流代理仍可用。
 - 独立模式不使用 OverlayFS，元数据直接存于 `./data/builtin_meta`；元数据自动更新走本地模式（`ANIFIN_META_SYNC_MODE=git` 可切回 Git 增量，但需自行维护覆盖层）。
-- 内置元数据里的 `.strm` 都是**占位地址**，可能带有旧懒猫服务域名；播放时由代理层按 `/v/...` 路径识别并重写为当前实例的签名地址，不需要启动时批量迁移。只有已下载真实视频的用户库 `.strm` 在旧 `public_base` 变更时才会迁移。客户端播放请走 Anifin 的 `/jellyfin` 入口，不要直接连 Jellyfin 的 8096 端口（直连不会经过地址重写）。
+- 内置元数据里的 `.strm` 都是**占位地址**，播放时由代理层按 `/v/...` 路径识别，并用**访问方请求的 Host** 动态签发当前地址（支持多域名），不在启动时扫描或迁移元数据。客户端播放请走 Anifin 的 `/jellyfin` 入口，不要直接连 Jellyfin 的 8096 端口。
+- 「高级选项」里可配置 **用户元数据 Host**（`user_meta_host`，默认留空自动以懒猫内网环境为主，独立部署回退到 `public_base`）；保存修改后会自动重写用户元数据里已下载视频的 `.strm`（占位地址不处理），不写死任何个人或平台域名。
 
 ## 排查
 

@@ -21,34 +21,51 @@ class StreamUrlsTest(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(engine._stream_base({"public_base": "https://example.test/"}), "https://example.test")
 
-    def test_migration_is_scoped_and_idempotent(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+    def test_user_meta_host_default_and_override(self):
+        import config as C
+        with patch.dict(os.environ, {
                 "CHASEANIME_JELLYFIN_HINT": "http://jellyfin",
                 "LAZYCAT_APP_SERVICE_NAME": "jellyfin",
-                "LAZYCAT_APP_ID": "cloud.lazycat.app.anifin"}):
-            cfg = {"meta_dir": tmp, "public_base": "https://example.test"}
+                "LAZYCAT_APP_ID": "cloud.lazycat.app.anifin"}, clear=False):
+            cfg = {"public_base": "https://example.test", "user_meta_host": ""}
+            self.assertEqual(C.stream_base(cfg), "http://jellyfin.cloud.lazycat.app.anifin.lzcapp:8787")
+            cfg["user_meta_host"] = "http://meta.example:9000/"
+            self.assertEqual(C.stream_base(cfg), "http://meta.example:9000")
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(C.stream_base({"public_base": "https://example.test", "user_meta_host": ""}),
+                             "https://example.test")
+
+    def test_update_user_meta_host_rewrites_real_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp) / "动漫/2025/作品/Season 01"
             directory.mkdir(parents=True)
-            target = directory / "episode.strm"
-            target.write_text("https://example.test/v/115/123/file.mkv")
+            cfg = {"meta_dir": tmp, "public_base": "https://example.test",
+                   "user_meta_host": "http://new.example:8787"}
+            real = directory / "episode.strm"
+            real.write_text("http://old.example:8787/v/115/123/file.mkv")
+            ph = directory / "placeholder.strm"
+            ph.write_text("http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/v/placeholder/abcdef123456/S01E01")
             other = directory / "other.strm"
-            other.write_text("https://elsewhere.test/v/115/123/file.mkv")
-            (directory / "link.strm").symlink_to(other)
-            self.assertEqual(engine.repair_stream_urls(cfg, lambda _: None), 1)
-            self.assertTrue(target.read_text().startswith(engine._stream_base(cfg) + "/v/115/"))
-            self.assertTrue(other.read_text().startswith("https://elsewhere.test/"))
-            self.assertEqual(engine.repair_stream_urls(cfg, lambda _: None), 0)
+            other.write_text("https://elsewhere.test/not-ours.mkv")
+            (directory / "link.strm").symlink_to(real)
+            self.assertEqual(engine.update_user_meta_host(cfg, lambda _: None, roots=[tmp]), 1)
+            self.assertEqual(real.read_text(), "http://new.example:8787/v/115/123/file.mkv")
+            self.assertTrue(ph.read_text().startswith("http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/v/placeholder/"))
+            self.assertEqual(other.read_text(), "https://elsewhere.test/not-ours.mkv")
+            self.assertEqual(engine.update_user_meta_host(cfg, lambda _: None, roots=[tmp]), 0)
 
-
-    def test_legacy_lzcapp_placeholder_rewritten_at_playback(self):
+    def test_proxy_rewrite_uses_requester_host_for_multiple_domains(self):
         import playback_urls as P
-        cfg = {"public_base": "http://192.168.1.10:8787", "jellyfin": {"api_key": "test-key"}}
-        headers = {"Host": "192.168.1.10:8787"}
-        data = {"MediaSources": [{"Path": "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/v/placeholder/abcdef123456/S01E01"}]}
-        self.assertTrue(P.rewrite(data, headers, cfg))
-        path = data["MediaSources"][0]["Path"]
-        self.assertIn("http://192.168.1.10:8787/v/signed/", path)
-        self.assertTrue(P.rewrite(data, headers, cfg) is False)
+        cfg = {"public_base": "https://a.example", "jellyfin": {"api_key": "test-key"},
+               "user_meta_host": "http://meta.internal:8787"}
+        stored = "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/v/placeholder/abcdef123456/S01E01"
+        d1 = {"MediaSources": [{"Path": stored}]}
+        self.assertTrue(P.rewrite(d1, {"Host": "a.example", "X-Forwarded-Proto": "https"}, cfg))
+        self.assertIn("https://a.example/v/signed/", d1["MediaSources"][0]["Path"])
+        d2 = {"MediaSources": [{"Path": "http://meta.internal:8787/v/placeholder/abcdef123456/S01E01"}]}
+        self.assertTrue(P.rewrite(d2, {"Host": "b.example", "X-Forwarded-Proto": "https"}, cfg))
+        self.assertIn("https://b.example/v/signed/", d2["MediaSources"][0]["Path"])
+        self.assertTrue(P.rewrite(d2, {"Host": "b.example", "X-Forwarded-Proto": "https"}, cfg) is False)
 
     def test_cloud_head_does_not_write_body(self):
         handler = MagicMock()
