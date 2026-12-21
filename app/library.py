@@ -875,7 +875,12 @@ def _dedupe_and_disambiguate(works, cfg=None):
                 pb = _norm_ep_name(b.get("plot"))
                 same_plot = bool(pa) and pa == pb
                 same_year = bool(a.get("year")) and str(a.get("year")) == str(b.get("year"))
-                if _ep_overlap(a, b) >= 0.5 or (same_plot and same_year):
+                ea = sum(len(s.get("episodes") or []) for s in (a.get("seasons") or [])
+                         if isinstance(s, dict))
+                eb = sum(len(s.get("episodes") or []) for s in (b.get("seasons") or [])
+                         if isinstance(s, dict))
+                stub_dup = (min(ea, eb) <= 1 < max(ea, eb))
+                if _ep_overlap(a, b) >= 0.5 or (same_plot and same_year) or stub_dup:
                     union(i, j)
         clusters = {}
         for i, w in enumerate(items):

@@ -110,11 +110,12 @@ def _prefetch_blobs(root_repo, shas, log):
     if not missing:
         return
     log(f"批量拉取缺失的元数据文件 {len(missing)} 个")
-    for i in range(0, len(missing), 400):
-        chunk = missing[i:i + 400]
+    # 注意：git fetch --stdin 按 refspec 解析，传入裸 blob SHA 会报 bad revision；
+    # 直接作为位置参数传 OID 才能让 GitHub 的 partial clone 服务器返回指定 blob。
+    for i in range(0, len(missing), 100):
+        chunk = missing[i:i + 100]
         proc = _git(root_repo, ["fetch", "origin", "--no-tags", "--no-write-fetch-head",
-                                "--recurse-submodules=no", "--stdin"],
-                    input_bytes=("\n".join(chunk) + "\n").encode("ascii"),
+                                "--recurse-submodules=no"] + chunk,
                     check=False, timeout=600)
         if proc.returncode != 0:
             err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
