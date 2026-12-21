@@ -83,7 +83,9 @@ def owned_url(value, cfg):
         allowed = allowed_hosts(cfg)
         # 内置元数据的占位 .strm 可能仍带着旧懒猫服务域名；路径是我们自己的 /v/... 即可在代理层重写，不需要启动时批量改文件。
         legacy = netloc.endswith(".lzcapp:8787")
-        return u if u.scheme in ("http", "https") and (netloc in allowed or legacy) and not u.query and not u.fragment and valid_path(u.path) else None
+        # 占位 /v/placeholder/... 是元数据里的中立占位地址，不绑定任何实例域名。
+        placeholder = u.path.startswith("/v/placeholder/")
+        return u if u.scheme in ("http", "https") and (netloc in allowed or legacy or placeholder) and not u.query and not u.fragment and valid_path(u.path) else None
     except (ValueError, TypeError):
         return None
 
