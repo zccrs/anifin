@@ -115,6 +115,9 @@ def season_of(title):
         zh = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6,
               "七": 7, "八": 8, "九": 9, "十": 10}
         return int(s) if s.isdigit() else zh.get(s)
+    m = re.search(r"\bS(\d{1,2})E\d{1,3}\b", t, re.I)
+    if m:
+        return int(m.group(1))
     m = re.search(r"(?:season|s)\s*(\d{1,2})\b", t, re.I)
     return int(m.group(1)) if m else None
 

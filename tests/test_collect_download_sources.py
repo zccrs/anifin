@@ -21,6 +21,11 @@ class CollectDownloadSourcesTest(unittest.TestCase):
         self.assertEqual(C.parse_range("[组] Show [01-12 合集][1080p]"), (1, 12))
         self.assertTrue(C.is_batch("[组] Show [01-12 合集][1080p]"))
 
+    def test_season_of_recognizes_sxxeyy(self):
+        self.assertEqual(C.season_of("冰之城墙 The Ramparts of Ice S02E07 1080p"), 2)
+        self.assertEqual(C.season_of("作品 第二季 - 02"), 2)
+        self.assertIsNone(C.season_of("作品 - 02"))
+
     def test_title_relevant_rejects_wrong_season(self):
         work = {"title": "测试作品 第二季", "year": "2026", "path": "x"}
         self.assertTrue(C.title_relevant(work, "[组] 测试作品 第二季 - 02 [1080p]", "2026-04-01"))

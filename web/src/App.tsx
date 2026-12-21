@@ -1297,6 +1297,32 @@ export default function App() {
                   <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
                 <div className="mt-4 flex flex-wrap gap-2">
+                  {(() => {
+                    const baseTitle = (t: Any) => String(t || '').replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$/i, '').trim()
+                    const b = baseTitle(cur.title)
+                    const sibs = b ? works.filter((x: Any) => String(x.id) !== String(cur.id) && baseTitle(x.title) === b) : []
+                    if ((curSeasonList.length <= 1 && sibs.length === 0)) return null
+                    return (
+                      <select aria-label="快速切换季度" className="rounded-xl border border-current/20 bg-transparent px-3 py-2 text-sm"
+                        value={'c:' + cur.id + ':' + (detailSn || 1)}
+                        onChange={(e: Any) => {
+                          const v = String(e.target.value || '')
+                          const parts = v.split(':')
+                          if (parts[0] === 'w') { openDetail(parts[1]); return }
+                          const sn = Number(parts[2] || 1)
+                          setDetailSeason(sn); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {}
+                        }}>
+                        {curSeasonList.map((s: Any) => (
+                          <option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>
+                            {(seasonMetaOf(cur, Number(s.season))?.title || ('第' + s.season + '季'))}
+                          </option>
+                        ))}
+                        {sibs.map((x: Any) => (
+                          <option key={'w:' + x.id} value={'w:' + x.id}>{x.title}</option>
+                        ))}
+                      </select>
+                    )
+                  })()}
                   <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
                   {follow.some(f => String(f.id) === String(cur.id)) && (() => {
                     const allEps = ((cur.seasons || []) as Any[]).flatMap((s: Any) => ((s.episodes || s.eps || []) as Any[]))
