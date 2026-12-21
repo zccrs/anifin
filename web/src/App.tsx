@@ -2160,6 +2160,7 @@ const TIMING_FIELDS = [
   ['scheduler_poll_seconds', '计划任务轮询间隔', 60, 5, 3600],
   ['pending_retry_seconds', '收藏转移重试间隔', 300, 5, 86400],
   ['segment_delay_seconds', '下载后片头片尾扫描延迟', 12, 0, 600],
+  ['placeholder_wait_seconds', '点播等待网盘完成', 10, 0, 120],
 ] as const
 
 const TIMING_HELP: Record<string, string> = {
@@ -2175,9 +2176,10 @@ const TIMING_HELP: Record<string, string> = {
   scheduler_poll_seconds: '后台多久检查一次是否有到期的追番或下载任务。',
   pending_retry_seconds: '收藏转移失败后，两次重试之间至少等待多久。',
   segment_delay_seconds: '下载完成并刷新媒体库后，等待多久再扫描片头片尾。',
+  placeholder_wait_seconds: '未下载点播先触发网盘下载并等待多久；期间下载完成就直接播放视频，超时才返回提示视频流。',
 }
 const TIMING_GROUPS = [
-  { title: '后台检查与延迟', keys: ['scheduler_poll_seconds', 'pending_retry_seconds', 'segment_delay_seconds'] },
+  { title: '后台检查与延迟', keys: ['scheduler_poll_seconds', 'pending_retry_seconds', 'segment_delay_seconds', 'placeholder_wait_seconds'] },
   { title: '请求等待上限', keys: ['network_seconds', 'search_seconds', 'cloud_seconds', 'stream_seconds', 'direct_seconds', 'notify_seconds', 'qr_poll_seconds'] },
   { title: '启动与传输时限', keys: ['startup_seconds', 'transfer_seconds'] },
 ]

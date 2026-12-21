@@ -387,6 +387,8 @@ def _queue_playback(work, season, ep, movie=False):
                 cur.pop(tkey, None)
                 C.patch({"playback_errors": errs, "playback_trials": cur})
                 _record_trial_failure(wid, season, ep, err, str(work.get("title") or ""))
+                import video_events
+                video_events.notify()
             except Exception:
                 pass
         return res
@@ -401,6 +403,8 @@ def _queue_playback(work, season, ep, movie=False):
             cur.pop(tkey, None)
             C.patch({"playback_errors": errs, "playback_trials": cur})
             _record_trial_failure(wid, season, ep, err, str(work.get("title") or ""))
+            import video_events
+            video_events.notify()
         except Exception:
             pass
         return {"ok": False, "error": err}
@@ -782,6 +786,57 @@ def serve(handler, path, query=None, redirect_url=None):
                             "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"])
         except Exception as exc:                    # noqa: BLE001
             print("[placeholder] 播放触发下载失败: %s" % str(exc)[:120], flush=True)
+    # 点播无真实视频时先触发下载，并短暂等待网盘离线完成（事件唤醒）。
+    # 若在等待时间内下载完成写入真实 .strm，直接 302 到视频实现无缝播放；
+    # 超过等待时间才返回实时提示视频流。
+    if not info.get("real_url") and not info.get("error") and handler.command != "HEAD":
+        try:
+            import timing as _timing
+            import video_events
+            wait_s = _timing.seconds("placeholder_wait_seconds")
+        except Exception:
+            wait_s = 10
+        if wait_s > 0:
+            _w = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
+            deadline = time.time() + wait_s
+            ver = video_events.version()
+            while True:
+                try:
+                    cfg_now = C.load()
+                    real_now = _find_real_url(cfg_now, _w, parsed["season"], parsed["episode"], parsed["movie"]) if _w else ""
+                    if real_now:
+                        real = real_now
+                        break
+                    if not real_now:
+                        cur_err = ((cfg_now.get("playback_errors") or {}).get(
+                            "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])) or {}).get("error")
+                        if cur_err:
+                            break
+                except Exception:
+                    pass
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                ver = video_events.wait(ver, remaining)
+    if real and not info.get("real_url"):
+        handler.send_response(302)
+        handler.send_header("Location", redirect_url(real) if redirect_url else real)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return
+    if not info.get("real_url"):
+        try:
+            info = status_for(C.load(), parsed["work_id"], parsed["season"],
+                              parsed["episode"], parsed["movie"])
+            if info.get("real_url"):
+                real = info.get("real_url")
+                handler.send_response(302)
+                handler.send_header("Location", redirect_url(real) if redirect_url else real)
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+                return
+        except Exception:
+            pass
     clip = make_long_clip(info.get("text") or "正在准备播放")
     if not clip:
         clip = make_clip(info.get("text") or "正在准备播放")

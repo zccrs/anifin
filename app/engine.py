@@ -1050,6 +1050,11 @@ def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=N
     with open(mode_tmp, "w", encoding="utf-8") as fh:
         fh.write(url)
     os.replace(mode_tmp, dst)
+    try:
+        import video_events
+        video_events.notify()
+    except Exception:
+        pass
     if _user_view:
         try:
             import jf_libraries

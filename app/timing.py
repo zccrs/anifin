@@ -17,6 +17,7 @@ LIMITS = {
     "scheduler_poll_seconds": (60, 5, 3600),
     "pending_retry_seconds": (300, 5, 86400),
     "segment_delay_seconds": (12, 0, 600),
+    "placeholder_wait_seconds": (10, 0, 120),
 }
 DEFAULTS = {key: values[0] for key, values in LIMITS.items()}
 
