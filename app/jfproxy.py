@@ -112,7 +112,7 @@ def _ws_tunnel(handler, host, port):
 
 
 def _favorite_event(path, method):
-    if method != "POST":
+    if method not in ("POST", "DELETE"):
         return None
     route = urllib.parse.urlsplit(path)
     p = route.path
@@ -121,17 +121,17 @@ def _favorite_event(path, method):
     uid = ""
     m = re.fullmatch(r"/Users/([0-9a-fA-F-]{32,36})/FavoriteItems/([0-9a-fA-F-]{32,36})/?", p, re.I)
     if m:
-        return m.group(2), m.group(1)
+        return m.group(2), m.group(1), method
     m = re.fullmatch(r"/UserFavoriteItems/([0-9a-fA-F-]{32,36})/?", p, re.I)
     if m:
         uid = (urllib.parse.parse_qs(route.query).get("userId") or [""])[0]
-        return m.group(1), uid
+        return m.group(1), uid, method
     return None
 
 
 def _dispatch_favorite(event, host, port, headers):
     try:
-        item_id, uid = event
+        item_id, uid, method = (tuple(event) + ("POST",))[:3]
         if not uid:
             # Resolve the actual Jellyfin user from the same authenticated request.
             auth = {k: v for k, v in headers.items() if k.lower() in
@@ -148,16 +148,53 @@ def _dispatch_favorite(event, host, port, headers):
                 conn.close()
         if uid:
             import follow_ops
+            if method == "DELETE":
+                follow_ops.unfollow_from_jellyfin(item_id, uid)
+                return
             r = follow_ops.follow_from_jellyfin(item_id, uid)
             if isinstance(r, dict) and r.get("ok") and not r.get("ignored"):
                 try:
                     import config as _C
                     import engine
-                    threading.Thread(target=lambda: engine.run(_C.load(), log=print, force=True), daemon=True).start()
+                    threading.Thread(target=lambda: engine.run_and_save(log=print, force=True), daemon=True).start()
                 except Exception:
                     pass
     except Exception as e:
         print(f"[jfproxy] favorite event failed: {str(e)[:100]}", flush=True)
+
+
+def _played_event(path, method):
+    """Detect requests that mark an item played (POST PlayedItems / UserPlayedItems)."""
+    if str(method or "").upper() != "POST":
+        return None
+    route = urllib.parse.urlsplit(path)
+    p = route.path
+    if p.startswith("/jellyfin/"):
+        p = p[len("/jellyfin"):]
+    qs = urllib.parse.parse_qs(route.query)
+    uid = (qs.get("userId") or qs.get("UserId") or [""])[0]
+    m = re.match(r"^/UserPlayedItems/([0-9a-fA-F-]{32,36})/?$", p)
+    if m:
+        return m.group(1), uid
+    m = re.match(r"^/Users/([^/]+)/PlayedItems/([0-9a-fA-F-]{32,36})/?$", p)
+    if m:
+        return m.group(2), uid or m.group(1)
+    return None
+
+
+def _playing_item(path, body):
+    """Item id from Sessions/Playing progress/stopped JSON bodies."""
+    try:
+        route = urllib.parse.urlsplit(path)
+        p = route.path
+        if p.startswith("/jellyfin/"):
+            p = p[len("/jellyfin"):]
+        if not re.match(r"^/Sessions/Playing/(?:Progress|Stopped|Started|Playing)/?$", p):
+            return ""
+        data = json.loads((body or b"{}").decode("utf-8", "replace"))
+        return str(data.get("ItemId") or "")
+    except Exception:
+        return ""
 
 
 def _playback_event(path, method):
@@ -174,6 +211,11 @@ def _playback_event(path, method):
 
 
 def _dispatch_playback(event):
+    try:
+        import played_guard
+        played_guard.schedule_clear(event[0], event[1] or "", log=print)
+    except Exception:
+        pass
     try:
         import placeholder
         placeholder.on_playback(event[0], event[1] or "")
@@ -236,6 +278,63 @@ def proxy(handler):
     headers["Host"] = f"{host}:{port}"
     headers["Accept-Encoding"] = "identity"
 
+    played = _played_event(handler.path, handler.command)
+    if played:
+        try:
+            import played_guard
+            if played_guard.item_is_placeholder(played[0], played[1] or ""):
+                played_guard.clear_item_once(played[0], played[1] or "",
+                                             require_placeholder=False, log=print)
+                handler.send_response(204)
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+                return
+        except Exception:
+            pass
+    _playing_iid = _playing_item(handler.path, body)
+    if _playing_iid:
+        try:
+            import played_guard
+            played_guard.schedule_clear(_playing_iid, "", log=print)
+        except Exception:
+            pass
+
+    event = _favorite_event(handler.path, handler.command)
+    if event and event[2] == "POST":
+        item_id, uid, _ = event
+        if not uid:
+            try:
+                conn0 = http.client.HTTPConnection(host, port, timeout=timing.seconds("network_seconds"))
+                auth = {k: v for k, v in headers.items() if k.lower() in
+                        ("authorization", "x-emby-token", "x-emby-authorization")}
+                conn0.request("GET", fwd_path("/jellyfin/Users/Me"), headers=auth)
+                r0 = conn0.getresponse()
+                body0 = r0.read()
+                conn0.close()
+                if r0.status == 200:
+                    uid = (json.loads(body0) or {}).get("Id") or ""
+            except Exception:
+                pass
+        try:
+            import follow_ops
+            if follow_ops.is_meta_view_item(item_id, uid):
+                def _meta_fav(_iid=item_id, _uid=uid):
+                    try:
+                        import config as _C
+                        import engine
+                        r = follow_ops.follow_from_jellyfin(_iid, _uid)
+                        if isinstance(r, dict) and r.get("ok") and not r.get("ignored"):
+                            threading.Thread(target=lambda: engine.run_and_save(log=print, force=True), daemon=True).start()
+                    except Exception as exc:
+                        print(f"[jfproxy] meta favorite intercept failed: {str(exc)[:120]}", flush=True)
+                threading.Thread(target=_meta_fav, daemon=True).start()
+                handler.send_response(204)
+                handler.send_header("Content-Length", "0")
+                handler.end_headers()
+                return
+        except Exception:
+            pass
+
     conn = http.client.HTTPConnection(host, port, timeout=timing.seconds("stream_seconds"))
     try:
         conn.request(handler.command, fwd_path(handler.path), body=body, headers=headers)
@@ -244,7 +343,6 @@ def proxy(handler):
         handler.send_error(502)
         return
 
-    event = _favorite_event(handler.path, handler.command)
     if event and 200 <= r.status < 300:
         threading.Thread(target=_dispatch_favorite, args=(event, host, port, headers), daemon=True).start()
 

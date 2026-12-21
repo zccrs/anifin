@@ -246,7 +246,8 @@ def _write_episode(root, work, sn, ep, item, cfg, save_thumb=True):
         try:
             url = PH.make_url(cfg, work.get("id") or "", sn, ep)
         except Exception:
-            url = f"http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/v/placeholder/{work.get('id')}/S{int(sn):02d}E{int(ep):02d}"
+            import placeholder as _PH
+            url = _PH.make_url(cfg, work.get("id") or "", sn, ep)
         with open(strm, "w", encoding="utf-8") as f:
             f.write(url)
         made.append(strm)

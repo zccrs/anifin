@@ -128,6 +128,103 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
     return mountpoints
 
 
+USER_LIB = Path("/data/user-library")
+USER_LIB_UPPER = Path("/data/user-library-upper")
+USER_LIB_WORK = Path("/data/user-library-work")
+USER_LIB_LOWER = Path("/data/.anifin-overlay/user-lowers")
+USER_LIB_MANIFEST = Path("/data/.anifin-overlay/user-mounts.json")
+_USER_MOUNTS = {}
+
+
+def _read_user_manifest():
+    try:
+        data = json.loads(USER_LIB_MANIFEST.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    out = []
+    for rel in data if isinstance(data, list) else []:
+        rel = str(rel or "").strip().strip("/")
+        if not rel or ".." in rel.split("/") or rel.startswith("."):
+            continue
+        out.append(rel)
+    return list(dict.fromkeys(out))
+
+
+def _unmount_user_one(rel):
+    info = _USER_MOUNTS.pop(rel, None)
+    if not info:
+        return
+    for path in (info.get("target"), info.get("lower")):
+        if path:
+            try:
+                unmount(str(path), lazy=True)
+            except OSError:
+                pass
+    try:
+        Path(info["lower"]).rmdir()
+    except OSError:
+        pass
+
+
+def unmount_all_user_mounts():
+    for rel in list(_USER_MOUNTS):
+        _unmount_user_one(rel)
+
+
+def sync_user_mounts():
+    """Mount one two-layer overlay per followed work: lower=meta-view, upper=only overrides."""
+    if not USER_LIB.exists():
+        USER_LIB.mkdir(parents=True, exist_ok=True)
+    wanted = set(_read_user_manifest())
+    for rel in list(_USER_MOUNTS):
+        if rel not in wanted:
+            _unmount_user_one(rel)
+    meta_view = Path("/data/meta-view")
+    for rel in sorted(wanted):
+        src = meta_view / rel
+        if not src.is_dir():
+            continue
+        target = USER_LIB / rel
+        if rel in _USER_MOUNTS and os.path.ismount(str(target)):
+            continue
+        try:
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"User library target error {target}: {exc}", file=sys.stderr, flush=True)
+            continue
+        lower = USER_LIB_LOWER / rel.replace("/", "__")
+        upper = USER_LIB_UPPER / rel
+        work = USER_LIB_WORK / rel
+        try:
+            lower.parent.mkdir(parents=True, exist_ok=True)
+            upper.mkdir(parents=True, exist_ok=True)
+            work.mkdir(parents=True, exist_ok=True)
+            if lower.is_mount():
+                try:
+                    unmount(str(lower), lazy=True)
+                except OSError:
+                    pass
+            lower.mkdir(parents=True, exist_ok=True)
+            mount(str(src), str(lower), flags=MS_BIND)
+            mount(None, str(lower), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
+            opts = (f"lowerdir={lower},upperdir={upper},workdir={work},"
+                    "redirect_dir=off,metacopy=off,index=off")
+            mount("overlay", str(target), "overlay", options=opts)
+            _USER_MOUNTS[rel] = {"target": target, "lower": lower}
+        except Exception as exc:                  # noqa: BLE001
+            print(f"User library mount failed {rel}: {exc}", file=sys.stderr, flush=True)
+            try:
+                unmount(str(target), lazy=True)
+            except OSError:
+                pass
+            try:
+                unmount(str(lower), lazy=True)
+            except OSError:
+                pass
+
+
 def _file_mtime(path):
     try:
         return Path(path).stat().st_mtime

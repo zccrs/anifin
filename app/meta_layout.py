@@ -14,6 +14,8 @@ import shutil
 import time
 
 META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
+# OverlayFS 的 upper（用户可写层）真实路径：追番、已下载 strm、手动修改都在这层
+USER_LAYER_ROOT = os.environ.get("ANIFIN_META_UPPER_ROOT", "/data/.anifin-overlay/upper")
 BUILTIN_ROOT = os.environ.get("ANIFIN_BUILTIN_ROOT", "/data/builtin_meta")
 DEFAULT_USER_ROOT = META_ROOT
 # 本地自更新层（自动补集、本地刷新、小龙猫修改）与官方 Git 增量层
@@ -205,9 +207,21 @@ def ensure_layout(cfg=None, log=None):
         info["builtin"] = {"ok": False, "error": str(e)[:160]}
         log(f"内置元数据同步失败: {str(e)[:160]}")
     if info["builtin"].get("ok"):
+        standalone = os.environ.get("ANIFIN_STANDALONE") == "1"
         if not os.path.ismount(META_ROOT):
-            info["meta_error"] = "OverlayFS 未挂载"
-            return info
+            if not standalone:
+                info["meta_error"] = "OverlayFS 未挂载"
+                return info
+            # Standalone Docker mode: use a normal writable metadata directory.
+            if os.path.realpath(META_ROOT) != os.path.realpath(BUILTIN_ROOT):
+                if not os.path.isfile(os.path.join(META_ROOT, "catalog.json.gz")):
+                    try:
+                        os.makedirs(META_ROOT, exist_ok=True)
+                        shutil.copytree(BUILTIN_ROOT, META_ROOT, dirs_exist_ok=True)
+                        log(f"独立模式：已复制内置元数据到 {META_ROOT}")
+                    except Exception as e:              # noqa: BLE001
+                        info["meta_error"] = str(e)[:160]
+                        return info
         try:
             for cat in CATS:
                 os.makedirs(os.path.join(META_ROOT, cat), exist_ok=True)

@@ -1,9 +1,10 @@
 """视频存储目录布局：按网盘媒体库标准建立分类/作品/季度目录和文件名。
 
 视频目录（cfg.video_dir，默认未设置）只放视频本体：
-  动漫/剧名 (年份) {tmdb-ID}/Season 01/剧名 - S01E01.mkv
-  电视剧/剧名 (年份) {tmdb-ID}/Season 01/剧名 - S01E01.mkv
+  动漫/剧名 (年份) {tmdb-ID}/Season 01/S01E01.mkv
+  电视剧/剧名 (年份) {tmdb-ID}/Season 01/S01E01.mkv
   电影/片名 (年份)/片名 (年份).mkv
+多版本同集：动漫/.../Season 01/S01E01 - 2160p.mkv、S01E01 - 1080p.mkv
 电影目录名不放 {tmdb-ID}（TMDB 同名/多版本会被媒体服务器拆成多条），id 写进
 保存到元数据目录的 movie.nfo。元数据（nfo/海报/字幕/弹幕/strm）仍然只放元数据目录。
 """
@@ -91,6 +92,24 @@ def work_dir(cfg, work):
     return os.path.join(root, series_folder_name(work))
 
 
+def version_from_title(title):
+    """从发布名提取稳定的多版本标签：优先分辨率，其次字幕组。"""
+    s = str(title or "")
+    low = s.lower()
+    if "2160p" in low or "4k" in low:
+        return "2160p"
+    if "1080p" in low:
+        return "1080p"
+    if "720p" in low:
+        return "720p"
+    if "480p" in low:
+        return "480p"
+    m = re.search(r"[\[【]([^\]】]{1,24})[\]】]", s)
+    if m:
+        return _sanitize(m.group(1))[:24]
+    return ""
+
+
 def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
     """返回标准视频落盘路径（纯计算，不创建目录/文件）；未设置目录返回空串。"""
     cat = _category(work)
@@ -109,9 +128,9 @@ def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
         ep = max(1, int(episode or 1))
     except (TypeError, ValueError):
         ep = 1
-    fname = f"{title} - S{sn:02d}E{ep:02d}"
+    fname = f"S{sn:02d}E{ep:02d}"
     if str((work or {}).get("version") or "").strip():
-        # 用户明确要求保留多版本时，在同一 Season 目录内用版本标签区分（默认择优一版不产生此分支）
+        # 同一集保留多个版本时，用质量/版本标签区分（默认单版本不带标签）
         fname += " - " + _sanitize(work.get("version"))
     return os.path.join(wd, f"Season {sn:02d}", fname + _ext(ext))
 

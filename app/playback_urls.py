@@ -4,14 +4,31 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import time
 import urllib.parse
 
+import config as C
+
 PREFIX = "/v/signed/"
-_INTERNAL = {"anifin.cloud.lazycat.app.anifin.lzcapp:8787", "anifin:8787",
-             "127.0.0.1:8787", "localhost:8787"}
-_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?)$")
+
+
+def allowed_hosts(cfg=None):
+    """Hosts considered owned by this Anifin instance (derived, not hardcoded)."""
+    hosts = {"127.0.0.1:8787", "localhost:8787", "[::1]:8787"}
+    svc = str(os.environ.get("LAZYCAT_APP_SERVICE_NAME") or "").strip()
+    app_id = str(os.environ.get("LAZYCAT_APP_ID") or "").strip()
+    if svc:
+        hosts.add(svc + ":8787")
+        if app_id:
+            hosts.add(f"{svc}.{app_id}.lzcapp:8787")
+    cfg = cfg if cfg is not None else C.load()
+    pb = C.public_base(cfg)
+    if pb:
+        hosts.add(urllib.parse.urlsplit(pb).netloc.lower())
+    return hosts
+_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
 
 
 def valid_path(path):
@@ -35,7 +52,7 @@ def origin(headers, cfg):
         return ""
     if host.lower() == configured.netloc.lower() and configured.scheme in ("http", "https"):
         scheme = configured.scheme
-    elif host.lower().split(":")[0].endswith(".heiyu.space"):
+    elif (lambda h: bool(os.environ.get("LAZYCAT_BOX_DOMAIN")) and (h == str(os.environ.get("LAZYCAT_BOX_DOMAIN")).lower() or h.endswith("." + str(os.environ.get("LAZYCAT_BOX_DOMAIN")).lower())))(host.lower().split(":")[0]):
         scheme = "https"
     else:
         scheme = (headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
@@ -47,8 +64,7 @@ def origin(headers, cfg):
 def owned_url(value, cfg):
     try:
         u = urllib.parse.urlsplit(value)
-        public = urllib.parse.urlsplit(str(cfg.get("public_base") or "")).netloc.lower()
-        allowed = _INTERNAL | ({public} if public else set())
+        allowed = allowed_hosts(cfg)
         return u if u.scheme in ("http", "https") and u.netloc.lower() in allowed and not u.query and not u.fragment and valid_path(u.path) else None
     except (ValueError, TypeError):
         return None
@@ -165,6 +181,13 @@ def serve(handler):
                                   item_id=context[0], user_id=context[1]) or url
             return url
         return placeholder.serve(handler, target, redirect_url=redirect)
+    if target.startswith("/v/test302/"):
+        import test302
+
+        def redirect(url):
+            return signed_url(url, origin(handler.headers, cfg), cfg) or url
+
+        return test302.serve(handler, target, None, redirect)
     if target.startswith("/v/local/"):
         return lazy_drive.stream(handler, target.split("/")[3])
     return proxy.handle_request(handler, target[3:])

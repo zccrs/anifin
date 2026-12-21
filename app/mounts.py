@@ -121,14 +121,19 @@ def name_error(name):
     return ""
 
 
-def login_patch(cfg, cookies):
+def login_patch(cfg, cookies, client=None):
     previous = (cfg.get("storage", {}).get("115") or {}).get("cookies")
     mounts = [dict(m) for m in cfg.get("mounts") or []]
     for m in mounts:
         if m.get("type") == "115":
             old = m.get("cookies") or previous
             m["cookies"] = cookies if not old or v115.account_id(old) == v115.account_id(cookies) else old
-    return {"mounts": mounts, "storage": {"115": {"cookies": cookies, "enabled": True}}}
+    st = {"cookies": cookies, "enabled": True}
+    if client:
+        st["client"] = client
+    elif cookies:
+        st["client"] = v115.client_from_cookies(cookies)
+    return {"mounts": mounts, "storage": {"115": st}}
 
 
 def add(cfg, data):

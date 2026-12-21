@@ -6,15 +6,81 @@ import v115
 import vquark
 import os
 import re
+import time
 import videolayout as layout
 
 ROOT = "/懒猫网盘"
+
+
+def resolve_target(cfg, target):
+    """动态解析存储目标：挂载被删/重挂后 mount_id 会变，按 virtual 路径首段的名字找回。"""
+    if not isinstance(target, dict) or not target:
+        return target
+    if not target.get("mount_id"):
+        return target
+    old = mounts.find(cfg, target.get("mount_id"))
+    if old:
+        return target
+    virtual = str(target.get("virtual") or "").strip()
+    if not virtual.startswith("/"):
+        return target
+    parts = [p for p in virtual.split("/") if p]
+    if len(parts) < 2:
+        return target
+    name = parts[0]
+    typ = target.get("type") or ""
+    cands = [m for m in cfg.get("mounts") or []
+             if m.get("name") == name and (not typ or m.get("type") == typ)]
+    if not cands:
+        cands = [m for m in cfg.get("mounts") or [] if m.get("name") == name]
+    if not cands:
+        return target
+    m = cands[0]
+    out = dict(target)
+    out["mount_id"] = m["id"]
+    out["type"] = m.get("type") or typ
+    # 重新沿虚拟路径解析 cid，避免重新挂载后账号根目录变化。
+    parent = str(m.get("root") or "0")
+    try:
+        for part in parts[1:]:
+            child = next((x for x in mounts.list_children(m, parent) if x["name"] == part), None)
+            if not child:
+                break
+            parent = str(child["id"])
+        else:
+            if parent.isdigit():
+                out["cid"] = parent
+    except Exception:
+        pass
+    return out
+
+
+def rebind_targets(cfg):
+    """把配置中失效的 mount_id 重新绑定到当前同名挂载，返回是否有修改。"""
+    changed = False
+    for key in ("video_target", "video_fallback_target"):
+        old = cfg.get(key)
+        if not isinstance(old, dict) or not old:
+            continue
+        new = resolve_target(cfg, old)
+        if new != old:
+            cfg[key] = new
+            changed = True
+    for task in cfg.get("tasks") or []:
+        dest = task.get("cloud_destination")
+        if isinstance(dest, dict) and dest:
+            new = resolve_target(cfg, dest)
+            if new != dest:
+                task["cloud_destination"] = new
+                changed = True
+    return changed
 
 
 def _target_error_one(cfg, dest, live=False):
     """Check the selected destination before creating metadata or submitting tasks."""
     if not isinstance(dest, dict) or not dest:
         return "请先在设置中选择视频存储目录"
+    dest = resolve_target(cfg, dest)
     try:
         if dest.get("mount_id"):
             if not str(dest.get("cid") or "").isdigit():
@@ -90,6 +156,7 @@ def _video_names_match(names, movie, season, episode):
 
 def _has_video_one(cfg, target, work, season=None, episode=None):
     """Check one storage target for a matching video."""
+    target = resolve_target(cfg, target)
     expected = layout.target_path({"video_dir": "/virtual"}, work, season, episode)
     relative = os.path.relpath(os.path.dirname(expected), "/virtual").split(os.sep)
     movie = layout._category(work) == "电影"
@@ -132,6 +199,38 @@ def _has_video_one(cfg, target, work, season=None, episode=None):
         return False
     names = [p.name for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
     return _video_names_match(names, movie, season, episode)
+
+
+def find_existing_video(cfg, target, work, season=None, episode=None):
+    """已存在目标目录的视频时，返回 115 文件信息以便补写真实 .strm。"""
+    target = resolve_target(cfg, target)
+    if not isinstance(target, dict) or not target.get("mount_id"):
+        return None
+    typ = target.get("type") or mount_type(cfg, target["mount_id"])
+    if typ != "115":
+        return None
+    expected = layout.target_path({"video_dir": "/virtual"}, work, season, episode)
+    relative = os.path.relpath(os.path.dirname(expected), "/virtual").split(os.sep)
+    movie = layout._category(work) == "电影"
+    cookie = cookies(cfg, target["mount_id"])
+    cid = str(target.get("cid") or "")
+    for part in relative:
+        children = v115.list_dir(cookie, cid)
+        child = next((x for x in children if x.get("n") == part and not x.get("fid")), None)
+        if not child:
+            return None
+        cid = str(child.get("cid") or "")
+        if not cid:
+            return None
+    for x in v115.list_dir(cookie, cid):
+        if not x.get("fid"):
+            continue
+        name = str(x.get("n") or "")
+        if _video_names_match([name], movie, season, episode):
+            return {"name": name, "fid": str(x.get("fid") or ""),
+                    "pc": str(x.get("pc") or x.get("pickcode") or ""),
+                    "mount_id": str(target.get("mount_id") or ""), "provider": "115"}
+    return None
 
 
 def has_video(cfg, work, season=None, episode=None, target=None):
@@ -277,16 +376,55 @@ def _submit_115(cfg, dest, url):
     cid = str(made.get("cid") or "")
     if not made.get("state") or not cid.isdigit() or cid == "0":
         raise ValueError("无法创建任务目录")
-    try:
-        r = client.clouddownload_task_add_url({"url":url, "wp_path_id":cid})
-        if not r.get("state"):
-            raise ValueError("115 未接受离线任务")
-    except Exception:
+    r = client.clouddownload_task_add_url({"url":url, "wp_path_id":cid})
+    if not r.get("state"):
+        data = r.get("data") if isinstance(r.get("data"), dict) else {}
+        errcode = r.get("errcode") or data.get("errcode")
+        msg = str(r.get("error_msg") or data.get("error_msg") or "")
+        ih = str(data.get("info_hash") or r.get("info_hash") or "").lower()
+        if errcode == 10008 or "任务已存在" in msg:
+            # 115 已有同一 info_hash 的离线任务：若已完成，直接复用它的临时目录，
+            # 由收尾流程列出文件并归位；不再报“未接受离线任务”。
+            try:
+                row = next((x for x in offline_rows(client)
+                            if ih and str(x.get("info_hash") or "").lower() == ih), None)
+            except Exception:
+                row = None
+            row_cid = str((row or {}).get("wp_path_id") or "")
+            try:
+                client.fs_delete(cid)
+            except Exception:
+                pass
+            if row and (not row_cid or row_cid == "0") and row.get("file_id"):
+                # 115 的“任务已存在”记录可能没有 wp_path_id，但带已完成文件 ID/提取码
+                return {"cloud_destination": dict(dest, task_cid=row_cid),
+                        "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
+            if row and row_cid.isdigit() and row_cid != "0":
+                if str(row.get("status")) == "-1":
+                    # 旧的失败任务：删除旧任务后重试一次
+                    try:
+                        client.clouddownload_task_del(ih)
+                    except Exception:
+                        pass
+                    made2 = client.fs_mkdir("Anifin-" + secrets.token_hex(8), pid=dest["cid"])
+                    cid2 = str(made2.get("cid") or "")
+                    if made2.get("state") and cid2.isdigit() and cid2 != "0":
+                        r2 = client.clouddownload_task_add_url({"url":url, "wp_path_id":cid2})
+                        if r2.get("state"):
+                            return {"cloud_destination":dict(dest, task_cid=cid2),
+                                    "cloud_hash": r2.get("info_hash") or ih, "reused_existing": True}
+                        try:
+                            client.fs_delete(cid2)
+                        except Exception:
+                            pass
+                else:
+                    return {"cloud_destination":dict(dest, task_cid=row_cid),
+                            "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
         try:
             client.fs_delete(cid)
         except Exception:
             pass
-        raise
+        raise ValueError("115 未接受离线任务：" + (msg or str(r)[:160]))
     return {"cloud_destination":dict(dest, task_cid=cid), "cloud_hash":r.get("info_hash") or ""}
 
 
@@ -316,6 +454,7 @@ def _submit_quark(cfg, dest, url):
 
 
 def submit(cfg, dest, url):
+    dest = resolve_target(cfg, dest)
     typ = dest.get("type") or mount_type(cfg, dest.get("mount_id"))
     if typ == "quark":
         return _submit_quark(cfg, dest, url)
@@ -344,8 +483,13 @@ def _completed_115(cfg, task):
         return None
     task["progress"] = 100
     task["progress_text"] = "115 离线下载完成，正在写入播放地址"
-    from acceleration import _files
-    return list(_files(cookies(cfg, dest["mount_id"]), dest["task_cid"]))
+    client = v115.client(cookies(cfg, dest["mount_id"]))
+    task_cid = str(dest.get("task_cid") or "")
+    if (not task_cid or task_cid == "0") and row.get("file_id"):
+        return [{"fid": str(row.get("file_id")),
+                 "pc": str(row.get("pick_code") or ""),
+                 "n": str(row.get("name") or "")}]
+    return _list_115_files(client, task_cid)
 
 
 def _completed_quark(cfg, task):
@@ -396,11 +540,156 @@ def _completed_quark(cfg, task):
 
 
 def completed(cfg, task):
-    dest = task.get("cloud_destination") or {}
+    dest = resolve_target(cfg, task.get("cloud_destination") or {})
+    task["cloud_destination"] = dest
     typ = dest.get("type") or mount_type(cfg, dest.get("mount_id"))
     if typ == "quark":
         return _completed_quark(cfg, task)
     return _completed_115(cfg, task)
+
+
+_V115_CACHE = {}
+_V115_CACHE_TTL = 15.0
+
+
+def _kids115(cookie, mount_id, cid, fresh=False):
+    """带短缓存与失败兜底的 115 目录列表，避免连续任务触发 405 限流。"""
+    key = (str(mount_id or ""), str(cid))
+    now = time.time()
+    hit = _V115_CACHE.get(key)
+    if not fresh and hit and now - hit[0] < _V115_CACHE_TTL:
+        return list(hit[1])
+    kids = v115.list_dir(cookie, str(cid))
+    _V115_CACHE[key] = (now, list(kids))
+    return list(kids)
+
+
+def _forget115(mount_id, cid):
+    _V115_CACHE.pop((str(mount_id or ""), str(cid)), None)
+
+
+def _search115(client, cid=None, term=".", limit=100):
+    payload = {"search_value": str(term or "."), "limit": int(limit)}
+    if cid is not None:
+        payload["cid"] = str(cid)
+    r = client.fs_search(payload)
+    data = (r or {}).get("data") or (r or {}).get("list") or []
+    return [x for x in data if isinstance(x, dict)]
+
+
+def _list_115_files(client, cid):
+    """用可用的搜索接口列目录内的视频文件（fs_files 被限流 405 时也不受影响）。"""
+    rows = _search115(client, cid=cid, term=".", limit=1000)
+    out = []
+    seen = set()
+    for x in rows:
+        fid = str(x.get("fid") or x.get("cid") or "")
+        if not fid:
+            continue
+        n = str(x.get("n") or "")
+        if not n or "/" in n or not n.lower().endswith(tuple(layout.VIDEO_EXTS)):
+            continue
+        key = fid
+        if key in seen:
+            continue
+        seen.add(key)
+        item = dict(x)
+        item["fid"] = fid
+        out.append(item)
+    return out
+
+
+def organize_115_items(cfg, task, work, items, log=None):
+    """把 115 离线完成的单个视频移动到标准目录并改成标准文件名。"""
+    if not items or len(items) != 1 or not isinstance(work, dict):
+        return items
+    dest = task.get("cloud_destination") or {}
+    if (dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")) != "115":
+        return items
+    item = dict(items[0])
+    fid = str(item.get("fid") or "")
+    oldname = str(item.get("n") or "")
+    if not fid or not oldname:
+        return items
+    try:
+        ext = os.path.splitext(oldname)[1].lower() or ".mkv"
+        std = layout.target_path({"video_dir": "/virtual"}, work,
+                                 int(task.get("season") or 1), int(task.get("ep") or 1), ext)
+        if not std:
+            return items
+        parts = [x for x in os.path.relpath(std, "/virtual").split(os.sep) if x and x != "."]
+        if len(parts) < 2:
+            return items
+        cookie = cookies(cfg, dest.get("mount_id"))
+        client = v115.client(cookie)
+        root_cid = str(dest.get("cid") or "")
+        if not root_cid.isdigit():
+            return items
+        # 用 get_path_id 解析/创建标准目录，不依赖容易被限流的 fs_files
+        rel_dir = "/".join(parts[:-1])
+        d = client.fs_dir_getid2({"path": rel_dir, "parent_id": root_cid, "is_create": 1})
+        parent = str(((d or {}).get("data") or {}).get("file_id") or "")
+        if not parent.isdigit() or parent == "0":
+            if log:
+                log("标准目录解析失败: " + rel_dir)
+            return items
+        newname = parts[-1]
+        # 同集已有其他版本时，加质量/版本标签：S02E01 - 2160p.mkv
+        try:
+            stem, ext2 = os.path.splitext(newname)
+            same = _search115(client, cid=parent, term=stem, limit=100)
+            existing = [x for x in same if x.get("fid") and str(x.get("fid")) != fid
+                        and str(x.get("cid") or "") == parent]
+            if existing:
+                tag = layout.version_from_title(oldname) or ""
+                alt = f"{stem} - {tag}{ext2 or ext}" if tag else f"{stem} - v2{ext2 or ext}"
+                names0 = {str(x.get("n") or "") for x in same if x.get("fid")}
+                if alt in names0:
+                    m = re.search(r"[\[【]([^\]】]{1,24})[\]】]", oldname)
+                    grp = layout._sanitize(m.group(1))[:24] if m else ""
+                    alt = f"{stem} - {tag or 'v2'}" + ((" - " + grp) if grp else "") + (ext2 or ext)
+                newname = alt
+                parts[-1] = newname
+        except Exception:
+            pass
+        try:
+            r = client.fs_move(fid, pid=parent)
+            if isinstance(r, dict) and r.get("state") is False:
+                raise ValueError(str(r)[:100])
+        except Exception as exc:
+            if log:
+                log("115 移动到标准目录失败: " + str(exc)[:100])
+            return items
+        try:
+            r = client.fs_rename((fid, newname))
+            if isinstance(r, dict) and r.get("state") is False:
+                raise ValueError(str(r)[:100])
+        except Exception as exc:
+            if log:
+                log("115 标准重命名失败: " + str(exc)[:100])
+        try:
+            rows = _search115(client, cid=parent, term=newname, limit=100)
+            found = next((x for x in rows if str(x.get("fid")) == fid), None)
+            if found and found.get("n"):
+                item["n"] = str(found.get("n"))
+            else:
+                item["n"] = newname
+            item["std_path"] = "/".join(parts)
+        except Exception:
+            item["n"] = newname
+        # 清理本次离线创建的临时任务目录（确认里面没有文件才删）
+        tmp_cid = str(dest.get("task_cid") or "")
+        if tmp_cid.isdigit() and tmp_cid != parent:
+            try:
+                if not _list_115_files(client, tmp_cid):
+                    client.fs_delete(tmp_cid)
+            except Exception:
+                pass
+        return [item]
+    except Exception as exc:                      # noqa: BLE001
+        if log:
+            log("115 标准化整理异常: " + str(exc)[:100])
+        return items
 
 
 def create_directory(cfg, headers, path, name):

@@ -10,6 +10,7 @@ import config as C
 import jelly
 import v115
 import video_store
+import meta_layout as ML
 
 
 def _token(headers, query):
@@ -41,7 +42,7 @@ def _source_file(cfg, item_path):
     if not isinstance(item_path, str) or not item_path.startswith("/media/anif/"):
         return ""
     path = os.path.realpath("/data/" + item_path[len("/media/anif/"):])
-    roots = [os.path.realpath(cfg.get("meta_dir") or "/data/user_meta"),
+    roots = [os.path.realpath(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
              os.path.realpath("/data/meta-view")]
     if not any(path.startswith(root + os.sep) for root in roots) or not path.lower().endswith(".strm"):
         return ""
@@ -52,8 +53,8 @@ def _source_file(cfg, item_path):
 
 def _resolve(cfg, source, ua):
     u = urllib.parse.urlsplit(source)
-    allowed = {urllib.parse.urlsplit((cfg.get("public_base") or "").rstrip("/")).netloc,
-               "anifin.cloud.lazycat.app.anifin.lzcapp:8787"}
+    import playback_urls
+    allowed = playback_urls.allowed_hosts(cfg)
     if u.netloc not in allowed or u.scheme not in ("http", "https") or u.query or u.fragment:
         return ""
     parts = u.path.split("/")

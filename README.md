@@ -122,7 +122,26 @@ python3 build_lpk.py --embed
 lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 ```
 
-默认 `build_lpk.py` 内嵌不含元数据的代码镜像。Jellyfin 运行时服务准备程序文件，元数据镜像服务通过懒猫的 sysbox 运行时直接挂载内建层并启动 Anifin 和 Jellyfin。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像调试。独立 Docker 测试需自行提供 OverlayFS 挂载和对应环境变量。元数据由 [anifin-meta](https://github.com/zccrs/anifin-meta) 管理。
+默认 `build_lpk.py` 内嵌不含元数据的代码镜像。Jellyfin 运行时服务准备程序文件，元数据镜像服务通过懒猫的 sysbox 运行时直接挂载内建层并启动 Anifin 和 Jellyfin。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像调试。元数据由 [anifin-meta](https://github.com/zccrs/anifin-meta) 管理。
+
+## 独立 Docker Compose 部署（非懒猫）
+
+仓库提供 `docker-compose.yml`（anifin + jellyfin 两个服务，数据都在 `./data`）和 `.env.example`：
+
+```bash
+git clone --recurse-submodules https://github.com/zccrs/anifin.git
+cd anifin
+git submodule update --init --depth 1 builtin_meta
+cp .env.example .env
+# 编辑 .env：ANIFIN_PUBLIC_BASE 改成局域网 IP 或域名，如 http://192.168.1.10:8787
+docker compose up -d --build
+```
+
+- 访问 `http://<主机IP>:8787`；第一次启动会把内置元数据（约 1.6GB）复制到 `./data`，需等待片刻。
+- `ANIFIN_PUBLIC_BASE` 不能用 `localhost`/`127.0.0.1`：jellyfin 容器和手机/电视播放器都要能访问它。
+- 默认使用同 compose 的 jellyfin（共享 `./data` 挂载到 `/media/anif`，Anifin 自动初始化并接管）；已有外部 jellyfin 时可删掉 `jellyfin` 服务，把 `ANIFIN_JELLYFIN_HINT` 指向外部地址，并把 `./data` 挂载到外部 jellyfin 的 `/media/anif`。
+- 不使用 Jellyfin 也可以只用 `anifin` 服务（移除 `CHASEANIME_JELLYFIN_HINT` 和 `depends_on`），前端、搜索、下载和视频流代理仍可用。
+- 独立模式不使用 OverlayFS，元数据直接存于 `./data/builtin_meta`；元数据自动更新走本地模式（`ANIFIN_META_SYNC_MODE=git` 可切回 Git 增量，但需自行维护覆盖层）。
 
 ## 排查
 

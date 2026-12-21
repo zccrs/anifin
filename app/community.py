@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+import meta_layout as ML
 
 REPO = "zccrs/anifin-meta"
 DEFAULT_CLIENT_ID = "Ov23ligiHWoSmFLOEnuh"
@@ -601,7 +602,7 @@ def _local_issue_context(work_id, target, meta_dir):
         import library as _lib
     except Exception:
         return "", []
-    meta_dir = meta_dir or "/data/user_meta"
+    meta_dir = meta_dir or ML.DEFAULT_USER_ROOT
     try:
         work = _lib.get(meta_dir, str(work_id)) or _lib.catalog_entry(str(work_id))
     except Exception:

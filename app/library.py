@@ -16,6 +16,12 @@ def invalidate():
     with _LOCK:
         _GENERATION += 1
         _CACHE.update(ts=0, data=None, stale=True)
+        # 元数据目录/内置 catalog 被更新或删除后，重新读取目录文件
+        try:
+            _CATALOG["data"] = None
+            _CAT_IDX["data"] = None
+        except NameError:
+            pass
         try:
             os.unlink(_cache_file(""))
         except OSError:
@@ -25,6 +31,25 @@ CACHE_NAME = ".chaseanime_library_cache.json"
 
 def _x(txt):
     return (txt or "").strip()
+
+
+def read_cast(root):
+    """读取作品目录里缓存好的 cast.json（含演员头像，无需联网重新查询）。"""
+    fp = os.path.join(str(root or ""), "cast.json")
+    if not os.path.isfile(fp):
+        return []
+    try:
+        with open(fp, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        arr = data.get("actors") if isinstance(data, dict) else data
+        out = []
+        for a in arr or []:
+            if isinstance(a, dict) and a.get("name"):
+                out.append({"name": a.get("name"), "role": a.get("role") or "",
+                            "image": a.get("image") or ""})
+        return out
+    except Exception:
+        return []
 
 
 def _parse_nfo(path):
@@ -317,6 +342,7 @@ def _scan_work(root, rel, episode_detail=False):
         if os.path.exists(p):
             nfo = _parse_nfo(p)
             break
+    local_cast = read_cast(root)
 
     seasons = []
     eps_total = 0
@@ -415,7 +441,7 @@ def _scan_work(root, rel, episode_detail=False):
         "tmdb": nfo.get("tmdbid") or tmdb, "imdb": nfo.get("imdb_id", ""),
         "rating": nfo.get("rating", ""), "plot": nfo.get("plot") or nfo.get("outline") or "",
         "genres": nfo.get("genres", []), "studios": nfo.get("studios", [])[:4],
-        "actors": nfo.get("actors", [])[:20],
+        "actors": (local_cast or nfo.get("actors", []))[:20],
         "seasons": seasons, "episodes": eps_total,
         "groups": sorted(groups)[:8], "quality": sorted(quals)[:3],
         "updated": latest,
@@ -552,6 +578,10 @@ def scan(meta_dir, force=False):
 
 def _work_root(meta_dir, work):
     rel = work.get("path") or ""
+    # 用户库（追番/收藏）优先：详情页能读到真实下载 strm 的 file 标记
+    p_user = os.path.join("/data/user-library", rel)
+    if rel and os.path.isdir(p_user):
+        return p_user
     p = os.path.join(meta_dir, rel)
     if os.path.isdir(p):
         return p
@@ -578,7 +608,7 @@ def get(meta_dir, wid):
 
 
 # ---------------- 内置目录（应用自带的番剧元数据） ----------------
-_CATALOG = {"data": None}
+_CATALOG = {"data": None, "key": None}
 _CAT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "catalog.json.gz")
 IMAGE_BUILTIN_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "builtin_meta")
 
@@ -593,17 +623,31 @@ def builtin_dir():
 BUILTIN_DIR = IMAGE_BUILTIN_DIR
 
 
+def _catalog_file():
+    """优先读取 OverlayFS 合并视图里的 catalog（包含官方 Git 增量层），再退回内置目录。"""
+    for p in (os.path.join(ML.META_ROOT, "catalog.json.gz"),
+              os.path.join(builtin_dir(), "catalog.json.gz"), _CAT_FILE):
+        if os.path.isfile(p):
+            return p
+    return _CAT_FILE
+
+
 def catalog():
-    """应用内置番剧目录（来自安装包解压到 /data/meta/builtin 的数据）。"""
-    if _CATALOG["data"] is None:
-        path = os.path.join(builtin_dir(), "catalog.json.gz")
-        if not os.path.exists(path):
-            path = _CAT_FILE
+    """应用番剧目录：Git 增量更新后 catalog 文件变化时自动重新加载。"""
+    path = _catalog_file()
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (path, 0, 0)
+    if _CATALOG["data"] is None or _CATALOG.get("key") != key:
         try:
             with gzip.open(path, "rb") as fh:
                 _CATALOG["data"] = json.loads(fh.read()).get("works") or []
         except Exception:
             _CATALOG["data"] = []
+        _CATALOG["key"] = key
+        _CAT_IDX["data"] = None
     return _CATALOG["data"]
 
 
@@ -691,21 +735,23 @@ def _enrich_work(w):
 def merged(meta_dir, force=False):
     """本地扫描结果（user meta + /data/meta）+ 内置目录（本地没有的用目录补上）"""
     works, scanning = ensure(meta_dir, force=force)
+    try:
+        import config as _C
+        _ignored = set(str(x) for x in (_C.load().get("ignored_builtin") or []))
+    except Exception:
+        _ignored = set()
     out = []
     ids = set()
     paths = set()
     for w in works:
+        if str(w.get("id")) in _ignored:
+            continue
         w = _enrich_work(dict(w))
         w["local"] = True
         ids.add(w["id"])
         if w.get("path"):
             paths.add(os.path.normpath(w["path"]))
         out.append(w)
-    try:
-        import config as _C
-        _ignored = set(_C.load().get("ignored_builtin") or [])
-    except Exception:
-        _ignored = set()
     for c in catalog():
         if c.get("id") in ids or c.get("id") in _ignored:
             continue

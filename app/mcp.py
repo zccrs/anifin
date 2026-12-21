@@ -15,6 +15,7 @@ import library
 import notify
 import seasons
 import video_store
+import meta_layout as ML
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _PLOT_ZH = {"mt": 0, "map": {}}
@@ -26,7 +27,7 @@ def _log(msg):
 
 
 def _meta():
-    return C.load().get("meta_dir") or "/data/user_meta"
+    return C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT
 
 
 def _plot_zh():
@@ -168,7 +169,7 @@ def t_follow_start(a):
     if not wid:
         return {"ok": False, "error": "缺 id"}
     import follow_ops
-    result = follow_ops.start_follow(cfg.get("meta_dir") or "/data/user_meta", wid,
+    result = follow_ops.start_follow(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid,
                                     title=a.get("name") or "", follow_existing=f)
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error") or "追番失败"}
@@ -548,18 +549,7 @@ def _connection_gate(rpc, key=None):
         akey = str(a.get("key") or "")
         key = str(key or "")
         if akey and key != akey:
-            # 记录无效 key 尝试：让设置页知道连接已经不成立，而不是一直显示已连接
-            try:
-                cfg2 = C.load()
-                a2 = dict(cfg2.get("assistant") or {})
-                c2 = dict(a2.get("connection") or {})
-                c2["connected"] = False
-                c2["offline_reason"] = "key_invalid"
-                c2["last_bad_key_at"] = int(time.time())
-                a2["connection"] = c2
-                C.patch({"assistant": a2})
-            except Exception:
-                pass
+            # 错误/缺失 key 的探测只拒绝本次请求，不能把已经有效的连接状态改成失效
             return "Anifin 连接 key 无效或已失效，请让用户重新复制并发送新的 Anifin 连接说明。"
         if conn.get("disconnected") and (not akey or key != akey):
             return "用户已在 Anifin 中断开小龙猫连接。请告知用户重新发送新的 Anifin 连接说明（含新 key）后再继续操作。"

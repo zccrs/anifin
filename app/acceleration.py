@@ -137,7 +137,7 @@ def attempt(cfg, task, result, now=None):
                     raise ValueError("网盘未接受任务")
                 state.update(active=mid, cid=cid, folder=folder, last=now, percent=0,
                              cloud_hash=r.get("info_hash") or task.get("hash") or "")
-                task["accel_message"] = label + " 离线下载中"
+                task["accel_message"] = label + " 离线下载中（云端临时目录：" + folder + "）"
                 return []
             rows = video_store.offline_rows(client)
             row = next((r for r in rows if
@@ -157,8 +157,17 @@ def attempt(cfg, task, result, now=None):
                 return []
             videos = [_fetch(cookies, item, task["destination"], task["downloader_id"],
                              task if len(items) == 1 else None) for item in items]
+            cleaned = False
+            try:
+                cid = str(state.get("cid") or "")
+                if cid.isdigit() and cid != "0":
+                    client.fs_delete(cid)
+                    cleaned = True
+            except Exception as exc:
+                task["accel_cleanup_error"] = str(exc)[:120]
             task["retrieved"] = videos
-            task["accel_message"] = label + " 已取回，云端临时目录 " + state["folder"]
+            task["accel_message"] = (label + " 已取回本地，云端临时目录 " + state["folder"] +
+                                     (" 已清理" if cleaned else " 需手动清理"))
             try:
                 drive.call(drive.ticket(task["destination"]["uid"]), "control_download_tasks",
                            ids=[task["downloader_id"]], action="pause")

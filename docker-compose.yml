@@ -1,0 +1,54 @@
+# Anifin 独立部署（非懒猫 / 普通 Docker 主机）
+# 用法：
+#   git submodule update --init --depth 1 builtin_meta
+#   cp .env.example .env   # 把 ANIFIN_PUBLIC_BASE 改成播放器可访问的地址
+#   docker compose up -d --build
+#
+# 说明：
+# - anifin：Web/API/下载/元数据；数据全部持久化在 ./data
+# - jellyfin：可选的内嵌式媒体服务，和 anifin 共享 ./data（容器内挂载为 /media/anif）
+# - ANIFIN_PUBLIC_BASE 必须改成局域网 IP 或域名（例如 http://192.168.1.10:8787），
+#   不要用 localhost：jellyfin 容器和手机播放器都要通过它能访问到 anifin。
+services:
+  anifin:
+    build:
+      context: .
+      target: final
+    image: anifin:local
+    container_name: anifin
+    restart: unless-stopped
+    ports:
+      - "${ANIFIN_PORT:-8787}:8787"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      CHASEANIME_PORT: "8787"
+      CHASEANIME_CFG: /data/config.json
+      # 独立模式：不依赖懒猫 OverlayFS，内置元数据直接使用 /data 可写目录
+      ANIFIN_STANDALONE: "1"
+      ANIFIN_META_ROOT: /data/builtin_meta
+      ANIFIN_BUILTIN_ROOT: /data/builtin_meta
+      ANIFIN_META_LOCAL_ROOT: /data/builtin_meta
+      # 播放器 / 媒体服务访问本应用的地址（务必修改，不能用 localhost）
+      ANIFIN_PUBLIC_BASE: "${ANIFIN_PUBLIC_BASE:-http://localhost:8787}"
+      # 同 compose 内的 jellyfin 服务；如使用外部 jellyfin 可改成 http://宿主机:8096
+      CHASEANIME_JELLYFIN_HINT: "${ANIFIN_JELLYFIN_HINT:-http://jellyfin:8096}"
+      ANIFIN_INTERNAL_BASE: "http://127.0.0.1:8787"
+    volumes:
+      - ./data:/data
+      # 如使用本地下载/本地媒体目录，把它挂进容器后在设置页填写容器内路径，例如：
+      # - ./media:/media
+    depends_on:
+      - jellyfin
+
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: anifin-jellyfin
+    restart: unless-stopped
+    ports:
+      - "${JELLYFIN_PORT:-8096}:8096"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ./data:/media/anif
+      - ./jellyfin/config:/config
+      - ./jellyfin/cache:/cache

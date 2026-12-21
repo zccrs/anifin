@@ -18,11 +18,15 @@
   --text-3: #6e6e73;      /* 语义次级文字色（light 4.5:1+） */
   --heat: #ff9f0a;        /* 暖橙（评分等热信息） */
 }
+html { background: var(--ground); }
+html[data-theme="light"] { color-scheme: light; }
 html[data-theme="dark"] {
   --ground: #07090d;
   --surface: #151a28;
   --text-3: #8b95ab;
   --hairline: rgba(255, 255, 255, 0.09);
+  color-scheme: dark;
+  background: #07090d;
 }
 
 html, body, #root { height: 100%; }

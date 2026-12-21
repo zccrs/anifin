@@ -151,7 +151,62 @@ def create_user(url, token, name, password=""):
         return {"ok": False, "error": "用户名不能为空"}
     c, d = _req(base + "/Users/New", token, method="POST",
                 body={"Name": name.strip(), "Password": password or ""})
-    return {"ok": True, "user": {"id": (d or {}).get("Id"), "name": (d or {}).get("Name")}}
+    uid = (d or {}).get("Id")
+    # 新用户默认也关闭服务端音视频转码，只直出视频流由客户端处理。
+    if uid:
+        try:
+            pol = dict((d or {}).get("Policy") or {})
+            if any(pol.get(k) != v for k, v in NO_TRANSCODE_POLICY.items()):
+                pol.update(NO_TRANSCODE_POLICY)
+                _req(base + f"/Users/{uid}/Policy", token, method="POST", body=pol)
+        except Exception:                           # noqa: BLE001
+            pass
+    return {"ok": True, "user": {"id": uid, "name": (d or {}).get("Name")}}
+
+
+# 与自建 Jellyfin 一致：服务端不做音视频转码，只直出/remux 原始流，让客户端自行解码。
+NO_TRANSCODE_POLICY = {
+    "EnableVideoPlaybackTranscoding": False,
+    "EnableAudioPlaybackTranscoding": False,
+    "ForceRemoteSourceTranscoding": False,
+}
+
+
+def disable_transcoding(url, token):
+    """把内嵌 Jellyfin 所有用户的视频/音频转码关闭，并回读确认。"""
+    base = url.rstrip("/")
+    c, users = _req(base + "/Users", token)
+    if c != 200 or not isinstance(users, list):
+        return {"ok": False, "error": "列出用户失败", "changed": []}
+    changed, failed = [], []
+    for u in users:
+        uid = u.get("Id")
+        if not uid:
+            continue
+        pol = dict(u.get("Policy") or {})
+        if all(pol.get(k) == v for k, v in NO_TRANSCODE_POLICY.items()):
+            continue
+        pol.update(NO_TRANSCODE_POLICY)
+        try:
+            rc, _ = _req(base + f"/Users/{uid}/Policy", token, method="POST", body=pol)
+            if rc in (200, 204):
+                changed.append(u.get("Name") or uid)
+            else:
+                failed.append(u.get("Name") or uid)
+        except Exception:                           # noqa: BLE001
+            failed.append(u.get("Name") or uid)
+    remaining = []
+    try:
+        _, after = _req(base + "/Users", token)
+        for u in (after or []) if isinstance(after, list) else []:
+            pol = u.get("Policy") or {}
+            if any(pol.get(k) != v for k, v in NO_TRANSCODE_POLICY.items()):
+                remaining.append(u.get("Name") or u.get("Id"))
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": "回读失败 " + str(e)[:80],
+                "changed": changed, "failed": failed}
+    return {"ok": not failed and not remaining, "changed": changed,
+            "failed": failed, "remaining": remaining, "users": len(users)}
 
 
 def delete_user(url, token, user_id):
@@ -345,7 +400,8 @@ def ensure_admin(url, token, admin_name="anifin", new_password=""):
         try:
             pol = dict(u.get("Policy") or {})
             pol.update({"IsAdministrator": True, "EnableAllFolders": True,
-                        "EnableRemoteAccess": True, "EnableContentDownloading": True})
+                        "EnableRemoteAccess": True, "EnableContentDownloading": True,
+                        **NO_TRANSCODE_POLICY})
             _req(base + f"/Users/{uid}/Policy", token, method="POST", body=pol)
             # 确保用户能看到所有媒体库（EnabledFolders 空 = 全部）
         except Exception as e:

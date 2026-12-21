@@ -3,38 +3,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 export function CorrectionTarget({ children, label, onCorrect, className = '' }: {
   children: ReactNode, label: string, onCorrect: () => void, className?: string
 }) {
-  const [menu, setMenu] = useState(false)
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const origin = useRef<[number, number] | null>(null)
-  const held = useRef(false)
-  const cancel = () => { if (timer.current) clearTimeout(timer.current); timer.current = null; origin.current = null }
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
-  return <div className={'group/correction relative ' + className}
-    onPointerDown={e => {
-      if (e.pointerType === 'mouse' || (e.target as HTMLElement).closest('button[data-correction]')) return
-      held.current = false; origin.current = [e.clientX, e.clientY]
-      timer.current = setTimeout(() => { held.current = true; setMenu(true) }, 550)
-    }}
-    onPointerMove={e => {
-      if (origin.current && Math.hypot(e.clientX - origin.current[0], e.clientY - origin.current[1]) > 12) cancel()
-    }}
-    onPointerUp={cancel} onPointerCancel={cancel} onPointerLeave={cancel}
-    onClickCapture={e => {
-      if (held.current) {
-        held.current = false
-        if ((e.target as HTMLElement).closest('[data-correction]')) return
-        e.preventDefault(); e.stopPropagation()
-      }
-    }}
-    onContextMenu={e => { e.preventDefault(); if (origin.current) held.current = true; cancel(); setMenu(true) }}
-    onKeyDown={e => { if (e.key === 'Escape') setMenu(false) }}>
+  return <div className={'group/correction relative ' + className}>
     {children}
-    {menu && <button data-correction className="fixed inset-0 z-[89] cursor-default" aria-label="关闭纠错菜单"
-      onClick={() => { held.current = false; setMenu(false) }} />}
-    <button data-correction title={'纠错 · ' + label} aria-label={'纠错 · ' + label}
-      className={'absolute right-1 top-1 z-[90] rounded-lg bg-[var(--accent)] px-2 py-1 text-xs text-white shadow transition-opacity ' +
-        (menu ? 'opacity-100' : 'opacity-0 group-hover/correction:opacity-100 focus:opacity-100')}
-      onClick={() => { held.current = false; setMenu(false); onCorrect() }}>{menu ? '纠错 · ' + label : '纠错'}</button>
+    <button type="button" data-correction title={'纠错 · ' + label} aria-label={'纠错 · ' + label}
+      className="absolute right-1 top-1 text-xs underline underline-offset-2 opacity-70 hover:opacity-100"
+      onClick={onCorrect}>纠错</button>
   </div>
 }
 

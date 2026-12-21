@@ -14,11 +14,26 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36 115Browser/27.0.0.1")
 
 
-def _get(url, retries=3, timeout=None):
+QR_UA = "115-netdisk-skill/1.0"
+
+
+def _qr_ua(app):
+    """115 会按请求 UA 识别扫码设备。
+
+    本地技能 115-netdisk 已实测：token/二维码/status/换 cookie 全部用同一个
+    自定义 UA（不是 115Browser Windows，也不是带 Mac OS X 的 iPhone UA），
+    再配合 URL 里的 app 才是正确的设备类型；否则会显示
+    「115浏览器Windows版」/「网页端」/「Mac网页端」。
+    """
+    return QR_UA
+
+
+def _get(url, retries=3, timeout=None, ua=None):
     last = None
+    headers = {"User-Agent": ua or UA, "Referer": "https://115.com/"}
     for i in range(retries):
         try:
-            rq = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": "https://115.com/"})
+            rq = urllib.request.Request(url, headers=headers)
             return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("network_seconds")).read()
         except Exception as e:                      # noqa: BLE001
             last = e
@@ -26,48 +41,108 @@ def _get(url, retries=3, timeout=None):
     raise last
 
 
-def _post_form(url, data, timeout=None):
+def _post_form(url, data, timeout=None, ua=None):
     body = urllib.parse.urlencode(data).encode()
     rq = urllib.request.Request(url, data=body, headers={
-        "User-Agent": UA, "Referer": "https://115.com/",
+        "User-Agent": ua or UA, "Referer": "https://115.com/",
         "Content-Type": "application/x-www-form-urlencoded"})
     return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("network_seconds")).read()
 
 
-def qr_start(app="web"):
-    """申请二维码，返回 uid/time/sign 与 PNG(base64)。app 为设备端：web/android/ios/tv/..."""
+def qr_start(app="web", legacy=False):
+    """申请二维码，返回 uid/time/sign 与 PNG(base64)。
+
+    参考 OpenList/Gist 的流程：
+    - 获取二维码 token 固定走网页端 `api/1.0/web/1.0/token/`
+    - 二维码图片固定走 `api/1.0/mac/1.0/qrcode`
+    - 用户扫码确认后，才按界面所选客户端 `app` 调 login/qrcode 交换 Cookie
+
+    legacy=True 保留按所选 app 取 token/二维码图片的旧流程，供对照测试。
+    """
     if app not in APPS:
         raise ValueError("不支持的 115 登录客户端")
-    # QR token/identity must use the selected client app; using web here makes
-    # every QR code show 「115 浏览器 Windows 版」 regardless of the chosen device.
-    d = json.loads(_get(QR_TOKEN.format(app=app)).decode())
+    ua = _qr_ua(app)
+    token_app = app if legacy else "web"
+    image_app = app if legacy else "mac"
+    d = json.loads(_get(QR_TOKEN.format(app=token_app), ua=ua).decode())
     data = d.get("data") or {}
     if not all(data.get(k) for k in ("uid", "time", "sign")):
         raise ValueError("115 未返回有效二维码信息")
     uid, ts, sign = str(data.get("uid")), str(data.get("time")), str(data.get("sign"))
-    png = _get(QR_IMAGE.format(app=app, uid=uid), timeout=timing.seconds("cloud_seconds"))
-    return {"uid": uid, "time": ts, "sign": sign, "app": app,
+    png = _get(QR_IMAGE.format(app=image_app, uid=uid), timeout=timing.seconds("cloud_seconds"), ua=ua)
+    return {"uid": uid, "time": ts, "sign": sign, "app": app, "legacy": bool(legacy),
             "qr_png": "data:image/png;base64," + base64.b64encode(png).decode()}
 
 
-def qr_poll(uid, ts, sign, app="web"):
-    """返回 {state:0待扫/1已扫待确认/2成功, cookies?}"""
+# ssoent（Cookie UID 中间段）到客户端标识的映射，来自 p115client.const
+SSOENT_APPS = {
+    "A1": "web", "D1": "ios", "D2": "bios", "D3": "115ios",
+    "F1": "android", "F2": "bandroid", "F3": "115android",
+    "H1": "ipad", "H2": "bipad", "H3": "115ipad",
+    "I1": "tv", "I2": "apple_tv",
+    "M1": "qandroid", "N1": "qios", "O1": "qipad",
+    "P1": "os_windows", "P2": "os_mac", "P3": "os_linux",
+    "R1": "wechatmini", "R2": "alipaymini", "S1": "harmony",
+}
+APP_SSOENT = {
+    "web": "A1", "desktop": "A1", "ios": "D1", "bios": "D2", "115ios": "D3",
+    "android": "F1", "bandroid": "F2", "115android": "F3",
+    "ipad": "H1", "bipad": "H2", "115ipad": "H3", "tv": "I1", "apple_tv": "I2",
+    "qandroid": "M1", "qios": "N1", "qipad": "O1",
+    "os_windows": "P1", "os_mac": "P2", "os_linux": "P3",
+    "wechatmini": "R1", "alipaymini": "R2", "harmony": "S1",
+}
+APP_LABELS = {
+    "web": "115生活_网页端", "desktop": "115浏览器",
+    "ios": "115生活_苹果端", "115ios": "115_苹果端",
+    "android": "115生活_安卓端", "115android": "115_安卓端",
+    "ipad": "115生活_苹果平板端", "115ipad": "115_苹果平板端",
+    "tv": "115生活_安卓电视端", "apple_tv": "115生活_苹果电视端",
+    "qandroid": "115管理_安卓端", "qios": "115管理_苹果端", "qipad": "115管理_苹果平板端",
+    "os_windows": "115生活_Windows端", "os_mac": "115生活_macOS端", "os_linux": "115生活_Linux端",
+    "wechatmini": "115生活_微信小程序端", "alipaymini": "115生活_支付宝小程序",
+    "harmony": "115_鸿蒙端",
+}
+
+
+def client_from_cookies(cookies):
+    """解析 Cookie 中 UID 的 ssoent 段，返回实际登录客户端类型。"""
+    m = re.search(r"(?:^|;\s*)UID=([^;]+)", str(cookies or ""))
+    ssoent = ""
+    if m:
+        parts = m.group(1).split("_")
+        if len(parts) >= 2:
+            ssoent = parts[1].strip()
+    app = SSOENT_APPS.get(ssoent, "")
+    label = APP_LABELS.get(app) or (("未知客户端(%s)" % ssoent) if ssoent else "未知客户端")
+    return {"ssoent": ssoent, "app": app, "label": label}
+
+
+def qr_poll(uid, ts, sign, app="web", legacy=False):
+    """返回 {state:0待扫/1已扫待确认/2成功/-1结束, cookies?, client?}"""
     if app not in APPS:
         raise ValueError("不支持的 115 登录客户端")
+    ua = _qr_ua(app)
     # 115 的 /get/status/ 是长轮询（服务端 hold ~30s），超时必须给足
-    d = json.loads(_get(QR_STATUS.format(uid=uid, time=ts, sign=sign), retries=2, timeout=timing.seconds("qr_poll_seconds")).decode())
+    d = json.loads(_get(QR_STATUS.format(uid=uid, time=ts, sign=sign), retries=2,
+                        timeout=timing.seconds("qr_poll_seconds"), ua=ua).decode())
     code = d.get("code", 0)
     data = d.get("data") or {}
     if code in (40199002,):
         return {"state": -1, "msg": "二维码已过期，请刷新"}
+    if code:
+        return {"state": -1, "msg": str(d.get("message") or ("二维码状态异常 code=%s" % code))}
     if not data:
         return {"state": 0}
     status = data.get("status")
+    if status in (-1, "-1"):
+        return {"state": -1, "msg": "二维码已过期，请刷新"}
+    if status in (-2, "-2"):
+        return {"state": -1, "msg": "二维码已取消，请刷新"}
     if status == 2:
-        # The status response may contain a web cookie. Always exchange
-        # the confirmed UID using the selected device to bind the right type.
+        # 确认后严格按用户所选客户端交换 Cookie（登录端由所选 app 绑定）。
         try:
-            raw2 = _post_form(QR_LOGIN.format(app=app), {"app": app, "account": uid})
+            raw2 = _post_form(QR_LOGIN.format(app=app), {"app": app, "account": uid}, ua=ua)
             r2 = json.loads(raw2.decode())
             cookie = ((r2.get("data") or {}).get("cookie")) or {}
         except Exception as e:                  # noqa: BLE001
@@ -75,10 +150,17 @@ def qr_poll(uid, ts, sign, app="web"):
         pairs = [f"{k}={cookie[k]}" for k in ("UID", "CID", "SEID", "KID") if cookie.get(k)]
         if not pairs:
             return {"state": 0, "msg": "已确认但没拿到 cookie，请重试"}
-        return {"state": 2, "cookies": "; ".join(pairs)}
+        cookiestr = "; ".join(pairs)
+        client = client_from_cookies(cookiestr)
+        expected = SSOENT_APPS.get(APP_SSOENT.get(app, ""), "")
+        return {"state": 2, "cookies": cookiestr, "client": client,
+                "requested_app": app,
+                "matched": bool(client.get("app") and client.get("app") == expected)}
     if status == 1:
         return {"state": 1}
-    return {"state": 0}
+    if status in (0, "0"):
+        return {"state": 0}
+    return {"state": -1, "msg": "二维码状态异常：%s" % str(status)}
 
 
 def account_id(cookies):
@@ -128,11 +210,26 @@ def download_url(cookies: str, fid: str, ua: str = DL_UA) -> str:
 
 
 def list_dir(cookies: str, cid: str = "0"):
-    c = client(cookies)
+    """列出目录；115 突发限流返回 405 时退避重试，避免任务卡在完成阶段。"""
     out, off = [], 0
     while True:
-        r = c.fs_files({"cid": str(cid), "limit": 1150, "offset": off, "show_dir": 1})
-        data = r.get("data") or []
+        last_err = None
+        r = None
+        for attempt in range(5):
+            try:
+                c = client(cookies)
+                r = c.fs_files({"cid": str(cid), "limit": 1150, "offset": off, "show_dir": 1})
+                last_err = None
+                break
+            except Exception as exc:          # noqa: BLE001
+                last_err = exc
+                msg = str(exc)
+                if "405" not in msg and "429" not in msg and "Method Not Allowed" not in msg:
+                    raise
+                time.sleep(1.2 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
+        data = (r or {}).get("data") or []
         out += data
         if len(data) < 1150:
             break

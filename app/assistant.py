@@ -184,9 +184,10 @@ def report_client_status(body, now=None):
         if client:
             conn["client"] = client
     elif mapped == "key_invalid":
-        conn["connected"] = False
-        conn["offline_reason"] = "key_invalid"
+        # 客户端可能只是探测时漏带 key；保留服务端有效连接状态，不据此误报失效
         conn["client_key_invalid_at"] = now
+        if conn.get("offline_reason") == "key_invalid":
+            conn["offline_reason"] = ""
     elif mapped == "disconnected":
         conn["connected"] = False
         conn["offline_reason"] = "client_disconnected"
@@ -206,7 +207,7 @@ def ping_client(body=None, now=None):
     now = int(now if now is not None else time.time())
     a = dict(cfg.get("assistant") or {})
     ep = str(a.get("endpoint") or "").strip()
-    pub = str(cfg.get("public_base") or "https://anifin.zccrs.heiyu.space").rstrip("/")
+    pub = C.public_base(cfg)
     ping_id = "ping_" + str(now) + "_" + uuid.uuid4().hex[:6]
     sent, err = False, ""
     payload = {

@@ -101,11 +101,12 @@ class FollowTests(unittest.TestCase):
 
     def test_jellyfin_event_registers_only_meta(self):
         cfg = {"jellyfin": {"url": "url", "api_key": "key"}, "meta_dir": "/unused", "follow": []}
-        item = {"Path": "/media/anif/meta/动漫/季度/作品", "Type": "Series"}
+        item = {"Path": "/media/anif/meta-view/动漫/季度/作品", "Type": "Series"}
         with patch.object(F.C, "load", return_value=cfg), \
              patch.object(F.jelly, "_req", return_value=(200, item)), \
              patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
              patch.object(F.os.path, "isdir", return_value=False), \
+             patch.object(F, "_work_has_placeholder", return_value=True), \
              patch.object(F, "copy_meta_to_user", return_value={"ok": True}) as start, \
              patch.object(F.threading, "Thread") as thread, \
              patch.object(F.C, "patch") as save:
@@ -114,6 +115,24 @@ class FollowTests(unittest.TestCase):
             save.assert_called_once()
             self.assertEqual(save.call_args.args[0]["jf_follow_pending"][0]["user"], "uid")
             thread.return_value.start.assert_called_once()
+
+    def test_jellyfin_favorite_without_placeholder_is_only_marker(self):
+        cfg = {"jellyfin": {"url": "url", "api_key": "key"}, "meta_dir": "/unused", "follow": []}
+        item = {"Path": "/media/anif/meta-view/动漫/季度/作品", "Type": "Series"}
+        with patch.object(F.C, "load", return_value=cfg), \
+             patch.object(F.jelly, "_req", return_value=(200, item)), \
+             patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
+             patch.object(F, "_work_has_placeholder", return_value=False), \
+             patch.object(F.C, "patch") as save:
+            result = F.follow_from_jellyfin("item", "uid")
+        self.assertTrue(result.get("ignored"))
+        self.assertEqual(result.get("reason"), "no_placeholder")
+        save.assert_not_called()
+
+    def test_jf_rel_path_supports_meta_view_and_legacy(self):
+        self.assertEqual(F._jf_rel_path("/media/anif/meta-view/动漫/季度/作品"), "动漫/季度/作品")
+        self.assertEqual(F._jf_rel_path("/media/anif/meta/动漫/季度/作品"), "动漫/季度/作品")
+        self.assertEqual(F._jf_rel_path("/media/anif/user_meta/动漫/季度/作品"), "动漫/季度/作品")
 
 
 if __name__ == "__main__":

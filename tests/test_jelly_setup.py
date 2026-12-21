@@ -56,6 +56,60 @@ class WizardTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("回读", result["error"])
 
+    def test_disable_transcoding_for_all_users(self):
+        before = [{"Id": "a", "Name": "admin", "Policy": {
+                     "EnableVideoPlaybackTranscoding": True,
+                     "EnableAudioPlaybackTranscoding": True,
+                     "ForceRemoteSourceTranscoding": True,
+                     "EnableAllFolders": True}},
+                  {"Id": "b", "Name": "viewer", "Policy": {
+                     "EnableVideoPlaybackTranscoding": False,
+                     "EnableAudioPlaybackTranscoding": False,
+                     "ForceRemoteSourceTranscoding": False}}]
+        after = [{"Id": "a", "Name": "admin", "Policy": dict(
+                     before[0]["Policy"], EnableVideoPlaybackTranscoding=False,
+                     EnableAudioPlaybackTranscoding=False,
+                     ForceRemoteSourceTranscoding=False)}, before[1]]
+        calls = []
+
+        def req(url, token, method="GET", body=None):
+            calls.append((url, method, body))
+            if method == "POST":
+                return 204, ""
+            return (200, before) if len([c for c in calls if c[1] == "GET"]) == 1 else (200, after)
+
+        with patch.object(jelly, "_req", side_effect=req):
+            result = jelly.disable_transcoding("http://jf", "key")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["changed"], ["admin"])
+        post = next(c for c in calls if c[1] == "POST")
+        self.assertEqual(post[0], "http://jf/Users/a/Policy")
+        self.assertFalse(post[2]["EnableVideoPlaybackTranscoding"])
+        self.assertFalse(post[2]["EnableAudioPlaybackTranscoding"])
+        self.assertFalse(post[2]["ForceRemoteSourceTranscoding"])
+        self.assertTrue(post[2]["EnableAllFolders"])
+
+    def test_new_user_defaults_to_no_transcoding(self):
+        seen = []
+
+        def req(url, token, method="GET", body=None):
+            seen.append((url, method, body))
+            if url.endswith("/Users/New"):
+                return 200, {"Id": "u1", "Name": "viewer", "Policy": {
+                    "EnableVideoPlaybackTranscoding": True,
+                    "EnableAudioPlaybackTranscoding": True,
+                    "ForceRemoteSourceTranscoding": True}}
+            return 204, ""
+
+        with patch.object(jelly, "_req", side_effect=req):
+            result = jelly.create_user("http://jf", "key", "viewer", "pw")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["user"]["id"])
+        pol_call = next(c for c in seen if c[0].endswith("/Users/u1/Policy"))
+        self.assertFalse(pol_call[2]["EnableVideoPlaybackTranscoding"])
+        self.assertFalse(pol_call[2]["EnableAudioPlaybackTranscoding"])
+        self.assertFalse(pol_call[2]["ForceRemoteSourceTranscoding"])
+
     def test_policy_error_fails(self):
         responses = [(200, []), (200, {"Id": "id", "Name": "anifin"}), (204, b"")]
         with patch.object(jelly, "_req", side_effect=responses + [RuntimeError("policy failed")]):

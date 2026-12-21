@@ -330,7 +330,7 @@ def stats(works=None):
     if works is None:
         try:
             import library
-            works, _ = library.merged(C.load().get("meta_dir") or "/data/user_meta")
+            works, _ = library.merged(C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
         except Exception:
             works = []
     nw = ne = 0

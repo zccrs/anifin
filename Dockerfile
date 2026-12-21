@@ -71,3 +71,7 @@ COPY builtin_meta/动漫/2027年-春季番 /app/builtin_meta/动漫/2027年-春�
 
 # 默认目标：完整独立 Docker 镜像（含内置元数据）；LPK 用 --target lpk-code 只要小代码镜像
 FROM with-meta AS final
+# 独立部署时占位视频提示流/抽帧需要 ffmpeg；不放进 lpk-code 以免增大懒猫包
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg \
+    && rm -rf /var/lib/apt/lists/*

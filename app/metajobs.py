@@ -6,7 +6,8 @@ _lock = threading.Lock()
 _state = {"current": None, "history": []}
 
 KIND_LABEL = {"quarter_add": "新增季度库", "quarter_refresh": "刷新季度元数据",
-              "work_refresh": "刷新单部元数据", "batch_refresh": "批量刷新元数据"}
+              "work_refresh": "刷新单部元数据", "batch_refresh": "批量刷新元数据",
+              "meta_git": "Git 元数据更新"}
 
 
 def _load():
@@ -128,6 +129,19 @@ def finish(job_id, error=""):
         _state["current"] = j
         _state["history"] = ([j] + [x for x in (_state.get("history") or [])
                                      if x.get("id") != j.get("id")])[:20]
+        _save()
+
+
+def record(kind, title, done=0, total=0, ok=0, fail=0, skip=0, error="", started=None, ended=None):
+    """Append a completed background job (e.g. Git metadata update) to history."""
+    with _lock:
+        now = int(time.time())
+        job = {"id": int(time.time() * 1000), "kind": kind, "title": title, "running": False,
+               "total": int(total), "done": int(done), "ok": int(ok), "fail": int(fail), "skip": int(skip),
+               "current": "", "started": int(started or now), "ended": int(ended or now),
+               "error": error or "", "results": []}
+        _state["history"] = [job] + [x for x in (_state.get("history") or [])
+                                     if x.get("id") != job.get("id")][:19]
         _save()
 
 

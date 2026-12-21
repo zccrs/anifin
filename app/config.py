@@ -12,7 +12,7 @@ DEFAULTS = {
     # 统一元数据目录 = OverlayFS 合并视图（镜像只读层 + 官方Git增量层 + 用户可写层）
     "meta_dir": UNIFIED_META_ROOT,
     "meta_sync": {
-        "mode": "local",             # local=本机自检自刷新；git=从 Git 仓库增量拉取
+        "mode": "git",               # git=默认从 GitHub 仓库增量拉取；local=本机自检自刷新
         "enabled": True,
         "repo": "zccrs/anifin-meta",
         "branch": "master",
@@ -55,6 +55,7 @@ DEFAULTS = {
     "tasks": [],                        # 离线下载中/待收尾任务
     "history": [],                      # 下载历史（完成/失败）
     "engine": {"enabled": True, "interval_minutes": 120, "schedule_mode": "interval",
+               "follow_history_threshold": 30, "favorite_download_mode": "latest",
                "daily_time": "09:00", "timezone": "Asia/Shanghai", "last_daily": ""},
     "timing": dict(timing.DEFAULTS),
     "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": "", "channels": []},
@@ -79,7 +80,10 @@ def apply_auto_public(cfg):
     仅当为空或存的是旧的内部 *.lzcapp 地址时才覆盖（用户手动填的其它地址保留）"""
     dom = (os.environ.get("LAZYCAT_APP_DOMAIN") or "").strip()
     pb = (cfg.get("public_base") or "").strip()
-    if dom and (not pb or ".lzcapp" in pb):
+    envbase = str(os.environ.get("ANIFIN_PUBLIC_BASE") or "").strip().rstrip("/")
+    if envbase and not pb:
+        cfg["public_base"] = envbase
+    elif dom and (not pb or ".lzcapp" in pb):
         cfg["public_base"] = "https://" + dom
     return cfg
 
@@ -92,6 +96,45 @@ def apply_auto_jellyfin(cfg):
         if hint:
             jf["url"] = hint
     return cfg
+
+
+def public_base(cfg=None):
+    """Public base URL derived from config / platform env (never a hardcoded domain)."""
+    cfg = cfg if cfg is not None else load()
+    pb = str((cfg or {}).get("public_base") or "").strip().rstrip("/")
+    if pb:
+        return pb
+    envbase = str(os.environ.get("ANIFIN_PUBLIC_BASE") or "").strip().rstrip("/")
+    if envbase:
+        return envbase
+    dom = str(os.environ.get("LAZYCAT_APP_DOMAIN") or "").strip().strip("/")
+    if dom:
+        return dom.rstrip("/") if dom.startswith(("http://", "https://")) else "https://" + dom
+    return ""
+
+
+def stream_base(cfg=None):
+    """Base URL written into .strm files.
+
+    External metadata/API URLs use public_base; inside the bundled-JF container
+    we derive the platform service name from env (for JF server side probing)
+    instead of hardcoding a personal domain.  Never use loopback in .strm,
+    because .strm URLs are handed to playback clients too.
+    """
+    if not os.environ.get("CHASEANIME_JELLYFIN_HINT"):
+        return public_base(cfg)
+    svc = str(os.environ.get("LAZYCAT_APP_SERVICE_NAME") or "").strip()
+    app_id = str(os.environ.get("LAZYCAT_APP_ID") or "").strip()
+    if svc and app_id:
+        return f"http://{svc}.{app_id}.lzcapp:8787"
+    # Non-LazyCat (docker compose): embedded/external JF runs in another container,
+    # so never hand out loopback; use the configured public base.
+    return public_base(cfg)
+
+
+def internal_base():
+    """Base URL for app <-> embedded Jellyfin traffic inside the same container."""
+    return str(os.environ.get("ANIFIN_INTERNAL_BASE") or "http://127.0.0.1:8787").rstrip("/")
 
 
 def load():
@@ -113,6 +156,10 @@ def load():
         md = (cfg.get("meta_dir") or "").strip()
         if not md or md in ("/data/meta", "/data/user_meta"):
             cfg["meta_dir"] = UNIFIED_META_ROOT
+        if os.environ.get("ANIFIN_STANDALONE") == "1":
+            ms = cfg.setdefault("meta_sync", {})
+            if not str(os.environ.get("ANIFIN_META_SYNC_MODE") or "").strip():
+                ms["mode"] = "local"
         return apply_auto_public(apply_auto_jellyfin(cfg))
 
 

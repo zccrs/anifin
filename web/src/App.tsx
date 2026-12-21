@@ -13,8 +13,62 @@ import { GlassToaster, toast } from './components/liquid-glass/glass-toast'
 import { sweepPage } from './components/liquid-glass/glass-sweep'
 import { Checkbox } from './components/liquid-glass/controls/Checkbox'
 import { Switch } from './components/liquid-glass/controls/Switch'
+import { pinyin } from 'pinyin-pro'
 
 type Any = any
+
+const normSearch = (s: Any): string => String(s ?? '').normalize('NFKC').toLowerCase()
+  .replace(/[\s\u3000·・\-—_：:，,。.!！?？/\\'"“”‘’()（）\[\]【】]+/g, '')
+
+const editDistance = (a: string, b: string): number => {
+  const m = a.length, n = b.length
+  if (!m) return n
+  if (!n) return m
+  let prev = Array.from({ length: n + 1 }, (_, j) => j)
+  for (let i = 1; i <= m; i++) {
+    const cur = [i]
+    let rowMin = i
+    for (let j = 1; j <= n; j++) {
+      const v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+      cur.push(v)
+      if (v < rowMin) rowMin = v
+    }
+    if (rowMin > 3) return rowMin
+    prev = cur
+  }
+  return prev[n]
+}
+
+const approxIncludes = (hay: string, q: string): boolean => {
+  if (!hay || !q) return false
+  if (hay.includes(q)) return true
+  if (q.length < 2) return false
+  const maxDist = q.length >= 6 ? 2 : 1
+  for (let L = Math.max(1, q.length - maxDist); L <= q.length + maxDist; L++) {
+    if (L > hay.length) continue
+    for (let i = 0; i <= hay.length - L; i++) {
+      if (editDistance(q, hay.slice(i, i + L)) <= maxDist) return true
+    }
+  }
+  return false
+}
+
+const pinyinFull = (s: string): string => normSearch(pinyin(s, { toneType: 'none', type: 'array' }).join(''))
+const pinyinInitials = (s: string): string => normSearch(pinyin(s, { pattern: 'first', toneType: 'none', type: 'array' }).join(''))
+
+const textMatchScore = (text: Any, q: string): number => {
+  const h = normSearch(text)
+  if (!h) return 0
+  if (h === q) return 1000
+  if (h.startsWith(q)) return 800
+  if (h.includes(q)) return 650
+  if (approxIncludes(h, q)) return 480
+  try {
+    if (pinyinFull(text).includes(q)) return 700
+    if (pinyinInitials(text).includes(q)) return 600
+  } catch (e) {}
+  return 0
+}
 
 function showBanner(text: string) {
   try { window.dispatchEvent(new CustomEvent('anifin-banner', { detail: { text } })) } catch (e) {}
@@ -22,7 +76,7 @@ function showBanner(text: string) {
 
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
-  { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试' },
+  { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试 追番历史 阈值 集数' },
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
@@ -75,6 +129,7 @@ const I = {
   search: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>,
   bell: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>,
   theme: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a6.6 6.6 0 0 0 11 11z" /></svg>,
+  sort: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M8 20V4" /><path d="m5 7 3-3 3 3" /><path d="M16 4v16" /><path d="m13 17 3 3 3-3" /></svg>,
   refresh: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4" /><path d="M21 3v6h-6" /></svg>,
   jf: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M11.1 4.1a1.05 1.05 0 0 1 1.8 0l7.6 13.6a1.05 1.05 0 0 1-.9 1.56H4.4a1.05 1.05 0 0 1-.9-1.56z" /><path d="M12 11.1 14.1 15h-4.2z" fill="currentColor" stroke="none" /></svg>,
   home: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M3 10.5 12 3l9 7.5" /><path d="M5.5 9.2V20h13V9.2" /></svg>,
@@ -87,14 +142,20 @@ const I = {
   about: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><circle cx="12" cy="7.6" r=".6" fill="currentColor" /></svg>,
 }
 
+function pathQuarterOf(w: Any): string {
+  const m = /(\d{4})年-(冬季番|春季番|夏季番|秋季番)/.exec(String((w && w.path) || ''))
+  return m ? m[0] : ''
+}
 function quarterListOf(w: Any): string[] {
   const qs = Array.isArray(w && w.quarters) ? (w.quarters as Any[]).filter((x) => /^\d{4}年-(冬季番|春季番|夏季番|秋季番)$/.test(String(x || ''))) : []
+  const pq = pathQuarterOf(w)
+  if (pq && !qs.includes(pq)) qs.push(pq)
   if (qs.length) return qs.map(String)
-  const m = /(\d{4})年-(冬季番|春季番|夏季番|秋季番)/.exec((w && w.path) || '')
-  return m ? [m[1] + '年-' + m[2]] : []
+  return []
 }
 function quarterOf(w: Any): string {
-  return quarterListOf(w)[0] || ''
+  // 卡片/列表显示本季度，优先取作品所在目录的季度，避免长期连载作品落到早年的分集播出季度
+  return pathQuarterOf(w) || quarterListOf(w)[0] || ''
 }
 function inQuarter(w: Any, q: string): boolean {
   return quarterListOf(w).includes(q)
@@ -103,6 +164,17 @@ function quarterForDate(d: Date = new Date()): string {
   const y = d.getFullYear(), m = d.getMonth() + 1
   const season = m <= 3 ? '冬季番' : m <= 6 ? '春季番' : m <= 9 ? '夏季番' : '秋季番'
   return `${y}年-${season}`
+}
+const SEASON_MONTH_LABEL: Record<string, string> = { 冬季番: '一月', 春季番: '四月', 夏季番: '七月', 秋季番: '十月' }
+function shortQuarter(q: string): string {
+  const m = /^(\d{4})年-(冬季番|春季番|夏季番|秋季番)$/.exec(String(q || ''))
+  if (m) return m[1].slice(2) + '年' + (SEASON_MONTH_LABEL[m[2]] || m[2])
+  return String(q || '').replace('年-', '年 ')
+}
+function quarterLabel(q: string): string {
+  const m = /^(\d{4})年-(冬季番|春季番|夏季番|秋季番)$/.exec(String(q || ''))
+  if (m) return m[1] + '年' + (SEASON_MONTH_LABEL[m[2]] || m[2])
+  return String(q || '').replace('年-', '年 ')
 }
 function seasonForQuarter(w: Any, q: string | null): number | null {
   if (!w || !q) return null
@@ -192,11 +264,14 @@ const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => {
   const toggle = () => {
     if (open) { setOpen(false); return }
     const r = btnRef.current ? btnRef.current.getBoundingClientRect() : { left: 12, bottom: 60, top: 20, width: 200 }
-    const below = window.innerHeight - r.bottom - 12
+    const vh = (typeof window !== 'undefined' && window.visualViewport && window.visualViewport.height) || window.innerHeight
+    const needH = Math.min(300, Math.max(1, opts.length) * 40 + 12)
+    const below = vh - r.bottom - 12
     const above = r.top - 12
-    const up = below < 220 && above > below
-    const maxH = Math.max(120, Math.min(300, up ? above : below))
-    setPos({ left: Math.max(8, r.left), width: Math.max(140, Math.min(r.width, window.innerWidth - 16)), top: up ? (r.top - maxH - 4) : (r.bottom + 4), maxH })
+    // 只有下方真的放不下这次选项所需高度，且上方空间更大时才向上展开。
+    const up = below < needH && above > below
+    const maxH = Math.max(72, Math.min(300, up ? above : below))
+    setPos({ left: Math.max(8, Math.min(r.left, window.innerWidth - 152)), width: Math.max(140, Math.min(r.width, window.innerWidth - 16)), top: up ? Math.max(8, r.top - maxH - 4) : Math.min(vh - maxH - 8, r.bottom + 4), maxH })
     setOpen(true)
   }
   useEffect(() => {
@@ -291,6 +366,31 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
   </button>
 )
 
+const fmtHistTime = (ts: number) => {
+  if (!ts) return ''
+  const d = new Date(Number(ts) * 1000)
+  if (isNaN(d.getTime())) return ''
+  const p = (n: number) => String(n).padStart(2, '0')
+  return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+}
+
+const seasonSuffix = (seasons?: any[]) => {
+  const arr = Array.from(new Set((seasons || []).map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0))).sort((a, b) => a - b)
+  if (!arr.length) return ''
+  if (arr.length === 1) return ' 第' + arr[0] + '季'
+  return ' 第' + arr.join('/') + '季'
+}
+
+function initialTheme(): string {
+  try {
+    const attr = document.documentElement.getAttribute('data-theme')
+    if (attr === 'light' || attr === 'dark') return attr
+    const saved = localStorage.getItem('anifin_theme')
+    if (saved === 'light' || saved === 'dark') return saved
+  } catch (e) {}
+  return (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark'
+}
+
 export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !hasSeenOnboarding())
   const [cfg, setCfg] = useState<Any>(null)
@@ -311,9 +411,8 @@ export default function App() {
   const [page, setPage] = useState<string>('home')
   const [cur, setCur] = useState<Any>(null)
   const [communityWork, setCommunityWork] = useState<Any>(null)
-  const [castStatus, setCastStatus] = useState<{ id: string, state: string } | null>(null)
   const [follow, setFollow] = useState<Any[]>([])
-  const [theme, setTheme] = useState<string>(() => localStorage.getItem('anifin_theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'))
+  const [theme, setTheme] = useState<string>(() => initialTheme())
   const [notes, setNotes] = useState<Any[]>([])
   const [unread, setUnread] = useState(0)
   const [chOpen, setChOpen] = useState(false)
@@ -322,7 +421,6 @@ export default function App() {
   const [channelOptions, setChannelOptions] = useState<Any[]>([])
   const [channelLoading, setChannelLoading] = useState(false)
   const [channelError, setChannelError] = useState('')
-  const [histSel, setHistSel] = useState<string[]>([])
   const [dl, setDl] = useState<Any>({ tasks: [], history: [] })
   const [mounts, setMounts] = useState<Any[]>([])
   const [logs, setLogs] = useState<string[]>([])
@@ -363,6 +461,18 @@ export default function App() {
   const [noteOpen, setNoteOpen] = useState(false)
   const [newVer, setNewVer] = useState(false)
   const verRef = useRef<string>('')
+  const refreshVersion = () => {
+    try {
+      const t = localStorage.getItem('anifin_theme') || theme
+      document.documentElement.setAttribute('data-theme', t)
+      document.documentElement.style.colorScheme = t
+    } catch (e) {}
+    try {
+      const u = new URL(location.href)
+      u.searchParams.set('_v', String(Date.now()))
+      location.replace(u.toString())
+    } catch (e) { location.reload() }
+  }
 
   useEffect(() => {
     const apply = () => {
@@ -394,7 +504,12 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
-    localStorage.setItem('anifin_theme', theme)
+    document.documentElement.style.colorScheme = theme
+    try { localStorage.setItem('anifin_theme', theme) } catch (e) {}
+    try {
+      const bar = (window as Any).__anifinSetBar
+      if (typeof bar === 'function') bar(theme === 'dark' ? '#0a0c12' : '#f5f5f7')
+    } catch (e) {}
   }, [theme])
 
   const loadFollow = () => {
@@ -458,10 +573,28 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (page !== 'downloads' && page !== 'settings') return
-    loadMetaJob()
-    const t = setInterval(loadMetaJob, 2500)
-    return () => clearInterval(t)
+    const refresh = () => {
+      loadNotes()
+      if (page === 'downloads') {
+        api('/api/downloads').then((d: Any) => { if (d && d.ok) setDl(d) })
+        loadMetaJob()
+      } else if (page === 'settings') {
+        loadMetaJob()
+      } else if (page === 'home') {
+        loadLibrary()
+      } else if (page === 'follow') {
+        loadFollow()
+      }
+    }
+    let es: EventSource | null = null
+    try {
+      es = new EventSource('/api/events')
+      es.onopen = () => { if (!document.hidden) refresh() }
+      es.addEventListener('change', () => { if (!document.hidden) refresh() })
+    } catch (e) {}
+    const onVis = () => { if (!document.hidden) refresh() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { try { es?.close() } catch (e) {}; document.removeEventListener('visibilitychange', onVis) }
   }, [page])
 
   useEffect(() => {
@@ -474,13 +607,15 @@ export default function App() {
       if (s.state === 2) {
         clearInterval(t)
         const after = qr.after
+        const cl = s.client || {}
+        const actual = cl.label ? (' · 实际登录端：' + cl.label + (cl.ssoent ? '（' + cl.ssoent + '）' : '') + (s.matched === false ? '，与所选端不一致' : '')) : ''
         setQr((q: Any) => ({ ...(q || {}), open: false, poll: '' }))
-        showBanner(qr.okMsg || '登录成功')
+        showBanner((qr.okMsg || '登录成功') + actual)
         api('/api/state').then((st) => { if (st && st.ok) setCfg(st.config || {}) })
         if (qr.kind === 'bili') { loadLibrary(true); loadBili() }
         if (typeof after === 'function') after()
       }
-      if (s.state === -1) { clearInterval(t); setQr((q: Any) => ({ ...q, msg: '二维码已过期，请重新获取', poll: '' })) }
+      if (s.state === -1) { clearInterval(t); setQr((q: Any) => ({ ...q, msg: s.msg || '二维码已过期，请重新获取', poll: '' })) }
       if (s.msg && s.state === 0) setQr((q: Any) => ({ ...q, msg: s.msg }))
     }, 2500)
     return () => clearInterval(t)
@@ -500,10 +635,14 @@ export default function App() {
     return out
   }
   const quarters = useMemo(() => {
+    // 首页季度下拉以实际存在的季度目录为准；分集播出日期（连载多年的作品）不能制造出不存在的历史季度
+    const dirNames = (qList || []).map((x: Any) => String(x && x.name || '')).filter((x) => /^\d{4}年-(冬季番|春季番|夏季番|秋季番)$/.test(x))
+    if (dirNames.length) return Array.from(new Set(dirNames)).sort((a, b) => qkey(b) - qkey(a))
     const set = new Set<string>()
-    works.forEach((w) => { quarterListOf(w).forEach((q) => set.add(q)) })
+    works.forEach((w) => { quarterListOf(w).forEach((q) => { if (parseInt(q, 10) >= 2000) set.add(q) }) })
     return Array.from(set).sort((a, b) => qkey(b) - qkey(a))
-  }, [works])
+  }, [qList, works])
+  const quarterSet = useMemo(() => new Set(quarters), [quarters])
   useEffect(() => {
     if (!quarters.length) return
     if (!quarter || !quarters.includes(quarter)) {
@@ -535,14 +674,15 @@ export default function App() {
       const seen = new Set<string>()
       ;((e.quarters || []) as Any[]).forEach((q) => {
         if (!q || !q.quarter || seen.has(q.quarter)) return
+        if (quarterSet.size && !quarterSet.has(q.quarter)) return
         seen.add(q.quarter)
         const arr = map.get(q.quarter) || []
-        arr.push({ e, weekday: q.weekday, air_start: q.air_start || '' })
+        arr.push({ e, weekday: q.weekday, air_start: q.air_start || '', seasons: q.seasons || [] })
         map.set(q.quarter, arr)
       })
     })
     return Array.from(map.entries()).sort((a, b) => qkey(b[0]) - qkey(a[0]))
-  }, [timelineEntries])
+  }, [timelineEntries, quarterSet])
   const currentQuarter = (followTimeline && followTimeline.current_quarter) || ''
   useEffect(() => { setHeroIdx(0) }, [quarter])
   const [heroPaused, setHeroPaused] = useState(false)
@@ -573,13 +713,6 @@ export default function App() {
         const sq = seasonForQuarter(d.work, quarter)
         if (sq != null) setDetailSeason(sq)
       }
-      if (d.work.library === '动漫' && (!(d.work.actors || []).length || (d.work.actors || []).some((a: Any) => !a.image))) {
-        setCastStatus({ id, state: 'loading' })
-        api('/api/work/cast?id=' + encodeURIComponent(id)).then(r => {
-          if (r.ok && r.actors?.length) setCur((c: Any) => c && String(c.id) === String(id) ? { ...c, actors: r.actors } : c)
-          setCastStatus({ id, state: r.ok ? 'done' : 'error' })
-        }).catch(() => setCastStatus({ id, state: 'error' }))
-      }
     }
     setSkip({})
     if (!follow.some(f => String(f.id) === String(id))) return
@@ -593,9 +726,10 @@ export default function App() {
     return works.filter((x) => String(x.id) !== String(w.id) && franchiseKey(x) === k)
       .sort((a, b) => parseInt(a.year || '0', 10) - parseInt(b.year || '0', 10))
   }
-  const loadChannelOptions = async () => {
+  const loadChannelOptions = async (wid?: string) => {
     setChannelLoading(true); setChannelError('')
-    const r = await api('/api/channels')
+    const qid = wid || (chTarget && chTarget.id) || ''
+    const r = await api('/api/channels' + (qid ? '?id=' + encodeURIComponent(qid) : ''))
     if (!r.ok || !Array.isArray(r.channels)) {
       setChannelError('无法加载追番渠道，请重试')
       setChannelOptions([])
@@ -608,8 +742,8 @@ export default function App() {
     setChannelLoading(false)
   }
   const openChannel = (w: Any) => {
-    setChTarget(w); setChSel([]); setChannelOptions([]); setHistSel([]); setChOpen(true)
-    void loadChannelOptions()
+    setChTarget(w); setChSel([]); setChannelOptions([]); setChOpen(true)
+    void loadChannelOptions(w.id)
   }
   const startFollow = async () => {
     if (!chTarget) return
@@ -618,28 +752,31 @@ export default function App() {
       showBanner('追番失败：' + ((r0 && r0.error) || '请求失败'))
       return
     }
-    const sibs = siblingsOf(chTarget).filter((s) => histSel.includes(s.id))
-    const added = []
-    for (const s of sibs) {
-      const r = await post('/api/follow/start', { id: s.id, name: s.title, channels: chSel })
-      if (r && r.ok) added.push(s)
-    }
-    if (added.length) await post('/api/meta/refresh_batch', { ids: added.map((s) => s.id) })
     setChOpen(false)
     await loadFollow()
     const at = r0 && r0.assistant_task
-    showBanner('已开始追番' + (!cfg?.video_target ? '，请在设置中选择视频存储目录后才能下载' : '') + (added.length ? '（含历史季度 ' + added.length + ' 部）' : '') + (added.length < sibs.length ? '，部分历史季度追番失败' : '') + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
+    showBanner('已开始追番' + (!cfg?.video_target ? '，请选择视频存储目录后才能下载' : '') + '；默认只追新集（短番<20集自动含历史），需要旧集可点「补全所有视频」' + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
   const addHistory = async (w: Any) => {
     const have = new Set(follow.map((f) => String(f.id)))
+    const followed = have.has(String(w.id))
+    const r0 = await post('/api/follow/start', { id: w.id, name: w.title, channels: followed ? [] : ['mikan'], include_history: true })
+    if (!r0 || !r0.ok) { showBanner('补全视频失败：' + ((r0 && r0.error) || '请求失败')); return }
     const sibs = siblingsOf(w).filter((s) => !have.has(String(s.id)))
-    if (!sibs.length) { showBanner('没有可追加的历史季度'); return }
-    for (const s of sibs) await post('/api/follow/start', { id: s.id, name: s.title, channels: ['mikan'] })
-    await post('/api/meta/refresh_batch', { ids: sibs.map((s) => s.id) })
+    let added = 0
+    for (const s of sibs) {
+      const r = await post('/api/follow/start', { id: s.id, name: s.title, channels: ['mikan'], include_history: true })
+      if (r && r.ok) added += 1
+    }
     await loadFollow()
-    showBanner('已追加历史季度 ' + sibs.length + ' 部')
+    try { await post('/api/engine/run', {}) } catch (e) {}
+    showBanner('已补全所有视频' + (added ? '（含同系列 ' + added + ' 部）' : '') + '，正在检查可下载剧集')
   }
-  const removeFollow = async (id: string) => { await post('/api/follow/remove', { id }); await loadFollow(); showBanner('已移除追番') }
+  const downloadSeason = async (id: string, season: number) => {
+    const r = await post('/api/follow/season_download', { id, season })
+    if (r && r.ok) { showBanner('已触发下载第' + season + '季'); loadFollow() } else showBanner('下载失败：' + ((r && r.error) || ''))
+  }
+  const removeFollow = async (id: string) => { const r = await post('/api/follow/remove', { id }); await loadFollow(); showBanner(r && r.unfavorited ? '已移除追番，并取消 JF 收藏' : '已移除追番') }
   const goPage = (p: string, force = false) => {
     if (page === 'settings' && settingsDirty && p !== 'settings' && !force) {
       setConfirmDlg({ title: '有未保存的设置', desc: '当前修改还没保存，离开后会丢失。', okLabel: '放弃并离开', run: async () => { setSettingsDirty(false); goPage(p, true) } })
@@ -660,9 +797,14 @@ export default function App() {
   const startQR = async (kind: '115' | 'quark' | 'bili', app: string = 'web', after: any = null) => {
     setQr({ open: true, kind, img: '', msg: '获取二维码中…', poll: '', after })
     if (kind === '115') {
-      const d = await post('/api/115/qr', { app })
+      const parts = String(app).split(':')
+      const appId = parts[0] || 'web'
+      const legacy = parts.includes('legacy')
+      const d = await post('/api/115/qr', { app: appId, legacy })
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
-      setQr({ open: true, kind, img: d.qr_png, msg: '请用 115 App 扫码', poll: '/api/115/qr/status?uid=' + encodeURIComponent(d.uid), okMsg: '115 登录成功', after })
+      setQr({ open: true, kind, uid: d.uid, img: d.qr_png,
+        msg: legacy ? '请用 115 App 扫码（对照：按所选端取码）' : '请用 115 App 扫码（固定网页端取码，扫码后按所选端绑定）',
+        poll: '/api/115/qr/status?uid=' + encodeURIComponent(d.uid), okMsg: '115 登录成功', after })
     } else if (kind === 'quark') {
       const d = await post('/api/quark/qr', {})
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
@@ -721,23 +863,103 @@ export default function App() {
 
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQ, setSearchQ] = useState('')
+  const [histOpen, setHistOpen] = useState<Record<string, boolean>>({})
   const searchScope = (page === 'home' || page === 'detail') ? 'library' : (['follow', 'downloads', 'storage', 'settings'].includes(page) ? page : 'library')
+  const libraryIndex = useMemo(() => {
+    const idx = new Map<string, Any>()
+    for (const w of works) {
+      const title = String(w.title || '')
+      let py = '', init = ''
+      try { py = pinyinFull(title); init = pinyinInitials(title) } catch (e) {}
+      idx.set(String(w.id), {
+        title: normSearch(title),
+        py, init,
+        hay: normSearch([title, w.year, quarterOf(w), shortQuarter(quarterOf(w)), quarterLabel(quarterOf(w)), (w.genres || []).join(' '), w.tmdb, w.imdb].join(' ')),
+        plot: normSearch(w.plot || ''),
+      })
+    }
+    return idx
+  }, [works])
+  const historyGroups = useMemo(() => {
+    const map = new Map<string, Any>()
+    const workById = new Map<string, Any>()
+    for (const w of works) workById.set(String(w.id), w)
+    const dlRows: Any[] = []
+    const seen = new Set<string>()
+    for (const h of ((dl && dl.history) || []) as Any[]) {
+      dlRows.push(h)
+      if (h.work && h.ep) seen.add(String(h.work) + ':' + String(h.season || 1) + ':' + String(h.ep))
+    }
+    for (const t of ((dl && dl.tasks) || []) as Any[]) {
+      const key = t.work && t.ep ? String(t.work) + ':' + String(t.season || 1) + ':' + String(t.ep) : ''
+      if (key && seen.has(key)) continue
+      const at = Number(t.at || t.started_at || t.added || 0)
+      const prog = t.progress != null ? (t.progress + '%') : ''
+      const stateText = t.error ? ('失败：' + String(t.error)) : (t.status_text || ((t.cloud_destination || t.quark_destination ? '下载中 ' : t.downloader_id ? '懒猫下载器 ' : '排队中 ') + prog))
+      dlRows.push({ ...t, _task: true, status: t.error ? 'failed' : '',
+        at, state: stateText, warning: '', accel_message: t.accel_message || '', error: t.error || '' })
+    }
+    dlRows.sort((a: Any, b: Any) => Number(b.at || 0) - Number(a.at || 0))
+    for (const h of dlRows) {
+      const wid = String(h.work || '')
+      const w = wid ? workById.get(wid) : null
+      const msn = Number(h.season || (w && w.library === '电影' ? 0 : 1)) || 1
+      const isoMovie = (w && w.library === '电影') || Number(h.season || 0) === 0
+      const key = wid ? wid + ':S' + (isoMovie ? 0 : msn) : (String(h.work_name || h.title || h.name || 'unknown') + ':S' + msn)
+      const raw = String(h.work_name || h.title || h.name || '未知作品')
+      const baseTitle = (w && w.title) || h.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
+      const title = String(baseTitle) + (isoMovie ? '' : (' 第' + msn + '季'))
+      if (!map.has(key)) map.set(key, { key, title, items: [] as Any[], latest: 0, latestItem: null as Any })
+      const g = map.get(key)
+      g.items.push(h)
+      const at = Number(h.at || 0)
+      if (at >= g.latest) { g.latest = at; g.latestItem = h }
+    }
+    return Array.from(map.values()).sort((a, b) => (b.latest || 0) - (a.latest || 0))
+  }, [dl, works])
   const searchResults = useMemo(() => {
-    const q = searchQ.trim().toLowerCase()
+    const q = normSearch(searchQ)
     if (!q) return []
-    if (searchScope === 'library') return works.filter((w) => ((w.title || '') + ' ' + (w.year || '') + ' ' + quarterOf(w)).toLowerCase().includes(q)).slice(0, 100)
+    if (searchScope === 'library') {
+      const rows: [number, Any][] = []
+      for (const w of works) {
+        const ix = libraryIndex.get(String(w.id))
+        if (!ix) continue
+        let score = 0
+        if (ix.title === q) score = 1300
+        else if (ix.title.startsWith(q)) score = 1100
+        else if (ix.title.includes(q)) score = 950
+        else if (ix.py.includes(q)) score = 850
+        else if (ix.init.includes(q)) score = 800
+        else if (approxIncludes(ix.title, q)) score = 680
+        else if (ix.hay.includes(q)) score = 560
+        else if (ix.plot.includes(q)) score = 420
+        if (!score) continue
+        score += Math.min(80, (parseFloat(w.rating) || 0) * 6) + (ix.title === q ? 40 : 0)
+        rows.push([score, w])
+      }
+      rows.sort((a, b) => b[0] - a[0] || String(b[1].year || '').localeCompare(String(a[1].year || '')))
+      return rows.slice(0, 100).map((x) => x[1])
+    }
     if (searchScope === 'follow') return follow.filter((f: Any) => {
       const w = works.find((x) => String(x.id) === String(f.id)) || {}
-      return ((f.name || w.title || '') + ' ' + (f.channels || []).join(' ')).toLowerCase().includes(q)
+      const s = normSearch((f.name || w.title || '') + ' ' + (f.channels || []).join(' '))
+      return textMatchScore(s, normSearch(q)) > 0 || approxIncludes(s, normSearch(q))
     }).slice(0, 100)
     if (searchScope === 'downloads') {
       const rows = [...(dl.tasks || []).map((t: Any) => ({ ...t, _kind: '任务' })), ...(dl.history || []).map((h: Any) => ({ ...h, _kind: '历史' }))]
-      return rows.filter((r: Any) => JSON.stringify(r).toLowerCase().includes(q)).slice(0, 100)
+      return rows.filter((r: Any) => {
+        const s = normSearch(JSON.stringify(r))
+        return s.includes(normSearch(searchQ)) || approxIncludes(s, normSearch(searchQ))
+      }).slice(0, 100)
     }
-    if (searchScope === 'storage') return mounts.filter((m: Any) => ((m.name || '') + ' ' + (m.type || '') + ' ' + (m.root || '')).toLowerCase().includes(q))
-    if (searchScope === 'settings') return SETTINGS_INDEX.filter((x) => (x.label + ' ' + x.keys).toLowerCase().includes(q))
+    if (searchScope === 'storage') return mounts.filter((m: Any) => {
+      const s = normSearch((m.name || '') + ' ' + (m.type || '') + ' ' + (m.root || ''))
+      return s.includes(normSearch(searchQ)) || approxIncludes(s, normSearch(searchQ))
+    })
+    if (searchScope === 'settings') return SETTINGS_INDEX.filter((x) => textMatchScore(x.label + ' ' + x.keys, normSearch(searchQ)) > 0)
     return []
-  }, [searchQ, searchScope, works, follow, dl, mounts])
+  }, [searchQ, searchScope, works, follow, dl, mounts, libraryIndex])
   const [ctx, setCtx] = useState<Any>(null)
   const ctxRef = useRef<Any>(null)
   const lpRef = useRef<Any>(null)
@@ -772,16 +994,17 @@ export default function App() {
       items: arr.filter((x) => (x.weekday == null ? 7 : x.weekday) === idx),
     })).filter((g) => g.items.length)
   }, [homeIsCurrent, list, quarter])
+  const displayTitle = (t: Any): string => String(t || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim()
   const titleForQuarter = (w: Any): string => {
     const sm = seasonMetaOf(w, seasonForQuarter(w, quarter))
-    return (sm && sm.title) || (w && w.title) || ''
+    return displayTitle((sm && sm.title) || (w && w.title) || '')
   }
   const curSeasonList: Any[] = (cur && Array.isArray(cur.seasons)) ? cur.seasons : []
   const detailSn = detailSeason != null ? Number(detailSeason)
     : (curSeasonList.length ? Number(curSeasonList[0].season || 1) : null)
   const detailSeasonObj = curSeasonList.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonList[0] || null
   const detailMeta = seasonMetaOf(cur, detailSn)
-  const detailTitle = (detailMeta && detailMeta.title) || (cur && cur.title) || ''
+  const detailTitle = displayTitle((detailMeta && detailMeta.title) || (cur && cur.title) || '')
   const detailPlot = (detailMeta && detailMeta.overview) || (cur && cur.plot) || ''
   const detailEpCount = detailSeasonObj
     ? ((detailSeasonObj.episodes || detailSeasonObj.eps || []) as Any[]).length
@@ -789,18 +1012,23 @@ export default function App() {
   const renderWorkCard = (w: Any) => {
     const sqSn = seasonForQuarter(w, quarter)
     const sqMeta = seasonMetaOf(w, sqSn)
-    const cardTitle = (sqMeta && sqMeta.title) || w.title
+    const cardTitle = displayTitle((sqMeta && sqMeta.title) || w.title)
     const cardEps = sqMeta && sqMeta.episodes ? sqMeta.episodes : w.episodes
     return (
     <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id, sqSn) }}>
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
         {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(cardTitle || '?').slice(0, 1)}</div>}
+        {parseFloat(w.rating) > 0 && (
+          <span className="absolute right-1.5 top-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">
+            {'★ ' + w.rating}
+          </span>
+        )}
       </div>
       <div className="px-2 py-1.5">
         <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{cardTitle}</div>
-        <div className="truncate text-xs tabular-nums text-[color:var(--text-3)]">
-          {w.year}{(parseInt(cardEps, 10) || 0) > 0 ? ' · ' + cardEps + ' 集' : ''}{parseFloat(w.rating) > 0 ? ' · ★ ' + w.rating : ''}
-        </div>
+        {((parseInt(cardEps, 10) || 0) > 0) ? (
+          <div className="truncate text-xs tabular-nums text-[color:var(--text-3)]">{cardEps} 集</div>
+        ) : <div className="h-[16px]" />}
       </div>
     </Panel>
   ) }
@@ -838,7 +1066,7 @@ export default function App() {
       {(newVer || banner) && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
           {newVer ? (
-            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => location.reload()}>
+            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={refreshVersion}>
               发现新版本，点此刷新 ↻
             </Btn>
           ) : (
@@ -858,20 +1086,22 @@ export default function App() {
               aria-label="季度"
               value={quarter}
               onChange={(e) => setQuarter(e.target.value)}
-              className="gbtn h-11 max-w-[180px] appearance-none rounded-full pr-8 pl-3.5 text-[13px] font-semibold outline-none"
+              className="gbtn h-11 max-w-[112px] appearance-none rounded-full pr-8 pl-3 text-[13px] font-semibold outline-none"
             >
               {quarters.map((q) => (
-                <option key={q} value={q}>{q.replace('年-', '年 ')}</option>
+                <option key={q} value={q}>{shortQuarter(q)}</option>
               ))}
             </select>
-            <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-3 size-[16px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+            <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
           </span>
-          <span className="relative inline-flex items-center" style={{ display: page === 'home' ? 'inline-flex' : 'none' }}>
+          <span className="relative inline-flex size-11 shrink-0 items-center justify-center" style={{ display: page === 'home' ? 'inline-flex' : 'none' }}>
+            <span className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-hidden="true">{I.sort}</span>
             <select
               aria-label="排序"
+              title="排序"
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value)}
-              className="gbtn h-11 max-w-[128px] appearance-none rounded-full pr-7 pl-3 text-[13px] font-semibold outline-none"
+              className="absolute inset-0 z-10 size-full cursor-pointer appearance-none opacity-0"
             >
               <option value="updated">最近更新</option>
               <option value="rating">评分最高</option>
@@ -880,7 +1110,6 @@ export default function App() {
               <option value="title_desc">名称 Z–A</option>
               <option value="episodes">集数最多</option>
             </select>
-            <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
           </span>
           <div className="ml-auto flex items-center gap-1.5">
             <button className="gbtn inline-flex size-11 items-center justify-center rounded-full text-lg font-semibold"
@@ -1053,6 +1282,18 @@ export default function App() {
                 </CorrectionTarget>
                 <div className="mt-4 flex flex-wrap gap-2">
                   <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
+                  {follow.some(f => String(f.id) === String(cur.id)) && (() => {
+                    const allEps = ((cur.seasons || []) as Any[]).flatMap((s: Any) => ((s.episodes || s.eps || []) as Any[]))
+                    const missingAll = allEps.length ? allEps.some((e: Any) => e && !e.file) : true
+                    return missingAll ? <Btn onClick={() => addHistory(cur)}>补全所有视频</Btn> : null
+                  })()}
+                  {(() => {
+                    const dsn = Number(detailSn || 1)
+                    const so = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn) || detailSeasonObj || null
+                    const eps = so ? ((so.episodes || so.eps || []) as Any[]) : []
+                    const missing = eps.length ? eps.some((e: Any) => e && !e.file) : true
+                    return so && missing && cur.library !== '电影' ? <Btn onClick={() => downloadSeason(cur.id, dsn)}>补全当前季度视频</Btn> : null
+                  })()}
                   {follow.some(f => String(f.id) === String(cur.id)) &&
                     <Btn onClick={scanSegments}>扫描片头片尾</Btn>}
                   <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>纠错</Btn>
@@ -1080,9 +1321,8 @@ export default function App() {
                     </div>
                   </CorrectionTarget>
                 )}
-                {!(cur.actors || []).length && castStatus?.id === String(cur.id) &&
-                  <div className="mt-3 text-xs opacity-70">{castStatus.state === 'loading' ? '正在查询演员与配音…' :
-                    castStatus.state === 'error' ? '演员信息查询失败' : '暂无匹配的演员信息'}</div>}
+                {!(cur.actors || []).length &&
+                  <div className="mt-3 text-xs opacity-70">暂无匹配的演员信息</div>}
               </Panel>
               {(() => {
                 const counts: Record<string, number> = {}
@@ -1111,7 +1351,7 @@ export default function App() {
                     options={curSeasonList.map((s: Any) => {
                       const sn = Number(s.season || 1)
                       const sm = seasonMetaOf(cur, sn) || {}
-                      const qs = ((sm.quarters || []) as string[]).join(' / ').replace(/年-/g, '年 ')
+                      const qs = ((sm.quarters || []) as string[]).map(shortQuarter).join(' / ')
                       const title = sm.title || ('第' + sn + '季')
                       return { value: sn, label: title + (qs ? ' · ' + qs : '') }
                     })}
@@ -1184,12 +1424,6 @@ export default function App() {
           <div>
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
-              <details className="relative">
-                <summary className="cursor-pointer rounded-full bg-current/10 px-4 py-2 text-sm">番剧菜单</summary>
-                <div className="absolute right-0 z-10 mt-1 rounded-xl border border-current/10 bg-[var(--surface)] p-1 shadow-lg">
-                  <Btn size="sm" onClick={(e: Any) => { e.currentTarget.closest('details')?.removeAttribute('open'); scanSegments() }}>扫描片头片尾</Btn>
-                </div>
-              </details>
             </div>
             {follow.length === 0 && <Panel className="flex min-h-[240px] flex-col items-center justify-center gap-2 p-8 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
             {follow.length > 0 && (
@@ -1208,7 +1442,7 @@ export default function App() {
                             {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
                           </div>
                           <div className="px-2 py-1.5">
-                            <div className="truncate text-xs font-semibold leading-snug" title={w.title}>{w.title}</div>
+                            <div className="truncate text-[13px] font-semibold leading-snug" title={w.title}>{w.title}</div>
                             <div className="mt-0.5 flex items-center gap-1">
                               <div className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--text-3)]">{(e.channels || []).join(' / ') || '默认渠道'}</div>
                               <button className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] text-[color:var(--text-3)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]" onClick={() => removeFollow(e.id)}>移除</button>
@@ -1223,19 +1457,20 @@ export default function App() {
                   const isCurrent = q === currentQuarter
                   const sortedItems = [...items].sort((a, b) => String(a.air_start || '').localeCompare(String(b.air_start || '')) || String(a.e.work?.title || a.e.name || '').localeCompare(String(b.e.work?.title || b.e.name || ''), 'zh-Hans-CN'))
                   const renderCards = (list: Any[]) => (
-                    <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
-                      {list.map(({ e }: Any) => {
+                    <div className="grid grid-cols-[repeat(auto-fill,124px)] gap-2">
+                      {list.map(({ e, seasons }: Any) => {
                         const w = e.work || works.find((x) => String(x.id) === String(e.id)) || { id: e.id, title: e.name || e.id }
+                        const label = w.title
                         return (
-                          <Panel key={q + '-' + e.id} className="relative overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
-                            <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id)}>
+                          <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="relative w-[124px] overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
+                            <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null)}>
                               {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
                             </div>
                             <div className="px-2 py-1.5">
-                              <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{w.title}</div>
+                              <div className="truncate text-[13px] font-semibold leading-snug tracking-[-0.01em]" title={label}>{label}</div>
                               <div className="mt-0.5 flex items-center gap-1">
-                                <div className="min-w-0 flex-1 truncate text-xs text-[color:var(--text-3)]">{(e.channels || []).join(' / ') || '默认渠道'}</div>
-                                <button className="shrink-0 rounded-full px-1.5 py-0.5 text-[11px] text-[color:var(--text-3)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]" onClick={() => removeFollow(e.id)}>移除</button>
+                                <div className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--text-3)]">{(e.channels || []).join(' / ') || '默认渠道'}</div>
+                                <button className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] text-[color:var(--text-3)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]" onClick={() => removeFollow(e.id)}>移除</button>
                               </div>
                             </div>
                           </Panel>
@@ -1246,7 +1481,7 @@ export default function App() {
                   return (
                     <section key={q}>
                       <div className="mb-2 flex items-baseline justify-between gap-2">
-                        <h3 className="text-sm font-semibold opacity-90">{q.replace('年-', '年 ')}</h3>
+                        <h3 className="text-sm font-semibold opacity-90">{shortQuarter(q)}</h3>
                         <span className="text-[11px] text-[color:var(--text-3)]">{items.length} 部{isCurrent ? ' · 正在播出' : ''}</span>
                       </div>
                       {isCurrent ? (
@@ -1279,7 +1514,7 @@ export default function App() {
             <Panel className="p-4">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold">下载引擎</div>
-                <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查更新</Btn>
+                <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查追番视频'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查追番视频</Btn>
               </div>
               <div className="mt-2 text-xs text-[color:var(--text-3)]">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条</div>
             </Panel>
@@ -1308,13 +1543,19 @@ export default function App() {
               {metaHist.length > 0 && (
                 <div className="mt-3 border-t border-current/10 pt-2">
                   <div className="mb-1 text-xs font-semibold text-[color:var(--text-3)]">历史任务</div>
-                  {metaHist.slice(0, 6).map((j: Any, i: number) => (
-                    <div key={i} className="flex items-center gap-2 py-1 text-xs opacity-75">
-                      <span className="flex-1 truncate">{metaLabels[j.kind] || j.kind} {j.title || ''}</span>
-                      <span className="tabular-nums">{j.done || 0}/{j.total || 0}</span>
-                      <span>{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
-                    </div>
-                  ))}
+                  {metaHist.slice(0, 6).map((j: Any, i: number) => {
+                    const when = Number(j.ended || j.started || 0)
+                    return (
+                      <div key={i} className="flex items-start gap-2 py-1 text-xs opacity-75">
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{metaLabels[j.kind] || j.kind} {j.title || ''}</span>
+                          {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
+                        </span>
+                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : ((j.done || 0) + '/' + (j.total || 0))}</span>
+                        <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
+                      </div>
+                    )
+                  })}
                 </div>
               )}
             </Panel>
@@ -1330,13 +1571,44 @@ export default function App() {
                   {t.error && <div className="text-red-500">{t.error}</div>}
                 </div>
               ))}
-              <div className="mb-2 text-sm font-semibold">下载历史</div>
-              {((dl && dl.history) || []).slice(0, 30).map((h: Any, i: number) => (
-                <div key={i} className="flex items-center gap-2 border-b border-white/5 py-2 text-xs">
-                  <span className="flex-1 truncate">{h.title || h.name || JSON.stringify(h).slice(0, 60)}</span>
-                  <span className="opacity-60">{h.warning || h.accel_message || h.status || h.state || ''}</span>
-                </div>
-              ))}
+              <div className="mb-2 flex items-baseline justify-between gap-2">
+                <div className="text-sm font-semibold">下载历史</div>
+                <div className="text-[11px] text-[color:var(--text-3)]">按番剧分组 · {new Set(historyGroups.map((g: Any) => String(g.key).split(':')[0])).size} 部 / {historyGroups.reduce((n: number, g: Any) => n + (g.items || []).length, 0)} 条</div>
+              </div>
+              {historyGroups.map((g: Any) => {
+                const open = !!histOpen[g.key]
+                const failed = (g.items as Any[]).filter((h: Any) => h.status === 'failed' || h.error).length
+                const latest = g.latestItem || g.items[0] || {}
+                const latestTag = latest.ep ? ('第' + latest.ep + '集') : ''
+                return (
+                  <div key={g.key} className="border-b border-current/10">
+                    <button type="button" className="flex w-full items-center gap-2 py-2 text-left" onClick={() => setHistOpen((m) => ({ ...m, [g.key]: !m[g.key] }))}>
+                      <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{g.title}</span>
+                      <span className="shrink-0 text-[11px] text-[color:var(--text-3)]">{latest.at ? fmtHistTime(Number(latest.at)) + ' · ' : ''}{(g.items as Any[]).length} 条{failed ? ' · ' + failed + ' 失败' : ''}{latestTag && !open ? ' · ' + latestTag : ''}</span>
+                    </button>
+                    {open && (
+                      <div className="pb-1 pl-5">
+                        {(g.items as Any[]).map((h: Any, i: number) => (
+                          <div key={i} className="flex items-start gap-2 border-t border-current/5 py-1.5 text-xs">
+                            <div className="min-w-0 flex-1">
+                              <div className="break-words">{h.title || h.name || '未知文件'}{h.season || h.ep ? ' · S' + String(h.season || 1).padStart(2, '0') + 'E' + String(h.ep).padStart(2, '0') : ''}</div>
+                              {(() => {
+                                const done = h.status === 'done'
+                                const ts = Number(done ? (h.done_at || h.finished_at || h.at) : (h.started_at || h.added || h.at)) || 0
+                                return ts ? <div className="mt-0.5 text-[10px] text-[color:var(--text-3)]">{done ? '完成 ' : '启动 '}{fmtHistTime(ts)}</div> : null
+                              })()}
+                            </div>
+                            <span className={'max-w-[45%] break-words text-right ' + (h.status === 'failed' || h.error ? 'text-red-500' : 'opacity-60')}>
+                              {h.status === 'failed' ? ('失败：' + (h.error || h.warning || h.accel_message || '下载失败')) : (h.warning || h.accel_message || h.status || h.state || '')}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
               {(!dl || !(dl.history || []).length) && <div className="text-xs text-[color:var(--text-3)]">暂无记录</div>}
             </Panel>
           </div>
@@ -1503,7 +1775,7 @@ export default function App() {
                 aria-label="搜索番剧"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
-                placeholder={searchScope === 'follow' ? '搜索追番列表…' : searchScope === 'downloads' ? '搜索下载任务与历史…' : searchScope === 'storage' ? '搜索存储挂载…' : searchScope === 'settings' ? '搜索设置项…' : '搜索全部番剧（不受季度限制）'}
+                placeholder={searchScope === 'follow' ? '搜索追番列表…' : searchScope === 'downloads' ? '搜索下载任务与历史…' : searchScope === 'storage' ? '搜索存储挂载…' : searchScope === 'settings' ? '搜索设置项…' : '搜索番剧：标题 / 拼音 / 首字母 / 简介'}
                 className="min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-[color:var(--text-3)]"
                 style={{ color: 'inherit' }}
               />
@@ -1513,7 +1785,7 @@ export default function App() {
             <div className="mt-2 max-h-[calc(100dvh-150px-env(safe-area-inset-top,0px))] overflow-y-auto overscroll-contain rounded-[18px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_18px_48px_rgba(0,0,0,.28)]">
               {!searchQ.trim() && (
                 <div className="p-5 text-center text-sm text-[color:var(--text-3)]">
-                  {searchScope === 'library' ? '输入关键词搜索整个番剧库' : searchScope === 'follow' ? '输入关键词搜索追番列表' : searchScope === 'downloads' ? '输入关键词搜索下载任务与历史' : searchScope === 'storage' ? '输入关键词搜索存储挂载' : '输入关键词搜索设置项'}
+                  {searchScope === 'library' ? '输入标题、拼音、首字母或简介关键词' : searchScope === 'follow' ? '输入关键词搜索追番列表' : searchScope === 'downloads' ? '输入关键词搜索下载任务与历史' : searchScope === 'storage' ? '输入关键词搜索存储挂载' : '输入关键词搜索设置项'}
                 </div>
               )}
               {searchQ.trim() && searchResults.length === 0 && (
@@ -1531,7 +1803,7 @@ export default function App() {
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[15px] font-semibold">{w.title}</span>
                     <span className="block truncate text-xs text-[color:var(--text-3)]">
-                      {[w.year, quarterOf(w).replace('年-', '年 '), (parseInt(w.episodes, 10) || 0) > 0 ? w.episodes + ' 集' : '', parseFloat(w.rating) > 0 ? '★ ' + w.rating : ''].filter(Boolean).join(' · ')}
+                      {[w.year, shortQuarter(quarterOf(w)), (parseInt(w.episodes, 10) || 0) > 0 ? w.episodes + ' 集' : '', parseFloat(w.rating) > 0 ? '★ ' + w.rating : ''].filter(Boolean).join(' · ')}
                     </span>
                   </span>
                 </button>
@@ -1599,21 +1871,27 @@ export default function App() {
           <GlassDialogTitle>开始追番</GlassDialogTitle>
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
           <div className="mt-3 flex min-h-0 flex-col gap-2 overflow-y-auto">
-            <div className="text-xs font-semibold text-[color:var(--text-3)]">追番渠道</div>
-            {channelLoading && <div role="status">正在加载追番渠道…</div>}
-            {channelError && <div role="alert">{channelError} <button type="button" onClick={loadChannelOptions}>重试</button></div>}
+            <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐来源（按选源分排序，默认最高分；单选）</div>
+            {channelLoading && <div role="status" className="text-sm opacity-70">正在查询各来源并计算选源分…</div>}
+            {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions()}>重试</button></div>}
             {channelOptions.map((c) => (
-              <Checkbox key={c.id} label={c.name} description={c.note} disabled={!c.available}
-                checked={chSel.includes(c.id)} onChange={(v: boolean) => setChSel((s) => (v ? Array.from(new Set([...s, c.id])) : s.filter((x) => x !== c.id)))} />
+              <label key={c.id} className={'flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-left text-sm ' + (chSel.includes(c.id) ? 'border-sky-400 bg-sky-400/10' : 'border-current/15') + (c.available ? '' : ' opacity-45')}>
+                <input type="radio" name="follow-channel" className="mt-1 h-4 w-4 shrink-0" disabled={!c.available}
+                  checked={chSel.includes(c.id)} onChange={() => setChSel([c.id])} />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium break-words">{c.name}</span>
+                    {c.recommended && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-600 dark:text-emerald-400">推荐</span>}
+                    {c.score != null && <span className="text-xs font-semibold text-sky-600 dark:text-sky-400">选源分 {c.score}</span>}
+                  </span>
+                  {c.note && <span className="mt-0.5 block break-words text-xs leading-4 text-[color:var(--text-3)]">{c.note}</span>}
+                </span>
+              </label>
             ))}
             {chTarget && siblingsOf(chTarget).length > 0 && (
-              <>
-                <div className="mt-2 text-xs font-semibold text-[color:var(--text-3)]">同时下载历史季度（可选）</div>
-                {siblingsOf(chTarget).filter((s) => !follow.some((f) => String(f.id) === String(s.id))).map((s) => (
-                  <Checkbox key={s.id} label={s.title + (s.year ? ' (' + s.year + ')' : '')} checked={histSel.includes(s.id)}
-                    onChange={(v: boolean) => setHistSel((arr) => (v ? [...arr, s.id] : arr.filter((x) => x !== s.id)))} />
-                ))}
-              </>
+              <div className="mt-2 rounded-xl border border-current/10 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
+                默认不自动下载历史季度/旧集；追番后可在详情页点「补全所有视频」。
+              </div>
             )}
           </div>
           <GlassDialogFooter>
@@ -1634,7 +1912,10 @@ export default function App() {
         </GlassDialogContent>
       </GlassDialog>
 
-      <GlassDialog open={!!(qr && qr.open)} onOpenChange={(o: boolean) => setQr((q: Any) => ({ ...(q || {}), open: o }))}>
+      <GlassDialog open={!!(qr && qr.open)} onOpenChange={(o: boolean) => {
+        if (!o && qr && qr.kind === '115' && qr.uid) post('/api/115/qr/cancel', { uid: qr.uid }).catch(() => {})
+        setQr((q: Any) => ({ ...(q || {}), open: o }))
+      }}>
         <GlassDialogContent>
           <GlassDialogTitle>{(qr && qr.kind === '115') ? '115 扫码登录' : (qr && qr.kind === 'quark') ? '夸克扫码登录' : '哔哩哔哩扫码登录'}</GlassDialogTitle>
           <GlassDialogDescription>{(qr && qr.msg) || ''}</GlassDialogDescription>
@@ -1696,7 +1977,7 @@ function Acceleration({mounts}: Any) {
     <Toggle label="本地下载停滞时尝试网盘加速" labelSide="left" checked={enabled} onChange={(v:boolean) => { setEnabled(v); setMsg('') }} />
     {enabled && <>
       <label className="flex items-center gap-2">连续<input className="w-16 rounded-lg bg-current/5 p-2" aria-label="停滞分钟数" type="number" min="1" max="1440" value={minutes} onChange={e => { setMinutes(Number(e.target.value)); setMsg('') }} />分钟无进度后尝试</label>
-      <p className="text-xs leading-5 opacity-75">仅适用于你有权下载的资源。按勾选顺序将资源链接发送给所选 115 账号并消耗离线配额。成功后会暂停本地原任务，云端临时文件需自行清理。</p>
+      <p className="text-xs leading-5 opacity-75">仅适用于你有权下载的资源。按勾选顺序将资源链接发送给所选 115 账号并消耗离线配额。115 离线下载的临时文件放在所选账号网盘根目录下的 Anifin-temp-随机目录；取回到本地视频目录后会自动清理该云端临时目录并暂停本地原任务。本地视频保存在「存储与下载」选择的视频目录中（已规范化任务按作品/季度/集数命名，否则为 任务ID前12位-原文件名）。</p>
       {!accounts.length && <p>请先登录 115 或添加支持离线下载的挂载。</p>}
       {accounts.map(m => <Checkbox key={m.id} checked={order.includes(m.id)} label={(order.includes(m.id) ? (order.indexOf(m.id)+1)+' · ' : '') + m.name}
         onChange={(v:boolean) => { setMsg(''); setOrder(prev => v ? [...prev,m.id] : prev.filter(id => id !== m.id)) }} />)}
@@ -1903,13 +2184,17 @@ const TIMING_GROUPS = [
 
 function Settings(p: Any) {
   const { cfg, setCfg, theme, setTheme } = p
+  const [adv, setAdv] = useState<boolean>(() => { try { return localStorage.getItem('anifin_advanced_settings') === '1' } catch { return false } })
+  const toggleAdv = (v: boolean) => { setAdv(v); try { localStorage.setItem('anifin_advanced_settings', v ? '1' : '0') } catch {} }
   const [f, setF] = useState<Any>(() => ({
     timing: Object.fromEntries(TIMING_FIELDS.map(([key, , def]) => [key, cfg.timing?.[key] ?? def])),
     engine_enabled: cfg.engine?.enabled ?? true, engine_interval: cfg.engine?.interval_minutes ?? 120,
+    follow_history_threshold: cfg.engine?.follow_history_threshold ?? 30,
+    favorite_download_mode: cfg.engine?.favorite_download_mode || 'latest',
     schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
     schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', stream_mode: cfg.stream_mode || 'proxy',
-    meta_mode: (cfg.meta_sync || {}).mode || 'local',
+    meta_mode: (cfg.meta_sync || {}).mode || 'git',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_repo: (cfg.meta_sync || {}).repo || 'zccrs/anifin-meta',
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
@@ -2037,6 +2322,8 @@ function Settings(p: Any) {
     const patch: Any = {
       timing: Object.fromEntries(TIMING_FIELDS.map(([key]) => [key, Number(f.timing[key])])),
       engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
+        follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30),
+        favorite_download_mode: f.favorite_download_mode === 'all' ? 'all' : 'latest',
         schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
       meta_dir: f.meta_dir, public_base: f.public_base, stream_mode: f.stream_mode,
       meta_sync: {
@@ -2078,6 +2365,16 @@ function Settings(p: Any) {
   const seasonsList = ['冬季番', '春季番', '夏季番', '秋季番']
   return (
     <div className="flex flex-col gap-4">
+      <Panel id="set-advanced" className="p-4">
+        <label className="flex items-center justify-between gap-2 text-sm">
+          <span className="font-semibold">高级选项</span>
+          <span className="flex items-center gap-2 text-xs text-[color:var(--text-3)]">
+            <input aria-label="高级选项" type="checkbox" checked={adv} onChange={e => toggleAdv(e.target.checked)} /> 显示高级设置
+          </span>
+        </label>
+        <div className="mt-1 text-xs leading-5 text-[color:var(--text-3)]">开启后显示超时参数、季度番剧库、下载来源与评分源等高级设置。</div>
+      </Panel>
+
       <Panel id="set-basic" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">基础设置</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -2094,7 +2391,7 @@ function Settings(p: Any) {
             <Toggle label="过滤 R18" labelSide="left" checked={!!f.f_r18} onChange={(v: boolean) => set('f_r18', v)} />
           </div>
         </div>
-        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在 OverlayFS 合并视图中，分三层：镜像内置只读年度层、官方 Git 增量只读层、用户可写层（追番、下载 strm、自动补充与手动修改都落在这里，删除也只在用户层生效）。本地视频目录在「存储与下载」中选择。</div>
+        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在四层 OverlayFS 视图中：底层镜像内置数据、Git 自动更新层、本地自动刷新层、最上层可编辑层（用户/小龙猫手动修改所在层）；用户库与元数据分离。本地视频目录在「存储与下载」中选择。</div>
       </Panel>
 
       <Panel id="set-timing" className="p-4">
@@ -2113,8 +2410,23 @@ function Settings(p: Any) {
           </> : <Field label="默认追番检查间隔（分钟）"><input aria-label="默认追番检查间隔（分钟）" type="number" min={1} max={43200} value={f.engine_interval}
             onChange={e => set('engine_interval', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>}
         </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Field label="追番自动下载历史阈值（集）">
+            <input aria-label="追番自动下载历史阈值（集）" type="number" min={1} max={9999} value={f.follow_history_threshold}
+              onChange={e => set('follow_history_threshold', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+            <span className="text-xs leading-5 opacity-70">总集数小于此值时追番自动下载已有历史；达到或超过时只追新集（详情页可手动「补全所有视频」）。默认 30。</span>
+          </Field>
+          <Field label="收藏/追番默认下载范围">
+            <select aria-label="收藏/追番默认下载范围" className="rounded-xl border border-current/20 bg-transparent px-3 py-2" value={f.favorite_download_mode}
+              onChange={e => set('favorite_download_mode', e.target.value)}>
+              <option value="latest">只自动下载最新季度（播放/手动下载历史季）</option>
+              <option value="all">自动下载全部季度</option>
+            </select>
+            <span className="text-xs leading-5 opacity-70">默认只下最新季；旧季在播放时或详情页点「下载本季」触发。</span>
+          </Field>
+        </div>
         <p className="mt-2 text-xs opacity-75">每日模式按所选时区执行，停机错过后会在当天恢复时补查。下载任务始终按轮询间隔检查。</p>
-        {TIMING_GROUPS.map(group => <div key={group.title}>
+        {adv && TIMING_GROUPS.map(group => <div key={group.title}>
         <div className="mt-4 text-sm font-semibold">{group.title}（秒）</div>
         <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
           {TIMING_FIELDS.filter(([key]) => group.keys.includes(key)).map(([key, label, , min, max]) => <Field key={key} label={label}>
@@ -2169,6 +2481,12 @@ function Settings(p: Any) {
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
         <VideoTarget cfg={cfg} setCfg={setCfg} />
         <VideoTarget cfg={cfg} setCfg={setCfg} fallback />
+        {cfg.storage?.['115']?.has_cookies && (
+          <div className="mb-2 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs text-[color:var(--text-3)]">
+            115 已登录
+            {cfg.storage['115'].client?.label ? (' · 实际登录端：' + cfg.storage['115'].client.label + (cfg.storage['115'].client.ssoent ? '（' + cfg.storage['115'].client.ssoent + '）' : '')) : ' · 实际登录端未知'}
+          </div>
+        )}
         {cfg.video_target && !cfg.video_target.mount_id && <Acceleration mounts={p.mounts} />}
         {p.mounts.filter((m: Any) => !m.fixed).map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
@@ -2187,6 +2505,7 @@ function Settings(p: Any) {
         <MountWizard p={p} />
       </Panel>
 
+      {adv && (
       <Panel id="set-quarters" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">季度番剧库（新番点播）</div>
         {p.metaJob && (
@@ -2197,13 +2516,13 @@ function Settings(p: Any) {
         )}
         <div className="grid gap-2 md:grid-cols-4">
           <Sel label="年份" value={p.addYear} onValueChange={p.setAddYear} options={years.map((y) => ({ value: y, label: y }))} className="!w-full" />
-          <Sel label="季度" value={p.addSeason} onValueChange={p.setAddSeason} options={seasonsList.map((s) => ({ value: s, label: s }))} className="!w-full" />
+          <Sel label="季度" value={p.addSeason} onValueChange={p.setAddSeason} options={seasonsList.map((s) => ({ value: s, label: SEASON_MONTH_LABEL[s] || s }))} className="!w-full" />
           <div className="flex items-end"><Btn size="sm" onClick={p.addQuarter}>添加季度库</Btn></div>
         </div>
         <div className="mt-3 max-h-56 overflow-auto">
           {p.qList.map((q: Any) => (
             <div key={q.name} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
-              <span className="flex-1">{q.name} <span className="text-xs tabular-nums text-[color:var(--text-3)]">{q.count} 部</span></span>
+              <span className="flex-1">{quarterLabel(q.name)} <span className="text-xs tabular-nums text-[color:var(--text-3)]">{q.count} 部</span></span>
               <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</Btn>
               <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.removeQuarter(q)}>删除</Btn>
             </div>
@@ -2212,16 +2531,23 @@ function Settings(p: Any) {
         {(p.metaHist || []).length > 0 && (
           <div className="mt-3 border-t border-current/10 pt-2">
             <div className="mb-1 text-xs font-semibold text-[color:var(--text-3)]">最近元数据任务</div>
-            {(p.metaHist || []).slice(0, 5).map((j: Any, i: number) => (
-              <div key={i} className="flex items-center gap-2 py-1 text-xs opacity-75">
-                <span className="flex-1 truncate">{(p.metaLabels || {})[j.kind] || j.kind} {j.title || ''}</span>
-                <span className="tabular-nums">{j.done || 0}/{j.total || 0}</span>
-                <span>{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
-              </div>
-            ))}
+            {(p.metaHist || []).slice(0, 5).map((j: Any, i: number) => {
+              const when = Number(j.ended || j.started || 0)
+              return (
+                <div key={i} className="flex items-start gap-2 py-1 text-xs opacity-75">
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{(p.metaLabels || {})[j.kind] || j.kind} {j.title || ''}</span>
+                    {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
+                  </span>
+                  <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : ((j.done || 0) + '/' + (j.total || 0))}</span>
+                  <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
+                </div>
+              )
+            })}
           </div>
         )}
       </Panel>
+      )}
 
       <Panel id="set-notify" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">通知渠道</div>
@@ -2275,6 +2601,7 @@ function Settings(p: Any) {
         </div>
       </Panel>
 
+      {adv && (
       <Panel id="set-sources" className="p-4">
         <div className="mb-1 text-[17px] font-semibold tracking-[-0.01em]">其他视频下载来源与镜像站点</div>
         <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">已内置常用 RSS/BT 来源，优先排列国内可直连站点；在部分地区可能需要代理。可把地址改成自己的镜像域名或反向代理；任意提供 RSS/Atom 搜索接口的站点也可添加为自定义来源。</div>
@@ -2313,6 +2640,7 @@ function Settings(p: Any) {
           <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">常见可配置站点：蜜柑计划（mikanani.me / mikanime.tv）、Nyaa（nyaa.si / nyaa.land）、动漫花园 DMHY、ACG.RIP、萌番组 Bangumi.moe、Anime Tosho、Tokyo Toshokan、Shana Project、末日动漫等；实际能否直连取决于你的网络。</div>
         </div>
       </Panel>
+      )}
 
       <Panel id="set-meta" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据更新与评分源</div>
@@ -2366,23 +2694,26 @@ function Settings(p: Any) {
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
             <span>当前版本：{metaSt?.version || metaSt?.active_commit || '内置基座'}</span>
+            <span>· 手动触发同步会立即从配置的 Git 仓库增量拉取</span>
             {metaSt?.last_check ? <span>· 最近检查：{new Date(metaSt.last_check * 1000).toLocaleString()}</span> : null}
             {metaSt?.is_running ? <span>· 正在检查更新…</span> : null}
             {metaSt?.last_error ? <span className="text-red-500">· 上次失败：{metaSt.last_error}</span> : null}
             {metaSt && metaSt.has_git_base === false ? <span className="text-amber-500">· 当前镜像不含 Git 基座</span> : null}
-            <Btn size="sm" className="!h-9 !px-3 !text-xs" onClick={async () => {
+            <Btn size="sm" material="tinted" disabled={!!metaSt?.is_running} className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" onClick={async () => {
               const r = await post('/api/meta/sync/check', {})
-              showBanner(r.busy ? '正在检查更新…' : (r.ok ? '已开始检查元数据更新' : '检查失败：' + (r.error || '')))
+              showBanner(r.busy ? '正在检查更新…' : (r.ok ? '已手动触发元数据同步' : '同步失败：' + (r.error || '')))
               setTimeout(loadMetaSt, 800)
-            }}>检查更新</Btn>
+            }}>{metaSt?.is_running ? '正在同步…' : '手动触发同步'}</Btn>
           </div>
         </div>
-        <div className="mb-2 text-sm font-semibold">评分源（可选）</div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <Row f={f} set={set} label="TMDB API Key" k="tmdb" />
-          <Row f={f} set={set} label="OMDb API Key" k="omdb" />
-          <Row f={f} set={set} label="Bangumi Token" k="bgm" />
-        </div>
+        {adv && <>
+          <div className="mb-2 text-sm font-semibold">评分源（可选）</div>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <Row f={f} set={set} label="TMDB API Key" k="tmdb" ph={cfg?.tmdb?.has_key ? '已配置，留空保持不变' : '未配置'} />
+            <Row f={f} set={set} label="OMDb API Key" k="omdb" ph={cfg?.omdb?.has_key ? '已配置，留空保持不变' : '未配置'} />
+            <Row f={f} set={set} label="Bangumi Token" k="bgm" ph={cfg?.bangumi?.has_token ? '已配置，留空保持不变' : '未配置'} />
+          </div>
+        </>}
       </Panel>
 
       <CommunitySettings />
@@ -2567,7 +2898,10 @@ function MountWizard({ p }: Any) {
                         onChange={(e: Any) => set({ loginApp: e.target.value })}
                       >
                         {[['web', '网页版'], ['android', '安卓 App'], ['ios', 'iOS App'], ['tv', 'TV 版'], ['wechatmini', '微信小程序'], ['alipaymini', '支付宝小程序'], ['qandroid', '115 青春版']].map(([v, t]) => (
-                          <option key={v} value={v}>{t}</option>
+                          <option key={v} value={v}>{t}（推荐：固定网页取码 → 该端登录）</option>
+                        ))}
+                        {[['web', '网页版'], ['android', '安卓 App'], ['ios', 'iOS App'], ['tv', 'TV 版'], ['wechatmini', '微信小程序'], ['alipaymini', '支付宝小程序'], ['qandroid', '115 青春版']].map(([v, t]) => (
+                          <option key={'legacy:' + v} value={'legacy:' + v}>{t}（对照：按该端取码）</option>
                         ))}
                       </select>
                     </div>

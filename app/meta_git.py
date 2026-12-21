@@ -26,7 +26,7 @@ import config as C
 import meta_layout as ML
 
 DEFAULT_SETTINGS = {
-    "mode": "local",                 # local=本机自检自刷新；git=从 Git 仓库增量拉取
+    "mode": "git",                   # git=默认从配置仓库增量拉取；local=本机自检自刷新
     "enabled": True,
     "repo": "zccrs/anifin-meta",     # owner/repo、完整 URL 或 file:// / 本地路径
     "branch": "master",
@@ -56,7 +56,7 @@ def settings(cfg):
     for key in DEFAULT_SETTINGS:
         if key in raw and raw[key] is not None:
             out[key] = raw[key]
-    out["mode"] = "git" if str(out.get("mode") or "").lower() == "git" else "local"
+    out["mode"] = "local" if str(out.get("mode") or "").lower() == "local" else "git"
     out["repo"] = str(out.get("repo") or DEFAULT_SETTINGS["repo"]).strip()
     out["branch"] = str(out.get("branch") or DEFAULT_SETTINGS["branch"]).strip()
     out["token"] = str(out.get("token") or "")
@@ -69,12 +69,14 @@ def settings(cfg):
     return out
 
 
-def _git(git_dir, args, *, input_bytes=None, timeout=900, check=True):
+def _git(git_dir, args, *, input_bytes=None, timeout=900, check=True, env_extra=None):
     cmd = ["git", "-c", "safe.directory=*", "-c", "http.version=HTTP/1.1",
            "--git-dir", str(git_dir)] + list(args)
     env = os.environ.copy()
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
     env["LC_ALL"] = "C"
+    if env_extra:
+        env.update(env_extra)
     try:
         proc = subprocess.run(cmd, input=input_bytes, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, timeout=timeout, env=env)
@@ -86,6 +88,37 @@ def _git(git_dir, args, *, input_bytes=None, timeout=900, check=True):
         err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
         raise GitError((err[-1] if err else f"git exit {proc.returncode}")[:300])
     return proc
+
+
+def _prefetch_blobs(root_repo, shas, log):
+    """Blobless 仓库不能对每个文件单独 cat-file 触发 promisor fetch（会产生几千次网络请求，
+    中途一次失败整个同步就失败）。先本地检查缺失 blob，再通过 git fetch --stdin 一次批量拉回。"""
+    shas = list(dict.fromkeys(str(s) for s in (shas or []) if s))
+    if not shas:
+        return
+    probe = _git(root_repo, ["cat-file", "--batch-check"],
+                 input_bytes=("\n".join(shas) + "\n").encode("ascii"),
+                 check=False, env_extra={"GIT_NO_LAZY_FETCH": "1"})
+    if probe.returncode != 0:
+        missing = shas
+    else:
+        missing = []
+        for line in probe.stdout.decode("utf-8", "replace").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "missing":
+                missing.append(parts[0])
+    if not missing:
+        return
+    log(f"批量拉取缺失的元数据文件 {len(missing)} 个")
+    for i in range(0, len(missing), 400):
+        chunk = missing[i:i + 400]
+        proc = _git(root_repo, ["fetch", "origin", "--no-tags", "--no-write-fetch-head",
+                                "--recurse-submodules=no", "--stdin"],
+                    input_bytes=("\n".join(chunk) + "\n").encode("ascii"),
+                    check=False, timeout=600)
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+            raise GitError("批量拉取元数据文件失败：" + ((err[-1] if err else f"exit {proc.returncode}")[:220]))
 
 
 def repo_url(repo, token=""):
@@ -339,6 +372,9 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
                                     base, target]).stdout
         changes = _parse_diff(diff_raw)
         entries = _target_entries(root_repo, target)
+        _prefetch_blobs(root_repo, [entries[rel][2] for st, rel in changes
+                                    if not st.startswith("D") and rel in entries
+                                    and entries[rel][1] == "blob"], log)
         versions = official_root / "versions"
         versions.mkdir(parents=True, exist_ok=True)
         name = target[:16]
@@ -411,7 +447,7 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
             reloaded = _reload_overlay(log) if wait_reload else _reload_overlay(log, wait=2)
         result.update(ok=True, updated=True, version=target[:12],
                       files=files_written, whiteouts_failed=failed_whiteouts,
-                      reloaded=reloaded)
+                      reloaded=reloaded, changes=len(changes))
         return result
     except Exception as exc:  # noqa: BLE001
         msg = _redact(exc)

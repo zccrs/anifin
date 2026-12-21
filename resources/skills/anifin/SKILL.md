@@ -5,15 +5,16 @@ description: 连接并操作 Anifin（追番/媒体库应用）：查番、追�
 
 # Anifin 追番应用（小龙猫技能）
 
-Anifin 是懒猫微服上的番剧媒体库与追番应用，包名 `cloud.lazycat.app.anifin`，对外域名 `https://anifin.zccrs.heiyu.space`。本技能教 agent 如何连接并操作它。
+Anifin 是懒猫微服上的番剧媒体库与追番应用，包名 `cloud.lazycat.app.anifin`。对外地址以用户连接说明/当前实例的 `public_base` 为准，本技能不写死域名。
 
 ## 连接方式（任选其一）
 
-1. **微服原生 MCP（小龙猫首选）**：本应用已导出 MCP provider（id `default`）与 Skill。按系统 `lazycat-local-resource` 规则发现后连接：
-   - `http://app.cloud.lazycat.app.anifin.lzcx/mcp?view=default`（走平台代理时带上 `X-HC-USER-TICKET`）
-2. **同设备内网直连（无需鉴权）**：`POST http://anifin.cloud.lazycat.app.anifin.lzcapp:8787/mcp`
-3. **公网**：`POST https://anifin.zccrs.heiyu.space/mcp`
-4. **重新读取本技能**：`GET https://anifin.zccrs.heiyu.space/skill`
+连接地址直接使用用户发来的 Anifin 连接说明（里面带完整 `/mcp?...&key=...` 地址）。
+1. **小龙猫/本机首选**：说明里给出的 MCP 地址（通常走应用导出的 MCP provider；平台代理请求需按平台规则携带 `X-HC-USER-TICKET`）。
+2. **备用**：若首选地址不通，使用说明里给出的对外地址 `<public_base>/mcp?...`。
+3. **重新读取本技能**：`GET <public_base>/skill`。
+
+> 技能与代码不写死个人域名或内网地址；`<public_base>` 以 Anifin 设置/连接说明或 `/api/about` 返回的 `public_url` 为准。
 
 协议：Streamable HTTP / JSON-RPC 2.0，无状态，支持 `initialize`、`tools/list`、`tools/call`、`ping`。
 返回格式：`{"jsonrpc":"2.0","id":N,"result":{"content":[{"type":"text","text":"<JSON 字符串>"}]}}`，把 `text` 再 JSON 解析一次即可。

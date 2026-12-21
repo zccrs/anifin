@@ -4,7 +4,7 @@ import gzip, os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 META = os.path.join(ROOT, "builtin_meta")
-BASE = os.environ.get("ANIFIN_PLACEHOLDER_BASE", "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787").rstrip("/")
+BASE = os.environ.get("ANIFIN_PLACEHOLDER_BASE", "http://127.0.0.1:8787").rstrip("/")
 
 def main():
     cat = __import__("json").loads(gzip.open(os.path.join(META, "catalog.json.gz"), "rb").read())

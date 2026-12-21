@@ -15,7 +15,11 @@
       (function () {
         try {
           var saved = localStorage.getItem('anifin_theme');
-          if (saved === 'light' || saved === 'dark') document.documentElement.setAttribute('data-theme', saved);
+          if (saved !== 'light' && saved !== 'dark') {
+            saved = (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+          }
+          document.documentElement.setAttribute('data-theme', saved);
+          document.documentElement.style.colorScheme = saved;
         } catch (e) {}
         var ua = navigator.userAgent || '';
         var isIOS = /Lazycat_103/.test(ua) || !!(window.webkit && window.webkit.messageHandlers);

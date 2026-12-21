@@ -1,5 +1,6 @@
 """追番下载引擎：找源（蜜柑 / Nyaa）→ 懒猫下载器或 115 离线下载 → 生成 strm → 刷 Jellyfin"""
 import timing
+import config as C
 import base64, hashlib, json, os, re, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -11,6 +12,7 @@ import video_store
 import lazy_drive
 import videolayout as VL
 import vbili
+import meta_layout as ML
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
@@ -23,6 +25,22 @@ def _log(msg):
     STATE["log"].append(line)
     del STATE["log"][:-100]
     print(line, flush=True)
+
+
+def _done_notify_title(work, task):
+    wt = str((work or {}).get("title") or (task or {}).get("title") or "")
+    lib = str((work or {}).get("library") or (task or {}).get("library") or "")
+    if lib == "电影":
+        title = f"《{wt}》下载完成"
+    else:
+        try:
+            sn = int((task or {}).get("season") or 1)
+        except (TypeError, ValueError):
+            sn = 1
+        title = f"《{wt}》第{sn}季 第{(task or {}).get('ep') or '?'}集 下载完成"
+    if (task or {}).get("trial"):
+        title += "（单集点播）"
+    return title
 
 
 def _get(url, timeout=None, headers=None, retries=3):
@@ -137,6 +155,14 @@ def parse_ep(title: str):
     m = re.search(r"[-–—]\s*(\d{1,4})\s*(?:[\[\(（]|$)", title)
     if m:
         return int(m.group(1))
+    # 蜜柑常见多语言标题：`番名 05|ロメリア... 05❘Romelia... 05(1080P)`
+    m = re.search(r"(?:^|[\s\]】])(\d{1,4})(?=\s*[|｜❘])", title)
+    if m:
+        return int(m.group(1))
+    # 常见 `番名 12 [1080P]` / `番名 12 (1080P)` / `番名 12`
+    m = re.search(r"\s(\d{1,4})\s*(?=[\[\(（【]|$)", title)
+    if m:
+        return int(m.group(1))
     ms = re.findall(r"[\[\(（【](\d{1,4})[\]\)）】]", title)
     for x in reversed(ms):
         n = int(x)
@@ -172,6 +198,176 @@ def score(title: str):
     if "双语" in title or "简日" in title or "简繁" in title:
         sc += 4
     return sc
+
+
+def _item_episode(it):
+    ep = it.get("ep")
+    if ep is None:
+        ep = parse_ep(str(it.get("title") or it.get("release_title") or ""))
+    try:
+        return int(ep) if ep is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _item_group(it) -> str:
+    q = it.get("quality")
+    g = q.get("group") if isinstance(q, dict) else ""
+    if not g:
+        t = str(it.get("release_title") or it.get("title") or "")
+        m = re.match(r"[\[【]([^\]】]{1,64})[\]】]", t)
+        if m:
+            g = m.group(1)
+        elif "/" in t:
+            g = t.split("/", 1)[0].strip()[:64]
+    if not g:
+        g = "source:" + str(it.get("source") or "unknown")
+    return re.sub(r"\s+", " ", str(g)).strip() or "source:unknown"
+
+
+def _item_score(it) -> float:
+    sc = it.get("score")
+    if sc is None:
+        sc = score(str(it.get("release_title") or it.get("title") or ""))
+    try:
+        return float(sc)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _season_expected_eps(work, season):
+    """已播出集号集合：已完结番=整季；连载中=只算已经播出的集，未播的不扣分。"""
+    all_eps = []
+    released = []
+    undated = []
+    future = False
+    today = time.strftime("%F")
+    for sn in (work.get("seasons") or []):
+        try:
+            if int(sn.get("season") or 1) != int(season):
+                continue
+        except (TypeError, ValueError):
+            continue
+        for e in (sn.get("episodes") or sn.get("eps") or []):
+            if not isinstance(e, dict):
+                continue
+            try:
+                ep = int(e.get("ep") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ep <= 0:
+                continue
+            all_eps.append(ep)
+            aired = str(e.get("aired") or "")[:10]
+            if not aired:
+                undated.append(ep)
+            elif aired > today:
+                future = True
+            else:
+                released.append(ep)
+    if future:
+        return set(released)
+    if released or undated:
+        return set(released) | set(undated)
+    return set(all_eps)
+
+
+def choose_series_source(items, preferred="", expected_eps=None):
+    """按整季候选覆盖率选一个统一来源；不完整的零散高清资源降权。"""
+    groups = {}
+    exp = set(int(x) for x in (expected_eps or []) if str(x).strip())
+    all_eps = set(exp)
+    for it in items:
+        ep = _item_episode(it)
+        if not ep:
+            continue
+        all_eps.add(ep)
+        g = _item_group(it)
+        sc = _item_score(it)
+        b = groups.setdefault(g, {})
+        if ep not in b or sc > b[ep][0]:
+            b[ep] = (sc, it)
+    if not groups:
+        return "", {"groups": 0, "total": 0, "coverage": 0, "avg": 0.0, "full": False}
+    total = len(all_eps)
+    pref = str(preferred or "").strip().lower()
+    rows = []
+    for g, eps in groups.items():
+        cov = len([e for e in eps if e in all_eps])
+        avg = sum(v[0] for v in eps.values()) / max(1, len(eps))
+        full = cov == total
+        prefer_full = bool(pref) and g.strip().lower() == pref and full
+        rows.append(((1 if prefer_full else 0, 1 if full else 0,
+                      (cov / total if total else 0.0), avg), g, cov, avg, full))
+    rows.sort(key=lambda x: x[0], reverse=True)
+    _, g, cov, avg, full = rows[0]
+    return g, {"groups": len(groups), "total": total, "coverage": cov,
+               "avg": avg, "full": full}
+
+
+def _normalize_season_items(items, work, season):
+    """把绝对集号（多季作品总集编号）换算为本季集号，并丢弃超出本季的条目。"""
+    seasons = work.get("seasons") or []
+    before = 0
+    total = 0
+    for sn in seasons:
+        try:
+            n = int(sn.get("season") or 1)
+        except (TypeError, ValueError):
+            continue
+        cnt = len(sn.get("episodes") or sn.get("eps") or [])
+        if n < int(season):
+            before += cnt
+        elif n == int(season):
+            total = cnt
+    out = []
+    for it in items or []:
+        ep = _item_episode(it)
+        if not ep:
+            continue
+        if total and ep > total:
+            mapped = ep - before
+            if 1 <= mapped <= total:
+                it = dict(it)
+                it["ep"] = mapped
+            else:
+                continue
+        out.append(it)
+    return out
+
+
+def _items_from_sidecars(side, season_filter=None):
+    out = []
+    for src in list(side or []):
+        if not isinstance(src, dict):
+            continue
+        sn = src.get("season")
+        if season_filter is not None and sn is not None:
+            try:
+                if int(sn) != int(season_filter):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        ep = src.get("episode") if src.get("episode") is not None else src.get("ep")
+        if ep is None:
+            ep = parse_ep(str(src.get("release_title") or src.get("title") or ""))
+        if ep is None:
+            continue
+        out.append({
+            "title": src.get("release_title") or src.get("title") or "",
+            "torrent": src.get("magnet") or src.get("torrent_url") or src.get("torrent") or "",
+            "torrent_url": src.get("torrent_url") or "",
+            "torrent_b64": src.get("torrent_b64") or "",
+            "magnet": src.get("magnet") or "",
+            "infohash": src.get("infohash") or "",
+            "size": src.get("size") or 0,
+            "ep": int(ep),
+            "season": sn,
+            "source": src.get("source") or "",
+            "quality": src.get("quality"),
+            "score": src.get("score"),
+        })
+    return out
 
 
 def group_of(title: str) -> str:
@@ -569,11 +765,118 @@ def _have_episodes(meta_dir, wid):
     return eps, w
 
 
+def _have_by_season(meta_dir, wid):
+    """按季统计已下载到本地/网盘的集号，避免第2季E01被误当成第1季E01。"""
+    w = library.get(meta_dir, wid) or library.catalog_entry(wid)
+    if not w:
+        return {}, None
+    out = {}
+    for si, s in enumerate(w.get("seasons") or []):
+        try:
+            sn = int(s.get("season") if s.get("season") is not None else si + 1)
+        except (TypeError, ValueError):
+            sn = si + 1
+        eps = set()
+        for e in s.get("episodes") or []:
+            if not e.get("file"):
+                continue
+            try:
+                eps.add(int(e["ep"]))
+            except Exception:
+                pass
+        out[sn] = eps
+    return out, w
+
+
+def follow_baseline_ep(work, now=None, threshold=30):
+    """默认追番基线：短番（总集数小于阈值，默认 30）直接下载历史；达到阈值的番只下载加入追番之后的集。
+    有分集播出日期时以当前日期截断；没有日期时以元数据里已知的最后一集为基线。"""
+    try:
+        threshold = int(threshold)
+    except (TypeError, ValueError):
+        threshold = 30
+    if threshold < 1:
+        threshold = 1
+    today = time.strftime("%Y-%m-%d", time.localtime(now)) if now else time.strftime("%Y-%m-%d")
+    dated = []
+    all_eps = []
+    total_keys = set()
+    for si, s in enumerate((work or {}).get("seasons") or []):
+        sn = s.get("season") if isinstance(s, dict) and s.get("season") is not None else si + 1
+        for e in (s.get("episodes") or []) if isinstance(s, dict) else []:
+            if not isinstance(e, dict):
+                continue
+            try:
+                ep = int(e.get("ep") or e.get("episode") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ep <= 0:
+                continue
+            all_eps.append(ep)
+            try:
+                total_keys.add((int(sn), ep))
+            except (TypeError, ValueError):
+                total_keys.add((si + 1, ep))
+            aired = str(e.get("aired") or e.get("airdate") or e.get("air_date") or "")[:10]
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", aired):
+                dated.append((aired, ep))
+    total_eps = len(total_keys)
+    if 0 < total_eps < threshold:
+        # 短番（总集数小于阈值）默认把已有历史一起下载
+        return 0
+    if dated:
+        aired_now = [ep for d, ep in dated if d <= today]
+        return max(aired_now) if aired_now else 0
+    return max(all_eps) if all_eps else 0
+
+
+def follow_baseline_seasons(work, now=None, threshold=30):
+    """按季返回追番基线：短番全季从 0 开始；达到阈值的番各季只下载已播之后的新集。"""
+    try:
+        threshold = int(threshold)
+    except (TypeError, ValueError):
+        threshold = 30
+    if threshold < 1:
+        threshold = 1
+    today = time.strftime("%Y-%m-%d", time.localtime(now)) if now else time.strftime("%Y-%m-%d")
+    seasons = {}
+    total_keys = set()
+    for si, s in enumerate((work or {}).get("seasons") or []):
+        try:
+            sn = int(s.get("season") if isinstance(s, dict) and s.get("season") is not None else si + 1)
+        except (TypeError, ValueError):
+            sn = si + 1
+        info = seasons.setdefault(sn, {"eps": [], "dated": []})
+        for e in (s.get("episodes") or []) if isinstance(s, dict) else []:
+            if not isinstance(e, dict):
+                continue
+            try:
+                ep = int(e.get("ep") or e.get("episode") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ep <= 0:
+                continue
+            info["eps"].append(ep)
+            total_keys.add((sn, ep))
+            aired = str(e.get("aired") or e.get("airdate") or e.get("air_date") or "")[:10]
+            if re.match(r"^\d{4}-\d{2}-\d{2}$", aired):
+                info["dated"].append((aired, ep))
+    total_eps = len(total_keys)
+    if 0 < total_eps < threshold:
+        return {sn: 0 for sn in seasons}
+    out = {}
+    for sn, info in seasons.items():
+        dated = info["dated"]
+        if dated:
+            aired_now = [ep for d, ep in dated if d <= today]
+            out[sn] = max(aired_now) if aired_now else 0
+        else:
+            out[sn] = max(info["eps"]) if info["eps"] else 0
+    return out
+
+
 def _stream_base(cfg):
-    # 内置 Jellyfin 通过应用内网访问，外部域名可能被懒猫登录网关重定向。
-    if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
-        return "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787"
-    return (cfg.get("public_base") or "").rstrip("/")
+    return C.stream_base(cfg)
 
 
 def repair_stream_urls(cfg, log=_log):
@@ -583,7 +886,7 @@ def repair_stream_urls(cfg, log=_log):
     new = _stream_base(cfg)
     if not os.environ.get("CHASEANIME_JELLYFIN_HINT") or not old or old == new:
         return 0
-    root = cfg.get("meta_dir") or "/data/user_meta"
+    root = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     prefixes = tuple(old + "/v/" + p + "/" for p in ("115", "quark", "local"))
     count = 0
     def dirs(path):
@@ -627,28 +930,90 @@ def repair_stream_urls(cfg, log=_log):
     return count
 
 
-def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=None):
-    """把新下的集写成 strm，放进媒体库对应季目录（strm 名用发布名，Jellyfin 才能识别集号）"""
-    meta_dir = cfg.get("meta_dir") or "/data/user_meta"
+def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=None, episode=None):
+    """把新下的集写成 strm；优先覆盖该集占位 .strm，避免同一集出现两条。"""
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     base = _stream_base(cfg)
     if not base:
         return None
-    root = os.path.join(meta_dir, work["path"])
-    if str(work.get("library") or "") == "电影":
+    wid = str(work.get("id") or "")
+    followed = bool(wid) and any(str(f.get("id") or "") == wid for f in (cfg.get("follow") or []))
+    _user_view = False
+    if followed:
+        try:
+            import jf_libraries
+            root = os.path.join(jf_libraries.USER_LIBRARY_UPPER, work["path"])
+            _user_view = True
+        except Exception:
+            root = os.path.join(meta_dir, work["path"])
+    else:
+        root = os.path.join(meta_dir, work["path"])
+    movie = str(work.get("library") or "") == "电影"
+    if movie:
         sdir = root
         VL.ensure_work_dir(cfg, work, None, log=_log)
     else:
         seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
-        season = season_number or seasons[-1]
+        season = int(season_number or seasons[-1])
         sdir = os.path.join(root, f"Season {int(season):02d}")
         os.makedirs(sdir, exist_ok=True)
         VL.ensure_work_dir(cfg, work, season, log=_log)
     base_name = os.path.splitext(fname)[0] if fname else title
     safe = re.sub(r'[\\/:*?"<>|]', "_", base_name).strip()[:150]
-    dst = os.path.join(sdir, safe + ".strm")
+    dst = ""
+    try:
+        import placeholder as _PH
+        if episode is None and not movie:
+            episode = _PH.episode_from_name(fname or title, season_number)
+        if movie or episode:
+            for name in sorted(os.listdir(sdir)):
+                if not name.lower().endswith(".strm"):
+                    continue
+                fp = os.path.join(sdir, name)
+                try:
+                    txt = open(fp, encoding="utf-8").read(2048)
+                except OSError:
+                    continue
+                if not _PH.is_placeholder_url(txt):
+                    continue
+                if movie or _PH.episode_from_name(name, season_number) == int(episode):
+                    dst = fp
+                    break
+    except Exception:
+        pass
+    if not dst:
+        wtitle = str(work.get("title") or title or "").strip()
+        if movie:
+            std = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:150]
+        else:
+            try:
+                ep_num = int(episode) if episode is not None else None
+            except (TypeError, ValueError):
+                ep_num = None
+            try:
+                sn_num = int(season_number or (sorted(s["season"] for s in (work.get("seasons") or [])) or [1])[-1])
+            except (TypeError, ValueError):
+                sn_num = 1
+            std = (f"{re.sub(r'[\\/:*?\"<>|]', '_', wtitle or title).strip()[:120]}"
+                   f" - S{sn_num:02d}E{ep_num:02d}") if ep_num else safe
+        dst = os.path.join(sdir, std + ".strm")
     url = f"{base}/v/{provider}/{fid}/{urllib.parse.quote(fname or (safe + '.mkv'))}"
-    with open(dst, "w", encoding="utf-8") as fh:
+    mode_tmp = dst + ".tmp-writing"
+    with open(mode_tmp, "w", encoding="utf-8") as fh:
         fh.write(url)
+    os.replace(mode_tmp, dst)
+    if _user_view:
+        try:
+            import jf_libraries
+            jf_libraries.sync_user_work(work.get("path") or "")
+        except Exception:
+            pass
+    try:
+        import threading as _threading
+        import played_guard as _played_guard
+        _threading.Thread(target=_played_guard.clear_local_path, args=(dst,), kwargs={"log": _log}, daemon=True).start()
+    except Exception:
+        pass
     try:
         library.invalidate()        # 新集写入 → 让本地库缓存失效（事件驱动重扫）
     except Exception:
@@ -753,7 +1118,7 @@ def _video_targets(cfg):
     for role, key in (("primary", "video_target"), ("fallback", "video_fallback_target")):
         target = cfg.get(key)
         if isinstance(target, dict) and target:
-            out.append((role, target))
+            out.append((role, video_store.resolve_target(cfg, target)))
     return out
 
 
@@ -844,7 +1209,7 @@ def add_video_download(cfg, args, log=_log):
               {"movie": "电影", "tv": "电视剧", "anime": "动漫", "video": "电影"}.get(kind, "电影"))
     if lib not in ("电影", "电视剧", "动漫"):
         return {"ok": False, "error": "library 只支持 电影/电视剧/动漫"}
-    meta_dir = cfg.get("meta_dir") or "/data/user_meta"
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     year = str((args or {}).get("year") or "").strip()
     if (title in (".", "..") or len(title) > 200 or any(ord(c) < 32 for c in title) or
             "/" in title or "\\" in title or (year and not re.fullmatch(r"\d{4}", year))):
@@ -948,11 +1313,11 @@ def add_video_download(cfg, args, log=_log):
 
 
 
-def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log):
+def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log, trial=True):
     """Queue one episode for a single-episode playback trial without following the series."""
     import config as C
     import follow_ops
-    meta_dir = cfg.get("meta_dir") or "/data/user_meta"
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     try:
         season, episode = int(season), int(episode)
     except (TypeError, ValueError):
@@ -962,6 +1327,12 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log):
     work = library.catalog_entry(wid) or library.get(meta_dir, wid)
     if not work:
         return {"ok": False, "error": "找不到作品"}
+    try:
+        import placeholder as _PH
+        if _PH._find_real_url(cfg, work, season, episode, movie=(work.get("library") == "电影")):
+            return {"ok": True, "already": True}
+    except Exception:
+        pass
     title = work.get("title") or ""
     lib = work.get("library") or "动漫"
     rel = work.get("path") or ""
@@ -978,47 +1349,100 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log):
             c.setdefault("meta_dir", meta_dir)
         except Exception:
             pass
-    pre = DS.defaults_for_work(wid, meta_dir=meta_dir, rel_path=rel)
-    cand = pre.get((season, episode))
-    url = ""
-    if cand:
-        url = cand.get("magnet") or cand.get("torrent_url") or ""
-        if not url and cand.get("torrent") and str(cand.get("torrent")).startswith("magnet:"):
-            url = cand.get("torrent")
-        if not url:
-            ih = cand.get("infohash") or _resolve_infohash(cand)
-            if ih:
-                url = _magnet(ih, cand.get("release_title") or title)
-    if not url:
-        chans = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or ["mikan"]
-        items = collect_sources(cfg, title, chans, log=log)
-        best = None
+    side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
+    items = _items_from_sidecars(side_all, season_filter=season)
+    if not items:
+        fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
+        items = collect_sources(cfg, title, fchs, log=log)
         for it in items:
-            ep = it.get("ep") or parse_ep(it.get("title", ""))
-            if not ep or int(ep) != episode:
-                continue
-            ih = _resolve_infohash(it)
-            if not ih:
-                continue
-            sc = it.get("score") if it.get("score") is not None else score(it.get("title", ""))
-            if best is None or sc > best[0]:
-                best = (sc, ih, it.get("title", ""))
-        if best:
-            url = _magnet(best[1], best[2] or title)
+            it.setdefault("season", season)
+    items = _normalize_season_items(items, work, season)
+    expected = _season_expected_eps(work, season)
+    chosen_group, _ginfo = choose_series_source(items, expected_eps=expected)
+    pool = [it for it in items if _item_episode(it) == episode
+            and (not chosen_group or _item_group(it) == chosen_group)]
+    if not pool:
+        pool = [it for it in items if _item_episode(it) == episode]
+    best = None
+    for it in pool:
+        ih = _resolve_infohash(it)
+        if not ih:
+            continue
+        sc = _item_score(it)
+        if best is None or sc > best[0]:
+            best = (sc, ih, it.get("title", ""))
+    url = _magnet(best[1], best[2] or title) if best else ""
     if not url:
         return {"ok": False, "error": "未找到这一集的片源"}
     args = {"title": title, "url": url, "library": lib, "year": str(work.get("year") or ""),
             "tmdb": str(work.get("tmdb") or ""), "season": season, "episode": episode,
-            "work_id": str(wid), "rel": rel, "trial": True}
+            "work_id": str(wid), "rel": rel, "trial": bool(trial)}
     result = add_video_download(cfg, args, log=log)
     if not result.get("ok"):
         return result
     try:
-        C.patch({"tasks": cfg.get("tasks") or []})
+        cur = C.load()
+        cur_tasks = list(cur.get("tasks") or [])
+        tk = result.get("task") or {}
+        key = (str(tk.get("work") or ""), str(tk.get("season") or ""), str(tk.get("ep") or ""),
+               str(tk.get("hash") or tk.get("cloud_hash") or ""))
+        if tk and not any((str(t.get("work") or ""), str(t.get("season") or ""), str(t.get("ep") or ""),
+                           str(t.get("hash") or t.get("cloud_hash") or "")) == key for t in cur_tasks):
+            cur_tasks.append(tk)
+        C.patch({"tasks": cur_tasks})
+        log(f"试看任务已保存，当前任务数 {len(cur_tasks)}")
     except Exception:
         pass
-    log(f"单集试看已排队：{title} S{season:02d}E{episode:02d}")
+    log(f"单集{'试看' if trial else '下载'}已排队：{title} S{season:02d}E{episode:02d}")
     return result
+
+def save_engine_changes(before, after):
+    """Merge engine changes back into current config without clobbering unrelated edits."""
+    cur = C.load()
+    changed = {k: v for k, v in after.items()
+               if k not in ("follow", "tasks", "history") and before.get(k) != v}
+    if before.get("follow") != after.get("follow"):
+        cur["follow"] = after.get("follow")
+    def _tkey(t):
+        return (str(t.get("work") or ""), str(t.get("season") or ""), str(t.get("ep") or ""),
+                str(t.get("hash") or t.get("cloud_hash") or t.get("downloader_id") or ""))
+    if before.get("tasks") != after.get("tasks"):
+        after_tasks = list(after.get("tasks") or [])
+        seen = {_tkey(t) for t in after_tasks}
+        before_keys = {_tkey(t) for t in (before.get("tasks") or [])}
+        # 保留引擎运行期间由点播/试看并发加入的新任务，不能被本轮快照覆盖
+        for t in (cur.get("tasks") or []):
+            k = _tkey(t)
+            if k not in before_keys and k not in seen:
+                after_tasks.append(t)
+                seen.add(k)
+        cur["tasks"] = after_tasks
+    if before.get("history") != after.get("history"):
+        after_hist = list(after.get("history") or [])
+        sset = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in after_hist}
+        bset = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in (before.get("history") or [])}
+        for x in (cur.get("history") or []):
+            sx = json.dumps(x, sort_keys=True, ensure_ascii=False)
+            if sx not in bset and sx not in sset:
+                after_hist.append(x); sset.add(sx)
+        cur["history"] = after_hist[-300:]
+    cur.update(changed)
+    C.save(cur)
+
+
+def run_and_save(log=_log, jf_refresh=None, force=False, follow_check=True):
+    cfg0 = C.load()
+    before = json.loads(json.dumps(cfg0))
+    r = run(cfg0, log=log, jf_refresh=jf_refresh, force=force, follow_check=follow_check)
+    try:
+        save_engine_changes(before, cfg0)
+    except Exception as exc:
+        try:
+            log(f"引擎结果保存失败：{str(exc)[:120]}")
+        except Exception:
+            pass
+    return r
+
 
 def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
     """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线
@@ -1027,7 +1451,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
         return {"ok": False, "error": "引擎已在运行"}
     STATE["running"] = True
     try:
-        meta_dir = cfg.get("meta_dir") or "/data/user_meta"
+        video_store.rebind_targets(cfg)
+        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
         cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
         tasks = cfg.get("tasks") or []
         hist = cfg.get("history")
@@ -1037,6 +1462,16 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
 
         def _record(entry):
             entry["at"] = int(time.time())
+            # 同一集重复完成/失败（并发触发或重复点播）只保留一条记录
+            k = (str(entry.get("work") or ""), str(entry.get("season") or ""),
+                 str(entry.get("ep") or ""), str(entry.get("status") or ""),
+                 str(entry.get("strm") or entry.get("error") or ""))
+            for h in hist[-80:]:
+                hk = (str(h.get("work") or ""), str(h.get("season") or ""),
+                      str(h.get("ep") or ""), str(h.get("status") or ""),
+                      str(h.get("strm") or h.get("error") or ""))
+                if hk == k and abs(int(h.get("at") or 0) - entry["at"]) < 1800:
+                    return
             hist.append(entry)
             del hist[:-300]
 
@@ -1055,6 +1490,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     if work:
                         work["library"] = task.get("library", "")
                 if items and work:
+                    items = video_store.organize_115_items(cfg, task, work, items, log=log)
                     dest = task["cloud_destination"]
                     mid = dest["mount_id"]
                     provider = dest.get("type") or video_store.mount_type(cfg, mid) or "115"
@@ -1068,7 +1504,11 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     _record(dict(task, status="done", strm=dst))
                     try:
                         import notify
-                        notify.push("网盘下载完成", task["title"], kind="download")
+                        notify.push(_done_notify_title(work, task),
+                                    f"来源：{str(task.get('title') or '')[:100]}",
+                                    kind="download",
+                                    extra={"work": work.get("id"), "season": task.get("season"),
+                                           "ep": task.get("ep")})
                     except Exception:
                         pass
                     continue
@@ -1141,7 +1581,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     _record(dict(tk, status="done", strm=dst))
                     try:
                         import notify
-                        notify.push("B站下载完成", f"{tk.get('title') or ''} 第{tk.get('ep') or '?'}集 下载完成", kind="download")
+                        notify.push(_done_notify_title(work, tk),
+                                    f"来源：{str(tk.get('title') or '')[:100]}", kind="download",
+                                    extra={"work": work.get("id"), "season": tk.get("season"),
+                                           "ep": tk.get("ep")})
                     except Exception:
                         pass
                 except Exception as exc:
@@ -1184,7 +1627,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 _record(dict(task, status="done", strm=dst))
                 local_tasks.remove(task)
                 import notify
-                notify.push("懒猫下载完成", task["title"] + " " + task.get("warning", ""))
+                notify.push(_done_notify_title({}, task),
+                            f"来源：{str(task.get('title') or '')[:100]} {task.get('warning', '')}".strip(),
+                            kind="download", extra={"work": task.get("work"), "ep": task.get("ep")})
             except (ValueError, OSError) as exc:
                 task.pop("_transfers", None)
                 task["error"] = str(exc)[:140]
@@ -1234,14 +1679,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                             if dst:
                                 try:
                                     import notify
-                                    _done_title = (f"《{work.get('title') or ''}》 下载完成"
-                                                   if (tk.get("generic") and work.get("library") == "电影")
-                                                   else f"{work.get('title') or ''} 第{tk.get('ep') or '?'}集 下载完成")
+                                    _done_title = _done_notify_title(work, tk)
                                     notify.push(
                                         _done_title,
                                         f"来源：{str(tk.get('title') or '')[:90]}",
                                         kind="download",
-                                        extra={"work": work.get("id"), "ep": tk.get("ep")})
+                                        extra={"work": work.get("id"), "season": tk.get("season"),
+                                               "ep": tk.get("ep")})
                                 except Exception:
                                     pass
                             if dst and (cfg.get("assistant") or {}).get("post_verify"):
@@ -1287,9 +1731,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
             iv = int(f.get("interval_minutes") or gdef) * 60
             last = int(f.get("last_check") or 0)
             if not force and last and (now - last) < iv:
-                continue            # 还没到检查时间
+                continue
             f["last_check"] = now
-            have, work = _have_episodes(meta_dir, wid)
+            have_map, work = _have_by_season(meta_dir, wid)
             if work is None:
                 log(f"追番 {name}: 媒体库里找不到该作品，跳过")
                 continue
@@ -1298,165 +1742,242 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
             bb = ((cfg.get("sources") or {}).get("bilibili") or {})
             if chans and "bilibili" in chans and not bb.get("cookies"):
                 log(f"追番 {name}: 未登录哔哩哔哩，改用蜜柑源")
-            pre = DS.defaults_for_work(wid, meta_dir=meta_dir, rel_path=work.get("path"))
-            if pre:
-                log(f"追番 {name}: 使用原数据默认下载源（{len(pre)} 集）")
-                items = []
-                for (_sn, _ep), src in pre.items():
-                    items.append({
-                        "title": src.get("release_title") or src.get("title") or "",
-                        "torrent": src.get("magnet") or src.get("torrent_url") or "",
-                        "torrent_url": src.get("torrent_url") or "",
-                        "torrent_b64": src.get("torrent_b64") or "",
-                        "magnet": src.get("magnet") or "",
-                        "infohash": src.get("infohash") or "",
-                        "size": src.get("size") or 0,
-                        "ep": _ep,
-                        "source": src.get("source") or "",
-                        "score": src.get("score") or 0,
-                    })
-            else:
-                items = collect_sources(cfg, name, chans, log=log)
-            if not items:
-                items = []
-            if chans and "bilibili" in chans and bb.get("cookies"):
+            season_nums = []
+            for si, s in enumerate(work.get("seasons") or []):
                 try:
-                    bili_eps, _biseason = vbili.find_work_episodes(bb["cookies"], work, log=log)
-                except Exception as exc:
-                    log(f"追番 {name}: B站直下探测失败：{str(exc)[:120]}")
-                    bili_eps = {}
-                # 存储是本地下载目录（下载器/Torrent 易死种）时 B站官方可提高优先级；
-                # 存储是网盘离线（115/夸克）时官方仅作找源失败/缺资源备选，UP 主 4K 重制版时长校验通过才作首选。
-                _brole, _btarget, _bkind = _bili_storage_target(cfg)
-                _bili_primary = (_bkind == "local")
-                _remaster = {}
-                if bili_eps:
+                    sn = int(s.get("season") if isinstance(s, dict) and s.get("season") is not None else si + 1)
+                except (TypeError, ValueError):
+                    sn = si + 1
+                if sn not in season_nums:
+                    season_nums.append(sn)
+            if not season_nums:
+                season_nums = [1]
+            season_main = max(season_nums)
+            _thr = int((cfg.get("engine") or {}).get("follow_history_threshold") or 30)
+            try:
+                baselines = follow_baseline_seasons(work, threshold=_thr)
+            except Exception as _be:
+                log(f"追番 {name}: 计算历史基线失败：{str(_be)[:100]}")
+                baselines = {sn: 0 for sn in season_nums}
+            if len(season_nums) == 1 and "baseline_ep" in f:
+                try:
+                    baselines[season_nums[0]] = int(f.get("baseline_ep") or 0)
+                except (TypeError, ValueError):
+                    pass
+            side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=work.get("path"))
+            _mode = str((cfg.get("engine") or {}).get("favorite_download_mode") or "latest").lower()
+            _fseasons = f.get("seasons")
+            if _mode == "all":
+                active_seasons = list(season_nums)
+            elif isinstance(_fseasons, list) and _fseasons:
+                active_seasons = []
+                for _x in _fseasons:
                     try:
-                        _durs = {int(k): int(v.get("duration_ms") or 0)
-                                 for k, v in bili_eps.items() if int(k) not in have}
-                        _remaster = vbili.find_remaster_videos(bb["cookies"], name, _durs, log=log)
+                        _sn = int(_x)
+                    except (TypeError, ValueError):
+                        continue
+                    if _sn in season_nums and _sn not in active_seasons:
+                        active_seasons.append(_sn)
+                if season_main not in active_seasons:
+                    active_seasons.append(season_main)
+            else:
+                active_seasons = [season_main]
+            _season_baselines = f.get("season_baselines") or {}
+            for season in active_seasons:
+                have = have_map.get(season, set())
+                try:
+                    if str(season) in _season_baselines:
+                        base_ep = int(_season_baselines.get(str(season)) or 0)
+                    else:
+                        base_ep = int(baselines.get(season, 0) or 0)
+                except (TypeError, ValueError):
+                    base_ep = 0
+                items = _items_from_sidecars(side_all, season_filter=season)
+                if items:
+                    log(f"追番 {name}: 使用元数据候选源（{len(items)} 条，{season} 季）")
+                else:
+                    items = collect_sources(cfg, name, chans, log=log)
+                items = list(items or [])
+                if chans and "bilibili" in chans and bb.get("cookies") and season == season_main:
+                    try:
+                        bili_eps, _biseason = vbili.find_work_episodes(bb["cookies"], work, log=log)
                     except Exception as exc:
-                        log(f"追番 {name}: B站4K重制探测失败：{str(exc)[:100]}")
-                if not bili_primary and not _remaster and bili_eps:
-                    log(f"追番 {name}: B站官方源仅作备选（网盘离线优先）")
-                for _bep, _binfo in _remaster.items():
-                    if _bep in have:
-                        continue
-                    items.append({"title": f"{name} 4K - S01E{int(_bep):02d}", "ep": _bep,
-                                  "direct": True, "bili_ep": _binfo, "score": 20000,
-                                  "remaster": True, "source": "bilibili"})
-                for _bep, _binfo in (bili_eps or {}).items():
-                    if _bep in have or _bep in _remaster:
-                        continue
-                    items.append({"title": f"{name} - S01E{int(_bep):02d}", "ep": _bep,
-                                  "direct": True, "bili_ep": _binfo,
-                                  "score": 500 if _bili_primary else -1,
-                                  "remaster": False, "source": "bilibili"})
-            if not items:
-                log(f"追番 {name}: 没找到发布源")
-                continue
-            # 每个集号挑一个最高分（原数据默认源每个集只有一条）
-            best = {}
-            for it in items:
-                ep = it.get("ep") or parse_ep(it.get("title", ""))
-                if not ep or ep in have:
-                    continue
-                sc = it.get("score") if it.get("score") is not None else score(it.get("title", ""))
-                if ep not in best or sc > best[ep][1]:
-                    best[ep] = (it, sc)
-            if not best:
-                log(f"追番 {name}: 没有新集")
-                continue
-            for ep in sorted(best):
-                it, sc = best[ep]
-                season = max([s["season"] for s in work.get("seasons") or []] or [1])
-                if cfg.get("video_target") or cfg.get("video_fallback_target"):
-                    try:
-                        if video_store.has_video(cfg, work, season, ep):
-                            log(f"追番 {name} S{season}E{ep}：目标目录已有视频，跳过")
-                            continue
-                    except (ValueError, OSError, RuntimeError) as exc:
-                        log("检查视频目录失败：" + str(exc)[:120])
-                        result["failed"] += 1
-                        continue
-                if it.get("direct"):
-                    brole, btarget, bkind = _bili_storage_target(cfg)
-                    if not btarget:
-                        log("B站直下需要配置本地或 115 视频存储目录")
-                        continue
-                    job_id = f"bili-{wid}-{season}-{ep}"
-                    extra = {"bili_kind": bkind}
-                    if bkind == "local":
+                        log(f"追番 {name}: B站直下探测失败：{str(exc)[:120]}")
+                        bili_eps = {}
+                    # 网盘离线优先；本地目录时 B 站官方源可提高优先级
+                    _brole, _btarget, _bkind = _bili_storage_target(cfg)
+                    _bili_primary = (_bkind == "local")
+                    _remaster = {}
+                    if bili_eps:
                         try:
-                            bdest, brel = _bili_dest_path(btarget, work, season, ep)
+                            _durs = {int(k): int(v.get("duration_ms") or 0)
+                                     for k, v in bili_eps.items() if int(k) not in have}
+                            _remaster = vbili.find_remaster_videos(bb["cookies"], name, _durs, log=log)
                         except Exception as exc:
-                            log(f"追番 {name}: B站直下目标路径无效：{str(exc)[:120]}")
+                            log(f"追番 {name}: B站4K重制探测失败：{str(exc)[:100]}")
+                    if not _bili_primary and not _remaster and bili_eps:
+                        log(f"追番 {name}: B站官方源仅作备选（网盘离线优先）")
+                    for _bep, _binfo in _remaster.items():
+                        if _bep in have:
+                            continue
+                        items.append({"title": f"{name} 4K - S{season:02d}E{int(_bep):02d}", "ep": _bep,
+                                      "season": season, "direct": True, "bili_ep": _binfo, "score": 20000,
+                                      "remaster": True, "source": "bilibili"})
+                    for _bep, _binfo in (bili_eps or {}).items():
+                        if _bep in have or _bep in _remaster:
+                            continue
+                        items.append({"title": f"{name} - S{season:02d}E{int(_bep):02d}", "ep": _bep,
+                                      "season": season, "direct": True, "bili_ep": _binfo,
+                                      "score": 500 if _bili_primary else -1,
+                                      "remaster": False, "source": "bilibili"})
+                if not items:
+                    log(f"追番 {name}: 第{season}季没找到发布源")
+                    continue
+                items = _normalize_season_items(items, work, season)
+                expected = _season_expected_eps(work, season)
+                pref = ""
+                if isinstance(f.get("source_groups"), dict):
+                    pref = str(f["source_groups"].get(str(season)) or "")
+                if not pref and len(season_nums) == 1:
+                    pref = str(f.get("source_group") or "")
+                chosen_group, _ginfo = choose_series_source(items, pref, expected_eps=expected)
+                if chosen_group:
+                    if len(season_nums) == 1:
+                        f["source_group"] = chosen_group
+                    if isinstance(f.get("source_groups"), dict):
+                        f["source_groups"][str(season)] = chosen_group
+                    else:
+                        f["source_groups"] = {str(season): chosen_group}
+                    log(f"追番 {name}: 第{season}季选源 {chosen_group}（覆盖 {_ginfo.get('coverage')}/{_ginfo.get('total')} 集"
+                        f"{'，完整' if _ginfo.get('full') else '，不完整'}）")
+                best = {}
+                for it in items:
+                    ep = _item_episode(it)
+                    if not ep or ep in have or ep <= base_ep:
+                        continue
+                    if chosen_group and _item_group(it) != chosen_group:
+                        continue
+                    sc = _item_score(it)
+                    if ep not in best or sc > best[ep][1]:
+                        best[ep] = (it, sc)
+                if not best:
+                    log(f"追番 {name}: 第{season}季没有新集")
+                    continue
+                for ep in sorted(best):
+                    it, sc = best[ep]
+                    if cfg.get("video_target") or cfg.get("video_fallback_target"):
+                        try:
+                            if video_store.has_video(cfg, work, season, ep):
+                                log(f"追番 {name} S{season}E{ep}：目标目录已有视频，跳过下载")
+                                linked = None
+                                for _tgt in (cfg.get("video_target"), cfg.get("video_fallback_target")):
+                                    if not isinstance(_tgt, dict) or not _tgt:
+                                        continue
+                                    try:
+                                        hit = video_store.find_existing_video(cfg, _tgt, work, season, ep)
+                                    except Exception:
+                                        hit = None
+                                    if hit:
+                                        linked = hit
+                                        break
+                                if linked:
+                                    fid = linked["mount_id"] + "~" + (linked.get("pc") or linked.get("fid") or "")
+                                    dst = _write_strm(cfg, work, work.get("title") or name, fid,
+                                                      linked["name"], "115", season, ep)
+                                    if dst:
+                                        log(f"追番 {name} S{season}E{ep}：已把现有视频写入播放地址 {linked['name']}")
+                                        if not any(str(h.get("work")) == wid and str(h.get("season") or 1) == str(season)
+                                                   and str(h.get("ep")) == str(ep) and h.get("status") == "done"
+                                                   for h in hist[-500:]):
+                                            _record({"work": wid, "season": season, "ep": ep,
+                                                     "title": linked["name"], "status": "done",
+                                                     "preexisting": True, "strm": dst})
+                                continue
+                        except (ValueError, OSError, RuntimeError) as exc:
+                            log("检查视频目录失败：" + str(exc)[:120])
                             result["failed"] += 1
                             continue
-                        if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
-                            log(f"追番 {name} S{season}E{ep}：本地目标已有视频，跳过")
+                    if it.get("direct"):
+                        brole, btarget, bkind = _bili_storage_target(cfg)
+                        if not btarget:
+                            log("B站直下需要配置本地或 115 视频存储目录")
                             continue
-                        extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
-                                      "bili_filename": os.path.basename(brel)})
-                    else:
-                        parts, fname = _bili_115_plan(work, season, ep)
-                        bdest = _bili_temp_path(job_id)
-                        extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
-                                      "bili_mount_id": btarget.get("mount_id") or "",
-                                      "bili_dir_parts": parts, "bili_filename": fname})
-                    if any(t.get("bili_job") == job_id for t in tasks):
+                        job_id = f"bili-{wid}-{season}-{ep}"
+                        extra = {"bili_kind": bkind}
+                        if bkind == "local":
+                            try:
+                                bdest, brel = _bili_dest_path(btarget, work, season, ep)
+                            except Exception as exc:
+                                log(f"追番 {name}: B站直下目标路径无效：{str(exc)[:120]}")
+                                result["failed"] += 1
+                                continue
+                            if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
+                                log(f"追番 {name} S{season}E{ep}：本地目标已有视频，跳过")
+                                continue
+                            extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
+                                          "bili_filename": os.path.basename(brel)})
+                        else:
+                            parts, fname = _bili_115_plan(work, season, ep)
+                            bdest = _bili_temp_path(job_id)
+                            extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
+                                          "bili_mount_id": btarget.get("mount_id") or "",
+                                          "bili_dir_parts": parts, "bili_filename": fname})
+                        if any(t.get("bili_job") == job_id for t in tasks):
+                            continue
+                        _biep = it["bili_ep"]
+                        _surl = (f"https://www.bilibili.com/video/{_biep.get('bvid')}"
+                                 if _biep.get("bvid") else
+                                 f"https://www.bilibili.com/bangumi/play/ep{_biep.get('ep_id')}")
+                        tk = {"bili": True, "bili_job": job_id, "bili_ep": _biep, "bili_hash": job_id,
+                              "title": it.get("title", ""), "work": wid, "rel": work["path"],
+                              "library": work.get("library", "动漫"), "season": season, "ep": ep,
+                              "layout": {k: work.get(k) for k in ("title", "year", "tmdb", "library")},
+                              "source_url": _surl, "bili_remaster": bool(it.get("remaster")),
+                              "added": int(time.time())}
+                        tk.update(extra)
+                        try:
+                            _bili_start_job(cfg, tk, bb.get("cookies") or "", log=log)
+                        except Exception as exc:
+                            log(f"追番 {name}: B站直下启动失败：{str(exc)[:120]}")
+                            result["failed"] += 1
+                            continue
+                        tasks.append(tk)
+                        result["queued"] += 1
+                        _tag = "B站4K重制首选" if it.get("remaster") else ("B站官方源优先" if _bili_primary else "B站官方源备选")
+                        log(f"追番 {name}: 已开始 {_tag} S{season:02d}E{ep:02d}")
                         continue
-                    _biep = it["bili_ep"]
-                    _surl = (f"https://www.bilibili.com/video/{_biep.get('bvid')}"
-                             if _biep.get("bvid") else
-                             f"https://www.bilibili.com/bangumi/play/ep{_biep.get('ep_id')}")
-                    tk = {"bili": True, "bili_job": job_id, "bili_ep": _biep, "bili_hash": job_id,
-                          "title": it.get("title", ""), "work": wid, "rel": work["path"],
-                          "library": work.get("library", "动漫"), "season": season, "ep": ep,
-                          "layout": {k: work.get(k) for k in ("title", "year", "tmdb", "library")},
-                          "source_url": _surl, "bili_remaster": bool(it.get("remaster")),
-                          "added": int(time.time())}
-                    tk.update(extra)
-                    try:
-                        _bili_start_job(cfg, tk, bb.get("cookies") or "", log=log)
-                    except Exception as exc:
-                        log(f"追番 {name}: B站直下启动失败：{str(exc)[:120]}")
-                        result["failed"] += 1
+                    ih = _resolve_infohash(it)
+                    if not ih:
                         continue
-                    tasks.append(tk)
-                    result["queued"] += 1
-                    _tag = "B站4K重制首选" if it.get("remaster") else ("B站官方源优先" if _bili_primary else "B站官方源备选")
-                    log(f"追番 {name}: 已开始 {_tag} S{season:02d}E{ep:02d}")
-                    continue
-                ih = _resolve_infohash(it)
-                if not ih:
-                    continue
-                if any(t.get("hash") == ih for t in tasks):
-                    continue
-                if (cfg.get("video_target") or cfg.get("video_fallback_target")) and not any(str(c).startswith("mount:") and
-                        any(m["id"] == c[6:] and m["type"] == "115" for m in cfg.get("mounts", [])) for c in chans):
-                    try:
-                        url = "magnet:?xt=urn:btih:" + ih
-                        local = _submit_video_target(cfg, url, log=log)
-                    except (ValueError, OSError) as exc:
-                        log("视频目录提交失败：" + str(exc)[:140])
-                        result["failed"] += 1
-                        break
-                    tasks.append(dict(local, hash=ih, title=it.get("title", ""), work=wid,
-                                      layout={k: work.get(k) for k in ("title", "year", "tmdb", "library")},
-                                      rel=work["path"], library=work.get("library", "动漫"),
-                                      season=max([s["season"] for s in work.get("seasons") or []] or [1]),
-                                      ep=ep, added=int(time.time()), source_url=url))
-                    result["queued"] += 1
-                    continue
-                chan_cookies = _cookies_for(cfg, chans, cookies)
-                if not chan_cookies:
-                    log(f"追番 {name}: 配置的渠道没有可用的 115 账号，无法离线")
-                    break
-                if offline_add(chan_cookies, it.get("title", ""), ih, log=log):
-                    tasks.append({"hash": ih, "title": it.get("title", ""), "work": wid,
-                                  "ep": ep, "added": int(time.time())})
-                    result["queued"] += 1
+                    if any(t.get("hash") == ih for t in tasks):
+                        continue
+                    if (cfg.get("video_target") or cfg.get("video_fallback_target")) and not any(str(c).startswith("mount:") and
+                            any(m["id"] == c[6:] and m["type"] == "115" for m in cfg.get("mounts", [])) for c in chans):
+                        try:
+                            url = "magnet:?xt=urn:btih:" + ih
+                            local = _submit_video_target(cfg, url, log=log)
+                        except (ValueError, OSError) as exc:
+                            log("视频目录提交失败：" + str(exc)[:140])
+                            result["failed"] += 1
+                            _record({"work": wid, "season": season, "ep": ep,
+                                     "title": it.get("title", ""), "status": "failed",
+                                     "error": str(exc)[:160]})
+                            continue
+                        tasks.append(dict(local, hash=ih, title=it.get("title", ""), work=wid,
+                                          layout={k: work.get(k) for k in ("title", "year", "tmdb", "library")},
+                                          rel=work["path"], library=work.get("library", "动漫"),
+                                          season=season, ep=ep, added=int(time.time()), source_url=url))
+                        result["queued"] += 1
+                        continue
+                    chan_cookies = _cookies_for(cfg, chans, cookies)
+                    if not chan_cookies:
+                        log(f"追番 {name}: 配置的渠道没有可用的 115 账号，无法离线")
+                        continue
+                    if offline_add(chan_cookies, it.get("title", ""), ih, log=log):
+                        tasks.append({"hash": ih, "title": it.get("title", ""), "work": wid,
+                                      "rel": work.get("path"), "library": work.get("library", "动漫"),
+                                      "season": season, "ep": ep, "added": int(time.time())})
+                        result["queued"] += 1
 
         STATE["last_run"] = int(time.time())
         STATE["last_result"] = result

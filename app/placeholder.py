@@ -21,7 +21,6 @@ import config as C
 import meta_layout as ML
 import library
 
-DEFAULT_BASE = "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787"
 PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
 _CACHE_LOCK = threading.Lock()
@@ -30,11 +29,8 @@ _TRIGGERED = {}
 
 
 def stream_base(cfg=None):
-    if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
-        return DEFAULT_BASE
     cfg = cfg if cfg is not None else C.load()
-    base = str((cfg or {}).get("public_base") or "").rstrip("/")
-    return base or DEFAULT_BASE
+    return C.stream_base(cfg)
 
 
 def make_url(cfg, wid, season=1, episode=1, movie=False):
@@ -86,11 +82,33 @@ def _episode_name(work, season, ep):
     return ""
 
 
+def episode_from_name(name, season=None):
+    """从文件名解析集号，兼容 SxxExx 与 `番名 - 01` / `EP01` / `第1集`。"""
+    stem = os.path.splitext(str(name or ""))[0]
+    m = re.search(r"S(\d{1,2})E(\d{1,4})", stem, re.I)
+    if m:
+        if season is not None and int(m.group(1)) != int(season):
+            return None
+        return int(m.group(2))
+    m = re.search(r"第\s*(\d{1,4})\s*[话集話]", stem)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(?:^|[\s._\-])E(?:P)?\.?\s*(\d{1,4})(?=$|[\s._\-\]\)\[])",
+                  stem, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"[-–—]\s*(\d{1,4})(?=\s*(?:[\[【\(（]|\.|$))", stem)
+    if m:
+        return int(m.group(1))
+    return None
+
+
 def _find_real_url(cfg, work, season, ep, movie=False):
     rel = str(work.get("path") or "")
     if not rel:
         return ""
-    roots = [_meta_dir(cfg), ML.META_ROOT, library.builtin_dir()]
+    roots = [_meta_dir(cfg), "/data/user-library", "/data/user-library-upper",
+             ML.META_ROOT, library.builtin_dir()]
     for root in roots:
         if not root:
             continue
@@ -106,8 +124,7 @@ def _find_real_url(cfg, work, season, ep, movie=False):
             for name in names:
                 if not name.lower().endswith(".strm"):
                     continue
-                m = re.search(r"S(\d+)E(\d+)", name, re.I)
-                if not movie and (not m or int(m.group(1)) != int(season) or int(m.group(2)) != int(ep)):
+                if not movie and episode_from_name(name, int(season)) != int(ep):
                     continue
                 fp = os.path.join(d, name)
                 try:
@@ -138,7 +155,7 @@ def _task_progress(task):
     return "等待开始下载"
 
 
-def _trigger_engine(cfg, log=None):
+def _trigger_engine(cfg, log=None, follow_check=True):
     import engine
     with _TRIGGER_LOCK:
         now = time.time()
@@ -146,7 +163,8 @@ def _trigger_engine(cfg, log=None):
             return
         _TRIGGERED["engine"] = now
     try:
-        threading.Thread(target=lambda: engine.run(C.load(), log=log, force=True), daemon=True).start()
+        threading.Thread(target=lambda: engine.run_and_save(
+            log=log or engine._log, force=True, follow_check=follow_check), daemon=True).start()
     except Exception:
         pass
 
@@ -182,27 +200,37 @@ def status_for(cfg, wid, season=1, ep=1, movie=False):
         if task.get("error"):
             state += "（" + str(task.get("error"))[:60] + "）"
         lines = ["《%s》%s" % (title, ep_label), state,
-                 "下载完成后请重新点击播放" if followed else "正在为你试看下载这一集",
-                 "想看完整系列并自动追番，请在 Anifin 加入喜爱列表"]
+                 "播放历史季度将下载第 %d 季整季" % int(season or 1) if followed else "正在为你试看下载这一集",
+                 "本画面是下载前提示，并非正片；下载完成后请退出并重新点击本集播放（重新进入会直接播放已下载正片）",
+                 "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"]
+        if followed:
+            lines.append("可在 Anifin 查看整季下载进度")
         return {"ok": True, "text": "\n".join(lines), "task": task, "followed": followed}
     if followed:
         lines = ["《%s》%s" % (title, ep_label),
-                 "该作品已加入追番，正在排队准备下载",
+                 "该作品已加入追番，正在准备下载第 %d 季整季" % int(season or 1),
+                 "播放历史季度会自动触发整季全部剧集下载",
                  "请稍候，下载完成后重新点击播放",
                  "也可打开 Anifin 查看下载进度"]
         return {"ok": True, "text": "\n".join(lines), "followed": True}
     key = "%s:%s:%s" % (wid, season, ep)
     started = float((cfg.get("playback_trials") or {}).get(key) or 0)
-    if started:
+    perr = (cfg.get("playback_errors") or {}).get(key) or {}
+    if perr.get("error"):
+        lines = ["《%s》%s" % (title, ep_label),
+                 "试看下载未能开始：" + str(perr.get("error"))[:80],
+                 "请稍后重新点击播放，也可把视频标记为喜爱（或在 Anifin 加入追番）"]
+    elif started:
         lines = ["《%s》%s" % (title, ep_label),
                  "已提交单集试看下载，正在等待开始",
                  "本次只会下载当前这一集用于试看",
-                 "想看完整系列并自动追番，请把它加入喜爱列表"]
+                 "本画面是下载前提示，并非正片；下载完成后请退出并重新点击本集播放",
+                 "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番"]
     else:
         lines = ["《%s》%s" % (title, ep_label),
                  "尚未下载",
                  "请重新点击播放，将开始单集试看下载",
-                 "想看完整系列并自动追番，请把它加入喜爱列表"]
+                 "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番"]
     return {"ok": True, "text": "\n".join(lines), "followed": False}
 
 
@@ -279,8 +307,29 @@ def _queue_playback(work, season, ep, movie=False):
     follows = cfg.get("follow") or []
     followed = any(str(f.get("id")) == str(wid) for f in follows)
     if followed:
-        _trigger_engine(cfg)
-        return {"ok": True, "followed": True}
+        try:
+            cur = C.load()
+            fs = list(cur.get("follow") or [])
+            f = next((x for x in fs if str(x.get("id") or "") == wid), None)
+            if f is not None:
+                ss = []
+                for x in f.get("seasons") or []:
+                    try:
+                        ss.append(int(x))
+                    except (TypeError, ValueError):
+                        pass
+                if int(season) not in ss:
+                    ss.append(int(season))
+                f["seasons"] = sorted(set(ss))
+                sb = f.get("season_baselines") if isinstance(f.get("season_baselines"), dict) else {}
+                sb[str(int(season))] = 0
+                f["season_baselines"] = sb
+                C.patch({"follow": fs})
+                print(f"[placeholder] 追番作品 {wid} 播放历史第{season}季，已加入整季下载队列", flush=True)
+        except Exception as exc:                    # noqa: BLE001
+            print("[placeholder] 追番整季入队失败: %s" % str(exc)[:120], flush=True)
+        _trigger_engine(C.load())
+        return {"ok": True, "followed": True, "whole_season": True, "season": int(season)}
     tkey = "%s:%s:%s" % (wid, season, ep)
     with _TRIGGER_LOCK:
         now = time.time()
@@ -298,17 +347,64 @@ def _queue_playback(work, season, ep, movie=False):
         import engine
         res = engine.enqueue_trial_episode(C.load(), wid, season, ep)
         if res.get("ok"):
-            _trigger_engine(cfg)
-        else:
             try:
+                errs = dict(C.load().get("playback_errors") or {})
+                if errs.pop(tkey, None) is not None:
+                    C.patch({"playback_errors": errs})
+            except Exception:
+                pass
+            _trigger_engine(cfg, follow_check=False)
+        else:
+            err = str(res.get("error") or "下载任务创建失败")
+            print("[placeholder] 试看下载创建失败 %s: %s" % (tkey, err), flush=True)
+            try:
+                errs = dict(C.load().get("playback_errors") or {})
+                errs[tkey] = {"error": err[:160], "at": int(time.time())}
+                errs = dict(list(errs.items())[-100:])
                 cur = dict(C.load().get("playback_trials") or {})
                 cur.pop(tkey, None)
-                C.patch({"playback_trials": cur})
+                C.patch({"playback_errors": errs, "playback_trials": cur})
+                _record_trial_failure(wid, season, ep, err, str(work.get("title") or ""))
             except Exception:
                 pass
         return res
     except Exception as exc:
-        return {"ok": False, "error": str(exc)[:120]}
+        err = str(exc)[:160]
+        print("[placeholder] 试看下载异常 %s: %s" % (tkey, err), flush=True)
+        try:
+            errs = dict(C.load().get("playback_errors") or {})
+            errs[tkey] = {"error": err, "at": int(time.time())}
+            errs = dict(list(errs.items())[-100:])
+            cur = dict(C.load().get("playback_trials") or {})
+            cur.pop(tkey, None)
+            C.patch({"playback_errors": errs, "playback_trials": cur})
+            _record_trial_failure(wid, season, ep, err, str(work.get("title") or ""))
+        except Exception:
+            pass
+        return {"ok": False, "error": err}
+
+
+def _record_trial_failure(wid, season, ep, err, title=""):
+    """把试看/播放触发下载的失败写进下载历史，避免下载页完全没有反馈。"""
+    try:
+        cur = C.load()
+        hist = list(cur.get("history") or [])
+        now = int(time.time())
+        if hist:
+            last = hist[-1] or {}
+            if (str(last.get("work") or "") == str(wid)
+                    and str(last.get("ep") or "") == str(ep)
+                    and str(last.get("status") or "") == "failed"
+                    and str(last.get("error") or "") == str(err)[:160]
+                    and now - int(last.get("at") or 0) < 600):
+                return
+        hist.append({"status": "failed", "title": title or wid, "work": str(wid),
+                     "season": int(season), "ep": int(ep), "trial": True,
+                     "error": str(err)[:160], "at": now})
+        del hist[:-300]
+        C.patch({"history": hist})
+    except Exception:
+        pass
 
 
 # ---------------- 动态短视频 ----------------
@@ -412,7 +508,7 @@ def make_clip(text, cache_dir=None):
         with open(txt, "w", encoding="utf-8") as fh:
             fh.write(text)
         esc = lambda s: s.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
-        filt = "drawtext=textfile='%s':fontcolor=white:fontsize=22:line_spacing=10:x=(w-text_w)/2:y=(h-text_h)/2" % esc(txt)
+        filt = "drawtext=textfile='%s':expansion=none:fontcolor=white:fontsize=22:line_spacing=10:x=(w-text_w)/2:y=(h-text_h)/2" % esc(txt)
         if font:
             filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
         tmp = out + ".tmp.mp4"
@@ -443,7 +539,100 @@ def make_clip(text, cache_dir=None):
         return ""
 
 
-def _serve_file(handler, path):
+PLACEHOLDER_SECONDS = 4 * 3600
+
+
+def _long_clip_seconds():
+    raw = os.environ.get("ANIFIN_PLACEHOLDER_SECONDS", "").strip()
+    try:
+        v = int(raw) if raw else PLACEHOLDER_SECONDS
+    except ValueError:
+        v = PLACEHOLDER_SECONDS
+    return max(600, min(v, 24 * 3600))
+
+
+def make_long_clip(text, cache_dir=None):
+    """生成一个超长（默认 4 小时）且带当前下载状态的占位视频。
+
+    使用 1fps 静态画面，编码很快（约 1-2 秒）、文件仅几百 KB；
+    关键是向播放器/媒体服务器报告一个很长的时间长度，避免播放完 6 秒短片
+    后自动跳到下一集并误触发下一集下载。
+    """
+    text = _wrap(text)
+    seconds = _long_clip_seconds()
+    cdir = cache_dir or _cache_dir()
+    os.makedirs(cdir, exist_ok=True)
+    key = hashlib.sha1((text + "\n" + str(seconds)).encode("utf-8")).hexdigest()
+    out = os.path.join(cdir, "long-" + key + "-%d.mp4" % seconds)
+    if os.path.isfile(out) and os.path.getsize(out) > 1000:
+        return out
+    ff = _find_ffmpeg()
+    if not ff or not os.path.isfile(ff):
+        return ""
+    font = _find_font()
+    with _CACHE_LOCK:
+        if os.path.isfile(out) and os.path.getsize(out) > 1000:
+            return out
+        txt = os.path.join(cdir, "long-" + key + ".txt")
+        with open(txt, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        esc = lambda s: s.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
+        filt = "drawtext=textfile='%s':expansion=none:fontcolor=white:fontsize=22:line_spacing=10:x=(w-text_w)/2:y=(h-text_h)/2" % esc(txt)
+        if font:
+            filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
+        tmp = out + ".tmp.mp4"
+        cmds = [
+            [ff, "-y", "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:r=1:d=%d" % seconds,
+             "-vf", filt, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(seconds), tmp],
+            [ff, "-y", "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:r=1:d=%d" % seconds,
+             "-vf", filt, "-c:v", "mpeg4", "-q:v", "8", "-pix_fmt", "yuv420p",
+             "-t", str(seconds), tmp],
+        ]
+        env = _ffmpeg_env(ff)
+        for cmd in cmds:
+            try:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               timeout=60, check=True, env=env)
+                if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
+                    os.replace(tmp, out)
+                    try:
+                        os.unlink(txt)
+                    except OSError:
+                        pass
+                    _trim_clip_cache(cdir)
+                    return out
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+        return ""
+
+
+def _trim_clip_cache(cdir, keep=60):
+    try:
+        files = [os.path.join(cdir, x) for x in os.listdir(cdir)
+                 if x.startswith("long-") and x.endswith(".mp4")]
+        files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for p in files[keep:]:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _serve_file(handler, path, wait_real=None, redirect_url=None, chunk_cap=512 * 1024):
+    """Serve the placeholder MP4 in small chunks.
+
+    While a download is in progress the player is kept on the placeholder by
+    making it issue successive Range requests.  On a later Range request we
+    wait briefly for the real file and, once available, answer 302 so players
+    that follow redirects switch to the real video; players that do not simply
+    stop and the user can replay.
+    """
     size = os.path.getsize(path)
     start, end = 0, size - 1
     rng = handler.headers.get("Range") or ""
@@ -460,6 +649,24 @@ def _serve_file(handler, path):
             handler.send_response(416); handler.send_header("Content-Range", "bytes */%d" % size)
             handler.send_header("Content-Length", "0"); handler.end_headers(); return
         end = min(end, size - 1)
+    if wait_real and start > 0:
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            try:
+                real = wait_real()
+            except Exception:
+                real = ""
+            if real:
+                loc = redirect_url(real) if redirect_url else real
+                handler.send_response(302)
+                handler.send_header("Location", loc)
+                handler.send_header("Content-Length", "0")
+                handler.send_header("Cache-Control", "no-store")
+                handler.end_headers()
+                return
+            time.sleep(0.35)
+    if chunk_cap:
+        end = min(end, start + int(chunk_cap) - 1)
     handler.send_response(206 if rng else 200)
     handler.send_header("Content-Type", "video/mp4")
     handler.send_header("Accept-Ranges", "bytes")
@@ -507,7 +714,36 @@ def serve(handler, path, query=None, redirect_url=None):
         handler.send_header("Content-Length", "0")
         handler.end_headers()
         return
-    clip = make_clip(info.get("text") or "正在准备播放")
+    # 没有真实片源也没有进行中任务时，后台发起试看/追番下载，先立即返回占位视频，
+    # 不让源站搜索或网盘提交阻塞播放请求。
+    if not info.get("task"):
+        try:
+            work = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
+            if work:
+                threading.Thread(target=lambda _w=work: _queue_playback(
+                    _w, parsed["season"], parsed["episode"], parsed["movie"]), daemon=True).start()
+                info = dict(info)
+                title = str(work.get("title") or parsed["work_id"])
+                ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
+                followed = any(str(f.get("id")) == str(work.get("id")) for f in (cfg.get("follow") or []))
+                if followed:
+                    info["text"] = "\n".join([
+                        "《%s》%s" % (title, ep_label),
+                        "已加入追番，正在准备下载第 %d 季整季" % int(parsed["season"] or 1),
+                        "播放历史季度会触发整季全部剧集下载，不只当前这一集",
+                        "请稍候，下载完成后会出现在下载记录中",
+                        "可在 Anifin 查看下载进度"])
+                else:
+                    info["text"] = "\n".join([
+                        "《%s》%s" % (title, ep_label),
+                        "正在开始单集试看下载，请稍候",
+                        "本次只会下载当前这一集用于试看",
+                        "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"])
+        except Exception as exc:                    # noqa: BLE001
+            print("[placeholder] 播放触发下载失败: %s" % str(exc)[:120], flush=True)
+    clip = make_long_clip(info.get("text") or "正在准备播放")
+    if not clip:
+        clip = make_clip(info.get("text") or "正在准备播放")
     if not clip:
         body = info.get("text") or "无法生成提示视频"
         handler.send_response(503)
@@ -517,4 +753,9 @@ def serve(handler, path, query=None, redirect_url=None):
         if handler.command != "HEAD":
             handler.wfile.write(body.encode("utf-8"))
         return
-    _serve_file(handler, clip)
+    _work = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
+    def _wait_real():
+        if not _work:
+            return ""
+        return _find_real_url(C.load(), _work, parsed["season"], parsed["episode"], parsed["movie"])
+    _serve_file(handler, clip, wait_real=_wait_real, redirect_url=redirect_url)
