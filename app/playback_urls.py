@@ -67,8 +67,11 @@ def origin(headers, cfg):
 def owned_url(value, cfg):
     try:
         u = urllib.parse.urlsplit(value)
+        netloc = u.netloc.lower()
         allowed = allowed_hosts(cfg)
-        return u if u.scheme in ("http", "https") and u.netloc.lower() in allowed and not u.query and not u.fragment and valid_path(u.path) else None
+        # 内置元数据的占位 .strm 可能仍带着旧懒猫服务域名；路径是我们自己的 /v/... 即可在代理层重写，不需要启动时批量改文件。
+        legacy = netloc.endswith(".lzcapp:8787")
+        return u if u.scheme in ("http", "https") and (netloc in allowed or legacy) and not u.query and not u.fragment and valid_path(u.path) else None
     except (ValueError, TypeError):
         return None
 

@@ -19,7 +19,7 @@ WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = "cloud.lazycat.app.anifin"
-VERSION = "1.1.87"
+VERSION = "1.1.88"
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
