@@ -1,6 +1,9 @@
 """115 网盘：扫码登录 + 目录浏览 + 直链解析（供代理取流）"""
 import timing
 import re
+import threading
+import hashlib
+import os
 from functools import lru_cache
 import base64, io, json, time, urllib.parse, urllib.request
 
@@ -187,22 +190,133 @@ def client(cookies: str):
 
 DL_UA = "curl/8.5.0"   # ⚠️ 直链带 f=1：取流 UA 必须与请求直链时一致
 
+# 直链短缓存 + 同 key 并发合并 + 账号级并发/限流冷却。
+# 直链本身有有效期；缓存太短会放大解析请求，太长会让播放器拿到过期链接。
+_DL_CACHE = {}
+_DL_LOCKS = {}
+_DL_GUARD = threading.Lock()
+_DL_COOLDOWN = {}
+_DL_SEMAPHORES = {}
+_DL_CACHE_TTL = float(os.environ.get("ANIFIN_V115_LINK_TTL", "120"))
+_DL_COOLDOWN_MAX = float(os.environ.get("ANIFIN_V115_COOLDOWN_MAX", "30"))
+_DL_MAX_CONCURRENCY = int(os.environ.get("ANIFIN_V115_MAX_CONCURRENCY", "4"))
 
-def download_link(cookies: str, fid: str, ua: str = DL_UA):
-    """Keep the per-link headers supplied by 115 together with the URL."""
-    c = client(cookies)
-    for app in ("web", "open", "android"):
+
+def _account_key(cookies: str) -> str:
+    raw = str(cookies or "").encode("utf-8", "ignore")
+    return hashlib.sha1(raw).hexdigest()[:16]
+
+
+def _is_rate_limit(exc) -> bool:
+    msg = str(exc).lower()
+    return any(x in msg for x in ("405", "429", "190044", "限流", "频繁", "too many", "rate limit"))
+
+
+def clear_download_cache(cookies: str = "", fid: str = "") -> None:
+    """Force a fresh resolve; called after an expired CDN link fails validation."""
+    with _DL_GUARD:
+        if not cookies and not fid:
+            _DL_CACHE.clear()
+            return
+        ak = _account_key(cookies)
+        for key in list(_DL_CACHE):
+            if (not cookies or key[0] == ak) and (not fid or key[1] == str(fid)):
+                _DL_CACHE.pop(key, None)
+
+
+def _cooldown_remaining(ak: str) -> float:
+    until, step = _DL_COOLDOWN.get(ak, (0.0, 0.0))
+    return max(0.0, until - time.time())
+
+
+def _mark_rate_limit(ak: str) -> float:
+    until, step = _DL_COOLDOWN.get(ak, (0.0, 0.0))
+    step = max(5.0, min(step * 2 or 5.0, _DL_COOLDOWN_MAX))
+    _DL_COOLDOWN[ak] = (time.time() + step, step)
+    return step
+
+
+def _clear_cooldown(ak: str) -> None:
+    _DL_COOLDOWN.pop(ak, None)
+
+
+def _semaphore(ak: str):
+    with _DL_GUARD:
+        sem = _DL_SEMAPHORES.get(ak)
+        if sem is None:
+            sem = threading.BoundedSemaphore(max(1, _DL_MAX_CONCURRENCY))
+            _DL_SEMAPHORES[ak] = sem
+        return sem
+
+
+def download_link(cookies: str, fid: str, ua: str = DL_UA, force: bool = False):
+    """Keep the per-link headers supplied by 115 together with the URL.
+
+    Concurrent requests for the same account/file/UA share one resolve
+    (singleflight), results are cached briefly, and an account-level semaphore
+    + rate-limit cooldown prevents one player from exhausting the 115 quota.
+    """
+    fid = str(fid)
+    ak = _account_key(cookies)
+    key = (ak, fid, ua)
+    now = time.time()
+    if not force:
+        with _DL_GUARD:
+            hit = _DL_CACHE.get(key)
+            if hit and hit[0] > now:
+                return hit[1]
+    with _DL_GUARD:
+        lock = _DL_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DL_LOCKS[key] = lock
+    with lock:
+        now = time.time()
+        if not force:
+            with _DL_GUARD:
+                hit = _DL_CACHE.get(key)
+                if hit and hit[0] > now:
+                    return hit[1]
+        remaining = _cooldown_remaining(ak)
+        if remaining > 0:
+            raise RuntimeError("115 账号限流冷却中，请 %.0f 秒后重试" % remaining)
+        sem = _semaphore(ak)
+        if not sem.acquire(timeout=10):
+            raise RuntimeError("115 账号并发已达上限，请稍后重试")
         try:
-            link = (c.download_url_open(fid, user_agent=ua) if app == "open"
-                    else c.download_url(fid, app=app, user_agent=ua))
-            url = str(link) if isinstance(link, str) else link.get("url")
-            if url:
-                headers = link["headers"] if type(link) is not str else {}
-                return url, {k.lower(): v for k, v in headers.items()
-                             if k.lower() in ("cookie", "user-agent", "referer")}
-        except Exception:
-            continue
-    raise RuntimeError("115 无法解析下载链接，请检查文件和登录状态")
+            last_err = None
+            for app in ("web", "open", "android"):
+                for attempt in range(2):
+                    try:
+                        c = client(cookies)
+                        link = (c.download_url_open(fid, user_agent=ua) if app == "open"
+                                else c.download_url(fid, app=app, user_agent=ua))
+                        url = str(link) if isinstance(link, str) else link.get("url")
+                        if url:
+                            headers = link["headers"] if type(link) is not str else {}
+                            out = (url, {k.lower(): v for k, v in headers.items()
+                                         if k.lower() in ("cookie", "user-agent", "referer")})
+                            with _DL_GUARD:
+                                _DL_CACHE[key] = (time.time() + _DL_CACHE_TTL, out)
+                            _clear_cooldown(ak)
+                            return out
+                    except Exception as exc:      # noqa: BLE001
+                        last_err = exc
+                        if _is_rate_limit(exc):
+                            step = _mark_rate_limit(ak)
+                            time.sleep(min(step, 3.0))
+                            if attempt == 0:
+                                continue
+                        break
+                # don't hammer other app variants after a rate-limit hit
+                if _cooldown_remaining(ak) > 0:
+                    break
+            msg = str(last_err or "")
+            if _is_rate_limit(last_err):
+                raise RuntimeError("115 请求限流，已进入冷却：" + msg[:120])
+            raise RuntimeError("115 无法解析下载链接，请检查文件和登录状态" + (("：" + msg[:120]) if msg else ""))
+        finally:
+            sem.release()
 
 
 def download_url(cookies: str, fid: str, ua: str = DL_UA) -> str:

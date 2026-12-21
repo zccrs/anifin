@@ -51,7 +51,7 @@ def _source_file(cfg, item_path):
     return value if len(value) <= 8192 and "\n" not in value else ""
 
 
-def _resolve(cfg, source, ua):
+def _resolve(cfg, source, ua, force=False):
     u = urllib.parse.urlsplit(source)
     import playback_urls
     allowed = playback_urls.allowed_hosts(cfg)
@@ -71,7 +71,7 @@ def _resolve(cfg, source, ua):
             cookies = cfg["storage"]["115"].get("cookies") or ""
         if not cookies:
             return ""
-        return v115.download_link(cookies, fid, ua)[0] or ""
+        return v115.download_link(cookies, fid, ua, force=force)[0] or ""
     if provider == "quark":
         return video_store.quark_url(cfg, fid)[0] or ""
     return ""
@@ -127,14 +127,31 @@ def redirect_target(handler, cfg=None):
 def _checked_url(cfg, source, ua):
     if not ua:
         return ""
-    url = _resolve(cfg, source, ua)
-    if not _https_public(url):
-        return ""
-    request = urllib.request.Request(url, headers={"User-Agent": ua, "Range": "bytes=0-0"})
-    with urllib.request.urlopen(request, timeout=timing.seconds("direct_seconds")) as response:
-        if response.status not in (200, 206) or not _https_public(response.geturl()) or not response.read(1):
+    last = None
+    for attempt in range(2):
+        try:
+            url = _resolve(cfg, source, ua, force=bool(attempt))
+            if not _https_public(url):
+                return ""
+            request = urllib.request.Request(url, headers={"User-Agent": ua, "Range": "bytes=0-0"})
+            with urllib.request.urlopen(request, timeout=timing.seconds("direct_seconds")) as response:
+                if response.status in (200, 206) and _https_public(response.geturl()) and response.read(1):
+                    return url
             return ""
-    return url
+        except Exception as exc:
+            last = exc
+            # an expired direct link should be resolved again once; the v115
+            # cache is bypassed via force=True on attempt 1.
+            if attempt == 0:
+                try:
+                    import v115
+                    v115.clear_download_cache(fid="")
+                except Exception:
+                    pass
+                continue
+            break
+    _ = last
+    return ""
 
 
 def signed_target(path, item_id, user_id, cfg, ua):

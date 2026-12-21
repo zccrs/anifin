@@ -1239,6 +1239,52 @@ def _submit_video_fallback(cfg, task, log=_log):
     log("主用视频存储目录下载失败，已切换到备用目录：" + str(task.get("title", ""))[:50])
     return "cloud" if local.get("cloud_destination") else "local"
 
+
+def cleanup_stale_tmp(base=None, max_age_seconds=86400):
+    """Delete orphaned Bilibili temp downloads older than max_age_seconds."""
+    import time as _time
+    base = base or "/data/.anifin-bili-tmp"
+    if not os.path.isdir(base):
+        return 0
+    now = _time.time()
+    removed = 0
+    for name in os.listdir(base):
+        path = os.path.join(base, name)
+        try:
+            st = os.stat(path)
+            if now - st.st_mtime > max_age_seconds:
+                if os.path.isfile(path) or os.path.islink(path):
+                    os.unlink(path)
+                else:
+                    import shutil
+                    shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _task_dedupe_match(cfg, ih, url, wid, season, ep):
+    """Return an existing queued/done task matching a new download request."""
+    key_url = (url or "").strip()
+    for t in (cfg.get("tasks") or []):
+        if ih and t.get("hash") == ih:
+            return t
+        if key_url and (t.get("source_url") or "").strip() == key_url:
+            return t
+    for h in reversed(cfg.get("history") or []):
+        if str(h.get("status") or "") not in ("searching", "queued", "downloading", "done"):
+            continue
+        if ih and h.get("hash") == ih:
+            return h
+        if (key_url and (h.get("source_url") or "").strip() == key_url and
+                str(h.get("work") or "") == str(wid or "") and
+                str(h.get("season") or "") == str(season or "") and
+                str(h.get("ep") or "") == str(ep or "")):
+            return h
+    return None
+
+
 def add_video_download(cfg, args, log=_log):
     """通用视频下载（电影/电视剧/动漫/其他）：按视频目录选择下载器，完成后自动写 strm 入库。"""
     import hashlib
@@ -1339,8 +1385,9 @@ def add_video_download(cfg, args, log=_log):
         return {"ok": False, "error": "请配置懒猫网盘视频目录或登录 115"}
     ih = infohash_of_url(url)
     tasks = cfg.get("tasks") or []
-    if ih and any(t.get("hash") == ih for t in tasks):
-        return {"ok": True, "duplicate": True, "task": next(t for t in tasks if t.get("hash") == ih)}
+    dup = _task_dedupe_match(cfg, ih, url, wid, season, episode)
+    if dup:
+        return {"ok": True, "duplicate": True, "task": dup}
     local = {}
     if targets:
         try:
@@ -1505,6 +1552,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
     STATE["running"] = True
     try:
         video_store.rebind_targets(cfg)
+        try:
+            cleanup_stale_tmp()
+        except Exception:
+            pass
         meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
         cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
         tasks = cfg.get("tasks") or []
