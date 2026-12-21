@@ -1,0 +1,52 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import collect_download_sources as C
+import engine
+
+
+class CollectDownloadSourcesTest(unittest.TestCase):
+    def test_parse_range_does_not_confuse_season_and_episode(self):
+        title = "[LoliHouse] 夜樱家的大作战 第二季 / Yozakura-san Chi no Daisakusen Season 2 - 33 [WebRip 1080p]"
+        self.assertIsNone(C.parse_range(title))
+        self.assertFalse(C.is_batch(title))
+        self.assertEqual(engine.parse_ep(title), 33)
+
+    def test_parse_range_real_batch(self):
+        self.assertEqual(C.parse_range("[组] Show [01-12 合集][1080p]"), (1, 12))
+        self.assertTrue(C.is_batch("[组] Show [01-12 合集][1080p]"))
+
+    def test_title_relevant_rejects_wrong_season(self):
+        work = {"title": "测试作品 第二季", "year": "2026", "path": "x"}
+        self.assertTrue(C.title_relevant(work, "[组] 测试作品 第二季 - 02 [1080p]", "2026-04-01"))
+        self.assertFalse(C.title_relevant(work, "[组] 测试作品 第三季 - 02 [1080p]", "2026-04-01"))
+
+    def test_candidate_requires_magnet_or_torrent(self):
+        src = {"id": "mikan_cn"}
+        ok = C.candidate_from_item(src, {"title": "[组] 作品 - 01 [1080p 10bit]", "torrent": "https://x/a.torrent"}, 1)
+        self.assertEqual(ok["torrent_url"], "https://x/a.torrent")
+        self.assertEqual(ok["episode"], 1)
+        self.assertIsNotNone(ok["quality"])
+        self.assertIsNone(C.candidate_from_item(src, {"title": "[组] 作品 - 01", "torrent": "not-a-url"}, 1))
+
+    def test_collect_work_splits_single_episode_release(self):
+        work = {"id": "w1", "title": "测试作品 第二季", "year": "2026", "path": "x",
+                "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 11)]}]}
+        fake_item = {"title": "[LoliHouse] 测试作品 第二季 / Show Season 2 - 02 [WebRip 1080p HEVC-10bit]",
+                     "torrent": "https://x/2.torrent", "pub": "2026-04-01"}
+        with patch.object(C, "SOURCES", [{"id": "mikan_cn"}]):
+            with patch.object(C, "search_one", return_value=[fake_item]):
+                _, rec = C.collect_work(work)
+        eps = rec["seasons"].get("2", {}).get("episodes", {})
+        self.assertIn("2", eps)
+        self.assertEqual(eps["2"]["sources"][0]["release_title"], fake_item["title"])
+        self.assertEqual(rec["stats"]["episode_count"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
