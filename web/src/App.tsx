@@ -1028,7 +1028,16 @@ export default function App() {
     return b
   })()
   const detailSibs: Any[] = cur
-    ? works.filter((x: Any) => String(x.id) !== String(cur.id) && detailBaseKey && String(x.title || '').replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$/i, '').replace(/\s+[2-9]\s*$/, '').trim() === detailBaseKey)
+    ? works.filter((x: Any) => {
+        if (String(x.id) === String(cur.id) || !detailBaseKey) return false
+        const xt = String(x.title || '')
+        if (xt.replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$/i, '').replace(/\s+[2-9]\s*$/, '').trim() !== detailBaseKey) return false
+        const sm = xt.match(/第\s*([0-9一二三四五六七八九十]+)\s*[季部期]/)
+        const cn = {一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10}
+        const tsn = sm ? (sm[1].match(/^\d+$/) ? Number(sm[1]) : (cn[sm[1]] || 0)) : 0
+        if (tsn && curSeasonList.some((ss: Any) => Number(ss.season) === tsn)) return false
+        return true
+      })
     : []
   const canSwitchDetailSeason = !!(cur && (curSeasonList.length > 1 || detailSibs.length > 0))
   const detailPlot = (detailMeta && detailMeta.overview) || (cur && cur.plot) || ''
