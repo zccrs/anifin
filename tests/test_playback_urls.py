@@ -40,7 +40,9 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertFalse(P.verify(token[:-1] + ("0" if token[-1] != "0" else "1"), CFG))
         self.assertFalse(P.signed_url("/v/115/id/%2e%2e", "https://example.test", CFG))
         self.assertFalse(P.signed_url(PATH, "https://example.test", {}))
-        self.assertFalse(P.owned_url("http://evil.example" + PATH, CFG))
+        # 占位路径不绑定实例 host（中立占位地址需求）；非占位路径仍拒绝外部 host。
+        self.assertTrue(P.owned_url("http://evil.example" + PATH, CFG))
+        self.assertFalse(P.owned_url("http://evil.example/v/115/m1~123/a.mkv", CFG))
         self.assertFalse(P.owned_url(INTERNAL + PATH + "?x=1", CFG))
 
     def test_host_validation_and_fallback(self):
