@@ -118,8 +118,17 @@ def _prefetch_blobs(root_repo, shas, log):
                                 "--recurse-submodules=no"] + chunk,
                     check=False, timeout=600)
         if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-            raise GitError("批量拉取元数据文件失败：" + ((err[-1] if err else f"exit {proc.returncode}")[:220]))
+            # GitHub partial clone 对部分裸 OID 批量 fetch 会返回 did not send all necessary objects；
+            # 退化用 cat-file --batch 触发 promisor 按需拉取（慢但可靠）。
+            log("批量 fetch 失败，改用懒加载缺失元数据文件")
+            cp = subprocess.run(
+                ["git", "--git-dir", str(root_repo), "cat-file", "--batch"],
+                input=("\n".join(chunk) + "\n").encode("ascii"),
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1800,
+            )
+            if cp.returncode != 0:
+                err2 = cp.stderr.decode("utf-8", "replace").strip().splitlines()
+                raise GitError("批量拉取元数据文件失败：" + ((err2[-1] if err2 else f"exit {cp.returncode}")[:220]))
 
 
 def repo_url(repo, token=""):
