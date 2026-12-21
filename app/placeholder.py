@@ -241,6 +241,7 @@ def status_for(cfg, wid, season=1, ep=1, movie=False):
         lines = ["《%s》%s" % (title, ep_label),
                  "试看下载未能开始：" + str(perr.get("error"))[:80],
                  "请稍后重新点击播放，也可把视频标记为喜爱（或在 Anifin 加入追番）"]
+        return {"ok": True, "text": "\n".join(lines), "followed": False, "error": str(perr.get("error"))[:120]}
     elif started:
         lines = ["《%s》%s" % (title, ep_label),
                  "已提交单集试看下载，正在等待开始",
@@ -762,39 +763,21 @@ def serve(handler, path, query=None, redirect_url=None):
                 title = str(work.get("title") or parsed["work_id"])
                 ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
                 followed = any(str(f.get("id")) == str(work.get("id")) for f in (cfg.get("follow") or []))
-                # 等待后台任务/真实视频出现（最多 4 秒），有进度就优先显示进度
-                deadline = time.time() + 4.0
-                while time.time() < deadline:
-                    time.sleep(0.25)
-                    try:
-                        ni = status_for(C.load(), parsed["work_id"], parsed["season"],
-                                        parsed["episode"], parsed["movie"])
-                    except Exception:
-                        break
-                    if ni.get("real_url") or ni.get("task"):
-                        info = ni
-                        break
-                    info = ni
-                if info.get("real_url"):
-                    real = info.get("real_url")
-                    handler.send_response(302)
-                    handler.send_header("Location", redirect_url(real) if redirect_url else real)
-                    handler.send_header("Content-Length", "0")
-                    handler.end_headers()
-                    return
-                if not info.get("task"):
+                if not info.get("task") and not info.get("error"):
+                    # 事件驱动的任务队列：当前已有任务就显示任务进度；
+                    # 没有任务就明确提示“已提交，等待开始下载”，不做固定时长轮询。
                     info = dict(info)
                     if followed:
                         info["text"] = "\n".join([
                             "《%s》%s" % (title, ep_label),
-                            "已加入追番，正在准备下载第 %d 季整季" % int(parsed["season"] or 1),
+                            "已提交第 %d 季整季下载任务，等待开始下载（0%%）" % int(parsed["season"] or 1),
                             "播放历史季度会触发整季全部剧集下载，不只当前这一集",
-                            "请稍候，下载完成后会出现在下载记录中",
+                            "下载完成后重新点击播放即可观看",
                             "可在 Anifin 查看下载进度"])
                     else:
                         info["text"] = "\n".join([
                             "《%s》%s" % (title, ep_label),
-                            "正在开始单集试看下载，请稍候（进度 0%）",
+                            "已提交单集试看下载任务，等待开始下载（0%%）",
                             "本次只会下载当前这一集用于试看",
                             "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"])
         except Exception as exc:                    # noqa: BLE001
