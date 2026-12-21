@@ -1869,10 +1869,33 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 except (TypeError, ValueError):
                     base_ep = 0
                 items = _items_from_sidecars(side_all, season_filter=season)
+                # 元数据 sidecar 缺失/不完整时不能只依赖它，运行时也自行搜索补齐
+                _side_eps = set()
+                for _it in (items or []):
+                    try:
+                        _ep0 = _item_episode(_it)
+                        if _ep0:
+                            _side_eps.add(int(_ep0))
+                    except Exception:
+                        pass
+                try:
+                    _exp_eps = set(int(x) for x in _season_expected_eps(work, season))
+                except Exception:
+                    _exp_eps = set()
+                _need_missing = [x for x in _exp_eps if x not in _side_eps and x not in have and x > base_ep]
                 if items:
                     log(f"追番 {name}: 使用元数据候选源（{len(items)} 条，{season} 季）")
-                else:
-                    items = collect_sources(cfg, name, chans, log=log)
+                if not items or _need_missing:
+                    try:
+                        _extra = collect_sources(cfg, name, chans, log=log) or []
+                    except Exception as _ce:
+                        log(f"追番 {name}: 运行时补搜来源失败：{str(_ce)[:100]}")
+                        _extra = []
+                    if _extra:
+                        log(f"追番 {name}: 运行时补搜到 {len(_extra)} 条（元数据缺 {len(_need_missing)} 集）")
+                        items = list(items or []) + list(_extra)
+                    elif not items:
+                        items = []
                 items = list(items or [])
                 if chans and "bilibili" in chans and bb.get("cookies") and season == season_main:
                     try:
