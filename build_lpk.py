@@ -18,8 +18,13 @@ from pathlib import Path
 WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
-PACKAGE = "cloud.lazycat.app.anifin"
-VERSION = "1.1.96"
+PACKAGE = os.environ.get("ANIFIN_PACKAGE", "cloud.lazycat.app.anifin")
+VERSION = os.environ.get("ANIFIN_VERSION", "1.1.96")
+SUBDOMAIN = os.environ.get("ANIFIN_SUBDOMAIN", "anifin")
+APP_NAME = os.environ.get("ANIFIN_APP_NAME", "Anifin")
+DATA_BIND = os.environ.get("ANIFIN_DATA_BIND", "/lzcapp/var/anifin")
+JF_CONFIG_BIND = os.environ.get("ANIFIN_JF_CONFIG_BIND", "/lzcapp/var/jellyfin-config")
+JF_CACHE_BIND = os.environ.get("ANIFIN_JF_CACHE_BIND", "/lzcapp/var/jellyfin-cache")
 LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
@@ -236,7 +241,7 @@ images:
 ext_config:
   enable_document_access: true
 application:
-  subdomain: anifin
+  subdomain: __SUBDOMAIN__
   multi_instance: false
   gpu_accel: true
   public_path:
@@ -252,7 +257,7 @@ services:
     environment:
       - ANIFIN_CODE_KEY=__CODE_KEY__
     binds:
-      - /lzcapp/var/anifin:/data
+      - __DATA_BIND__:/data
   jellyfin-runtime:
     image: __JF_IMAGE__
     entrypoint: /bin/sh
@@ -260,7 +265,7 @@ services:
     environment:
       - ANIFIN_JF_KEY=__JF_KEY__
     binds:
-      - /lzcapp/var/anifin:/data
+      - __DATA_BIND__:/data
       - /lzcapp/pkg/content/stage-jellyfin.sh:/usr/local/share/anifin/stage-jellyfin.sh
     healthcheck:
       disable: true
@@ -290,9 +295,9 @@ services:
       - ANIFIN_JF_KEY=__JF_KEY__
       - ANIFIN_CODE_KEY=__CODE_KEY__
     binds:
-      - /lzcapp/var/jellyfin-config:/config
-      - /lzcapp/var/jellyfin-cache:/cache
-      - /lzcapp/var/anifin:/data
+      - __JF_CONFIG_BIND__:/config
+      - __JF_CACHE_BIND__:/cache
+      - __DATA_BIND__:/data
       - /lzcapp/pkg/content/start-overlay.sh:/usr/local/share/anifin/start-overlay.sh
     healthcheck:
       disable: true
@@ -306,9 +311,15 @@ def step_write_manifest(temp_dir, result):
             .replace("__META_KEY__", hashlib.sha256(META_IMAGE.encode()).hexdigest())
             .replace("__JF_KEY__", JF_KEY)
             .replace("__JF_IMAGE__", JELLYFIN_IMAGE)
-            .replace("__PKG__", PACKAGE))
-    if "__META_IMAGE__" in text or "__VERSION__" in text:
-        raise RuntimeError("manifest template not fully replaced")
+            .replace("__PKG__", PACKAGE)
+            .replace("__SUBDOMAIN__", SUBDOMAIN)
+            .replace("__DATA_BIND__", DATA_BIND)
+            .replace("__JF_CONFIG_BIND__", JF_CONFIG_BIND)
+            .replace("__JF_CACHE_BIND__", JF_CACHE_BIND))
+    for _ph in ("__META_IMAGE__", "__VERSION__", "__SUBDOMAIN__", "__DATA_BIND__",
+                "__JF_CONFIG_BIND__", "__JF_CACHE_BIND__"):
+        if _ph in text:
+            raise RuntimeError("manifest template not fully replaced: " + _ph)
     (temp_dir / "manifest.yml").write_text(text)
 
 
@@ -318,17 +329,17 @@ def step_write_package_yml(temp_dir):
     pkg = {
         "package": PACKAGE,
         "version": VERSION,
-        "name": "Anifin",
+        "name": APP_NAME,
         "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成",
         "author": "zccrs",
         "license": "MIT",
         "homepage": "https://lazycat.cloud/",
         "min_os_version": "1.6.3",
         "locales": {
-            "zh": {"name": "Anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
-            "zh-CN": {"name": "Anifin", "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
-            "en": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
-            "en-US": {"name": "anifin", "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
+            "zh": {"name": APP_NAME, "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "zh-CN": {"name": APP_NAME, "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
+            "en": {"name": APP_NAME.lower(), "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
+            "en-US": {"name": APP_NAME.lower(), "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
         },
         "permissions": {
             "required": ["net.internet", "document.private", "lzcapp.user_delegate"],
@@ -399,9 +410,15 @@ def step_write_manifest_remote(temp_dir):
                 .replace("__CODE_KEY__", hashlib.sha256(REMOTE_IMAGE.encode()).hexdigest())
                 .replace("__META_KEY__", hashlib.sha256(META_IMAGE.encode()).hexdigest())
                 .replace("__JF_KEY__", JF_KEY)
-                .replace("__JF_IMAGE__", JELLYFIN_IMAGE))
-    if "__IMG__" in text or "__REMOTE_IMAGE__" in text or "__META_IMAGE__" in text or "__VERSION__" in text:
-        raise RuntimeError("remote manifest template not fully replaced")
+                .replace("__JF_IMAGE__", JELLYFIN_IMAGE)
+                .replace("__SUBDOMAIN__", SUBDOMAIN)
+                .replace("__DATA_BIND__", DATA_BIND)
+                .replace("__JF_CONFIG_BIND__", JF_CONFIG_BIND)
+                .replace("__JF_CACHE_BIND__", JF_CACHE_BIND))
+    for _ph in ("__IMG__", "__REMOTE_IMAGE__", "__META_IMAGE__", "__VERSION__",
+                "__SUBDOMAIN__", "__DATA_BIND__", "__JF_CONFIG_BIND__", "__JF_CACHE_BIND__"):
+        if _ph in text:
+            raise RuntimeError("remote manifest template not fully replaced: " + _ph)
     (temp_dir / "manifest.yml").write_text(text)
     print(text)
 
