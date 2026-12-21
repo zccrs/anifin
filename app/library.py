@@ -723,6 +723,8 @@ def _enrich_work(w):
     if c:
         if c.get("id") and c.get("id") != out.get("id"):
             out["id"] = c["id"]
+        if c.get("title"):
+            out["title"] = c["title"]
         for k in ("plot", "rating", "tmdb", "imdb", "genres", "actors", "studios", "year", "quarters"):
             if (not out.get(k)) and c.get(k):
                 out[k] = c.get(k)
@@ -742,10 +744,17 @@ def _enrich_work(w):
 _TITLE_MAP = {}
 _DUP_ALIAS = {}
 _SEASON_MARK_RE = re.compile(r"第\s*[0-9一二三四五六七八九十]+\s*[季部期]")
+_SEASON_TAIL_RE = re.compile(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$", re.I)
 
 
 def _norm_title_key(value):
     return "".join(ch for ch in str(value or "").casefold() if ch.isalnum())
+
+
+def _base_title(value):
+    t = str(value or "").strip()
+    stripped = _SEASON_TAIL_RE.sub("", t).strip()
+    return stripped or t
 
 
 def _norm_ep_name(value):
@@ -753,7 +762,8 @@ def _norm_ep_name(value):
 
 
 def _is_generic_ep_name(name):
-    return bool(re.fullmatch(r"第?\s*\d+\s*[集话話]?", str(name or "").strip()))
+    raw = str(name or "").strip()
+    return bool(re.fullmatch(r"第?\s*\d+\s*[集话話]?", raw)) or bool(re.search(r"S\d+E\d+", raw, re.I))
 
 
 def _dup_sig(work):
@@ -782,11 +792,24 @@ def _plot_cn(work):
     return bool(re.search(r"[\u3400-\u9fff]", txt)) and not re.search(r"[\u3040-\u30ff]", txt)
 
 
+def _season_nums(work):
+    nums = set()
+    for s in (work.get("seasons") or []):
+        if not isinstance(s, dict):
+            continue
+        try:
+            nums.add(int(s.get("season") or 1))
+        except (TypeError, ValueError):
+            pass
+    return nums or {1}
+
+
 def _canon_score(work, follow_ids):
     eps = [e for s in (work.get("seasons") or []) for e in (s.get("episodes") or []) if isinstance(e, dict)]
     real_names = sum(1 for e in eps if e.get("name") and not _is_generic_ep_name(e.get("name")))
     score = 0
-    if str(work.get("id") or "") in follow_ids:
+    wid = str(work.get("id") or "")
+    if wid in follow_ids:
         score += 1000000
     if work.get("local"):
         score += 1000
@@ -795,33 +818,36 @@ def _canon_score(work, follow_ids):
     if work.get("tmdb"):
         score += 200
     score += real_names * 5 + len(eps)
+    score += len(_season_nums(work)) * 30
     if work.get("has_poster"):
         score += 20
     try:
-        score -= int(work.get("year") or 9999) * 0.001  # tie: keep earlier year
+        score -= int(work.get("year") or 9999) * 0.001
     except (TypeError, ValueError):
         pass
     return score
 
 
 def _dedupe_and_disambiguate(works, cfg=None):
-    """内置元数据里同一作品被重复建目时：扫描阶段自动去重，并给同名不同季补季号。
+    """扫描阶段按“系列基础标题 + 季号 + 分集内容”去重和消歧。
 
-    - 同名且（分集名重叠 >= 0.5 / 同 year 同 plot / 标题已带季号）→ 判为同一作品重复，保留信息最完整的一条。
-    - 剩余同名但内容不同的作品（通常是多季/多部分缺季号）→ 按年份顺序补「第二季」「第三季」标题，避免同名卡片。
+    - 同基础标题、季号有重叠且分集内容高度重合（或同年同简介）→ 同一季重复，保留最完整的一条，
+      其余隐藏并把旧 id 映射到保留条目。
+    - 同基础标题但季号不重叠（多季/多部分）→ 保留所有季，并按实际季号规范成
+      “基础标题 / 基础标题 第二季 / 第三季 …”，不再出现同名卡片。
     """
     global _TITLE_MAP, _DUP_ALIAS
     follow_ids = {str(f.get("id") or "") for f in ((cfg or {}).get("follow") or [])
                   if isinstance(f, dict)}
     groups = {}
     for w in works:
-        key = _norm_title_key(w.get("title"))
+        key = _norm_title_key(_base_title(w.get("title")))
         if key:
             groups.setdefault(key, []).append(w)
     hidden = set()
     title_map = {}
     alias = {}
-    multi_groups = []
+    renamed = []
 
     def find(par, x):
         while par[x] != x:
@@ -839,15 +865,17 @@ def _dedupe_and_disambiguate(works, cfg=None):
             if ri != rj:
                 par[rj] = ri
 
-        marker = bool(_SEASON_MARK_RE.search(str(items[0].get("title") or "")))
         for i in range(len(items)):
             for j in range(i + 1, len(items)):
                 a, b = items[i], items[j]
+                sa, sb = _season_nums(a), _season_nums(b)
+                if not (sa & sb):
+                    continue
                 pa = _norm_ep_name(a.get("plot"))
                 pb = _norm_ep_name(b.get("plot"))
                 same_plot = bool(pa) and pa == pb
                 same_year = bool(a.get("year")) and str(a.get("year")) == str(b.get("year"))
-                if marker or _ep_overlap(a, b) >= 0.5 or (same_plot and same_year):
+                if _ep_overlap(a, b) >= 0.5 or (same_plot and same_year):
                     union(i, j)
         clusters = {}
         for i, w in enumerate(items):
@@ -867,29 +895,35 @@ def _dedupe_and_disambiguate(works, cfg=None):
                     hidden.add(wid)
                     alias[wid] = str(canonical.get("id") or "")
         if len(remaining) > 1:
-            remaining.sort(key=lambda x: (str(x.get("year") or ""), str(x.get("path") or "")))
-            multi_groups.append(remaining)
+            renamed.append((key, remaining))
+
     kept = [w for w in works if str(w.get("id") or "") not in hidden]
-    in_multi = {id(w) for gg in multi_groups for w in gg}
-    taken = {_norm_title_key(w.get("title")) for w in kept if id(w) not in in_multi}
-    for remaining in multi_groups:
-        base = str(remaining[0].get("title") or "")
-        taken.add(_norm_title_key(base))
-        next_num = 2
-        for w in remaining[1:]:
-            if _SEASON_MARK_RE.search(str(w.get("title") or "")):
-                continue
-            while True:
-                cand = f"{base} 第{_cn_num(next_num)}季"
+    in_rename = {id(w) for _, gg in renamed for w in gg}
+    taken = {_norm_title_key(w.get("title")) for w in kept if id(w) not in in_rename}
+    for key, remaining in renamed:
+        remaining.sort(key=lambda x: (sorted(_season_nums(x))[0], str(x.get("year") or ""), str(x.get("path") or "")))
+        base = _base_title(remaining[0].get("title"))
+        used = set()
+        for w in remaining:
+            nums = sorted(_season_nums(w))
+            if len(nums) == 1:
+                sn = nums[0]
+                cand = base if sn <= 1 else f"{base} 第{_cn_num(sn)}季"
+            else:
+                cand = base
+            ck = _norm_title_key(cand)
+            # 避免与其他作品/本组已用标题冲突
+            bump = 2
+            while ck in taken or ck in used:
+                cand = f"{base} 第{_cn_num(bump)}季"
                 ck = _norm_title_key(cand)
-                if ck not in taken:
-                    break
-                next_num += 1
-            next_num += 1
+                bump += 1
             taken.add(ck)
-            w["title"] = cand
-            if w.get("id"):
-                title_map[str(w.get("id"))] = cand
+            used.add(ck)
+            if str(w.get("title") or "") != cand:
+                w["title"] = cand
+                if w.get("id"):
+                    title_map[str(w.get("id"))] = cand
     _TITLE_MAP = title_map
     _DUP_ALIAS = alias
     return kept

@@ -21,11 +21,14 @@ class LibraryDedupeTest(unittest.TestCase):
         self.assertEqual(out[0]["id"], "a")
         self.assertEqual(L._DUP_ALIAS.get("b"), "a")
 
-    def test_season_marker_duplicates_collapsed(self):
-        a = _w("a", "胆大党 第二季", 2024, ["第1集", "第2集"], plot="甲")
-        b = _w("b", "胆大党 第二季", 2025, ["第1集", "第2集"], plot="乙")
+    def test_distinct_seasons_same_title_kept_and_numbered(self):
+        a = _w("a", "胆大党 第二季", 2024, ["甲", "乙"], plot="简介一")
+        a["seasons"][0]["season"] = 1
+        b = _w("b", "胆大党 第二季", 2025, ["丙", "丁"], plot="简介二")
+        b["seasons"][0]["season"] = 2
         out = L._dedupe_and_disambiguate([a, b], {"follow": []})
-        self.assertEqual(len(out), 1)
+        titles = {x["id"]: x["title"] for x in out}
+        self.assertEqual(titles, {"a": "胆大党", "b": "胆大党 第二季"})
 
     def test_same_title_different_content_gets_season_suffix(self):
         a = _w("a", "药屋少女的呢喃", 2023, ["第1集"], plot="甲")
