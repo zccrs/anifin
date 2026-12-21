@@ -158,9 +158,11 @@ def title_relevant(work, release_title, pub=""):
 
 def parse_range(title):
     t = str(title or "")
-    m = re.search(r"S\d+E(\d{1,3})\s*[-~]\s*E?(\d{1,3})", t, re.I)
+    # 「Season 2 - 33」「S2 - 12」里的季号-集号不是集数范围，先剔除避免误判为合集
+    t_clean = re.sub(r"(?i)\b(?:season|s)\s*\d{1,2}\s*[-~]\s*\d{1,3}\b", " ", t)
+    m = re.search(r"S\d+E(\d{1,3})\s*[-~]\s*E?(\d{1,3})", t_clean, re.I)
     if not m:
-        m = re.search(r"(?<![0-9])(\d{1,3})\s*[-~]\s*(\d{1,3})(?![0-9])", t)
+        m = re.search(r"(?<![0-9])(\d{1,3})\s*[-~]\s*(\d{1,3})(?![0-9])", t_clean)
     if m:
         a, b = int(m.group(1)), int(m.group(2))
         if 1 <= a < b <= 300:

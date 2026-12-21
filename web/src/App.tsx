@@ -758,6 +758,7 @@ export default function App() {
     showBanner('已开始追番' + (!cfg?.video_target ? '，请选择视频存储目录后才能下载' : '') + '；默认只追新集（短番<20集自动含历史），需要旧集可点「补全所有视频」' + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
   const addHistory = async (w: Any) => {
+    showBanner('正在提交补全视频，查找片源中…')
     const have = new Set(follow.map((f) => String(f.id)))
     const followed = have.has(String(w.id))
     const r0 = await post('/api/follow/start', { id: w.id, name: w.title, channels: followed ? [] : ['mikan'], include_history: true })
@@ -770,11 +771,13 @@ export default function App() {
     }
     await loadFollow()
     try { await post('/api/engine/run', {}) } catch (e) {}
+    try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
     showBanner('已补全所有视频' + (added ? '（含同系列 ' + added + ' 部）' : '') + '，正在检查可下载剧集')
   }
   const downloadSeason = async (id: string, season: number) => {
+    showBanner('正在提交下载第' + season + '季…')
     const r = await post('/api/follow/season_download', { id, season })
-    if (r && r.ok) { showBanner('已触发下载第' + season + '季'); loadFollow() } else showBanner('下载失败：' + ((r && r.error) || ''))
+    if (r && r.ok) { showBanner('已触发下载第' + season + '季'); loadFollow(); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} } else showBanner('下载失败：' + ((r && r.error) || ''))
   }
   const removeFollow = async (id: string) => { const r = await post('/api/follow/remove', { id }); await loadFollow(); showBanner(r && r.unfavorited ? '已移除追番，并取消 JF 收藏' : '已移除追番') }
   const goPage = (p: string, force = false) => {
@@ -886,9 +889,22 @@ export default function App() {
     for (const w of works) workById.set(String(w.id), w)
     const dlRows: Any[] = []
     const seen = new Set<string>()
+    const taskByKey = new Map<string, Any>()
+    for (const t of ((dl && dl.tasks) || []) as Any[]) {
+      if (t.work && t.ep) taskByKey.set(String(t.work) + ':' + String(t.season || 1) + ':' + String(t.ep), t)
+    }
     for (const h of ((dl && dl.history) || []) as Any[]) {
-      dlRows.push(h)
-      if (h.work && h.ep) seen.add(String(h.work) + ':' + String(h.season || 1) + ':' + String(h.ep))
+      const key = h.work && h.ep ? String(h.work) + ':' + String(h.season || 1) + ':' + String(h.ep) : ''
+      const tk = key ? taskByKey.get(key) : null
+      let row = h
+      if (tk && !['done', 'failed'].includes(String(h.status || ''))) {
+        const prog = tk.progress != null ? (tk.progress + '%') : ''
+        const stateText = tk.error ? ('失败：' + String(tk.error)) : (tk.status_text || ((tk.cloud_destination || tk.quark_destination ? '下载中 ' : (tk.downloader_id ? '懒猫下载器 ' : '已找到片源，准备下载 ')) + prog))
+        row = { ...h, ...tk, work: h.work, season: h.season, ep: h.ep, status: h.status, _task: ['queued', 'searching'].includes(String(h.status || '')) ? 'queued' : h.status,
+          state: stateText, warning: tk.warning || '', accel_message: tk.accel_message || '', error: tk.error || '', at: h.at || tk.at || tk.added || 0 }
+      }
+      dlRows.push(row)
+      if (key) seen.add(key)
     }
     for (const t of ((dl && dl.tasks) || []) as Any[]) {
       const key = t.work && t.ep ? String(t.work) + ':' + String(t.season || 1) + ':' + String(t.ep) : ''
@@ -908,7 +924,7 @@ export default function App() {
       const key = wid ? wid + ':S' + (isoMovie ? 0 : msn) : (String(h.work_name || h.title || h.name || 'unknown') + ':S' + msn)
       const raw = String(h.work_name || h.title || h.name || '未知作品')
       const baseTitle = (w && w.title) || h.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
-      const title = String(baseTitle) + (isoMovie ? '' : (' 第' + msn + '季'))
+      const title = isoMovie ? String(baseTitle) : (/第\s*[0-9一二三四五六七八九十]+\s*季/.test(String(baseTitle)) ? String(baseTitle) : (String(baseTitle) + ' 第' + msn + '季'))
       if (!map.has(key)) map.set(key, { key, title, items: [] as Any[], latest: 0, latestItem: null as Any })
       const g = map.get(key)
       g.items.push(h)
@@ -1600,7 +1616,10 @@ export default function App() {
                               })()}
                             </div>
                             <span className={'max-w-[45%] break-words text-right ' + (h.status === 'failed' || h.error ? 'text-red-500' : 'opacity-60')}>
-                              {h.status === 'failed' ? ('失败：' + (h.error || h.warning || h.accel_message || '下载失败')) : (h.warning || h.accel_message || h.status || h.state || '')}
+                              {h.status === 'failed' ? ('失败：' + (h.error || h.warning || h.accel_message || '下载失败'))
+                                : h.status === 'searching' ? '查找片源中…'
+                                : h.status === 'queued' ? (h.state ? String(h.state) : (h.progress != null ? ('已找到片源 ' + h.progress + '%') : '已找到片源，准备下载'))
+                                : (h.warning || h.accel_message || h.state || h.status || '')}
                             </span>
                           </div>
                         ))}

@@ -116,6 +116,65 @@ def _follow_timeline_payload(cfg):
 _ABOUT_CACHE = {"key": None, "data": None}
 
 
+def _seed_pending_downloads(cfg, work, wid, seasons=None):
+    """点击「补全/下载本季」时立刻在下载记录里落占位的找源状态，后续由引擎原地更新。"""
+    if not isinstance(work, dict):
+        return 0
+    hist = list(cfg.get("history") or [])
+    wanted = set()
+    for x in (seasons or []):
+        try:
+            wanted.add(int(x))
+        except (TypeError, ValueError):
+            pass
+    done = set()
+    pending = set()
+    for h in hist:
+        if str(h.get("work") or "") != str(wid):
+            continue
+        try:
+            key = (int(h.get("season") or 1), int(h.get("ep") or 0))
+        except (TypeError, ValueError):
+            continue
+        st = str(h.get("status") or "")
+        if st in ("done", "preexisting", "done_existing"):
+            done.add(key)
+        elif st in ("searching", "queued", "downloading", "pending"):
+            pending.add(key)
+    now = int(time.time())
+    added = 0
+    for si, s in enumerate(work.get("seasons") or []):
+        if not isinstance(s, dict):
+            continue
+        try:
+            sn = int(s.get("season") if s.get("season") is not None else si + 1)
+        except (TypeError, ValueError):
+            sn = si + 1
+        if wanted and sn not in wanted:
+            continue
+        eps = [e for e in (s.get("episodes") or []) if isinstance(e, dict)]
+        for e in eps:
+            try:
+                ep = int(e.get("ep") or e.get("episode") or 0)
+            except (TypeError, ValueError):
+                ep = 0
+            if ep <= 0 or (sn, ep) in done or (sn, ep) in pending:
+                continue
+            name = str(e.get("name") or "").strip()
+            hist.append({
+                "work": str(wid), "work_name": str(work.get("title") or ""),
+                "season": sn, "ep": ep,
+                "title": name or ("%s 第%d集" % (work.get("title") or "", ep)),
+                "status": "searching", "stage": "查找片源中…",
+                "added": now, "at": now, "source": "manual_backfill",
+            })
+            pending.add((sn, ep))
+            added += 1
+    if added:
+        C.patch({"history": hist[-400:]})
+    return added
+
+
 def _app_version():
     v = os.environ.get("ANIFIN_VERSION", "").strip()
     if v:
@@ -1796,6 +1855,11 @@ class H(BaseHTTPRequestHandler):
                         _new["season_baselines"] = {str(x): 0 for x in _all_sns}
                     f.append(_new)
                 C.patch({"follow": f})
+                if body.get("include_history"):
+                    try:
+                        _seed_pending_downloads(C.load(), _w0, wid, _all_sns)
+                    except Exception as _se:
+                        log(f"预置下载记录失败 {wid}: {str(_se)[:120]}")
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
                 log(f"开始追番 {body.get('name') or wid} 渠道={chans}")
                 atask = None
@@ -1869,6 +1933,10 @@ class H(BaseHTTPRequestHandler):
                 sb[str(season)] = 0
                 ex["season_baselines"] = sb
                 C.patch({"follow": f})
+                try:
+                    _seed_pending_downloads(C.load(), work, wid, [season])
+                except Exception as _se:
+                    log(f"预置下载记录失败 {wid}: {str(_se)[:120]}")
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
                 def _run_season():
                     try:

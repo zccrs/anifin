@@ -1514,7 +1514,19 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
         result = {"queued": 0, "done": 0, "works": 0, "failed": 0}
 
         def _record(entry):
-            entry["at"] = int(time.time())
+            now = int(time.time())
+            entry["at"] = now
+            # 已有占位/排队记录时原地更新状态，保证下载页一条记录从找源到完成连续变化
+            for h in reversed(hist[-200:]):
+                if (str(h.get("work") or ""), str(h.get("season") or ""), str(h.get("ep") or "")) == \
+                        (str(entry.get("work") or ""), str(entry.get("season") or ""), str(entry.get("ep") or "")) and \
+                        str(h.get("status") or "") in ("searching", "queued", "downloading", "pending"):
+                    added = h.get("added")
+                    h.update(entry)
+                    if added:
+                        h["added"] = added
+                    h["updated"] = now
+                    return
             # 同一集重复完成/失败（并发触发或重复点播）只保留一条记录
             k = (str(entry.get("work") or ""), str(entry.get("season") or ""),
                  str(entry.get("ep") or ""), str(entry.get("status") or ""),
@@ -1523,10 +1535,21 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 hk = (str(h.get("work") or ""), str(h.get("season") or ""),
                       str(h.get("ep") or ""), str(h.get("status") or ""),
                       str(h.get("strm") or h.get("error") or ""))
-                if hk == k and abs(int(h.get("at") or 0) - entry["at"]) < 1800:
+                if hk == k and abs(int(h.get("at") or 0) - now) < 1800:
                     return
             hist.append(entry)
             del hist[:-300]
+
+        def _fail_searching(wid, season, err):
+            changed = False
+            for h in hist[-200:]:
+                if (str(h.get("work") or "") == str(wid)
+                        and str(h.get("season") or "1") == str(season)
+                        and str(h.get("status") or "") == "searching"):
+                    h.update({"status": "failed", "error": err, "at": int(time.time()),
+                              "stage": err})
+                    changed = True
+            return changed
 
         # ---- 1) 收尾 ----
         cloud_tasks = [t for t in tasks if t.get("cloud_destination")]
@@ -1885,6 +1908,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                       "remaster": False, "source": "bilibili"})
                 if not items:
                     log(f"追番 {name}: 第{season}季没找到发布源")
+                    _fail_searching(wid, season, "未找到片源")
                     continue
                 items = _normalize_season_items(items, work, season)
                 expected = _season_expected_eps(work, season)
@@ -1915,9 +1939,18 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         best[ep] = (it, sc)
                 if not best:
                     log(f"追番 {name}: 第{season}季没有新集")
+                    _fail_searching(wid, season, "未找到片源")
                     continue
                 for ep in sorted(best):
                     it, sc = best[ep]
+                    try:
+                        _record({"work": wid, "season": season, "ep": ep,
+                                 "title": str(it.get("title") or name or ""),
+                                 "status": "queued", "stage": "已找到片源，准备下载",
+                                 "source": str(it.get("source") or ""),
+                                 "source_url": str(it.get("url") or it.get("magnet") or "")})
+                    except Exception:
+                        pass
                     if cfg.get("video_target") or cfg.get("video_fallback_target"):
                         try:
                             if video_store.has_video(cfg, work, season, ep):
@@ -1944,7 +1977,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                                    for h in hist[-500:]):
                                             _record({"work": wid, "season": season, "ep": ep,
                                                      "title": linked["name"], "status": "done",
-                                                     "preexisting": True, "strm": dst})
+                                                     "stage": "目标目录已有视频", "preexisting": True, "strm": dst})
                                 continue
                         except (ValueError, OSError, RuntimeError) as exc:
                             log("检查视频目录失败：" + str(exc)[:120])
@@ -1993,6 +2026,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         except Exception as exc:
                             log(f"追番 {name}: B站直下启动失败：{str(exc)[:120]}")
                             result["failed"] += 1
+                            _record({"work": wid, "season": season, "ep": ep,
+                                     "title": str(it.get("title") or ""), "status": "failed",
+                                     "error": str(exc)[:160]})
                             continue
                         tasks.append(tk)
                         result["queued"] += 1
@@ -2001,6 +2037,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         continue
                     ih = _resolve_infohash(it)
                     if not ih:
+                        _record({"work": wid, "season": season, "ep": ep,
+                                 "title": str(it.get("title") or ""), "status": "failed",
+                                 "error": "片源没有可用哈希"})
                         continue
                     if any(t.get("hash") == ih for t in tasks):
                         continue
@@ -2025,12 +2064,26 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     chan_cookies = _cookies_for(cfg, chans, cookies)
                     if not chan_cookies:
                         log(f"追番 {name}: 配置的渠道没有可用的 115 账号，无法离线")
+                        _record({"work": wid, "season": season, "ep": ep,
+                                 "title": str(it.get("title") or ""), "status": "failed",
+                                 "error": "没有可用的 115 账号"})
                         continue
                     if offline_add(chan_cookies, it.get("title", ""), ih, log=log):
                         tasks.append({"hash": ih, "title": it.get("title", ""), "work": wid,
                                       "rel": work.get("path"), "library": work.get("library", "动漫"),
                                       "season": season, "ep": ep, "added": int(time.time())})
                         result["queued"] += 1
+                    else:
+                        _record({"work": wid, "season": season, "ep": ep,
+                                 "title": str(it.get("title") or ""), "status": "failed",
+                                 "error": "115 离线提交失败"})
+                _fail_searching(wid, season, "未找到片源")
+
+        # 引擎本轮未处理的搜索占位（如未配置视频目录）也要落明确失败状态
+        for _h in hist[-200:]:
+            if str(_h.get("status") or "") == "searching":
+                _h.update({"status": "failed", "error": "未配置视频存储目录或未找到片源",
+                           "stage": "未配置视频存储目录或未找到片源", "at": int(time.time())})
 
         STATE["last_run"] = int(time.time())
         STATE["last_result"] = result
