@@ -1053,9 +1053,9 @@ export default function App() {
     <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id, sqSn) }}>
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
         {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(cardTitle || '?').slice(0, 1)}</div>}
-        {parseFloat(w.rating) > 0 && (
+          {parseFloat(((sqMeta && sqMeta.rating) || w.rating)) > 0 && (
           <span className="absolute right-1.5 top-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">
-            {'★ ' + w.rating}
+            {'★ ' + ((sqMeta && sqMeta.rating) || w.rating)}
           </span>
         )}
       </div>
@@ -1337,7 +1337,7 @@ export default function App() {
                 </CorrectionTarget>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
                   {cur.year && <span>{cur.year}</span>}
-                  {parseFloat(cur.rating) > 0 && <span className="text-xs font-medium tabular-nums">{'★ ' + cur.rating}</span>}
+                  {parseFloat((detailMeta && detailMeta.rating) || cur.rating) > 0 && <span className="text-xs font-medium tabular-nums">{'★ ' + ((detailMeta && detailMeta.rating) || cur.rating)}</span>}
                   {detailEpCount ? <span>{detailEpCount} 集</span> : null}
                   {(cur.genres || []).length ? <span>{(cur.genres || []).join(' / ')}</span> : null}
                 </div>

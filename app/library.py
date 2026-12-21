@@ -286,6 +286,7 @@ def season_meta(work):
             "overview": season_overview(work, sn)[:600],
             "episodes": len(eps),
             "quarters": season_quarters(work, sn),
+            "rating": obj.get("rating") or "",
         })
     return out
 
