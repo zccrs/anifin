@@ -116,6 +116,51 @@ def _follow_timeline_payload(cfg):
 _ABOUT_CACHE = {"key": None, "data": None}
 
 
+_SEASON_TAIL_RE = re.compile(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$", re.I)
+
+
+def _season_num_from_title(title):
+    m = re.search(r"第\s*([0-9一二三四五六七八九十]+)\s*[季部期]", str(title or ""))
+    if not m:
+        m = re.search(r"Season\s*(\d+)", str(title or ""), re.I)
+    if not m:
+        return 0
+    v = m.group(1)
+    if v.isdigit():
+        return int(v)
+    return {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
+            "八": 8, "九": 9, "十": 10}.get(v, 0)
+
+
+def _canonical_season_work(cfg, work):
+    """把「XXX 第二季」这类按季拆分的条目归并回多季主条目，返回 (id, work, season)。"""
+    if not isinstance(work, dict):
+        return "", None, 0
+    title = str(work.get("title") or "")
+    base = _SEASON_TAIL_RE.sub("", title).strip()
+    sn = _season_num_from_title(title)
+    if not base or base == title or sn <= 0:
+        return str(work.get("id") or ""), work, 0
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    try:
+        works, _ = library.merged(meta_dir)
+    except Exception:
+        works = []
+    for cand in works:
+        ct = str(cand.get("title") or "").strip()
+        if _SEASON_TAIL_RE.sub("", ct).strip() != base:
+            continue
+        ss = set()
+        for se in cand.get("seasons") or []:
+            try:
+                ss.add(int(se.get("season") or 1))
+            except (TypeError, ValueError, AttributeError):
+                pass
+        if len(ss) >= 2 and sn in ss:
+            return str(cand.get("id") or ""), cand, sn
+    return str(work.get("id") or ""), work, 0
+
+
 def _seed_pending_downloads(cfg, work, wid, seasons=None):
     """点击「补全/下载本季」时立刻在下载记录里落占位的找源状态，后续由引擎原地更新。"""
     if not isinstance(work, dict):
@@ -1806,6 +1851,19 @@ class H(BaseHTTPRequestHandler):
                 chans = body.get("channels") or []
                 if not wid:
                     return self._send(200, {"ok": False, "error": "缺 id"})
+                _season_hint = 0
+                try:
+                    _wreq = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid) or library.catalog_entry(wid)
+                    _cid, _cwork, _sn = _canonical_season_work(cfg, _wreq)
+                    if _cid and _cid != wid and _cwork:
+                        wid = _cid
+                        body = dict(body)
+                        body["id"] = wid
+                        body["name"] = _cwork.get("title") or body.get("name") or ""
+                        _season_hint = _sn
+                        log(f"追番按系列归并：{_wreq.get('title') or ''} → {body['name']} 第{_sn}季")
+                except Exception as _ce:
+                    log(f"追番系列归并失败 {wid}: {str(_ce)[:100]}")
                 # meta 季度元数据 -> 复制到 user meta（不移动），已有同名作品时忽略并给用户发报错通知
                 try:
                     fr = follow_ops.start_follow(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid,
@@ -1832,6 +1890,15 @@ class H(BaseHTTPRequestHandler):
                     _all_sns = [1]
                 if ex:
                     ex["channels"] = list(dict.fromkeys((ex.get("channels") or []) + chans))
+                    if _season_hint:
+                        _ss = list(ex.get("seasons") or [])
+                        if _season_hint not in _ss:
+                            _ss.append(_season_hint)
+                        ex["seasons"] = sorted(set(_ss))
+                        if body.get("include_history"):
+                            _sb = ex.get("season_baselines") if isinstance(ex.get("season_baselines"), dict) else {}
+                            _sb[str(_season_hint)] = 0
+                            ex["season_baselines"] = _sb
                     if body.get("include_history"):
                         ex["baseline_ep"] = 0
                         ex["seasons"] = list(_all_sns)
