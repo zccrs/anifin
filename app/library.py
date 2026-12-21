@@ -593,6 +593,7 @@ def _work_root(meta_dir, work):
 
 def get(meta_dir, wid):
     """详情：重新解析该作品的每集 nfo（只扫一个作品，快）；user meta 优先，否则 /data/meta。"""
+    wid = _DUP_ALIAS.get(str(wid), str(wid))
     for w in scan(meta_dir):
         if w["id"] == wid:
             root = _work_root(meta_dir, w)
@@ -602,8 +603,14 @@ def get(meta_dir, wid):
                 full = None
             if full:
                 full.update(library=w.get("library", ""), _root=root)
-                return _enrich_work(full)
-            return _enrich_work(dict(w))
+                out = _enrich_work(full)
+                if str(wid) in _TITLE_MAP:
+                    out["title"] = _TITLE_MAP[str(wid)]
+                return out
+            out = _enrich_work(dict(w))
+            if str(wid) in _TITLE_MAP:
+                out["title"] = _TITLE_MAP[str(wid)]
+            return out
     return None
 
 
@@ -732,6 +739,162 @@ def _enrich_work(w):
     return out
 
 
+_TITLE_MAP = {}
+_DUP_ALIAS = {}
+_SEASON_MARK_RE = re.compile(r"第\s*[0-9一二三四五六七八九十]+\s*[季部期]")
+
+
+def _norm_title_key(value):
+    return "".join(ch for ch in str(value or "").casefold() if ch.isalnum())
+
+
+def _norm_ep_name(value):
+    return "".join(ch for ch in str(value or "").casefold() if ch.isalnum())
+
+
+def _is_generic_ep_name(name):
+    return bool(re.fullmatch(r"第?\s*\d+\s*[集话話]?", str(name or "").strip()))
+
+
+def _dup_sig(work):
+    names = set()
+    for s in (work.get("seasons") or []):
+        for e in (s.get("episodes") or []):
+            if not isinstance(e, dict):
+                continue
+            nm = str(e.get("name") or "").strip()
+            if nm and not _is_generic_ep_name(nm):
+                key = _norm_ep_name(nm)
+                if key:
+                    names.add(key)
+    return names
+
+
+def _ep_overlap(a, b):
+    ea, eb = _dup_sig(a), _dup_sig(b)
+    if not ea or not eb:
+        return 0.0
+    return len(ea & eb) / len(ea | eb)
+
+
+def _plot_cn(work):
+    txt = str(work.get("plot") or "")
+    return bool(re.search(r"[\u3400-\u9fff]", txt)) and not re.search(r"[\u3040-\u30ff]", txt)
+
+
+def _canon_score(work, follow_ids):
+    eps = [e for s in (work.get("seasons") or []) for e in (s.get("episodes") or []) if isinstance(e, dict)]
+    real_names = sum(1 for e in eps if e.get("name") and not _is_generic_ep_name(e.get("name")))
+    score = 0
+    if str(work.get("id") or "") in follow_ids:
+        score += 1000000
+    if work.get("local"):
+        score += 1000
+    if _plot_cn(work):
+        score += 500
+    if work.get("tmdb"):
+        score += 200
+    score += real_names * 5 + len(eps)
+    if work.get("has_poster"):
+        score += 20
+    try:
+        score -= int(work.get("year") or 9999) * 0.001  # tie: keep earlier year
+    except (TypeError, ValueError):
+        pass
+    return score
+
+
+def _dedupe_and_disambiguate(works, cfg=None):
+    """内置元数据里同一作品被重复建目时：扫描阶段自动去重，并给同名不同季补季号。
+
+    - 同名且（分集名重叠 >= 0.5 / 同 year 同 plot / 标题已带季号）→ 判为同一作品重复，保留信息最完整的一条。
+    - 剩余同名但内容不同的作品（通常是多季/多部分缺季号）→ 按年份顺序补「第二季」「第三季」标题，避免同名卡片。
+    """
+    global _TITLE_MAP, _DUP_ALIAS
+    follow_ids = {str(f.get("id") or "") for f in ((cfg or {}).get("follow") or [])
+                  if isinstance(f, dict)}
+    groups = {}
+    for w in works:
+        key = _norm_title_key(w.get("title"))
+        if key:
+            groups.setdefault(key, []).append(w)
+    hidden = set()
+    title_map = {}
+    alias = {}
+    multi_groups = []
+
+    def find(par, x):
+        while par[x] != x:
+            par[x] = par[par[x]]
+            x = par[x]
+        return x
+
+    for key, items in groups.items():
+        if len(items) < 2:
+            continue
+        par = list(range(len(items)))
+
+        def union(i, j):
+            ri, rj = find(par, i), find(par, j)
+            if ri != rj:
+                par[rj] = ri
+
+        marker = bool(_SEASON_MARK_RE.search(str(items[0].get("title") or "")))
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                a, b = items[i], items[j]
+                pa = _norm_ep_name(a.get("plot"))
+                pb = _norm_ep_name(b.get("plot"))
+                same_plot = bool(pa) and pa == pb
+                same_year = bool(a.get("year")) and str(a.get("year")) == str(b.get("year"))
+                if marker or _ep_overlap(a, b) >= 0.5 or (same_plot and same_year):
+                    union(i, j)
+        clusters = {}
+        for i, w in enumerate(items):
+            clusters.setdefault(find(par, i), []).append(w)
+        remaining = []
+        for cluster in clusters.values():
+            if len(cluster) == 1:
+                remaining.append(cluster[0])
+                continue
+            canonical = max(cluster, key=lambda x: _canon_score(x, follow_ids))
+            remaining.append(canonical)
+            for w in cluster:
+                if w is canonical:
+                    continue
+                wid = str(w.get("id") or "")
+                if wid:
+                    hidden.add(wid)
+                    alias[wid] = str(canonical.get("id") or "")
+        if len(remaining) > 1:
+            remaining.sort(key=lambda x: (str(x.get("year") or ""), str(x.get("path") or "")))
+            multi_groups.append(remaining)
+    kept = [w for w in works if str(w.get("id") or "") not in hidden]
+    in_multi = {id(w) for gg in multi_groups for w in gg}
+    taken = {_norm_title_key(w.get("title")) for w in kept if id(w) not in in_multi}
+    for remaining in multi_groups:
+        base = str(remaining[0].get("title") or "")
+        taken.add(_norm_title_key(base))
+        next_num = 2
+        for w in remaining[1:]:
+            if _SEASON_MARK_RE.search(str(w.get("title") or "")):
+                continue
+            while True:
+                cand = f"{base} 第{_cn_num(next_num)}季"
+                ck = _norm_title_key(cand)
+                if ck not in taken:
+                    break
+                next_num += 1
+            next_num += 1
+            taken.add(ck)
+            w["title"] = cand
+            if w.get("id"):
+                title_map[str(w.get("id"))] = cand
+    _TITLE_MAP = title_map
+    _DUP_ALIAS = alias
+    return kept
+
+
 def merged(meta_dir, force=False):
     """本地扫描结果（user meta + /data/meta）+ 内置目录（本地没有的用目录补上）"""
     works, scanning = ensure(meta_dir, force=force)
@@ -769,12 +932,22 @@ def merged(meta_dir, force=False):
         c["local"] = False
         c.setdefault("updated", 0)
         out.append(c)
+    try:
+        import config as _C
+        _cfg_now = _C.load()
+    except Exception:
+        _cfg_now = {}
+    out = _dedupe_and_disambiguate(out, _cfg_now)
     out.sort(key=lambda w: (w.get("updated") or 0), reverse=True)
     return out, scanning
 
 
 def catalog_entry(wid):
+    wid = _DUP_ALIAS.get(str(wid), str(wid))
     for c in catalog():
         if c.get("id") == wid:
+            if str(wid) in _TITLE_MAP:
+                c = dict(c)
+                c["title"] = _TITLE_MAP[str(wid)]
             return c
     return None
