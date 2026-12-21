@@ -287,6 +287,9 @@ def season_meta(work):
             "episodes": len(eps),
             "quarters": season_quarters(work, sn),
             "rating": obj.get("rating") or "",
+            "rating_source": obj.get("rating_source") or "",
+            "rating_source_id": obj.get("rating_source_id") or "",
+            "rating_raw": obj.get("rating_raw") if obj.get("rating_raw") is not None else "",
         })
     return out
 

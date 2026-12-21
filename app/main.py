@@ -819,9 +819,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "config": mask(cfg), "state": STATE,
                                         "logs": LOGS[-40:], "cwd": os.getcwd(), "jellyfin_web": jfweb,
                                         "jellyfin_admin": (cfg.get("jellyfin") or {}).get("admin_user") or "",
-                                        # 仅在「全托管内嵌 Jellyfin」模式下回显管理员密码（用户需要用它登录）
-                                        "jellyfin_admin_pass": ((cfg.get("jellyfin") or {}).get("admin_password") or "")
-                                        if os.environ.get("CHASEANIME_JELLYFIN_HINT") else ""})
+                                        # 管理员密码不通过公开状态接口回显，统一脱敏
+                                        "jellyfin_admin_pass": "***已配置***" if ((cfg.get("jellyfin") or {}).get("admin_password") or "") else ""})
             if path == "/api/library":
                 if not _LAYOUT_READY.is_set():
                     return self._send(200, {"ok": True, "works": [], "scanning": True})
@@ -1512,7 +1511,13 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, AST.ping_client(body))
             if path == "/mcp":
                 import mcp as _MCP
-                res = _MCP.handle(body, key=(q.get("key") or [""])[0])
+                _ak = str(((C.load().get("assistant") or {}).get("key") or ""))
+                _key = (q.get("key") or [""])[0]
+                if not _ak:
+                    return self._send(200, {"jsonrpc": "2.0", "id": (body or {}).get("id"),
+                                            "error": {"code": -32001,
+                                                      "message": "Anifin 尚未生成连接 key，请先在 Anifin 设置中连接小龙猫。"}})
+                res = _MCP.handle(body, key=_key)
                 if res is None:
                     self.send_response(202)
                     self.send_header("Content-Length", "0")
