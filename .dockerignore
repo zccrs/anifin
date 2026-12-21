@@ -5,3 +5,8 @@ __pycache__
 **/__pycache__
 content
 resources
+
+# docker compose runtime data / local config
+data
+jellyfin
+.env
