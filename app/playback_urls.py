@@ -56,13 +56,15 @@ def origin(headers, cfg):
         host = configured.netloc
     if not host:
         return ""
-    if host.lower() == configured.netloc.lower() and configured.scheme in ("http", "https"):
-        scheme = configured.scheme
-    elif (lambda h: bool(os.environ.get("LAZYCAT_BOX_DOMAIN")) and (h == str(os.environ.get("LAZYCAT_BOX_DOMAIN")).lower() or h.endswith("." + str(os.environ.get("LAZYCAT_BOX_DOMAIN")).lower())))(host.lower().split(":")[0]):
-        scheme = "https"
-    else:
-        scheme = (headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
-        if scheme not in ("http", "https"):
+    # Reverse proxies / multiple domains: prefer the scheme sent by the requester's
+    # proxy, then platform domain, then configured public_base scheme.
+    scheme = (headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    if scheme not in ("http", "https"):
+        if (lambda h: bool(os.environ.get("LAZYCAT_BOX_DOMAIN")) and (h == str(os.environ.get("LAZYCAT_BOX_DOMAIN")).lower() or h.endswith("." + str(os.environ.get("LAZYCAT_BOX_DOMAIN")).lower())))(host.lower().split(":")[0]):
+            scheme = "https"
+        elif host.lower() == configured.netloc.lower() and configured.scheme in ("http", "https"):
+            scheme = configured.scheme
+        else:
             scheme = configured.scheme if configured.scheme in ("http", "https") else "https"
     return scheme + "://" + host
 
