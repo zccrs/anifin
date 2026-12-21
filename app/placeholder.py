@@ -26,6 +26,7 @@ _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:
 _CACHE_LOCK = threading.Lock()
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
+_ACTIVE_CLIPS = {}
 
 
 def stream_base(cfg=None):
@@ -149,10 +150,10 @@ def _task_progress(task):
         p = None
     if task.get("cloud_destination") or task.get("quark_destination"):
         label = "夸克离线下载" if task.get("quark_destination") or str(task.get("storage_type") or "") == "quark" else "115 离线下载"
-        return ((label + " %d%%") % p) if p is not None else ("已提交 " + label + "，等待完成")
+        return ((label + " %d%%") % (p if p is not None else 0))
     if task.get("downloader_id"):
-        return ("正在下载 %d%%" % p) if p is not None else "懒猫下载器下载中"
-    return "等待开始下载"
+        return ("懒猫下载器下载 %d%%" % (p if p is not None else 0))
+    return "等待开始下载（0%）"
 
 
 def _trigger_engine(cfg, log=None, follow_check=True):
@@ -183,15 +184,24 @@ def status_for(cfg, wid, season=1, ep=1, movie=False):
         ep_label += "「%s」" % epname[:24]
     tasks = cfg.get("tasks") or []
     task = None
+    fallback_task = None
     for t in tasks:
         if str(t.get("work")) != str(wid):
             continue
-        if movie and not t.get("trial"):
+        if movie:
+            if not t.get("trial"):
+                task = t
+                break
+            continue
+        if str(t.get("ep")) != str(ep):
+            continue
+        if str(t.get("season") or 1) == str(season or 1):
             task = t
             break
-        if not movie and str(t.get("ep")) == str(ep):
-            task = t
-            break
+        if fallback_task is None:
+            fallback_task = t
+    if task is None:
+        task = fallback_task
     follows = cfg.get("follow") or []
     followed = any(str(f.get("id")) == str(wid) for f in follows)
     trial_done = False
@@ -212,6 +222,17 @@ def status_for(cfg, wid, season=1, ep=1, movie=False):
                  "播放历史季度会自动触发整季全部剧集下载",
                  "请稍候，下载完成后重新点击播放",
                  "也可打开 Anifin 查看下载进度"]
+        season_tasks = [t for t in tasks if str(t.get("work")) == str(wid)
+                        and (movie or str(t.get("season") or 1) == str(season or 1))]
+        if season_tasks:
+            states = []
+            for t in season_tasks[:3]:
+                ee = int(t.get("ep") or 0)
+                st = _task_progress(t)
+                states.append(("第%d集 " % ee if ee else "") + st)
+            lines.insert(1, "本季下载任务 %d 个：%s%s" % (
+                len(season_tasks), "、".join(states),
+                " 等" if len(season_tasks) > 3 else ""))
         return {"ok": True, "text": "\n".join(lines), "followed": True}
     key = "%s:%s:%s" % (wid, season, ep)
     started = float((cfg.get("playback_trials") or {}).get(key) or 0)
@@ -714,31 +735,68 @@ def serve(handler, path, query=None, redirect_url=None):
         handler.send_header("Content-Length", "0")
         handler.end_headers()
         return
-    # 没有真实片源也没有进行中任务时，后台发起试看/追番下载，先立即返回占位视频，
-    # 不让源站搜索或网盘提交阻塞播放请求。
+    # 播放同一占位片段的后续 Range 请求沿用同一片段文件，避免进度文案变化
+    # 导致同一个播放会话中途换成不同大小的 MP4；重新点击播放（start=0）才刷新状态。
+    rng = handler.headers.get("Range") or ""
+    rm = re.match(r"bytes=(\d+)-", rng.strip())
+    range_start = int(rm.group(1)) if rm else 0
+    active = _ACTIVE_CLIPS.get(path)
+    if range_start > 0 and active and time.time() - active[1] < 4 * 3600 and os.path.isfile(active[0]):
+        clip = active[0]
+        _work = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
+        def _wait_real_active():
+            if not _work:
+                return ""
+            return _find_real_url(C.load(), _work, parsed["season"], parsed["episode"], parsed["movie"])
+        _serve_file(handler, clip, wait_real=_wait_real_active, redirect_url=redirect_url)
+        return
+    # 没有真实片源也没有进行中任务时，后台发起试看/追番下载，短轮询等待任务创建，
+    # 让第一段提示视频就能显示当前下载任务/进度，而不是只有“正在准备”文案。
     if not info.get("task"):
+        followed = False
         try:
             work = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
             if work:
                 threading.Thread(target=lambda _w=work: _queue_playback(
                     _w, parsed["season"], parsed["episode"], parsed["movie"]), daemon=True).start()
-                info = dict(info)
                 title = str(work.get("title") or parsed["work_id"])
                 ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
                 followed = any(str(f.get("id")) == str(work.get("id")) for f in (cfg.get("follow") or []))
-                if followed:
-                    info["text"] = "\n".join([
-                        "《%s》%s" % (title, ep_label),
-                        "已加入追番，正在准备下载第 %d 季整季" % int(parsed["season"] or 1),
-                        "播放历史季度会触发整季全部剧集下载，不只当前这一集",
-                        "请稍候，下载完成后会出现在下载记录中",
-                        "可在 Anifin 查看下载进度"])
-                else:
-                    info["text"] = "\n".join([
-                        "《%s》%s" % (title, ep_label),
-                        "正在开始单集试看下载，请稍候",
-                        "本次只会下载当前这一集用于试看",
-                        "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"])
+                # 等待后台任务/真实视频出现（最多 4 秒），有进度就优先显示进度
+                deadline = time.time() + 4.0
+                while time.time() < deadline:
+                    time.sleep(0.25)
+                    try:
+                        ni = status_for(C.load(), parsed["work_id"], parsed["season"],
+                                        parsed["episode"], parsed["movie"])
+                    except Exception:
+                        break
+                    if ni.get("real_url") or ni.get("task"):
+                        info = ni
+                        break
+                    info = ni
+                if info.get("real_url"):
+                    real = info.get("real_url")
+                    handler.send_response(302)
+                    handler.send_header("Location", redirect_url(real) if redirect_url else real)
+                    handler.send_header("Content-Length", "0")
+                    handler.end_headers()
+                    return
+                if not info.get("task"):
+                    info = dict(info)
+                    if followed:
+                        info["text"] = "\n".join([
+                            "《%s》%s" % (title, ep_label),
+                            "已加入追番，正在准备下载第 %d 季整季" % int(parsed["season"] or 1),
+                            "播放历史季度会触发整季全部剧集下载，不只当前这一集",
+                            "请稍候，下载完成后会出现在下载记录中",
+                            "可在 Anifin 查看下载进度"])
+                    else:
+                        info["text"] = "\n".join([
+                            "《%s》%s" % (title, ep_label),
+                            "正在开始单集试看下载，请稍候（进度 0%）",
+                            "本次只会下载当前这一集用于试看",
+                            "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"])
         except Exception as exc:                    # noqa: BLE001
             print("[placeholder] 播放触发下载失败: %s" % str(exc)[:120], flush=True)
     clip = make_long_clip(info.get("text") or "正在准备播放")
@@ -753,6 +811,7 @@ def serve(handler, path, query=None, redirect_url=None):
         if handler.command != "HEAD":
             handler.wfile.write(body.encode("utf-8"))
         return
+    _ACTIVE_CLIPS[path] = (clip, time.time())
     _work = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
     def _wait_real():
         if not _work:
