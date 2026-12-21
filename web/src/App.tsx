@@ -1021,6 +1021,16 @@ export default function App() {
   const detailSeasonObj = curSeasonList.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonList[0] || null
   const detailMeta = seasonMetaOf(cur, detailSn)
   const detailTitle = displayTitle((detailMeta && detailMeta.title) || (cur && cur.title) || '')
+  const detailBaseKey = (() => {
+    const normBase = (t: Any) => String(t || '').replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$/i, '').replace(/\s+[2-9]\s*$/, '').trim()
+    if (!cur) return ''
+    const b = normBase(cur.title)
+    return b
+  })()
+  const detailSibs: Any[] = cur
+    ? works.filter((x: Any) => String(x.id) !== String(cur.id) && detailBaseKey && String(x.title || '').replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$/i, '').replace(/\s+[2-9]\s*$/, '').trim() === detailBaseKey)
+    : []
+  const canSwitchDetailSeason = !!(cur && (curSeasonList.length > 1 || detailSibs.length > 0))
   const detailPlot = (detailMeta && detailMeta.overview) || (cur && cur.plot) || ''
   const detailEpCount = detailSeasonObj
     ? ((detailSeasonObj.episodes || detailSeasonObj.eps || []) as Any[]).length
@@ -1275,6 +1285,7 @@ export default function App() {
         {page === 'detail' && cur && (
           <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
+            <div className="flex min-w-0 flex-col gap-3">
             <CorrectionTarget label="作品海报" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster' }, communityMode: 'issue' })}>
             <Panel className="mx-auto w-[168px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
               <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
@@ -1282,10 +1293,38 @@ export default function App() {
               </div>
             </Panel>
             </CorrectionTarget>
+            <div className="hidden md:block">
+              <CorrectionTarget label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
+                <Panel className="p-4">
+                  <div className="mb-2 text-sm font-semibold">作品简介</div>
+                  <p className="whitespace-pre-wrap text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
+                </Panel>
+              </CorrectionTarget>
+            </div>
+            </div>
             <div className="flex min-w-0 flex-col gap-3">
               <Panel className="p-4">
                 <CorrectionTarget label="作品标题与评分" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
-                  <h1 className="pr-10 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{detailTitle}</h1>
+                  {canSwitchDetailSeason ? (
+                    <select aria-label="季度切换"
+                      className="max-w-full border-0 bg-transparent pr-4 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em] outline-none"
+                      value={'c:' + cur.id + ':' + (detailSn || 1)}
+                      onChange={(e: Any) => {
+                        const parts = String(e.target.value || '').split(':')
+                        if (parts[0] === 'w') { openDetail(parts[1]); return }
+                        const sn = Number(parts[2] || 1)
+                        setDetailSeason(sn); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {}
+                      }}>
+                      {curSeasonList.map((s: Any) => (
+                        <option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>
+                          {displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季'))}
+                        </option>
+                      ))}
+                      {detailSibs.map((x: Any) => (
+                        <option key={'w:' + x.id} value={'w:' + x.id}>{displayTitle(x.title)}</option>
+                      ))}
+                    </select>
+                  ) : <h1 className="pr-10 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{detailTitle}</h1>}
                 </CorrectionTarget>
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
                   {cur.year && <span>{cur.year}</span>}
@@ -1293,7 +1332,7 @@ export default function App() {
                   {detailEpCount ? <span>{detailEpCount} 集</span> : null}
                   {(cur.genres || []).length ? <span>{(cur.genres || []).join(' / ')}</span> : null}
                 </div>
-                <CorrectionTarget className="mt-3" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
+                <CorrectionTarget className="mt-3 md:hidden" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
                   <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
                 <div className="mt-4 flex flex-wrap gap-2">
@@ -1357,24 +1396,6 @@ export default function App() {
                 </Panel>
                 </CorrectionTarget>
               })()}
-              {curSeasonList.length > 1 && (
-                <Panel className="p-4">
-                  <div className="mb-2 text-sm font-semibold">季度切换</div>
-                  <Sel
-                    aria-label="季度切换"
-                    value={Number(detailSn)}
-                    onValueChange={(v: Any) => { setDetailSeason(Number(v)); setEpOpen('') }}
-                    options={curSeasonList.map((s: Any) => {
-                      const sn = Number(s.season || 1)
-                      const sm = seasonMetaOf(cur, sn) || {}
-                      const qs = ((sm.quarters || []) as string[]).map(shortQuarter).join(' / ')
-                      const title = sm.title || ('第' + sn + '季')
-                      return { value: sn, label: title + (qs ? ' · ' + qs : '') }
-                    })}
-                    className="!w-full"
-                  />
-                </Panel>
-              )}
               <Panel className="p-4">
                 <div className="mb-2 text-sm font-semibold">剧集</div>
                 <div className="flex flex-col gap-2">
