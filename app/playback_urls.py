@@ -49,13 +49,20 @@ def _key(cfg):
 
 
 def origin(headers, cfg):
-    """Use the request Host, with the configured public scheme as fallback."""
+    """Requester origin (Host + proxy scheme); if unavailable, fall back to settings host."""
     configured = urllib.parse.urlsplit(str(cfg.get("public_base") or ""))
+    fallback_base = C.user_meta_host(cfg) or str(cfg.get("public_base") or "")
+    fallback = urllib.parse.urlsplit(fallback_base) if fallback_base else urllib.parse.SplitResult("", "", "", "", "")
     host = (headers.get("Host") or "").strip()
     if not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", host):
-        host = configured.netloc
-    if not host:
-        return ""
+        if not fallback.netloc:
+            return ""
+        host = fallback.netloc
+        scheme = (headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if scheme not in ("http", "https"):
+            scheme = fallback.scheme if fallback.scheme in ("http", "https") else (
+                configured.scheme if configured.scheme in ("http", "https") else "https")
+        return scheme + "://" + host
     # Reverse proxies / multiple domains: prefer the scheme sent by the requester's
     # proxy, then platform domain, then configured public_base scheme.
     scheme = (headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()

@@ -67,6 +67,21 @@ class StreamUrlsTest(unittest.TestCase):
         self.assertIn("https://b.example/v/signed/", d2["MediaSources"][0]["Path"])
         self.assertTrue(P.rewrite(d2, {"Host": "b.example", "X-Forwarded-Proto": "https"}, cfg) is False)
 
+    def test_proxy_host_fallback_uses_settings_host(self):
+        import playback_urls as P
+        cfg = {"public_base": "https://public.example", "user_meta_host": "https://fallback.example:9000",
+               "jellyfin": {"api_key": "test-key"}}
+        data = {"MediaSources": [{"Path": "http://old.lzcapp:8787/v/placeholder/abcdef123456/S01E01"}]}
+        self.assertTrue(P.rewrite(data, {}, cfg))
+        self.assertIn("https://fallback.example:9000/v/signed/", data["MediaSources"][0]["Path"])
+        data2 = {"MediaSources": [{"Path": "http://old.lzcapp:8787/v/placeholder/abcdef123456/S01E01"}]}
+        self.assertTrue(P.rewrite(data2, {"Host": "bad host"}, cfg))
+        self.assertIn("https://fallback.example:9000/v/signed/", data2["MediaSources"][0]["Path"])
+        cfg2 = {"public_base": "https://public.example", "user_meta_host": "", "jellyfin": {"api_key": "test-key"}}
+        data3 = {"MediaSources": [{"Path": "http://old.lzcapp:8787/v/placeholder/abcdef123456/S01E01"}]}
+        self.assertTrue(P.rewrite(data3, {}, cfg2))
+        self.assertIn("https://public.example/v/signed/", data3["MediaSources"][0]["Path"])
+
     def test_cloud_head_does_not_write_body(self):
         handler = MagicMock()
         handler.command = "HEAD"
