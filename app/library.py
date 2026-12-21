@@ -828,112 +828,6 @@ def _canon_score(work, follow_ids):
     return score
 
 
-def _dedupe_and_disambiguate(works, cfg=None):
-    """扫描阶段按“系列基础标题 + 季号 + 分集内容”去重和消歧。
-
-    - 同基础标题、季号有重叠且分集内容高度重合（或同年同简介）→ 同一季重复，保留最完整的一条，
-      其余隐藏并把旧 id 映射到保留条目。
-    - 同基础标题但季号不重叠（多季/多部分）→ 保留所有季，并按实际季号规范成
-      “基础标题 / 基础标题 第二季 / 第三季 …”，不再出现同名卡片。
-    """
-    global _TITLE_MAP, _DUP_ALIAS
-    follow_ids = {str(f.get("id") or "") for f in ((cfg or {}).get("follow") or [])
-                  if isinstance(f, dict)}
-    groups = {}
-    for w in works:
-        key = _norm_title_key(_base_title(w.get("title")))
-        if key:
-            groups.setdefault(key, []).append(w)
-    hidden = set()
-    title_map = {}
-    alias = {}
-    renamed = []
-
-    def find(par, x):
-        while par[x] != x:
-            par[x] = par[par[x]]
-            x = par[x]
-        return x
-
-    for key, items in groups.items():
-        if len(items) < 2:
-            continue
-        par = list(range(len(items)))
-
-        def union(i, j):
-            ri, rj = find(par, i), find(par, j)
-            if ri != rj:
-                par[rj] = ri
-
-        for i in range(len(items)):
-            for j in range(i + 1, len(items)):
-                a, b = items[i], items[j]
-                sa, sb = _season_nums(a), _season_nums(b)
-                if not (sa & sb):
-                    continue
-                pa = _norm_ep_name(a.get("plot"))
-                pb = _norm_ep_name(b.get("plot"))
-                same_plot = bool(pa) and pa == pb
-                same_year = bool(a.get("year")) and str(a.get("year")) == str(b.get("year"))
-                ea = sum(len(s.get("episodes") or []) for s in (a.get("seasons") or [])
-                         if isinstance(s, dict))
-                eb = sum(len(s.get("episodes") or []) for s in (b.get("seasons") or [])
-                         if isinstance(s, dict))
-                stub_dup = (min(ea, eb) <= 1 < max(ea, eb))
-                if _ep_overlap(a, b) >= 0.5 or (same_plot and same_year) or stub_dup:
-                    union(i, j)
-        clusters = {}
-        for i, w in enumerate(items):
-            clusters.setdefault(find(par, i), []).append(w)
-        remaining = []
-        for cluster in clusters.values():
-            if len(cluster) == 1:
-                remaining.append(cluster[0])
-                continue
-            canonical = max(cluster, key=lambda x: _canon_score(x, follow_ids))
-            remaining.append(canonical)
-            for w in cluster:
-                if w is canonical:
-                    continue
-                wid = str(w.get("id") or "")
-                if wid:
-                    hidden.add(wid)
-                    alias[wid] = str(canonical.get("id") or "")
-        if len(remaining) > 1:
-            renamed.append((key, remaining))
-
-    kept = [w for w in works if str(w.get("id") or "") not in hidden]
-    in_rename = {id(w) for _, gg in renamed for w in gg}
-    taken = {_norm_title_key(w.get("title")) for w in kept if id(w) not in in_rename}
-    for key, remaining in renamed:
-        remaining.sort(key=lambda x: (sorted(_season_nums(x))[0], str(x.get("year") or ""), str(x.get("path") or "")))
-        base = _base_title(remaining[0].get("title"))
-        used = set()
-        for w in remaining:
-            nums = sorted(_season_nums(w))
-            if len(nums) == 1:
-                sn = nums[0]
-                cand = base if sn <= 1 else f"{base} 第{_cn_num(sn)}季"
-            else:
-                cand = base
-            ck = _norm_title_key(cand)
-            # 避免与其他作品/本组已用标题冲突
-            bump = 2
-            while ck in taken or ck in used:
-                cand = f"{base} 第{_cn_num(bump)}季"
-                ck = _norm_title_key(cand)
-                bump += 1
-            taken.add(ck)
-            used.add(ck)
-            if str(w.get("title") or "") != cand:
-                w["title"] = cand
-                if w.get("id"):
-                    title_map[str(w.get("id"))] = cand
-    _TITLE_MAP = title_map
-    _DUP_ALIAS = alias
-    return kept
-
-
 def merged(meta_dir, force=False):
     """本地扫描结果（user meta + /data/meta）+ 内置目录（本地没有的用目录补上）"""
     works, scanning = ensure(meta_dir, force=force)
@@ -976,7 +870,6 @@ def merged(meta_dir, force=False):
         _cfg_now = _C.load()
     except Exception:
         _cfg_now = {}
-    out = _dedupe_and_disambiguate(out, _cfg_now)
     out.sort(key=lambda w: (w.get("updated") or 0), reverse=True)
     return out, scanning
 
