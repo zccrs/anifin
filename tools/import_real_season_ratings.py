@@ -60,6 +60,7 @@ def main():
                 removed += 1
             s.pop("rating_source", None)
             s.pop("rating_raw", None)
+            s.pop("rating_source_id", None)
         if len(seasons) <= 1:
             continue
         key = norm_title(strip_season(w.get("title") or ""))
@@ -97,6 +98,7 @@ def main():
             s["rating"] = f"{raw / 10:.1f}"
             s["rating_source"] = "anilist"
             s["rating_raw"] = raw
+            s["rating_source_id"] = str(aid)
             filled += 1
             details.append({"title": w.get("title"), "season": sn, "rating": s["rating"], "aid": aid})
     print(json.dumps({"removed": removed, "filled": filled, "missing": missing,
