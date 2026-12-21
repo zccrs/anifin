@@ -699,7 +699,9 @@ def _merge_episodes(local_seasons, cat_seasons):
                 if le.get("file"):
                     ep["file"] = le["file"]
             eps.append(ep)
-        out.append({"season": cs.get("season"), "episodes": eps})
+        merged = dict(cs)
+        merged["episodes"] = eps
+        out.append(merged)
     if local_seasons:
         for s in local_seasons:
             extra = [e for e in (s.get("episodes") or []) if (s.get("season"), e.get("ep")) not in used]
