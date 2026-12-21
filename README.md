@@ -142,6 +142,7 @@ docker compose up -d --build
 - 默认使用同 compose 的 jellyfin（共享 `./data` 挂载到 `/media/anif`，Anifin 自动初始化并接管）；已有外部 jellyfin 时可删掉 `jellyfin` 服务，把 `ANIFIN_JELLYFIN_HINT` 指向外部地址，并把 `./data` 挂载到外部 jellyfin 的 `/media/anif`。
 - 不使用 Jellyfin 也可以只用 `anifin` 服务（移除 `CHASEANIME_JELLYFIN_HINT` 和 `depends_on`），前端、搜索、下载和视频流代理仍可用。
 - 独立模式不使用 OverlayFS，元数据直接存于 `./data/builtin_meta`；元数据自动更新走本地模式（`ANIFIN_META_SYNC_MODE=git` 可切回 Git 增量，但需自行维护覆盖层）。
+- 内置元数据里的 `.strm` 可能带有懒猫内网地址；启动时 `repair_stream_urls` 会自动把旧的 `*.lzcapp:8787`（含占位和真实视频）迁移为当前实例的 `ANIFIN_PUBLIC_BASE`，无需手工改。
 
 ## 排查
 

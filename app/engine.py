@@ -880,21 +880,57 @@ def _stream_base(cfg):
 
 
 def repair_stream_urls(cfg, log=_log):
-    """仅迁移指向本应用旧公开地址的用户库 STRM。"""
+    """把元数据里遗留的内部/旧域名 STRM 播放地址迁移到当前实例的取流地址。
+
+    迁移范围包括占位视频（/v/placeholder/）与真实视频（115/quark/local/signed），
+    既覆盖懒猫内网服务域名，也覆盖独立 Docker 部署的 ANIFIN_PUBLIC_BASE。
+    """
     import tempfile
-    old = (cfg.get("public_base") or "").rstrip("/")
-    new = _stream_base(cfg)
-    if not os.environ.get("CHASEANIME_JELLYFIN_HINT") or not old or old == new:
+    import urllib.parse as _up
+
+    new = (_stream_base(cfg) or "").rstrip("/")
+    if not new:
         return 0
+    try:
+        target = _up.urlsplit(new)
+    except ValueError:
+        return 0
+    if not target.netloc:
+        return 0
+    old_public = (cfg.get("public_base") or "").rstrip("/")
+    old_netloc = ""
+    old_scheme = ""
+    if old_public:
+        try:
+            ou = _up.urlsplit(old_public)
+            old_netloc = ou.netloc.lower()
+            old_scheme = ou.scheme.lower()
+        except ValueError:
+            pass
+    target_netloc = target.netloc.lower()
+    path_prefixes = ("/v/115/", "/v/quark/", "/v/local/", "/v/placeholder/",
+                     "/v/signed/", "/v/test302/")
+
+    def _is_legacy_host(netloc):
+        h = netloc.lower()
+        if h == target_netloc:
+            return False
+        # 旧 public_base 与当前取流地址不同（含独立部署的 HTTP/域名切换）
+        if old_netloc and h == old_netloc:
+            return True
+        # 旧版元数据里写入过懒猫内部服务地址（*.lzcapp:8787）；独立部署也可识别并迁走
+        return h.endswith(".lzcapp:8787")
+
     root = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-    prefixes = tuple(old + "/v/" + p + "/" for p in ("115", "quark", "local"))
     count = 0
+
     def dirs(path):
         try:
             with os.scandir(path) as entries:
                 return [e.path for e in entries if e.is_dir(follow_symlinks=False)]
         except OSError:
             return []
+
     for category in ("动漫", "电视剧", "电影"):
         for group in dirs(os.path.join(root, category)):
             for work in dirs(group):
@@ -906,9 +942,25 @@ def repair_stream_urls(cfg, log=_log):
                             files = [e.path for e in entries if e.name.lower().endswith(".strm")
                                      and e.is_file(follow_symlinks=False)]
                         for path in files:
-                            with open(path, "r", encoding="utf-8") as f:
-                                content = f.read(8193)
-                            if len(content) > 8192 or not content.startswith(prefixes) or "\n" in content.strip():
+                            try:
+                                with open(path, "r", encoding="utf-8") as f:
+                                    content = f.read(8193)
+                            except (OSError, UnicodeError):
+                                continue
+                            text = content.strip()
+                            if len(content) > 8192 or not text or "\n" in text:
+                                continue
+                            try:
+                                u = _up.urlsplit(text)
+                            except ValueError:
+                                continue
+                            if u.scheme not in ("http", "https") or u.query or u.fragment:
+                                continue
+                            if not any(u.path.startswith(p) for p in path_prefixes):
+                                continue
+                            if u.netloc.lower() == target_netloc and u.scheme.lower() == target.scheme.lower():
+                                continue
+                            if not _is_legacy_host(u.netloc):
                                 continue
                             mode = os.stat(path, follow_symlinks=False).st_mode & 0o777
                             tmp = None
@@ -916,17 +968,22 @@ def repair_stream_urls(cfg, log=_log):
                                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
                                                                  dir=location, delete=False) as f:
                                     tmp = f.name
-                                    f.write(new + content[len(old):])
+                                    f.write(new + u.path)
                                 os.chmod(tmp, mode)
                                 os.replace(tmp, path)
                                 count += 1
+                            except OSError as e:
+                                log(f"STRM 地址迁移失败 {str(e)[:100]}")
                             finally:
                                 if tmp and os.path.exists(tmp):
-                                    os.unlink(tmp)
+                                    try:
+                                        os.unlink(tmp)
+                                    except OSError:
+                                        pass
                     except (OSError, UnicodeError) as e:
                         log(f"STRM 地址迁移失败 {str(e)[:100]}")
     if count:
-        log(f"已迁移 {count} 个 STRM 到内网取流地址")
+        log(f"已迁移 {count} 个 STRM 播放地址到 {target.netloc}")
     return count
 
 

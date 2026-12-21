@@ -23,6 +23,9 @@ def allowed_hosts(cfg=None):
         hosts.add(svc + ":8787")
         if app_id:
             hosts.add(f"{svc}.{app_id}.lzcapp:8787")
+            short = app_id.rsplit(".", 1)[-1]
+            if short:
+                hosts.add(f"{short}.{app_id}.lzcapp:8787")
     cfg = cfg if cfg is not None else C.load()
     pb = C.public_base(cfg)
     if pb:
