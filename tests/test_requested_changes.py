@@ -156,7 +156,7 @@ class RequestedChanges(unittest.TestCase):
         with patch.object(ml, "META_ROOT", str(self.root / "meta")), patch.object(
             ml, "meta_quarters", return_value=["2024年-冬季番", "2024年-秋季番", "other"]):
             names = [x[0] for x in jf_libraries.plan(str(self.root / "user"))]
-        self.assertEqual(names, ["动漫", "电影", "电视剧", "2024年-秋季番", "2024年-冬季番"])
+        self.assertEqual(names, ["动漫", "电影", "电视剧", "2024年-十月", "2024年-一月"])
 
 
 if __name__ == "__main__":

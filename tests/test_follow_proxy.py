@@ -21,10 +21,10 @@ class FollowTests(unittest.TestCase):
 
     def test_proxy_routes(self):
         uid, iid = "a" * 32, "b" * 32
-        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/Users/{uid}/FavoriteItems/{iid}", "POST"), (iid, uid))
-        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}?userId={uid}", "POST"), (iid, uid))
-        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "POST"), (iid, ""))
-        self.assertIsNone(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "DELETE"))
+        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/Users/{uid}/FavoriteItems/{iid}", "POST"), (iid, uid, "POST"))
+        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}?userId={uid}", "POST"), (iid, uid, "POST"))
+        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "POST"), (iid, "", "POST"))
+        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "DELETE"), (iid, "", "DELETE"))
         self.assertIsNone(jfproxy._favorite_event(f"/jellyfin/Items/{iid}", "POST"))
 
     def test_copy_dereferences_and_preserves_source(self):
@@ -116,18 +116,19 @@ class FollowTests(unittest.TestCase):
             self.assertEqual(save.call_args.args[0]["jf_follow_pending"][0]["user"], "uid")
             thread.return_value.start.assert_called_once()
 
-    def test_jellyfin_favorite_without_placeholder_is_only_marker(self):
+    def test_jellyfin_favorite_without_placeholder_still_follows(self):
         cfg = {"jellyfin": {"url": "url", "api_key": "key"}, "meta_dir": "/unused", "follow": []}
         item = {"Path": "/media/anif/meta-view/动漫/季度/作品", "Type": "Series"}
         with patch.object(F.C, "load", return_value=cfg), \
              patch.object(F.jelly, "_req", return_value=(200, item)), \
              patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
-             patch.object(F, "_work_has_placeholder", return_value=False), \
-             patch.object(F.C, "patch") as save:
+             patch.object(F, "copy_meta_to_user", return_value={"ok": True, "copied": True}), \
+             patch.object(F.threading, "Thread") as thread, \
+             patch.object(F.C, "patch") as save, patch("os.path.isdir", return_value=False):
             result = F.follow_from_jellyfin("item", "uid")
-        self.assertTrue(result.get("ignored"))
-        self.assertEqual(result.get("reason"), "no_placeholder")
-        save.assert_not_called()
+        self.assertTrue(result.get("ok"))
+        save.assert_called_once()
+        thread.return_value.start.assert_called_once()
 
     def test_jf_rel_path_supports_meta_view_and_legacy(self):
         self.assertEqual(F._jf_rel_path("/media/anif/meta-view/动漫/季度/作品"), "动漫/季度/作品")

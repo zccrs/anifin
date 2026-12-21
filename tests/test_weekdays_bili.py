@@ -70,14 +70,14 @@ class WeekdayAndBiliTests(unittest.TestCase):
                 self.assertEqual(role, "primary")
                 dest, rel = engine._bili_dest_path(
                     target, {"title": "金牌得主", "year": "2025", "library": "动漫"}, 1, 1)
-                self.assertTrue(dest.endswith("Season 01/金牌得主 - S01E01.mp4"))
+                self.assertTrue(dest.endswith("Season 01/S01E01.mp4"))
                 self.assertTrue(rel.startswith("动漫/"))
 
     def test_bili_115_plan(self):
         parts, fname = engine._bili_115_plan(
             {"title": "金牌得主", "year": "2025", "library": "动漫"}, 1, 1)
         self.assertEqual(parts, ["动漫", "金牌得主 (2025)", "Season 01"])
-        self.assertEqual(fname, "金牌得主 - S01E01.mp4")
+        self.assertEqual(fname, "S01E01.mp4")
 
     def test_search_videos_parses_mmss_duration(self):
         data = {"code": 0, "data": {"result": [

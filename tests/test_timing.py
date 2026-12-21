@@ -38,7 +38,8 @@ class TimingTest(unittest.TestCase):
             started.set();finish.wait(5);return [{"id":"old"}]
         with tempfile.TemporaryDirectory() as d, patch.dict(os.environ,{"CHASEANIME_CFG":d+"/config.json"}), \
              patch.object(library,"_scan_all",side_effect=scan), patch.object(library,"_canonicalize_ids",side_effect=lambda x:x):
-            library.invalidate()
+            library._CACHE.update(ts=0,data=None,dir=None,stale=True)
+            library._SCAN["on"]=False
             library.ensure(d+"/meta")
             self.assertTrue(started.wait(5))
             library.invalidate();finish.set()

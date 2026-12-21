@@ -44,15 +44,16 @@ class ConnectionStatusTest(unittest.TestCase):
         self.assertIn("error", res)
         self.assertIn("key", res["error"]["message"])
         st = AST.connection_status(C.load(), now=1001)
-        self.assertFalse(st["connected"])
-        self.assertEqual(st["status"], "key_invalid")
-        self.assertEqual(st["offline_reason"], "key_invalid")
+        # 客户端探测缺 key 只拒绝本次请求，不推翻服务端有效连接状态
+        self.assertTrue(st["connected"])
+        self.assertEqual(st["status"], "online")
 
     def test_keyless_report_key_invalid_and_online(self):
         r = AST.report_client_status({"state": "key_invalid", "client": "hermes 1.0", "detail": "401"}, now=1050)
         self.assertTrue(r["ok"])
-        self.assertEqual(r["status"]["status"], "key_invalid")
-        self.assertFalse(r["status"]["connected"])
+        self.assertEqual(r["status"]["client_report"]["state"], "key_invalid")
+        self.assertEqual(r["status"]["status"], "online")
+        self.assertTrue(r["status"]["connected"])
         r2 = AST.report_client_status({"state": "online", "client": "hermes 1.0"}, now=1060)
         self.assertTrue(r2["status"]["online"])
         self.assertTrue(r2["status"]["connected"])

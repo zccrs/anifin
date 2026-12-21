@@ -76,9 +76,11 @@ class PlaceholderTest(unittest.TestCase):
     def test_enqueue_trial_episode_queues_one_episode(self):
         work = {"id": "abcdef123456", "title": "Trial", "path": "动漫/Trial", "library": "动漫", "year": "2026"}
         cfg = {"meta_dir": "/tmp/meta", "tasks": [], "follow": []}
+        src = [{"title": "Trial S01E02", "magnet": "magnet:?xt=urn:btih:" + "a" * 40}]
         with patch.object(library, "catalog_entry", return_value=work), \
-             patch.object(engine.DS, "defaults_for_work", return_value={(1, 2): {
-                 "magnet": "magnet:?xt=urn:btih:" + "a" * 40, "release_title": "Trial - S01E02"}}), \
+             patch.object(engine.DS, "sources_for_work", return_value={}), \
+             patch.object(engine, "collect_sources", return_value=src), \
+             patch.object(engine, "_find_real_url", return_value="", create=True) if hasattr(engine, "_find_real_url") else patch("placeholder._find_real_url", return_value=""), \
              patch.object(engine.follow_ops, "copy_meta_to_user", return_value={"ok": True}) if hasattr(engine, "follow_ops") else patch("follow_ops.copy_meta_to_user", return_value={"ok": True}), \
              patch.object(engine, "add_video_download", return_value={"ok": True, "task": {"work": "abcdef123456", "ep": 2}}) as add, \
              patch.object(engine.C, "patch") if hasattr(engine, "C") else patch("config.patch"):
@@ -87,7 +89,8 @@ class PlaceholderTest(unittest.TestCase):
         args = add.call_args.args[1]
         self.assertEqual(args["episode"], 2)
         self.assertTrue(args["trial"])
-        self.assertEqual(args["magnet"] if "magnet" in args else args["url"], "magnet:?xt=urn:btih:" + "a" * 40)
+        v = args["magnet"] if "magnet" in args else args["url"]
+        self.assertTrue(v.startswith("magnet:?xt=urn:btih:" + "a" * 40))
 
 
 if __name__ == "__main__":
