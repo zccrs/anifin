@@ -1162,6 +1162,19 @@ export default function App() {
     })).filter((g) => g.items.length)
   }, [homeIsCurrent, list, quarter])
   const displayTitle = (t: Any): string => String(t || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim()
+  const cleanEpisodeName = (raw: Any, workTitle: string): string => {
+    const t = String(raw || '').trim()
+    if (!t) return ''
+    const m = t.match(/^(.*?)\s*[-–—]\s*S\d{1,2}E\d{1,3}$/i)
+    if (m) {
+      const base0 = String(m[1] || '').trim()
+      if (!base0) return ''
+      const norm = (x: string) => x.replace(/\s+/g, '').toLowerCase()
+      if (norm(base0) === norm(workTitle) || norm(workTitle).includes(norm(base0)) || norm(base0).includes(norm(workTitle))) return ''
+      return base0
+    }
+    return t
+  }
   const titleForQuarter = (w: Any): string => {
     const sm = seasonMetaOf(w, seasonForQuarter(w, quarter))
     return displayTitle((sm && sm.title) || (w && w.title) || '')
@@ -1307,6 +1320,52 @@ export default function App() {
                 </select>
                 <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
               </span>
+            )}
+            {page === 'follow' && (
+              <button type="button" disabled={!follow.length}
+                className="gbtn h-11 shrink-0 rounded-full px-4 text-[13px] font-semibold disabled:opacity-45"
+                onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>
+                检查更新
+              </button>
+            )}
+            {page === 'detail' && cur && (
+              <div className="relative">
+                <button type="button" aria-expanded={detailMenuOpen}
+                  className="gbtn h-11 shrink-0 rounded-full px-4 text-[13px] font-semibold"
+                  onClick={() => setDetailMenuOpen((v) => !v)}>管理 ▾</button>
+                {detailMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-40" onClick={() => setDetailMenuOpen(false)} />
+                    <div className="absolute left-1/2 top-full z-50 mt-1 max-h-[70vh] w-60 -translate-x-1/2 overflow-y-auto rounded-2xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1.5 text-sm shadow-[0_12px_32px_rgba(0,0,0,.22)]">
+                      {(() => {
+                        const isFollowed = follow.some(f => String(f.id) === String(cur.id))
+                        const allEps = ((cur.seasons || []) as Any[]).flatMap((x: Any) => ((x.episodes || x.eps || []) as Any[]))
+                        const missingAll = allEps.length ? allEps.some((e: Any) => e && !e.file) : true
+                        const dsn0 = Number(detailSn || 1)
+                        const so0 = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn0) || detailSeasonObj || null
+                        const act = (fn: () => void) => () => { setDetailMenuOpen(false); fn() }
+                        const itemCls = 'block w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-current/[0.06]'
+                        return <>
+                          {!isFollowed && <button className={itemCls + ' font-semibold text-[var(--accent)]'} onClick={act(() => openChannel(cur))}>开始追番</button>}
+                          {isFollowed && missingAll && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有视频</button>}
+                          {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
+                          {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
+                          <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' }))}>纠错</button>
+                          <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'pr' }))}>贡献元数据</button>
+                          <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
+                          {isFollowed && <div className="my-1 border-t border-current/10" />}
+                          {isFollowed && <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>}
+                          {isFollowed && <button className={itemCls} disabled={bfBusy || bfRunning} onClick={act(scanBackfill)}>{bfBusy ? '处理中…' : '扫描缺失历史季度'}</button>}
+                          {isFollowed && <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '一键补全历史季度'}</button>}
+                          {isFollowed && bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成历史季度</button>}
+                          {isFollowed && bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
+                          {isFollowed && bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}</div>}
+                        </>
+                      })()}
+                    </div>
+                  </>
+                )}
+              </div>
             )}
           </div>
           <div className="flex items-center gap-1.5 justify-self-end">
@@ -1505,49 +1564,6 @@ export default function App() {
                 <CorrectionTarget className="mt-3 md:hidden" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
                   <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  {!follow.some(f => String(f.id) === String(cur.id)) && (
-                    <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
-                  )}
-                  <div className="relative">
-                    <Btn onClick={() => setDetailMenuOpen((v) => !v)} aria-expanded={detailMenuOpen}>功能 ▾</Btn>
-                    {detailMenuOpen && (
-                      <>
-                        <div className="fixed inset-0 z-40" onClick={() => setDetailMenuOpen(false)} />
-                        <div className="absolute left-0 top-full z-50 mt-1 max-h-[70vh] w-60 overflow-y-auto rounded-2xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1.5 text-sm shadow-[0_12px_32px_rgba(0,0,0,.22)]">
-                          {(() => {
-                            const isFollowed = follow.some(f => String(f.id) === String(cur.id))
-                            const allEps = ((cur.seasons || []) as Any[]).flatMap((x: Any) => ((x.episodes || x.eps || []) as Any[]))
-                            const missingAll = allEps.length ? allEps.some((e: Any) => e && !e.file) : true
-                            const dsn0 = Number(detailSn || 1)
-                            const so0 = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn0) || detailSeasonObj || null
-                            const eps0 = so0 ? ((so0.episodes || so0.eps || []) as Any[]) : []
-                            const missingSeason = eps0.length ? eps0.some((e: Any) => e && !e.file) : true
-                            const act = (fn: () => void) => () => { setDetailMenuOpen(false); fn() }
-                            const itemCls = 'block w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-current/[0.06]'
-                            return <>
-                              {isFollowed && missingAll && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有视频</button>}
-                              {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
-                              {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
-                              <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' }))}>纠错</button>
-                              <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'pr' }))}>贡献元数据</button>
-                              <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
-                              {isFollowed && (
-                                <div className="my-1 border-t border-current/10" />
-                              )}
-                              {isFollowed && <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>}
-                              {isFollowed && <button className={itemCls} disabled={bfBusy || bfRunning} onClick={act(scanBackfill)}>{bfBusy ? '处理中…' : '扫描缺失历史季度'}</button>}
-                              {isFollowed && <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '一键补全历史季度'}</button>}
-                              {isFollowed && bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成历史季度</button>}
-                              {isFollowed && bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
-                              {isFollowed && bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}</div>}
-                            </>
-                          })()}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                </div>
                 {(() => {
                   const fl = follow.find((x) => String(x.id) === String(cur.id))
                   if (!fl || !(fl.channels || []).length) return null
@@ -1686,7 +1702,7 @@ export default function App() {
                               <span className="flex items-start gap-1.5">
                                 {(cur.seasons || []).length > 1 && <span className="shrink-0 text-[11px] font-semibold tabular-nums text-[color:var(--text-3)]">{'S' + s.season}</span>}
                                 <span className="shrink-0 text-[13px] font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
-                                <span className="min-w-0 flex-1 whitespace-normal break-words text-[15px] font-semibold leading-snug">{e.name || ''}</span>
+                                <span className="min-w-0 flex-1 whitespace-normal break-words text-[15px] font-semibold leading-snug">{cleanEpisodeName(e.name, detailTitle)}</span>
                               </span>
                               <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
                               {(e.aired || segs.length > 0) && (
@@ -1726,7 +1742,7 @@ export default function App() {
           <div>
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
-              <Btn size="sm" material="tinted" className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" disabled={!follow.length} onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>检查更新</Btn>
+
             </div>
             {follow.length === 0 && <Panel className="flex min-h-[240px] flex-col items-center justify-center gap-2 p-8 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
             {follow.length > 0 && (

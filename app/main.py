@@ -994,6 +994,43 @@ class H(BaseHTTPRequestHandler):
                     except Exception:
                         pass
                 library.attach_season_meta(w)
+                try:
+                    import re as _re
+                    _cat = library.catalog_entry(wid) or {}
+                    _cmap = {}
+                    for _si, _ss in enumerate(_cat.get("seasons") or []):
+                        try:
+                            _sn = int(_ss.get("season") if _ss.get("season") is not None else _si + 1)
+                        except (TypeError, ValueError):
+                            _sn = _si + 1
+                        for _ce in (_ss.get("episodes") or _ss.get("eps") or []):
+                            if not isinstance(_ce, dict):
+                                continue
+                            _cn = str(_ce.get("name") or _ce.get("title") or "").strip()
+                            try:
+                                _cp = int(_ce.get("ep") if _ce.get("ep") is not None else _ce.get("episode") or 0)
+                            except (TypeError, ValueError):
+                                _cp = 0
+                            if _cn:
+                                _cmap[(_sn, _cp)] = _cn
+                    for _s in w.get("seasons") or []:
+                        try:
+                            _sn = int(_s.get("season") or 1)
+                        except (TypeError, ValueError):
+                            _sn = 1
+                        for _e in (_s.get("episodes") or _s.get("eps") or []):
+                            if not isinstance(_e, dict):
+                                continue
+                            _nm = str(_e.get("name") or "")
+                            if _re.match(r"^.+?\s*[-–—]\s*S\d{1,2}E\d{1,3}$", _nm, _re.I):
+                                try:
+                                    _epno = int(_e.get("ep") or 0)
+                                except (TypeError, ValueError):
+                                    _epno = 0
+                                _good = _cmap.get((_sn, _epno))
+                                _e["name"] = _good if _good else _re.sub(r"\s*[-–—]\s*S\d{1,2}E\d{1,3}$", "", _nm, flags=_re.I).strip()
+                except Exception:
+                    pass
                 import platforms
                 w["platforms"] = platforms.for_work(w.get("id"))
                 try:
