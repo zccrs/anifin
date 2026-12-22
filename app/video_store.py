@@ -541,7 +541,8 @@ def _completed_115(cfg, task):
         if row.get("status_text"):
             task["status_text"] = str(row.get("status_text"))[:80]
     if row and str(row.get("status")) == "-1":
-        raise CloudTaskFailed("115 离线任务失败")
+        detail = str(row.get("status_text") or "").strip()
+        raise CloudTaskFailed("115 离线任务失败" + (("：" + detail) if detail else ""))
     if not row or str(row.get("status")) != "2":
         return None
     task["progress"] = 99
@@ -566,7 +567,7 @@ def _completed_115(cfg, task):
         now = time.time()
         task.setdefault("_115_ready_since", now)
         if now - float(task["_115_ready_since"]) >= 1800:
-            raise CloudTaskFailed("115 离线完成后 30 分钟仍未找到视频文件")
+            raise CloudTaskFailed("115 离线任务已完成，但 30 分钟内未在下载目录找到匹配视频（可能文件被移动/删除或文件名无法识别）")
     return files or None
 
 

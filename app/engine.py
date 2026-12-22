@@ -2004,14 +2004,18 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     tk.setdefault("_115_ready_since", now)
                     if now - float(tk["_115_ready_since"]) >= 1800:
                         result["failed"] += 1
-                        _record(dict(tk, status="failed", error="115 离线完成后 30 分钟仍未找到视频文件"))
+                        _record(dict(tk, status="failed",
+                                     error="115 离线任务已完成，但 30 分钟内未在下载目录找到匹配视频（可能文件被移动/删除或文件名无法识别）"))
                     else:
                         pending.append(tk)
                 elif ot and str(ot.get("status")) == "-1":
                     log(f"离线任务失败 {tk.get('title','')[:40]}")
                     result["failed"] += 1
+                    _detail = str(ot.get("status_text") or "").strip()
                     _record({"status": "failed", "title": tk.get("title", ""),
-                             "ep": tk.get("ep"), "work": tk.get("work")})
+                             "ep": tk.get("ep"), "work": tk.get("work"),
+                             "cloud_status": "-1",
+                             "error": "115 离线任务失败" + (("：" + _detail) if _detail else "")})
                 else:
                     pending.append(tk)          # 还在下
             tasks = pending
