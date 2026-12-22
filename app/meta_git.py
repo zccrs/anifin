@@ -97,11 +97,16 @@ def _missing_blobs(root_repo, shas):
         return []
     probe = _git(root_repo, ["cat-file", "--batch-check"],
                  input_bytes=("\n".join(shas) + "\n").encode("ascii"),
-                 env_extra={"GIT_NO_LAZY_FETCH": "1"})
+                 check=False, env_extra={"GIT_NO_LAZY_FETCH": "1"})
+    if probe.returncode != 0:
+        # Older Git may try to contact the promisor remote despite
+        # GIT_NO_LAZY_FETCH; treat all requested objects as missing so the
+        # caller falls back to the explicit fetch path.
+        return list(shas)
     rows = probe.stdout.decode("ascii").splitlines()
     if len(rows) != len(shas):
         raise GitError("无法检查元数据 Git 对象")
-    return [row.split()[0] for row in rows if row.split()[1] == "missing"]
+    return [row.split()[0] for row in rows if len(row.split()) >= 2 and row.split()[1] == "missing"]
 
 
 def _prefetch_blobs(root_repo, shas, log, target=None):
