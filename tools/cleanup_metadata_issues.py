@@ -523,6 +523,9 @@ def apply_cleanup(root: Path, report: dict, backup_dir: Path | None = None) -> d
         if len(season_objects(w)) > 1:
             skipped.append({**item, "skip_reason": "multi_season"})
             continue
+        if _is_future_quarter(w.get("path") or ""):
+            skipped.append({**item, "skip_reason": "future_quarter"})
+            continue
         if _disk_has_strm(root, w.get("path") or ""):
             skipped.append({**item, "skip_reason": "disk_has_strm"})
             continue

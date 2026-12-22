@@ -3,6 +3,9 @@
             → 轮询 /oauth/code 拿 code → POST codeApi/token 换 access_token/refresh_token
 - 列目录  ：GET /file?method=list&parent_fid=...
 - 直链    ：GET /file?method=download&fid=...
+
+TV 端登录态只有 access_token/refresh_token，没有网页 Cookie；quark_offline.py 的
+离线下载 API 只接受网页扫码 Cookie，两者不能混用。
 """
 import timing
 import base64, hashlib, io, json, time, urllib.error, urllib.parse, urllib.request, uuid
@@ -64,7 +67,7 @@ def _req(path, method="GET", params=None, body=None, token="", device_id=""):
     return d
 
 
-# ---------- 登录 ----------
+# ---------- 登录（TV 端：只产生 access_token/refresh_token，不是网页 Cookie） ----------
 def qr_start(device_id):
     d = _req("/oauth/authorize", params={"auth_type": "code", "client_id": CLIENT_ID,
                                           "scope": "netdisk", "qrcode": "1",

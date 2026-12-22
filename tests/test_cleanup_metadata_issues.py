@@ -199,11 +199,13 @@ class AnalyzeSafetyTest(unittest.TestCase):
             work("multi_full", "青之箱", episodes=24, seasons=[season(1, 12), season(2, 12)]),
             work("multi_empty", "多季空壳 第三季", episodes=0, seasons=[season(1, 0), season(2, 0)]),
             work("has_eps", "有集作品", episodes=1, seasons=[season(1, 1)]),
+            work("future", "未来番 第二季", episodes=0, seasons=[season(1, 0)],
+                 path="动漫/2099年-冬季番/未来番 第二季 (2099)"),
         ]
         self._mk_dirs(works)
         write_catalog(self.root, works)
         fake = {"safe_actions": {"delete": [
-            {"id": "multi_full"}, {"id": "multi_empty"}, {"id": "has_eps"},
+            {"id": "multi_full"}, {"id": "multi_empty"}, {"id": "has_eps"}, {"id": "future"},
         ]}}
         backup_root = Path(self.td.name) / "backup2"
         manifest = C.apply_cleanup(self.root, fake, backup_root)
@@ -213,8 +215,10 @@ class AnalyzeSafetyTest(unittest.TestCase):
         self.assertEqual(skipped["multi_full"], "has_episodes")
         self.assertEqual(skipped["multi_empty"], "multi_season")
         self.assertEqual(skipped["has_eps"], "has_episodes")
+        self.assertEqual(skipped["future"], "future_quarter")
         cat = read_catalog(self.root)
-        self.assertEqual({w["id"] for w in cat["works"]}, {"multi_full", "multi_empty", "has_eps"})
+        self.assertEqual({w["id"] for w in cat["works"]},
+                         {"multi_full", "multi_empty", "has_eps", "future"})
         for w in works:
             self.assertTrue((self.root / w["path"]).is_dir())
 

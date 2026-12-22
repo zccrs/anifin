@@ -83,9 +83,17 @@ def _target_error_one(cfg, dest, live=False):
     dest = resolve_target(cfg, dest)
     try:
         if dest.get("mount_id"):
+            mid = dest["mount_id"]
+            typ = dest.get("type") or mount_type(cfg, mid)
+            if typ == "quark":
+                if not str(dest.get("cid") or "").isdigit():
+                    return "夸克视频目录无效，请重新选择"
+                if not quark_cookie(cfg, mid):
+                    return _quark_cookie_error(cfg, mid)
+                return ""
             if not str(dest.get("cid") or "").isdigit():
                 return "115 视频目录无效，请重新选择"
-            if not cookies(cfg, dest["mount_id"]):
+            if not cookies(cfg, mid):
                 return "115 网盘未登录，请重新登录"
         else:
             uid = dest.get("uid")
@@ -134,10 +142,40 @@ def quark_cookie(cfg, mid=None):
     own = m.get("cookies")
     if own and own != "***已配置***":
         return own
-    if mounts.quark_uses_global(m, global_account) and global_account.get("cookies"):
+    # 挂载未单独保存网页 Cookie 时沿用全局网页登录（旧版 TV 令牌挂载借此恢复离线）。
+    if global_account.get("cookies"):
         return global_account.get("cookies") or ""
-    filled = mounts._fill(m)
-    return filled.get("cookies") or ""
+    return ""
+
+
+def _quark_account_view(cfg, mid=None):
+    cfg = cfg or {}
+    account = dict((cfg.get("storage") or {}).get("quark") or {})
+    if mid:
+        try:
+            m = mounts.find(cfg, mid) or {}
+        except Exception:                           # noqa: BLE001
+            m = {}
+        for k in ("cookies", "access_token", "refresh_token", "device_id"):
+            if m.get(k) and m.get(k) != "***已配置***":
+                account[k] = m[k]
+    return account
+
+
+def _quark_cookie_error(cfg, mid=None):
+    try:
+        quark_offline.require_cookie("", _quark_account_view(cfg, mid))
+    except ValueError as exc:
+        return str(exc)
+    return quark_offline.NO_COOKIE_ERROR
+
+
+def _require_quark_cookie(cfg, mid=None):
+    cookie = quark_cookie(cfg, mid)
+    if cookie:
+        return cookie
+    quark_offline.require_cookie("", _quark_account_view(cfg, mid))
+    return ""
 
 
 def _video_names_match(names, movie, season, episode):
@@ -164,9 +202,7 @@ def _has_video_one(cfg, target, work, season=None, episode=None):
         typ = target.get("type") or mount_type(cfg, target["mount_id"])
         cid = target["cid"]
         if typ == "quark":
-            cookie = quark_cookie(cfg, target["mount_id"])
-            if not cookie:
-                raise ValueError("夸克挂载未登录网页 Cookie")
+            cookie = _require_quark_cookie(cfg, target["mount_id"])
             for part in relative:
                 children = quark_offline.list_dir(cookie, str(cid)).get("files") or []
                 child = next((x for x in children if x.get("name") == part and x.get("is_dir")), None)
@@ -429,9 +465,7 @@ def _submit_115(cfg, dest, url):
 
 
 def _submit_quark(cfg, dest, url):
-    cookie = quark_cookie(cfg, dest.get("mount_id"))
-    if not cookie:
-        raise ValueError("夸克挂载未登录网页 Cookie，请重新扫码登录")
+    cookie = _require_quark_cookie(cfg, dest.get("mount_id"))
     pdir = str(dest.get("cid") or "0")
     parsed = quark_offline.parse_url(cookie, url, title=str(dest.get("title") or ""))
     files = parsed.get("files") or []
@@ -494,9 +528,7 @@ def _completed_115(cfg, task):
 
 def _completed_quark(cfg, task):
     dest = task["cloud_destination"]
-    cookie = quark_cookie(cfg, dest.get("mount_id"))
-    if not cookie:
-        raise ValueError("夸克挂载未登录网页 Cookie")
+    cookie = _require_quark_cookie(cfg, dest.get("mount_id"))
     data = quark_offline.task_status(cookie, dest.get("task_id") or "")
     raw_status = data.get("status")
     try:
@@ -724,9 +756,7 @@ def create_directory(cfg, headers, path, name):
         if any(x["name"] == name for x in mounts.list_children(m, parent)):
             raise ValueError("目录已存在")
         if m["type"] == "quark":
-            cookie = quark_cookie(cfg, m["id"])
-            if not cookie:
-                raise ValueError("夸克挂载未登录网页 Cookie")
+            cookie = _require_quark_cookie(cfg, m["id"])
             quark_offline.mkdir(cookie, str(parent), name)
         else:
             result = v115.client(mounts._fill(m).get("cookies", "")).fs_mkdir(name, pid=parent)

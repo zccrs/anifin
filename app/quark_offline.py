@@ -1,5 +1,10 @@
 """夸克网盘网页端接口与离线下载。
 
+注意：本模块的离线下载接口只接受**网页扫码**得到的 Cookie（由 uop 扫码换
+service_ticket 后在 pan.quark.cn 落下的 __pus/__puus 等）。vquark.py 里的
+TV 端扫码拿到的是 access_token/refresh_token，不能当 Cookie 使用，也无法
+调用 /offline/download/parse|submit。
+
 协议参考（均为公开协议研究，不是官方 SDK）：
 - https://github.com/yinzhenyu-su/qrypt  pkg/drivers/quark/{login,offline,offline_crypto,client}.go
 - https://github.com/TabNahida/QuarkPlusPlus  docs/protocol.md
@@ -53,6 +58,38 @@ WG_SECURE_NO = 14100
 WG_KEYS = {
     14100: "e21247a68938d36f",
 }
+
+# 夸克登录态分两种，能力互不通用：
+# - web：uop 扫码 → service_ticket → pan.quark.cn 网页 Cookie（__pus/__puus）。
+#   drive.quark.cn 的文件与 offline/download/parse|submit API 只认这套 Cookie；
+# - tv ：vquark.py 的 TV 端二维码 → access_token/refresh_token（open-api-drive）。
+#   只能用于 TV 端列目录/取直链，不能调用离线下载接口。
+TV_ONLY_ERROR = ("当前夸克是 TV 端登录（无网页 Cookie）：TV 令牌只能浏览/播放，"
+                 "不能用于离线下载；请使用“夸克网页扫码登录”重新扫码")
+NO_COOKIE_ERROR = "未登录夸克网页 Cookie：离线下载必须使用“夸克网页扫码登录”重新扫码"
+
+
+def login_mode(account):
+    """返回夸克登录态类型：web（网页 Cookie）/ tv（TV 令牌）/ ''（未登录）。"""
+    account = account or {}
+    if str(account.get("cookies") or "").strip():
+        return "web"
+    if account.get("access_token") or account.get("refresh_token"):
+        return "tv"
+    return ""
+
+
+def require_cookie(cookie, account=None):
+    """离线下载前校验网页 Cookie；TV 令牌给出明确、可操作的错误提示。"""
+    cookie = str(cookie or "").strip()
+    if cookie:
+        return cookie
+    mode = login_mode(account)
+    if mode == "tv":
+        raise ValueError(TV_ONLY_ERROR)
+    if mode == "web":
+        raise ValueError("夸克网页 Cookie 无效，请重新使用“夸克网页扫码登录”扫码")
+    raise ValueError(NO_COOKIE_ERROR)
 
 
 # ---------------- 纯 Python AES-128（CBC/PKCS7） ----------------
@@ -594,6 +631,7 @@ def selected_file_nos(files):
 
 def parse_url(cookie, url, title="", parse_mode=0, attempts=5, delay=1.0):
     """调用 /offline/download/parse（wg 加密）并等待 finished。"""
+    cookie = require_cookie(cookie)
     body = {
         "url": url,
         "fid": "",
@@ -628,6 +666,7 @@ def parse_url(cookie, url, title="", parse_mode=0, attempts=5, delay=1.0):
 
 
 def submit(cookie, token, pdir_fid, title="", selected_files=None, parse_mode=0):
+    cookie = require_cookie(cookie)
     body = {
         "token": token,
         "entry": "download",
@@ -661,6 +700,7 @@ def start(cookie, url, pdir_fid, title=""):
 
 
 def task_status(cookie, task_id):
+    cookie = require_cookie(cookie)
     d, _headers = _api_call("GET", "/task", query={"task_id": str(task_id)}, cookie=cookie)
     inner = d.get("data")
     if isinstance(inner, dict) and any(k in inner for k in

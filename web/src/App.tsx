@@ -640,8 +640,9 @@ export default function App() {
         const after = qr.after
         const cl = s.client || {}
         const actual = cl.label ? (' · 实际登录端：' + cl.label + (cl.ssoent ? '（' + cl.ssoent + '）' : '') + (s.matched === false ? '，与所选端不一致' : '')) : ''
+        const quarkNote = qr.kind === 'quark' && s.login_mode === 'tv' ? ' · TV 端登录仅浏览/播放，不支持离线下载，下载请改用网页版扫码' : ''
         setQr((q: Any) => ({ ...(q || {}), open: false, poll: '' }))
-        showBanner((qr.okMsg || '登录成功') + actual)
+        showBanner((qr.okMsg || '登录成功') + actual + quarkNote)
         api('/api/state').then((st) => { if (st && st.ok) setCfg(st.config || {}) })
         if (qr.kind === 'bili') { loadLibrary(true); loadBili() }
         if (typeof after === 'function') after()
@@ -843,9 +844,14 @@ export default function App() {
         msg: legacy ? '请用 115 App 扫码（对照：按所选端取码）' : '请用 115 App 扫码（固定网页端取码，扫码后按所选端绑定）',
         poll: '/api/115/qr/status?uid=' + encodeURIComponent(d.uid), okMsg: '115 登录成功', after })
     } else if (kind === 'quark') {
-      const d = await post('/api/quark/qr', {})
+      const method = app === 'tv' ? 'tv' : 'web'
+      const d = await post('/api/quark/qr', { method })
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
-      setQr({ open: true, kind, img: d.qr_png, msg: '请用夸克 App 扫码（网页版登录，用于离线下载）', poll: '/api/quark/qr/status?query_token=' + encodeURIComponent(d.query_token), okMsg: '夸克登录成功', after })
+      const tv = method === 'tv' || d.mode === 'tv'
+      setQr({ open: true, kind, img: d.qr_png,
+        msg: tv ? '请用夸克 App 扫码（TV 端登录：仅浏览/播放，不支持离线下载）' : '请用夸克 App 扫码（网页版登录，用于离线下载）',
+        poll: '/api/quark/qr/status?query_token=' + encodeURIComponent(d.query_token),
+        okMsg: tv ? '夸克 TV 端登录成功' : '夸克登录成功', after })
     } else {
       const d = await post('/api/bili/qr', {})
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
@@ -2619,6 +2625,31 @@ function Settings(p: Any) {
             {cfg.storage['115'].client?.label ? (' · 实际登录端：' + cfg.storage['115'].client.label + (cfg.storage['115'].client.ssoent ? '（' + cfg.storage['115'].client.ssoent + '）' : '')) : ' · 实际登录端未知'}
           </div>
         )}
+        {(() => {
+          const qk = cfg.storage?.['quark'] || {}
+          const web = !!qk.has_cookies
+          const tv = !web && (!!qk.has_token || qk.login_mode === 'tv')
+          return (
+            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs text-[color:var(--text-3)]">
+              <span>
+                夸克：
+                {web ? '网页登录（Cookie，支持离线下载）'
+                  : tv ? 'TV 端登录（无网页 Cookie，仅浏览/播放，不支持离线下载）'
+                    : '未登录'}
+              </span>
+              <Btn size="sm" material="tinted" className="ml-auto bg-[var(--accent)] text-white" onClick={() => p.startQR('quark', 'web', async () => {
+                const st = await api('/api/state')
+                if (st && st.ok) p.setCfg && p.setCfg(st.config || {})
+                if (p.loadMounts) p.loadMounts()
+              })}>{web ? '重新网页扫码' : '夸克网页扫码登录'}</Btn>
+            </div>
+          )
+        })()}
+        {!cfg.storage?.['quark']?.has_cookies && (cfg.storage?.['quark']?.has_token || cfg.storage?.['quark']?.login_mode === 'tv') && (
+          <div role="alert" className="mb-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs leading-5 text-amber-600 dark:text-amber-300">
+            当前夸克是 TV 端登录，只拿到 access_token/refresh_token，没有网页 Cookie；夸克离线下载接口只认网页扫码 Cookie，所以无法提交离线下载。请点上方「夸克网页扫码登录」重新扫码，扫码成功后现有夸克挂载会自动切换为网页登录。
+          </div>
+        )}
         {cfg.video_target && !cfg.video_target.mount_id && <Acceleration mounts={p.mounts} />}
         {p.mounts.filter((m: Any) => !m.fixed).map((m: Any) => (
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
@@ -2636,7 +2667,7 @@ function Settings(p: Any) {
           </div>
         ))}
         <div className="mt-3 flex flex-wrap items-center gap-3">
-          <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => p.setWiz && p.setWiz({ open: true, step: 1, type: '115', name: '', cred: {}, loginApp: 'web', mountId: '', root: '', msg: '' })}>挂载向导</Btn>
+          <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => p.setWiz && p.setWiz({ open: true, step: 1, type: '115', name: '', cred: {}, loginApp: 'web', quarkLoginMode: 'web', mountId: '', root: '', msg: '' })}>挂载向导</Btn>
           <span className="text-xs text-[color:var(--text-3)]">通过向导添加 115 / 夸克 挂载</span>
         </div>
         <MountWizard p={p} />
@@ -2987,19 +3018,20 @@ function MountWizard({ p }: Any) {
     const payload: Any = { type: wiz.type, name: wiz.name || undefined, ...cred }
     set({ msg: '测试连接并创建中…' })
     const t = await post('/api/mount/test', payload)
-    if (!t.ok) { set({ msg: '连接失败：' + (t.error || ''), step: 4 }); return }
+    const tvQuark = wiz.type === 'quark' && t.login_mode === 'tv'
+    if (!t.ok && !tvQuark) { set({ msg: '连接失败：' + (t.error || ''), step: 4 }); return }
     const a = await post('/api/mount/add', payload)
     if (!a.ok) { set({ msg: '创建失败：' + (a.error || ''), step: 4 }); return }
     const name = wiz.name || (a.mount && a.mount.name) || ''
     set({ open: false, mountId: '', msg: '' })
-    showBanner('已添加挂载' + (name ? '：' + name : ''))
+    showBanner('已添加挂载' + (name ? '：' + name : '') + (tvQuark ? '（TV 端登录仅浏览/播放，不支持离线下载；需要离线下载请重新网页扫码）' : ''))
     if (p.loadMounts) p.loadMounts()
   }
   const back = async () => {
     set({ step: Math.max(1, step - 1), msg: '' })
   }
   const startWizardQR = (kind: '115' | 'quark') => {
-    p.startQR(kind, kind === '115' ? (wiz.loginApp || 'web') : 'web', () => { testAndCreate() })
+    p.startQR(kind, kind === '115' ? (wiz.loginApp || 'web') : (wiz.quarkLoginMode || 'web'), () => { testAndCreate() })
   }
   return (
     <GlassDialog open={!!wiz.open} onOpenChange={(o: boolean) => set({ open: o })}>
@@ -3045,9 +3077,28 @@ function MountWizard({ p }: Any) {
                     <Btn size="sm" onClick={() => startWizardQR('115')}>115 扫码登录</Btn>
                   </>
                 ) : (
-                  <Btn size="sm" onClick={() => startWizardQR('quark')}>夸克网页扫码登录</Btn>
+                  <>
+                    <div className="flex min-w-0 flex-col gap-1">
+                      <div className="text-xs font-medium opacity-80">登录方式</div>
+                      <select
+                        aria-label="夸克登录方式"
+                        className={fieldCls + ' appearance-none pr-9'}
+                        value={wiz.quarkLoginMode || 'web'}
+                        onChange={(e: Any) => set({ quarkLoginMode: e.target.value })}
+                      >
+                        <option value="web">网页版扫码（推荐，支持离线下载）</option>
+                        <option value="tv">TV 端扫码（仅浏览/播放，不支持离线下载）</option>
+                      </select>
+                    </div>
+                    <Btn size="sm" onClick={() => startWizardQR('quark')}>{(wiz.quarkLoginMode || 'web') === 'tv' ? '夸克 TV 端扫码登录' : '夸克网页扫码登录'}</Btn>
+                    {(wiz.quarkLoginMode || 'web') === 'tv' && (
+                      <div role="alert" className="rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs leading-5 text-amber-600 dark:text-amber-300">
+                        TV 端扫码只返回 access_token/refresh_token，没有网页 Cookie，不能用于离线下载；追番/离线下载请选择“网页版扫码”。
+                      </div>
+                    )}
+                  </>
                 )}
-                <div className="text-xs text-[color:var(--text-3)]">扫码登录成功后会自动测试连接并创建挂载；夸克使用网页 Cookie 以支持列目录与离线下载。</div>
+                <div className="text-xs text-[color:var(--text-3)]">扫码登录成功后会自动测试连接并创建挂载；夸克离线下载必须使用网页 Cookie（TV 端令牌不支持离线下载）。</div>
               </>
             )
           )}

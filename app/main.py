@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy, meta_auto, meta_git
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy, meta_auto, meta_git, backfill_history
 import quark_offline
 import meta_layout as ML
 import video_store
@@ -401,6 +401,7 @@ def mask(cfg):
             st[k]["cookies"] = "***已配置***"
             st[k]["has_cookies"] = True
     qk = st.get("quark", {})
+    qk_raw = dict(qk)
     for f in ("access_token", "refresh_token", "cookies"):
         if qk.get(f):
             qk[f] = "***已配置***"
@@ -408,6 +409,8 @@ def mask(cfg):
         qk["has_token"] = True
     if st.get("quark", {}).get("cookies") == "***已配置***":
         qk["has_cookies"] = True
+    qk["login_mode"] = quark_offline.login_mode(qk_raw)
+    qk["offline_supported"] = qk["login_mode"] == "web"
     src = out.get("sources", {})
     bb = src.get("bilibili", {})
     if bb.get("cookies"):
@@ -722,6 +725,11 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/meta/auto":
                 return self._send(200, {"ok": True, **meta_auto.snapshot()})
+            if path == "/api/meta/backfill_history/status":
+                jid = (q.get("job_id") or q.get("id") or [""])[0]
+                return self._send(200, backfill_history.status(jid or None))
+            if path == "/api/meta/backfill_history/missing":
+                return self._send(200, backfill_history.scan_missing(C.load(), log=log))
             if path == "/api/meta/sync":
                 return self._send(200, meta_git.status(C.load()))
             if path == "/api/quarters":
@@ -1283,21 +1291,46 @@ class H(BaseHTTPRequestHandler):
 
                     threading.Thread(target=_qr_loop, daemon=True).start()
                 return self._send(200, _QR[uid]["state"])
+            if path == "/api/quark/status":
+                qk = (C.load().get("storage") or {}).get("quark") or {}
+                mode = quark_offline.login_mode(qk)
+                return self._send(200, {
+                    "ok": True, "login_mode": mode,
+                    "offline_supported": mode == "web",
+                    "error": "" if mode == "web" else (
+                        quark_offline.TV_ONLY_ERROR if mode == "tv"
+                        else quark_offline.NO_COOKIE_ERROR)})
             if path == "/api/quark/qr/status":
                 qt = (q.get("query_token") or [""])[0]
                 if not qt or qt not in _QKQ:
                     return self._send(200, {"ok": False, "error": "扫码会话不存在"})
+                sess = _QKQ.get(qt)
+                mode = "web" if sess is True else str((sess or {}).get("mode") or "web")
                 try:
-                    r = quark_offline.web_qr_poll(qt)
+                    if mode == "tv":
+                        dev = str((sess or {}).get("device_id") or "")
+                        r = vquark.qr_poll(qt, dev)
+                    else:
+                        r = quark_offline.web_qr_poll(qt)
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": True, "state": 0, "msg": str(e)[:120]})
                 if r.get("state") == 2:
-                    C.patch({"storage": {"quark": {
-                        "cookies": r["cookies"], "access_token": "", "refresh_token": "",
-                        "device_id": "", "enabled": True}}})
+                    if mode == "tv":
+                        C.patch({"storage": {"quark": {
+                            "cookies": "", "access_token": r.get("access_token", ""),
+                            "refresh_token": r.get("refresh_token", ""),
+                            "device_id": str((sess or {}).get("device_id") or ""),
+                            "enabled": True}}})
+                        _QKQ.pop(qt, None)
+                        log("夸克 TV 端扫码登录成功（仅浏览/播放，不支持离线下载）")
+                        return self._send(200, {"ok": True, "state": 2, "login_mode": "tv",
+                                                "offline_supported": False,
+                                                "msg": quark_offline.TV_ONLY_ERROR})
+                    C.patch(M.quark_login_patch(C.load(), r["cookies"]))
                     _QKQ.pop(qt, None)
                     log("夸克 网页扫码登录成功")
-                    return self._send(200, {"ok": True, "state": 2})
+                    return self._send(200, {"ok": True, "state": 2, "login_mode": "web",
+                                            "offline_supported": True})
                 return self._send(200, {"ok": True, **r})
             if path == "/api/quark/test":
                 qk = (C.load().get("storage") or {}).get("quark") or {}
@@ -1306,22 +1339,31 @@ class H(BaseHTTPRequestHandler):
                         r = quark_offline.list_entries(qk["cookies"], qk.get("root_fid") or "0",
                                                        page_size=5, page=1)
                         return self._send(200, {"ok": True, "total": r["total"],
-                                                "sample": [f.get("name") for f in r["files"]]})
+                                                "sample": [f.get("name") for f in r["files"]],
+                                                "login_mode": "web",
+                                                "offline_supported": True})
                     except Exception as e:          # noqa: BLE001
-                        return self._send(200, {"ok": False, "error": str(e)[:160]})
-                if not qk.get("access_token"):
-                    return self._send(200, {"ok": False, "error": "未登录夸克"})
+                        return self._send(200, {"ok": False, "error": str(e)[:160],
+                                                "login_mode": "web",
+                                                "offline_supported": False})
+                if not qk.get("access_token") and not qk.get("refresh_token"):
+                    return self._send(200, {"ok": False, "error": "未登录夸克",
+                                            "login_mode": "",
+                                            "offline_supported": False})
                 try:
                     r = vquark.list_dir(qk["access_token"], qk.get("device_id") or
                                         "", qk.get("root_fid") or "0", page=1, page_size=5)
                     # TV token 仅供旧版浏览/播放；离线下载必须重新走网页扫码拿 Cookie
                     return self._send(200, {"ok": False,
-                                            "error": "当前夸克是 TV 端登录（无网页 Cookie），不能用于离线下载；请重新使用“夸克网页扫码登录”",
+                                            "error": quark_offline.TV_ONLY_ERROR,
                                             "total": r["total"],
                                             "sample": [f.get("filename") for f in r["files"]],
-                                            "offline_supported": False})
+                                            "offline_supported": False,
+                                            "login_mode": "tv"})
                 except Exception as e:              # noqa: BLE001
-                    return self._send(200, {"ok": False, "error": str(e)[:160]})
+                    return self._send(200, {"ok": False, "error": str(e)[:160],
+                                            "login_mode": "tv",
+                                            "offline_supported": False})
             if path == "/api/quark/list":
                 qk = (C.load().get("storage") or {}).get("quark") or {}
                 fid = (q.get("fid") or ["0"])[0]
@@ -1810,6 +1852,17 @@ class H(BaseHTTPRequestHandler):
                 if meta_host_updated is not None:
                     resp["user_meta_host_updated"] = meta_host_updated
                 return self._send(200, resp)
+            if path in ("/api/meta/backfill_history/start", "/api/meta/backfill_history/retry"):
+                cfg = C.load()
+                is_retry = path.endswith("/retry") or bool(body.get("retry"))
+                retry_of = str(body.get("job_id") or body.get("retry_of") or "") or None
+                kwargs = {"background": True, "log": log}
+                if is_retry:
+                    kwargs.update(retry=True, retry_of=retry_of)
+                r = backfill_history.start(cfg, **kwargs)
+                if not r.get("ok"):
+                    return self._send(200, r)
+                return self._send(200, {"ok": True, "started": True, **r})
             if path == "/api/meta/sync/check":
                 if meta_git._running.is_set():
                     return self._send(200, {"ok": True, "started": False, "busy": True})
@@ -1836,12 +1889,31 @@ class H(BaseHTTPRequestHandler):
                         sess["state"] = {"ok": True, "state": -1, "msg": "已取消扫码"}
                 return self._send(200, {"ok": True})
             if path == "/api/quark/qr":
+                method = str(body.get("method") or body.get("mode") or "web").lower()
+                if method not in ("web", "tv"):
+                    return self._send(200, {"ok": False, "error": "登录方式只支持 web / tv"})
+                if method == "tv":
+                    try:
+                        dev = vquark.new_device_id()
+                        r = vquark.qr_start(dev)
+                    except Exception as e:          # noqa: BLE001
+                        return self._send(200, {"ok": False, "error": str(e)[:160]})
+                    qt = r.get("query_token") or ""
+                    _QKQ[qt] = {"mode": "tv", "device_id": dev}
+                    return self._send(200, {"ok": True, "query_token": qt,
+                                            "mode": "tv", "login_mode": "tv",
+                                            "offline_supported": False,
+                                            "qr_url": "",
+                                            "qr_data": r.get("qr_data", ""),
+                                            "qr_png": vquark.qr_png(r.get("qr_data", ""))})
                 try:
                     r = quark_offline.web_qr_start()
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
-                _QKQ[r["token"]] = True
+                _QKQ[r["token"]] = {"mode": "web"}
                 return self._send(200, {"ok": True, "query_token": r["token"],
+                                        "mode": "web", "login_mode": "web",
+                                        "offline_supported": True,
                                         "qr_url": r.get("url", ""),
                                         "qr_data": r.get("qr_data", ""),
                                         "qr_png": r.get("qr_png", "")})
