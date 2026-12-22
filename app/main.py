@@ -1999,11 +1999,18 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/engine/run":
                 cfg = C.load()
                 jf = cfg.get("jellyfin") or {}
+                _only_work = str(body.get("work_id") or "").strip() or None
+                _only_season = body.get("season")
+                try:
+                    _only_season = int(_only_season) if _only_season is not None else None
+                except (TypeError, ValueError):
+                    _only_season = None
 
                 def _jf():
                     return _jf_after_download(jf)
                 def _bg():
-                    r = engine.run_and_save(log=log, jf_refresh=_jf, force=True)
+                    r = engine.run_and_save(log=log, jf_refresh=_jf, force=True,
+                                             only_work=_only_work, only_season=_only_season)
                     log(f"引擎返回 {r}")
                 threading.Thread(target=_bg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
@@ -2219,11 +2226,11 @@ class H(BaseHTTPRequestHandler):
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
                 def _run_season():
                     try:
-                        engine.run_and_save(log=log, force=True)
+                        engine.run_and_save(log=log, force=True, only_work=wid, only_season=season)
                     except Exception as exc:          # noqa: BLE001
                         log(f"下载本季触发引擎失败：{str(exc)[:120]}")
                 threading.Thread(target=_run_season, daemon=True).start()
-                log(f"手动下载本季：{work.get('title') or wid} 第{season}季")
+                log(f"检查本季更新：{work.get('title') or wid} 第{season}季")
                 return self._send(200, {"ok": True, "id": wid, "season": season})
             if path == "/api/follow/update":
                 cfg = C.load()

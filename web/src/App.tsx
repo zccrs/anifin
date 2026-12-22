@@ -917,9 +917,9 @@ export default function App() {
     showBanner('已补全所有视频' + (added ? '（含同系列 ' + added + ' 部）' : '') + '，正在检查可下载剧集')
   }
   const downloadSeason = async (id: string, season: number) => {
-    showBanner('正在提交下载第' + season + '季…')
+    showBanner('正在检查第' + season + '季更新…')
     const r = await post('/api/follow/season_download', { id, season })
-    if (r && r.ok) { showBanner('已触发下载第' + season + '季'); loadFollow(); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} } else showBanner('下载失败：' + ((r && r.error) || ''))
+    if (r && r.ok) { showBanner('已触发检查第' + season + '季更新'); loadFollow(); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} } else showBanner('下载失败：' + ((r && r.error) || ''))
   }
   const removeFollow = async (id: string) => { const r = await post('/api/follow/remove', { id }); await loadFollow(); showBanner(r && r.unfavorited ? '已移除追番，并取消 JF 收藏' : '已移除追番') }
   const goPage = (p: string, force = false) => {
@@ -1508,7 +1508,7 @@ export default function App() {
                     const so = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn) || detailSeasonObj || null
                     const eps = so ? ((so.episodes || so.eps || []) as Any[]) : []
                     const missing = eps.length ? eps.some((e: Any) => e && !e.file) : true
-                    return so && missing && cur.library !== '电影' ? <Btn onClick={() => downloadSeason(cur.id, dsn)}>补全当前季度视频</Btn> : null
+                    return so && missing && cur.library !== '电影' ? <Btn onClick={() => downloadSeason(cur.id, dsn)}>检查更新</Btn> : null
                   })()}
                   {follow.some(f => String(f.id) === String(cur.id)) &&
                     <Btn onClick={scanSegments}>扫描片头片尾</Btn>}
@@ -1705,7 +1705,7 @@ export default function App() {
           <div>
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
-              <Btn size="sm" material="tinted" className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" disabled={!follow.length} onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查追番更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查追番更新</Btn>
+              <Btn size="sm" material="tinted" className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" disabled={!follow.length} onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>检查更新</Btn>
             </div>
             {follow.length === 0 && <Panel className="flex min-h-[240px] flex-col items-center justify-center gap-2 p-8 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
             {follow.length > 0 && (

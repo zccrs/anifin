@@ -1561,16 +1561,19 @@ def save_engine_changes(before, after):
     C.save(cur)
 
 
-def run_and_save(log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False):
+def run_and_save(log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False,
+                 only_work=None, only_season=None):
     with RUN_LOCK:
-        return _run_and_save(log, jf_refresh, force, follow_check, playback_only)
+        return _run_and_save(log, jf_refresh, force, follow_check, playback_only,
+                             only_work=only_work, only_season=only_season)
 
 
-def _run_and_save(log, jf_refresh, force, follow_check, playback_only):
+def _run_and_save(log, jf_refresh, force, follow_check, playback_only,
+                  only_work=None, only_season=None):
     cfg0 = C.load()
     before = json.loads(json.dumps(cfg0))
     r = run(cfg0, log=log, jf_refresh=jf_refresh, force=force, follow_check=follow_check,
-            playback_only=playback_only)
+            playback_only=playback_only, only_work=only_work, only_season=only_season)
     try:
         save_engine_changes(before, cfg0)
     except Exception as exc:
@@ -1581,7 +1584,8 @@ def _run_and_save(log, jf_refresh, force, follow_check, playback_only):
     return r
 
 
-def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False):
+def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False,
+        only_work=None, only_season=None):
     """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线
     force=False 时按每个追番自己的 interval_minutes 判定是否到期（到期才查）"""
     if STATE["running"]:
@@ -2058,6 +2062,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
             name = f.get("name") or ""
             if not wid or not name:
                 continue
+            if only_work and wid != str(only_work):
+                continue
             iv = int(f.get("interval_minutes") or gdef) * 60
             last = int(f.get("last_check") or 0)
             if not force and last and (now - last) < iv:
@@ -2112,6 +2118,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     active_seasons.append(season_main)
             else:
                 active_seasons = [season_main]
+            if only_season is not None:
+                try:
+                    _only_sn = int(only_season)
+                    active_seasons = [x for x in active_seasons if int(x) == _only_sn] or [_only_sn]
+                except (TypeError, ValueError):
+                    pass
             _season_baselines = f.get("season_baselines") or {}
             for season in active_seasons:
                 have = have_map.get(season, set())
