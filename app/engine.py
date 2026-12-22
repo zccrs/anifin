@@ -13,6 +13,7 @@ import lazy_drive
 import videolayout as VL
 import vbili
 import meta_layout as ML
+import task_state as TS
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
@@ -1413,6 +1414,7 @@ def add_video_download(cfg, args, log=_log):
     tk.update(local)
     if not ih:
         tk["match_name"] = name
+    TS.init_record(tk, "queued", now=tk.get("added"))
     tasks.append(tk)
     cfg["tasks"] = tasks
     log(f"通用视频下载已加入：{title[:50]} → {lib}")
@@ -1563,6 +1565,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
             cleanup_stale_tmp()
         except Exception:
             pass
+        try:
+            TS.load(cfg)
+        except Exception:
+            pass
         meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
         cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
         tasks = cfg.get("tasks") or []
@@ -1574,16 +1580,34 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
         def _record(entry):
             now = int(time.time())
             entry["at"] = now
+            st = TS.state_from_status(entry.get("status"))
+            sync_status = str(entry.get("status") or "") in TS.STAGES
             # 已有占位/排队记录时原地更新状态，保证下载页一条记录从找源到完成连续变化
             for h in reversed(hist[-200:]):
                 if (str(h.get("work") or ""), str(h.get("season") or ""), str(h.get("ep") or "")) == \
                         (str(entry.get("work") or ""), str(entry.get("season") or ""), str(entry.get("ep") or "")) and \
                         str(h.get("status") or "") in ("searching", "queued", "downloading", "pending"):
                     added = h.get("added")
+                    tr = {}
+                    if st:
+                        try:
+                            TS.record_transition(h, st, now=now, strict=False,
+                                                 sync_status=sync_status,
+                                                 error=entry.get("error"))
+                            tr = {k: h.get(k) for k in ("task_state", "retries", "cooldown_until",
+                                                        "state_updated")}
+                        except Exception:
+                            tr = {}
                     h.update(entry)
                     if added:
                         h["added"] = added
                     h["updated"] = now
+                    if tr:
+                        if not sync_status:
+                            tr.pop("status", None)
+                        for k, v in tr.items():
+                            if v is not None:
+                                h[k] = v
                     return
             # 同一集重复完成/失败（并发触发或重复点播）只保留一条记录
             k = (str(entry.get("work") or ""), str(entry.get("season") or ""),
@@ -1595,6 +1619,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                       str(h.get("strm") or h.get("error") or ""))
                 if hk == k and abs(int(h.get("at") or 0) - now) < 1800:
                     return
+            if st:
+                try:
+                    TS.record_transition(entry, st, now=now, strict=False,
+                                         sync_status=sync_status, error=entry.get("error"))
+                except Exception:
+                    pass
             hist.append(entry)
             del hist[:-300]
 
@@ -1604,6 +1634,11 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 if (str(h.get("work") or "") == str(wid)
                         and str(h.get("season") or "1") == str(season)
                         and str(h.get("status") or "") == "searching"):
+                    try:
+                        TS.record_transition(h, "failed", now=int(time.time()), strict=False,
+                                             sync_status=False, error=err)
+                    except Exception:
+                        pass
                     h.update({"status": "failed", "error": err, "at": int(time.time()),
                               "stage": err})
                     changed = True
@@ -2129,6 +2164,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                      "title": str(it.get("title") or ""), "status": "failed",
                                      "error": str(exc)[:160]})
                             continue
+                        TS.init_record(tk, "queued", now=tk.get("added"))
                         tasks.append(tk)
                         result["queued"] += 1
                         _tag = "B站4K重制首选" if it.get("remaster") else ("B站官方源优先" if _bili_primary else "B站官方源备选")
@@ -2154,10 +2190,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                      "title": it.get("title", ""), "status": "failed",
                                      "error": str(exc)[:160]})
                             continue
-                        tasks.append(dict(local, hash=ih, title=it.get("title", ""), work=wid,
-                                          layout={k: work.get(k) for k in ("title", "year", "tmdb", "library")},
-                                          rel=work["path"], library=work.get("library", "动漫"),
-                                          season=season, ep=ep, added=int(time.time()), source_url=url))
+                        tasks.append(TS.init_record(dict(
+                            local, hash=ih, title=it.get("title", ""), work=wid,
+                            layout={k: work.get(k) for k in ("title", "year", "tmdb", "library")},
+                            rel=work["path"], library=work.get("library", "动漫"),
+                            season=season, ep=ep, added=int(time.time()), source_url=url),
+                            "queued"))
                         result["queued"] += 1
                         continue
                     chan_cookies = _cookies_for(cfg, chans, cookies)
@@ -2168,9 +2206,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                  "error": "没有可用的 115 账号"})
                         continue
                     if offline_add(chan_cookies, it.get("title", ""), ih, log=log):
-                        tasks.append({"hash": ih, "title": it.get("title", ""), "work": wid,
-                                      "rel": work.get("path"), "library": work.get("library", "动漫"),
-                                      "season": season, "ep": ep, "added": int(time.time())})
+                        tasks.append(TS.init_record({
+                            "hash": ih, "title": it.get("title", ""), "work": wid,
+                            "rel": work.get("path"), "library": work.get("library", "动漫"),
+                            "season": season, "ep": ep, "added": int(time.time())}, "queued"))
                         result["queued"] += 1
                     else:
                         _record({"work": wid, "season": season, "ep": ep,
@@ -2188,6 +2227,11 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
         STATE["last_result"] = result
         cfg["tasks"] = tasks
         cfg["history"] = hist
+        try:
+            TS.cleanup(cfg, now=STATE["last_run"], max_history=TS.DEFAULT_MAX_HISTORY,
+                       failed_ttl=None)
+        except Exception:
+            pass
         log(f"引擎一轮结束 {result}，待收尾任务 {len(tasks)}")
         if result["done"] and jf_refresh:
             try:
