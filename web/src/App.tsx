@@ -1610,7 +1610,8 @@ export default function App() {
                 const counts: Record<string, number> = {}
                 for (const s of cur.seasons || []) for (const e of s.episodes || s.eps || []) {
                   for (const src of e.sources || []) {
-                    const label = src.source || '未知来源'
+                    const group = (src.quality && src.quality.group) || src.group || ''
+                    const label = (src.source || '未知来源') + (group ? ' · ' + group : '')
                     counts[label] = (counts[label] || 0) + 1
                   }
                 }
@@ -1650,10 +1651,10 @@ export default function App() {
                               )}
                             </span>
                             <span className="flex min-w-0 flex-1 flex-col gap-1">
-                              <span className="flex items-baseline gap-1.5">
+                              <span className="flex items-start gap-1.5">
                                 {(cur.seasons || []).length > 1 && <span className="shrink-0 text-[11px] font-semibold tabular-nums text-[color:var(--text-3)]">{'S' + s.season}</span>}
                                 <span className="shrink-0 text-[13px] font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
-                                <span className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-snug">{e.name || ''}</span>
+                                <span className="min-w-0 flex-1 whitespace-normal break-words text-[15px] font-semibold leading-snug">{e.name || ''}</span>
                               </span>
                               {e.video_path && <span className="break-all rounded-lg bg-current/[0.06] px-2 py-1 text-[11px] leading-4 text-[color:var(--text-2)]" title={e.video_path}>视频路径：{e.video_path}</span>}
                               <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
@@ -1708,19 +1709,14 @@ export default function App() {
                     {addedEntries.map((e: Any) => {
                       const w = e.work || works.find((x) => String(x.id) === String(e.id)) || { id: e.id, title: e.name || e.id }
                       return (
-                        <Panel key={'added-' + e.id} className="w-[124px] shrink-0 overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
-                          <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id)}>
+                        <Panel key={'added-' + e.id} className="card-lift relative w-[124px] shrink-0 cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(e.id) }}>
+                          <div className="relative aspect-[2/3] overflow-hidden bg-white/5">
                             {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
-                            {seasonBadgeText(seasonBadgeForWork(w)) && <span className="absolute left-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{seasonBadgeText(seasonBadgeForWork(w))}</span>}
-                            {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
+                            {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
                             {workEpisodeCount(w) > 0 && <span className="absolute bottom-1.5 right-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{workEpisodeCount(w)} 集</span>}
                           </div>
-                          <div className="px-2 py-1.5">
-                            <div className="truncate text-[13px] font-semibold leading-snug" title={w.title}>{w.title}</div>
-                            <div className="mt-0.5 flex items-center gap-1">
-                              <div className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--text-3)]">{(e.channels || []).join(' / ') || '默认渠道'}</div>
-                              <button className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] text-[color:var(--text-3)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]" onClick={() => removeFollow(e.id)}>移除</button>
-                            </div>
+                          <div className="px-2 py-1">
+                            <div className="truncate text-[13px] font-semibold leading-snug tracking-[-0.01em]" title={w.title}>{w.title}</div>
                           </div>
                         </Panel>
                       )
@@ -1736,19 +1732,14 @@ export default function App() {
                         const w = e.work || works.find((x) => String(x.id) === String(e.id)) || { id: e.id, title: e.name || e.id }
                         const label = w.title
                         return (
-                          <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="relative w-[124px] overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
-                            <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null)}>
+                          <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="card-lift relative w-[124px] cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null) }}>
+                            <div className="relative aspect-[2/3] overflow-hidden bg-white/5">
                               {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
-                              {seasonBadgeText(seasonBadgeForWork(w, seasons)) && <span className="absolute left-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{seasonBadgeText(seasonBadgeForWork(w, seasons))}</span>}
-                              {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
+                              {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
                               {workEpisodeCount(w, seasons) > 0 && <span className="absolute bottom-1.5 right-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{workEpisodeCount(w, seasons)} 集</span>}
                             </div>
-                            <div className="px-2 py-1.5">
+                            <div className="px-2 py-1">
                               <div className="truncate text-[13px] font-semibold leading-snug tracking-[-0.01em]" title={label}>{label}</div>
-                              <div className="mt-0.5 flex items-center gap-1">
-                                <div className="min-w-0 flex-1 truncate text-[10px] text-[color:var(--text-3)]">{(e.channels || []).join(' / ') || '默认渠道'}</div>
-                                <button className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] text-[color:var(--text-3)] hover:bg-black/[0.06] dark:hover:bg-white/[0.08]" onClick={() => removeFollow(e.id)}>移除</button>
-                              </div>
                             </div>
                           </Panel>
                         )
@@ -2147,8 +2138,9 @@ export default function App() {
           <div className="fixed z-[61] w-[178px] overflow-hidden rounded-[16px] border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1 shadow-[0_14px_36px_rgba(0,0,0,.22)]" style={{ left: ctx.x, top: ctx.y }}>
             {([
               ['查看详情', () => openDetail(ctx.w.id)],
-              ...(follow.some(f => String(f.id) === String(ctx.w.id)) ? [['扫描片头片尾', scanSegments]] : []),
-              ['开始追番…', () => openChannel(ctx.w)],
+              ...(follow.some(f => String(f.id) === String(ctx.w.id))
+                ? [['扫描片头片尾', scanSegments], ['移除追番', () => removeFollow(ctx.w.id)]]
+                : [['开始追番…', () => openChannel(ctx.w)]]),
               ['追加历史季度', () => addHistory(ctx.w)],
               ...(ctx.w && ctx.w.local === false ? [['忽略内置番剧（不再显示）', () => post('/api/builtin/ignore', { id: ctx.w.id, ignore: true }).then(() => { showBanner('已忽略《' + (ctx.w.title || ctx.w.id) + '》'); loadLibrary(true) })]] : []),
             ] as Any[]).map((it) => (
