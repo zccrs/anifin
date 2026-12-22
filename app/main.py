@@ -503,27 +503,37 @@ def _after_meta_git_update(res):
 
 
 def _jf_after_download(jf):
-    """下载（strm）完成后刷新 Jellyfin 媒体库，并延迟自动触发片头片尾扫描。"""
+    """下载（strm）完成后刷新 Jellyfin 媒体库，并延迟自动触发片头片尾扫描。
+
+    同一轮或紧邻的多个下载完成会合并成一次媒体库刷新（AutoBangumi 式
+    debounce），避免连续任务反复触发全库扫描；片头片尾扫描保持原来的延迟。
+    """
     url = (jf or {}).get("url") or ""
     key = (jf or {}).get("api_key") or ""
     if not (url and key):
         return None
-    try:
-        r = jelly.refresh_all(url, key)
-        log(f"下载后刷新媒体库 → {r}")
-    except Exception as e:                          # noqa: BLE001
-        log(f"下载后刷新媒体库失败: {str(e)[:120]}")
-    def _seg():
-        # 等 JF 把新的 strm 扫进库后再触发分段探测
-        time.sleep(timing.seconds("segment_delay_seconds"))
+    import events
+
+    def _run():
         try:
-            r = jelly.trigger_media_segments_scan(url, key, log=log)
-            if not r.get("ok"):
-                log(f"下载后自动片头片尾扫描未触发: {r}")
+            r = jelly.refresh_all(url, key)
+            log(f"下载后刷新媒体库 → {r}")
         except Exception as e:                      # noqa: BLE001
-            log(f"下载后自动片头片尾扫描异常: {str(e)[:120]}")
-    threading.Thread(target=_seg, daemon=True).start()
-    return r
+            log(f"下载后刷新媒体库失败: {str(e)[:120]}")
+
+        def _seg():
+            # 等 JF 把新的 strm 扫进库后再触发分段探测
+            time.sleep(timing.seconds("segment_delay_seconds"))
+            try:
+                r = jelly.trigger_media_segments_scan(url, key, log=log)
+                if not r.get("ok"):
+                    log(f"下载后自动片头片尾扫描未触发: {r}")
+            except Exception as e:                  # noqa: BLE001
+                log(f"下载后自动片头片尾扫描异常: {str(e)[:140]}")
+        threading.Thread(target=_seg, daemon=True).start()
+
+    events.debounce("jf_after_download", 5.0, _run)
+    return {"scheduled": True}
 
 
 def playback_loop():
