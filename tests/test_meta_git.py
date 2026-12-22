@@ -22,6 +22,29 @@ def git(cwd, *args):
 
 
 class MetaGitTests(unittest.TestCase):
+    def test_large_delta_uses_filtered_pack(self):
+        with tempfile.TemporaryDirectory() as td:
+            remote = self._remote(td)
+            base = Path(td) / "base.git"
+            subprocess.run(["git", "clone", "--filter=blob:none", "--bare", "--depth=1",
+                            f"file://{remote}", str(base)], check=True, capture_output=True)
+            git(base, "config", "gc.auto", "0")
+            git(base, "config", "maintenance.auto", "false")
+            folder = remote / "new"
+            folder.mkdir()
+            for i in range(1001):
+                (folder / str(i)).write_text(f"new content {i}")
+            git(remote, "add", ".")
+            git(remote, "commit", "-qm", "large delta")
+            target = git(remote, "rev-parse", "HEAD").strip()
+            subprocess.run(["git", "--git-dir", str(base), "fetch", "--filter=blob:none",
+                            "origin", target], check=True, capture_output=True)
+            rows = subprocess.check_output(["git", "--git-dir", str(base), "ls-tree",
+                                            "-r", target, "new"]).decode().splitlines()
+            shas = [row.split()[2] for row in rows]
+            meta_git._prefetch_blobs(base, shas, lambda *_: None, target=target)
+            self.assertEqual(meta_git._missing_blobs(base, shas), [])
+
     def _remote(self, root):
         remote = Path(root) / "remote"
         remote.mkdir()

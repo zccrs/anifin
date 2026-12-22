@@ -662,6 +662,18 @@ def catalog():
     return _CATALOG["data"]
 
 
+def work_at_path(rel):
+    """Resolve one Jellyfin path while the full library scan is still running."""
+    rel = os.path.normpath(str(rel or ""))
+    if rel == "." or os.path.isabs(rel) or ".." in rel.split("/"):
+        return None
+    root = os.path.join(ML.META_ROOT, rel)
+    if not any(os.path.isfile(os.path.join(root, n)) for n in ("tvshow.nfo", "movie.nfo")):
+        return None
+    by_path, _ = _catalog_index()
+    return dict(by_path[rel]) if rel in by_path else _scan_work(root, rel)
+
+
 _CAT_IDX = {"data": None}
 
 

@@ -1,118 +1,131 @@
 #!/usr/bin/env python3
-"""Build builtin_meta/platforms.json from bangumi-data (CC BY 4.0).
-
-Only official streaming / onair sites are kept; download-source sidecars are a
-separate dataset. Matching prefers TMDB id, then exact normalized titles.
-"""
-from __future__ import annotations
-
+"""Build attributed official-platform links from bangumi-data (CC BY 4.0)."""
 import argparse
 import gzip
 import json
+import os
+from pathlib import Path
 import re
 import unicodedata
-from collections import defaultdict
-from pathlib import Path
+import urllib.parse
+import urllib.request
+
+DEFAULT_URL = "https://unpkg.com/bangumi-data@0.3/dist/data.json"
+MAX_BYTES = 32 * 1024 * 1024
 
 
-def norm(s: str) -> str:
-    s = unicodedata.normalize("NFKC", s or "").casefold()
-    return re.sub(r"[\s\W_]+", "", s)
-
-
-def load_bangumi_data(path: Path):
-    d = json.loads(path.read_text(encoding="utf-8"))
-    meta = d.get("siteMeta") or {}
-    by_tmdb = {}
-    by_title = defaultdict(set)
-    items = d.get("items") or []
-    for it in items:
-        item = it
-        for s in it.get("sites") or []:
-            if s.get("site") == "tmdb":
-                m = re.fullmatch(r"(tv|movie)/(\d+)", str(s.get("id") or ""))
-                if m:
-                    by_tmdb[(m.group(1), m.group(2))] = item
-        names = [it.get("title") or ""]
-        tt = it.get("titleTranslate") or {}
-        for lang in ("zh-Hans", "zh-Hant", "en", "ja"):
-            names += tt.get(lang) or []
-        for n in names:
-            if n:
-                by_title[norm(n)].add(id(it))
-    for k in by_title:
-        by_title[k] = {x for x in by_title[k]}
-    return items, meta, by_tmdb, by_title
+def norm(s):
+    return re.sub(r"[\s\W_]+", "", unicodedata.normalize("NFKC", s or "").casefold())
 
 
 def platforms_for(item, meta):
-    out = []
-    seen = set()
-    for s in item.get("sites") or []:
-        sid = str(s.get("site") or "")
-        sm = meta.get(sid) or {}
-        if sm.get("type") != "onair":
+    out, seen = [], set()
+    for site in item.get("sites") or []:
+        sid = str(site.get("site") or "")
+        info = meta.get(sid) or {}
+        template, ident = info.get("urlTemplate") or "", str(site.get("id") or "")
+        if info.get("type") != "onair" or not ident or "{{id}}" not in template:
             continue
-        tpl = sm.get("urlTemplate") or ""
-        if not tpl or not s.get("id"):
+        url = template.replace("{{id}}", urllib.parse.quote(ident, safe=""))
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+                continue
+        except ValueError:
             continue
-        key = (sid, str(s.get("id")))
-        if key in seen:
+        if url in seen:
             continue
-        seen.add(key)
-        out.append({
-            "site": sid,
-            "name": sm.get("title") or sid,
-            "url": tpl.replace("{{id}}", str(s.get("id"))),
-            "regions": sm.get("regions") or [],
-            "type": "onair",
-        })
+        seen.add(url)
+        out.append({"site": sid, "name": info.get("title") or sid, "url": url,
+                    "regions": info.get("regions") or [], "type": "onair"})
     return out
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--meta-root", type=Path, default=Path("builtin_meta"))
-    ap.add_argument("--bangumi-data", type=Path, required=True)
-    ap.add_argument("--apply", action="store_true")
-    args = ap.parse_args()
-    items, meta, by_tmdb, _ = load_bangumi_data(args.bangumi_data)
-    # index by id to match by title
-    id_to_item = {id(x): x for x in items}
-    title_to_ids = defaultdict(set)
-    for it in items:
-        names = [it.get("title") or ""]
-        tt = it.get("titleTranslate") or {}
-        for lang in ("zh-Hans", "zh-Hant", "en", "ja"):
-            names += tt.get(lang) or []
-        for n in names:
-            if n:
-                title_to_ids[norm(n)].add(id(it))
-
-    with gzip.open(args.meta_root / "catalog.json.gz", "rt", encoding="utf-8") as f:
-        cat = json.load(f)
-    out = {}
-    for w in cat["works"]:
-        item = None
-        tm = str(w.get("tmdb") or "")
-        if tm:
-            item = by_tmdb.get(("tv", tm)) or by_tmdb.get(("movie", tm))
-        if item is None:
-            key = norm(w.get("title") or "")
-            ids = title_to_ids.get(key) or set()
-            if len(ids) == 1:
-                item = id_to_item[next(iter(ids))]
-        if item is None:
+def build(catalog, data):
+    items, meta = data.get("items"), data.get("siteMeta")
+    if not isinstance(items, list) or not items or not isinstance(meta, dict) or not meta:
+        raise ValueError("invalid bangumi-data feed")
+    by_tmdb, by_title = {}, {}
+    for i, item in enumerate(items):
+        for site in item.get("sites") or []:
+            if site.get("site") == "tmdb":
+                match = re.fullmatch(r"(tv|movie)/(\d+)", str(site.get("id") or ""))
+                if match:
+                    by_tmdb.setdefault(match.groups(), set()).add(i)
+        names = [item.get("title") or ""]
+        for values in (item.get("titleTranslate") or {}).values():
+            if isinstance(values, list):
+                names.extend(values)
+        for name in names:
+            if isinstance(name, str) and norm(name):
+                by_title.setdefault(norm(name), set()).add(i)
+    result = {}
+    for work in catalog["works"]:
+        kind = "movie" if work.get("library") == "电影" else "tv"
+        tmdb = str(work.get("tmdb") or "")
+        matches = by_tmdb.get((kind, tmdb), set()) if tmdb else set()
+        if not matches:
+            matches = by_title.get(norm(work.get("title")), set())
+        if len(matches) != 1:
             continue
-        plats = platforms_for(item, meta)
-        if plats:
-            out[w["id"]] = {"source": "bangumi-data", "license": "CC BY 4.0",
-                            "title": item.get("title") or "", "platforms": plats}
-    print(f"matched works with official platforms: {len(out)} / {len(cat['works'])}")
+        item = items[next(iter(matches))]
+        platforms = platforms_for(item, meta)
+        if platforms:
+            result[str(work["id"])] = {"source": "bangumi-data", "license": "CC BY 4.0",
+                                      "title": item.get("title") or "", "platforms": platforms}
+    return result
+
+
+def retain_unmatched(result, previous, catalog):
+    """Preserve attributed links when a work cannot be matched unambiguously."""
+    valid_ids = {str(w["id"]) for w in catalog["works"]}
+    for wid, record in previous.items():
+        if (wid in valid_ids and wid not in result and isinstance(record, dict)
+                and record.get("source") == "bangumi-data" and record.get("license") == "CC BY 4.0"
+                and record.get("platforms")):
+            result[wid] = record
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--meta-root", type=Path, default=Path("builtin_meta"))
+    parser.add_argument("--bangumi-data", type=Path)
+    parser.add_argument("--url", default=DEFAULT_URL)
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--paths-file", type=Path)
+    args = parser.parse_args()
+    if args.bangumi_data:
+        raw = args.bangumi_data.read_bytes()
+    else:
+        if urllib.parse.urlsplit(args.url).scheme != "https":
+            raise ValueError("HTTPS feed required")
+        with urllib.request.urlopen(args.url, timeout=60) as response:
+            raw = response.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise ValueError("feed too large")
+    with gzip.open(args.meta_root / "catalog.json.gz", "rt", encoding="utf-8") as f:
+        catalog = json.load(f)
+    result = build(catalog, json.loads(raw))
+    print(f"Official platform matches: {len(result)} / {len(catalog['works'])}")
+    if not result:
+        raise ValueError("no matches, refusing to overwrite")
+    dest = args.meta_root / "platforms.json"
+    if dest.exists():
+        previous = json.loads(dest.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict):
+            raise ValueError("invalid existing platform data")
+        retain_unmatched(result, previous, catalog)
+    content = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
     if args.apply:
-        dest = args.meta_root / "platforms.json"
-        dest.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        print("wrote", dest)
+        changed = not dest.exists() or dest.read_bytes() != content
+        if changed:
+            tmp = dest.with_suffix(".tmp")
+            tmp.write_bytes(content)
+            os.replace(tmp, dest)
+        if args.paths_file:
+            args.paths_file.write_bytes(b"platforms.json\0" if changed else b"")
+        print("Updated" if changed else "Unchanged")
 
 
 if __name__ == "__main__":

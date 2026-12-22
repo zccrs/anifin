@@ -88,11 +88,11 @@ test('follow dialog uses configured source channels', async ({ page }) => {
   await page.getByRole('button', { name: /测试作品/ }).last().click()
   await page.getByRole('button', { name: '开始追番' }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByRole('checkbox', { name: /哔哩哔哩/ })).toBeDisabled()
+  await expect(dialog.getByRole('radio', { name: /哔哩哔哩/ })).toBeDisabled({ timeout: 15000 })
   await dialog.getByText('动漫花园 DMHY').click()
   await dialog.getByText('自定义来源 · 测试源').click()
   await dialog.getByRole('button', { name: '开始追番' }).click()
-  await expect.poll(() => sent?.channels).toEqual(['mikan_cn', 'dmhy', 'src:demo'])
+  await expect.poll(() => sent?.channels).toEqual(['src:demo'])
 })
 
 test('skip guide and inspect navigation, search, theme and notifications', async ({ page }) => {
@@ -179,13 +179,16 @@ test('mount names and filter defaults', async ({page}) => {
 
 test('segment scan appears only on followed detail and in follow menu', async ({page}) => {
   await mockApi(page)
+  await page.route('**/api/follow', route => route.fulfill({
+    json: {ok:true, follow:[{id:work.id,name:work.title,channels:['mikan_cn'],work}]}
+  }))
   await page.goto('/')
-  await page.getByRole('button',{name:'跳过指南'}).click()
+  await page.getByRole('button', {name:'跳过指南'}).click()
   await page.getByRole('radio',{name:'设置',exact:true}).click()
   await expect(page.getByRole('button',{name:'扫描片头片尾'})).toHaveCount(0)
   await page.getByRole('radio',{name:'追番',exact:true}).click()
-  await page.getByText('番剧菜单').click()
-  await expect(page.getByRole('button',{name:'扫描片头片尾'})).toBeVisible()
+  await page.getByText('测试作品', {exact:true}).first().click({button:'right'})
+  await expect(page.getByText('扫描片头片尾')).toBeVisible()
 })
 
 test('copy built-in media service address', async ({page}) => {
@@ -214,6 +217,7 @@ test('timing settings save daily schedule and request timeouts', async ({ page }
   await page.getByLabel('追番调度模式').selectOption('daily')
   await page.getByLabel('每日执行时间').fill('22:45')
   await page.getByLabel('时区', { exact: true }).fill('Asia/Shanghai')
+  await page.getByRole('checkbox', {name:'高级选项'}).check()
   await page.getByLabel('普通网络请求', { exact: true }).fill('48')
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect.poll(() => saved?.engine?.daily_time).toBe('22:45')
@@ -237,6 +241,8 @@ test('detail shows cast, source candidates and episode rating', async ({ page })
   await expect(page.getByText('演员甲')).toBeVisible()
   await expect(page.getByText('视频来源', { exact: true })).toBeVisible()
   await expect(page.getByText('★ 8.4')).toBeVisible()
+  await expect(page.getByRole('button', {name: /第一集/}).locator('span.relative').getByText('★ 8.4')).toBeVisible()
+  await expect(page.getByRole('button', {name: '纠错 · S1 E1'})).toHaveClass(/bottom-1.5/)
   await page.getByRole('button', { name: /第一集/ }).click()
   await expect(page.getByText(/测试片源/)).toBeVisible()
 })
@@ -253,6 +259,7 @@ test('settings explain timers and send assistant test', async ({ page }) => {
   const skip = page.getByRole('button', { name: '跳过指南' })
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByRole('checkbox', {name:'高级选项'}).check()
   await expect(page.getByText('后台多久检查一次是否有到期的追番或下载任务。')).toBeVisible()
   await page.getByRole('button', { name: '测试小龙猫联动' }).click()
   await expect.poll(() => sent).toBe(true)
@@ -299,4 +306,33 @@ test('help page shows project info and stats', async ({ page }) => {
   await expect(page.getByRole('link', { name: /项目地址/ })).toHaveAttribute('href', 'https://github.com/zccrs/anifin')
   await expect(page.getByRole('heading', { name: '致谢与许可' })).toBeVisible()
   await expect(page.getByText('Liquid Glass 控件库 · MIT')).toBeVisible()
+})
+
+test('official platforms have attributed links', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/work?*', route => route.fulfill({json: {ok: true, work: {
+    ...work, platforms: [{name: '测试平台', url: 'https://example.org/watch', regions: ['TW']}]
+  }}}))
+  await page.goto('/')
+  const skip = page.getByRole('button', {name: '跳过指南'})
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品', {exact: true}).first().click()
+  await expect(page.getByText('正版观看平台')).toBeVisible()
+  await expect(page.getByRole('link', {name: /测试平台/})).toHaveAttribute('href', 'https://example.org/watch')
+  await expect(page.getByText(/平台链接来源：bangumi-data/)).toBeVisible()
+})
+
+test('download history displays size and provider', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/downloads', route => route.fulfill({json: {ok: true, tasks: [], history: [
+    {status: 'done', work: 'demo1', work_name: '测试作品', season: 1, ep: 1,
+     download_type: '115', size_bytes: 1048576, at: 1700000000}
+  ]}}))
+  await page.goto('/')
+  const skip = page.getByRole('button', {name: '跳过指南'})
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', {name: '下载', exact: true}).click()
+  await page.getByRole('button', {name: /测试作品/}).click()
+  await expect(page.getByText('115 离线', {exact: true})).toBeVisible()
+  await expect(page.getByText(/1 MB/).first()).toBeVisible()
 })

@@ -44,7 +44,7 @@ flowchart LR
   J -->|通过 Anifin 反代收藏| A
 ```
 
-在任意 Jellyfin 客户端收藏内置服务的元数据作品时，反代捕获成功的收藏请求并登记追番。应用复制作品元数据，随后等待 Jellyfin 识别用户库中的对应条目，再转移该用户的收藏。扫描未完成时会重试。已有用户元数据时保留原文件并发送冲突通知。
+在任意 Jellyfin 客户端收藏内置服务的元数据作品时，反代捕获收藏请求并登记追番。用户库复用元数据视图，等待 Jellyfin 识别用户库条目后转移该用户的收藏。扫描未完成时会重试。
 
 取消原条目的收藏只改变收藏状态。Jellyfin 的媒体库条目仍由其扫描机制管理，Anifin 不调用删除媒体文件的接口。
 
@@ -54,10 +54,11 @@ flowchart LR
 flowchart TD
   B["内建元数据层<br/>只读"] --> M["/data/meta-view<br/>OverlayFS 视图"]
   W["/data/.anifin-overlay/upper<br/>用户修改与删除记录"] --> M
-  M -->|追番时完整复制| U["/data/user_meta<br/>用户元数据与 STRM"]
+  M -->|文件软链接| U["/data/user-library<br/>追番库视图"]
+  V["/data/user-library-upper<br/>追番修改与 STRM"] --> U
 ```
 
-内建元数据直接来自元数据镜像中的 `/app/builtin_meta`，作为 OverlayFS 只读下层。Anifin 与内置 Jellyfin 共用挂载视图，修改写入持久化上层，删除保留删除标记。工作目录和上层位于同一文件系统，重启后继续生效。追番复制会解引用内部软链接。
+内建元数据直接来自元数据镜像中的 `/app/builtin_meta`，作为 OverlayFS 只读下层。Anifin 与内置 Jellyfin 共用挂载视图，修改写入持久化上层，删除保留删除标记。追番库的文件软链接指向元数据合并视图，底层更新即时可见。追番修改与 STRM 存放在独立用户目录，存在同名修改时优先链接用户文件。工作目录和上层位于同一文件系统，重启后继续生效。
 
 LPK 使用懒猫支持的 `sysbox-runc` 运行时自动挂载 OverlayFS。安装时无需手动配置挂载。旧版 `/data/meta` 和 `/data/builtin_meta` 不自动迁移或删除。请勿手动修改上层、工作目录或正在使用的内建层。
 
@@ -165,3 +166,12 @@ docker compose up -d --build
 ## GitHub 社区贡献
 
 连接 GitHub 后，可在作品详情报告元数据错误、编辑并提交 PR，也可在设置中新增作品。小龙猫可在用户授权后准备和提交贡献。详见 [GitHub 社区贡献说明](docs/github-community.md)。
+
+## 正版观看平台与弹幕
+
+详情页展示元数据仓库的 `platforms.json` 中的正版平台链接和地区。数据来自
+[bangumi-data](https://github.com/bangumi-data/bangumi-data)，采用 CC BY 4.0。
+平台链接随元数据增量更新，显示优先读取合并视图。
+
+元数据仓库的定时工作流会按集匹配并采集弹幕侧车。详情页可下载已有集的弹幕数据。
+采集和再分发时请遵守数据来源条款。无法唯一匹配的作品会跳过。

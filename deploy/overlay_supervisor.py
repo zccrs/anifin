@@ -3,6 +3,8 @@ import ctypes
 import json
 import os
 import signal
+import stat
+import re
 import subprocess
 import sys
 import tempfile
@@ -288,6 +290,18 @@ def preserve_server_id(config_dir, data_dir):
     return identity
 
 
+def restore_quarter_whiteout(upper, name):
+    """Remove only a quarter whiteout while the overlay is detached."""
+    if not re.fullmatch(r"\d{4}年-(冬季番|春季番|夏季番|秋季番)", name or ""):
+        raise ValueError("季度目录名不合法")
+    path = Path(upper) / "动漫" / name
+    info = path.lstat()
+    if not (stat.S_ISCHR(info.st_mode) and os.major(info.st_rdev) == 0
+            and os.minor(info.st_rdev) == 0):
+        raise ValueError("季度路径不是 OverlayFS 删除标记")
+    path.unlink()
+
+
 def main():
     data = Path("/data")
     key = os.environ["ANIFIN_CODE_KEY"]
@@ -322,14 +336,14 @@ def main():
         last_reload_mtime = _file_mtime(reload_file)
         _write_mount_marker(mount_marker, official, lower, priority=priority, local=local_meta)
 
-    def do_reload():
+    def do_reload(before_mount=None):
         """Recompose lower layers when official/local/priority changes."""
         nonlocal mounted, mounted_lowers
         old_lowers = list(mounted_lowers)
         try:
             unmount(view, lazy=True)
         except OSError as exc:
-            print(f"Overlay reload: detach view: {exc}", file=sys.stderr, flush=True)
+            raise RuntimeError(f"Overlay reload: detach view: {exc}") from exc
         for path in old_lowers:
             try:
                 unmount(path, lazy=True)
@@ -341,7 +355,11 @@ def main():
                 pass
         mounted_lowers = []
         mounted = False
-        do_mount()
+        try:
+            if before_mount:
+                before_mount()
+        finally:
+            do_mount()
         print("Overlay reloaded: priority=%s official=%s local=%s" % (
             _meta_priority(),
             os.path.realpath(official) if Path(official).is_dir() else "base",
@@ -381,6 +399,22 @@ def main():
         )
         children.append(subprocess.Popen([str(jf_runtime / "jellyfin/jellyfin")], env=jf_env))
         while not stopping and all(p.poll() is None for p in children):
+            # Restore requests are handled only while the overlay is detached.
+            for request in sorted(storage.glob("restore-*.request")):
+                result = request.with_suffix(".result")
+                try:
+                    name = json.loads(request.read_text(encoding="utf-8"))["quarter"]
+                    do_reload(lambda: restore_quarter_whiteout(storage / "upper", name))
+                    response = {"ok": True}
+                except Exception as exc:
+                    response = {"ok": False, "error": str(exc)[:160]}
+                try:
+                    temp = result.with_suffix(".tmp")
+                    temp.write_text(json.dumps(response), encoding="utf-8")
+                    os.replace(temp, result)
+                    request.unlink(missing_ok=True)
+                except OSError as exc:
+                    print(f"Overlay restore response: {exc}", file=sys.stderr, flush=True)
             rm = _file_mtime(reload_file)
             if rm is not None and rm != last_reload_mtime:
                 last_reload_mtime = rm

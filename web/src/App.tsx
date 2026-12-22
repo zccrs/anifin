@@ -959,7 +959,7 @@ export default function App() {
       const baseTitle0 = (w && w.title) || h.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
       const baseTitle = String(baseTitle0).replace(/\s*第\s*[0-9一二三四五六七八九十]+\s*季\s*$/, '').trim()
       const title = isoMovie ? baseTitle : (baseTitle + ' 第' + cnSeasonNum(msn) + '季')
-      const key = title + ':S' + (isoMovie ? 0 : msn)
+      const key = (wid || title) + ':S' + (isoMovie ? 0 : msn)
       if (!map.has(key)) map.set(key, { key, title, items: [] as Any[], latest: 0, latestItem: null as Any })
       const g = map.get(key)
       g.items.push(h)
@@ -1502,6 +1502,9 @@ export default function App() {
                               </span>}
                             </span>
                           </button>
+                          {open && e.has_danmaku && <a className="mx-3 mb-2 inline-block text-xs text-[var(--accent)]"
+                            href={'/api/work/danmaku?id=' + encodeURIComponent(cur.id) + '&season=' + s.season + '&episode=' + e.ep}
+                            download>下载本集弹幕数据</a>}
                         </div>
                         </CorrectionTarget>
                       )

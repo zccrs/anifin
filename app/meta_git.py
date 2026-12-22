@@ -12,6 +12,7 @@ tree，计算与基座 commit 的文件差异，只把有变化的文件写入
 的追番/下载/手动修改始终落在用户层，不会与仓库更新冲突。
 """
 import fcntl
+from contextlib import contextmanager
 import json
 import os
 import shutil
@@ -71,6 +72,7 @@ def settings(cfg):
 
 def _git(git_dir, args, *, input_bytes=None, timeout=900, check=True, env_extra=None):
     cmd = ["git", "-c", "safe.directory=*", "-c", "http.version=HTTP/1.1",
+           "-c", "gc.auto=0", "-c", "maintenance.auto=false",
            "--git-dir", str(git_dir)] + list(args)
     env = os.environ.copy()
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
@@ -90,45 +92,76 @@ def _git(git_dir, args, *, input_bytes=None, timeout=900, check=True, env_extra=
     return proc
 
 
-def _prefetch_blobs(root_repo, shas, log):
-    """Blobless 仓库不能对每个文件单独 cat-file 触发 promisor fetch（会产生几千次网络请求，
-    中途一次失败整个同步就失败）。先本地检查缺失 blob，再通过 git fetch --stdin 一次批量拉回。"""
-    shas = list(dict.fromkeys(str(s) for s in (shas or []) if s))
+def _missing_blobs(root_repo, shas):
     if not shas:
-        return
+        return []
     probe = _git(root_repo, ["cat-file", "--batch-check"],
                  input_bytes=("\n".join(shas) + "\n").encode("ascii"),
-                 check=False, env_extra={"GIT_NO_LAZY_FETCH": "1"})
-    if probe.returncode != 0:
-        missing = shas
-    else:
-        missing = []
-        for line in probe.stdout.decode("utf-8", "replace").splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and parts[1] == "missing":
-                missing.append(parts[0])
+                 env_extra={"GIT_NO_LAZY_FETCH": "1"})
+    rows = probe.stdout.decode("ascii").splitlines()
+    if len(rows) != len(shas):
+        raise GitError("无法检查元数据 Git 对象")
+    return [row.split()[0] for row in rows if row.split()[1] == "missing"]
+
+
+def _prefetch_blobs(root_repo, shas, log, target=None):
+    """Fetch missing objects, using a filtered pack for large base differences."""
+    missing = _missing_blobs(root_repo, list(dict.fromkeys(s for s in shas if s)))
     if not missing:
         return
-    log(f"批量拉取缺失的元数据文件 {len(missing)} 个")
-    # 注意：git fetch --stdin 按 refspec 解析，传入裸 blob SHA 会报 bad revision；
-    # 直接作为位置参数传 OID 才能让 GitHub 的 partial clone 服务器返回指定 blob。
+    if len(missing) > 1000 and target:
+        log(f"元数据基座较旧，批量获取目标提交的小文件（缺失 {len(missing)} 个）")
+        proc = _git(root_repo, ["fetch", "--refetch", "--no-tags",
+                               "--no-write-fetch-head", "--filter=blob:limit=1m",
+                               "origin", target], check=False, timeout=1800)
+        if proc.returncode:
+            raise GitError("批量获取元数据失败，请稍后重试或升级内建元数据镜像")
+        missing = _missing_blobs(root_repo, missing)
+        if len(missing) > 1000:
+            raise GitError("大量大文件仍缺失，请升级内建元数据镜像")
+    if missing:
+        log(f"按需获取缺失的元数据文件 {len(missing)} 个")
+    # A blob ID is not a portable GitHub fetch refspec. Let the promisor
+    # remote resolve it, then explicitly check for missing objects.
     for i in range(0, len(missing), 100):
         chunk = missing[i:i + 100]
-        proc = _git(root_repo, ["fetch", "origin", "--no-tags", "--no-write-fetch-head",
-                                "--recurse-submodules=no"] + chunk,
-                    check=False, timeout=600)
-        if proc.returncode != 0:
-            # GitHub partial clone 对部分裸 OID 批量 fetch 会返回 did not send all necessary objects；
-            # 退化用 cat-file --batch 触发 promisor 按需拉取（慢但可靠）。
-            log("批量 fetch 失败，改用懒加载缺失元数据文件")
-            cp = subprocess.run(
-                ["git", "--git-dir", str(root_repo), "cat-file", "--batch"],
-                input=("\n".join(chunk) + "\n").encode("ascii"),
-                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1800,
-            )
-            if cp.returncode != 0:
-                err2 = cp.stderr.decode("utf-8", "replace").strip().splitlines()
-                raise GitError("批量拉取元数据文件失败：" + ((err2[-1] if err2 else f"exit {cp.returncode}")[:220]))
+        proc = subprocess.run(["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+                               "--git-dir", str(root_repo), "cat-file", "--batch"],
+                              input=("\n".join(chunk) + "\n").encode("ascii"),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1800)
+        if proc.returncode:
+            raise GitError("按需拉取元数据失败")
+    if _missing_blobs(root_repo, missing):
+        raise GitError("部分元数据文件获取失败")
+
+
+
+@contextmanager
+def _blob_reader(root_repo):
+    """Read many local blobs through one Git process."""
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
+    proc = subprocess.Popen(
+        ["git", "-c", "safe.directory=*", "--git-dir", str(root_repo), "cat-file", "--batch"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+
+    def read(sha):
+        proc.stdin.write((sha + "\n").encode("ascii"))
+        proc.stdin.flush()
+        header = proc.stdout.readline().split()
+        if len(header) != 3 or header[1] != b"blob":
+            raise GitError("无法读取元数据 Git 对象")
+        size = int(header[2])
+        data = proc.stdout.read(size)
+        if len(data) != size or proc.stdout.read(1) != b"\n":
+            raise GitError("元数据 Git 对象读取不完整")
+        return data
+
+    try:
+        yield read
+    finally:
+        proc.stdin.close()
+        proc.stdout.close()
+        proc.wait(timeout=30)
 
 
 def repo_url(repo, token=""):
@@ -384,7 +417,7 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
         entries = _target_entries(root_repo, target)
         _prefetch_blobs(root_repo, [entries[rel][2] for st, rel in changes
                                     if not st.startswith("D") and rel in entries
-                                    and entries[rel][1] == "blob"], log)
+                                    and entries[rel][1] == "blob"], log, target=target)
         versions = official_root / "versions"
         versions.mkdir(parents=True, exist_ok=True)
         name = target[:16]
@@ -396,42 +429,43 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
         failed_whiteouts = 0
         files_written = 0
         try:
-            for status, rel in changes:
-                # Git 路径不允许绝对路径/越界，这里再防御一次。
-                norm = os.path.normpath(rel)
-                if norm.startswith("..") or os.path.isabs(norm):
-                    continue
-                dst = tmp / norm
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if status.startswith("D"):
-                    if dst.exists():
-                        if dst.is_dir():
+            with _blob_reader(root_repo) as read_blob:
+                for status, rel in changes:
+                    # Git 路径不允许绝对路径/越界，这里再防御一次。
+                    norm = os.path.normpath(rel)
+                    if norm.startswith("..") or os.path.isabs(norm):
+                        continue
+                    dst = tmp / norm
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if status.startswith("D"):
+                        if dst.exists():
+                            if dst.is_dir():
+                                shutil.rmtree(dst)
+                            else:
+                                dst.unlink()
+                        if not _make_whiteout(dst, log):
+                            failed_whiteouts += 1
+                        continue
+                    entry = entries.get(rel)
+                    if not entry:
+                        continue
+                    mode, typ, sha = entry
+                    if typ != "blob" or mode == "160000":
+                        continue
+                    content = read_blob(sha)
+                    if os.path.lexists(dst):
+                        if dst.is_dir() and not dst.is_symlink():
                             shutil.rmtree(dst)
                         else:
                             dst.unlink()
-                    if not _make_whiteout(dst, log):
-                        failed_whiteouts += 1
-                    continue
-                entry = entries.get(rel)
-                if not entry:
-                    continue
-                mode, typ, sha = entry
-                if typ != "blob" or mode == "160000":
-                    continue
-                content = _git(root_repo, ["cat-file", "blob", sha], timeout=300).stdout
-                if os.path.lexists(dst):
-                    if dst.is_dir() and not dst.is_symlink():
-                        shutil.rmtree(dst)
+                    if mode == "120000":
+                        os.symlink(os.fsdecode(content), dst)
                     else:
-                        dst.unlink()
-                if mode == "120000":
-                    os.symlink(os.fsdecode(content), dst)
-                else:
-                    with open(dst, "wb") as fh:
-                        fh.write(content)
-                    if mode.endswith("755"):
-                        os.chmod(dst, 0o755)
-                files_written += 1
+                        with open(dst, "wb") as fh:
+                            fh.write(content)
+                        if mode.endswith("755"):
+                            os.chmod(dst, 0o755)
+                    files_written += 1
             if final.exists() or final.is_symlink():
                 if final.is_dir() and not final.is_symlink():
                     shutil.rmtree(final)

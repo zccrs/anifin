@@ -20,6 +20,13 @@ VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
 STATE = {"running": False, "last_run": 0, "last_result": None, "log": []}
 
 
+def _byte_count(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _log(msg):
     line = f"[{time.strftime('%F %T')}] {msg}"
     STATE["log"].append(line)
@@ -1766,7 +1773,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 task.pop("retrieved", None)
                 lazy_drive.finish_transfer(task)
                 _record(dict(task, status="done", strm=dst,
-                             size_bytes=int(task.get("size") or task.get("size_bytes") or 0),
+                             size_bytes=_byte_count(task.get("size") or task.get("size_bytes")),
                              download_type="local"))
                 local_tasks.remove(task)
                 import notify
@@ -1847,7 +1854,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                      "title": tk.get("title", ""), "ep": tk.get("ep"),
                                      "work": tk.get("work"), "work_name": work.get("title", ""),
                                      "name": fid_info.get("name", ""), "strm": dst or "",
-                                     "size_bytes": int(fid_info.get("size") or 0),
+                                     "size_bytes": _byte_count(fid_info.get("size")),
                                      "download_type": "115"})
                             continue
                     pending.append(tk)          # 文件还没找到，留着下次

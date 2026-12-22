@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
-"""Replace computed season ratings with real source ratings.
+"""Fill missing season ratings from media-index without removing existing ratings.
 
-Rule (PRODUCT_REQUIREMENTS #17): ratings must come from an existing provider
-field — never an average of episode ratings.  This tool removes all computed
-`seasons[].rating` values, then fills multi-season works from media-index's
-AniList `score` (0-100 -> one decimal 10-point, source recorded).  Missing
-source ratings are left empty.
+Only unique, source-backed AniList scores are added.
 """
 from __future__ import annotations
 
@@ -54,13 +50,6 @@ def main():
     details = []
     for w in data["works"]:
         seasons = w.get("seasons") or []
-        for s in seasons:
-            if "rating" in s:
-                s.pop("rating", None)
-                removed += 1
-            s.pop("rating_source", None)
-            s.pop("rating_raw", None)
-            s.pop("rating_source_id", None)
         if len(seasons) <= 1:
             continue
         key = norm_title(strip_season(w.get("title") or ""))
@@ -70,6 +59,8 @@ def main():
             continue
         used = set()
         for s in seasons:
+            if s.get("rating") not in (None, "", 0, "0"):
+                continue
             sn = int(s.get("season") or 1)
             cands = [x for x in cands_by_season.get(sn, []) if x[0] not in used]
             # Require a unique candidate for this specific season.  If multiple,
@@ -92,7 +83,7 @@ def main():
                 raw = float(raw)
             except Exception:
                 raw = 0
-            if raw <= 0:
+            if not 0 < raw <= 100:
                 missing += 1
                 continue
             s["rating"] = f"{raw / 10:.1f}"

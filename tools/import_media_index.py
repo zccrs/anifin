@@ -86,7 +86,8 @@ def build_candidate_index(media_index: Path):
         names += b.get("search_names") or []
         for n in names:
             if n:
-                by_name[norm_title(n)].append((int(aid), d))
+                for key in {norm_title(n), norm_title(strip_season(n))} - {""}:
+                    by_name[key].append((int(aid), d))
     # dedupe candidates per name
     for k in list(by_name):
         seen = set()
@@ -115,7 +116,7 @@ def choose_candidate(work: dict, candidates: list[tuple[int, dict]], season: dic
     for aid, d in candidates:
         # reject explicit conflicting season number
         ds = season_no(" ".join(str((d.get("titles") or {}).get(k) or "") for k in ("romaji", "english", "native")))
-        if want_sn > 1 and ds not in (want_sn, 1):
+        if want_sn > 1 and ds != want_sn:
             continue
         if want_sn == 1 and ds > 1:
             continue
@@ -129,7 +130,7 @@ def choose_candidate(work: dict, candidates: list[tuple[int, dict]], season: dic
         if sy and want_year:
             if sy == want_year:
                 score += 6
-            elif abs(int(sy) - int(want_year)) <= 1:
+            elif sy.isdigit() and want_year.isdigit() and abs(int(sy) - int(want_year)) <= 1:
                 score += 2
         b = d.get("bangumi") or {}
         if b.get("name_cn") and norm_title(b["name_cn"]) == norm_title(work.get("title") or ""):
@@ -144,16 +145,15 @@ def choose_candidate(work: dict, candidates: list[tuple[int, dict]], season: dic
         return None
     scored.sort(key=lambda x: (-x[0], x[1]))
     if len(scored) > 1 and scored[0][0] == scored[1][0]:
-        # ambiguous top scores: only accept same episode count/year strong match
-        if scored[0][0] < 14:
-            return None
+        # Equal scores do not establish identity, even when both are high.
+        return None
     return scored[0]
 
 
 def find_episode_file(work_dir: Path, sn: int, ep: int):
     pat = re.compile(r"S%02dE%02d" % (sn, ep), re.I)
     for ext in (".strm", ".nfo"):
-        for p in sorted(work_dir.glob("*")):
+        for p in sorted((work_dir / ("Season %02d" % sn)).glob("*")):
             if p.suffix.lower() == ext and pat.search(p.name):
                 return p
     return None
@@ -188,12 +188,8 @@ def download_thumb(url: str, dest: Path):
         import io
         img = Image.open(io.BytesIO(data)).convert("RGB")
         img.save(dest, "WEBP", quality=80, method=4)
-    except Exception:
-        # keep original bytes as-is only if caller explicitly requested; extension
-        # mismatch is preferable to dropping the image, but callers should install Pillow.
-        tmp.write_bytes(data)
-        tmp.replace(dest)
-        return False
+    except Exception as exc:
+        raise ValueError("无法转换剧照为 WebP") from exc
     return True
 
 
@@ -247,12 +243,22 @@ def main():
         if not media_eps:
             continue
         by_num = {}
-        for i, me in enumerate(media_eps, 1):
+        ambiguous = set()
+        for me in media_eps:
+            if not isinstance(me, dict):
+                continue
             try:
-                n = int(float(me.get("number") or i))
-            except Exception:
-                n = i
+                number = float(me.get("number"))
+                if not number.is_integer() or number < 1:
+                    continue
+                n = int(number)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if n in by_num:
+                ambiguous.add(n)
             by_num[n] = me
+        for n in ambiguous:
+            by_num.pop(n, None)
         stats["matched"] += 1
         matched_works.append({"title": w["title"], "aid": aid, "score": score,
                               "eps": len(season.get("episodes") or [])})
@@ -292,6 +298,8 @@ def main():
                     stats["thumbs"] += 1
                     if args.apply:
                         dest = work_dir / rel
+                        if not args.download_thumbs and not dest.exists():
+                            continue
                         if args.download_thumbs and not dest.exists():
                             try:
                                 if download_thumb(still, dest):

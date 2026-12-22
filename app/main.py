@@ -456,6 +456,22 @@ def _sync_metadata_libraries():
                              C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT, log=log)
 
 
+def _work_metadata_root(cfg, work):
+    """Read the merged view so Git updates and user edits remain visible."""
+    rel = work.get("path") or ""
+    if not rel:
+        return ""
+    if work.get("local", True):
+        root = library._work_root(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, work)
+        if root:
+            return root
+    for base in (ML.META_ROOT, library.builtin_dir()):
+        root = os.path.join(base, rel)
+        if os.path.isdir(root):
+            return root
+    return ""
+
+
 def _after_meta_git_update(res):
     """After the official Git delta layer is mounted, refresh app/JF views."""
     try:
@@ -878,6 +894,27 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, "actors": actors, "source": "Bangumi"})
                 except Exception:
                     return self._send(200, {"ok": False, "error": "演员信息查询失败"})
+            if path == "/api/work/danmaku":
+                import danmaku
+                wid = (q.get("id") or [""])[0]
+                try:
+                    season = int((q.get("season") or [""])[0])
+                    episode = int((q.get("episode") or [""])[0])
+                    if season < 1 or episode < 1:
+                        raise ValueError()
+                except ValueError:
+                    return self._send(400, {"ok": False, "error": "季集编号无效"})
+                cfg = C.load()
+                w = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid)
+                if not w:
+                    w = library.catalog_entry(wid)
+                    if w:
+                        w = dict(w, local=False)
+                if not w:
+                    return self._send(404, {"ok": False, "error": "找不到作品"})
+                root = _work_metadata_root(cfg, w)
+                data = danmaku.read(root, wid, season, episode)
+                return self._send(200 if data else 404, {"ok": bool(data), "danmaku": data})
             if path == "/api/work":
                 wid = (q.get("id") or [""])[0]
                 cfg = C.load()
@@ -901,25 +938,14 @@ class H(BaseHTTPRequestHandler):
                     except Exception:
                         pass
                 library.attach_season_meta(w)
-                try:
-                    import json as _json
-                    _pf = None
-                    for _base in (library.builtin_dir(), cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT):
-                        _p = os.path.join(_base, "platforms.json")
-                        if os.path.isfile(_p):
-                            _pf = _p
-                            break
-                    if _pf:
-                        _pd = _json.load(open(_pf, encoding="utf-8"))
-                        _rec = _pd.get(str(w.get("id"))) or _pd.get(w.get("id")) or {}
-                        w["platforms"] = _rec.get("platforms") or []
-                except Exception:
-                    w["platforms"] = []
+                import platforms
+                w["platforms"] = platforms.for_work(w.get("id"))
                 try:
                     import download_sources as _DS
-                    root = (library._work_root(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, w)
-                            if w.get("local", True) else os.path.join(library.builtin_dir(), w.get("path") or ""))
+                    root = _work_metadata_root(cfg, w)
                     sources = _DS.episode_sources(root)
+                    import danmaku
+                    danmaku_files = danmaku.files(root)
                     for s in w.get("seasons") or []:
                         if "episodes" in s:
                             episodes = s["episodes"]
@@ -928,9 +954,11 @@ class H(BaseHTTPRequestHandler):
                         for i, e in enumerate(episodes):
                             if isinstance(e, dict):
                                 e.update(sources.get((s.get("season"), e.get("ep")), {}))
+                                e["has_danmaku"] = (s.get("season"), e.get("ep")) in danmaku_files
                             elif isinstance(e, list) and len(e) >= 2:
                                 episodes[i] = dict({"ep": e[0], "name": e[1]},
                                                    **sources.get((s.get("season"), e[0]), {}))
+                                episodes[i]["has_danmaku"] = (s.get("season"), e[0]) in danmaku_files
                 except (OSError, ValueError, TypeError):
                     pass
                 # 中文简介覆盖表（离线翻译结果 data/plot_zh.json.gz）
@@ -1042,48 +1070,23 @@ class H(BaseHTTPRequestHandler):
                 # 下载记录按真实下载任务展示，不因作品被隐藏/去重而丢记录
                 hist = list(cfg.get("history") or [])
                 hist.reverse()
-                dedup = []
-                seen_done = set()
-                for h in hist:
-                    if isinstance(h, dict) and str(h.get("status") or "") == "done":
-                        k = (str(h.get("work") or ""), str(h.get("season") or ""), str(h.get("ep") or ""))
-                        if k in seen_done:
-                            continue
-                        seen_done.add(k)
-                    dedup.append(h)
-                hist = dedup
+                import download_history
+                hist, tasks_view = download_history.completed_view(hist, cfg.get("tasks") or [])
                 # 老记录补下载类型：从真实 .strm 指向的 /v/<provider>/ 推断
-                done_keys = set()
-                done_hashes = set()
-                for h in hist:
-                    if not isinstance(h, dict) or str(h.get("status") or "") != "done":
-                        continue
-                    done_keys.add((str(h.get("work") or ""), str(h.get("season") or "1"), str(h.get("ep") or "")))
-                    if h.get("hash"):
-                        done_hashes.add(str(h.get("hash")))
-                    if h.get("download_type"):
+                for h in hist[:200]:
+                    if not isinstance(h, dict) or h.get("status") != "done" or h.get("download_type"):
                         continue
                     sp = str(h.get("strm") or "")
                     try:
                         if sp and os.path.isfile(sp):
-                            url = open(sp, encoding="utf-8").read(2048).strip()
-                            if "/v/quark/" in url:
-                                h["download_type"] = "quark"
-                            elif "/v/115/" in url:
-                                h["download_type"] = "115"
-                            elif "/v/local/" in url:
-                                h["download_type"] = "local"
-                    except OSError:
+                            with open(sp, encoding="utf-8") as f:
+                                url = f.read(2048).strip()
+                            for provider in ("quark", "115", "local"):
+                                if "/v/" + provider + "/" in url:
+                                    h["download_type"] = provider
+                                    break
+                    except (OSError, UnicodeError):
                         pass
-                # 已经成功并写入历史的任务不再留在“下载队列”顶部
-                def _stale_done(t):
-                    if not isinstance(t, dict):
-                        return False
-                    k = (str(t.get("work") or ""), str(t.get("season") or "1"), str(t.get("ep") or ""))
-                    if k in done_keys:
-                        return True
-                    return bool(t.get("hash") and str(t.get("hash")) in done_hashes)
-                tasks_view = [t for t in (cfg.get("tasks") or []) if not _stale_done(t)]
                 return self._send(200, {"ok": True, "tasks": tasks_view,
                                         "history": hist[:200],
                                         "engine": {"running": engine.STATE["running"],
@@ -2177,6 +2180,7 @@ class H(BaseHTTPRequestHandler):
                 wid = str(body.get("id") or "")
                 f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != wid]
                 C.patch({"follow": f})
+                follow_ops.cancel_favorite_transfer(wid)
                 unfav = {"ok": True, "removed": 0}
                 if wid:
                     try:

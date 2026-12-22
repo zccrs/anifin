@@ -91,7 +91,10 @@ def add_quarter(meta_dir, year, season, log=print, progress=None, check=None):
     qdir = os.path.join(ML.LOCAL_ROOT, META_CAT, qname)
     view_dir = os.path.join(META_ROOT, META_CAT, qname)
     builtin = os.path.join(ML.BUILTIN_ROOT, META_CAT, qname)
-    if not os.path.lexists(view_dir) and os.path.isdir(builtin):
+    if not os.path.lexists(view_dir) and os.path.ismount(META_ROOT):
+        if ML.restore_quarter_whiteout(qname):
+            log(f"已恢复季度 {qname}，继续使用当前元数据层")
+    elif not os.path.lexists(view_dir) and os.path.isdir(builtin):
         parent = os.path.dirname(qdir)
         os.makedirs(parent, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix=".restore-", dir=parent)

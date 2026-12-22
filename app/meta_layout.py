@@ -79,6 +79,44 @@ def request_view_reload(wait=False, timeout=15, log=None):
     return False
 
 
+
+def restore_quarter_whiteout(name, timeout=30):
+    """Ask the mount supervisor to remove a deleted quarter's whiteout."""
+    import json
+    import stat
+    import re
+    import uuid
+    if not re.fullmatch(r"\d{4}年-(冬季番|春季番|夏季番|秋季番)", name or ""):
+        raise ValueError("季度目录名不合法")
+    path = os.path.join(USER_LAYER_ROOT, "动漫", name)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not (stat.S_ISCHR(info.st_mode) and os.major(info.st_rdev) == 0
+            and os.minor(info.st_rdev) == 0):
+        return False
+    parent = os.path.dirname(RELOAD_FILE)
+    token = os.path.join(parent, "restore-" + uuid.uuid4().hex)
+    req, result = token + ".request", token + ".result"
+    temp = token + ".tmp"
+    with open(temp, "w", encoding="utf-8") as f:
+        json.dump({"quarter": name}, f)
+    os.replace(temp, req)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with open(result, encoding="utf-8") as f:
+                response = json.load(f)
+            os.unlink(result)
+            if not response.get("ok"):
+                raise RuntimeError(response.get("error") or "恢复季度失败")
+            return True
+        except FileNotFoundError:
+            time.sleep(0.3)
+    raise RuntimeError("等待季度恢复超时，请稍后检查目录")
+
+
 def _log_default(msg):
     print(f"[meta_layout] {msg}", flush=True)
 
