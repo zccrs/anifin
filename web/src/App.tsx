@@ -513,6 +513,8 @@ export default function App() {
   const [addYear, setAddYear] = useState<string | null>(String(new Date().getFullYear()))
   const [addSeason, setAddSeason] = useState<string | null>('冬季番')
   const [qr, setQr] = useState<Any>(null)
+  const [detailMenuOpen, setDetailMenuOpen] = useState(false)
+  const [srcOpen, setSrcOpen] = useState(false)
 
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
@@ -532,6 +534,7 @@ export default function App() {
   const tabRefs = useRef<Any>({})
   const [navHL, setNavHL] = useState<Any>({ x: 0, y: 0, w: 0, h: 0, ready: false })
   const bannerTimer = useRef<Any>(null)
+  useEffect(() => { setDetailMenuOpen(false); setSrcOpen(false) }, [cur && cur.id, detailSeason])
   useEffect(() => {
     const h = (e: Any) => {
       const t = e && e.detail && e.detail.text
@@ -1496,25 +1499,48 @@ export default function App() {
                 <CorrectionTarget className="mt-3 md:hidden" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
                   <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
-                  {follow.some(f => String(f.id) === String(cur.id)) && (() => {
-                    const allEps = ((cur.seasons || []) as Any[]).flatMap((s: Any) => ((s.episodes || s.eps || []) as Any[]))
-                    const missingAll = allEps.length ? allEps.some((e: Any) => e && !e.file) : true
-                    return missingAll ? <Btn onClick={() => addHistory(cur)}>补全所有视频</Btn> : null
-                  })()}
-                  {(() => {
-                    const dsn = Number(detailSn || 1)
-                    const so = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn) || detailSeasonObj || null
-                    const eps = so ? ((so.episodes || so.eps || []) as Any[]) : []
-                    const missing = eps.length ? eps.some((e: Any) => e && !e.file) : true
-                    return so && missing && cur.library !== '电影' ? <Btn onClick={() => downloadSeason(cur.id, dsn)}>检查更新</Btn> : null
-                  })()}
-                  {follow.some(f => String(f.id) === String(cur.id)) &&
-                    <Btn onClick={scanSegments}>扫描片头片尾</Btn>}
-                  <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>纠错</Btn>
-                  <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'pr' })}>贡献元数据</Btn>
-                  <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  {!follow.some(f => String(f.id) === String(cur.id)) && (
+                    <Btn material="tinted" className="bg-[var(--accent)] text-white" onClick={() => openChannel(cur)}>开始追番</Btn>
+                  )}
+                  <div className="relative">
+                    <Btn onClick={() => setDetailMenuOpen((v) => !v)} aria-expanded={detailMenuOpen}>功能 ▾</Btn>
+                    {detailMenuOpen && (
+                      <>
+                        <div className="fixed inset-0 z-40" onClick={() => setDetailMenuOpen(false)} />
+                        <div className="absolute left-0 top-full z-50 mt-1 max-h-[70vh] w-60 overflow-y-auto rounded-2xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1.5 text-sm shadow-[0_12px_32px_rgba(0,0,0,.22)]">
+                          {(() => {
+                            const isFollowed = follow.some(f => String(f.id) === String(cur.id))
+                            const allEps = ((cur.seasons || []) as Any[]).flatMap((x: Any) => ((x.episodes || x.eps || []) as Any[]))
+                            const missingAll = allEps.length ? allEps.some((e: Any) => e && !e.file) : true
+                            const dsn0 = Number(detailSn || 1)
+                            const so0 = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn0) || detailSeasonObj || null
+                            const eps0 = so0 ? ((so0.episodes || so0.eps || []) as Any[]) : []
+                            const missingSeason = eps0.length ? eps0.some((e: Any) => e && !e.file) : true
+                            const act = (fn: () => void) => () => { setDetailMenuOpen(false); fn() }
+                            const itemCls = 'block w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-current/[0.06]'
+                            return <>
+                              {isFollowed && missingAll && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有视频</button>}
+                              {so0 && missingSeason && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查本季更新</button>}
+                              {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
+                              <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' }))}>纠错</button>
+                              <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'pr' }))}>贡献元数据</button>
+                              <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
+                              {isFollowed && (
+                                <div className="my-1 border-t border-current/10" />
+                              )}
+                              {isFollowed && <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>}
+                              {isFollowed && <button className={itemCls} disabled={bfBusy || bfRunning} onClick={act(scanBackfill)}>{bfBusy ? '处理中…' : '扫描缺失历史季度'}</button>}
+                              {isFollowed && <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '一键补全历史季度'}</button>}
+                              {isFollowed && bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成历史季度</button>}
+                              {isFollowed && bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
+                              {isFollowed && bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}</div>}
+                            </>
+                          })()}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
                 {(() => {
                   const fl = follow.find((x) => String(x.id) === String(cur.id))
@@ -1540,97 +1566,87 @@ export default function App() {
                 {!(cur.actors || []).length &&
                   <div className="mt-3 text-xs opacity-70">暂无匹配的演员信息</div>}
               </Panel>
-              {follow.some(f => String(f.id) === String(cur.id)) && (
-            <Panel className="p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="text-sm font-semibold">历史季度元数据补全</div>
-                <span className="text-[11px] text-[color:var(--text-3)]">只写入用户层（不改内建/官方/本地层）</span>
-              </div>
-              <div className="mt-1 text-xs leading-5 text-[color:var(--text-3)]">扫描追番/收藏作品缺失的旧季度元数据（nfo/剧照），按本地层 → catalog → TMDB 顺序补齐到用户可写层。</div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Btn size="sm" className="!h-9 !px-3 !text-xs" disabled={bfBusy || bfRunning} onClick={scanBackfill}>{bfBusy ? '处理中…' : '扫描缺失'}</Btn>
-                <Btn size="sm" material="tinted" className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" disabled={bfBusy || bfRunning} onClick={startBackfill}>{bfRunning ? '补全中…' : '一键补全历史季度'}</Btn>
-                {bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && (
-                  <Btn size="sm" className="!h-9 !px-3 !text-xs" disabled={bfBusy} onClick={retryBackfill}>重试未完成项</Btn>
-                )}
-              </div>
-              {bfMissing && (
-                <div className="mt-2 text-xs leading-6">
-                  <div>{bfMissing.total ? ('缺失 ' + bfMissing.total + ' 季（' + (bfMissing.works_with_missing || 0) + ' 部作品）') : '没有缺失的历史季度元数据'}</div>
-                  {bfMissing.total > 0 && (
-                    <div className="mt-1 max-h-40 overflow-auto rounded-lg border border-current/10 p-2 text-[color:var(--text-3)]">
-                      {(bfMissing.missing || []).slice(0, 20).map((x: Any, i: number) => (
-                        <div key={String(x.key || i)} className="truncate">{x.title} · S{String(x.season || 0).padStart(2, '0')}{x.quarters ? ' · ' + x.quarters : ''}</div>
-                      ))}
-                      {(bfMissing.missing || []).length > 20 && <div>… 共 {(bfMissing.missing || []).length} 季</div>}
-                    </div>
-                  )}
-                </div>
-              )}
-              {bfJob && (
-                <div className="mt-3 border-t border-current/10 pt-2 text-xs leading-6">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>
-                      {bfRunning ? ('运行中 ' + (bfJob.done || 0) + '/' + (bfJob.total || 0)) : (bfJob.status === 'failed' ? '失败' : bfJob.status === 'partial' ? '部分完成' : bfJob.status === 'done' ? '完成' : (bfJob.status || '空闲'))}
-                      {' · 补齐 ' + (bfJob.filled || 0) + ' · 跳过 ' + (bfJob.skipped || 0) + ' · 无法补全 ' + (bfJob.unfillable || 0) + ' · 失败 ' + (bfJob.failed || 0)}
-                    </span>
-                  </div>
-                  <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10">
-                    <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: Math.min(100, Number(bfJob.percent || 0)) + '%' }} />
-                  </div>
-                  {bfRunning && bfJob.current && <div className="truncate text-[color:var(--text-3)]">当前：{bfJob.current}</div>}
-                  {bfJob.error && <div className="text-amber-500">{bfJob.error}</div>}
-                  {bfLast && <div className="text-[color:var(--text-3)]">最近更新：{new Date(Number(bfJob.ended) * 1000).toLocaleString()}</div>}
-                  {(bfJob.items || []).length > 0 && (
-                    <div className="mt-1">
-                      <button type="button" aria-expanded={bfShowItems} className="text-[11px] text-[color:var(--text-3)]" onClick={() => setBfShowItems((v) => !v)}>
-                        {bfShowItems ? '收起明细 ▴' : ('展开明细 · ' + (bfJob.items || []).length + ' 季 ▾')}
-                      </button>
-                      {bfShowItems && (
-                        <div className="mt-1 max-h-56 overflow-auto rounded-lg border border-current/10 p-2 text-[color:var(--text-3)]">
-                          {(bfJob.items || []).map((it: Any, i: number) => (
-                            <div key={String(it.key || i)} className="truncate">
-                              {it.title} · S{String(it.season || 0).padStart(2, '0')} · {it.status === 'filled' ? '已补齐' : it.status === 'skipped' ? '跳过' : it.status === 'unfillable' ? '无法补全' : it.status === 'failed' ? '失败' : it.status === 'pending' ? '待处理' : it.status}
-                              {it.note ? ' · ' + it.note : ''}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </Panel>
-              )}
+
               {(cur.platforms || []).length > 0 && (
-                <Panel className="p-4">
-                  <div className="mb-2 text-sm font-semibold">正版观看平台</div>
-                  <div className="flex flex-wrap gap-2">
-                    {(cur.platforms || []).map((p: Any, i: number) => (
-                      <a key={i} href={p.url} target="_blank" rel="noreferrer"
-                         className="inline-flex items-center gap-1 rounded-full bg-current/10 px-3 py-1 text-xs hover:bg-current/15">
-                        {p.name || p.site}{(p.regions || []).length ? <span className="opacity-60"> · {(p.regions || []).map((r: any) => r === 'TW' ? '🇨🇳TW' : r === 'HK' ? '🇨🇳HK' : r === 'CN' ? '🇨🇳CN' : r === 'MO' ? '🇨🇳MO' : r).join('/')}</span> : null}
-                      </a>
-                    ))}
-                  </div>
-                  <div className="mt-2 text-[10px] text-[color:var(--text-3)]">平台链接来源：bangumi-data（CC BY 4.0）</div>
+                <Panel className="p-0">
+                  <details>
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-semibold [&::-webkit-details-marker]:hidden">
+                      <span>正版观看平台</span>
+                      <span className="text-xs font-normal text-[color:var(--text-3)]">{(cur.platforms || []).length} 个 ▾</span>
+                    </summary>
+                    <div className="border-t border-current/10 px-4 pb-4 pt-3">
+                      <div className="flex flex-wrap gap-2">
+                        {(cur.platforms || []).map((p: Any, i: number) => (
+                          <a key={i} href={p.url} target="_blank" rel="noreferrer"
+                             className="inline-flex items-center gap-1 rounded-full bg-current/10 px-3 py-1 text-xs hover:bg-current/15">
+                            {p.name || p.site}{(p.regions || []).length ? <span className="opacity-60"> · {(p.regions || []).map((r: any) => r === 'TW' ? '🇨🇳TW' : r === 'HK' ? '🇨🇳HK' : r === 'CN' ? '🇨🇳CN' : r === 'MO' ? '🇨🇳MO' : r).join('/')}</span> : null}
+                          </a>
+                        ))}
+                      </div>
+                      <div className="mt-2 text-[10px] text-[color:var(--text-3)]">平台链接来源：bangumi-data（CC BY 4.0）</div>
+                    </div>
+                  </details>
                 </Panel>
               )}
               {(() => {
-                const counts: Record<string, number> = {}
-                for (const s of cur.seasons || []) for (const e of s.episodes || s.eps || []) {
-                  for (const src of e.sources || []) {
-                    const group = (src.quality && src.quality.group) || src.group || ''
-                    const label = (src.source || '未知来源') + (group ? ' · ' + group : '')
-                    counts[label] = (counts[label] || 0) + 1
-                  }
+                const dsn0 = Number(detailSn || 1)
+                const so0 = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn0) || detailSeasonObj || null
+                const eps0 = so0 ? ((so0.episodes || so0.eps || []) as Any[]).map((x: Any) => Array.isArray(x) ? ({ ep: x[0], name: x[1] }) : x) : []
+                const rowMap: Record<string, any> = {}
+                for (const e of eps0) for (const src of (e.sources || [])) {
+                  const group = (src.quality && src.quality.group) || src.group || ''
+                  const sourceName = src.source || '未知来源'
+                  const key = sourceName + '|' + group
+                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, count: 0 }
+                  rowMap[key].count += 1
+                }
+                const rows = Object.values(rowMap).sort((a: any, b: any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
+                const fl = follow.find((x: Any) => String(x.id) === String(cur.id))
+                let currentGroup = fl ? ((fl.source_groups && fl.source_groups[String(dsn0)]) || fl.source_group || '') : ''
+                if (!currentGroup) {
+                  const hdone = (dl && dl.history || []).filter((h: Any) => String(h.work || '') === String(cur.id) && String(h.status) === 'done' && h.title)
+                  const t = hdone.length ? String(hdone[hdone.length - 1].title || '') : ''
+                  const m = t.match(/^[\[【]([^\]】]+)[\]】]/)
+                  if (m) currentGroup = m[1]
+                }
+                const currentRow = currentGroup ? rows.find((r: any) => r.group === currentGroup) : null
+                const currentLabel = currentRow ? (currentRow.source + (currentRow.group ? ' · ' + currentRow.group : ''))
+                  : (currentGroup ? ('当前来源：' + currentGroup) : '暂无当前来源')
+                const vp = ((eps0.find((e: Any) => e && e.video_path) || {}) as Any).video_path || ''
+                const vdir = vp ? String(vp).replace(/\/[^\/]+$/, '') : ''
+                const downloadSource = async (source: string, group: string) => {
+                  try {
+                    const r = await post('/api/work/download_source', { id: cur.id, season: dsn0, source, group })
+                    showBanner(r.ok ? ('已加入下载：' + source + (group ? ' · ' + group : '') + (r.added ? ('（' + r.added + ' 集）') : '')) : ('下载失败：' + (r.error || '')))
+                    if (r.ok) setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200)
+                  } catch (e) { showBanner('下载触发失败') }
                 }
                 return <CorrectionTarget label="视频来源" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source' }, communityMode: 'issue' })}>
                 <Panel className="p-4">
-                  <div className="mb-2 text-sm font-semibold">视频来源</div>
-                  {Object.keys(counts).length ? <div className="flex flex-wrap gap-2">
-                    {Object.entries(counts).map(([name, count]) => <span key={name} className="rounded-full bg-current/10 px-3 py-1 text-xs">{name} · {count} 个候选</span>)}
-                  </div> : <div className="text-xs opacity-70">暂无来源记录</div>}
+                  <button type="button" aria-expanded={srcOpen} className="flex w-full items-center gap-2 text-left" onClick={() => setSrcOpen((v) => !v)}>
+                    <span className="shrink-0 text-sm font-semibold">视频来源</span>
+                    <span className="min-w-0 flex-1 truncate text-right text-xs text-[color:var(--text-3)]">{currentLabel}</span>
+                    <span className="shrink-0 text-xs text-[color:var(--text-3)]">{srcOpen ? '▴' : '▾'}</span>
+                  </button>
+                  {srcOpen && (
+                    <div className="mt-3 flex flex-col gap-1.5">
+                      {rows.length ? rows.map((row: any) => {
+                        const active = currentRow ? row.key === currentRow.key : (!!currentGroup && row.group === currentGroup)
+                        return <div key={row.key} className={'flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ' + (active ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-transparent bg-current/[0.04]')}>
+                          <span className="min-w-0 flex-1 truncate">
+                            {row.source}{row.group ? ' · ' + row.group : ''}
+                            <span className="ml-1 opacity-60">{row.count} 个候选</span>
+                            {active && <span className="ml-2 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] text-white">当前来源</span>}
+                          </span>
+                          <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
+                        </div>
+                      }) : <div className="text-xs opacity-70">暂无来源记录</div>}
+                      {vdir && <div className="mt-1 rounded-xl bg-current/[0.04] px-3 py-2 text-[11px] leading-5">
+                        <div className="font-semibold">视频文件存放位置</div>
+                        <div className="break-all text-[color:var(--text-3)]">{vdir}</div>
+                      </div>}
+                    </div>
+                  )}
                 </Panel>
                 </CorrectionTarget>
               })()}
@@ -1666,7 +1682,6 @@ export default function App() {
                                 <span className="shrink-0 text-[13px] font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
                                 <span className="min-w-0 flex-1 whitespace-normal break-words text-[15px] font-semibold leading-snug">{e.name || ''}</span>
                               </span>
-                              {e.video_path && <span className="break-all rounded-lg bg-current/[0.06] px-2 py-1 text-[11px] leading-4 text-[color:var(--text-2)]" title={e.video_path}>视频路径：{e.video_path}</span>}
                               <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
                               {(e.aired || segs.length > 0) && (
                                 <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-[color:var(--text-3)]">

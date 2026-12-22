@@ -2571,6 +2571,24 @@ class H(BaseHTTPRequestHandler):
 
                 threading.Thread(target=_bbg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
+            if path == "/api/work/download_source":
+                cfg = C.load()
+                wid = str(body.get("id") or "")
+                try:
+                    season = int(body.get("season") or 1)
+                except (TypeError, ValueError):
+                    season = 1
+                r = engine.download_source_season(
+                    cfg, wid, season=season,
+                    source=str(body.get("source") or ""), group=str(body.get("group") or ""), log=log)
+                if r.get("ok"):
+                    def _bg():
+                        try:
+                            engine.run_and_save(log=log, force=True, only_work=wid, only_season=season)
+                        except Exception as exc:
+                            log(f"来源下载触发引擎失败：{str(exc)[:120]}")
+                    threading.Thread(target=_bg, daemon=True).start()
+                return self._send(200, r)
             if path == "/api/meta/refresh_work":
                 wid = str(body.get("id") or "")
                 cfg = C.load()

@@ -1363,7 +1363,7 @@ def add_video_download(cfg, args, log=_log):
                     found = w; break
     except Exception:
         pass
-    if cfg.get("video_target") or cfg.get("video_fallback_target"):
+    if (cfg.get("video_target") or cfg.get("video_fallback_target")) and not bool((args or {}).get("allow_multi_version")):
         layout_work = found or VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
         try:
             if video_store.has_video(cfg, layout_work, season, episode):
@@ -1441,6 +1441,75 @@ def add_video_download(cfg, args, log=_log):
     return {"ok": True, "task": tk, "work": wid, "rel": rel, "library": lib, "infohash": ih}
 
 
+
+def download_source_season(cfg, wid, season=1, source="", group="", log=_log):
+    """按指定来源/字幕组把一季可用集加入下载队列（允许与现有版本并存）。"""
+    import config as C
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    try:
+        season = int(season)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "无效的季号"}
+    work = library.get(meta_dir, str(wid)) or library.catalog_entry(str(wid))
+    if not work:
+        return {"ok": False, "error": "找不到作品"}
+    title = work.get("title") or ""
+    lib = work.get("library") or "动漫"
+    rel = work.get("path") or ""
+    if not rel:
+        return {"ok": False, "error": "作品缺少元数据路径"}
+    if lib != "电影":
+        user_abs = os.path.join(meta_dir, rel)
+        if not os.path.isdir(user_abs):
+            import follow_ops
+            r = follow_ops.copy_meta_to_user(meta_dir, str(wid), title=title)
+            if not r.get("ok"):
+                return {"ok": False, "error": r.get("error") or "复制元数据失败"}
+    side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel)
+    items = _items_from_sidecars(side_all, season_filter=season)
+    if not items:
+        fchs = next((f.get("channels") for f in (cfg.get("follow") or [])
+                     if str(f.get("id")) == str(wid)), None) or []
+        items = collect_sources(cfg, title, fchs, log=log) or []
+        for it in items:
+            it.setdefault("season", season)
+    items = _normalize_season_items(items, work, season)
+    pool = [it for it in items
+            if (not source or str(it.get("source") or "") == str(source))
+            and (not group or _item_group(it) == str(group))]
+    by_ep = {}
+    for it in pool:
+        ep = _item_episode(it)
+        ih = _resolve_infohash(it)
+        if not ep or not ih:
+            continue
+        sc = _item_score(it)
+        tag = str(it.get("title") or it.get("release_title") or "")
+        if ep not in by_ep or sc > by_ep[ep][0]:
+            by_ep[ep] = (sc, ih, tag)
+    if not by_ep:
+        return {"ok": False, "error": "该来源没有可用片源"}
+    added = []
+    errors = []
+    for ep in sorted(by_ep):
+        _sc, ih, tag = by_ep[ep]
+        args = {"title": title, "url": _magnet(ih, tag or title), "library": lib,
+                "year": str(work.get("year") or ""), "tmdb": str(work.get("tmdb") or ""),
+                "season": season, "episode": ep, "work_id": str(wid), "rel": rel,
+                "allow_multi_version": True}
+        r = add_video_download(cfg, args, log=log)
+        if r.get("ok"):
+            added.append(ep)
+        else:
+            errors.append(f"E{ep}:{r.get('error') or '失败'}")
+    if added:
+        try:
+            C.save(cfg)
+        except Exception:
+            pass
+    return {"ok": bool(added), "added": len(added), "episodes": added,
+            "errors": errors[:5], "source": source, "group": group,
+            "error": "" if added else "未能加入任何集"}
 
 def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log, trial=True):
     """Queue one episode for a single-episode playback trial without following the series."""
