@@ -47,12 +47,14 @@ class DriveTest(unittest.TestCase):
             r = engine.add_video_download(cfg, {"title":"Demo","url":"https://example.org/sample.mp4"})
             self.assertTrue(r["ok"])
             (self.home / "下载/sample.mp4").write_bytes(b"test")
-            (self.home / "电影/sample.mp4").write_bytes(b"keep")
+            dest = self.home / "电影/电影/Demo/Demo.mp4"
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes(b"keep")
             self.assertEqual(engine.run(cfg)["done"], 0)
-            self.assertEqual((self.home / "电影/sample.mp4").read_bytes(), b"keep")
-            (self.home / "电影/sample.mp4").unlink()
+            self.assertEqual(dest.read_bytes(), b"keep")
+            dest.unlink()
             self.assertEqual(engine.run(cfg)["done"], 1)
-            self.assertEqual((self.home / "电影/sample.mp4").read_bytes(), b"test")
+            self.assertEqual(dest.read_bytes(), b"test")
             self.assertIn("/v/local/", Path(cfg["history"][0]["strm"]).read_text())
             self.assertFalse(cfg["tasks"])
             self.assertFalse((self.home / "下载/sample.mp4").exists())
@@ -62,6 +64,7 @@ class DriveTest(unittest.TestCase):
             src = self.home / "下载/task.mp4"
             src.write_bytes(b"test")
             task = dict(destination=dict(uid="alice", source="/下载", path=dest), downloader_id="id",
+                        layout={"title": "Demo", "library": "电影"},
                         submitted_ns=src.stat().st_ctime_ns + 100000)
             with patch.object(drive, "call", return_value=dict(id="id",status="completed",files=["task.mp4"])):
                 drive.completed(task)

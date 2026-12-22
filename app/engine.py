@@ -707,10 +707,6 @@ def _find_file_fid(cookies, dir_cid, name_hint, depth=0):
         if it.get("fid") and n.lower().endswith(VIDEO_EXT):
             if key and re.sub(r"\W+", "", n.lower())[:24] == key:
                 return {"fid": str(it["fid"]), "name": n, "size": it.get("s")}
-    for it in items:
-        n = it.get("n") or ""
-        if it.get("fid") and n.lower().endswith(VIDEO_EXT):
-            return {"fid": str(it["fid"]), "name": n, "size": it.get("s")}
     if depth < 2:
         for it in items:
             if it.get("cid") and not it.get("fid"):
@@ -720,7 +716,7 @@ def _find_file_fid(cookies, dir_cid, name_hint, depth=0):
     return None
 
 
-def locate_downloaded(cookies, task):
+def locate_downloaded(cookies, task, expected=None):
     """离线任务完成后定位到实际视频文件：优先用 task.file_id 列子目录"""
     tid = str(task.get("file_id") or task.get("delete_file_id") or "")
     if tid:
@@ -731,8 +727,17 @@ def locate_downloaded(cookies, task):
                 break
             vids = [it for it in items if it.get("fid") and str(it.get("n", "")).lower().endswith(VIDEO_EXT)]
             if vids:
-                v = max(vids, key=lambda x: int(x.get("s") or 0))
-                return {"fid": str(v["fid"]), "name": v.get("n") or ""}
+                import placeholder
+                ep = (expected or {}).get("ep")
+                season = (expected or {}).get("season") or 1
+                matches = [v for v in vids if ep is not None and
+                           placeholder.episode_from_name(v.get("n"), season) == int(ep)]
+                movie = (expected or {}).get("library") == "电影"
+                if len(matches) == 1 or ((ep is None or movie) and len(vids) == 1):
+                    v = matches[0] if matches else vids[0]
+                    return {"fid": str(v["fid"]), "pc": str(v.get("pc") or ""), "name": v.get("n") or "",
+                            "size": v.get("s")}
+                return None
             subs = [it for it in items if it.get("cid") and not it.get("fid")]
             if not subs:
                 break
@@ -1233,6 +1238,8 @@ def _submit_video_fallback(cfg, task, log=_log):
         return ""
     for key in ("cloud_destination", "cloud_hash", "downloader_id", "destination",
                 "submitted_ns", "status", "progress", "progress_text", "retrieved", "_transfers",
+                "_staged_items", "_legacy_staged", "_normalizing", "_115_check_at",
+                "_115_ready_since", "_quark_check_at", "_quark_ready_since",
                 "error", "fallback_error"):
         task.pop(key, None)
     task.update(local)
@@ -1409,8 +1416,9 @@ def add_video_download(cfg, args, log=_log):
           "ep": episode if lib != "电影" else 1, "season": season, "kind": kind,
           "generic": True, "added": int(time.time()), "source_url": url,
           "trial": bool(args.get("trial"))}
-    if local and not local.get("cloud_destination") and (cfg.get("video_dir") or cfg.get("video_fallback_dir")):
-        tk["layout"] = VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
+    tk["layout"] = {k: (found or VL.work_for(title, lib, year,
+                       str((args or {}).get("tmdb") or ""))).get(k)
+                    for k in ("title", "year", "tmdb", "library")}
     tk.update(local)
     if not ih:
         tk["match_name"] = name
@@ -1659,7 +1667,23 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     if work:
                         work["library"] = task.get("library", "")
                 if items and work:
-                    items = video_store.organize_115_items(cfg, task, work, items, log=log)
+                    provider = (task["cloud_destination"].get("type") or
+                                video_store.mount_type(cfg, task["cloud_destination"]["mount_id"]) or "115")
+                    if provider == "115" and not video_store.ensure_115_ready(
+                            task, video_store.cookies(cfg, task["cloud_destination"]["mount_id"]),
+                            [str(x.get("pc") or x["fid"]) for x in items]):
+                        cloud_pending.append(task)
+                        continue
+                    if provider == "quark" and not video_store.ensure_quark_ready(
+                            task, cfg, task["cloud_destination"]["mount_id"],
+                            [str(x["fid"]) for x in items]):
+                        cloud_pending.append(task)
+                        continue
+                    import cloud_layout
+                    # Keep the original IDs across retries after a partial move.
+                    task["_staged_items"] = items
+                    task["progress_text"] = "正在整理视频目录和文件名"
+                    items = cloud_layout.normalize_cloud(cfg, task, work, items, provider)
                     dest = task["cloud_destination"]
                     mid = dest["mount_id"]
                     provider = dest.get("type") or video_store.mount_type(cfg, mid) or "115"
@@ -1671,9 +1695,11 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                             size_bytes += int(item.get("s") or item.get("size") or 0)
                         except (TypeError, ValueError):
                             pass
-                        dst = _write_strm(cfg, work, task["title"], fid, fname, provider, task.get("season"))
+                        dst = _write_strm(cfg, work, task["title"], fid, fname, provider,
+                                          item["season"], item["ep"])
                         if not dst:
                             raise ValueError("无法生成播放地址")
+                    task.pop("_staged_items", None)
                     result["done"] += 1
                     _record(dict(task, status="done", strm=dst, size_bytes=size_bytes,
                                  download_type=("quark" if provider == "quark" else "115")))
@@ -1700,6 +1726,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 continue
             except Exception as exc:
                 task["error"] = str(exc)[:120]
+                if task.get("_staged_items"):
+                    task["progress_text"] = "视频整理失败，等待重试"
             cloud_pending.append(task)
         direct_tasks = [t for t in tasks if t.get("bili")]
         tasks = [t for t in tasks if not t.get("bili")]
@@ -1708,7 +1736,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
             jid = tk.get("bili_job") or ""
             dest = tk.get("bili_dest") or ""
             kind = tk.get("bili_kind") or "local"
-            st = vbili.job_state(jid, dest if kind == "local" else "")
+            st = vbili.job_state(jid)
             if st.get("state") == "running":
                 tk["progress"] = int(st.get("progress") or 0)
                 tk["progress_text"] = "B站直下 %d%%" % tk["progress"]
@@ -1729,7 +1757,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     direct_pending.append(tk)
                     continue
                 tk["bili_error"] = "B站直下任务丢失"
-            if st.get("state") == "done" or (kind == "local" and os.path.isfile(dest) and os.path.getsize(dest) > 0):
+            if st.get("state") == "done":
                 try:
                     work = library.get(meta_dir, tk.get("work"))
                     if not work and tk.get("rel"):
@@ -1743,13 +1771,36 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         if not fid:
                             raise ValueError("B站上传后未返回文件 id")
                         fname = tk.get("bili_filename") or os.path.basename(dest)
-                        dst = _write_strm(cfg, work, tk.get("title", ""), fid, fname, "115", tk.get("season"))
+                        try:
+                            import cloud_layout
+                            target = {"mount_id": tk["bili_mount_id"], "cid": tk["bili_cid"]}
+                            adapter = cloud_layout.CloudLayout(cfg, target, "115")
+                            item = cloud_layout.normalize(adapter, target["cid"], work, tk,
+                                                          [{"fid": fid, "n": fname}])[0]
+                            if not video_store.ensure_115_ready(tk, adapter.cookie, [fid]):
+                                direct_pending.append(tk)
+                                continue
+                            fname = item["n"]
+                        except Exception as exc:
+                            tk["error"] = str(exc)[:120]
+                            tk["progress_text"] = "视频整理失败，等待重试"
+                            direct_pending.append(tk)
+                            continue
+                        dst = _write_strm(cfg, work, tk.get("title", ""),
+                                          target["mount_id"] + "~" + fid, fname, "115",
+                                          tk.get("season"), tk.get("ep"))
                     else:
                         import secrets
+                        if not dest or not os.path.isfile(dest) or not os.path.getsize(dest):
+                            raise ValueError("B站视频尚未保存完成")
+                        actual = lazy_drive.resolve(tk["bili_uid"], tk["bili_dest_rel"], False)
+                        if not os.path.samefile(dest, actual):
+                            raise ValueError("B站视频不在标准目录")
                         key = secrets.token_hex(24)
                         lazy_drive.save_private(key, [tk["bili_uid"], tk["bili_dest_rel"]])
                         fname = os.path.basename(tk["bili_dest_rel"])
-                        dst = _write_strm(cfg, work, tk.get("title", ""), key, fname, "local", tk.get("season"))
+                        dst = _write_strm(cfg, work, tk.get("title", ""), key, fname, "local",
+                                          tk.get("season"), tk.get("ep"))
                     if not dst:
                         raise ValueError("无法生成播放地址")
                     result["done"] += 1
@@ -1771,8 +1822,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     except Exception:
                         pass
                 except Exception as exc:
-                    result["failed"] += 1
-                    _record(dict(tk, status="failed", error=str(exc)[:140]))
+                    tk["error"] = str(exc)[:140]
+                    tk["progress_text"] = "视频整理失败，等待重试"
+                    direct_pending.append(tk)
                 continue
             # failed
             log(f"B站直下失败 {tk.get('title','')[:40]}: {st.get('error') or tk.get('bili_error') or ''}")
@@ -1783,6 +1835,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
         tasks = [t for t in tasks if not t.get("downloader_id")]
         for task in list(local_tasks):
             try:
+                work = library.get(meta_dir, task.get("work"))
+                if work:
+                    task["layout"] = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
                 videos = lazy_drive.completed(task, cfg)
                 task.pop("error", None)
                 if task.get("status") == "error":
@@ -1799,14 +1854,18 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     continue
                 if not videos:
                     continue
-                work = dict(task.get("layout") or {}, path=task["rel"], library=task["library"])
-                for fname, key in videos:
-                    dst = _write_strm(cfg, work, task["title"], key, fname, "local", task.get("season"))
+                work = work or dict(task.get("layout") or {}, id=task.get("work"),
+                                    path=task["rel"], library=task["library"])
+                task["_normalizing"] = True
+                plan = VL.episode_plan(work, task, [fname for fname, _ in videos])
+                for (fname, key), (season, ep) in zip(videos, plan):
+                    dst = _write_strm(cfg, work, task["title"], key, fname, "local", season, ep)
                     if not dst:
                         raise ValueError("无法生成播放地址")
                 result["done"] += 1
                 task.pop("retrieved", None)
                 lazy_drive.finish_transfer(task)
+                task.pop("_normalizing", None)
                 _record(dict(task, status="done", strm=dst,
                              size_bytes=_byte_count(task.get("size") or task.get("size_bytes")),
                              download_type="local"))
@@ -1815,7 +1874,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 notify.push(_done_notify_title({}, task),
                             f"来源：{str(task.get('title') or '')[:100]} {task.get('warning', '')}".strip(),
                             kind="download", extra={"work": task.get("work"), "ep": task.get("ep")})
-            except (ValueError, OSError) as exc:
+            except Exception as exc:
+                if task.get("_normalizing"):
+                    task.pop("_transfers", None)
+                    task["error"] = str(exc)[:140]
+                    task["progress_text"] = "视频整理失败，等待重试"
+                    continue
                 task.pop("_transfers", None)
                 task["error"] = str(exc)[:140]
                 log("懒猫下载器：" + task["error"])
@@ -1846,8 +1910,17 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     tk["cloud_status"] = str(ot.get("status"))
                 if ot and (ot.get("percentDone") == 100 or str(ot.get("status")) == "2"
                            or "完成" in str(ot.get("status_text", ""))):
-                    fid_info = locate_downloaded(cookies, ot)
+                    fid_info = tk.get("_legacy_staged") or locate_downloaded(cookies, ot, tk)
                     if fid_info:
+                        try:
+                            ready = video_store.ensure_115_ready(tk, cookies, [fid_info.get("pc") or fid_info["fid"]])
+                        except video_store.CloudTaskFailed as exc:
+                            result["failed"] += 1
+                            _record(dict(tk, status="failed", error=str(exc)))
+                            continue
+                        if not ready:
+                            pending.append(tk)
+                            continue
                         work = library.get(meta_dir, tk.get("work"))
                         if not work and tk.get("rel"):
                             try:
@@ -1857,10 +1930,29 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                             except Exception:
                                 work = None
                         if work:
+                            try:
+                                import cloud_layout
+                                tk["_legacy_staged"] = fid_info
+                                adapter = cloud_layout.CloudLayout(cfg, {}, "115")
+                                adapter.cookie = cookies
+                                adapter.client = __import__("v115").client(cookies)
+                                root = offline_dir_cid(cookies)
+                                if not root:
+                                    raise ValueError("无法确认 115 视频存储目录")
+                                item = cloud_layout.normalize(adapter, root, work, tk, [{
+                                    "fid": fid_info["fid"], "pc": fid_info.get("pc") or "",
+                                    "n": fid_info.get("name") or ""}])[0]
+                                fid_info = dict(fid_info, name=item["n"])
+                            except Exception as exc:
+                                tk["error"] = str(exc)[:120]
+                                tk["progress_text"] = "视频整理失败，等待重试"
+                                pending.append(tk)
+                                continue
                             dst = _write_strm(cfg, work, tk.get("title", ""),
-                                              fid_info["fid"], fid_info.get("name", ""))
+                                              fid_info.get("pc") or fid_info["fid"], fid_info.get("name", ""), "115",
+                                              tk.get("season"), tk.get("ep"))
                             log(f"已收尾 {str(tk.get('title',''))[:50]} → {'strm ok' if dst else 'strm fail'}")
-                            result["done"] += 1
+                            result["done" if dst else "failed"] += 1
                             if dst:
                                 try:
                                     import notify
@@ -1892,7 +1984,15 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                      "size_bytes": _byte_count(fid_info.get("size")),
                                      "download_type": "115"})
                             continue
-                    pending.append(tk)          # 文件还没找到，留着下次
+                    tk["progress"] = 99
+                    tk["progress_text"] = "115 离线已完成，等待定位视频"
+                    now = time.time()
+                    tk.setdefault("_115_ready_since", now)
+                    if now - float(tk["_115_ready_since"]) >= 1800:
+                        result["failed"] += 1
+                        _record(dict(tk, status="failed", error="115 离线完成后 30 分钟仍未找到视频文件"))
+                    else:
+                        pending.append(tk)
                 elif ot and str(ot.get("status")) == "-1":
                     log(f"离线任务失败 {tk.get('title','')[:40]}")
                     result["failed"] += 1

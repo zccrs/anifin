@@ -1,0 +1,122 @@
+"""Normalize cloud videos before publishing their playback addresses."""
+import os
+
+import videolayout as layout
+
+
+class CloudLayout:
+    def __init__(self, cfg, dest, provider):
+        import video_store as store
+        import v115
+        self.provider = provider
+        if provider == "115":
+            self.cookie = (store.cookies(cfg, dest["mount_id"]) if dest.get("mount_id")
+                           else (cfg.get("storage") or {}).get("115", {}).get("cookies"))
+            if not self.cookie:
+                raise ValueError("115 未登录")
+            self.client = v115.client(self.cookie)
+        elif provider == "quark":
+            self.cookie = store.quark_cookie(cfg, dest["mount_id"])
+            if not self.cookie:
+                raise ValueError("夸克网页登录已失效")
+        else:
+            raise ValueError("不支持的网盘")
+
+    def entries(self, parent):
+        if self.provider == "115":
+            import v115
+            return [{"id": str(x.get("fid") or x.get("cid") or ""),
+                     "name": str(x.get("n") or ""), "dir": not bool(x.get("fid"))}
+                    for x in v115.list_dir(self.cookie, parent)]
+        import quark_offline as q
+        return [{"id": str(x["fid"]), "name": x["name"], "dir": x["is_dir"]}
+                for x in q.list_dir(self.cookie, parent)["files"]]
+
+    def mkdir(self, parent, name):
+        if self.provider == "115":
+            r = self.client.fs_mkdir(name, pid=parent) or {}
+            fid = str(r.get("cid") or "")
+        else:
+            import quark_offline as q
+            fid = q.mkdir(self.cookie, parent, name)
+        if not fid:
+            raise ValueError("创建标准目录失败：" + name)
+        return fid
+
+    def move(self, fid, parent):
+        if self.provider == "115":
+            r = self.client.fs_move(fid, pid=parent)
+        else:
+            import quark_offline as q
+            r, _ = q._api_call("POST", "/file/move", body={
+                "action_type": 1, "to_pdir_fid": parent,
+                "filelist": [fid], "exclude_fids": []}, cookie=self.cookie)
+        if isinstance(r, dict) and (r.get("state") is False or
+                                     r.get("code") not in (None, 0, "0")):
+            raise ValueError("移动视频失败")
+
+    def rename(self, fid, name):
+        if self.provider == "115":
+            r = self.client.fs_rename((fid, name))
+        else:
+            import quark_offline as q
+            r, _ = q._api_call("POST", "/file/rename",
+                               body={"fid": fid, "file_name": name}, cookie=self.cookie)
+        if isinstance(r, dict) and (r.get("state") is False or
+                                     r.get("code") not in (None, 0, "0")):
+            raise ValueError("重命名视频失败")
+
+
+def normalize(adapter, root, work, task, items):
+    """Move and rename each file, verifying identity and location after each operation."""
+    names = [str(x.get("n") or x.get("name") or "") for x in items]
+    plan = layout.episode_plan(work, task, names)
+    out = []
+    for item, original, (season, episode) in zip(items, names, plan):
+        fid = str(item.get("fid") or "")
+        ext = os.path.splitext(original)[1].lower()
+        if not fid or ext not in layout.VIDEO_EXTS:
+            raise ValueError("视频标识或扩展名无效")
+        path = layout.target_path({"video_dir": "/virtual"}, work, season, episode, ext)
+        parts = os.path.relpath(path, "/virtual").split(os.sep)
+        parent = str(root or "")
+        if not parent:
+            raise ValueError("视频目录未配置")
+        for part in parts[:-1]:
+            entries = adapter.entries(parent)
+            dirs = [x for x in entries if x["dir"] and x["name"] == part]
+            if len(dirs) > 1:
+                raise ValueError("存在同名目录：" + part)
+            parent = dirs[0]["id"] if dirs else adapter.mkdir(parent, part)
+        entries = adapter.entries(parent)
+        current = next((x for x in entries if x["id"] == fid and not x["dir"]), None)
+        name = parts[-1]
+        occupied = {x["name"] for x in entries if x["id"] != fid}
+        if name in occupied:
+            stem, suffix = os.path.splitext(name)
+            tag = layout.version_from_title(original) or "v2"
+            name = f"{stem} - {tag}{suffix}"
+            n = 2
+            while name in occupied:
+                name = f"{stem} - {tag} v{n}{suffix}"
+                n += 1
+        if not current:
+            adapter.move(fid, parent)
+            current = next((x for x in adapter.entries(parent)
+                            if x["id"] == fid and not x["dir"]), None)
+            if not current:
+                raise ValueError("等待网盘确认视频已移动到标准目录")
+        if current["name"] != name:
+            adapter.rename(fid, name)
+        verified = next((x for x in adapter.entries(parent)
+                         if x["id"] == fid and not x["dir"] and x["name"] == name), None)
+        if not verified:
+            raise ValueError("等待网盘确认视频已按标准名称保存")
+        out.append(dict(item, n=name, name=name, season=season, ep=episode,
+                        std_path="/".join(parts[:-1] + [name])))
+    return out
+
+
+def normalize_cloud(cfg, task, work, items, provider):
+    dest = task["cloud_destination"]
+    return normalize(CloudLayout(cfg, dest, provider), dest.get("cid"), work, task, items)

@@ -302,6 +302,10 @@ def download_link(cookies: str, fid: str, ua: str = DL_UA, force: bool = False):
                             return out
                     except Exception as exc:      # noqa: BLE001
                         last_err = exc
+                        if "文件上传不完整" in str(exc):
+                            # A directory pickcode or an unfinished upload
+                            # cannot be fixed by switching client variants.
+                            raise RuntimeError("115 文件上传不完整") from exc
                         if _is_rate_limit(exc):
                             step = _mark_rate_limit(ak)
                             time.sleep(min(step, 3.0))

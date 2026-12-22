@@ -73,7 +73,8 @@ class QuarkTargetTest(unittest.TestCase):
             items = video_store.completed(self.cfg, task)
         staged.assert_called_once_with("web=1", dest, data)
         self.assertEqual(items, [{"fid": "f1", "n": "ep1.mkv", "s": 10, "path": "R/ep1.mkv"}])
-        self.assertEqual((task["progress"], task["progress_text"]), (100, "夸克离线下载完成"))
+        self.assertEqual((task["progress"], task["progress_text"]),
+                         (99, "夸克离线已完成，等待视频可播放"))
 
         with patch.object(video_store.quark_offline, "task_status",
                           return_value={"status": 3, "progress": 800}):
@@ -106,13 +107,24 @@ class QuarkTargetTest(unittest.TestCase):
         }]
         self.cfg["follow"] = []
         with patch.object(video_store, "completed", return_value=[{"fid": "f1", "n": "ep1.mkv"}]), \
+             patch.object(video_store, "ensure_quark_ready", return_value=False), \
+             patch.object(engine.library, "get", return_value=work), \
+             patch.object(engine, "_write_strm") as write:
+            result = engine.run(self.cfg, log=lambda *a: None)
+        self.assertEqual(result["done"], 0)
+        self.assertEqual(len(self.cfg["tasks"]), 1)
+        write.assert_not_called()
+        with patch.object(video_store, "completed", return_value=[{"fid": "f1", "n": "ep1.mkv"}]), \
+             patch.object(video_store, "ensure_quark_ready", return_value=True), \
+             patch("cloud_layout.normalize_cloud", return_value=[
+                 {"fid": "f1", "n": "S01E01.mkv", "season": 1, "ep": 1}]), \
              patch.object(engine.library, "get", return_value=work), \
              patch.object(engine, "_write_strm", return_value="/tmp/x.strm") as write, \
              patch("notify.push"):
             result = engine.run(self.cfg, log=lambda *a: None)
         self.assertEqual(result["done"], 1)
         self.assertEqual(write.call_args.args[3], "mq~f1")
-        self.assertEqual(write.call_args.args[4], "ep1.mkv")
+        self.assertEqual(write.call_args.args[4], "S01E01.mkv")
         self.assertEqual(write.call_args.args[5], "quark")
 
     def test_config_masks_quark_cookies(self):

@@ -40,7 +40,7 @@ def for_work(work_id):
                     return []
                 _cache = (key, data)
             record = _cache[1].get(str(work_id)) or {}
-        if not isinstance(record, dict):
+        if not isinstance(record, dict) or record.get("needs_review"):
             return []
         return [dict(p) for p in (record.get("platforms") or [])
                 if isinstance(p, dict) and _safe_link(p.get("url"))]

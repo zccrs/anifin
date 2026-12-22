@@ -27,6 +27,9 @@ class PlatformTests(unittest.TestCase):
                 self.assertEqual(platforms.for_work(1), [{"url": "https://new.example/"}])
                 write(view, "https://updated.example/")
                 self.assertEqual(platforms.for_work(1), [{"url": "https://updated.example/"}])
+                (view / "platforms.json").write_text(json.dumps(
+                    {"1": {"needs_review": True, "platforms": [{"url": "https://wrong.example/"}]}}))
+                self.assertEqual(platforms.for_work(1), [])
 
     def test_unsafe_urls(self):
         for url in ("javascript:alert(1)", "file:///tmp/x", "https://user@host/", "https://host/\n"):

@@ -481,15 +481,30 @@ def _completed_115(cfg, task):
         raise CloudTaskFailed("115 离线任务失败")
     if not row or str(row.get("status")) != "2":
         return None
-    task["progress"] = 100
-    task["progress_text"] = "115 离线下载完成，正在写入播放地址"
+    task["progress"] = 99
+    task["progress_text"] = "115 离线已完成，等待定位视频"
     client = v115.client(cookies(cfg, dest["mount_id"]))
     task_cid = str(dest.get("task_cid") or "")
     if (not task_cid or task_cid == "0") and row.get("file_id"):
-        return [{"fid": str(row.get("file_id")),
-                 "pc": str(row.get("pick_code") or ""),
-                 "n": str(row.get("name") or "")}]
-    return _list_115_files(client, task_cid)
+        detail = client.fs_file(str(row["file_id"])).get("data") or {}
+        if isinstance(detail, list):
+            detail = detail[0] if detail else {}
+        if str(detail.get("fc")) == "0":
+            files = _list_115_files(client, str(row["file_id"]))
+        elif detail.get("fid") or str(detail.get("fc")) == "1":
+            files = [{"fid": str(detail.get("fid") or row["file_id"]),
+                      "pc": str(detail.get("pc") or row.get("pick_code") or ""),
+                      "n": str(detail.get("n") or row.get("name") or "")}]
+        else:
+            files = []
+    else:
+        files = _list_115_files(client, task_cid)
+    if not files:
+        now = time.time()
+        task.setdefault("_115_ready_since", now)
+        if now - float(task["_115_ready_since"]) >= 1800:
+            raise CloudTaskFailed("115 离线完成后 30 分钟仍未找到视频文件")
+    return files or None
 
 
 def _completed_quark(cfg, task):
@@ -512,7 +527,7 @@ def _completed_quark(cfg, task):
         pct = 0.0
     pct = max(0, min(100, int(pct)))
     if status == 2:
-        pct = 100
+        pct = 99
     task["progress"] = pct
     if status == 3:
         task["progress_text"] = "夸克离线任务失败"
@@ -532,14 +547,19 @@ def _completed_quark(cfg, task):
     items = quark_offline.staged_videos(cookie, dest, data)
     if not items:
         task["progress_text"] = "夸克离线下载完成，等待文件就绪"
+        now = time.time()
+        task.setdefault("_quark_ready_since", now)
+        if now - float(task["_quark_ready_since"]) >= 1800:
+            raise CloudTaskFailed("夸克离线完成后 30 分钟仍未找到视频文件")
         return None
-    task["progress"] = 100
-    task["progress_text"] = "夸克离线下载完成"
+    task["progress_text"] = "夸克离线已完成，等待视频可播放"
     return [{"fid": item["fid"], "n": item.get("name", ""), "s": item.get("size", 0),
              "path": item.get("path", "")} for item in items]
 
 
 def completed(cfg, task):
+    if task.get("_staged_items"):
+        return task["_staged_items"]
     dest = resolve_target(cfg, task.get("cloud_destination") or {})
     task["cloud_destination"] = dest
     typ = dest.get("type") or mount_type(cfg, dest.get("mount_id"))
@@ -583,8 +603,10 @@ def _list_115_files(client, cid):
     out = []
     seen = set()
     for x in rows:
-        fid = str(x.get("fid") or x.get("cid") or "")
-        if not fid:
+        # fs_search also returns directories. A directory may itself be named
+        # "something.mkv" and have a pickcode, but cannot be played.
+        fid = str(x.get("fid") or "")
+        if not fid or str(x.get("fc", "1")) == "0":
             continue
         n = str(x.get("n") or "")
         if not n or "/" in n or not n.lower().endswith(tuple(layout.VIDEO_EXTS)):
@@ -599,97 +621,76 @@ def _list_115_files(client, cid):
     return out
 
 
-def organize_115_items(cfg, task, work, items, log=None):
-    """把 115 离线完成的单个视频移动到标准目录并改成标准文件名。"""
-    if not items or len(items) != 1 or not isinstance(work, dict):
-        return items
-    dest = task.get("cloud_destination") or {}
-    if (dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")) != "115":
-        return items
-    item = dict(items[0])
-    fid = str(item.get("fid") or "")
-    oldname = str(item.get("n") or "")
-    if not fid or not oldname:
-        return items
+def ensure_115_ready(task, cookie, file_ids):
+    """A completed offline task is not proof that its files can be streamed."""
+    import proxy
+    return _ensure_cloud_ready(task, "115", "115", file_ids,
+                               lambda fid: proxy.open_stream(cookie, fid, "bytes=0-0", timeout=10))
+
+
+def ensure_quark_ready(task, cfg, mount_id, file_ids):
+    import proxy
+    return _ensure_cloud_ready(task, "夸克", "quark", file_ids,
+                               lambda fid: proxy.open_stream_quark(
+                                   cfg, str(mount_id) + "~" + fid, "bytes=0-0", timeout=10))
+
+
+def _ensure_cloud_ready(task, label, key, file_ids, open_stream):
+    now = time.time()
+    checked_at = "_" + key + "_check_at"
+    ready_since = "_" + key + "_ready_since"
+    task["progress"] = 99
+    task["progress_text"] = label + " 离线已完成，等待视频可播放"
+    if now - float(task.get(checked_at) or 0) < 15:
+        return False
+    task[checked_at] = now
     try:
-        ext = os.path.splitext(oldname)[1].lower() or ".mkv"
-        std = layout.target_path({"video_dir": "/virtual"}, work,
-                                 int(task.get("season") or 1), int(task.get("ep") or 1), ext)
-        if not std:
-            return items
-        parts = [x for x in os.path.relpath(std, "/virtual").split(os.sep) if x and x != "."]
-        if len(parts) < 2:
-            return items
-        cookie = cookies(cfg, dest.get("mount_id"))
-        client = v115.client(cookie)
-        root_cid = str(dest.get("cid") or "")
-        if not root_cid.isdigit():
-            return items
-        # 用 get_path_id 解析/创建标准目录，不依赖容易被限流的 fs_files
-        rel_dir = "/".join(parts[:-1])
-        d = client.fs_dir_getid2({"path": rel_dir, "parent_id": root_cid, "is_create": 1})
-        parent = str(((d or {}).get("data") or {}).get("file_id") or "")
-        if not parent.isdigit() or parent == "0":
-            if log:
-                log("标准目录解析失败: " + rel_dir)
-            return items
-        newname = parts[-1]
-        # 同集已有其他版本时，加质量/版本标签：S02E01 - 2160p.mkv
-        try:
-            stem, ext2 = os.path.splitext(newname)
-            same = _search115(client, cid=parent, term=stem, limit=100)
-            existing = [x for x in same if x.get("fid") and str(x.get("fid")) != fid
-                        and str(x.get("cid") or "") == parent]
-            if existing:
-                tag = layout.version_from_title(oldname) or ""
-                alt = f"{stem} - {tag}{ext2 or ext}" if tag else f"{stem} - v2{ext2 or ext}"
-                names0 = {str(x.get("n") or "") for x in same if x.get("fid")}
-                if alt in names0:
-                    m = re.search(r"[\[【]([^\]】]{1,24})[\]】]", oldname)
-                    grp = layout._sanitize(m.group(1))[:24] if m else ""
-                    alt = f"{stem} - {tag or 'v2'}" + ((" - " + grp) if grp else "") + (ext2 or ext)
-                newname = alt
-                parts[-1] = newname
-        except Exception:
-            pass
-        try:
-            r = client.fs_move(fid, pid=parent)
-            if isinstance(r, dict) and r.get("state") is False:
-                raise ValueError(str(r)[:100])
-        except Exception as exc:
-            if log:
-                log("115 移动到标准目录失败: " + str(exc)[:100])
-            return items
-        try:
-            r = client.fs_rename((fid, newname))
-            if isinstance(r, dict) and r.get("state") is False:
-                raise ValueError(str(r)[:100])
-        except Exception as exc:
-            if log:
-                log("115 标准重命名失败: " + str(exc)[:100])
-        try:
-            rows = _search115(client, cid=parent, term=newname, limit=100)
-            found = next((x for x in rows if str(x.get("fid")) == fid), None)
-            if found and found.get("n"):
-                item["n"] = str(found.get("n"))
-            else:
-                item["n"] = newname
-            item["std_path"] = "/".join(parts)
-        except Exception:
-            item["n"] = newname
-        # 清理本次离线创建的临时任务目录（确认里面没有文件才删）
-        tmp_cid = str(dest.get("task_cid") or "")
-        if tmp_cid.isdigit() and tmp_cid != parent:
+        for fid in file_ids:
+            response, _ = open_stream(str(fid))
             try:
-                if not _list_115_files(client, tmp_cid):
-                    client.fs_delete(tmp_cid)
-            except Exception:
-                pass
-        return [item]
-    except Exception as exc:                      # noqa: BLE001
-        if log:
-            log("115 标准化整理异常: " + str(exc)[:100])
-        return items
+                if not response.read(1):
+                    raise ValueError("视频流为空")
+            finally:
+                response.close()
+    except Exception as exc:
+        task.setdefault(ready_since, now)
+        task["error"] = label + " 视频暂不可播放：" + type(exc).__name__
+        if now - float(task[ready_since]) >= 1800:
+            raise CloudTaskFailed(label + " 离线完成后 30 分钟仍无法读取视频")
+        return False
+    task.pop(checked_at, None)
+    task.pop(ready_since, None)
+    task.pop("error", None)
+    task["progress"] = 100
+    task["progress_text"] = label + " 视频已验证可播放"
+    return bool(file_ids)
+
+
+def recover_115_directory(cfg, mount_id, identifier):
+    """Resolve old STRM URLs that accidentally contain a directory pickcode."""
+    cookie = cookies(cfg, mount_id)
+    client = v115.client(cookie)
+    for h in reversed(cfg.get("history") or []):
+        dest = h.get("cloud_destination") or {}
+        cid = str(dest.get("task_cid") or "")
+        if dest.get("mount_id") != mount_id or not cid or cid == "0":
+            continue
+        rows = _search115(client, cid=cid, term=".", limit=1000)
+        folder = next((x for x in rows if not x.get("fid") and
+                       str(identifier) in (str(x.get("cid") or ""), str(x.get("pc") or ""))), None)
+        if not folder:
+            continue
+        files = _list_115_files(client, cid)
+        # A pack may contain multiple episodes; never guess which to play.
+        if len(files) == 1:
+            return str(files[0].get("pc") or files[0]["fid"])
+    return ""
+
+
+def organize_115_items(cfg, task, work, items, log=None):
+    """Normalize all files or raise so the task can be retried."""
+    import cloud_layout
+    return cloud_layout.normalize_cloud(cfg, task, work, items, "115")
 
 
 def create_directory(cfg, headers, path, name):
