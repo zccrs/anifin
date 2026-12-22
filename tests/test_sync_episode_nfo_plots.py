@@ -64,6 +64,101 @@ class SyncEpisodeNfoPlotsTest(unittest.TestCase):
             # 第二次运行应无可写项（幂等）
             self.assertEqual(S.collect(meta)["count"], 0)
 
+    def test_aired_sync(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta = Path(d) / "meta"
+            work = meta / "动漫" / "2026年-冬季番" / "测试作品 (2026)"
+            season = work / "Season 01"
+            season.mkdir(parents=True)
+            (season / "Test - S01E01.nfo").write_text(
+                "<episodedetails>\n  <title>第一集</title>\n  <plot>已有简介</plot>\n</episodedetails>\n", encoding="utf-8")
+            (season / "Test - S01E02.nfo").write_text(
+                "<episodedetails>\n  <plot>已有简介</plot>\n  <aired>2020-01-01</aired>\n</episodedetails>\n", encoding="utf-8")
+            (season / "Test - S01E03.nfo").write_text(
+                "<episodedetails>\n  <plot>已有简介</plot>\n  <aired />\n</episodedetails>\n", encoding="utf-8")
+            catalog = {"works": [{
+                "id": "w1", "title": "测试作品", "path": "动漫/2026年-冬季番/测试作品 (2026)",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "plot": "已有简介", "aired": "2026-01-08"},
+                    {"ep": 2, "plot": "已有简介", "aired": "2026-01-15"},
+                    {"ep": 3, "plot": "已有简介", "aired": "2026-01-22"},
+                    {"ep": 4, "plot": "已有简介", "aired": "2026/01/29"},
+                ]}],
+            }]}
+            (meta / "catalog.json.gz").write_bytes(
+                gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+            res = S.collect(meta)
+            eps = sorted(i["episode"] for i in res["items"])
+            self.assertEqual(eps, [1, 3])
+            self.assertEqual(res["items"][0]["aired"], "2026-01-08")
+            self.assertEqual(res["items"][0]["plot"], "")
+            self.assertEqual(S.apply_all(res["items"]), 2)
+            t1 = (season / "Test - S01E01.nfo").read_text(encoding="utf-8")
+            self.assertIn("<aired>2026-01-08</aired>", t1)
+            t2 = (season / "Test - S01E02.nfo").read_text(encoding="utf-8")
+            self.assertIn("<aired>2020-01-01</aired>", t2)
+            self.assertNotIn("2026-01-15", t2)
+            t3 = (season / "Test - S01E03.nfo").read_text(encoding="utf-8")
+            self.assertIn("<aired>2026-01-22</aired>", t3)
+            self.assertNotIn("<aired />", t3)
+            self.assertEqual(t3.count("<aired"), 1)
+            self.assertEqual(S.collect(meta)["count"], 0)
+
+    def test_year_mismatch_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta = Path(d) / "meta"
+            season = meta / "动漫" / "2026年-冬季番" / "测试作品 (2026)" / "Season 01"
+            season.mkdir(parents=True)
+            (season / "Test - S01E01.nfo").write_text(
+                "<episodedetails>\n  <plot>已有简介</plot>\n</episodedetails>\n", encoding="utf-8")
+            catalog = {"works": [{
+                "id": "w1", "title": "测试作品", "year": "2026",
+                "path": "动漫/2026年-冬季番/测试作品 (2026)",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "plot": "已有简介", "aired": "2019-01-01"},
+                ]}],
+            }]}
+            (meta / "catalog.json.gz").write_bytes(
+                gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+            res = S.collect(meta)
+            self.assertEqual(res["count"], 0)
+            self.assertEqual(res["skipped_year"], 1)
+            res2 = S.collect(meta, allow_year_mismatch=True)
+            self.assertEqual(res2["count"], 1)
+            self.assertEqual(res2["skipped_year"], 0)
+
+    def test_aired_synced_when_plot_placeholder(self):
+        """catalog 简介仍是占位时，播出日期也要能补（早期实现会整集跳过）。"""
+        with tempfile.TemporaryDirectory() as d:
+            meta = Path(d) / "meta"
+            season = meta / "动漫" / "2026年-冬季番" / "测试作品 (2026)" / "Season 01"
+            season.mkdir(parents=True)
+            (season / "Test - S01E01.nfo").write_text(
+                "<episodedetails>\n  <plot />\n</episodedetails>\n", encoding="utf-8")
+            catalog = {"works": [{
+                "id": "w1", "title": "测试作品", "year": "2026",
+                "path": "动漫/2026年-冬季番/测试作品 (2026)",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "plot": "暂无英文版的简介，请添加内容帮助我们完善数据库。", "aired": "2026-01-08"},
+                ]}],
+            }]}
+            (meta / "catalog.json.gz").write_bytes(
+                gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+            res = S.collect(meta)
+            self.assertEqual(res["count"], 1)
+            self.assertEqual(res["items"][0]["aired"], "2026-01-08")
+            self.assertEqual(res["items"][0]["plot"], "")
+            S.apply_all(res["items"])
+            t = (season / "Test - S01E01.nfo").read_text(encoding="utf-8")
+            self.assertIn("<aired>2026-01-08</aired>", t)
+            self.assertNotIn("暂无", t)
+
+    def test_aired_is_valid(self):
+        self.assertTrue(S.aired_is_valid("2026-01-08"))
+        self.assertFalse(S.aired_is_valid("2026/01/08"))
+        self.assertFalse(S.aired_is_valid(""))
+        self.assertIsNone(S.apply_aired_to_nfo("<episodedetails></episodedetails>", ""))
+
     def test_plot_is_missing(self):
         self.assertTrue(S.plot_is_missing(""))
         self.assertTrue(S.plot_is_missing("暂无英文版的简介，请添加内容帮助我们完善数据库。"))

@@ -19,4 +19,5 @@
 - 视频来源覆盖：继续通过 Mikan / DMHY / ACG.RIP / Nyaa 等公开来源补 `.sources.json`
 - 配音演员 cast 覆盖：Bangumi 接口偶发超时的重试与批量补全
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
+- 播出日期可疑集（catalog `aired` 年份与作品年份相差 >1 年，162 部作品 1,941 集）待核实后决定是否写入 NFO，详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
