@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -414,6 +415,32 @@ class MetaResolverTest(unittest.TestCase):
         amb = resolver.resolve(889, 0, 1)
         self.assertEqual(amb["status"], "ambiguous")
         self.assertGreaterEqual(len(amb["candidates"]), 2)
+
+    # -- compact single-file index (builtin_meta/bangumi_tmdb.json) ---------
+    def test_compact_single_file_index_is_supported(self):
+        compact = self.base / "bangumi_tmdb.json"
+        compact.write_text(json.dumps({
+            "100": {"bangumiId": "100",
+                    "targets": [{"type": "tv", "id": 100, "season": 1}],
+                    "rules": [{"bangumiType": 0, "start": 1, "end": 12,
+                               "episodeStart": 1, "season": 1, "tmdbId": 100}]}
+        }, ensure_ascii=False), encoding="utf-8")
+        resolver = MR.MetaResolver(fribb_path=self.base / "missing_fribb.json",
+                                   bangumi_path=compact)
+        r = resolver.resolve(100)
+        self.assertEqual(r["status"], "ok")
+        self.assertEqual(str(r["bangumi_subject"]), "100")
+
+    def test_default_bangumi_path_prefers_compact_file(self):
+        root = self.base / "builtin"
+        root.mkdir()
+        (root / "bangumi_tmdb.json").write_text("{}", encoding="utf-8")
+        with patch.object(MR, "_builtin_roots", return_value=[root]), \
+             patch.object(MR, "ROOT", self.base), \
+             patch.dict("os.environ", {"ANIFIN_BANGUMI_TMDB_DIR": "",
+                                      "ANIFIN_BANGUMI_TMDB_PATH": "",
+                                      "BANGUMI_TMDB_DIR": ""}):
+            self.assertEqual(MR.default_bangumi_path(), root / "bangumi_tmdb.json")
 
 
 if __name__ == "__main__":

@@ -64,6 +64,36 @@ def _cdata(s):
     return str(s or "").replace("]]>", "] ]>")
 
 
+def _dir_tmdb_id(path):
+    """从作品目录名的 ``{tmdb-NNN}`` 标记里取 TMDB id。"""
+    m = re.search(r"\{tmdb-(\d+)\}", os.path.basename(str(path).rstrip("/")))
+    return m.group(1) if m else ""
+
+
+def resolve_bangumi_id(tmdb_id):
+    """用 Fribb/bangumi-tmdb 映射按 TMDB id 唯一匹配 Bangumi 条目。
+
+    只在映射返回 status == "ok"（高置信度唯一匹配）时返回 Bangumi 条目 id 字符串；
+    歧义、低置信度、无映射或映射数据不可用都返回空串，由调用方回退到标题搜索。
+    第二个返回值是用于日志的原因串。
+    """
+    tid = str(tmdb_id or "").strip()
+    if not tid.isdigit():
+        return "", "no_tmdb"
+    try:
+        import meta_resolver
+        result = meta_resolver.resolve(tid, media="tv")
+    except Exception as e:                      # noqa: BLE001
+        return "", f"resolver_error:{str(e)[:40]}"
+    status = str(result.get("status") or "")
+    if status != "ok":
+        return "", f"resolver_{status or 'unknown'}:{result.get('reason') or ''}"
+    sid = str(result.get("bangumi_subject") or "").strip()
+    if not sid.isdigit():
+        return "", "resolver_no_bangumi"
+    return sid, f"resolver_ok:{result.get('reason') or ''}"
+
+
 def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
     """刷新一部作品的 nfo + 海报（写入本地自更新层）。返回 (status, note)，status ∈ ok/skip/fail"""
     root = os.path.join(meta_dir, work_dir_rel)
@@ -77,16 +107,6 @@ def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
         else:
             return "fail", "目录不存在"
     title, year = parse_work_dir(os.path.basename(root.rstrip("/")))
-    try:
-        best, bs = match(title, year)
-    except Exception as e:                      # noqa: BLE001
-        return "fail", f"Bangumi 搜索失败: {str(e)[:60]}"
-    if not best:
-        return "skip", "Bangumi 没匹配到"
-    try:
-        sub = bgm.subject(best["id"])
-    except Exception:                           # noqa: BLE001
-        sub = {}
     nfo_path = os.path.join(root, "tvshow.nfo")
     old = ""
     read_nfo = nfo_path
@@ -102,10 +122,31 @@ def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
         m = re.search(rf"<{tag}>([^<]*)</{tag}>", old or "")
         return m.group(1).strip() if m else ""
 
+    # 优先走 TMDB→Bangumi 映射（高置信度唯一匹配），否则回退到标题模糊搜索。
+    best = None
+    resolved_sid, why = resolve_bangumi_id(pick("tmdbid") or _dir_tmdb_id(root))
+    if resolved_sid:
+        best = {"id": int(resolved_sid)}
+        try:
+            log(f"映射匹配 Bangumi 条目 {resolved_sid}（{why}）")
+        except Exception:                       # noqa: BLE001
+            pass
+    else:
+        try:
+            best, bs = match(title, year)
+        except Exception as e:                  # noqa: BLE001
+            return "fail", f"Bangumi 搜索失败: {str(e)[:60]}"
+        if not best:
+            return "skip", "Bangumi 没匹配到"
+    try:
+        sub = bgm.subject(best["id"])
+    except Exception:                           # noqa: BLE001
+        sub = {}
+
     plot = (sub.get("summary") or "").strip() or pick("plot")
     score = sub.get("score") or pick("rating")
     air = sub.get("air_date") or pick("premiered") or (best.get("date") or "")
-    tmdbid = pick("tmdbid")
+    tmdbid = pick("tmdbid") or _dir_tmdb_id(root)
     anilistid = pick("anilistid")
     orig = sub.get("name_origin") or best.get("name_origin") or best.get("name") or title
     lines = ['<?xml version="1.0" encoding="utf-8" standalone="yes"?>', "<tvshow>",

@@ -154,9 +154,11 @@ def default_bangumi_path() -> Path:
             return _normalize_bangumi_path(env)
     candidates = []
     for root in _builtin_roots():
-        candidates.extend([root / "bangumi_tmdb", root / "bangumi-tmdb"])
+        candidates.extend([root / "bangumi_tmdb.json",
+                           root / "bangumi_tmdb", root / "bangumi-tmdb"])
     candidates.extend([
         ROOT.parent / "datasets" / "bangumi-tmdb",
+        ROOT / "builtin_meta" / "bangumi_tmdb.json",
         ROOT / "builtin_meta" / "bangumi_tmdb",
         Path("/data/bangumi-tmdb"),
     ])
