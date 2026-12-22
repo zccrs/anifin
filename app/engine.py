@@ -1700,6 +1700,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         if not dst:
                             raise ValueError("无法生成播放地址")
                     task.pop("_staged_items", None)
+                    try:
+                        video_store.cleanup_cloud_temp(cfg, task)
+                    except Exception:
+                        pass
                     result["done"] += 1
                     _record(dict(task, status="done", strm=dst, size_bytes=size_bytes,
                                  download_type=("quark" if provider == "quark" else "115")))

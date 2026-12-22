@@ -405,10 +405,30 @@ def offline_rows(client, page_size=100):
     return rows
 
 
+TEMP_ROOT_NAME = "Anifin临时下载"
+
+
+def ensure_115_temp_root(client, root_cid):
+    """Return (create if needed) the dedicated temp directory under a video root."""
+    root_cid = str(root_cid or "")
+    if not root_cid.isdigit():
+        raise ValueError("视频存储目录无效")
+    d = client.fs_dir_getid2({"path": TEMP_ROOT_NAME, "parent_id": root_cid,
+                              "is_create": 1}) or {}
+    data = d.get("data") or {}
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    fid = str(data.get("file_id") or data.get("cid") or "")
+    if not fid.isdigit() or fid == "0":
+        raise ValueError("无法创建视频临时目录")
+    return fid
+
+
 def _submit_115(cfg, dest, url):
     client = v115.client(cookies(cfg, dest["mount_id"]))
     import secrets
-    made = client.fs_mkdir("Anifin-" + secrets.token_hex(8), pid=dest["cid"])
+    temp_root = ensure_115_temp_root(client, dest.get("cid"))
+    made = client.fs_mkdir("Anifin-" + secrets.token_hex(8), pid=temp_root)
     cid = str(made.get("cid") or "")
     if not made.get("state") or not cid.isdigit() or cid == "0":
         raise ValueError("无法创建任务目录")
@@ -442,12 +462,13 @@ def _submit_115(cfg, dest, url):
                         client.clouddownload_task_del(ih)
                     except Exception:
                         pass
-                    made2 = client.fs_mkdir("Anifin-" + secrets.token_hex(8), pid=dest["cid"])
+                    made2 = client.fs_mkdir("Anifin-" + secrets.token_hex(8), pid=temp_root)
                     cid2 = str(made2.get("cid") or "")
                     if made2.get("state") and cid2.isdigit() and cid2 != "0":
                         r2 = client.clouddownload_task_add_url({"url":url, "wp_path_id":cid2})
                         if r2.get("state"):
-                            return {"cloud_destination":dict(dest, task_cid=cid2),
+                            return {"cloud_destination":dict(dest, task_cid=cid2,
+                                                             temp_root_cid=temp_root),
                                     "cloud_hash": r2.get("info_hash") or ih, "reused_existing": True}
                         try:
                             client.fs_delete(cid2)
@@ -461,12 +482,18 @@ def _submit_115(cfg, dest, url):
         except Exception:
             pass
         raise ValueError("115 未接受离线任务：" + (msg or str(r)[:160]))
-    return {"cloud_destination":dict(dest, task_cid=cid), "cloud_hash":r.get("info_hash") or ""}
+    return {"cloud_destination":dict(dest, task_cid=cid, temp_root_cid=temp_root),
+            "cloud_hash":r.get("info_hash") or ""}
 
 
 def _submit_quark(cfg, dest, url):
     cookie = _require_quark_cookie(cfg, dest.get("mount_id"))
-    pdir = str(dest.get("cid") or "0")
+    root = str(dest.get("cid") or "0").strip()
+    if not root:
+        raise ValueError("夸克视频目录无效")
+    import secrets
+    temp_root = quark_offline.ensure_dir(cookie, root, TEMP_ROOT_NAME)
+    pdir = quark_offline.mkdir(cookie, temp_root, "Anifin-" + secrets.token_hex(8))
     parsed = quark_offline.parse_url(cookie, url, title=str(dest.get("title") or ""))
     files = parsed.get("files") or []
     if not files:
@@ -481,6 +508,7 @@ def _submit_quark(cfg, dest, url):
     if not task_id:
         raise ValueError("夸克离线提交未返回任务编号")
     saved = dict(dest, type="quark", task_id=task_id, parse_fid=pdir,
+                 task_pdir_fid=pdir, temp_root_fid=temp_root,
                  submit_dir_fid=str(result.get("dir_fid") or ""),
                  submit_fid=str(result.get("fid") or ""))
     return {"cloud_destination": saved, "cloud_hash": "",
@@ -717,6 +745,31 @@ def recover_115_directory(cfg, mount_id, identifier):
         if len(files) == 1:
             return str(files[0].get("pc") or files[0]["fid"])
     return ""
+
+
+def cleanup_cloud_temp(cfg, task):
+    """Delete a completed cloud task's temporary folder when it is empty."""
+    dest = task.get("cloud_destination") or {}
+    typ = dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")
+    if typ != "115":
+        return False
+    cid = str(dest.get("task_cid") or "")
+    if not cid.isdigit() or cid == "0":
+        return False
+    try:
+        client = v115.client(cookies(cfg, dest.get("mount_id")))
+        if _list_115_files(client, cid):
+            return False
+        detail = client.fs_file(cid).get("data") or {}
+        if isinstance(detail, list):
+            detail = detail[0] if detail else {}
+        fc = detail.get("fc")
+        if fc is not None and str(fc) != "0":
+            return False
+        r = client.fs_delete(cid)
+        return not (isinstance(r, dict) and r.get("state") is False)
+    except Exception:
+        return False
 
 
 def organize_115_items(cfg, task, work, items, log=None):

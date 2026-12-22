@@ -20,6 +20,7 @@ class CloudCompletionTest(unittest.TestCase):
 
     def test_rejected_submission_cleans_own_folder(self):
         c=Mock()
+        c.fs_dir_getid2.return_value={"data":{"file_id":"900"}}
         c.fs_mkdir.return_value={"state":True,"cid":"123"}
         c.clouddownload_task_add_url.return_value={"state":False}
         with patch.object(V,"cookies",return_value="test"), patch.object(V.v115,"client",return_value=c):

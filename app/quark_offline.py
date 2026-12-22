@@ -603,6 +603,13 @@ def mkdir(cookie, pdir_fid, name):
     return fid
 
 
+def ensure_dir(cookie, pdir_fid, name):
+    for entry in list_dir(cookie, pdir_fid).get("files") or []:
+        if entry.get("is_dir") and entry.get("name") == name:
+            return str(entry["fid"])
+    return mkdir(cookie, pdir_fid, name)
+
+
 def download_url(cookie, fid):
     d, _headers = _api_call("POST", "/file/download", body={"fids": [str(fid)]}, cookie=cookie)
     data = d.get("data")
@@ -784,7 +791,7 @@ def _walk_files(cookie, fid, prefix, out, visited, depth=0):
 def resolve_files(cookie, dest, task_data=None):
     """从 submit 返回的目录信息递归收集任务暂存文件（不只依赖 offdl_result.list）。"""
     dest = dest or {}
-    cfg_cid = str(dest.get("cid") or dest.get("pdir_fid") or "").strip()
+    cfg_cid = str(dest.get("task_pdir_fid") or dest.get("cid") or dest.get("pdir_fid") or "").strip()
     submit_fid = str(dest.get("submit_fid") or dest.get("fid") or "").strip()
     submit_dir = str(dest.get("submit_dir_fid") or dest.get("dir_fid") or "").strip()
     root_id = submit_fid

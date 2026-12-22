@@ -29,6 +29,19 @@ def accounts(cfg):
     return {key: value for key, value in result.items() if key in unique.values()}
 
 
+def _temp_parent(cfg, client, mid, default_parent):
+    target = cfg.get("video_target") or {}
+    if not isinstance(target, dict) or not target.get("cid"):
+        return str(default_parent or "0")
+    try:
+        target = video_store.resolve_target(cfg, target)
+        if target.get("mount_id") not in (mid, "default", None, ""):
+            return str(default_parent or "0")
+        return video_store.ensure_115_temp_root(client, target.get("cid"))
+    except Exception:
+        return str(default_parent or "0")
+
+
 def options(cfg, body):
     if not body.get("enabled"):
         return None
@@ -128,6 +141,7 @@ def attempt(cfg, task, result, now=None):
             client = v115.client(cookies)
             if not active:
                 folder = "Anifin-temp-" + os.urandom(10).hex()
+                parent = _temp_parent(cfg, client, mid, parent)
                 made = client.fs_mkdir(folder, pid=parent)
                 cid = str(made.get("cid") or "")
                 if not made.get("state") or not cid.isdigit() or cid == "0":

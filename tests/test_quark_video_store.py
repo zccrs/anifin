@@ -36,11 +36,15 @@ class QuarkTargetTest(unittest.TestCase):
                   "files": [{"file_no": 0, "file_name": "ep1.mkv"},
                             {"file_no": "1", "file_name": "ep2.mkv"}]}
         with patch.object(video_store.quark_offline, "parse_url", return_value=parsed) as parse, \
+             patch.object(video_store.quark_offline, "ensure_dir", return_value="tmp-root") as ensure, \
+             patch.object(video_store.quark_offline, "mkdir", return_value="tmp-task") as mkdir, \
              patch.object(video_store.quark_offline, "submit",
                           return_value={"task_id": "t1", "dir_fid": "d1", "fid": "f1"}) as submit:
             result = video_store.submit(self.cfg, dest, "magnet:?xt=urn:btih:abc")
+        ensure.assert_called_once_with("web=1", "cid-movie", video_store.TEMP_ROOT_NAME)
+        self.assertEqual(mkdir.call_args.args[1], "tmp-root")
         parse.assert_called_once_with("web=1", "magnet:?xt=urn:btih:abc", title="")
-        submit.assert_called_once_with("web=1", "parse-token", "cid-movie",
+        submit.assert_called_once_with("web=1", "parse-token", "tmp-task",
                                        title="Example", selected_files=[0, 1])
         saved = result["cloud_destination"]
         self.assertEqual(saved["type"], "quark")
@@ -48,6 +52,8 @@ class QuarkTargetTest(unittest.TestCase):
         self.assertEqual(saved["submit_dir_fid"], "d1")
         self.assertEqual(saved["submit_fid"], "f1")
         self.assertEqual(saved["cid"], "cid-movie")
+        self.assertEqual(saved["task_pdir_fid"], "tmp-task")
+        self.assertEqual(saved["temp_root_fid"], "tmp-root")
         self.assertEqual(result["progress_text"], "已提交夸克离线下载")
 
     def test_completed_updates_progress_and_hands_videos_to_engine(self):
