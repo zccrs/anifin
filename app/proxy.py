@@ -12,6 +12,7 @@ import vquark
 CHUNK = 1 << 18
 UA_CANDIDATES = [v115.DL_UA]
 _LINKS = OrderedDict()
+_RECOVERED = OrderedDict()
 _LINK_LOCK = threading.Lock()
 _LINK_TTL = 20
 
@@ -43,7 +44,25 @@ def _retry_link(error):
     return isinstance(error, urllib.error.HTTPError) and error.code in (401, 403, 404, 410, 412)
 
 
-def open_stream(cookies: str, fid: str, rng=None):
+def _recovered_id(key):
+    with _LINK_LOCK:
+        value = _RECOVERED.get(key)
+        if value and time.monotonic() - value[0] < 300:
+            _RECOVERED.move_to_end(key)
+            return value[1]
+        _RECOVERED.pop(key, None)
+    return ""
+
+
+def _remember_recovered(key, fid):
+    with _LINK_LOCK:
+        _RECOVERED[key] = (time.monotonic(), fid)
+        _RECOVERED.move_to_end(key)
+        while len(_RECOVERED) > 128:
+            _RECOVERED.popitem(last=False)
+
+
+def open_stream(cookies: str, fid: str, rng=None, timeout=None):
     ua = UA_CANDIDATES[0]
     """返回 (response, used_ua)；依次尝试不同 UA 直到拿到 200/206。"""
     cache_key = _link_key("115:" + ua, cookies, fid)
@@ -66,7 +85,7 @@ def open_stream(cookies: str, fid: str, rng=None):
                     rq.add_unredirected_header(key, value)
                 else:
                     rq.add_header(key, value)
-            r = urllib.request.urlopen(rq, timeout=timing.seconds("stream_seconds"))
+            r = urllib.request.urlopen(rq, timeout=timeout or timing.seconds("stream_seconds"))
             if r.status in (200, 206):
                 return r, ua
             last = f"HTTP {r.status}"
@@ -77,7 +96,7 @@ def open_stream(cookies: str, fid: str, rng=None):
     raise RuntimeError(f"取流失败: {last}")
 
 
-def open_stream_quark(cfg, fid, rng=None):
+def open_stream_quark(cfg, fid, rng=None, timeout=None):
     """夸克：解析直链后用网盘 UA 转发"""
     import video_store
     mid, file_id = fid.split("~", 1) if "~" in fid else (None, fid)
@@ -106,7 +125,8 @@ def open_stream_quark(cfg, fid, rng=None):
         if rng:
             hdr["Range"] = rng
         try:
-            r = urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=timing.seconds("stream_seconds"))
+            r = urllib.request.urlopen(urllib.request.Request(url, headers=hdr),
+                                       timeout=timeout or timing.seconds("stream_seconds"))
             if r.status not in (200, 206):
                 r.close()
                 raise RuntimeError(f"夸克取流 HTTP {r.status}")
@@ -151,6 +171,7 @@ def handle_request(handler, path):
         if kind == "quark":
             r, ua = open_stream_quark(cfg, fid, rng)
         else:
+            mid = ""
             if "~" in fid:
                 import video_store
                 mid, fid = fid.split("~", 1)
@@ -159,7 +180,19 @@ def handle_request(handler, path):
                 cookies = cfg["storage"]["115"]["cookies"]
             if not cookies:
                 _jerr(handler, 503, "115 未登录"); return
-            r, ua = open_stream(cookies, fid, rng)
+            recovery_key = _link_key("115-recovery:" + mid, cookies, fid)
+            recovered = _recovered_id(recovery_key) if mid else ""
+            try:
+                r, ua = open_stream(cookies, recovered or fid, rng)
+            except RuntimeError as exc:
+                if not mid or recovered or "文件上传不完整" not in str(exc):
+                    raise
+                import video_store
+                recovered = video_store.recover_115_directory(cfg, mid, fid)
+                if not recovered:
+                    raise
+                r, ua = open_stream(cookies, recovered, rng)
+                _remember_recovered(recovery_key, recovered)
     except Exception as e:                          # noqa: BLE001
         _jerr(handler, 502, str(e)[:160]); return
     try:

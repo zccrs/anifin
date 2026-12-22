@@ -135,6 +135,36 @@ def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
     return os.path.join(wd, f"Season {sn:02d}", fname + _ext(ext))
 
 
+def episode_plan(work, task, names):
+    """Resolve each video to an unambiguous season and episode before moving it."""
+    if not names:
+        raise ValueError("没有可整理的视频")
+    if _category(work) == "电影":
+        if len(names) != 1:
+            raise ValueError("电影任务包含多个视频，无法确定版本")
+        return [(1, 1)]
+    from placeholder import episode_from_name
+    result = []
+    for name in names:
+        match = re.search(r"S(\d{1,2})E(\d{1,4})", str(name), re.I)
+        if match:
+            season, episode = map(int, match.groups())
+        elif len(names) == 1 and task.get("ep"):
+            season, episode = int(task.get("season") or 1), int(task["ep"])
+        else:
+            season = int(task.get("season") or 1)
+            episode = episode_from_name(name, season)
+        if season < 1 or not episode or episode < 1:
+            raise ValueError("无法确定视频的季集：" + str(name)[:100])
+        if len(names) == 1 and task.get("ep") and (
+                season != int(task.get("season") or 1) or episode != int(task["ep"])):
+            raise ValueError("视频季集与下载任务不一致：" + str(name)[:100])
+        result.append((season, episode))
+    if len(set(result)) != len(result):
+        raise ValueError("任务内存在重复季集，需要确认视频版本")
+    return result
+
+
 def ensure_video_layout(cfg=None, log=None):
     """创建视频存储根目录和 动漫/电视剧/电影 三个分类目录。
     未设置 video_dir 时只提示、不创建任何默认目录。失败只记录错误，不阻塞应用启动。"""

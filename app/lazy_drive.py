@@ -157,13 +157,18 @@ def completed(task, cfg=None):
     videos = []
     transfers = []
     files = [n for n in result.get("files") or [] if isinstance(n, str) and n.lower().endswith(VIDEO)]
-    for name in files:
+    task["_normalizing"] = True
+    import videolayout as layout
+    if not task.get("layout"):
+        raise ValueError("缺少作品信息，无法规范化视频目录")
+    plan = layout.episode_plan(task["layout"], task, files)
+    for name, (season, episode) in zip(files, plan):
         if not isinstance(name, str) or not name.lower().endswith(VIDEO) or name.startswith("/"):
             continue
         src = resolve(uid, target["source"] + "/" + name, False)
         if not src.is_file() or not src.stat().st_size:
             raise ValueError("下载已完成，但未找到视频，请核对下载器保存目录")
-        dst = destination_file(target, name, task if len(files) == 1 else None)
+        dst = destination_file(target, name, dict(task, season=season, ep=episode))
         if dst != src and not (dst.exists() and src.samefile(dst)):
             before = src.stat()
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -188,6 +193,7 @@ def completed(task, cfg=None):
     if not videos:
         raise ValueError("任务中没有可识别的视频文件")
     task["_transfers"] = transfers
+    task.pop("_normalizing", None)
     return videos
 
 
