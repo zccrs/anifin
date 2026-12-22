@@ -42,32 +42,9 @@ COPY builtin_meta/tmdb_ids.json builtin_meta/tmdb_pages.jsonl builtin_meta/trans
      builtin_meta/README.md builtin_meta/REUSE.toml /app/builtin_meta/
 COPY builtin_meta/LICENSES /app/builtin_meta/LICENSES
 COPY builtin_meta/cast /app/builtin_meta/cast
-COPY builtin_meta/电影 /app/builtin_meta/电影
-COPY builtin_meta/电视剧 /app/builtin_meta/电视剧
-
-# 动漫季度数据按年份分层（更新某年只需重建对应层；其他年份命中缓存）
-COPY builtin_meta/动漫/2022年-冬季番 /app/builtin_meta/动漫/2022年-冬季番
-COPY builtin_meta/动漫/2022年-春季番 /app/builtin_meta/动漫/2022年-春季番
-COPY builtin_meta/动漫/2022年-夏季番 /app/builtin_meta/动漫/2022年-夏季番
-COPY builtin_meta/动漫/2022年-秋季番 /app/builtin_meta/动漫/2022年-秋季番
-COPY builtin_meta/动漫/2023年-冬季番 /app/builtin_meta/动漫/2023年-冬季番
-COPY builtin_meta/动漫/2023年-春季番 /app/builtin_meta/动漫/2023年-春季番
-COPY builtin_meta/动漫/2023年-夏季番 /app/builtin_meta/动漫/2023年-夏季番
-COPY builtin_meta/动漫/2023年-秋季番 /app/builtin_meta/动漫/2023年-秋季番
-COPY builtin_meta/动漫/2024年-冬季番 /app/builtin_meta/动漫/2024年-冬季番
-COPY builtin_meta/动漫/2024年-春季番 /app/builtin_meta/动漫/2024年-春季番
-COPY builtin_meta/动漫/2024年-夏季番 /app/builtin_meta/动漫/2024年-夏季番
-COPY builtin_meta/动漫/2024年-秋季番 /app/builtin_meta/动漫/2024年-秋季番
-COPY builtin_meta/动漫/2025年-冬季番 /app/builtin_meta/动漫/2025年-冬季番
-COPY builtin_meta/动漫/2025年-春季番 /app/builtin_meta/动漫/2025年-春季番
-COPY builtin_meta/动漫/2025年-夏季番 /app/builtin_meta/动漫/2025年-夏季番
-COPY builtin_meta/动漫/2025年-秋季番 /app/builtin_meta/动漫/2025年-秋季番
-COPY builtin_meta/动漫/2026年-冬季番 /app/builtin_meta/动漫/2026年-冬季番
-COPY builtin_meta/动漫/2026年-春季番 /app/builtin_meta/动漫/2026年-春季番
-COPY builtin_meta/动漫/2026年-夏季番 /app/builtin_meta/动漫/2026年-夏季番
-COPY builtin_meta/动漫/2026年-秋季番 /app/builtin_meta/动漫/2026年-秋季番
-COPY builtin_meta/动漫/2027年-冬季番 /app/builtin_meta/动漫/2027年-冬季番
-COPY builtin_meta/动漫/2027年-春季番 /app/builtin_meta/动漫/2027年-春季番
+# 元数据仓当前仅含 动漫 分类（电视剧/电影 目录不存在，应用启动时会按需创建）。
+# 季度目录随元数据更新新增/调整，这里整体拷贝，避免硬编码季度列表与元数据仓漂移。
+COPY builtin_meta/动漫 /app/builtin_meta/动漫
 
 # 默认目标：完整独立 Docker 镜像（含内置元数据）；LPK 用 --target lpk-code 只要小代码镜像
 FROM with-meta AS final
