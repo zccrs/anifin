@@ -1355,9 +1355,9 @@ export default function App() {
                           <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
                           {isFollowed && <div className="my-1 border-t border-current/10" />}
                           {isFollowed && <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>}
-                          {isFollowed && <button className={itemCls} disabled={bfBusy || bfRunning} onClick={act(scanBackfill)}>{bfBusy ? '处理中…' : '扫描缺失历史季度'}</button>}
-                          {isFollowed && <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '一键补全历史季度'}</button>}
-                          {isFollowed && bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成历史季度</button>}
+                          {isFollowed && <button className={itemCls} disabled={bfBusy || bfRunning} onClick={act(scanBackfill)}>{bfBusy ? '处理中…' : '检查缺失历史季度元数据'}</button>}
+                          {isFollowed && <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '补全历史季度元数据'}</button>}
+                          {isFollowed && bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成的元数据</button>}
                           {isFollowed && bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
                           {isFollowed && bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}</div>}
                         </>
@@ -1697,6 +1697,11 @@ export default function App() {
                               {parseFloat(e.rating) > 0 && (
                                 <span className="absolute right-1 top-1 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + e.rating}</span>
                               )}
+                              {e.video_path && (
+                                <span title="已有视频" className="absolute bottom-1 left-1 z-20 inline-flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">
+                                  <svg viewBox="0 0 24 24" className="size-2.5" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>视频
+                                </span>
+                              )}
                             </span>
                             <span className="flex min-w-0 flex-1 flex-col gap-1">
                               <span className="flex items-start gap-1.5">
@@ -1705,6 +1710,7 @@ export default function App() {
                                 <span className="min-w-0 flex-1 whitespace-normal break-words text-[15px] font-semibold leading-snug">{cleanEpisodeName(e.name, detailTitle)}</span>
                               </span>
                               <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
+                              {open && e.video_path && <span className="break-all rounded-lg bg-current/[0.06] px-2 py-1 text-[11px] leading-4 text-[color:var(--text-2)]"><span className="font-semibold">视频存放位置：</span>{e.video_path}</span>}
                               {(e.aired || segs.length > 0) && (
                                 <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-[color:var(--text-3)]">
                                   {e.aired && <span>{e.aired}</span>}
