@@ -1267,43 +1267,49 @@ export default function App() {
         </div>
       )}
       <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)', display: searchOpen ? 'none' : undefined }}>
-        <div className="mx-auto flex h-[56px] w-full max-w-[1080px] items-center gap-2 px-4">
-          <button className="gbtn inline-flex size-11 shrink-0 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="搜索" onClick={() => { setSearchQ(''); setSearchOpen(true) }}>
-            {I.search}
-          </button>
-          <span className="relative inline-flex items-center" style={{ display: page === 'home' ? 'inline-flex' : 'none' }}>
-            <select
-              aria-label="季度"
-              value={quarter}
-              onChange={(e) => setQuarter(e.target.value)}
-              className="gbtn h-11 max-w-[112px] appearance-none rounded-full pr-8 pl-3 text-[13px] font-semibold outline-none"
-            >
-              {quarters.map((q) => (
-                <option key={q} value={q}>{shortQuarter(q)}</option>
-              ))}
-            </select>
-            <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
-          </span>
-          <span className="relative inline-flex size-11 shrink-0 items-center justify-center" style={{ display: page === 'home' ? 'inline-flex' : 'none' }}>
-            <span className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-hidden="true">{I.sort}</span>
-            <select
-              aria-label="排序"
-              title="排序"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-              className="absolute inset-0 z-10 size-full cursor-pointer appearance-none opacity-0"
-            >
-              <option value="updated">最近更新</option>
-              <option value="rating">评分最高</option>
-              <option value="rating_asc">评分最低</option>
-              <option value="title">名称 A–Z</option>
-              <option value="title_desc">名称 Z–A</option>
-              <option value="episodes">集数最多</option>
-            </select>
-          </span>
-          <div className="ml-auto flex items-center gap-1.5">
-            <button className="gbtn inline-flex size-11 items-center justify-center rounded-full text-lg font-semibold"
-              aria-label="帮助" onClick={() => goPage('help')}>?</button>
+        <div className="mx-auto grid h-[56px] w-full max-w-[1080px] grid-cols-[1fr_auto_1fr] items-center gap-2 px-4">
+          <div className="flex items-center gap-1.5 justify-self-start">
+            <button className="gbtn inline-flex size-11 shrink-0 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="搜索" onClick={() => { setSearchQ(''); setSearchOpen(true) }}>
+              {I.search}
+            </button>
+            {page === 'home' && (
+              <span className="relative inline-flex size-11 shrink-0 items-center justify-center">
+                <span className="gbtn inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-hidden="true">{I.sort}</span>
+                <select
+                  aria-label="排序"
+                  title="排序"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  className="absolute inset-0 z-10 size-full cursor-pointer appearance-none opacity-0"
+                >
+                  <option value="updated">最近更新</option>
+                  <option value="rating">评分最高</option>
+                  <option value="rating_asc">评分最低</option>
+                  <option value="title">名称 A–Z</option>
+                  <option value="title_desc">名称 Z–A</option>
+                  <option value="episodes">集数最多</option>
+                </select>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center justify-center">
+            {page === 'home' && (
+              <span className="relative inline-flex items-center">
+                <select
+                  aria-label="季度"
+                  value={quarter}
+                  onChange={(e) => setQuarter(e.target.value)}
+                  className="gbtn h-11 max-w-[112px] appearance-none rounded-full pr-8 pl-3 text-[13px] font-semibold outline-none"
+                >
+                  {quarters.map((q) => (
+                    <option key={q} value={q}>{shortQuarter(q)}</option>
+                  ))}
+                </select>
+                <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 justify-self-end">
             <button className="gbtn relative inline-flex size-11 items-center justify-center rounded-full [&_svg]:size-[18px]" aria-label="通知" onClick={() => setNoteOpen((v) => !v)}>
               {I.bell}
               {unread > 0 && <span className="absolute right-2.5 top-2.5 size-2 rounded-full bg-red-500" />}
@@ -1936,6 +1942,11 @@ export default function App() {
         )}
 
         {page === 'settings' && cfg && (
+          <>
+          <button type="button" onClick={() => goPage('help')} className="mb-3 flex w-full items-center justify-between gap-2 rounded-[18px] border border-[color:var(--hairline)] bg-[color:var(--surface)]/70 px-4 py-3 text-left transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.05]">
+            <span className="text-sm font-semibold">关于</span>
+            <span className="flex items-center gap-2 text-xs text-[color:var(--text-3)]">{about?.version ? 'v' + about.version : ''}<span className="text-base leading-none">›</span></span>
+          </button>
           <Settings
             cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
             metaJob={metaJob} metaHist={metaHist} metaLabels={metaLabels} qList={qList} jfUsers={jfUsers}
@@ -1950,6 +1961,7 @@ export default function App() {
             setSettingsDirty={setSettingsDirty}
             openMigrate={(from: string, to: string) => setConfirmDlg({ title: '复制元数据到新目录？', desc: '会把原目录的元数据复制一份到新目录（只复制，不移动）。', okLabel: '复制', run: async () => { const r = await post('/api/meta/migrate', { from, to }); showBanner(r.ok ? '已开始复制元数据到新目录' : '复制失败：' + (r.error || '')) } })}
           />
+          </>
         )}
 
         {page === 'logs' && (
