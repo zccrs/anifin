@@ -1621,14 +1621,19 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     dest = task["cloud_destination"]
                     mid = dest["mount_id"]
                     provider = dest.get("type") or video_store.mount_type(cfg, mid) or "115"
+                    size_bytes = 0
                     for item in items:
                         fid = mid + "~" + str(item.get("pc") or item["fid"])
                         fname = item.get("n") or item.get("name") or ""
+                        try:
+                            size_bytes += int(item.get("s") or item.get("size") or 0)
+                        except (TypeError, ValueError):
+                            pass
                         dst = _write_strm(cfg, work, task["title"], fid, fname, provider, task.get("season"))
                         if not dst:
                             raise ValueError("无法生成播放地址")
                     result["done"] += 1
-                    _record(dict(task, status="done", strm=dst))
+                    _record(dict(task, status="done", strm=dst, size_bytes=size_bytes))
                     try:
                         import notify
                         notify.push(_done_notify_title(work, task),
@@ -1705,7 +1710,14 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                     if not dst:
                         raise ValueError("无法生成播放地址")
                     result["done"] += 1
-                    _record(dict(tk, status="done", strm=dst))
+                    sz = 0
+                    try:
+                        sz = int(st.get("size") or tk.get("size") or 0)
+                        if not sz and kind == "local" and os.path.isfile(dest):
+                            sz = os.path.getsize(dest)
+                    except Exception:
+                        sz = 0
+                    _record(dict(tk, status="done", strm=dst, size_bytes=sz))
                     try:
                         import notify
                         notify.push(_done_notify_title(work, tk),
@@ -1751,7 +1763,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 result["done"] += 1
                 task.pop("retrieved", None)
                 lazy_drive.finish_transfer(task)
-                _record(dict(task, status="done", strm=dst))
+                _record(dict(task, status="done", strm=dst,
+                             size_bytes=int(task.get("size") or task.get("size_bytes") or 0)))
                 local_tasks.remove(task)
                 import notify
                 notify.push(_done_notify_title({}, task),
@@ -1830,7 +1843,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                             _record({"status": "done" if dst else "strm_fail",
                                      "title": tk.get("title", ""), "ep": tk.get("ep"),
                                      "work": tk.get("work"), "work_name": work.get("title", ""),
-                                     "name": fid_info.get("name", ""), "strm": dst or ""})
+                                     "name": fid_info.get("name", ""), "strm": dst or "",
+                                     "size_bytes": int(fid_info.get("size") or 0)})
                             continue
                     pending.append(tk)          # 文件还没找到，留着下次
                 elif ot and str(ot.get("status")) == "-1":

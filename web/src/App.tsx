@@ -366,6 +366,15 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
   </button>
 )
 
+const fmtSize = (n: any) => {
+  const v = Number(n || 0)
+  if (!Number.isFinite(v) || v <= 0) return ''
+  if (v >= 1024 ** 3) return (v / 1024 ** 3).toFixed(2).replace(/\.?0+$/, '') + ' GB'
+  if (v >= 1024 ** 2) return (v / 1024 ** 2).toFixed(1).replace(/\.?0+$/, '') + ' MB'
+  if (v >= 1024) return Math.round(v / 1024) + ' KB'
+  return Math.round(v) + ' B'
+}
+
 const fmtHistTime = (ts: number) => {
   if (!ts) return ''
   const d = new Date(Number(ts) * 1000)
@@ -1638,11 +1647,15 @@ export default function App() {
                         {(g.items as Any[]).map((h: Any, i: number) => (
                           <div key={i} className="flex items-start gap-2 border-t border-current/5 py-1.5 text-xs">
                             <div className="min-w-0 flex-1">
-                              <div className="break-words">{h.title || h.name || '未知文件'}{h.season || h.ep ? ' · S' + String(h.season || 1).padStart(2, '0') + 'E' + String(h.ep).padStart(2, '0') : ''}</div>
+                              <div className="break-words" title={h.title || h.name || ''}>
+                                {h.ep ? ('第' + h.ep + '集') : (h.title || h.name || '未知文件')}
+                                {h.season && h.ep ? ' · S' + String(h.season || 1).padStart(2, '0') + 'E' + String(h.ep).padStart(2, '0') : ''}
+                              </div>
                               {(() => {
                                 const done = h.status === 'done'
                                 const ts = Number(done ? (h.done_at || h.finished_at || h.at) : (h.started_at || h.added || h.at)) || 0
-                                return ts ? <div className="mt-0.5 text-[10px] text-[color:var(--text-3)]">{done ? '完成 ' : '启动 '}{fmtHistTime(ts)}</div> : null
+                                const sz = done ? fmtSize(h.size_bytes ?? h.size ?? h.file_size) : ''
+                                return ts ? <div className="mt-0.5 text-[10px] text-[color:var(--text-3)]">{done ? '完成 ' : '启动 '}{fmtHistTime(ts)}{sz ? ' · ' + sz : ''}</div> : null
                               })()}
                             </div>
                             <span className={'max-w-[45%] break-words text-right ' + (h.status === 'failed' || h.error ? 'text-red-500' : 'opacity-60')}>
