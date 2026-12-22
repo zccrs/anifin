@@ -1668,6 +1668,7 @@ export default function App() {
                         <Panel key={'added-' + e.id} className="w-[124px] shrink-0 overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
                           <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id)}>
                             {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                            {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
                           </div>
                           <div className="px-2 py-1.5">
                             <div className="truncate text-[13px] font-semibold leading-snug" title={w.title}>{w.title}</div>
@@ -1693,6 +1694,7 @@ export default function App() {
                           <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="relative w-[124px] overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
                             <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null)}>
                               {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                              {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
                             </div>
                             <div className="px-2 py-1.5">
                               <div className="truncate text-[13px] font-semibold leading-snug tracking-[-0.01em]" title={label}>{label}</div>
