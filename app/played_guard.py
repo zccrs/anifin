@@ -151,7 +151,10 @@ def schedule_clear(item_id, uid="", log=None):
             delay = target - (time.time() - now)
             if delay > 0:
                 time.sleep(delay)
-            clear_item_once(item_id, uid, require_placeholder=False, log=log)
+            # Re-check placeholder state at every scheduled clear: the item may
+            # have been switched to a real .strm while the player was open, and
+            # a real completed playback must not lose its played flag.
+            clear_item_once(item_id, uid, require_placeholder=True, log=log)
     try:
         threading.Thread(target=_run, daemon=True).start()
     except Exception:
