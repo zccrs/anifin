@@ -19,7 +19,7 @@
 - 视频来源覆盖：继续通过 Mikan / DMHY / ACG.RIP / Nyaa 等公开来源补 `.sources.json`
 - 配音演员 cast 覆盖：Bangumi 接口偶发超时的重试与批量补全
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
-- 播出日期可疑集（catalog `aired` 年份与作品年份相差 >1 年，162 部作品 1,941 集）待核实后决定是否写入 NFO，详见 `audit_episode_aired.md`
+- 播出日期可疑集：规则已细化为 `early`/`copy`/`outlier` 三类（`tools/sync_episode_nfo_plots.py`），本轮写入 26 集；仍有 1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，其中 `early` 多为整季抄了本系列更早一季的日期（如凡人修仙传 第五季），需先修 catalog 源数据，详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
 
 ## 本轮核实数据（2026-12-23）
@@ -28,4 +28,5 @@
 - 配音演员 cast.json：1,070 / 1,923 部（本轮 +44 部；剩余 853 部中多数已无可用映射或无 Bangumi 角色数据）
 - 分集简介为空：9,017 集 / 662 部作品（占位文案已清空，按用户口径不硬补无源条目）
 - 分集剧照缺失：4,918 集；分集 NFO 缺 `<aired>`：4,048 集（其中 1,941 集为年份可疑跳过）
-- 单测：主仓 404 项通过（skipped 2），`builtin_meta/automation` 99 项通过
+- 分集 NFO `<aired>`：本轮再补 26 集（3 部作品）→ NFO 带 `<aired>` 19,777 集；catalog 有日期而 NFO 仍缺 1,915 集（全部为可疑日期跳过）；catalog 本身无日期（无源）4,048 集
+- 单测：主仓 408 项通过（skipped 2），`builtin_meta/automation` 99 项通过

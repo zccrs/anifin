@@ -153,6 +153,87 @@ class SyncEpisodeNfoPlotsTest(unittest.TestCase):
             self.assertIn("<aired>2026-01-08</aired>", t)
             self.assertNotIn("暂无", t)
 
+    def test_aired_later_than_work_year_is_written(self):
+        """长篇连载：作品年份 2025，播出时间线连续到 2027 的集应写入 <aired>。"""
+        with tempfile.TemporaryDirectory() as d:
+            meta = Path(d) / "meta"
+            season = meta / "动漫" / "2025年-冬季番" / "测试作品 (2025)" / "Season 01"
+            season.mkdir(parents=True)
+            (season / "Test - S01E01.nfo").write_text(
+                "<episodedetails>\n  <plot>已有简介</plot>\n</episodedetails>\n", encoding="utf-8")
+            catalog = {"works": [{
+                "id": "w1", "title": "测试作品", "year": "2025",
+                "path": "动漫/2025年-冬季番/测试作品 (2025)",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "plot": "已有简介", "aired": "2025-12-20"},
+                    {"ep": 2, "plot": "已有简介", "aired": "2025-12-27"},
+                    {"ep": 3, "plot": "已有简介", "aired": "2026-01-03"},
+                    {"ep": 4, "plot": "已有简介", "aired": "2027-01-10"},
+                ]}],
+            }]}
+            (meta / "catalog.json.gz").write_bytes(
+                gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+            res = S.collect(meta)
+            self.assertEqual(res["count"], 1)
+            self.assertEqual(res["items"][0]["aired"], "2025-12-20")
+            self.assertEqual(res["skipped_year"], 0)
+
+    def test_aired_copy_from_franchise_sibling_skipped(self):
+        """第一季写着第二季（同系列兄弟条目）的整季日期时应判为抄写并跳过。"""
+        with tempfile.TemporaryDirectory() as d:
+            meta = Path(d) / "meta"
+            for name, year in (("测试作品 (2024)", "2024"), ("测试作品 第二季 (2026)", "2026")):
+                season = meta / "动漫" / "2026年-冬季番" / name / "Season 01"
+                season.mkdir(parents=True)
+                (season / "Test - S01E01.nfo").write_text(
+                    "<episodedetails>\n  <plot>已有简介</plot>\n</episodedetails>\n", encoding="utf-8")
+            catalog = {"works": [
+                {"id": "w1", "title": "测试作品", "year": "2024",
+                 "path": "动漫/2026年-冬季番/测试作品 (2024)",
+                 "seasons": [{"season": 1, "episodes": [
+                     {"ep": 1, "plot": "已有简介", "aired": "2026-01-08"}]}]},
+                {"id": "w2", "title": "测试作品 第二季", "year": "2026",
+                 "path": "动漫/2026年-冬季番/测试作品 第二季 (2026)",
+                 "seasons": [{"season": 1, "episodes": [
+                     {"ep": 1, "plot": "已有简介", "aired": "2026-01-08"}]}]},
+            ]}
+            (meta / "catalog.json.gz").write_bytes(
+                gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+            res = S.collect(meta)
+            # 只有第二季（年份对得上）会被写入，第一季的抄写日期被跳过
+            self.assertEqual([i["work"] for i in res["items"]], ["测试作品 第二季"])
+            self.assertEqual(res["skipped_copy"], 1)
+            self.assertEqual(res["skipped_early"], 0)
+
+    def test_aired_outlier_in_season_timeline_skipped(self):
+        """整季大多在 2022 年，个别集写成 2025 年（疑串档）应跳过。"""
+        with tempfile.TemporaryDirectory() as d:
+            meta = Path(d) / "meta"
+            season = meta / "动漫" / "2022年-冬季番" / "测试作品 (2022)" / "Season 01"
+            season.mkdir(parents=True)
+            (season / "Test - S01E04.nfo").write_text(
+                "<episodedetails>\n  <plot>已有简介</plot>\n</episodedetails>\n", encoding="utf-8")
+            catalog = {"works": [{
+                "id": "w1", "title": "测试作品", "year": "2022",
+                "path": "动漫/2022年-冬季番/测试作品 (2022)",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "plot": "已有简介", "aired": "2022-01-08"},
+                    {"ep": 2, "plot": "已有简介", "aired": "2022-01-15"},
+                    {"ep": 3, "plot": "已有简介", "aired": "2022-01-22"},
+                    {"ep": 4, "plot": "已有简介", "aired": "2025-06-01"},
+                ]}],
+            }]}
+            (meta / "catalog.json.gz").write_bytes(
+                gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+            res = S.collect(meta)
+            self.assertEqual(res["count"], 0)
+            self.assertEqual(res["skipped_outlier"], 1)
+
+    def test_franchise_key(self):
+        self.assertEqual(S.franchise_key("凡人修仙传 第五季"), "凡人修仙传")
+        self.assertEqual(S.franchise_key("牧神记4"), "牧神记")
+        self.assertEqual(S.franchise_key("药屋少女的呢喃：第二季"), "药屋少女的呢喃")
+
     def test_aired_is_valid(self):
         self.assertTrue(S.aired_is_valid("2026-01-08"))
         self.assertFalse(S.aired_is_valid("2026/01/08"))
