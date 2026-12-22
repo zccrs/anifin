@@ -2608,7 +2608,7 @@ function Settings(p: Any) {
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">存储与下载（挂载）</div>
         <VideoTarget cfg={cfg} setCfg={setCfg} />
         <VideoTarget cfg={cfg} setCfg={setCfg} fallback />
-        {cfg.storage?.['115']?.has_cookies && (
+        {!p.mounts.some((m: Any) => !m.fixed && m.type === '115') && cfg.storage?.['115']?.has_cookies && (
           <div className="mb-2 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs text-[color:var(--text-3)]">
             115 已登录
             {cfg.storage['115'].client?.label ? (' · 实际登录端：' + cfg.storage['115'].client.label + (cfg.storage['115'].client.ssoent ? '（' + cfg.storage['115'].client.ssoent + '）' : '')) : ' · 实际登录端未知'}
@@ -2619,6 +2619,11 @@ function Settings(p: Any) {
           <div key={m.id} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
             <span className="font-medium">{m.name}</span>
             <span className="text-xs text-[color:var(--text-3)]">{m.type}</span>
+            {m.type === '115' && m.client?.label ? (
+              <span className="text-xs text-[color:var(--text-3)]">· 实际登录端：{m.client.label}{m.client.ssoent ? '（' + m.client.ssoent + '）' : ''}</span>
+            ) : m.type === '115' && m.client === undefined && cfg.storage?.['115']?.has_cookies ? (
+              <span className="text-xs text-[color:var(--text-3)]">· 实际登录端未知</span>
+            ) : null}
             <div className="ml-auto flex gap-1">
               <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.testMount(m)}>测试</Btn>
               <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.delMount(m)}>删除</Btn>

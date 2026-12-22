@@ -19,6 +19,13 @@ def masked(m):
     for k in ("cookies", "access_token", "refresh_token", "password"):
         if out.get(k):
             out[k] = "***已配置***"
+    if m.get("type") == "115":
+        try:
+            _ck = _fill(m).get("cookies") or ""
+            if _ck:
+                out["client"] = v115.client_from_cookies(_ck)
+        except Exception:
+            pass
     out["ok"] = True
     return out
 
