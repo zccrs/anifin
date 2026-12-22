@@ -1204,7 +1204,7 @@ export default function App() {
           <span className="absolute bottom-1.5 right-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{cardEps} 集</span>
         )}
       </div>
-      <div className="px-2 py-1.5">
+      <div className="px-2 py-1">
         <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{cardTitle}</div>
       </div>
     </Panel>
@@ -1864,7 +1864,7 @@ export default function App() {
                 const latest = g.latestItem || g.items[0] || {}
                 return (
                   <div key={g.key} className="border-b border-current/10">
-                    <button type="button" className="flex w-full items-center gap-2 py-2 text-left" onClick={() => setHistOpen((m) => ({ ...m, [g.key]: !m[g.key] }))}>
+                    <button type="button" className="flex w-full items-center gap-2 py-1.5 text-left" onClick={() => setHistOpen((m) => ({ ...m, [g.key]: !m[g.key] }))}>
                       <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
                       <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{g.title}</span>
                       <span className="shrink-0 text-[11px] text-[color:var(--text-3)]">{latest.at ? fmtHistTime(Number(latest.at)) + ' · ' : ''}{(g.items as Any[]).length} 条{failed ? ' · ' + failed + ' 失败' : ''}</span>
