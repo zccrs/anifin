@@ -1,0 +1,74 @@
+import gzip
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import sync_episode_nfo_plots as S
+
+
+class SyncEpisodeNfoPlotsTest(unittest.TestCase):
+    def _build(self, d):
+        meta = Path(d) / "meta"
+        work = meta / "动漫" / "2026年-冬季番" / "测试作品 (2026)"
+        season = work / "Season 01"
+        season.mkdir(parents=True)
+        (season / "Test - S01E01.nfo").write_text(
+            "\ufeff<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<episodedetails>\n  <title>第一集</title>\n</episodedetails>\n",
+            encoding="utf-8")
+        (season / "Test - S01E02.nfo").write_text(
+            "<episodedetails>\n  <plot>暂无英文版的简介，请添加内容帮助我们完善数据库。</plot>\n</episodedetails>\n",
+            encoding="utf-8")
+        (season / "Test - S01E03.nfo").write_text(
+            "<episodedetails>\n  <plot>已有真实简介，不要覆盖。</plot>\n</episodedetails>\n",
+            encoding="utf-8")
+        (season / "Test - S01E06.nfo").write_text(
+            "<episodedetails>\n  <plot />\n  <title>第六集</title>\n</episodedetails>\n",
+            encoding="utf-8")
+        catalog = {"works": [{
+            "id": "w1", "title": "测试作品", "path": "动漫/2026年-冬季番/测试作品 (2026)",
+            "seasons": [{"season": 1, "episodes": [
+                {"ep": 1, "plot": "真实简介 A&B <强调>"},
+                {"ep": 2, "plot": "替换占位简介"},
+                {"ep": 3, "plot": "catalog 里的另一版简介"},
+                {"ep": 4, "plot": "没有 NFO 的集"},
+                {"ep": 5, "plot": "暂无英文版的简介，请添加内容帮助我们完善数据库。"},
+                {"ep": 6, "plot": "自闭合标签的集"},
+            ]}],
+        }]}
+        (meta / "catalog.json.gz").write_bytes(gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+        return meta, season
+
+    def test_collect_and_apply(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta, season = self._build(d)
+            res = S.collect(meta)
+            eps = sorted(i["episode"] for i in res["items"])
+            self.assertEqual(eps, [1, 2, 6])
+            self.assertEqual(S.apply_all(res["items"]), 3)
+            t1 = (season / "Test - S01E01.nfo").read_text(encoding="utf-8")
+            self.assertIn("<plot>真实简介 A&amp;B &lt;强调&gt;</plot>", t1)
+            self.assertIn("</episodedetails>", t1)
+            t2 = (season / "Test - S01E02.nfo").read_text(encoding="utf-8")
+            self.assertIn("<plot>替换占位简介</plot>", t2)
+            self.assertEqual(t2.count("<plot>"), 1)
+            t3 = (season / "Test - S01E03.nfo").read_text(encoding="utf-8")
+            self.assertIn("已有真实简介，不要覆盖。", t3)
+            t6 = (season / "Test - S01E06.nfo").read_text(encoding="utf-8")
+            self.assertIn("<plot>自闭合标签的集</plot>", t6)
+            self.assertNotIn("<plot />", t6)
+            self.assertEqual(t6.count("<plot"), 1)
+            # 第二次运行应无可写项（幂等）
+            self.assertEqual(S.collect(meta)["count"], 0)
+
+    def test_plot_is_missing(self):
+        self.assertTrue(S.plot_is_missing(""))
+        self.assertTrue(S.plot_is_missing("暂无英文版的简介，请添加内容帮助我们完善数据库。"))
+        self.assertFalse(S.plot_is_missing("正常简介"))
+
+
+if __name__ == "__main__":
+    unittest.main()
