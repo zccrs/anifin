@@ -2220,14 +2220,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                                                       linked["name"], "115", season, ep)
                                     if dst:
                                         log(f"追番 {name} S{season}E{ep}：已把现有视频写入播放地址 {linked['name']}")
-                                        if not any(str(h.get("work")) == wid and str(h.get("season") or 1) == str(season)
-                                                   and str(h.get("ep")) == str(ep) and h.get("status") == "done"
-                                                   for h in hist[-500:]):
-                                            _record({"work": wid, "season": season, "ep": ep,
-                                                     "title": linked["name"], "name": linked["name"],
-                                                     "size_bytes": linked.get("size"),
-                                                     "status": "done", "stage": "目标目录已有视频",
-                                                     "preexisting": True, "strm": dst})
+                                        # 总是把本集最新状态落成 done（同一集仅保留一条记录）；
+                                        # 否则先前写入的 queued 占位会永远停在“准备下载”。
+                                        _record({"work": wid, "season": season, "ep": ep,
+                                                 "title": linked["name"], "name": linked["name"],
+                                                 "size_bytes": linked.get("size"),
+                                                 "status": "done", "stage": "目标目录已有视频",
+                                                 "preexisting": True, "strm": dst})
                                 continue
                         except (ValueError, OSError, RuntimeError) as exc:
                             log("检查视频目录失败：" + str(exc)[:120])

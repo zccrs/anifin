@@ -31,6 +31,22 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(len(records), 2)
         self.assertEqual(remaining, tasks[1:])
 
+    def test_stale_queued_falls_back_to_previous_done(self):
+        history = [
+            {"status": "queued", "work": "w", "season": 1, "ep": 1, "at": 20},
+            {"status": "done", "work": "w", "season": 1, "ep": 1, "name": "a.mkv", "at": 10},
+        ]
+        records, _ = dh.completed_view(history, [])
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["status"], "done")
+
+    def test_stale_queued_without_final_state_is_marked_interrupted(self):
+        history = [{"status": "queued", "work": "w", "season": 1, "ep": 2, "title": "t", "at": 20}]
+        records, _ = dh.completed_view(history, [])
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["status"], "failed")
+        self.assertIn("中断", records[0]["error"])
+
 
 class HistoryStateTests(unittest.TestCase):
     def test_latest_state_replaces_duplicate_episode_entries(self):

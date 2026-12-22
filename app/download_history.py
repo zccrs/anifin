@@ -62,21 +62,71 @@ def merge_record(current, entry, now):
     return current
 
 
+ACTIVE_STATES = ("searching", "queued", "downloading", "pending")
+
+
 def completed_view(history, tasks):
     """Return (deduped_history, remaining_tasks).
 
     History is expected newest-first (the API reverses stored history before
-    calling this).  Keeps the latest record per episode/file while preserving
-    unidentified records, and filters out active tasks already completed.
+    calling this).  Keeps one displayed entry per episode/file: the newest
+    record normally wins.  An active record without a matching task is stale
+    (e.g. process restarted mid-download); fall back to the previous terminal
+    record for that episode, or surface it as interrupted instead of showing a
+    forever-"preparing" row.
     """
+    active_keys = set()
+    for t in tasks or []:
+        if isinstance(t, dict):
+            k = episode_key(t)
+            if k:
+                active_keys.add(k)
+
+    keys = {}
+    for idx, item in enumerate(history):
+        if not isinstance(item, dict):
+            continue
+        ep = episode_key(item)
+        if ep:
+            keys.setdefault(ep, []).append((idx, item))
+
+    skip_indices = set()
+    replacements = {}
+    for ep, arr in keys.items():
+        newest_idx, newest = arr[0]
+        if str(newest.get("status") or "") not in ACTIVE_STATES or ep in active_keys:
+            # duplicate older rows are dropped below
+            for idx, _ in arr[1:]:
+                skip_indices.add(idx)
+            continue
+        terminal = next(((i, it) for i, it in arr[1:]
+                         if str(it.get("status") or "") not in ACTIVE_STATES), None)
+        if terminal:
+            # keep terminal selected; skip the stale newest + remaining dupes
+            chosen_idx = terminal[0]
+            for idx, _ in arr:
+                if idx != chosen_idx:
+                    skip_indices.add(idx)
+        else:
+            # no task and no older final state: show a clear interruption row
+            copy = dict(newest)
+            copy.update(status="failed", error="下载任务已中断，请重新触发下载",
+                        task_state="failed", progress_text="下载任务已中断")
+            replacements[newest_idx] = copy
+            for idx, _ in arr[1:]:
+                skip_indices.add(idx)
+
     records = []
     seen_episodes = set()
     seen_done_hashes = set()
     hashes, legacy_episodes = {}, set()
-    for item in history:
+    for idx, item in enumerate(history):
         if not isinstance(item, dict):
             records.append(item)
             continue
+        if idx in skip_indices:
+            continue
+        item = replacements.get(idx, item)
         status = item.get("status")
         h, ep = task_hash(item), episode_key(item)
         if status == "done":
@@ -84,12 +134,8 @@ def completed_view(history, tasks):
                 hashes.setdefault(h, set()).add(ep)
             elif ep:
                 legacy_episodes.add(ep)
-        # One displayed entry per work/season/episode: latest state wins.
-        if ep:
-            if ep in seen_episodes:
-                continue
-            seen_episodes.add(ep)
-        elif status == "done" and h:
+        # unkeyed done duplicates are still collapsed by hash
+        if not ep and status == "done" and h:
             if h in seen_done_hashes:
                 continue
             seen_done_hashes.add(h)
