@@ -73,6 +73,23 @@ def rpc(name, args=None):
     return out
 
 
+def wait_metadata_ready(timeout=300):
+    """内置元数据同步到共享卷是异步的（约 1.7GB），等 catalog 与季度可用后再继续。"""
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            if os.path.isfile(os.path.join(DATA, "builtin_meta", "catalog.json.gz")):
+                q = api("/api/quarters")
+                if q.get("quarters"):
+                    return
+                last = q
+        except Exception as e:                      # noqa: BLE001
+            last = e
+        time.sleep(2)
+    raise AssertionError(f"等待内置元数据同步超时: {last!r}")
+
+
 def wait_library(timeout=240):
     deadline = time.time() + timeout
     last = None
@@ -136,6 +153,7 @@ def test_video_layout_unit():
 
 def main():
     test_video_layout_unit()
+    wait_metadata_ready()
     # 1) 基础接口与服务状态
     v = api("/api/version")
     check(v.get("ok") and v.get("v"), "GET /api/version 正常")
