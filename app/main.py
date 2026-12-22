@@ -814,6 +814,15 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": str(e)})
             if path == "/api/state":
                 cfg = C.load()
+                try:
+                    _s115 = dict((cfg.get("storage") or {}).get("115") or {})
+                    if _s115.get("cookies") and not _s115.get("client"):
+                        _s115["client"] = v115.client_from_cookies(_s115["cookies"])
+                        _st = dict(cfg.get("storage") or {})
+                        _st["115"] = _s115
+                        cfg = dict(cfg, storage=_st)
+                except Exception:
+                    pass
                 dom = os.environ.get("LAZYCAT_APP_DOMAIN", "")
                 jfweb = ("https://" + dom + "/jellyfin/") if dom and os.environ.get("CHASEANIME_JELLYFIN_HINT") else ""
                 return self._send(200, {"ok": True, "config": mask(cfg), "state": STATE,
