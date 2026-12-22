@@ -1633,7 +1633,8 @@ export default function App() {
                 }
                 const currentRow = currentGroup ? rows.find((r: any) => r.group === currentGroup) : null
                 const currentLabel = currentRow ? (currentRow.source + (currentRow.group ? ' · ' + currentRow.group : ''))
-                  : (currentGroup ? ('当前来源：' + currentGroup) : '暂无当前来源')
+                  : (currentGroup ? ('当前来源：' + currentGroup)
+                    : (rows.length ? ('未下载 · 可下载 ' + rows.length + ' 个来源') : '暂无来源记录'))
                 const vp = ((eps0.find((e: Any) => e && e.video_path) || {}) as Any).video_path || ''
                 const vdir = vp ? String(vp).replace(/\/[^\/]+$/, '') : ''
                 const downloadSource = async (source: string, group: string) => {
