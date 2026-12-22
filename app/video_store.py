@@ -265,6 +265,7 @@ def find_existing_video(cfg, target, work, season=None, episode=None):
         if _video_names_match([name], movie, season, episode):
             return {"name": name, "fid": str(x.get("fid") or ""),
                     "pc": str(x.get("pc") or x.get("pickcode") or ""),
+                    "size": int(x.get("s") or x.get("size") or x.get("file_size") or 0),
                     "mount_id": str(target.get("mount_id") or ""), "provider": "115"}
     return None
 
@@ -832,3 +833,217 @@ def create_directory(cfg, headers, path, name):
             if not result.get("state"):
                 raise ValueError("115 创建目录失败")
     return path + "/" + name
+
+
+def _existing_video_virtual_base(cfg, target):
+    virtual = str(target.get("virtual") or "").strip()
+    if virtual:
+        return virtual.rstrip("/")
+    mid = target.get("mount_id") or ""
+    if mid:
+        mount = mounts.find(cfg, mid)
+        if mount and mount.get("name"):
+            return "/" + str(mount["name"]).strip("/")
+        return ""
+    path = str(target.get("path") or "").strip()
+    if path:
+        return ROOT + "/" + path.strip("/")
+    return ""
+
+
+def _episode_from_video_name(name, movie=False):
+    if not movie:
+        m = re.search(r"(?i)S(\d{1,2})E(\d{1,4})", str(name or ""))
+        if m:
+            try:
+                return int(m.group(1)), int(m.group(2))
+            except (TypeError, ValueError):
+                return None
+    return (1, 1) if movie else None
+
+
+def _add_existing_video(out, key, name, size, virtual):
+    if not key or not name:
+        return
+    try:
+        size = int(size or 0)
+    except (TypeError, ValueError):
+        size = 0
+    info = {"name": str(name), "size": size, "path": virtual}
+    old = out.get(key)
+    if old is None or info["size"] >= int(old.get("size") or 0):
+        out[key] = info
+
+
+def _scan_115_existing_videos(cfg, target, work, out):
+    cookie = cookies(cfg, target["mount_id"])
+    cid = str(target.get("cid") or "")
+    if not cookie or not cid:
+        return
+    parts = [layout._category(work),
+             layout.movie_folder_name(work) if layout._category(work) == "电影"
+             else layout.series_folder_name(work)]
+    base = _existing_video_virtual_base(cfg, target)
+    movie = layout._category(work) == "电影"
+    for part in parts:
+        children = v115.list_dir(cookie, cid)
+        child = next((x for x in children if x.get("n") == part and not x.get("fid")), None)
+        if not child:
+            return
+        cid = str(child.get("cid") or "")
+        if not cid:
+            return
+    if movie:
+        season_dirs = [("", 1)]
+    else:
+        season_dirs = []
+        for x in v115.list_dir(cookie, cid):
+            m = re.fullmatch(r"Season\s+(\d+)", str(x.get("n") or ""), re.I)
+            if m and not x.get("fid") and x.get("cid"):
+                season_dirs.append((x.get("n") or "", int(m.group(1))))
+    for dirname, sn in season_dirs:
+        dcid = cid if movie else str(next((x.get("cid") for x in v115.list_dir(cookie, cid)
+                                            if x.get("n") == dirname and not x.get("fid")), "") or "")
+        if not dcid:
+            continue
+        for x in v115.list_dir(cookie, dcid):
+            if not x.get("fid"):
+                continue
+            name = str(x.get("n") or "")
+            if not _video_names_match([name], movie, sn, 1) and not movie:
+                # _video_names_match requires an episode; just validate extension here
+                if os.path.splitext(name)[1].lower() not in layout.VIDEO_EXTS:
+                    continue
+            parsed = _episode_from_video_name(name, movie)
+            if not parsed:
+                continue
+            key = (sn, parsed[1]) if not movie else (1, 1)
+            rel_parts = list(parts) + ([dirname] if (not movie and dirname) else []) + [name]
+            rel = "/".join(rel_parts)
+            vpath = (base.rstrip("/") + "/" + rel) if base else "/" + rel
+            _add_existing_video(out, key, name, x.get("s") or x.get("size") or 0, vpath)
+
+
+def _scan_quark_existing_videos(cfg, target, work, out):
+    cookie = _require_quark_cookie(cfg, target["mount_id"])
+    cid = str(target.get("cid") or "")
+    if not cookie or not cid:
+        return
+    movie = layout._category(work) == "电影"
+    base = _existing_video_virtual_base(cfg, target)
+    parts = [layout._category(work),
+             layout.movie_folder_name(work) if movie else layout.series_folder_name(work)]
+    for part in parts:
+        files = quark_offline.list_dir(cookie, cid).get("files") or []
+        child = next((x for x in files if x.get("name") == part and x.get("is_dir")), None)
+        if not child:
+            return
+        cid = str(child.get("fid") or "")
+        if not cid:
+            return
+    if movie:
+        for f in quark_offline.list_dir(cookie, cid).get("files") or []:
+            if f.get("is_dir"):
+                continue
+            name = str(f.get("name") or "")
+            if os.path.splitext(name)[1].lower() not in layout.VIDEO_EXTS:
+                continue
+            rel = "/".join(list(parts) + [name])
+            vpath = (base.rstrip("/") + "/" + rel) if base else "/" + rel
+            _add_existing_video(out, (1, 1), name, f.get("size") or 0, vpath)
+        return
+    for sd in quark_offline.list_dir(cookie, cid).get("files") or []:
+        m = re.fullmatch(r"Season\s+(\d+)", str(sd.get("name") or ""), re.I)
+        if not sd.get("is_dir") or not m:
+            continue
+        sn = int(m.group(1))
+        for f in quark_offline.list_dir(cookie, str(sd.get("fid") or "")).get("files") or []:
+            if f.get("is_dir"):
+                continue
+            name = str(f.get("name") or "")
+            if os.path.splitext(name)[1].lower() not in layout.VIDEO_EXTS:
+                continue
+            parsed = _episode_from_video_name(name)
+            if not parsed or parsed[0] != sn:
+                continue
+            rel = "/".join(list(parts) + [str(sd.get("name") or ""), name])
+            vpath = (base.rstrip("/") + "/" + rel) if base else "/" + rel
+            _add_existing_video(out, (sn, parsed[1]), name, f.get("size") or 0, vpath)
+
+
+def _scan_local_existing_videos(cfg, target, work, out):
+    uid, path = target.get("uid"), str(target.get("path") or "")
+    if not uid or not path:
+        return
+    movie = layout._category(work) == "电影"
+    base = _existing_video_virtual_base(cfg, target)
+    parts = [layout._category(work),
+             layout.movie_folder_name(work) if movie else layout.series_folder_name(work)]
+    work_rel = "/" + "/".join([p for p in path.split("/") if p] + parts)
+    try:
+        folder = drive.resolve(uid, work_rel, directory=True)
+    except (ValueError, OSError):
+        return
+    if movie:
+        for p in folder.iterdir():
+            if not p.is_file() or p.is_symlink():
+                continue
+            name = p.name
+            if os.path.splitext(name)[1].lower() not in layout.VIDEO_EXTS:
+                continue
+            vpath = (base.rstrip("/") + "/" + "/".join(parts) + "/" + name) if base else name
+            _add_existing_video(out, (1, 1), name, p.stat().st_size, vpath)
+        return
+    for sd in folder.iterdir():
+        m = re.fullmatch(r"Season\s+(\d+)", sd.name, re.I)
+        if not sd.is_dir() or sd.is_symlink() or not m:
+            continue
+        sn = int(m.group(1))
+        try:
+            files = list(sd.iterdir())
+        except OSError:
+            continue
+        for p in files:
+            if not p.is_file() or p.is_symlink():
+                continue
+            name = p.name
+            if os.path.splitext(name)[1].lower() not in layout.VIDEO_EXTS:
+                continue
+            parsed = _episode_from_video_name(name)
+            if not parsed or parsed[0] != sn:
+                continue
+            vpath = (base.rstrip("/") + "/" + "/".join(parts) + "/" + sd.name + "/" + name) if base else name
+            try:
+                size = p.stat().st_size
+            except OSError:
+                size = 0
+            _add_existing_video(out, (sn, parsed[1]), name, size, vpath)
+
+
+def existing_video_map(cfg, work):
+    """Return {(season, ep): {path, name, size}} for videos in configured targets.
+
+    Only the editable storage target virtual structure is returned (for
+    example ``/115网盘/小龙猫/视频/动漫/.../Season 01/...mkv``).  Purely
+    read-only best effort: a missing/unavailable mount yields an empty map and
+    never blocks the detail page.
+    """
+    out = {}
+    if not isinstance(work, dict):
+        return out
+    for target in (cfg.get("video_target"), cfg.get("video_fallback_target")):
+        if not isinstance(target, dict) or not target:
+            continue
+        try:
+            target = resolve_target(cfg, target)
+            if target.get("mount_id"):
+                typ = target.get("type") or mount_type(cfg, target["mount_id"])
+                if typ == "quark":
+                    _scan_quark_existing_videos(cfg, target, work, out)
+                else:
+                    _scan_115_existing_videos(cfg, target, work, out)
+            else:
+                _scan_local_existing_videos(cfg, target, work, out)
+        except Exception:  # noqa: BLE001
+            continue
+    return out

@@ -30,3 +30,25 @@ class HistoryTests(unittest.TestCase):
         records, remaining = dh.completed_view(history, tasks)
         self.assertEqual(len(records), 2)
         self.assertEqual(remaining, tasks[1:])
+
+
+class HistoryStateTests(unittest.TestCase):
+    def test_latest_state_replaces_duplicate_episode_entries(self):
+        history = [
+            {"status": "failed", "work": "w", "season": 1, "ep": 1, "error": "late", "at": 20},
+            {"status": "done", "work": "w", "season": 1, "ep": 1, "name": "a.mkv", "at": 10},
+        ]
+        records, _tasks = dh.completed_view(history, [])
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["status"], "failed")
+
+    def test_merge_record_keeps_added_and_clears_error(self):
+        cur = {"work": "w", "season": 1, "ep": 2, "status": "failed",
+               "error": "bad", "title": "第一集", "added": 1, "at": 2}
+        dh.merge_record(cur, {"status": "done", "name": "video.mkv",
+                              "size_bytes": 42, "title": "release"}, 10)
+        self.assertEqual(cur["status"], "done")
+        self.assertEqual(cur["added"], 1)
+        self.assertEqual(cur["name"], "video.mkv")
+        self.assertEqual(cur["size_bytes"], 42)
+        self.assertNotIn("error", cur)

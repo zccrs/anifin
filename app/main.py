@@ -165,6 +165,7 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None):
     """点击「补全/下载本季」时立刻在下载记录里落占位的找源状态，后续由引擎原地更新。"""
     if not isinstance(work, dict):
         return 0
+    import download_history
     hist = list(cfg.get("history") or [])
     wanted = set()
     for x in (seasons or []):
@@ -174,8 +175,9 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None):
             pass
     done = set()
     pending = set()
+    existing = {}
     for h in hist:
-        if str(h.get("work") or "") != str(wid):
+        if not isinstance(h, dict) or str(h.get("work") or "") != str(wid):
             continue
         try:
             key = (int(h.get("season") or 1), int(h.get("ep") or 0))
@@ -186,6 +188,7 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None):
             done.add(key)
         elif st in ("searching", "queued", "downloading", "pending"):
             pending.add(key)
+        existing.setdefault(key, h)
     now = int(time.time())
     added = 0
     for si, s in enumerate(work.get("seasons") or []):
@@ -206,13 +209,19 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None):
             if ep <= 0 or (sn, ep) in done or (sn, ep) in pending:
                 continue
             name = str(e.get("name") or "").strip()
-            hist.append({
+            entry = {
                 "work": str(wid), "work_name": str(work.get("title") or ""),
                 "season": sn, "ep": ep,
                 "title": name or ("%s 第%d集" % (work.get("title") or "", ep)),
                 "status": "searching", "stage": "查找片源中…",
                 "added": now, "at": now, "source": "manual_backfill",
-            })
+            }
+            old = existing.get((sn, ep))
+            if old is not None:
+                download_history.merge_record(old, entry, now)
+            else:
+                hist.append(entry)
+                existing[(sn, ep)] = entry
             pending.add((sn, ep))
             added += 1
     if added:
@@ -982,19 +991,33 @@ class H(BaseHTTPRequestHandler):
                     sources = _DS.episode_sources(root)
                     import danmaku
                     danmaku_files = danmaku.files(root)
+                    try:
+                        import video_store
+                        video_map = video_store.existing_video_map(cfg, w)
+                    except Exception:
+                        video_map = {}
                     for s in w.get("seasons") or []:
+                        sn = s.get("season")
                         if "episodes" in s:
                             episodes = s["episodes"]
                         else:
                             episodes = s.get("eps") or []
                         for i, e in enumerate(episodes):
-                            if isinstance(e, dict):
-                                e.update(sources.get((s.get("season"), e.get("ep")), {}))
-                                e["has_danmaku"] = (s.get("season"), e.get("ep")) in danmaku_files
-                            elif isinstance(e, list) and len(e) >= 2:
-                                episodes[i] = dict({"ep": e[0], "name": e[1]},
-                                                   **sources.get((s.get("season"), e[0]), {}))
-                                episodes[i]["has_danmaku"] = (s.get("season"), e[0]) in danmaku_files
+                            target = e if isinstance(e, dict) else (
+                                dict({"ep": e[0], "name": e[1]}) if isinstance(e, list) and len(e) >= 2 else None)
+                            if target is None:
+                                continue
+                            target.update(sources.get((sn, target.get("ep")), {}))
+                            target["has_danmaku"] = (sn, target.get("ep")) in danmaku_files
+                            try:
+                                info = video_map.get((int(sn or 1), int(target.get("ep") or 0))) or {}
+                            except (TypeError, ValueError):
+                                info = {}
+                            if info:
+                                target["video_path"] = info.get("path") or ""
+                                target["video_name"] = info.get("name") or ""
+                                target["video_size"] = info.get("size") or 0
+                            episodes[i] = target
                 except (OSError, ValueError, TypeError):
                     pass
                 # 中文简介覆盖表（离线翻译结果 data/plot_zh.json.gz）
@@ -1108,6 +1131,20 @@ class H(BaseHTTPRequestHandler):
                 hist.reverse()
                 import download_history
                 hist, tasks_view = download_history.completed_view(hist, cfg.get("tasks") or [])
+                # 老的成功记录若缺文件名，从 .strm 的真实 URL 里还原原始文件名
+                for h in hist[:200]:
+                    if not isinstance(h, dict) or h.get("status") != "done" or h.get("name"):
+                        continue
+                    sp = str(h.get("strm") or "")
+                    try:
+                        if sp and os.path.isfile(sp):
+                            with open(sp, encoding="utf-8") as _fh:
+                                _u = _fh.read(2048).strip()
+                            _base = urllib.parse.unquote(urllib.parse.urlsplit(_u).path.rsplit("/", 1)[-1])
+                            if _base:
+                                h["name"] = _base
+                    except (OSError, UnicodeError, ValueError):
+                        pass
                 # 老记录补下载类型：从真实 .strm 指向的 /v/<provider>/ 推断
                 for h in hist[:200]:
                     if not isinstance(h, dict) or h.get("status") != "done" or h.get("download_type"):

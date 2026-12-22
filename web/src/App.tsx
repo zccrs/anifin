@@ -1613,6 +1613,7 @@ export default function App() {
                                 <span className="shrink-0 text-[13px] font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
                                 <span className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-snug">{e.name || ''}</span>
                               </span>
+                              {e.video_path && <span className="break-all rounded-lg bg-current/[0.06] px-2 py-1 text-[11px] leading-4 text-[color:var(--text-2)]" title={e.video_path}>视频路径：{e.video_path}</span>}
                               <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
                               {(e.aired || segs.length > 0) && (
                                 <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-[color:var(--text-3)]">
@@ -1830,11 +1831,12 @@ export default function App() {
                         {(g.items as Any[]).map((h: Any, i: number) => (
                           <div key={i} className="flex items-start gap-2 border-t border-current/5 py-1.5 text-xs">
                             <div className="min-w-0 flex-1">
-                              <div className="break-words" title={h.title || h.name || ''}>
+                              <div className="break-words" title={h.name || h.title || ''}>
                                 {h.ep ? ('第' + h.ep + '集') : (h.title || h.name || '未知文件')}
                                 {h.season && h.ep ? ' · S' + String(h.season || 1).padStart(2, '0') + 'E' + String(h.ep).padStart(2, '0') : ''}
                                 {histDownloadType(h) ? <span className="ml-1.5 rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-normal text-[color:var(--text-3)]">{histDownloadType(h)}</span> : null}
                               </div>
+                              {h.ep && (h.name || h.title) ? <div className="mt-0.5 break-words text-[10px] leading-4 text-[color:var(--text-3)]" title={h.name || h.title}>{h.name || h.title}</div> : null}
                               {(() => {
                                 const done = h.status === 'done'
                                 const ts = Number(done ? (h.done_at || h.finished_at || h.at) : (h.started_at || h.added || h.at)) || 0
@@ -1843,7 +1845,8 @@ export default function App() {
                               })()}
                             </div>
                             <span className={'max-w-[45%] break-words text-right ' + (h.status === 'failed' || h.error ? 'text-red-500' : 'opacity-60')}>
-                              {h.status === 'failed' ? ('失败：' + (h.error || h.warning || h.accel_message || '下载失败'))
+                              {h.status === 'done' ? '已完成'
+                                : h.status === 'failed' ? ('失败：' + (h.error || h.warning || h.accel_message || '下载失败'))
                                 : h.status === 'searching' ? '查找片源中…'
                                 : h.status === 'queued' ? (h.state ? String(h.state) : (h.progress != null ? ('已找到片源 ' + h.progress + '%') : '已找到片源，准备下载'))
                                 : (h.warning || h.accel_message || h.state || h.status || '')}

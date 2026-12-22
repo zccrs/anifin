@@ -14,6 +14,7 @@ import videolayout as VL
 import vbili
 import meta_layout as ML
 import task_state as TS
+import download_history
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
@@ -1607,32 +1608,18 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
             entry["at"] = now
             st = TS.state_from_status(entry.get("status"))
             sync_status = str(entry.get("status") or "") in TS.STAGES
-            # 已有占位/排队记录时原地更新状态，保证下载页一条记录从找源到完成连续变化
-            for h in reversed(hist[-200:]):
-                if (str(h.get("work") or ""), str(h.get("season") or ""), str(h.get("ep") or "")) == \
-                        (str(entry.get("work") or ""), str(entry.get("season") or ""), str(entry.get("ep") or "")) and \
-                        str(h.get("status") or "") in ("searching", "queued", "downloading", "pending"):
-                    added = h.get("added")
-                    tr = {}
+            # 一个作品的一集只保留一条历史记录，状态原地更新到最新。
+            key = download_history.record_key(entry)
+            if key:
+                target = None
+                for h in reversed(hist):
+                    if isinstance(h, dict) and download_history.record_key(h) == key:
+                        target = h
+                        break
+                if target is not None:
+                    download_history.merge_record(target, entry, now)
                     if st:
-                        try:
-                            TS.record_transition(h, st, now=now, strict=False,
-                                                 sync_status=sync_status,
-                                                 error=entry.get("error"))
-                            tr = {k: h.get(k) for k in ("task_state", "retries", "cooldown_until",
-                                                        "state_updated")}
-                        except Exception:
-                            tr = {}
-                    h.update(entry)
-                    if added:
-                        h["added"] = added
-                    h["updated"] = now
-                    if tr:
-                        if not sync_status:
-                            tr.pop("status", None)
-                        for k, v in tr.items():
-                            if v is not None:
-                                h[k] = v
+                        target["task_state"] = st
                     return
             # 同一集重复完成/失败（并发触发或重复点播）只保留一条记录
             k = (str(entry.get("work") or ""), str(entry.get("season") or ""),
@@ -1705,9 +1692,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     mid = dest["mount_id"]
                     provider = dest.get("type") or video_store.mount_type(cfg, mid) or "115"
                     size_bytes = 0
+                    last_name = ""
                     for item in items:
                         fid = mid + "~" + str(item.get("pc") or item["fid"])
                         fname = item.get("n") or item.get("name") or ""
+                        if fname:
+                            last_name = fname
                         try:
                             size_bytes += int(item.get("s") or item.get("size") or 0)
                         except (TypeError, ValueError):
@@ -1723,7 +1713,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         pass
                     result["done"] += 1
                     _record(dict(task, status="done", strm=dst, size_bytes=size_bytes,
-                                 download_type=("quark" if provider == "quark" else "115")))
+                                 name=last_name, download_type=("quark" if provider == "quark" else "115")))
                     try:
                         import notify
                         notify.push(_done_notify_title(work, task),
@@ -1833,7 +1823,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     except Exception:
                         sz = 0
                     _record(dict(tk, status="done", strm=dst, size_bytes=sz,
-                                 download_type=("bili_115" if kind == "115" else "bili_local")))
+                                 name=fname, download_type=("bili_115" if kind == "115" else "bili_local")))
                     try:
                         import notify
                         notify.push(_done_notify_title(work, tk),
@@ -1880,7 +1870,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                                     path=task["rel"], library=task["library"])
                 task["_normalizing"] = True
                 plan = VL.episode_plan(work, task, [fname for fname, _ in videos])
+                last_local_name = ""
                 for (fname, key), (season, ep) in zip(videos, plan):
+                    last_local_name = fname
                     dst = _write_strm(cfg, work, task["title"], key, fname, "local", season, ep)
                     if not dst:
                         raise ValueError("无法生成播放地址")
@@ -1890,7 +1882,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                 task.pop("_normalizing", None)
                 _record(dict(task, status="done", strm=dst,
                              size_bytes=_byte_count(task.get("size") or task.get("size_bytes")),
-                             download_type="local"))
+                             name=last_local_name, download_type="local"))
                 local_tasks.remove(task)
                 import notify
                 notify.push(_done_notify_title({}, task),
@@ -2232,8 +2224,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                                                    and str(h.get("ep")) == str(ep) and h.get("status") == "done"
                                                    for h in hist[-500:]):
                                             _record({"work": wid, "season": season, "ep": ep,
-                                                     "title": linked["name"], "status": "done",
-                                                     "stage": "目标目录已有视频", "preexisting": True, "strm": dst})
+                                                     "title": linked["name"], "name": linked["name"],
+                                                     "size_bytes": linked.get("size"),
+                                                     "status": "done", "stage": "目标目录已有视频",
+                                                     "preexisting": True, "strm": dst})
                                 continue
                         except (ValueError, OSError, RuntimeError) as exc:
                             log("检查视频目录失败：" + str(exc)[:120])
