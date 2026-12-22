@@ -1,7 +1,7 @@
 """追番下载引擎：找源（蜜柑 / Nyaa）→ 懒猫下载器或 115 离线下载 → 生成 strm → 刷 Jellyfin"""
 import timing
 import config as C
-import base64, hashlib, json, os, re, time, urllib.parse, urllib.request
+import base64, hashlib, json, os, re, threading, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
@@ -19,6 +19,7 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
 
 STATE = {"running": False, "last_run": 0, "last_result": None, "log": []}
+RUN_LOCK = threading.RLock()
 
 
 def _byte_count(value):
@@ -1065,6 +1066,7 @@ def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=N
     os.replace(mode_tmp, dst)
     try:
         import video_events
+        video_events.playback_ready(wid, season_number, episode)
         video_events.notify()
     except Exception:
         pass
@@ -1507,6 +1509,8 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log, trial=True):
                            str(t.get("hash") or t.get("cloud_hash") or "")) == key for t in cur_tasks):
             cur_tasks.append(tk)
         C.patch({"tasks": cur_tasks})
+        import video_events
+        video_events.wake()
         log(f"试看任务已保存，当前任务数 {len(cur_tasks)}")
     except Exception:
         pass
@@ -1547,10 +1551,16 @@ def save_engine_changes(before, after):
     C.save(cur)
 
 
-def run_and_save(log=_log, jf_refresh=None, force=False, follow_check=True):
+def run_and_save(log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False):
+    with RUN_LOCK:
+        return _run_and_save(log, jf_refresh, force, follow_check, playback_only)
+
+
+def _run_and_save(log, jf_refresh, force, follow_check, playback_only):
     cfg0 = C.load()
     before = json.loads(json.dumps(cfg0))
-    r = run(cfg0, log=log, jf_refresh=jf_refresh, force=force, follow_check=follow_check)
+    r = run(cfg0, log=log, jf_refresh=jf_refresh, force=force, follow_check=follow_check,
+            playback_only=playback_only)
     try:
         save_engine_changes(before, cfg0)
     except Exception as exc:
@@ -1561,7 +1571,7 @@ def run_and_save(log=_log, jf_refresh=None, force=False, follow_check=True):
     return r
 
 
-def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
+def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False):
     """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线
     force=False 时按每个追番自己的 interval_minutes 判定是否到期（到期才查）"""
     if STATE["running"]:
@@ -1580,6 +1590,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
         meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
         cookies = ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
         tasks = cfg.get("tasks") or []
+        deferred = []
+        if playback_only:
+            import video_events
+            deferred = [t for t in tasks if not video_events.requested(t)]
+            tasks = [t for t in tasks if video_events.requested(t)]
+            if not tasks:
+                return {"ok": True, "queued": 0, "done": 0, "works": 0, "failed": 0}
         hist = cfg.get("history")
         if not isinstance(hist, list):
             hist = []
@@ -1843,7 +1860,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 if work:
                     task["layout"] = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
                 videos = lazy_drive.completed(task, cfg)
-                task.pop("error", None)
+                if task.get("status") != "error":
+                    task.pop("error", None)
                 if task.get("status") == "error":
                     kind = _submit_video_fallback(cfg, task, log=log)
                     if kind == "cloud":
@@ -2329,14 +2347,15 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
 
         STATE["last_run"] = int(time.time())
         STATE["last_result"] = result
-        cfg["tasks"] = tasks
+        cfg["tasks"] = tasks + deferred
         cfg["history"] = hist
         try:
             TS.cleanup(cfg, now=STATE["last_run"], max_history=TS.DEFAULT_MAX_HISTORY,
                        failed_ttl=None)
         except Exception:
             pass
-        log(f"引擎一轮结束 {result}，待收尾任务 {len(tasks)}")
+        if not playback_only or result["done"] or result["failed"]:
+            log(f"引擎一轮结束 {result}，待收尾任务 {len(tasks)}")
         if result["done"] and jf_refresh:
             try:
                 jf_refresh()

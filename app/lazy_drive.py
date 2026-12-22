@@ -151,6 +151,18 @@ def completed(task, cfg=None):
     if result.get("id") != tid:
         raise ValueError("下载器任务编号不匹配")
     task.update(progress=result.get("progress", 0), status=result.get("status"))
+    status = task.get("status")
+    task["progress_text"] = {
+        "waiting": "懒猫下载器等待下载",
+        "downloading": "懒猫下载器下载中",
+        "paused": "懒猫下载器已暂停",
+        "completed": "懒猫下载器已完成，正在整理视频",
+    }.get(status, "懒猫下载器：" + str(status or "查询中"))
+    if status in ("failed", "error", "cancelled", "canceled"):
+        task["status"] = "error"
+        task["error"] = str(result.get("error") or result.get("error_message") or
+                            "懒猫下载器任务已失败或取消")[:140]
+        return []
     if task["status"] != "completed":
         import acceleration
         return acceleration.attempt(cfg or {}, task, result)

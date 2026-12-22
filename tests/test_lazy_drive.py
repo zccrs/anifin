@@ -71,6 +71,19 @@ class DriveTest(unittest.TestCase):
                 drive.finish_transfer(task)
                 self.assertTrue(src.exists())
 
+    def test_downloader_progress_and_failure_are_authoritative(self):
+        task = {"destination": {"uid": "alice"}, "downloader_id": "id"}
+        with patch.object(drive, "call", return_value={
+                "id": "id", "status": "downloading", "progress": 42}):
+            self.assertEqual(drive.completed(task), [])
+        self.assertEqual(task["progress"], 42)
+        self.assertIn("下载中", task["progress_text"])
+        with patch.object(drive, "call", return_value={
+                "id": "id", "status": "failed", "error": "network"}):
+            self.assertEqual(drive.completed(task), [])
+        self.assertEqual(task["status"], "error")
+        self.assertEqual(task["error"], "network")
+
     def test_stall_resets_and_tries_in_order(self):
         import acceleration as a
         from unittest.mock import Mock

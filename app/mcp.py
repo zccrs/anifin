@@ -204,10 +204,7 @@ def t_check_updates(a=None):
 
     def _bg():
         try:
-            cfg0 = C.load()
-            before = json.loads(json.dumps(cfg0))
-            r = engine.run(cfg0, log=_log, force=True)
-            _merge_engine_save(before, cfg0)
+            r = engine.run_and_save(log=_log, force=True)
             _log("engine done %s" % r)
         except Exception as e:  # noqa: BLE001
             _log("engine err %s" % str(e)[:160])

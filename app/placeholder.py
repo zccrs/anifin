@@ -326,6 +326,8 @@ def _queue_playback(work, season, ep, movie=False):
     wid = str(work.get("id") or "")
     if _find_real_url(cfg, work, season, ep, movie=movie):
         return {"ok": True, "real": True}
+    import video_events
+    video_events.request_playback(wid, season, ep)
     follows = cfg.get("follow") or []
     followed = any(str(f.get("id")) == str(wid) for f in follows)
     if followed:
@@ -755,6 +757,9 @@ def serve(handler, path, query=None, redirect_url=None):
             return _find_real_url(C.load(), _work, parsed["season"], parsed["episode"], parsed["movie"])
         _serve_file(handler, clip, wait_real=_wait_real_active, redirect_url=redirect_url)
         return
+    if handler.command == "GET":
+        import video_events
+        video_events.request_playback(parsed["work_id"], parsed["season"], parsed["episode"])
     # 没有真实片源也没有进行中任务时，后台发起试看/追番下载，短轮询等待任务创建，
     # 让第一段提示视频就能显示当前下载任务/进度，而不是只有“正在准备”文案。
     if not info.get("task"):

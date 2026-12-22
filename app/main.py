@@ -526,6 +526,27 @@ def _jf_after_download(jf):
     return r
 
 
+def playback_loop():
+    """Check only episodes requested for playback at a short interval."""
+    import video_events
+    while True:
+        active = False
+        try:
+            cfg = C.load()
+            tasks = [t for t in (cfg.get("tasks") or []) if video_events.requested(t)]
+            active = bool(tasks)
+            if active and not engine.STATE["running"]:
+                r = engine.run_and_save(log=log, follow_check=False, playback_only=True)
+                if r.get("done"):
+                    try:
+                        _jf_after_download(C.load().get("jellyfin") or {})
+                    except Exception as exc:
+                        log("点播完成后刷新媒体库失败：" + str(exc)[:100])
+        except Exception as exc:
+            log("点播检查失败：" + str(exc)[:120])
+        video_events.wait_for_request(2 if active else 15)
+
+
 def engine_loop():
     """按轮询间隔处理下载，并按设置检查追番。"""
     try:
@@ -562,17 +583,14 @@ def engine_loop():
 
             def _jf():
                 return _jf_after_download(jf)
-            cfg0 = C.load()
-            before = json.loads(json.dumps(cfg0))
             daily = eng.get("schedule_mode") == "daily"
             day = timing.daily_due(eng) if daily and enabled and follows else ""
-            r = engine.run(cfg0, log=log, jf_refresh=_jf, force=bool(day),
-                           follow_check=bool(enabled and follows and (not daily or day)))
+            r = engine.run_and_save(log=log, jf_refresh=_jf, force=bool(day),
+                                    follow_check=bool(enabled and follows and (not daily or day)))
             if day and r.get("ok"):
                 current = C.load().get("engine") or {}
                 if all(current.get(k) == eng.get(k) for k in ("schedule_mode", "daily_time", "timezone")):
                     C.patch({"engine": {"last_daily": day}})
-            _merge_engine_save(before, cfg0)
             if r.get("done") and C.load().get("jf_follow_pending"):
                 threading.Thread(target=follow_ops.process_pending, kwargs={"force": True}, daemon=True).start()
             if r.get("queued") or r.get("done") or r.get("failed"):
@@ -1927,10 +1945,7 @@ class H(BaseHTTPRequestHandler):
                 def _jf():
                     return _jf_after_download(jf)
                 def _bg():
-                    cfg0 = C.load()
-                    before = json.loads(json.dumps(cfg0))
-                    r = engine.run(cfg0, log=log, jf_refresh=_jf, force=True)
-                    _merge_engine_save(before, cfg0)
+                    r = engine.run_and_save(log=log, jf_refresh=_jf, force=True)
                     log(f"引擎返回 {r}")
                 threading.Thread(target=_bg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
@@ -2781,6 +2796,7 @@ def initialize_background():
     _STARTUP.update(state="ready", error="")
     _LAYOUT_READY.set()
     threading.Thread(target=engine_loop, daemon=True).start()
+    threading.Thread(target=playback_loop, daemon=True).start()
     threading.Thread(target=meta_auto.loop, kwargs={"log": log}, daemon=True).start()
     threading.Thread(target=meta_git.loop, kwargs={"log": log, "on_updated": _after_meta_git_update},
                      daemon=True).start()

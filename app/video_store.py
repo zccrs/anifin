@@ -696,12 +696,14 @@ def ensure_quark_ready(task, cfg, mount_id, file_ids):
 
 
 def _ensure_cloud_ready(task, label, key, file_ids, open_stream):
+    import video_events
     now = time.time()
     checked_at = "_" + key + "_check_at"
     ready_since = "_" + key + "_ready_since"
     task["progress"] = 99
     task["progress_text"] = label + " 离线已完成，等待视频可播放"
-    if now - float(task.get(checked_at) or 0) < 15:
+    interval = 2 if video_events.requested(task) else 15
+    if now - float(task.get(checked_at) or 0) < interval:
         return False
     task[checked_at] = now
     try:
