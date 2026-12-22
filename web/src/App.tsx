@@ -1862,15 +1862,12 @@ export default function App() {
                 const open = !!histOpen[g.key]
                 const failed = (g.items as Any[]).filter((h: Any) => h.status === 'failed' || h.error).length
                 const latest = g.latestItem || g.items[0] || {}
-                const latestTag = latest.ep ? ('第' + latest.ep + '集') : ''
-                const totalSize = (g.items as Any[]).reduce((n: number, h: Any) => n + (h.status === 'done' ? Number(h.size_bytes ?? h.size ?? h.file_size ?? 0) : 0), 0)
-                const sizeTag = fmtSize(totalSize)
                 return (
                   <div key={g.key} className="border-b border-current/10">
                     <button type="button" className="flex w-full items-center gap-2 py-2 text-left" onClick={() => setHistOpen((m) => ({ ...m, [g.key]: !m[g.key] }))}>
                       <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
                       <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{g.title}</span>
-                      <span className="shrink-0 text-[11px] text-[color:var(--text-3)]">{latest.at ? fmtHistTime(Number(latest.at)) + ' · ' : ''}{(g.items as Any[]).length} 条{failed ? ' · ' + failed + ' 失败' : ''}{sizeTag ? ' · ' + sizeTag : ''}{latestTag && !open ? ' · ' + latestTag : ''}</span>
+                      <span className="shrink-0 text-[11px] text-[color:var(--text-3)]">{latest.at ? fmtHistTime(Number(latest.at)) + ' · ' : ''}{(g.items as Any[]).length} 条{failed ? ' · ' + failed + ' 失败' : ''}</span>
                     </button>
                     {open && (
                       <div className="pb-1 pl-5">
