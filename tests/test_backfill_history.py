@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -307,6 +308,26 @@ class BackfillHistoryApiTests(unittest.TestCase):
             self.assertTrue(r["ok"])
             self.assertEqual(r["total"], 0)
             scan.assert_called_once()
+
+
+class BackfillHistoryUiBuildTests(unittest.TestCase):
+    def test_built_web_bundle_wires_backfill_panel(self):
+        """前端产物必须包含历史季度补全入口（避免只改 App.tsx 未重新构建）。"""
+        root = Path(__file__).resolve().parents[1] / "app" / "static_web"
+        html = (root / "index.html").read_text(encoding="utf-8")
+        refs = re.findall(r'(?:src|href)="(\./assets/[^"]+)"', html)
+        self.assertTrue(refs, "index.html 未引用构建产物")
+        blob = ""
+        for ref in refs:
+            fp = root / ref[2:]
+            if fp.is_file():
+                blob += fp.read_text(encoding="utf-8", errors="ignore")
+        for ep in ("/api/meta/backfill_history/status",
+                   "/api/meta/backfill_history/missing",
+                   "/api/meta/backfill_history/start",
+                   "/api/meta/backfill_history/retry"):
+            self.assertIn(ep, blob)
+        self.assertIn("历史季度元数据补全", blob)
 
 
 if __name__ == "__main__":

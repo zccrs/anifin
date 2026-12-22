@@ -469,6 +469,11 @@ export default function App() {
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
   const [metaLabels, setMetaLabels] = useState<Any>({})
+  const [bfStatus, setBfStatus] = useState<Any>(null)
+  const [bfMissing, setBfMissing] = useState<Any>(null)
+  const [bfBusy, setBfBusy] = useState(false)
+  const [bfShowItems, setBfShowItems] = useState(false)
+  const bfPrevRunning = useRef(false)
   const [skip, setSkip] = useState<Any>({})
   const [epOpen, setEpOpen] = useState<string>('')
   const [wiz, setWiz] = useState<Any>({ open: false })
@@ -559,6 +564,58 @@ export default function App() {
   const loadQList = () => api('/api/quarters').then((d) => d.ok && setQList(d.quarters || []))
   const loadJfUsers = () => api('/api/jellyfin/users?with_secrets=1').then((d) => { if (d.ok) setJfUsers(d.users || []) })
   const loadMetaJob = () => api('/api/meta/job').then((d) => { if (d.ok) { setMetaJob(d.current || null); setMetaHist(d.history || []); setMetaLabels(d.labels || {}) } })
+  const loadBackfill = () => api('/api/meta/backfill_history/status').then((d) => { if (d && d.ok) setBfStatus(d) })
+  const scanBackfill = async () => {
+    if (bfBusy) return
+    setBfBusy(true)
+    try {
+      const d = await api('/api/meta/backfill_history/missing')
+      if (d && d.ok) {
+        setBfMissing(d)
+        showBanner(d.total ? ('缺失历史季度元数据：' + d.total + ' 季（' + (d.works_with_missing || 0) + ' 部）') : '历史季度元数据完整，无缺失')
+      } else showBanner('扫描失败：' + ((d && d.error) || '请求失败'))
+    } finally { setBfBusy(false) }
+  }
+  const startBackfill = async () => {
+    if (bfBusy) return
+    setBfBusy(true)
+    try {
+      const r = await post('/api/meta/backfill_history/start', {})
+      if (r && r.ok) {
+        showBanner(r.deduped ? '已有历史季度补全任务在运行' : '已开始补全历史季度元数据（仅写入用户层）')
+        setBfMissing(null)
+        await loadBackfill()
+      } else showBanner('启动失败：' + ((r && r.error) || '请求失败'))
+    } finally { setBfBusy(false) }
+  }
+  const retryBackfill = async () => {
+    if (bfBusy) return
+    const bid = (bfStatus && bfStatus.job && bfStatus.job.id) || ''
+    setBfBusy(true)
+    try {
+      const r = await post('/api/meta/backfill_history/retry', bid ? { job_id: bid } : {})
+      if (r && r.ok) { showBanner(r.deduped ? '已有历史季度补全任务在运行' : '已重试未完成的历史季度'); await loadBackfill() }
+      else showBanner('重试失败：' + ((r && r.error) || '请求失败'))
+    } finally { setBfBusy(false) }
+  }
+  const bfJob = bfStatus && bfStatus.job ? bfStatus.job : null
+  const bfRunning = !!(bfStatus && (bfStatus.running || (bfJob && (bfJob.status === 'running' || bfJob.status === 'queued'))))
+  const bfLast = !!(bfJob && (bfJob.ended || 0) > 0)
+  useEffect(() => {
+    if (!bfRunning) return
+    const t = setInterval(() => { loadBackfill() }, 1500)
+    return () => clearInterval(t)
+  }, [bfRunning])
+  useEffect(() => {
+    if (bfPrevRunning.current && !bfRunning) {
+      if (bfJob) {
+        showBanner('历史季度补全' + (bfJob.error ? ('结束：' + bfJob.error) : ('完成：已补齐 ' + (bfJob.filled || 0) + '/' + (bfJob.total || 0))))
+        loadLibrary(true)
+        loadMetaJob()
+      }
+    }
+    bfPrevRunning.current = bfRunning
+  }, [bfRunning])
 
   useEffect(() => {
     const check = async () => {
@@ -610,6 +667,7 @@ export default function App() {
       if (page === 'downloads') {
         api('/api/downloads').then((d: Any) => { if (d && d.ok) setDl(d) })
         loadMetaJob()
+        loadBackfill()
       } else if (page === 'settings') {
         loadMetaJob()
       } else if (page === 'home') {
@@ -826,7 +884,7 @@ export default function App() {
     setNavDir(fi >= 0 && ti >= 0 && fi !== ti ? (ti > fi ? 'left' : 'right') : 'fade')
     if (p !== page) { try { window.scrollTo(0, 0) } catch (e) {} }
     setPage(p)
-    if (p === 'downloads') api('/api/downloads').then((d) => d.ok && setDl(d))
+    if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadBackfill() }
     if (p === 'help') loadAbout()
     if (p === 'storage') loadMounts()
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
@@ -1405,6 +1463,8 @@ export default function App() {
                   <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>纠错</Btn>
                   <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'pr' })}>贡献元数据</Btn>
                   <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
+                  {follow.some(f => String(f.id) === String(cur.id)) &&
+                    <Btn onClick={() => { startBackfill(); goPage('downloads') }}>补全历史季度元数据</Btn>}
                 </div>
                 {(() => {
                   const fl = follow.find((x) => String(x.id) === String(cur.id))
@@ -1668,6 +1728,66 @@ export default function App() {
                       </div>
                     )
                   })}
+                </div>
+              )}
+            </Panel>
+            <Panel className="p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-sm font-semibold">历史季度元数据补全</div>
+                <span className="text-[11px] text-[color:var(--text-3)]">只写入用户层（不改内建/官方/本地层）</span>
+              </div>
+              <div className="mt-1 text-xs leading-5 text-[color:var(--text-3)]">扫描追番/收藏作品缺失的旧季度元数据（nfo/剧照），按本地层 → catalog → TMDB 顺序补齐到用户可写层。</div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Btn size="sm" className="!h-9 !px-3 !text-xs" disabled={bfBusy || bfRunning} onClick={scanBackfill}>{bfBusy ? '处理中…' : '扫描缺失'}</Btn>
+                <Btn size="sm" material="tinted" className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" disabled={bfBusy || bfRunning} onClick={startBackfill}>{bfRunning ? '补全中…' : '一键补全历史季度'}</Btn>
+                {bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && (
+                  <Btn size="sm" className="!h-9 !px-3 !text-xs" disabled={bfBusy} onClick={retryBackfill}>重试未完成项</Btn>
+                )}
+              </div>
+              {bfMissing && (
+                <div className="mt-2 text-xs leading-6">
+                  <div>{bfMissing.total ? ('缺失 ' + bfMissing.total + ' 季（' + (bfMissing.works_with_missing || 0) + ' 部作品）') : '没有缺失的历史季度元数据'}</div>
+                  {bfMissing.total > 0 && (
+                    <div className="mt-1 max-h-40 overflow-auto rounded-lg border border-current/10 p-2 text-[color:var(--text-3)]">
+                      {(bfMissing.missing || []).slice(0, 20).map((x: Any, i: number) => (
+                        <div key={String(x.key || i)} className="truncate">{x.title} · S{String(x.season || 0).padStart(2, '0')}{x.quarters ? ' · ' + x.quarters : ''}</div>
+                      ))}
+                      {(bfMissing.missing || []).length > 20 && <div>… 共 {(bfMissing.missing || []).length} 季</div>}
+                    </div>
+                  )}
+                </div>
+              )}
+              {bfJob && (
+                <div className="mt-3 border-t border-current/10 pt-2 text-xs leading-6">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {bfRunning ? ('运行中 ' + (bfJob.done || 0) + '/' + (bfJob.total || 0)) : (bfJob.status === 'failed' ? '失败' : bfJob.status === 'partial' ? '部分完成' : bfJob.status === 'done' ? '完成' : (bfJob.status || '空闲'))}
+                      {' · 补齐 ' + (bfJob.filled || 0) + ' · 跳过 ' + (bfJob.skipped || 0) + ' · 无法补全 ' + (bfJob.unfillable || 0) + ' · 失败 ' + (bfJob.failed || 0)}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                    <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: Math.min(100, Number(bfJob.percent || 0)) + '%' }} />
+                  </div>
+                  {bfRunning && bfJob.current && <div className="truncate text-[color:var(--text-3)]">当前：{bfJob.current}</div>}
+                  {bfJob.error && <div className="text-amber-500">{bfJob.error}</div>}
+                  {bfLast && <div className="text-[color:var(--text-3)]">最近更新：{new Date(Number(bfJob.ended) * 1000).toLocaleString()}</div>}
+                  {(bfJob.items || []).length > 0 && (
+                    <div className="mt-1">
+                      <button type="button" aria-expanded={bfShowItems} className="text-[11px] text-[color:var(--text-3)]" onClick={() => setBfShowItems((v) => !v)}>
+                        {bfShowItems ? '收起明细 ▴' : ('展开明细 · ' + (bfJob.items || []).length + ' 季 ▾')}
+                      </button>
+                      {bfShowItems && (
+                        <div className="mt-1 max-h-56 overflow-auto rounded-lg border border-current/10 p-2 text-[color:var(--text-3)]">
+                          {(bfJob.items || []).map((it: Any, i: number) => (
+                            <div key={String(it.key || i)} className="truncate">
+                              {it.title} · S{String(it.season || 0).padStart(2, '0')} · {it.status === 'filled' ? '已补齐' : it.status === 'skipped' ? '跳过' : it.status === 'unfillable' ? '无法补全' : it.status === 'failed' ? '失败' : it.status === 'pending' ? '待处理' : it.status}
+                              {it.note ? ' · ' + it.note : ''}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </Panel>
