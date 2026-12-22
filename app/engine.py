@@ -1633,7 +1633,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                         if not dst:
                             raise ValueError("无法生成播放地址")
                     result["done"] += 1
-                    _record(dict(task, status="done", strm=dst, size_bytes=size_bytes))
+                    _record(dict(task, status="done", strm=dst, size_bytes=size_bytes,
+                                 download_type=("quark" if provider == "quark" else "115")))
                     try:
                         import notify
                         notify.push(_done_notify_title(work, task),
@@ -1717,7 +1718,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                             sz = os.path.getsize(dest)
                     except Exception:
                         sz = 0
-                    _record(dict(tk, status="done", strm=dst, size_bytes=sz))
+                    _record(dict(tk, status="done", strm=dst, size_bytes=sz,
+                                 download_type=("bili_115" if kind == "115" else "bili_local")))
                     try:
                         import notify
                         notify.push(_done_notify_title(work, tk),
@@ -1764,7 +1766,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                 task.pop("retrieved", None)
                 lazy_drive.finish_transfer(task)
                 _record(dict(task, status="done", strm=dst,
-                             size_bytes=int(task.get("size") or task.get("size_bytes") or 0)))
+                             size_bytes=int(task.get("size") or task.get("size_bytes") or 0),
+                             download_type="local"))
                 local_tasks.remove(task)
                 import notify
                 notify.push(_done_notify_title({}, task),
@@ -1844,7 +1847,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True):
                                      "title": tk.get("title", ""), "ep": tk.get("ep"),
                                      "work": tk.get("work"), "work_name": work.get("title", ""),
                                      "name": fid_info.get("name", ""), "strm": dst or "",
-                                     "size_bytes": int(fid_info.get("size") or 0)})
+                                     "size_bytes": int(fid_info.get("size") or 0),
+                                     "download_type": "115"})
                             continue
                     pending.append(tk)          # 文件还没找到，留着下次
                 elif ot and str(ot.get("status")) == "-1":

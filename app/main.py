@@ -1029,7 +1029,39 @@ class H(BaseHTTPRequestHandler):
                         seen_done.add(k)
                     dedup.append(h)
                 hist = dedup
-                return self._send(200, {"ok": True, "tasks": cfg.get("tasks") or [],
+                # 老记录补下载类型：从真实 .strm 指向的 /v/<provider>/ 推断
+                done_keys = set()
+                done_hashes = set()
+                for h in hist:
+                    if not isinstance(h, dict) or str(h.get("status") or "") != "done":
+                        continue
+                    done_keys.add((str(h.get("work") or ""), str(h.get("season") or "1"), str(h.get("ep") or "")))
+                    if h.get("hash"):
+                        done_hashes.add(str(h.get("hash")))
+                    if h.get("download_type"):
+                        continue
+                    sp = str(h.get("strm") or "")
+                    try:
+                        if sp and os.path.isfile(sp):
+                            url = open(sp, encoding="utf-8").read(2048).strip()
+                            if "/v/quark/" in url:
+                                h["download_type"] = "quark"
+                            elif "/v/115/" in url:
+                                h["download_type"] = "115"
+                            elif "/v/local/" in url:
+                                h["download_type"] = "local"
+                    except OSError:
+                        pass
+                # 已经成功并写入历史的任务不再留在“下载队列”顶部
+                def _stale_done(t):
+                    if not isinstance(t, dict):
+                        return False
+                    k = (str(t.get("work") or ""), str(t.get("season") or "1"), str(t.get("ep") or ""))
+                    if k in done_keys:
+                        return True
+                    return bool(t.get("hash") and str(t.get("hash")) in done_hashes)
+                tasks_view = [t for t in (cfg.get("tasks") or []) if not _stale_done(t)]
+                return self._send(200, {"ok": True, "tasks": tasks_view,
                                         "history": hist[:200],
                                         "engine": {"running": engine.STATE["running"],
                                                    "last_run": engine.STATE["last_run"],

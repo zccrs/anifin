@@ -375,6 +375,20 @@ const fmtSize = (n: any) => {
   return Math.round(v) + ' B'
 }
 
+const histDownloadType = (h: Any) => {
+  const v = String((h && h.download_type) || '')
+  if (v === 'quark') return '夸克离线'
+  if (v === '115') return '115 离线'
+  if (v === 'bili_115') return 'B站直下(115)'
+  if (v === 'bili_local' || v === 'bili') return 'B站直下'
+  if (v === 'local') return '本地下载'
+  if (h && (h.quark_destination || (h.cloud_destination && h.cloud_destination.type === 'quark'))) return '夸克离线'
+  if (h && h.cloud_destination) return '115 离线'
+  if (h && (h.bili_kind || h.bili_job)) return h.bili_kind === '115' ? 'B站直下(115)' : 'B站直下'
+  if (h && (h.downloader_id || h.layout)) return '本地下载'
+  return ''
+}
+
 const fmtHistTime = (ts: number) => {
   if (!ts) return ''
   const d = new Date(Number(ts) * 1000)
@@ -930,10 +944,11 @@ export default function App() {
       const w = wid ? workById.get(wid) : null
       const msn = Number(h.season || (w && w.library === '电影' ? 0 : 1)) || 1
       const isoMovie = (w && w.library === '电影') || Number(h.season || 0) === 0
-      const key = wid ? wid + ':S' + (isoMovie ? 0 : msn) : (String(h.work_name || h.title || h.name || 'unknown') + ':S' + msn)
       const raw = String(h.work_name || h.title || h.name || '未知作品')
-      const baseTitle = (w && w.title) || h.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
-      const title = isoMovie ? String(baseTitle) : (/第\s*[0-9一二三四五六七八九十]+\s*季/.test(String(baseTitle)) ? String(baseTitle) : (String(baseTitle) + ' 第' + msn + '季'))
+      const baseTitle0 = (w && w.title) || h.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
+      const baseTitle = String(baseTitle0).replace(/\s*第\s*[0-9一二三四五六七八九十]+\s*季\s*$/, '').trim()
+      const title = isoMovie ? baseTitle : (baseTitle + ' 第' + msn + '季')
+      const key = title + ':S' + (isoMovie ? 0 : msn)
       if (!map.has(key)) map.set(key, { key, title, items: [] as Any[], latest: 0, latestItem: null as Any })
       const g = map.get(key)
       g.items.push(h)
@@ -1617,7 +1632,11 @@ export default function App() {
             <Panel className="p-4">
               {(dl.tasks || []).map((t: Any, i: number) => (
                 <div key={(t.downloader_id || t.cloud_destination?.task_cid || t.quark_destination?.task_cid || t.hash || i) + ''} className="mb-3 break-all text-sm">
-                  {t.title}
+                  {(t.ep ? ('第' + t.ep + '集') : (() => {
+                    const tw = t.work ? works.find((w: Any) => String(w.id) === String(t.work)) : null
+                    const raw = String(t.title || '')
+                    return (tw && tw.title) || t.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s*S\d+E\d+.*$/i, '')
+                  })())}
                   {t.downloader_id ? <span> · 懒猫下载器 {t.progress ?? 0}%</span> : null}
                   {t.cloud_destination ? <span> · 115 离线下载 {t.progress ?? 0}%</span> : null}
                   {t.quark_destination ? <span> · 夸克离线下载 {t.progress ?? 0}%</span> : null}
@@ -1635,12 +1654,14 @@ export default function App() {
                 const failed = (g.items as Any[]).filter((h: Any) => h.status === 'failed' || h.error).length
                 const latest = g.latestItem || g.items[0] || {}
                 const latestTag = latest.ep ? ('第' + latest.ep + '集') : ''
+                const totalSize = (g.items as Any[]).reduce((n: number, h: Any) => n + (h.status === 'done' ? Number(h.size_bytes ?? h.size ?? h.file_size ?? 0) : 0), 0)
+                const sizeTag = fmtSize(totalSize)
                 return (
                   <div key={g.key} className="border-b border-current/10">
                     <button type="button" className="flex w-full items-center gap-2 py-2 text-left" onClick={() => setHistOpen((m) => ({ ...m, [g.key]: !m[g.key] }))}>
                       <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
                       <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{g.title}</span>
-                      <span className="shrink-0 text-[11px] text-[color:var(--text-3)]">{latest.at ? fmtHistTime(Number(latest.at)) + ' · ' : ''}{(g.items as Any[]).length} 条{failed ? ' · ' + failed + ' 失败' : ''}{latestTag && !open ? ' · ' + latestTag : ''}</span>
+                      <span className="shrink-0 text-[11px] text-[color:var(--text-3)]">{latest.at ? fmtHistTime(Number(latest.at)) + ' · ' : ''}{(g.items as Any[]).length} 条{failed ? ' · ' + failed + ' 失败' : ''}{sizeTag ? ' · ' + sizeTag : ''}{latestTag && !open ? ' · ' + latestTag : ''}</span>
                     </button>
                     {open && (
                       <div className="pb-1 pl-5">
@@ -1650,6 +1671,7 @@ export default function App() {
                               <div className="break-words" title={h.title || h.name || ''}>
                                 {h.ep ? ('第' + h.ep + '集') : (h.title || h.name || '未知文件')}
                                 {h.season && h.ep ? ' · S' + String(h.season || 1).padStart(2, '0') + 'E' + String(h.ep).padStart(2, '0') : ''}
+                                {histDownloadType(h) ? <span className="ml-1.5 rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-normal text-[color:var(--text-3)]">{histDownloadType(h)}</span> : null}
                               </div>
                               {(() => {
                                 const done = h.status === 'done'
