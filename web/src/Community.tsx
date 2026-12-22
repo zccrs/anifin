@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-export function CorrectionTarget({ children, label, onCorrect, className = '' }: {
-  children: ReactNode, label: string, onCorrect: () => void, className?: string
+export function CorrectionTarget({ children, label, onCorrect, className = '', placement = 'top' }: {
+  children: ReactNode, label: string, onCorrect: () => void, className?: string, placement?: 'top' | 'bottom'
 }) {
+  const pos = placement === 'bottom' ? 'bottom-1.5 right-2' : 'right-1 top-1'
   return <div className={'group/correction relative ' + className}>
     {children}
     <button type="button" data-correction title={'纠错 · ' + label} aria-label={'纠错 · ' + label}
-      className="absolute right-1 top-1 text-xs underline underline-offset-2 opacity-70 hover:opacity-100"
+      className={'absolute ' + pos + ' text-xs underline underline-offset-2 opacity-70 hover:opacity-100'}
       onClick={onCorrect}>纠错</button>
   </div>
 }

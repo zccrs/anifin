@@ -1467,10 +1467,10 @@ export default function App() {
                       const thumbUrl = e.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + e.thumb)) : ''
                       return (
                         <CorrectionTarget key={key} label={'S' + s.season + ' E' + e.ep}
-                          className="rounded-xl bg-current/[0.04]"
+                          className="rounded-xl bg-current/[0.04]" placement="bottom"
                           onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep }, communityMode: 'issue' })}>
                         <div className="overflow-hidden rounded-xl">
-                          <button className="flex w-full items-start gap-3 p-2 text-left" onClick={() => setEpOpen(open ? '' : key)}>
+                          <button className="flex w-full items-start gap-3 p-2 pr-12 text-left" onClick={() => setEpOpen(open ? '' : key)}>
                             <span className="relative block aspect-video w-[112px] shrink-0 overflow-hidden rounded-lg bg-black/10">
                               {thumbUrl ? (
                                 <img src={thumbUrl} alt="" loading="lazy" className="relative z-10 size-full object-cover" onError={(ev: Any) => { ev.currentTarget.style.display = 'none' }} />
