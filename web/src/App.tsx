@@ -1205,7 +1205,7 @@ export default function App() {
         )}
       </div>
       <div className="px-2 py-1">
-        <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{cardTitle}</div>
+        <div className="truncate text-[13px] font-semibold leading-snug tracking-[-0.01em]">{cardTitle}</div>
       </div>
     </Panel>
   ) }
