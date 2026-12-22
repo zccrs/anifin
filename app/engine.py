@@ -719,34 +719,43 @@ def _find_file_fid(cookies, dir_cid, name_hint, depth=0):
 
 
 def locate_downloaded(cookies, task, expected=None):
-    """离线任务完成后定位到实际视频文件：优先用 task.file_id 列子目录"""
+    """离线任务完成后定位实际视频文件：任务 file_id 就是本次下载目录。
+
+    115 每个离线任务都有唯一的 file_id；完成后目录里只要出现视频文件就直接
+    取用，不再按发布文件名猜集号（发布名格式千变万化，匹配会误失败）。
+    只有目录里出现多个视频时才尝试用集号挑唯一匹配。
+    """
+    import placeholder
     tid = str(task.get("file_id") or task.get("delete_file_id") or "")
     if tid:
-        for depth in range(3):
+        for depth in range(2):
             try:
                 items = __import__("v115").list_dir(cookies, tid)
             except Exception:
                 break
+            # 115 对已失效/已移动的 file_id 可能回根目录；不要把根目录当任务目录
+            if depth == 0 and any(str(it.get("n") or "") in ("云下载", "最近接收") for it in items):
+                break
             vids = [it for it in items if it.get("fid") and str(it.get("n", "")).lower().endswith(VIDEO_EXT)]
             if vids:
-                import placeholder
                 ep = (expected or {}).get("ep")
                 season = (expected or {}).get("season") or 1
-                matches = [v for v in vids if ep is not None and
-                           placeholder.episode_from_name(v.get("n"), season) == int(ep)]
                 movie = (expected or {}).get("library") == "电影"
-                if len(matches) == 1 or ((ep is None or movie) and len(vids) == 1):
-                    v = matches[0] if matches else vids[0]
-                    return {"fid": str(v["fid"]), "pc": str(v.get("pc") or ""), "name": v.get("n") or "",
-                            "size": v.get("s")}
-                return None
+                if len(vids) == 1 or movie:
+                    v = vids[0]
+                else:
+                    matches = [v for v in vids if ep is not None and
+                               placeholder.episode_from_name(v.get("n"), season) == int(ep)]
+                    if len(matches) != 1:
+                        return None
+                    v = matches[0]
+                return {"fid": str(v["fid"]), "pc": str(v.get("pc") or ""), "name": v.get("n") or "",
+                        "size": v.get("s")}
             subs = [it for it in items if it.get("cid") and not it.get("fid")]
             if not subs:
                 break
             tid = str(subs[0]["cid"])
-    dl_cid = offline_dir_cid(cookies)
-    if dl_cid:
-        return _find_file_fid(cookies, dl_cid, task.get("name") or task.get("title") or "")
+    # 文件已被移动到视频目录（或离线目录失效）时，看目标目录已有视频
     return None
 
 
@@ -1925,6 +1934,22 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                 if ot and (ot.get("percentDone") == 100 or str(ot.get("status")) == "2"
                            or "完成" in str(ot.get("status_text", ""))):
                     fid_info = tk.get("_legacy_staged") or locate_downloaded(cookies, ot, tk)
+                    if not fid_info:
+                        try:
+                            _w = library.get(meta_dir, tk.get("work"))
+                            for _tname in ("video_target", "video_fallback_target"):
+                                _tgt = cfg.get(_tname)
+                                if not isinstance(_tgt, dict) or not _tgt:
+                                    continue
+                                _hit = video_store.find_existing_video(
+                                    cfg, _tgt, _w, tk.get("season") or 1, tk.get("ep") or 1) if _w else None
+                                if _hit:
+                                    # 115 已完成且文件其实已被整理进视频目录：按已有视频收尾
+                                    fid_info = {**_hit, "name": _hit.get("name") or "",
+                                                "pc": _hit.get("pc") or _hit.get("fid") or ""}
+                                    break
+                        except Exception:
+                            fid_info = None
                     if fid_info:
                         try:
                             ready = video_store.ensure_115_ready(tk, cookies, [fid_info.get("pc") or fid_info["fid"]])
