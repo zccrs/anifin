@@ -336,3 +336,22 @@ test('download history displays size and provider', async ({ page }) => {
   await expect(page.getByText('115 离线', {exact: true})).toBeVisible()
   await expect(page.getByText(/1 MB/).first()).toBeVisible()
 })
+
+
+test('settings input keeps focus and value across status polling', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/assistant/status', route => route.fulfill({json: {ok: true, connected: false, at: Date.now()}}))
+  await page.goto('/')
+  const skip = page.getByRole('button', {name: '跳过指南'})
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', {name: '设置', exact: true}).click()
+  const input = page.getByLabel('默认追番检查间隔（分钟）')
+  await expect(input).toBeVisible()
+  await input.click()
+  await input.fill('240')
+  await expect(input).toBeFocused()
+  // Settings polls /api/assistant/status every 4s; input must stay mounted and focused.
+  await page.waitForTimeout(4500)
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('240')
+})
