@@ -467,6 +467,7 @@ export default function App() {
   const [qr, setQr] = useState<Any>(null)
 
   const [metaHist, setMetaHist] = useState<Any[]>([])
+  const [metaHistOpen, setMetaHistOpen] = useState(false)
   const [metaLabels, setMetaLabels] = useState<Any>({})
   const [skip, setSkip] = useState<Any>({})
   const [epOpen, setEpOpen] = useState<string>('')
@@ -1648,8 +1649,13 @@ export default function App() {
               ) : <div className="text-xs text-[color:var(--text-3)]">暂无元数据任务</div>}
               {metaHist.length > 0 && (
                 <div className="mt-3 border-t border-current/10 pt-2">
-                  <div className="mb-1 text-xs font-semibold text-[color:var(--text-3)]">历史任务</div>
-                  {metaHist.slice(0, 6).map((j: Any, i: number) => {
+                  <button type="button" aria-expanded={metaHistOpen}
+                    className="mb-1 flex w-full items-center justify-between gap-2 text-left text-xs font-semibold text-[color:var(--text-3)]"
+                    onClick={() => setMetaHistOpen((v) => !v)}>
+                    <span>历史任务 · {metaHist.length}</span>
+                    <span className="shrink-0 font-normal">{metaHistOpen ? '收起 ▴' : '展开 ▾'}</span>
+                  </button>
+                  {metaHistOpen && metaHist.slice(0, 6).map((j: Any, i: number) => {
                     const when = Number(j.ended || j.started || 0)
                     return (
                       <div key={i} className="flex items-start gap-2 py-1 text-xs opacity-75">
