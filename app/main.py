@@ -1256,8 +1256,12 @@ class H(BaseHTTPRequestHandler):
                 try:
                     r = vquark.list_dir(qk["access_token"], qk.get("device_id") or
                                         "", qk.get("root_fid") or "0", page=1, page_size=5)
-                    return self._send(200, {"ok": True, "total": r["total"],
-                                            "sample": [f.get("filename") for f in r["files"]]})
+                    # TV token 仅供旧版浏览/播放；离线下载必须重新走网页扫码拿 Cookie
+                    return self._send(200, {"ok": False,
+                                            "error": "当前夸克是 TV 端登录（无网页 Cookie），不能用于离线下载；请重新使用“夸克网页扫码登录”",
+                                            "total": r["total"],
+                                            "sample": [f.get("filename") for f in r["files"]],
+                                            "offline_supported": False})
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/quark/list":
