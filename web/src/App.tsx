@@ -1430,7 +1430,7 @@ export default function App() {
                     {(cur.platforms || []).map((p: Any, i: number) => (
                       <a key={i} href={p.url} target="_blank" rel="noreferrer"
                          className="inline-flex items-center gap-1 rounded-full bg-current/10 px-3 py-1 text-xs hover:bg-current/15">
-                        {p.name || p.site}{(p.regions || []).length ? <span className="opacity-60"> · {(p.regions || []).map((r: any) => r === 'TW' ? '🇨🇳TW' : r === 'HK' ? '🇨🇳HK' : r === 'CN' ? '🇨🇳CN' : r).join('/')}</span> : null}
+                        {p.name || p.site}{(p.regions || []).length ? <span className="opacity-60"> · {(p.regions || []).map((r: any) => r === 'TW' ? '🇨🇳TW' : r === 'HK' ? '🇨🇳HK' : r === 'CN' ? '🇨🇳CN' : r === 'MO' ? '🇨🇳MO' : r).join('/')}</span> : null}
                       </a>
                     ))}
                   </div>
