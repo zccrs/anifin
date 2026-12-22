@@ -409,6 +409,16 @@ const seasonBadgeForWork = (w: any, seasons?: any[]): number | null => {
 }
 const workEpisodeCount = (w: any, seasons?: any[]): number => {
   const wanted = new Set((seasons || []).map((x) => Number(x)).filter((x) => Number.isFinite(x)))
+  const counts = w && w.season_episode_counts && typeof w.season_episode_counts === 'object'
+    ? w.season_episode_counts : null
+  if (counts) {
+    let sum = 0
+    for (const [k, v] of Object.entries(counts)) {
+      if (wanted.size && !wanted.has(Number(k))) continue
+      sum += Number(v) || 0
+    }
+    if (sum > 0) return sum
+  }
   const list = Array.isArray(w && w.seasons) ? w.seasons : []
   let sum = 0
   for (const sp of list) {

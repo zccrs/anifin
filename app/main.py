@@ -100,12 +100,23 @@ def _follow_timeline_payload(cfg):
             qs.append({"quarter": q, "weekday": weekday,
                        "seasons": seasons or [1],
                        "air_start": dates[0] if dates else "", "air_end": dates[-1] if dates else ""})
+        ep_counts = {}
+        ep_total = 0
+        for _s in work.get("seasons") or []:
+            try:
+                _sn = int(_s.get("season") or 1)
+                _cnt = len(_s.get("episodes") or _s.get("eps") or [])
+            except (TypeError, ValueError):
+                _sn, _cnt = 1, 0
+            ep_counts[str(_sn)] = _cnt
+            ep_total += _cnt
         entries.append({
             "id": wid, "name": f.get("name") or work.get("title") or wid,
             "channels": f.get("channels") or [], "added": f.get("added") or 0,
             "work": {"id": wid, "title": work.get("title") or f.get("name") or wid,
                      "year": work.get("year") or "", "rating": work.get("rating") or "",
                      "path": work.get("path") or "", "library": work.get("library") or "动漫",
+                     "episodes": ep_total, "season_episode_counts": ep_counts,
                      "has_poster": bool(work.get("has_poster")), "poster": work.get("poster_name") or "",
                      "poster_cache": bool(work.get("poster_cache"))},
             "quarters": qs,
