@@ -34,6 +34,11 @@ jobs:
           docker run -d --name anifin-test \
             --add-host=host.docker.internal:host-gateway \
             -p 8787:8787 \
+            -e ANIFIN_STANDALONE=1 \
+            -e ANIFIN_META_ROOT=/data/builtin_meta \
+            -e ANIFIN_BUILTIN_ROOT=/data/builtin_meta \
+            -e ANIFIN_META_LOCAL_ROOT=/data/builtin_meta \
+            -e ANIFIN_PUBLIC_BASE=http://localhost:8787 \
             -v /tmp/anifin-test-data:/data \
             lzcapp-chaseanime:latest
           for i in $(seq 1 180); do
