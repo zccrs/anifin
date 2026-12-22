@@ -375,6 +375,14 @@ const fmtSize = (n: any) => {
   return Math.round(v) + ' B'
 }
 
+const cnSeasonNum = (n: any) => {
+  const v = Number(n || 1)
+  const map: Record<number, string> = {1:'一',2:'二',3:'三',4:'四',5:'五',6:'六',7:'七',8:'八',9:'九',10:'十'}
+  if (v <= 10) return map[v] || String(v)
+  if (v < 20) return '十' + (map[v - 10] || '')
+  return String(v)
+}
+
 const histDownloadType = (h: Any) => {
   const v = String((h && h.download_type) || '')
   if (v === 'quark') return '夸克离线'
@@ -733,8 +741,11 @@ export default function App() {
     if (d && d.ok) {
       setCur(d.work)
       if (season == null) {
-        const sq = seasonForQuarter(d.work, quarter)
-        if (sq != null) setDetailSeason(sq)
+        const nums = ((d.work && d.work.seasons) || [])
+          .map((x: Any) => Number(x && x.season))
+          .filter((n: number) => Number.isFinite(n) && n > 0)
+          .sort((a: number, b: number) => a - b)
+        setDetailSeason(nums.length ? nums[0] : 1)
       }
     }
     setSkip({})
@@ -947,7 +958,7 @@ export default function App() {
       const raw = String(h.work_name || h.title || h.name || '未知作品')
       const baseTitle0 = (w && w.title) || h.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
       const baseTitle = String(baseTitle0).replace(/\s*第\s*[0-9一二三四五六七八九十]+\s*季\s*$/, '').trim()
-      const title = isoMovie ? baseTitle : (baseTitle + ' 第' + msn + '季')
+      const title = isoMovie ? baseTitle : (baseTitle + ' 第' + cnSeasonNum(msn) + '季')
       const key = title + ':S' + (isoMovie ? 0 : msn)
       if (!map.has(key)) map.set(key, { key, title, items: [] as Any[], latest: 0, latestItem: null as Any })
       const g = map.get(key)
