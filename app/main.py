@@ -893,6 +893,20 @@ class H(BaseHTTPRequestHandler):
                         pass
                 library.attach_season_meta(w)
                 try:
+                    import json as _json
+                    _pf = None
+                    for _base in (library.builtin_dir(), cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT):
+                        _p = os.path.join(_base, "platforms.json")
+                        if os.path.isfile(_p):
+                            _pf = _p
+                            break
+                    if _pf:
+                        _pd = _json.load(open(_pf, encoding="utf-8"))
+                        _rec = _pd.get(str(w.get("id"))) or _pd.get(w.get("id")) or {}
+                        w["platforms"] = _rec.get("platforms") or []
+                except Exception:
+                    w["platforms"] = []
+                try:
                     import download_sources as _DS
                     root = (library._work_root(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, w)
                             if w.get("local", True) else os.path.join(library.builtin_dir(), w.get("path") or ""))

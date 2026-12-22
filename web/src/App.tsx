@@ -1423,6 +1423,20 @@ export default function App() {
                 {!(cur.actors || []).length &&
                   <div className="mt-3 text-xs opacity-70">暂无匹配的演员信息</div>}
               </Panel>
+              {(cur.platforms || []).length > 0 && (
+                <Panel className="p-4">
+                  <div className="mb-2 text-sm font-semibold">正版观看平台</div>
+                  <div className="flex flex-wrap gap-2">
+                    {(cur.platforms || []).map((p: Any, i: number) => (
+                      <a key={i} href={p.url} target="_blank" rel="noreferrer"
+                         className="inline-flex items-center gap-1 rounded-full bg-current/10 px-3 py-1 text-xs hover:bg-current/15">
+                        {p.name || p.site}{(p.regions || []).length ? <span className="opacity-60"> · {(p.regions || []).join('/')}</span> : null}
+                      </a>
+                    ))}
+                  </div>
+                  <div className="mt-2 text-[10px] text-[color:var(--text-3)]">平台链接来源：bangumi-data（CC BY 4.0）</div>
+                </Panel>
+              )}
               {(() => {
                 const counts: Record<string, number> = {}
                 for (const s of cur.seasons || []) for (const e of s.episodes || s.eps || []) {
