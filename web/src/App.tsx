@@ -795,7 +795,7 @@ export default function App() {
     showBanner(r.ok ? '已触发媒体库片头片尾扫描' : '失败：' + (r.error || '')))
 
   const openDetail = async (id: string, season?: number | null) => {
-    setPage('detail'); setCur(null)
+    setPage('detail'); setCur(null); loadBackfill()
     setDetailSeason(season == null ? null : Number(season))
     const d = await api('/api/work?id=' + encodeURIComponent(id))
     if (d && d.ok) {
@@ -1463,8 +1463,6 @@ export default function App() {
                   <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>纠错</Btn>
                   <Btn onClick={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'pr' })}>贡献元数据</Btn>
                   <Btn onClick={() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) })}>刷新元数据</Btn>
-                  {follow.some(f => String(f.id) === String(cur.id)) &&
-                    <Btn onClick={() => { startBackfill(); goPage('downloads') }}>补全历史季度元数据</Btn>}
                 </div>
                 {(() => {
                   const fl = follow.find((x) => String(x.id) === String(cur.id))
@@ -1490,6 +1488,68 @@ export default function App() {
                 {!(cur.actors || []).length &&
                   <div className="mt-3 text-xs opacity-70">暂无匹配的演员信息</div>}
               </Panel>
+              {follow.some(f => String(f.id) === String(cur.id)) && (
+            <Panel className="p-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-sm font-semibold">历史季度元数据补全</div>
+                <span className="text-[11px] text-[color:var(--text-3)]">只写入用户层（不改内建/官方/本地层）</span>
+              </div>
+              <div className="mt-1 text-xs leading-5 text-[color:var(--text-3)]">扫描追番/收藏作品缺失的旧季度元数据（nfo/剧照），按本地层 → catalog → TMDB 顺序补齐到用户可写层。</div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <Btn size="sm" className="!h-9 !px-3 !text-xs" disabled={bfBusy || bfRunning} onClick={scanBackfill}>{bfBusy ? '处理中…' : '扫描缺失'}</Btn>
+                <Btn size="sm" material="tinted" className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" disabled={bfBusy || bfRunning} onClick={startBackfill}>{bfRunning ? '补全中…' : '一键补全历史季度'}</Btn>
+                {bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && (
+                  <Btn size="sm" className="!h-9 !px-3 !text-xs" disabled={bfBusy} onClick={retryBackfill}>重试未完成项</Btn>
+                )}
+              </div>
+              {bfMissing && (
+                <div className="mt-2 text-xs leading-6">
+                  <div>{bfMissing.total ? ('缺失 ' + bfMissing.total + ' 季（' + (bfMissing.works_with_missing || 0) + ' 部作品）') : '没有缺失的历史季度元数据'}</div>
+                  {bfMissing.total > 0 && (
+                    <div className="mt-1 max-h-40 overflow-auto rounded-lg border border-current/10 p-2 text-[color:var(--text-3)]">
+                      {(bfMissing.missing || []).slice(0, 20).map((x: Any, i: number) => (
+                        <div key={String(x.key || i)} className="truncate">{x.title} · S{String(x.season || 0).padStart(2, '0')}{x.quarters ? ' · ' + x.quarters : ''}</div>
+                      ))}
+                      {(bfMissing.missing || []).length > 20 && <div>… 共 {(bfMissing.missing || []).length} 季</div>}
+                    </div>
+                  )}
+                </div>
+              )}
+              {bfJob && (
+                <div className="mt-3 border-t border-current/10 pt-2 text-xs leading-6">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {bfRunning ? ('运行中 ' + (bfJob.done || 0) + '/' + (bfJob.total || 0)) : (bfJob.status === 'failed' ? '失败' : bfJob.status === 'partial' ? '部分完成' : bfJob.status === 'done' ? '完成' : (bfJob.status || '空闲'))}
+                      {' · 补齐 ' + (bfJob.filled || 0) + ' · 跳过 ' + (bfJob.skipped || 0) + ' · 无法补全 ' + (bfJob.unfillable || 0) + ' · 失败 ' + (bfJob.failed || 0)}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                    <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: Math.min(100, Number(bfJob.percent || 0)) + '%' }} />
+                  </div>
+                  {bfRunning && bfJob.current && <div className="truncate text-[color:var(--text-3)]">当前：{bfJob.current}</div>}
+                  {bfJob.error && <div className="text-amber-500">{bfJob.error}</div>}
+                  {bfLast && <div className="text-[color:var(--text-3)]">最近更新：{new Date(Number(bfJob.ended) * 1000).toLocaleString()}</div>}
+                  {(bfJob.items || []).length > 0 && (
+                    <div className="mt-1">
+                      <button type="button" aria-expanded={bfShowItems} className="text-[11px] text-[color:var(--text-3)]" onClick={() => setBfShowItems((v) => !v)}>
+                        {bfShowItems ? '收起明细 ▴' : ('展开明细 · ' + (bfJob.items || []).length + ' 季 ▾')}
+                      </button>
+                      {bfShowItems && (
+                        <div className="mt-1 max-h-56 overflow-auto rounded-lg border border-current/10 p-2 text-[color:var(--text-3)]">
+                          {(bfJob.items || []).map((it: Any, i: number) => (
+                            <div key={String(it.key || i)} className="truncate">
+                              {it.title} · S{String(it.season || 0).padStart(2, '0')} · {it.status === 'filled' ? '已补齐' : it.status === 'skipped' ? '跳过' : it.status === 'unfillable' ? '无法补全' : it.status === 'failed' ? '失败' : it.status === 'pending' ? '待处理' : it.status}
+                              {it.note ? ' · ' + it.note : ''}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Panel>
+              )}
               {(cur.platforms || []).length > 0 && (
                 <Panel className="p-4">
                   <div className="mb-2 text-sm font-semibold">正版观看平台</div>
@@ -1591,6 +1651,7 @@ export default function App() {
           <div>
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-lg font-bold tracking-[-0.01em] tabular-nums">我在追的（{follow.length}）</h2>
+              <Btn size="sm" material="tinted" className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" disabled={!follow.length} onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查追番更新'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查追番更新</Btn>
             </div>
             {follow.length === 0 && <Panel className="flex min-h-[240px] flex-col items-center justify-center gap-2 p-8 text-center text-sm text-[color:var(--text-3)]">还没有追番。去媒体库点进作品，点「开始追番」吧。</Panel>}
             {follow.length > 0 && (
@@ -1679,10 +1740,7 @@ export default function App() {
         {page === 'downloads' && (
           <div className="flex flex-col gap-3">
             <Panel className="p-4">
-              <div className="flex items-center justify-between">
-                <div className="text-sm font-semibold">下载引擎</div>
-                <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white" onClick={() => post('/api/engine/run', {}).then(() => { showBanner('已触发检查追番视频'); setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200) })}>立即检查追番视频</Btn>
-              </div>
+              <div className="text-sm font-semibold">下载引擎</div>
               <div className="mt-2 text-xs text-[color:var(--text-3)]">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条</div>
             </Panel>
             <Panel className="p-4">
@@ -1728,66 +1786,6 @@ export default function App() {
                       </div>
                     )
                   })}
-                </div>
-              )}
-            </Panel>
-            <Panel className="p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="text-sm font-semibold">历史季度元数据补全</div>
-                <span className="text-[11px] text-[color:var(--text-3)]">只写入用户层（不改内建/官方/本地层）</span>
-              </div>
-              <div className="mt-1 text-xs leading-5 text-[color:var(--text-3)]">扫描追番/收藏作品缺失的旧季度元数据（nfo/剧照），按本地层 → catalog → TMDB 顺序补齐到用户可写层。</div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <Btn size="sm" className="!h-9 !px-3 !text-xs" disabled={bfBusy || bfRunning} onClick={scanBackfill}>{bfBusy ? '处理中…' : '扫描缺失'}</Btn>
-                <Btn size="sm" material="tinted" className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" disabled={bfBusy || bfRunning} onClick={startBackfill}>{bfRunning ? '补全中…' : '一键补全历史季度'}</Btn>
-                {bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && (
-                  <Btn size="sm" className="!h-9 !px-3 !text-xs" disabled={bfBusy} onClick={retryBackfill}>重试未完成项</Btn>
-                )}
-              </div>
-              {bfMissing && (
-                <div className="mt-2 text-xs leading-6">
-                  <div>{bfMissing.total ? ('缺失 ' + bfMissing.total + ' 季（' + (bfMissing.works_with_missing || 0) + ' 部作品）') : '没有缺失的历史季度元数据'}</div>
-                  {bfMissing.total > 0 && (
-                    <div className="mt-1 max-h-40 overflow-auto rounded-lg border border-current/10 p-2 text-[color:var(--text-3)]">
-                      {(bfMissing.missing || []).slice(0, 20).map((x: Any, i: number) => (
-                        <div key={String(x.key || i)} className="truncate">{x.title} · S{String(x.season || 0).padStart(2, '0')}{x.quarters ? ' · ' + x.quarters : ''}</div>
-                      ))}
-                      {(bfMissing.missing || []).length > 20 && <div>… 共 {(bfMissing.missing || []).length} 季</div>}
-                    </div>
-                  )}
-                </div>
-              )}
-              {bfJob && (
-                <div className="mt-3 border-t border-current/10 pt-2 text-xs leading-6">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>
-                      {bfRunning ? ('运行中 ' + (bfJob.done || 0) + '/' + (bfJob.total || 0)) : (bfJob.status === 'failed' ? '失败' : bfJob.status === 'partial' ? '部分完成' : bfJob.status === 'done' ? '完成' : (bfJob.status || '空闲'))}
-                      {' · 补齐 ' + (bfJob.filled || 0) + ' · 跳过 ' + (bfJob.skipped || 0) + ' · 无法补全 ' + (bfJob.unfillable || 0) + ' · 失败 ' + (bfJob.failed || 0)}
-                    </span>
-                  </div>
-                  <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10">
-                    <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: Math.min(100, Number(bfJob.percent || 0)) + '%' }} />
-                  </div>
-                  {bfRunning && bfJob.current && <div className="truncate text-[color:var(--text-3)]">当前：{bfJob.current}</div>}
-                  {bfJob.error && <div className="text-amber-500">{bfJob.error}</div>}
-                  {bfLast && <div className="text-[color:var(--text-3)]">最近更新：{new Date(Number(bfJob.ended) * 1000).toLocaleString()}</div>}
-                  {(bfJob.items || []).length > 0 && (
-                    <div className="mt-1">
-                      <button type="button" aria-expanded={bfShowItems} className="text-[11px] text-[color:var(--text-3)]" onClick={() => setBfShowItems((v) => !v)}>
-                        {bfShowItems ? '收起明细 ▴' : ('展开明细 · ' + (bfJob.items || []).length + ' 季 ▾')}
-                      </button>
-                      {bfShowItems && (
-                        <div className="mt-1 max-h-56 overflow-auto rounded-lg border border-current/10 p-2 text-[color:var(--text-3)]">
-                          {(bfJob.items || []).map((it: Any, i: number) => (
-                            <div key={String(it.key || i)} className="truncate">
-                              {it.title} · S{String(it.season || 0).padStart(2, '0')} · {it.status === 'filled' ? '已补齐' : it.status === 'skipped' ? '跳过' : it.status === 'unfillable' ? '无法补全' : it.status === 'failed' ? '失败' : it.status === 'pending' ? '待处理' : it.status}
-                              {it.note ? ' · ' + it.note : ''}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               )}
             </Panel>

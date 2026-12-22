@@ -753,6 +753,19 @@ def cleanup_cloud_temp(cfg, task):
     """Delete a completed cloud task's temporary folder when it is empty."""
     dest = task.get("cloud_destination") or {}
     typ = dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")
+    if typ == "quark":
+        pdir = str(dest.get("task_pdir_fid") or "")
+        if not pdir:
+            return False
+        try:
+            cookie = quark_cookie(cfg, dest.get("mount_id"))
+            if not cookie:
+                return False
+            # The task folder only holds downloaded videos (already moved out
+            # by normalize); remove it from the dedicated temp tree.
+            return quark_offline.delete_items(cookie, [pdir])
+        except Exception:
+            return False
     if typ != "115":
         return False
     cid = str(dest.get("task_cid") or "")

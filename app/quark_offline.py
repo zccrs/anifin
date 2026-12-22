@@ -610,6 +610,16 @@ def ensure_dir(cookie, pdir_fid, name):
     return mkdir(cookie, pdir_fid, name)
 
 
+def delete_items(cookie, fids):
+    """Delete one or more files/folders from Quark Drive (move to recycle bin)."""
+    items = [str(x) for x in (fids or []) if str(x or "").strip()]
+    if not items:
+        return False
+    d, _ = _api_call("POST", "/file/delete",
+                     body={"filelist": items, "action_type": 1}, cookie=cookie)
+    return bool(d) and str(d.get("code", 0)) in ("0", "None") and str(d.get("status", 200)) == "200"
+
+
 def download_url(cookie, fid):
     d, _headers = _api_call("POST", "/file/download", body={"fids": [str(fid)]}, cookie=cookie)
     data = d.get("data")

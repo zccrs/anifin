@@ -68,6 +68,21 @@ class CloudTempDirTests(unittest.TestCase):
             self.assertFalse(video_store.cleanup_cloud_temp({}, task))
         client.fs_delete.assert_not_called()
 
+    def test_cleanup_deletes_quark_task_folder(self):
+        import quark_offline
+        task = {"cloud_destination": {"mount_id": "mq", "type": "quark",
+                                       "task_pdir_fid": "task-1", "cid": "root"}}
+        with patch.object(video_store, "quark_cookie", return_value="cookie"), \
+             patch.object(quark_offline, "delete_items", return_value=True) as delete:
+            self.assertTrue(video_store.cleanup_cloud_temp({}, task))
+        delete.assert_called_once_with("cookie", ["task-1"])
+
+        with patch.object(quark_offline, "_api_call",
+                          return_value=({"status": 200, "code": 0}, {})) as api:
+            self.assertTrue(quark_offline.delete_items("cookie", ["task-1"]))
+        self.assertEqual(api.call_args.kwargs["body"],
+                         {"filelist": ["task-1"], "action_type": 1})
+
 
 if __name__ == "__main__":
     unittest.main()
