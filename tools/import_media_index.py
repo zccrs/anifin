@@ -21,6 +21,7 @@ import sys
 import unicodedata
 import urllib.request
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 SEASON_RE = re.compile(r"(?:第\s*([0-9一二三四五六七八九十]+)\s*季|season\s*(\d+)|(\d+)(?:st|nd|rd|th)\s*season)", re.I)
@@ -212,6 +213,7 @@ def main():
              "plots": 0, "plot_skips": 0, "thumbs": 0, "thumb_files": 0, "nfo": 0}
     matched_works = []
     pending_plots = []
+    pending_thumbs = []
     translator = None
     if args.translate:
         from translate_util import Translator
@@ -301,14 +303,26 @@ def main():
                         if not args.download_thumbs and not dest.exists():
                             continue
                         if args.download_thumbs and not dest.exists():
-                            try:
-                                if download_thumb(still, dest):
-                                    stats["thumb_files"] += 1
-                            except Exception:
-                                continue
-                        ep["thumb"] = rel
-                    else:
-                        pass
+                            pending_thumbs.append((still, dest, ep, rel))
+                        else:
+                            ep["thumb"] = rel
+    if pending_thumbs and args.apply and args.download_thumbs:
+        # TMDB image requests are IO-bound; fetch a few concurrently so a
+        # backfill of hundreds of episode stills finishes in reasonable time.
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = {
+                pool.submit(download_thumb, still, dest): (dest, ep, rel)
+                for still, dest, ep, rel in pending_thumbs
+            }
+            for fut in as_completed(futures):
+                dest, ep, rel = futures[fut]
+                try:
+                    ok = fut.result()
+                except Exception:
+                    ok = False
+                if ok:
+                    stats["thumb_files"] += 1
+                    ep["thumb"] = rel
     if pending_plots and translator is not None:
         translations = translator.translate_many([x[4] for x in pending_plots])
         for work_dir, sn, en, ep, raw in pending_plots:
