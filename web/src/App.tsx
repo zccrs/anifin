@@ -382,6 +382,44 @@ const cnSeasonNum = (n: any) => {
   if (v < 20) return '十' + (map[v - 10] || '')
   return String(v)
 }
+const seasonBadgeText = (sn: any) => {
+  const n = Number(sn || 0)
+  return n > 0 ? '第' + cnSeasonNum(n) + '季' : ''
+}
+const parseSeasonNumber = (title: any): number | null => {
+  const m = /第\s*([0-9一二三四五六七八九十]+)\s*[季部期]/.exec(String(title || ''))
+  if (!m) return null
+  if (/^\d+$/.test(m[1])) return Number(m[1])
+  const cn: Record<string, number> = {一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10}
+  if (m[1] === '十') return 10
+  if (m[1].startsWith('十')) return 10 + (cn[m[1][1]] || 0)
+  if (m[1].includes('十')) { const [a,b] = m[1].split('十'); return (cn[a] || 1) * 10 + (cn[b] || 0) }
+  return cn[m[1]] || null
+}
+const seasonBadgeForWork = (w: any, seasons?: any[]): number | null => {
+  const arr = (seasons || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0)
+  if (arr.length === 1) return arr[0]
+  const fromTitle = parseSeasonNumber(w && w.title)
+  if (fromTitle) return fromTitle
+  const sm = Array.isArray(w && w.season_meta) ? w.season_meta : []
+  if (sm.length === 1) return Number(sm[0].season) || null
+  const ws = Array.isArray(w && w.seasons) ? w.seasons : []
+  if (ws.length === 1) return Number(ws[0].season) || null
+  return null
+}
+const workEpisodeCount = (w: any, seasons?: any[]): number => {
+  const wanted = new Set((seasons || []).map((x) => Number(x)).filter((x) => Number.isFinite(x)))
+  const list = Array.isArray(w && w.seasons) ? w.seasons : []
+  let sum = 0
+  for (const sp of list) {
+    const sn = Number(sp && sp.season)
+    if (wanted.size && !wanted.has(sn)) continue
+    const eps = (sp && (sp.episodes || sp.eps)) || []
+    sum += Array.isArray(eps) ? eps.length : 0
+  }
+  if (sum > 0) return sum
+  return Number((w && w.episodes) || 0) || 0
+}
 
 const histDownloadType = (h: Any) => {
   const v = String((h && h.download_type) || '')
@@ -1147,23 +1185,27 @@ export default function App() {
   const renderWorkCard = (w: Any) => {
     const sqSn = seasonForQuarter(w, quarter)
     const sqMeta = seasonMetaOf(w, sqSn)
-    const cardTitle = displayTitle((sqMeta && sqMeta.title) || w.title)
-    const cardEps = sqMeta && sqMeta.episodes ? sqMeta.episodes : w.episodes
+    const cardTitle = displayTitle(w.title || '')
+    const cardEps = workEpisodeCount(w, sqSn ? [sqSn] : undefined)
+    const seasonTag = w.library === '电影' ? '' : seasonBadgeText(sqSn)
     return (
     <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id, sqSn) }}>
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
         {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(cardTitle || '?').slice(0, 1)}</div>}
+        {seasonTag && (
+          <span className="absolute left-1.5 top-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{seasonTag}</span>
+        )}
           {parseFloat(((sqMeta && sqMeta.rating) || w.rating)) > 0 && (
           <span className="absolute right-1.5 top-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">
             {'★ ' + ((sqMeta && sqMeta.rating) || w.rating)}
           </span>
         )}
+        {cardEps > 0 && (
+          <span className="absolute bottom-1.5 right-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{cardEps} 集</span>
+        )}
       </div>
       <div className="px-2 py-1.5">
         <div className="truncate text-[15px] font-semibold leading-snug tracking-[-0.01em]">{cardTitle}</div>
-        {((parseInt(cardEps, 10) || 0) > 0) ? (
-          <div className="truncate text-xs tabular-nums text-[color:var(--text-3)]">{cardEps} 集</div>
-        ) : <div className="h-[16px]" />}
       </div>
     </Panel>
   ) }
@@ -1669,7 +1711,9 @@ export default function App() {
                         <Panel key={'added-' + e.id} className="w-[124px] shrink-0 overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
                           <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id)}>
                             {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                            {seasonBadgeText(seasonBadgeForWork(w)) && <span className="absolute left-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{seasonBadgeText(seasonBadgeForWork(w))}</span>}
                             {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
+                            {workEpisodeCount(w) > 0 && <span className="absolute bottom-1.5 right-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{workEpisodeCount(w)} 集</span>}
                           </div>
                           <div className="px-2 py-1.5">
                             <div className="truncate text-[13px] font-semibold leading-snug" title={w.title}>{w.title}</div>
@@ -1695,7 +1739,9 @@ export default function App() {
                           <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="relative w-[124px] overflow-hidden !rounded-2xl p-0" {...ctxHandlers(w)}>
                             <div className="relative aspect-[2/3] cursor-pointer overflow-hidden bg-white/5" onClick={() => openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null)}>
                               {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                              {seasonBadgeText(seasonBadgeForWork(w, seasons)) && <span className="absolute left-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{seasonBadgeText(seasonBadgeForWork(w, seasons))}</span>}
                               {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
+                              {workEpisodeCount(w, seasons) > 0 && <span className="absolute bottom-1.5 right-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{workEpisodeCount(w, seasons)} 集</span>}
                             </div>
                             <div className="px-2 py-1.5">
                               <div className="truncate text-[13px] font-semibold leading-snug tracking-[-0.01em]" title={label}>{label}</div>
