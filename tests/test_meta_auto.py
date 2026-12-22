@@ -59,6 +59,38 @@ class MetaAutoTests(unittest.TestCase):
             self.assertIn("<aired>2026-12-08</aired>", text)
             self.assertIn("S02E02", strm.read_text(encoding="utf-8"))
 
+    def test_bgm_fetch_prefers_high_confidence_resolver_mapping(self):
+        work = {"title": "测试番", "year": "2026", "tmdb": "12345",
+                "seasons": [{"season": 1, "episodes": [{"ep": 1, "aired": "2026-10-01"}]}]}
+        eps = [{"sort": 1, "name": "第一集", "airdate": "2026-10-01"}]
+        with patch("meta_refresh.resolve_bangumi_id", return_value=("987", "resolver_ok:sources_agree")) as rid, \
+                patch("meta_refresh.match", side_effect=AssertionError("fallback match should not run")), \
+                patch("bgm.episodes", return_value=eps) as ep:
+            rows = meta_auto._bgm_fetch(work)
+        rid.assert_called_once_with("12345")
+        ep.assert_called_once_with(987)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["name"], "第一集")
+        self.assertEqual(rows[0]["aired"], "2026-10-01")
+
+    def test_bgm_fetch_falls_back_to_title_search_on_ambiguous_resolver(self):
+        work = {"title": "测试番", "year": "2026", "tmdb": "12345", "seasons": [{"season": 1}]}
+        eps = [{"sort": 2, "name": "第二集", "airdate": "2026-10-08"}]
+        with patch("meta_refresh.resolve_bangumi_id", return_value=("", "resolver_ambiguous:conflict")), \
+                patch("meta_refresh.match", return_value=({"id": 555}, 3)) as match, \
+                patch("bgm.episodes", return_value=eps) as ep:
+            rows = meta_auto._bgm_fetch(work)
+        match.assert_called_once()
+        ep.assert_called_once_with(555)
+        self.assertEqual([r["ep"] for r in rows], [2])
+
+    def test_bgm_fetch_skips_when_resolver_and_search_have_no_match(self):
+        work = {"title": "无匹配", "year": "2026", "tmdb": "12345", "seasons": [{"season": 1}]}
+        with patch("meta_refresh.resolve_bangumi_id", return_value=("", "resolver_low_confidence:weak")), \
+                patch("meta_refresh.match", return_value=(None, 0)), \
+                patch("bgm.episodes", side_effect=AssertionError("episodes should not be fetched")):
+            self.assertEqual(meta_auto._bgm_fetch(work), [])
+
     def test_is_candidate_recent_and_old(self):
         recent = {"seasons": [{"season": 1, "episodes": [{"ep": 1, "aired": "2026-12-15"}]}],
                   "path": "动漫/2026年-秋季番/测试 (2026)"}

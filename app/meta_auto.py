@@ -136,16 +136,33 @@ def _tmdb_fetch(work):
     return rows
 
 
+def _bgm_subject_id(work, meta_refresh):
+    """TMDB→Bangumi 高置信度唯一映射优先，否则回退带阈值的标题搜索。"""
+    try:
+        sid, _why = meta_refresh.resolve_bangumi_id(work.get("tmdb"))
+    except Exception:
+        sid = ""
+    if sid:
+        try:
+            return int(sid)
+        except (TypeError, ValueError):
+            pass
+    title = str(work.get("title") or work.get("name") or "")
+    best, score = meta_refresh.match(title, str(work.get("year") or ""))
+    if not best or score < 2:
+        return None
+    return best.get("id")
+
+
 def _bgm_fetch(work):
     """Bangumi 兜底：只返回分集号/标题/播出日期（无简介/剧照）。"""
     try:
         import bgm
         import meta_refresh
-        title = str(work.get("title") or work.get("name") or "")
-        best, score = meta_refresh.match(title, str(work.get("year") or ""))
-        if not best or score < 2:
+        sid = _bgm_subject_id(work, meta_refresh)
+        if not sid:
             return []
-        eps = bgm.episodes(best.get("id"))
+        eps = bgm.episodes(sid)
     except Exception:
         return []
     out = []
