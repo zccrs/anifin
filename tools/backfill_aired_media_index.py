@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""用 media-index 分集播出日期补 catalog 里缺失的 ``aired``（默认 dry-run）。
+
+背景：catalog 已有 4,048 集缺 ``aired``（362 部作品），其中一批作品有 TMDB id
+或 Bangumi subject，能经 ``media-index/data/id-map.json`` 对应到唯一 AniList 条目，
+而 ``anime/<aid//1000>/<aid>/episodes.json`` 带每集的 ``air_date``（TMDB 分集数据）。
+
+严格口径（任一不满足即跳过该候选，宁缺毋滥）：
+1. 只补 catalog 中 ``aired`` 为空的分集，不覆盖已有日期；
+2. 只处理 catalog 恰好一个季的作品；作品集数 = 该季分集数；
+3. 候选 AniList 条目来源：
+   - ``id-map.json`` 中 ``tmdb == work["tmdb"]`` 的条目；
+   - ``automation/bangumi-state.json`` 的 subject → ``id-map.json`` 中 ``bangumi == subject``；
+4. 候选须同时满足：
+   - ``index.json`` 存在且 ``episodes`` 等于该季分集数；
+   - ``season_year`` 与作品年份相差不超过 1 年；
+   - ``episodes.json`` 覆盖 1..N 全部集号且 ``air_date`` 为合法 ``YYYY-MM-DD``；
+   - 至少一集的 ``air_date`` 年份等于作品年份（防止整季串到别的季）；
+5. 通过全部条件的候选必须恰好唯一，否则按「无候选 / 歧义」跳过。
+
+只写 ``catalog.json.gz`` 的 ``aired`` 字段；分集 NFO 的 ``<aired>`` 由
+``tools/sync_episode_nfo_plots.py --apply`` 从 catalog 同步。
+
+用法：
+  python3 tools/backfill_aired_media_index.py [--root builtin_meta] \
+      [--media-index /path/to/media-index/data] [--limit N] [--apply] [--json]
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import re
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+DEFAULT_MEDIA_INDEX = "/home/abc/.hermes/workspace/datasets/media-index/data"
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def load_catalog(meta_root: Path) -> dict:
+    return json.loads(gzip.decompress((meta_root / "catalog.json.gz").read_bytes()))
+
+
+def save_catalog(meta_root: Path, catalog: dict) -> None:
+    raw = json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    (meta_root / "catalog.json.gz").write_bytes(gzip.compress(raw, mtime=0))
+
+
+def load_id_map(media_index: Path) -> dict:
+    p = media_index / "id-map.json"
+    if not p.is_file():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def build_lookups(id_map: dict) -> tuple[dict, dict]:
+    by_tmdb: dict = defaultdict(list)
+    by_bgm: dict = defaultdict(list)
+    for aid, rec in (id_map or {}).items():
+        if not str(aid).isdigit() or not isinstance(rec, dict):
+            continue
+        try:
+            n = int(aid)
+        except (TypeError, ValueError):
+            continue
+        tmdb = rec.get("tmdb")
+        if tmdb not in (None, ""):
+            by_tmdb[str(tmdb)].append(n)
+        bgm = rec.get("bangumi")
+        if bgm not in (None, ""):
+            by_bgm[str(bgm)].append(n)
+    return by_tmdb, by_bgm
+
+
+def load_work_subjects(meta_root: Path) -> dict:
+    """work_id -> Bangumi subject id（bangumi-state.json 的 curated 映射）。"""
+    p = meta_root / "automation" / "bangumi-state.json"
+    if not p.is_file():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {}
+    for subj, rec in ((data or {}).get("subjects") or {}).items():
+        if isinstance(rec, dict) and rec.get("work_id"):
+            out[str(rec["work_id"])] = str(subj)
+    return out
+
+
+def load_anime_entry(media_index: Path, aid: int):
+    """返回 (index_json, episodes_json)；数据缺失时对应项为 None。"""
+    base = media_index / "anime" / str(int(aid) // 1000) / str(int(aid))
+    ix_p = base / "index.json"
+    ep_p = base / "episodes.json"
+    if not ix_p.is_file():
+        return None, None
+    try:
+        ix = json.loads(ix_p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    eps = None
+    if ep_p.is_file():
+        try:
+            eps = json.loads(ep_p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            eps = None
+    return ix, eps
+
+
+def episode_dates(episodes_json) -> dict:
+    """episodes.json → {ep_no: 'YYYY-MM-DD'}；只收录合法日期。"""
+    out = {}
+    for item in episodes_json or []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            num = int(float(item.get("number")))
+        except (TypeError, ValueError):
+            continue
+        date = str(item.get("air_date") or "").strip()[:10]
+        if DATE_RE.match(date):
+            out[num] = date
+    return out
+
+
+def valid_candidate(media_index: Path, aid: int, work_year: str, count: int) -> dict | None:
+    """候选 AniList 条目通过全部严格校验时返回 {ep: date}，否则 None。"""
+    if not str(work_year or "").isdigit() or count <= 0:
+        return None
+    ix, eps = load_anime_entry(media_index, aid)
+    if not isinstance(ix, dict):
+        return None
+    if ix.get("episodes") != count:
+        return None
+    try:
+        sy = int(ix.get("season_year") or 0)
+    except (TypeError, ValueError):
+        sy = 0
+    if not sy or abs(sy - int(work_year)) > 1:
+        return None
+    dates = episode_dates(eps)
+    if set(dates) != set(range(1, count + 1)):
+        return None
+    if str(work_year) not in {d[:4] for d in dates.values()}:
+        return None
+    return dates
+
+
+def plan(meta_root: Path, media_index: Path) -> dict:
+    catalog = load_catalog(meta_root)
+    id_map = load_id_map(media_index)
+    by_tmdb, by_bgm = build_lookups(id_map)
+    work_subjects = load_work_subjects(meta_root)
+
+    items = []
+    skipped_no_candidate = 0
+    skipped_ambiguous = 0
+    skipped_invalid = 0
+    skipped_multi_season = 0
+    works_candidate = 0
+
+    for work in (catalog.get("works") or []):
+        seasons = work.get("seasons") or []
+        if not any(not str(ep.get("aired") or "").strip()
+                   for s in seasons for ep in (s.get("episodes") or [])):
+            continue
+        if len(seasons) != 1:
+            skipped_multi_season += 1
+            continue
+        season = seasons[0]
+        episodes = season.get("episodes") or []
+        missing = [ep for ep in episodes if not str(ep.get("aired") or "").strip()]
+        if not missing:
+            continue
+        aids = set()
+        tmdb = work.get("tmdb")
+        if tmdb not in (None, ""):
+            aids.update(by_tmdb.get(str(tmdb), []))
+        subj = work_subjects.get(str(work.get("id")))
+        if subj:
+            aids.update(by_bgm.get(subj, []))
+        if not aids:
+            skipped_no_candidate += 1
+            continue
+        works_candidate += 1
+        valid = {}
+        for aid in sorted(aids):
+            dates = valid_candidate(media_index, aid, str(work.get("year") or ""), len(episodes))
+            if dates:
+                valid[aid] = dates
+        if not valid:
+            skipped_invalid += 1
+            continue
+        if len(valid) != 1:
+            skipped_ambiguous += 1
+            continue
+        aid, dates = next(iter(valid.items()))
+        fill = []
+        for ep in missing:
+            try:
+                num = int(ep.get("ep"))
+            except (TypeError, ValueError):
+                continue
+            if num in dates:
+                fill.append({"work_id": work.get("id"), "title": work.get("title"),
+                             "season": season.get("season"), "ep": num,
+                             "aired": dates[num], "anilist": aid})
+        if fill:
+            items.append({"work_id": work.get("id"), "title": work.get("title"),
+                          "year": work.get("year"), "anilist": aid, "episodes": fill})
+
+    return {
+        "items": items,
+        "works": len(items),
+        "count": sum(len(it["episodes"]) for it in items),
+        "skipped_no_candidate": skipped_no_candidate,
+        "skipped_invalid": skipped_invalid,
+        "skipped_ambiguous": skipped_ambiguous,
+        "skipped_multi_season": skipped_multi_season,
+        "works_with_candidate": works_candidate,
+    }
+
+
+def apply_plan(meta_root: Path, items: list) -> int:
+    catalog = load_catalog(meta_root)
+    by_id = {str(w.get("id")): w for w in (catalog.get("works") or [])}
+    written = 0
+    for it in items:
+        work = by_id.get(str(it["work_id"]))
+        if not work:
+            continue
+        seasons = work.get("seasons") or []
+        if len(seasons) != 1:
+            continue
+        ep_map = {}
+        for s in seasons:
+            for ep in s.get("episodes") or []:
+                try:
+                    ep_map[int(ep.get("ep"))] = ep
+                except (TypeError, ValueError):
+                    continue
+        for fill in it["episodes"]:
+            ep = ep_map.get(int(fill["ep"]))
+            if ep is None or str(ep.get("aired") or "").strip():
+                continue
+            ep["aired"] = fill["aired"]
+            written += 1
+    if written:
+        save_catalog(meta_root, catalog)
+    return written
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", type=Path, default=Path("builtin_meta"))
+    ap.add_argument("--media-index", type=Path, default=Path(DEFAULT_MEDIA_INDEX))
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
+    result = plan(args.root, args.media_index)
+    items = result["items"]
+    if args.limit and args.limit > 0:
+        items = items[: args.limit]
+    written = apply_plan(args.root, items) if args.apply else 0
+    out = {
+        "works": len(items),
+        "count": sum(len(it["episodes"]) for it in items),
+        "applied": written,
+        "dry_run": not args.apply,
+        "skipped_no_candidate": result["skipped_no_candidate"],
+        "skipped_invalid": result["skipped_invalid"],
+        "skipped_ambiguous": result["skipped_ambiguous"],
+        "skipped_multi_season": result["skipped_multi_season"],
+        "samples": [
+            {"work": it["title"], "year": it["year"], "anilist": it["anilist"],
+             "episodes": [(x["ep"], x["aired"]) for x in it["episodes"][:3]]}
+            for it in items[:5]
+        ],
+    }
+    if args.json:
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+    else:
+        print("待补 %d 部 / %d 集（无候选 %d、候选不合法 %d、歧义 %d、多季跳过 %d），%s" % (
+            out["works"], out["count"], out["skipped_no_candidate"], out["skipped_invalid"],
+            out["skipped_ambiguous"], out["skipped_multi_season"],
+            "已写入 %d 集" % written if args.apply else "dry-run 未写入"))
+        for s in out["samples"]:
+            print("  %s (%s) anilist=%s %s" % (s["work"], s["year"], s["anilist"], s["episodes"]))
+
+
+if __name__ == "__main__":
+    main()

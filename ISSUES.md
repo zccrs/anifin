@@ -215,3 +215,13 @@
   - api.bgm.tv 的 `/v0/subjects/<id>` 正常（200），但 `/v0/episodes?subject_id=...` 连续 20s/60s 无响应（挂起，非 4xx）→ 暂不能用它补分集播出日；`.bgm-cache/` 只有 subject 级快照（无分集）。
 - 单测：主仓 **557** 通过（skipped 2），`builtin_meta/automation` **117** 通过。
 - 提交：`builtin_meta` `be792eb93`（catalog + sync_bangumi.py + 其单测）；主仓本轮工具/单测/本记录随本轮 commit。
+## 2026-12-23 第二十轮：media-index 分集播出日期补 224 集 aired（24 部）
+
+- 开工核实：主仓 `6640cff`（工作区另有其它进程未跟踪的 `tools/repair_cloud_layout.py`，本轮未触碰、未提交）、`builtin_meta` `be792eb93`；主仓单测 **557** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口定位：catalog 25,753 集中 4,048 集缺 `aired`（362 部）；其中一批作品能经 `media-index/data/id-map.json`（`tmdb == work.tmdb` 或 `automation/bangumi-state.json` subject → `bangumi`）映射到 AniList 条目，而 `anime/<aid//1000>/<aid>/episodes.json` 带每集 `air_date`（上轮只查了 overview/still，没利用 `air_date`）。
+- 新增 `tools/backfill_aired_media_index.py`（默认 dry-run）：只补空调度 `aired`；只处理单季作品；候选须 `index.json` 的 `episodes` 等于该季集数、`season_year` 与作品年份相差 ≤1、`episodes.json` 覆盖 1..N 全部集号且全部为合法 `YYYY-MM-DD`、至少一集日期年份等于作品年份；通过全部条件的候选必须恰好唯一（无候选/不合法/歧义/多季一律跳过）。
+- 实测：`--root builtin_meta` 干跑待补 **24 部 / 224 集**（无候选 294、候选不合法 39、歧义 1、多季跳过 4；歧义为「不死者之王 噗咧噗咧昴宿星团 4」两个候选同年同集数）；`--apply` 写入 224 集，逐字段回读 diff 仅 224 个 `aired` 变化（21,705 → **21,929 / 25,753**，其余字段与顶层键 0 变化）。
+- 分集 NFO：`tools/sync_episode_nfo_plots.py --apply` 写入 224 条 `<aired>`（简介 0；年份可疑跳过 1,915 不变），逐个 NFO 回读 diff 仅新增 1 行 `<aired>`（224 文件 add 224 / del 0）；`待同步 0`、再跑 aired 工具 `待补 0 部 / 0 集`。NFO 带 `<aired>` 文件数 19,790 → **20,014**。
+- 单测：新增 `tests/test_backfill_aired_media_index.py` 4 项（tmdb/bangumi 两条候选来源与多季/年份不符跳过、歧义候选跳过、apply 只补空缺且幂等、候选集数/年份/缺日期校验收紧）；主仓 **561** 通过（skipped 2），`builtin_meta/automation` **117** 通过。
+- 提交：`builtin_meta` `77e189909`（catalog + 224 NFO）；主仓本轮工具/单测/本记录随本轮 commit。
+- 剩余（本轮只读核实）：分集 `aired` 仍缺 **3,824** 集；分集剧照缺 4,845 集、分集简介缺 9,019 集；cast 1,439 / 1,927 部、fanart 1,174 / 1,927 部、catalog 有 tmdb 1,350 / 1,927 部（与上轮一致，未变）。
