@@ -1070,6 +1070,12 @@ def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=N
                    f" - S{sn_num:02d}E{ep_num:02d}") if ep_num else safe
         dst = os.path.join(sdir, std + ".strm")
     url = f"{base}/v/{provider}/{fid}/{urllib.parse.quote(fname or (safe + '.mkv'))}"
+    was_placeholder = False
+    try:
+        with open(dst, "rb") as _old:
+            was_placeholder = _PH.is_placeholder_url(_old.read(4096).decode("utf-8", "ignore"))
+    except Exception:
+        was_placeholder = False
     mode_tmp = dst + ".tmp-writing"
     with open(mode_tmp, "w", encoding="utf-8") as fh:
         fh.write(url)
@@ -1086,12 +1092,13 @@ def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=N
             jf_libraries.sync_user_work(work.get("path") or "")
         except Exception:
             pass
-    try:
-        import threading as _threading
-        import played_guard as _played_guard
-        _threading.Thread(target=_played_guard.clear_local_path, args=(dst,), kwargs={"log": _log}, daemon=True).start()
-    except Exception:
-        pass
+    if was_placeholder:
+        try:
+            import threading as _threading
+            import played_guard as _played_guard
+            _threading.Thread(target=_played_guard.clear_local_path, args=(dst,), kwargs={"log": _log}, daemon=True).start()
+        except Exception:
+            pass
     try:
         library.invalidate()        # 新集写入 → 让本地库缓存失效（事件驱动重扫）
     except Exception:
