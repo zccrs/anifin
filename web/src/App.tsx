@@ -964,6 +964,30 @@ export default function App() {
     if (p === 'follow') loadFollow()
     if (p === 'settings') { loadMounts(); loadQList(); loadJfUsers(); loadBili() }
   }
+  const openStorageDir = (dir: string) => {
+    const parts = String(dir || '').split('/').filter(Boolean)
+    if (!parts.length) { showBanner('视频目录无效'); return }
+    const mt = mounts.find((m: Any) => String(m.name || '') === parts[0])
+    if (!mt) { showBanner('找不到对应的存储挂载：' + parts[0]); return }
+    setStorageTarget({ mid: mt.id, segments: parts.slice(1) })
+    goPage('storage')
+    loadMounts()
+  }
+  const videoDirOf = (path: Any) => String(path || '').replace(/\/[^\/]+$/, '')
+  const sourceWebUrl = (label: Any) => {
+    const p0 = String(label || '').split('·')[0].trim()
+    const low = p0.toLowerCase()
+    const map: Record<string, string> = {
+      mikan_cn: 'https://mikanani.me/', mikan: 'https://mikanani.me/',
+      dmhy: 'https://www.dmhy.org/', acg_rip: 'https://acg.rip/',
+      nyaa: 'https://nyaa.si/', bilibili: 'https://www.bilibili.com/',
+    }
+    if (map[low]) return map[low]
+    const cid = p0.startsWith('src:') ? p0.slice(4) : p0
+    const cs = ((cfg && cfg.sources && Array.isArray(cfg.sources.custom)) ? cfg.sources.custom : [])
+      .find((x: Any) => String(x.id || '') === cid || String(x.name || '') === cid)
+    return cs && cs.url ? String(cs.url).replace('{query}', '') : ''
+  }
   const startQR = async (kind: '115' | 'quark' | 'bili', app: string = 'web', after: any = null) => {
     setQr({ open: true, kind, img: '', msg: '获取二维码中…', poll: '', after })
     if (kind === '115') {
@@ -1584,7 +1608,12 @@ export default function App() {
                   {(() => {
                     const fl = follow.find((x) => String(x.id) === String(cur.id))
                     if (!fl || !(fl.channels || []).length) return null
-                    return <span>追番搜索渠道：{(fl.channels || []).join(' / ')}</span>
+                    return <span>追番搜索渠道：{(fl.channels || []).map((c: any, ci: number) => {
+                      const url = sourceWebUrl(c)
+                      return <span key={String(c)}>{ci > 0 ? ' / ' : ''}{url
+                        ? <a href={url} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{c}</a>
+                        : c}</span>
+                    })}</span>
                   })()}
                 </div>
                 <CorrectionTarget className="mt-3 md:hidden" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
@@ -1753,7 +1782,9 @@ export default function App() {
                               return <div key={row.key} className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs ' + (active ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-transparent bg-current/[0.04]')}>
                                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                                   <span className="flex min-w-0 flex-wrap items-center gap-1">
-                                    <span className="min-w-0 truncate font-medium" title={row.group || ''}>{row.group || '未命名字幕组'}</span>
+                                    {sourceWebUrl(row.source)
+                                      ? <a href={sourceWebUrl(row.source)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="min-w-0 truncate font-medium text-[var(--accent)] underline underline-offset-2" title={row.group || ''}>{row.group || '未命名字幕组'}</a>
+                                      : <span className="min-w-0 truncate font-medium" title={row.group || ''}>{row.group || '未命名字幕组'}</span>}
                                     {row.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.res}</span>}
                                     {row.bit > 0 && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.bit}bit</span>}
                                     {row.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
@@ -1769,15 +1800,7 @@ export default function App() {
                       ) : <div className="text-xs opacity-70">暂无来源记录</div>}
                       {vdir && (
                         <button type="button" className="mt-1 w-full rounded-xl bg-current/[0.04] px-3 py-2 text-left text-[11px] leading-5 transition-colors hover:bg-current/[0.08]"
-                          onClick={() => {
-                            const parts = String(vdir).split('/').filter(Boolean)
-                            if (!parts.length) return
-                            const mt = mounts.find((m: Any) => String(m.name || '') === parts[0])
-                            if (!mt) { showBanner('找不到对应的存储挂载：' + parts[0]); return }
-                            setStorageTarget({ mid: mt.id, segments: parts.slice(1) })
-                            goPage('storage')
-                            loadMounts()
-                          }}>
+                          onClick={() => openStorageDir(vdir)}>
                           <div className="font-semibold">视频文件存放位置</div>
                           <div className="break-all text-[color:var(--text-3)] underline underline-offset-2">{vdir}</div>
                         </button>
@@ -1848,15 +1871,21 @@ export default function App() {
                             download>下载本集弹幕数据</a>}
                         </div>
                         {epVideos.length > 0 && (
-                          <div className="pointer-events-none invisible absolute right-2 top-full z-30 mt-1 w-[min(560px,70vw)] rounded-xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-left text-xs text-[color:var(--fg)] opacity-0 shadow-[0_12px_32px_rgba(0,0,0,.22)] transition-opacity duration-150 group-hover/ep:visible group-hover/ep:opacity-100">
+                          <div className="pointer-events-auto invisible absolute right-2 top-full z-30 mt-1 w-[min(560px,70vw)] rounded-xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-left text-xs text-[color:var(--fg)] opacity-0 shadow-[0_12px_32px_rgba(0,0,0,.22)] transition-opacity duration-150 group-hover/ep:visible group-hover/ep:opacity-100">
                             <div className="mb-1.5 font-semibold">S{String(s.season).padStart(2, '0')}E{String(e.ep).padStart(2, '0')} 视频信息</div>
                             <table className="w-full border-collapse text-left text-[11px]">
                               <thead><tr className="border-b border-current/10 text-[color:var(--text-3)]"><th className="py-1 pr-2 font-medium">来源</th><th className="py-1 font-medium">视频文件</th></tr></thead>
                               <tbody>
                                 {epVideos.map((v: Any, vi: number) => (
                                   <tr key={vi} className="border-b border-current/5 align-top last:border-b-0">
-                                    <td className="whitespace-nowrap py-1 pr-2">{v.source_label || '—'}</td>
-                                    <td className="break-all py-1 text-[color:var(--text-3)]">{v.path || v.name || '—'}</td>
+                                    <td className="whitespace-nowrap py-1 pr-2">{v.source_label
+                                      ? (sourceWebUrl(v.source_label)
+                                        ? <a href={sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
+                                        : v.source_label)
+                                      : '—'}</td>
+                                    <td className="break-all py-1 text-[color:var(--text-3)]">{v.path || v.name
+                                      ? <button type="button" className="break-all text-left text-[var(--accent)] underline underline-offset-2" onClick={() => openStorageDir(videoDirOf(v.path || v.name))}>{v.path || v.name}</button>
+                                      : '—'}</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -2257,8 +2286,14 @@ export default function App() {
                   )}
                   {(videoPopup.videos || []).map((v: Any, i: number) => (
                     <tr key={i} className="border-b border-current/5 align-top last:border-b-0">
-                      <td className="whitespace-nowrap py-1.5 pr-3">{v.source_label || '—'}</td>
-                      <td className="break-all py-1.5 text-[color:var(--text-3)]">{v.path || v.name || '—'}</td>
+                      <td className="whitespace-nowrap py-1.5 pr-3">{v.source_label
+                        ? (sourceWebUrl(v.source_label)
+                          ? <a href={sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
+                          : v.source_label)
+                        : '—'}</td>
+                      <td className="break-all py-1.5 text-[color:var(--text-3)]">{v.path || v.name
+                        ? <button type="button" className="break-all text-left text-[var(--accent)] underline underline-offset-2" onClick={() => { setVideoPopup(null); openStorageDir(videoDirOf(v.path || v.name)) }}>{v.path || v.name}</button>
+                        : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
