@@ -1398,27 +1398,14 @@ def cleanup_stale_tmp(base=None, max_age_seconds=86400):
 
 
 def _task_dedupe_match(cfg, ih, url, wid, season, ep):
-    """Return an existing queued/done task matching a new download request."""
+    """仅按当前活动任务去重；下载历史记录不参与拦截新下载。"""
     key_url = (url or "").strip()
     for t in (cfg.get("tasks") or []):
         if ih and t.get("hash") == ih:
             return t
         if key_url and (t.get("source_url") or "").strip() == key_url:
             return t
-    for h in reversed(cfg.get("history") or []):
-        # 历史里的 queued/searching/downloading 只是旧尝试记录，任务不在 tasks 中就不代表还在下载；
-        # 不能让这些陈旧记录拦截用户重新发起下载。
-        if str(h.get("status") or "") != "done":
-            continue
-        if ih and h.get("hash") == ih:
-            return h
-        if (key_url and (h.get("source_url") or "").strip() == key_url and
-                str(h.get("work") or "") == str(wid or "") and
-                str(h.get("season") or "") == str(season or "") and
-                str(h.get("ep") or "") == str(ep or "")):
-            return h
     return None
-
 
 def add_video_download(cfg, args, log=_log):
     """通用视频下载（电影/电视剧/动漫/其他）：按视频目录选择下载器，完成后自动写 strm 入库。"""
