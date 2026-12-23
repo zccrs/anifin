@@ -1977,10 +1977,13 @@ export default function App() {
                       {list.map(({ e, seasons }: Any) => {
                         const w = e.work || works.find((x) => String(x.id) === String(e.id)) || { id: e.id, title: e.name || e.id }
                         const label = w.title
+                        const sns = (seasons || []).map((x: Any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0)
+                        const snTag = w.library === '电影' || !sns.length || Math.max(...sns) <= 1 ? '' : seasonBadgeText(Math.max(...sns))
                         return (
                           <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="card-lift relative w-[124px] cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null) }}>
                             <div className="relative aspect-[2/3] overflow-hidden bg-white/5">
                               {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                              {snTag && <span className="absolute left-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{snTag}</span>}
                               {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
                               {workEpisodeCount(w, seasons) > 0 && <span className="absolute bottom-1.5 right-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{workEpisodeCount(w, seasons)} 集</span>}
                             </div>
