@@ -281,6 +281,89 @@ function TreeNode({ mid, name, path, tag, autoPath }: Any) {
   )
 }
 
+function MobileStorageBrowser({mounts, target}: Any) {
+  const [stack, setStack] = useState<Any[]>([])
+  const [items, setItems] = useState<Any[] | null>(null)
+  const [err, setErr] = useState('')
+  const [loading, setLoading] = useState(false)
+  const load = async (mid: string, path: string) => {
+    setLoading(true); setErr('')
+    const d = await api('/api/mount/tree?id=' + encodeURIComponent(mid) + '&path=' + encodeURIComponent(path || ''))
+    setLoading(false)
+    if (!d.ok) { setItems([]); setErr(d.error || '加载失败'); return }
+    setItems(d.items || [])
+  }
+  useEffect(() => {
+    let cancelled = false
+    const init = async () => {
+      if (!stack.length) { setItems(null); return }
+      await load(stack[stack.length - 1].mid, stack[stack.length - 1].path || '')
+    }
+    void init()
+    return () => { cancelled = true }
+  }, [stack.length])
+  useEffect(() => {
+    let cancelled = false
+    const walk = async () => {
+      if (!target || !target.mid || !Array.isArray(target.segments) || !target.segments.length) return
+      let path = ''
+      const st: Any[] = []
+      for (const seg of target.segments) {
+        const d = await api('/api/mount/tree?id=' + encodeURIComponent(target.mid) + '&path=' + encodeURIComponent(path))
+        if (!d.ok) break
+        const hit = (d.items || []).find((x: Any) => String(x.name) === String(seg) && x.dir !== false)
+        if (!hit) break
+        st.push({ mid: target.mid, name: hit.name, path: hit.id })
+        path = hit.id
+      }
+      if (!cancelled && st.length) setStack([{ mid: target.mid, name: (mounts.find((m: Any) => String(m.id) === String(target.mid)) || {}).name || '存储', path: '' }, ...st])
+    }
+    void walk()
+    return () => { cancelled = true }
+  }, [target, mounts])
+  const cur = stack[stack.length - 1]
+  const goBack = () => setStack((st: Any[]) => st.slice(0, -1))
+  return (
+    <Panel className="p-4">
+      <div className="mb-2 flex items-center gap-2">
+        {stack.length > 1 && <button type="button" className="rounded-xl border border-current/15 px-3 py-1.5 text-sm" onClick={goBack}>‹ 返回</button>}
+        <div className="min-w-0 flex-1 truncate text-[15px] font-semibold">{cur ? cur.name : '存储目录'}</div>
+      </div>
+      {!stack.length && (
+        <div>
+          <div className="mb-2 text-xs text-[color:var(--text-3)]">选择一个存储挂载进入</div>
+          {mounts.map((m: Any) => (
+            <button key={m.id} type="button" className="flex w-full items-center gap-2 border-b border-current/10 py-3 text-left text-sm last:border-b-0" onClick={() => setStack([{ mid: m.id, name: m.name, path: '' }])}>
+              <span className="min-w-0 flex-1 truncate">{m.name}</span>
+              <span className="text-[10px] text-[color:var(--text-3)]">{m.fixed ? '本地' : m.type}</span>
+              <span className="text-base leading-none opacity-50">›</span>
+            </button>
+          ))}
+          {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克</div>}
+        </div>
+      )}
+      {!!stack.length && (
+        <div>
+          {err && <div className="py-2 text-xs text-red-500">{err}</div>}
+          {loading && <div className="py-2 text-xs text-[color:var(--text-3)]">加载中…</div>}
+          {!loading && items !== null && items.length === 0 && !err && <div className="py-2 text-xs text-[color:var(--text-3)]">（空目录）</div>}
+          {(items || []).map((it: Any) => it.dir === false ? (
+            <div key={it.id || it.name} className="flex items-center gap-2 border-b border-current/5 px-1 py-3 text-sm text-[color:var(--text-3)] last:border-b-0">
+              <span className="min-w-0 flex-1 truncate">{it.name}</span>
+              {it.size ? <span className="shrink-0 text-[10px] tabular-nums">{Math.round(Number(it.size) / 1048576 * 10) / 10} MB</span> : null}
+            </div>
+          ) : (
+            <button key={it.id || it.name} type="button" className="flex w-full items-center gap-2 border-b border-current/5 px-1 py-3 text-left text-sm last:border-b-0" onClick={() => setStack((st: Any[]) => [...st, { mid: cur.mid, name: it.name, path: it.id }])}>
+              <span className="min-w-0 flex-1 truncate">{it.name}</span>
+              <span className="text-base leading-none opacity-50">›</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </Panel>
+  )
+}
+
 const fieldCls =
   'field-input h-11 w-full min-w-0 rounded-[14px] border border-[color:var(--hairline)] bg-[#f5f5f7] px-3.5 text-[16px] text-[#1d1d1f] outline-none transition-[border-color,box-shadow,background-color] duration-150 focus:border-[var(--accent)] focus:bg-white focus:ring-2 focus:ring-[var(--accent)]/25 dark:bg-white/[0.06] dark:text-[#e8ecf5] dark:focus:bg-white/[0.10] '
 const Sel = ({ label, value, onValueChange, options, className = '' }: Any) => {
@@ -2126,6 +2209,9 @@ export default function App() {
         )}
 
         {page === 'storage' && (
+          (typeof document !== 'undefined' && document.documentElement.classList.contains('mob')) ? (
+            <MobileStorageBrowser mounts={mounts} target={storageTarget} />
+          ) : (
           <Panel className="p-4">
             <div className="mb-2 text-[15px] font-semibold tracking-[-0.01em]">存储目录</div>
             <div className="mb-2 text-xs text-[color:var(--text-3)]">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
@@ -2137,6 +2223,7 @@ export default function App() {
             ))}
             {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克</div>}
           </Panel>
+          )
         )}
 
         {page === 'settings' && cfg && (
@@ -2286,7 +2373,7 @@ export default function App() {
               <button type="button" className="rounded-xl border border-current/20 px-3 py-1.5 text-xs" onClick={() => setVideoPopup(null)}>关闭</button>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[560px] border-collapse text-left text-xs">
+              <table className="w-full table-fixed border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-current/10 text-[color:var(--text-3)]">
                     <th className="py-1.5 pr-3 font-medium">来源</th>
@@ -2304,7 +2391,7 @@ export default function App() {
                           ? <a href={v.source_page_url || sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
                           : v.source_label)
                         : '—'}</td>
-                      <td className="break-all py-1.5 text-[color:var(--text-3)]">{v.path || v.name
+                      <td className="whitespace-normal break-all py-1.5 text-[color:var(--text-3)]">{v.path || v.name
                         ? <button type="button" className="break-all text-left text-[var(--accent)] underline underline-offset-2" onClick={() => { setVideoPopup(null); openStorageDir(videoDirOf(v.path || v.name)) }}>{v.path || v.name}</button>
                         : '—'}</td>
                     </tr>

@@ -33,6 +33,8 @@ class CloudLayout:
                 for x in q.list_dir(self.cookie, parent)["files"]]
 
     def mkdir(self, parent, name):
+        if str(name or "").lower().endswith(tuple(layout.VIDEO_EXTS)):
+            raise ValueError("目录名不能是视频文件名：" + str(name))
         if self.provider == "115":
             r = self.client.fs_mkdir(name, pid=parent) or {}
             fid = str(r.get("cid") or "")
