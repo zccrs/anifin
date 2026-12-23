@@ -359,6 +359,12 @@ def t_translation_save(a=None):
 def _community_call(name, args, key):
     import community as G
     try:
+        try:
+            _allow = (C.load().get("assistant") or {}).get("allow_github")
+        except Exception:
+            _allow = None
+        if _allow is False:
+            return {"ok": False, "error": "用户未允许小龙猫使用 GitHub 账号提交贡献，请在 Anifin 设置→小龙猫联动中开启授权"}
         uid = G.mcp_uid(key)
         if name == "anifin_community_read":
             return G.read_file(uid, args.get("path"), hashed=True)

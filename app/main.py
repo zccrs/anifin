@@ -331,7 +331,7 @@ def _about_payload():
         "project": {
             "name": "Anifin",
             "package": "cloud.lazycat.app.anifin",
-            "description": "运行在懒猫微服上的媒体追番管理工具：内置季度番剧元数据与媒体库浏览，支持 115 离线下载、夸克挂载、本地下载与自动追番入库，并集成内置媒体服务与小龙猫联动。",
+            "description": "运行在懒猫微服上的媒体追番管理工具：内置季度番剧元数据与媒体库浏览，支持 115 离线下载、夸克挂载、本地下载与自动追番入库，并集成内置媒体服务与小龙猫联动。连接小龙猫并登录 GitHub 后，可让小龙猫代为提交问题反馈、数据纠错与代码 PR。",
             "license": "MIT",
             "repo": "https://github.com/zccrs/anifin",
             "meta_repo": "https://github.com/zccrs/anifin-meta",

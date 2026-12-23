@@ -2193,7 +2193,7 @@ export default function App() {
             <section className="mt-4 rounded-[16px] border border-[color:var(--hairline)] bg-black/[0.02] p-4 dark:bg-white/[0.03]">
               <h3 className="mb-1 text-[15px] font-semibold">项目介绍</h3>
               <p className="opacity-85">
-                {about?.project?.description || 'Anifin 是运行在懒猫微服上的媒体追番管理工具：内置季度番剧元数据与媒体库浏览，支持 115 离线下载、夸克挂载、本地下载与自动追番入库，并集成内置媒体服务与小龙猫联动。'}
+                {about?.project?.description || 'Anifin 是运行在懒猫微服上的媒体追番管理工具：内置季度番剧元数据与媒体库浏览，支持 115 离线下载、夸克挂载、本地下载与自动追番入库，并集成内置媒体服务与小龙猫联动。连接小龙猫并登录 GitHub 后，可让小龙猫代为提交问题反馈、数据纠错与代码 PR。'}
               </p>
               <div className="mt-3 flex flex-wrap gap-2 text-[13px]">
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
@@ -2781,6 +2781,7 @@ function Settings(p: Any) {
     asst_pick: !!(cfg.assistant || {}).pick_source,
     asst_verify: !!(cfg.assistant || {}).post_verify,
     asst_endpoint: (cfg.assistant || {}).endpoint || '',
+    asst_allow_github: (cfg.assistant || {}).allow_github !== false,
   }))
   const set = (k: string, v: Any) => setF((o: Any) => ({ ...o, [k]: v }))
   const [srcName, setSrcName] = useState('')
@@ -2910,7 +2911,7 @@ function Settings(p: Any) {
         })),
         custom: (f.custom_sources || []).map((x: Any) => ({ id: String(x.id || ''), name: String(x.name || '自定义来源').trim(), url: String(x.url || '').trim(), enabled: x.enabled !== false })).filter((x: Any) => x.url),
       },
-      assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '' },
+      assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '', allow_github: !!f.asst_allow_github },
     }
 
     if (f.tmdb) patch.tmdb = { api_key: f.tmdb }
@@ -3403,6 +3404,8 @@ function Settings(p: Any) {
             <div className="mt-4 flex flex-col gap-3">
               <Toggle label="追番时由小龙猫挑选最佳视频资源" labelSide="left" checked={!!f.asst_pick} onChange={(v: boolean) => set('asst_pick', v as Any)} />
               <Toggle label="下载完成后由小龙猫检查并汇报" labelSide="left" checked={!!f.asst_verify} onChange={(v: boolean) => set('asst_verify', v as Any)} />
+              <Toggle label="允许小龙猫用我登录的 GitHub 账号提交 Issue / PR" labelSide="left" checked={!!f.asst_allow_github} onChange={(v: boolean) => set('asst_allow_github', v as Any)} />
+              <div className="text-xs leading-5 text-[color:var(--text-3)]">连接小龙猫并在社区设置中登录 GitHub 后，可以直接把报错、建议或数据修正需求发给它，由其代为提交 Issue、数据纠错或代码 PR。</div>
             </div>
             <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
               <Row f={f} set={set} label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
