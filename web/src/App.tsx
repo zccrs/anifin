@@ -1619,10 +1619,11 @@ export default function App() {
                   const group = (src.quality && src.quality.group) || src.group || ''
                   const sourceName = src.source || '未知来源'
                   const key = sourceName + '|' + group
-                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, count: 0 }
-                  rowMap[key].count += 1
+                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, count: 0, eps: new Set<number>() }
+                  rowMap[key].eps.add(Number(e.ep) || 0)
                 }
-                const rows = Object.values(rowMap).sort((a: any, b: any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
+                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.eps.size }))
+                  .sort((a: any, b: any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
                 const fl = follow.find((x: Any) => String(x.id) === String(cur.id))
                 let currentGroup = fl ? ((fl.source_groups && fl.source_groups[String(dsn0)]) || fl.source_group || '') : ''
                 if (!currentGroup) {
@@ -1700,7 +1701,7 @@ export default function App() {
                               return <div key={row.key} className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs ' + (active ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-transparent bg-current/[0.04]')}>
                                 <span className="min-w-0 flex-1 truncate" title={row.group || ''}>
                                   {row.group || '未命名字幕组'}
-                                  <span className="ml-1 opacity-60">{row.count} 个候选</span>
+                                  <span className="ml-1 opacity-60">{row.count} 个视频</span>
                                 </span>
                                 {!active && <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>}
                                 <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
