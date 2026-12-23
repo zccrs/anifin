@@ -1355,7 +1355,6 @@ export default function App() {
                           <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
                           {isFollowed && <div className="my-1 border-t border-current/10" />}
                           {isFollowed && <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>}
-                          {isFollowed && <button className={itemCls} disabled={bfBusy || bfRunning} onClick={act(scanBackfill)}>{bfBusy ? '处理中…' : '检查缺失历史季度元数据'}</button>}
                           {isFollowed && <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '补全历史季度元数据'}</button>}
                           {isFollowed && bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成的元数据</button>}
                           {isFollowed && bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
@@ -1567,7 +1566,7 @@ export default function App() {
                 {(() => {
                   const fl = follow.find((x) => String(x.id) === String(cur.id))
                   if (!fl || !(fl.channels || []).length) return null
-                  return <div className="mt-3 text-xs text-[color:var(--text-3)]">追番渠道：{(fl.channels || []).join(' / ')}</div>
+                  return <div className="mt-3 text-xs text-[color:var(--text-3)]">追番搜索渠道：{(fl.channels || []).join(' / ')}</div>
                 })()}
                 {(cur.actors || []).length > 0 && (
                   <CorrectionTarget className="mt-4" label="演员与配音" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
@@ -2224,7 +2223,7 @@ export default function App() {
           <GlassDialogTitle>开始追番</GlassDialogTitle>
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
           <div className="mt-3 flex min-h-0 flex-col gap-2 overflow-y-auto">
-            <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐来源（按选源分排序，默认最高分；单选）</div>
+            <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐搜索渠道（按选源分排序，默认最高分；单选）</div>
             {channelLoading && <div role="status" className="text-sm opacity-70">正在查询各来源并计算选源分…</div>}
             {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions()}>重试</button></div>}
             {channelOptions.map((c) => (

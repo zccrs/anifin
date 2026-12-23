@@ -323,7 +323,6 @@ class BackfillHistoryUiBuildTests(unittest.TestCase):
             if fp.is_file():
                 blob += fp.read_text(encoding="utf-8", errors="ignore")
         for ep in ("/api/meta/backfill_history/status",
-                   "/api/meta/backfill_history/missing",
                    "/api/meta/backfill_history/start",
                    "/api/meta/backfill_history/retry"):
             self.assertIn(ep, blob)
