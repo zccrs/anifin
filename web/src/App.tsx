@@ -2379,7 +2379,7 @@ export default function App() {
                     {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : null}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block line-clamp-2 text-[15px] font-semibold leading-snug">{w.title}</span>
+                    <span className="block whitespace-normal break-words text-[15px] font-semibold leading-snug">{w.title}</span>
                     <span className="block truncate text-xs text-[color:var(--text-3)]">
                       {[w.year, shortQuarter(quarterOf(w)), (parseInt(w.episodes, 10) || 0) > 0 ? w.episodes + ' 集' : '', parseFloat(w.rating) > 0 ? '★ ' + w.rating : ''].filter(Boolean).join(' · ')}
                     </span>
@@ -2392,7 +2392,7 @@ export default function App() {
                   <button key={f.id} className="flex w-full items-center gap-3 rounded-[12px] p-2 text-left hover:bg-black/[0.04] active:bg-black/[0.06] dark:hover:bg-white/[0.06]" onClick={() => { setSearchOpen(false); openDetail(String(f.id)) }}>
                     <span className="block h-14 w-10 shrink-0 overflow-hidden rounded-md bg-black/5">{w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : null}</span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold">{w.title}</span>
+                      <span className="block whitespace-normal break-words text-[15px] font-semibold leading-snug">{w.title}</span>
                       <span className="block truncate text-xs text-[color:var(--text-3)]">{(f.channels || []).join(' / ') || '默认渠道'}</span>
                     </span>
                   </button>
