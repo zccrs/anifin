@@ -668,7 +668,8 @@ def _list_115_files(client, cid):
         # fs_search also returns directories. A directory may itself be named
         # "something.mkv" and have a pickcode, but cannot be played.
         fid = str(x.get("fid") or "")
-        if not fid or str(x.get("fc", "1")) == "0":
+        # 115 目录项同样可能带 cid/pc 且名字以 .mkv 结尾；缺失 fc 时按目录处理，不能当视频。
+        if not fid or str(x.get("fc", "0")) == "0":
             continue
         n = str(x.get("n") or "")
         if not n or "/" in n or not n.lower().endswith(tuple(layout.VIDEO_EXTS)):
