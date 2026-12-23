@@ -984,13 +984,22 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": "找不到这个作品"})
                 import copy
                 w = copy.deepcopy(w)
-                if w.get("library") == "动漫" and (not (w.get("actors") or [])
-                                                    or any(not a.get("image") for a in (w.get("actors") or []))):
+                if w.get("library") == "动漫":
                     try:
-                        _root = library._work_root(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, w)
-                        _local = library.read_cast(_root)
-                        if _local:
-                            w["actors"] = _local[:20]
+                        _meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+                        _roots = [library._work_root(_meta_dir, w),
+                                  os.path.join(ML.BUILTIN_ROOT, str(w.get("path") or "")),
+                                  os.path.join(library.BUILTIN_DIR, str(w.get("path") or ""))]
+                        _best_cast = []
+                        for _root in dict.fromkeys(_roots):
+                            try:
+                                _local = library.read_cast(_root)
+                            except Exception:
+                                _local = []
+                            if _local and len(_local) >= len(_best_cast):
+                                _best_cast = _local
+                        if _best_cast:
+                            w["actors"] = _best_cast[:20]
                     except Exception:
                         pass
                 library.attach_season_meta(w)

@@ -1231,17 +1231,20 @@ export default function App() {
   const detailSeasonObj = curSeasonList.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonList[0] || null
   const detailMeta = seasonMetaOf(cur, detailSn)
   const detailTitle = displayTitle((detailMeta && detailMeta.title) || (cur && cur.title) || '')
-  const detailBaseKey = (() => {
-    const normBase = (t: Any) => String(t || '').replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$/i, '').replace(/\s+[2-9]\s*$/, '').trim()
-    if (!cur) return ''
-    const b = normBase(cur.title)
-    return b
-  })()
+  const franchiseBase = (t: Any) => String(t || '')
+    .replace(/[～〜~][^～〜~]*[～〜~]/g, ' ')
+    .replace(/第\s*[0-9一二三四五六七八九十百]+\s*部分?/g, ' ')
+    .replace(/第\s*[0-9一二三四五六七八九十百]+\s*[季期]/g, ' ')
+    .replace(/\bSeason\s*\d+/gi, ' ')
+    .replace(/\bPart\s*\d+/gi, ' ')
+    .replace(/\s+/g, '')
+    .toLowerCase()
+  const detailBaseKey = cur ? franchiseBase(cur.title) : ''
   const detailSibs: Any[] = cur
     ? works.filter((x: Any) => {
         if (String(x.id) === String(cur.id) || !detailBaseKey) return false
         const xt = String(x.title || '')
-        if (xt.replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$/i, '').replace(/\s+[2-9]\s*$/, '').trim() !== detailBaseKey) return false
+        if (franchiseBase(xt) !== detailBaseKey) return false
         const sm = xt.match(/第\s*([0-9一二三四五六七八九十]+)\s*[季部期]/)
         const cn = {一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10}
         const tsn = sm ? (sm[1].match(/^\d+$/) ? Number(sm[1]) : (cn[sm[1]] || 0)) : 0

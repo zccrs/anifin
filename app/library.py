@@ -208,25 +208,44 @@ def season_title(work, sn):
     return f"{base} 第{_cn_num(sn)}季"
 
 
+def _good_overview(v):
+    t = str(v or "").strip()
+    if not t:
+        return ""
+    if "本集尚未下载" in t or "播放即提交点播请求" in t:
+        return ""
+    if "|||" in t:
+        _parts = [x.strip() for x in t.split("|||") if x.strip()]
+        if _parts:
+            t = max(_parts, key=len)
+    if t.startswith("【点播条目·尚未下载】"):
+        # 点播占位前缀只是状态说明，取后面的正式简介（若有）
+        body = t.split("\n", 2)
+        rest = "\n".join(body[2:]).strip() if len(body) > 2 else ""
+        return rest if rest else ""
+    return t
+
+
 def season_overview(work, sn):
-    """单季简介：优先季级 overview/plot，其次首集简介，最后回退作品总简介。"""
+    """单季简介：优先季级 overview/plot，其次作品总简介，最后才回退首集简介。"""
     work = work or {}
     sn = int(sn or 1)
     seasons = [x for x in (work.get("seasons") or []) if isinstance(x, dict)]
     obj = next((x for x in seasons if int(x.get("season") or 1) == sn), None)
     if obj:
         for k in ("overview", "plot", "summary"):
-            v = str(obj.get(k) or "").strip()
+            v = _good_overview(obj.get(k))
             if v:
                 return v
+    wp = _good_overview(work.get("plot"))
+    if wp:
+        return wp
+    if obj:
         for e in obj.get("episodes") or []:
             if isinstance(e, dict):
-                v = str(e.get("plot") or e.get("overview") or "").strip()
+                v = _good_overview(e.get("plot") or e.get("overview"))
                 if v:
                     return v
-    nums = season_numbers(work)
-    if len(nums) <= 1:
-        return str(work.get("plot") or "")
     return ""
 
 
