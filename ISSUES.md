@@ -132,3 +132,14 @@
 - 单测：主仓 **475** 通过（skipped 2，含新增 16 项），`builtin_meta/automation` 102 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key` 读取，回读改动文件 0 命中。
 - 环境备注：`backfill_cast_tmdb.py` 的 `convert_webp` 需 Pillow（系统 python 无 PIL），本轮用 `uv venv ~/.hermes/cache/scratch/pilvenv` + pillow 13.0.0 执行。
 - 下轮线索（本轮核实数字）：`tmdb_ids.json` 共 1,784 条 —— 11 条指向已删作品、383 条是「catalog 无 tmdb 但 ids 有候选」（search 316 / search_orig 67），尚未写回 catalog；须逐条按本轮严格口径（同年季+集数+标题含 alt）校验后再决定是否写入，不可直接照抄 search 结果。
+
+
+## 2026-12-23 第十四轮：tmdb_ids.json 既有候选严格复核写回（69 部）
+
+- 开工核实：主仓 `17a3fde` 干净（仅子模块指针）、`builtin_meta` `f929e4dc1`；主仓单测 486 通过（skipped 2，含本轮新增 11 项），`builtin_meta/automation` 102 通过。工作区另有 15 分钟视频来源补齐进程写入的 1,015 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`（修改态），本轮未触碰、未提交。
+- 缺口（上轮线索）：`tmdb_ids.json` 1,784 条里 11 条指向已删作品、383 条是「catalog 无 tmdb 但 ids 有数字候选」（search 316 / search_orig 67）。这些候选只是历史标题搜索命中，未经校验，不能直接写回。
+- 新增 `tools/backfill_tmdb_from_ids.py`（默认 dry-run）：对每条候选依次查 TMDB TV 与 Movie 两个实体，复用 `backfill_tmdb_from_media_index.validate` 的严格口径 —— 标题规范化相似度 >= 0.85（基础名不达标才查 `alternative_titles`）、TV 必须恰好一个正式季同时满足「episode_count == 作品集数」且「air_date 年份 == 作品 year」（只认同年）、Movie 要求 `release_date` 同年；**只有一个实体通过才接受**，TV/Movie 同时通过记为 `ambiguous_kind` 跳过。写入 catalog `tmdb`、作品 NFO `<tmdbid>`+`<uniqueid>`，并把 `tmdb_ids.json` 对应条目 `source` 改为 `validated`、记录 `kind`（其余字段保留）。
+- 实测：首轮 dry-run 383 → 接受 68 / 拒绝 314 / 请求错误 1（306 次网络请求后单条瞬时错误）；复跑（`--apply`）383 → 接受 **69**、拒绝 314（`season_none` 226 / `title_mismatch` 83 / `season_ambiguous` 5）、错误 0。69 部全部为 TV、season 分布 S1:8 S2:25 S3:15 S4:6 S5:8 S6:1 S7:3 S8:1 S10:1 S13:1。写入 catalog 69 部、NFO 69 个、tmdb_ids 条目 69 条。
+- 回读校验：catalog 1,927 部不变、顶层其他键未动；diff 仅 69 部作品的 `tmdb` 字段变化（其他字段 0 变化）；catalog 有 tmdb 1,114 → **1,183 / 1,927（61.4%）**；`tmdb_ids.json` 键集不变、仅 69 条 `source` 变 `validated` 并加 `kind`；69 个 NFO 均含 `<tmdbid>` 且位于 `<genre>` 之前；key 泄漏扫描（catalog/tmdb_ids/NFO/新增代码）0 命中。
+- 剩余：catalog 无 tmdb **744** 部，其中 314 部仍带已复核拒绝的候选（44 部有 Bangumi subject、270 部无 subject）、145 部有 subject 但无候选、285 部既无候选也无 subject；`tmdb_ids.json` 仍有 11 条 stale（上轮定的 backlog，保留不动）。
+- 单测：新增 `tests/test_backfill_tmdb_from_ids.py` 11 项（候选筛选、TV/Movie 双实体 404 兜底、歧义跳过、both-404、传输错误、标题/年份拒绝、alt 标题命中、apply 写 catalog/NFO/ids 与幂等、错误计数）；主仓 **486** 通过（skipped 2），`builtin_meta/automation` 102 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key` 读取，未落地任何文件。
