@@ -1327,16 +1327,18 @@ export default function App() {
       <Onboarding open={onboardingOpen} onClose={() => setOnboardingOpen(false)}
         onNavigate={(destination) => goPage(destination)} />
       {(newVer || banner) && (
-        <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
-          {newVer ? (
-            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={refreshVersion}>
-              发现新版本，点此刷新 ↻
-            </Btn>
-          ) : (
-            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => setBanner('')}>
-              {banner}
-            </Btn>
-          )}
+        <div className="pointer-events-none fixed inset-0 z-[120] flex items-center justify-center px-4">
+          <div className="pointer-events-auto">
+            {newVer ? (
+              <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={refreshVersion}>
+                发现新版本，点此刷新 ↻
+              </Btn>
+            ) : (
+              <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => setBanner('')}>
+                {banner}
+              </Btn>
+            )}
+          </div>
         </div>
       )}
       <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)', display: searchOpen ? 'none' : undefined }}>
