@@ -1347,7 +1347,6 @@ export default function App() {
                         const itemCls = 'block w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-current/[0.06]'
                         return <>
                           {!isFollowed && <button className={itemCls + ' font-semibold text-[var(--accent)]'} onClick={act(() => openChannel(cur))}>开始追番</button>}
-                          {cur.library !== '电影' && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有季度的视频</button>}
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品详情' }, communityMode: 'issue' }))}>纠错</button>
@@ -1359,6 +1358,7 @@ export default function App() {
                           {isFollowed && bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成的元数据</button>}
                           {isFollowed && bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
                           {isFollowed && bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}</div>}
+                          {cur.library !== '电影' && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有季度的视频</button>}
                         </>
                       })()}
                     </div>
