@@ -2944,6 +2944,47 @@ class H(BaseHTTPRequestHandler):
                             log(f"单集下载触发引擎失败：{str(exc)[:120]}")
                     threading.Thread(target=_bg_ep, daemon=True).start()
                 return self._send(200, r)
+            if path == "/api/work/complete_season":
+                cfg = C.load()
+                wid = str(body.get("id") or "")
+                try:
+                    season = int(body.get("season") or 1)
+                except (TypeError, ValueError):
+                    season = 1
+                work = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid) or library.catalog_entry(wid)
+                if not work:
+                    return self._send(200, {"ok": False, "error": "找不到作品"})
+                eps = []
+                for s0 in work.get("seasons") or []:
+                    if int(s0.get("season") or 1) != season:
+                        continue
+                    for e0 in s0.get("episodes") or s0.get("eps") or []:
+                        try:
+                            eps.append(int(e0.get("ep") if isinstance(e0, dict) else e0))
+                        except (TypeError, ValueError):
+                            pass
+                if not eps:
+                    eps = [1]
+                queued = 0
+                exist = 0
+                errors = []
+                for ep in sorted(set(eps)):
+                    r = engine.enqueue_trial_episode(cfg, wid, season=season, episode=ep, log=log, trial=False)
+                    if r.get("ok") and r.get("already"):
+                        exist += 1
+                    elif r.get("ok"):
+                        queued += 1
+                    else:
+                        errors.append(f"E{ep}:{r.get('error') or '失败'}")
+                if queued:
+                    def _bg_s():
+                        try:
+                            engine.run_and_save(log=log, force=True, only_work=wid, only_season=season)
+                        except Exception as exc:
+                            log(f"补全本季视频触发引擎失败：{str(exc)[:120]}")
+                    threading.Thread(target=_bg_s, daemon=True).start()
+                return self._send(200, {"ok": bool(exist or queued), "exist": exist, "queued": queued,
+                                       "errors": errors[:5], "total": len(eps)})
             if path == "/api/meta/refresh_work":
                 wid = str(body.get("id") or "")
                 cfg = C.load()

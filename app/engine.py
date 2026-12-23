@@ -1647,8 +1647,45 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log, trial=True):
         return {"ok": False, "error": "找不到作品"}
     try:
         import placeholder as _PH
-        if _PH._find_real_url(cfg, work, season, episode, movie=(work.get("library") == "电影")):
-            return {"ok": True, "already": True}
+        _real_url = _PH._find_real_url(cfg, work, season, episode, movie=(work.get("library") == "电影"))
+        if _real_url:
+            _exists = False
+            for _t in (cfg.get("video_target"), cfg.get("video_fallback_target")):
+                if not isinstance(_t, dict) or not _t:
+                    continue
+                try:
+                    if video_store.find_existing_video(cfg, _t, work, season, episode):
+                        _exists = True
+                        break
+                except Exception:
+                    pass
+            if _exists:
+                return {"ok": True, "already": True}
+            # .strm 指向的真实地址在网盘不存在：回退为占位地址，继续走下载。
+            _ph_url = _PH.make_url(cfg, wid, season, episode, movie=(work.get("library") == "电影"))
+            if _ph_url:
+                for _r in (cfg.get("meta_dir") or "", "/data/user-library", "/data/user-library-upper",
+                           ML.META_ROOT, library.builtin_dir()):
+                    if not _r:
+                        continue
+                    _wd = os.path.join(str(_r), str(work.get("path") or ""))
+                    _dirs = ([_wd] if work.get("library") == "电影" else
+                             [os.path.join(_wd, "Season %02d" % season)])
+                    for _d in _dirs:
+                        try:
+                            for _fn in os.listdir(_d):
+                                if not _fn.lower().endswith(".strm"):
+                                    continue
+                                if work.get("library") != "电影" and _PH.episode_from_name(_fn, season) != int(episode):
+                                    continue
+                                _fp = os.path.join(_d, _fn)
+                                try:
+                                    if not _PH.is_placeholder_url(open(_fp, encoding="utf-8").read(4096)):
+                                        open(_fp, "w", encoding="utf-8").write(_ph_url)
+                                except OSError:
+                                    pass
+                        except OSError:
+                            pass
     except Exception:
         pass
     title = work.get("title") or ""

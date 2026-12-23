@@ -1533,6 +1533,7 @@ export default function App() {
                         return <>
                           {!isFollowed && <button className={itemCls + ' font-semibold text-[var(--accent)]'} onClick={act(() => openChannel(cur))}>开始追番</button>}
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
+                          {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(async () => { showBanner('正在核对本季视频文件…'); const r = await post('/api/work/complete_season', { id: cur.id, season: dsn0 }); showBanner(r.ok ? ('已检查本季：现有 ' + (r.exist || 0) + ' 集，已排队下载 ' + (r.queued || 0) + ' 集' + (r.errors && r.errors.length ? ('；部分失败：' + r.errors.join(', ')) : '')) : ('补全本季视频失败：' + (r.error || ''))); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} })}>补全本季视频</button>}
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品详情' }, communityMode: 'issue' }))}>纠错</button>
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品资料' }, communityMode: 'pr' }))}>贡献元数据</button>
