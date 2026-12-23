@@ -1350,8 +1350,8 @@ export default function App() {
                           {cur.library !== '电影' && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有季度的视频</button>}
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
-                          <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' }))}>纠错</button>
-                          <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'pr' }))}>贡献元数据</button>
+                          <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品详情' }, communityMode: 'issue' }))}>纠错</button>
+                          <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品资料' }, communityMode: 'pr' }))}>贡献元数据</button>
                           <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
                           {isFollowed && <div className="my-1 border-t border-current/10" />}
                           {isFollowed && <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>}
@@ -1514,7 +1514,7 @@ export default function App() {
           <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
             <div className="flex min-w-0 flex-col gap-3">
-            <CorrectionTarget label="作品海报" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster' }, communityMode: 'issue' })}>
+            <CorrectionTarget label="作品海报" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster', label: '作品海报' }, communityMode: 'issue' })}>
             <Panel className="mx-auto w-[168px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
               <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
                 {cur.has_poster ? <img src={posterUrl(cur)} alt={cur.title || ''} className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-3xl font-bold opacity-50">{(cur.title || '?').slice(0, 1)}</div>}
@@ -1522,7 +1522,7 @@ export default function App() {
             </Panel>
             </CorrectionTarget>
             <div className="hidden md:block">
-              <CorrectionTarget label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
+              <CorrectionTarget label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
                 <Panel className="p-4">
                   <div className="mb-2 text-sm font-semibold">作品简介</div>
                   <p className="whitespace-pre-wrap text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
@@ -1532,7 +1532,7 @@ export default function App() {
             </div>
             <div className="flex min-w-0 flex-col gap-3">
               <Panel className="p-4">
-                <CorrectionTarget label="作品标题与评分" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
+                <CorrectionTarget label="作品标题与评分" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品标题与评分' }, communityMode: 'issue' })}>
                   {canSwitchDetailSeason ? (
                     <select aria-label="季度切换"
                       className="max-w-full border-0 bg-transparent pr-4 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em] outline-none"
@@ -1560,7 +1560,7 @@ export default function App() {
                   {detailEpCount ? <span>{detailEpCount} 集</span> : null}
                   {(cur.genres || []).length ? <span>{(cur.genres || []).join(' / ')}</span> : null}
                 </div>
-                <CorrectionTarget className="mt-3 md:hidden" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
+                <CorrectionTarget className="mt-3 md:hidden" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
                   <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
                 {(() => {
@@ -1569,7 +1569,7 @@ export default function App() {
                   return <div className="mt-3 text-xs text-[color:var(--text-3)]">追番搜索渠道：{(fl.channels || []).join(' / ')}</div>
                 })()}
                 {(cur.actors || []).length > 0 && (
-                  <CorrectionTarget className="mt-4" label="演员与配音" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' })}>
+                  <CorrectionTarget className="mt-4" label="演员与配音" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '演员与配音' }, communityMode: 'issue' })}>
                     <div className="mb-2 text-sm font-semibold">演员与配音</div>
                     <div className="flex gap-3 overflow-x-auto pb-1">
                     {(cur.actors || []).map((a: Any, i: number) => (
@@ -1647,7 +1647,7 @@ export default function App() {
                     if (r.ok) setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200)
                   } catch (e) { showBanner('下载触发失败') }
                 }
-                return <CorrectionTarget label="视频来源" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source' }, communityMode: 'issue' })}>
+                return <CorrectionTarget label="视频来源" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source', label: '视频来源' }, communityMode: 'issue' })}>
                 <Panel className="p-4">
                   <button type="button" aria-expanded={srcOpen} className="flex w-full items-center gap-2 text-left" onClick={() => setSrcOpen((v) => !v)}>
                     <span className="shrink-0 text-sm font-semibold">视频来源</span>
@@ -1690,7 +1690,7 @@ export default function App() {
                       return (
                         <CorrectionTarget key={key} label={'S' + s.season + ' E' + e.ep}
                           className="rounded-xl bg-current/[0.04]" placement="bottom"
-                          onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep }, communityMode: 'issue' })}>
+                          onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep, label: '第' + s.season + '季第' + e.ep + '集' }, communityMode: 'issue' })}>
                         <div className="overflow-hidden rounded-xl">
                           <button className="flex w-full items-start gap-3 p-2 pr-12 text-left" onClick={() => setEpOpen(open ? '' : key)}>
                             <span className="flex w-[112px] shrink-0 flex-col gap-1">

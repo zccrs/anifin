@@ -153,7 +153,7 @@ function targetInfo(work: Any) {
   const t = (work && work.contributionTarget) || {}
   const labels: Any = { poster: '作品海报', work: '作品资料', episode: '分集信息', source: '视频来源', other: '作品信息' }
   const ep = t.kind === 'episode' ? 'S' + String(t.season).padStart(2, '0') + 'E' + String(t.episode).padStart(2, '0') : ''
-  return { kind: t.kind || 'other', label: labels[t.kind] || '作品信息', ep }
+  return { kind: t.kind || 'other', label: t.label || labels[t.kind] || '作品信息', ep }
 }
 
 export function ReportIssueDialog({ work, onClose, onConnect }: { work?: Any, onClose: () => void, onConnect?: () => void }) {
@@ -177,7 +177,8 @@ export function ReportIssueDialog({ work, onClose, onConnect }: { work?: Any, on
       const description = '### 错误介绍\n' + text + '\n\n### 自动生成的上下文\n' +
         '- 作品：' + (work?.title || '') + '\n' +
         '- 年份：' + (work?.year || '') + '\n' +
-        '- 类型：' + info.label + (info.ep ? ' ' + info.ep : '') + '\n' +
+        '- 纠错位置：' + info.label + (info.ep ? ' ' + info.ep : '') + '\n' +
+        '- 类型：' + info.kind + '\n' +
         '- 路径：' + (work?.path || '-')
       const d = await request('draft-issue', { title, description, work_id: work?.id || '',
         target: (work && (work as Any).contributionTarget) || {} })
