@@ -56,3 +56,13 @@
 - 现状：`.sources.json` 12,693 / 25,798 集（49.2%）；状态表 1,016 部，其中 479 部到期待重试、涉及 6,817 集。
 - 环境事实：`acg.rip` 直连 URLError（http 307→https 连不上，acgrip.com 同样 000），是每部作品白等超时的根源；mikan/dmhy/nyaa 可直连。
 - 另：工作区有 63 个 10:17 出现的 `.sources.json` 属其他进程产出，未提交、未改动。
+
+## 2026-12-23 第七轮：tmdb_ids.json 失效缓存清理
+
+- 开工核实：主仓 `0f1f924`、`builtin_meta` `f2dc70c5b`，两边都与 origin 同步；主仓单测 409 通过（skipped 2），`builtin_meta/automation` 101 通过。工作区另有 `0a9cf836cf87`（视频来源补齐，每 15 分钟）在 11:01 写入的 272 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口定位：`tmdb_ids.json` 有 37 条 stale（key 在 catalog 里已不存在），被 `tools/scan_missing_works.py` 当成 MISSING_TMDB 报出，混进真实缺片清单。
+- 分类（`tools/cleanup_tmdb_ids.py`，默认 dry-run）：24 条 duplicate（TMDB id 已被某个现存作品占用，只是旧 work_id 的残留副本）+ 2 条 dirty（连 title 都没有）+ 11 条 backlog（TMDB id 无人占用、有 title，疑似 catalog 未收录作品，保留）。
+- 执行 `--apply`：`tmdb_ids.json` 1,767 → 1,741（删 26 条，diff 仅 235 行删除，保持原 2 空格缩进与键序）。回读 `scan_missing_works.py`：`stale_tmdb` 37 → 11，`dead_state` 0、`missing_dirs` 0。
+- 不做自动改键（remap）：3 条「同名且现存作品 tmdb 为空」的候选（YouTu喵 285418 / 影之诗F 98823 / 拳愿阿修罗 Season2 90660）实测不可信——TMDB 285418 页是「Youth (TV Series 2026)」与 YouTu喵(2023) 不符；另一条 stale「测不准的阿波连同学 第二季」带的 130237 本来就是第一季作品的 id。工具只列 `remap?` 供人工核实。核实途中 TMDB 网页被 Cloudflare 403 限流，无法批量验。
+- 新增 `tests/test_cleanup_tmdb_ids.py`（3 项：分类、只删 duplicate/dirty、非 dict 行归 dirty）。单测：主仓 412 通过（skipped 2），`builtin_meta/automation` 101 通过。
+- 本轮只读核实（未改数据）：`cast.json` 1,167 部（`find` 不跟软链；glob 会因 701 个跨季软链重复计数成 1,550）；演员 30,959 条里 794 条无头像、图片链接断链 0，同名可补仅 3 个名字 / 6 条（同名≠同人，未做）；fanart 7 部；无 poster 8 部（均为 2026/2027 未播）；只有 1 部用 `movie.nfo`（超辉夜姬！2026，无 Season 目录但 catalog 记 1 集）。
