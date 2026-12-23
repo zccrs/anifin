@@ -1146,8 +1146,8 @@ class H(BaseHTTPRequestHandler):
                     import danmaku
                     danmaku_files = danmaku.files(root)
                     try:
-                        import video_store
-                        video_map = video_store.existing_video_map(cfg, w)
+                        import video_manager
+                        video_map = video_manager.VideoManager(cfg).existing_video_map(w)
                     except Exception:
                         video_map = {}
                     _dl_src_map = {}

@@ -18,6 +18,7 @@ import meta_layout as ML
 import notify
 import task_state as TS
 import video_store
+import video_manager
 import videolayout as VL
 import vbili
 import lazy_drive
@@ -130,58 +131,15 @@ def select_source(items, preferred="", expected_eps=None):
 
 def cleanup_invalid_video_entries(cfg, work, season=None, episode=None):
     """删除目标目录中无副作用的假视频：空目录、0 字节文件（仅限视频文件名）。"""
-    removed = []
-    import os as _os
-    import v115 as _v115
-    import videolayout as _VL
-    for target in (cfg.get("video_target"), cfg.get("video_fallback_target")):
-        if not isinstance(target, dict) or not target or not target.get("mount_id"):
-            continue
-        if (target.get("type") or video_store.mount_type(cfg, target["mount_id"])) != "115":
-            continue
-        cookie = video_store.cookies(cfg, target["mount_id"])
-        cid = str(target.get("cid") or "")
-        if not cookie or not cid:
-            continue
-        rel = _os.path.dirname(_VL.target_path({"video_dir": "/virtual"}, work, season or 1, episode or 1))
-        parts = _os.path.relpath(rel, "/virtual").split(_os.sep)
-        ok = True
-        for part in parts:
-            ch = next((x for x in _v115.list_dir(cookie, cid) if x.get("n") == part and not x.get("fid")), None)
-            if not ch:
-                ok = False; break
-            cid = str(ch.get("cid") or "")
-        if not ok or not cid:
-            continue
-        try:
-            client = _v115.client(cookie)
-        except Exception:
-            continue
-        for x in _v115.list_dir(cookie, cid):
-            name = str(x.get("n") or "")
-            if not name.lower().endswith(tuple(_VL.VIDEO_EXTS)):
-                continue
-            is_dir = not x.get("fid")
-            zero = (not is_dir) and int(x.get("s") or x.get("size") or 0) == 0
-            if is_dir:
-                try:
-                    zero = zero or not _v115.list_dir(cookie, str(x.get("cid") or ""))
-                except Exception:
-                    zero = False
-            if not zero:
-                continue
-            fid = str(x.get("cid") if is_dir else x.get("fid"))
-            try:
-                r = client.fs_delete({"fid": fid})
-                if isinstance(r, dict) and r.get("state"):
-                    removed.append({"name": name, "id": fid, "kind": "dir" if is_dir else "zero"})
-            except Exception:
-                pass
-    return removed
+    return video_manager.VideoManager(cfg).cleanup_invalid_entries(work, season, episode)
 
 
 def check_existing_video(cfg, work, season, ep):
     """预检目标存储是否已有本集视频；返回 (exists, 可补写 .strm 的 115 文件信息)。"""
+    try:
+        cleanup_invalid_video_entries(cfg, work, season, ep)
+    except Exception:
+        pass
     if not video_store.has_video(cfg, work, season, ep):
         return False, None
     linked = None
@@ -200,262 +158,38 @@ def check_existing_video(cfg, work, season, ep):
 
 def _real_video_present(cfg, work, season, episode):
     """确认目标存储里确有真实视频；空目录、占位 .strm 不算已下载。"""
-    for target in (cfg.get("video_target"), cfg.get("video_fallback_target")):
-        if not isinstance(target, dict) or not target:
-            continue
-        try:
-            if video_store.find_existing_video(cfg, target, work, season, episode):
-                return True
-        except Exception:
-            pass
-        try:
-            if video_store.has_video(cfg, work, season, episode, target=target):
-                return True
-        except Exception:
-            pass
-    return False
+    try:
+        return bool(video_store.has_video(cfg, work, season, episode))
+    except Exception:
+        return False
 
 
 def _downgrade_invalid_real_strm(cfg, wid, work, season, episode):
     """.strm 指向的真实地址在网盘不存在时回退为占位地址，让下载继续。"""
-    try:
-        import placeholder as _PH
-        movie = (work.get("library") == "电影")
-        _ph_url = _PH.make_url(cfg, wid, season, episode, movie=movie)
-        if not _ph_url:
-            return 0
-        for _r in (cfg.get("meta_dir") or "", "/data/user-library", "/data/user-library-upper",
-                   ML.META_ROOT, library.builtin_dir()):
-            if not _r:
-                continue
-            _wd = os.path.join(str(_r), str(work.get("path") or ""))
-            _dirs = ([_wd] if movie else [os.path.join(_wd, "Season %02d" % season)])
-            for _d in _dirs:
-                try:
-                    for _fn in os.listdir(_d):
-                        if not _fn.lower().endswith(".strm"):
-                            continue
-                        if not movie and _PH.episode_from_name(_fn, season) != int(episode):
-                            continue
-                        _fp = os.path.join(_d, _fn)
-                        try:
-                            with open(_fp, encoding="utf-8") as _fh:
-                                _old = _fh.read(4096)
-                            if not _PH.is_placeholder_url(_old):
-                                with open(_fp, "w", encoding="utf-8") as _fh:
-                                    _fh.write(_ph_url)
-                        except OSError:
-                            pass
-                except OSError:
-                    pass
-    except Exception:
-        pass
-    return 1
+    return video_manager.VideoManager(cfg).downgrade_invalid_real_strm(
+        wid, work, season, episode)
 
 
 # ---------------- 写 .strm / 完成收尾原语 ----------------
 def _norm_variant_tag(value):
-    return re.sub(r"[\s._\-–—]+", " ", str(value or "")).strip().lower()
+    return video_manager._norm_variant_tag(value)
 
 
 def _strm_variant_from_fname(fname, movie=False, base_std=""):
     """从最终视频文件名提取版本后缀（如 [Group] - 1080p / 2160p）。"""
-    stem = os.path.splitext(os.path.basename(str(fname or "")))[0].strip()
-    if not stem:
-        return ""
-    tag = ""
-    if not movie:
-        m = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
-        if m:
-            tag = m.group(1).strip(" ._-–—")
-    elif base_std and stem.lower().startswith(base_std.lower()):
-        rest = stem[len(base_std):]
-        m = re.match(r"^(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", rest)
-        if m:
-            tag = m.group(1).strip(" ._-–—")
-    if not tag:
-        try:
-            import videolayout as _VL
-            tag = _VL.version_from_title(stem)
-        except Exception:
-            tag = ""
-    return re.sub(r'[\\/:*?"<>|]', "_", str(tag or "")).strip(" ._-–—")[:80]
+    return video_manager._strm_variant_from_fname(fname, movie=movie, base_std=base_std)
 
 
 def _strm_item_variant(name, movie=False, base_std=""):
     """解析已有 .strm 文件名的版本后缀。"""
-    stem = os.path.splitext(str(name or ""))[0]
-    if not movie:
-        m = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
-        return m.group(1).strip(" ._-–—") if m else ""
-    if base_std:
-        if stem.lower() == base_std.lower():
-            return ""
-        if stem.lower().startswith(base_std.lower()):
-            rest = stem[len(base_std):]
-            m = re.match(r"^(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", rest)
-            if m:
-                return m.group(1).strip(" ._-–—")
-    return ""
+    return video_manager._strm_item_variant(name, movie=movie, base_std=base_std)
 
 
 def write_strm(cfg, work, title, fid, fname="", provider="115", season_number=None, episode=None):
-    """把新下的集写成 strm；同集多版本各自独立 .strm（带版本后缀，不互相覆盖）。"""
-    E = _engine()
-    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-    base = E._stream_base(cfg)
-    if not base:
-        return None
-    wid = str(work.get("id") or "")
-    followed = bool(wid) and any(str(f.get("id") or "") == wid for f in (cfg.get("follow") or []))
-    _user_view = False
-    if followed:
-        try:
-            import jf_libraries
-            root = os.path.join(jf_libraries.USER_LIBRARY_UPPER, work["path"])
-            _user_view = True
-        except Exception:
-            root = os.path.join(meta_dir, work["path"])
-    else:
-        root = os.path.join(meta_dir, work["path"])
-    movie = str(work.get("library") or "") == "电影"
-    if movie:
-        sdir = root
-        VL.ensure_work_dir(cfg, work, None, log=E._log)
-    else:
-        seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
-        season = int(season_number or seasons[-1])
-        sdir = os.path.join(root, f"Season {int(season):02d}")
-        os.makedirs(sdir, exist_ok=True)
-        VL.ensure_work_dir(cfg, work, season, log=E._log)
-    base_name = os.path.splitext(fname)[0] if fname else title
-    safe = re.sub(r'[\\/:*?"<>|]', "_", base_name).strip()[:150]
-    try:
-        import placeholder as _PH
-    except Exception:
-        _PH = None
-    if _PH is not None and episode is None and not movie:
-        episode = _PH.episode_from_name(fname or title, season_number)
-    wtitle = str(work.get("title") or title or "").strip()
-    if movie:
-        base_std = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:150]
-    else:
-        try:
-            ep_num = int(episode) if episode is not None else None
-        except (TypeError, ValueError):
-            ep_num = None
-        try:
-            sn_num = int(season_number or (sorted(s["season"] for s in (work.get("seasons") or [])) or [1])[-1])
-        except (TypeError, ValueError):
-            sn_num = 1
-        safe_wtitle = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:120]
-        base_std = (f"{safe_wtitle} - S{sn_num:02d}E{ep_num:02d}") if ep_num else safe
-    version = _strm_variant_from_fname(fname or title, movie, base_std)
-
-    def _read_strm(path):
-        try:
-            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-                return fh.read(4096).strip()
-        except OSError:
-            return ""
-
-    entries = []
-    try:
-        names = sorted(os.listdir(sdir))
-    except OSError:
-        names = []
-    for name in names:
-        if not name.lower().endswith(".strm"):
-            continue
-        fp = os.path.join(sdir, name)
-        txt = _read_strm(fp)
-        if not txt:
-            continue
-        if movie:
-            ep_ok = True
-        else:
-            if _PH is None or ep_num is None:
-                continue
-            try:
-                ep_ok = int(_PH.episode_from_name(name, season_number) or 0) == int(ep_num)
-            except Exception:
-                ep_ok = False
-        if not ep_ok:
-            continue
-        entries.append({"path": fp, "name": name,
-                        "tag": _strm_item_variant(name, movie, base_std),
-                        "placeholder": bool(_PH is not None and _PH.is_placeholder_url(txt)),
-                        "text": txt})
-    url = f"{base}/v/{provider}/{fid}/{urllib.parse.quote(fname or (safe + '.mkv'))}"
-    version_norm = _norm_variant_tag(version)
-    same_real = next((e for e in entries if not e["placeholder"] and
-                      _norm_variant_tag(e["tag"]) == version_norm), None)
-    same_ph = next((e for e in entries if e["placeholder"] and
-                    _norm_variant_tag(e["tag"]) == version_norm), None)
-    consume = None
-    if same_real:
-        dst = same_real["path"]
-    elif same_ph:
-        dst = same_ph["path"]
-    else:
-        cand_stem = base_std + (f" - {version}" if version else "")
-        dst = os.path.join(sdir, cand_stem + ".strm")
-        old_txt = _read_strm(dst)
-        if old_txt and not (_PH is not None and _PH.is_placeholder_url(old_txt)) and old_txt != url:
-            n = 2
-            while True:
-                alt_tag = (f"{version} v{n}" if version else f"v{n}")
-                alt = os.path.join(sdir, f"{base_std} - {alt_tag}.strm")
-                alt_txt = _read_strm(alt)
-                if not alt_txt or alt_txt == url or (_PH is not None and _PH.is_placeholder_url(alt_txt)):
-                    dst = alt
-                    break
-                n += 1
-            consume = None
-        if version:
-            consume = next((e["path"] for e in entries
-                            if e["placeholder"] and not e["tag"] and e["path"] != dst), None)
-    was_placeholder = False
-    try:
-        old_txt = _read_strm(dst)
-        was_placeholder = bool(old_txt and _PH is not None and _PH.is_placeholder_url(old_txt))
-    except Exception:
-        was_placeholder = False
-    if consume:
-        was_placeholder = True
-    mode_tmp = dst + ".tmp-writing"
-    with open(mode_tmp, "w", encoding="utf-8") as fh:
-        fh.write(url)
-    os.replace(mode_tmp, dst)
-    if consume:
-        try:
-            os.remove(consume)
-        except OSError:
-            pass
-    try:
-        import video_events
-        video_events.playback_ready(wid, season_number, episode)
-        video_events.notify()
-    except Exception:
-        pass
-    if _user_view:
-        try:
-            import jf_libraries
-            jf_libraries.sync_user_work(work.get("path") or "")
-        except Exception:
-            pass
-    if was_placeholder:
-        try:
-            import threading as _threading
-            import played_guard as _played_guard
-            _threading.Thread(target=_played_guard.clear_local_path, args=(dst,), kwargs={"log": E._log}, daemon=True).start()
-        except Exception:
-            pass
-    try:
-        library.invalidate()        # 新集写入 → 让本地库缓存失效（事件驱动重扫）
-    except Exception:
-        pass
-    return dst
+    """把新下的集写成 strm；委托统一 VideoManager 处理多版本与占位覆盖。"""
+    return video_manager.VideoManager(cfg, log=_engine()._log).write_strm(
+        work, title, fid, fname=fname, provider=provider,
+        season_number=season_number, episode=episode)
 
 
 def run_engine(log=None, jf_refresh=None, force=False, follow_check=True, playback_only=False,
@@ -522,6 +256,10 @@ def add_video_download(cfg, args, log=None):
         pass
     if (cfg.get("video_target") or cfg.get("video_fallback_target")) and not bool((args or {}).get("allow_multi_version")):
         layout_work = found or VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
+        try:
+            cleanup_invalid_video_entries(cfg, layout_work, season, episode)
+        except Exception:
+            pass
         try:
             if video_store.has_video(cfg, layout_work, season, episode):
                 try:
@@ -806,10 +544,10 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
                         [str(x["fid"]) for x in items]):
                     cloud_pending.append(task)
                     continue
-                import cloud_layout
                 task["_staged_items"] = items
                 task["progress_text"] = "正在整理视频目录和文件名"
-                items = cloud_layout.normalize_cloud(cfg, task, work, items, provider)
+                items = video_manager.VideoManager(cfg, log=log).normalize_cloud(
+                    task, work, items, provider)
                 dest = task["cloud_destination"]
                 mid = dest["mount_id"]
                 provider = dest.get("type") or video_store.mount_type(cfg, mid) or "115"
@@ -907,11 +645,11 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                         raise ValueError("B站上传后未返回文件 id")
                     fname = tk.get("bili_filename") or os.path.basename(dest)
                     try:
-                        import cloud_layout
+                        vm = video_manager.VideoManager(cfg, log=log)
                         target = {"mount_id": tk["bili_mount_id"], "cid": tk["bili_cid"]}
-                        adapter = cloud_layout.CloudLayout(cfg, target, "115")
-                        item = cloud_layout.normalize(adapter, target["cid"], work, tk,
-                                                      [{"fid": fid, "n": fname}])[0]
+                        adapter = vm.cloud_adapter(target, "115")
+                        item = vm.normalize(adapter, target["cid"], tk, work,
+                                            [{"fid": fid, "n": fname}])[0]
                         if not video_store.ensure_115_ready(tk, adapter.cookie, [fid]):
                             direct_pending.append(tk)
                             continue
@@ -1090,15 +828,15 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                         work = None
                 if work:
                     try:
-                        import cloud_layout
+                        vm = video_manager.VideoManager(cfg, log=log)
                         tk["_legacy_staged"] = fid_info
-                        adapter = cloud_layout.CloudLayout(cfg, {}, "115")
+                        adapter = vm.cloud_adapter({}, "115")
                         adapter.cookie = cookies
                         adapter.client = __import__("v115").client(cookies)
                         root = E.offline_dir_cid(cookies)
                         if not root:
                             raise ValueError("无法确认 115 视频存储目录")
-                        item = cloud_layout.normalize(adapter, root, work, tk, [{
+                        item = vm.normalize(adapter, root, tk, work, [{
                             "fid": fid_info["fid"], "pc": fid_info.get("pc") or "",
                             "n": fid_info.get("name") or ""}])[0]
                         fid_info = dict(fid_info, name=item["n"])

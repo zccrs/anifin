@@ -105,37 +105,9 @@ def episode_from_name(name, season=None):
 
 
 def _find_real_url(cfg, work, season, ep, movie=False):
-    rel = str(work.get("path") or "")
-    if not rel:
-        return ""
-    roots = [_meta_dir(cfg), "/data/user-library", "/data/user-library-upper",
-             ML.META_ROOT, library.builtin_dir()]
-    for root in roots:
-        if not root:
-            continue
-        wd = os.path.join(root, rel)
-        if not os.path.isdir(wd):
-            continue
-        dirs = [wd] if movie else [os.path.join(wd, "Season %02d" % int(season))]
-        for d in dirs:
-            try:
-                names = sorted(os.listdir(d))
-            except OSError:
-                continue
-            for name in names:
-                if not name.lower().endswith(".strm"):
-                    continue
-                if not movie and episode_from_name(name, int(season)) != int(ep):
-                    continue
-                fp = os.path.join(d, name)
-                try:
-                    with open(fp, "r", encoding="utf-8") as fh:
-                        url = fh.read(8192).strip()
-                except OSError:
-                    continue
-                if url.startswith("http") and not is_placeholder_url(url):
-                    return url
-    return ""
+    """兼容旧接口：委托统一 VideoManager 解析真实 .strm 播放地址。"""
+    import video_manager
+    return video_manager.VideoManager(cfg).find_real_url(work, season, ep, movie=movie)
 
 
 def _task_progress(task):

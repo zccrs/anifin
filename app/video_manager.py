@@ -1,0 +1,1429 @@
+"""统一的视频管理与播放地址解析单入口。
+
+把原先分散在 video_store / download_manager / placeholder / proxy 的
+“视频是否存在、是否有效、.strm 内容解析、标准路径/多版本命名、写入 .strm”
+全部收敛到 :class:`VideoManager`：
+
+- 真实视频有效性统一校验：必须有 fid、fc/isdir 非目录、文件大小非 0；
+  占位 .strm 永远不算真实视频；空目录与 0 字节文件可在预检时清理。
+- 支持 115 / 夸克 / 懒猫网盘本地目录。
+- 解析真实 `.strm`（``/v/115|quark/local/...`` 或 http(s)）与伪装占位 URL，
+  并映射到标准虚拟存储路径。
+- 写入 / 更新 `.strm`（覆盖同版本占位、同集多版本互不覆盖）、版本标签读取、
+  标准路径、重命名整理。
+
+旧模块里的函数保留为薄 wrapper，兼容现有导入与测试 patch。
+"""
+import glob
+import os
+import re
+import time
+import urllib.parse
+
+import config as C
+import meta_layout as ML
+import videolayout as layout
+import video_store
+
+ROOT = "/懒猫网盘"
+VIDEO_EXTS = tuple(layout.VIDEO_EXTS)
+
+_SAMPLE_RE = re.compile(r"(?i)(?:^|[ ._-])(sample|trailer|preview)(?:$|[ ._-])")
+
+
+# ---------------- 通用小工具（模块级，便于旧模块薄 wrapper） ----------------
+def _entry_name(entry):
+    if not isinstance(entry, dict):
+        return ""
+    return str(entry.get("n") or entry.get("name") or entry.get("file_name") or "")
+
+
+def _entry_size(entry):
+    if not isinstance(entry, dict):
+        return 0
+    raw = entry.get("s")
+    if raw in (None, ""):
+        raw = entry.get("size")
+    if raw in (None, ""):
+        raw = entry.get("file_size")
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _truthy(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() in ("1", "true", "yes")
+
+
+def is_dir_entry(provider, entry):
+    """115 目录项没有 fid 或 fc=0；夸克目录项 is_dir=True。"""
+    if not isinstance(entry, dict):
+        return True
+    provider = str(provider or "")
+    if provider == "115":
+        if "is_dir" in entry and _truthy(entry.get("is_dir")):
+            return True
+        if "fc" in entry and str(entry.get("fc")) == "0":
+            return True
+        return not str(entry.get("fid") or "").strip()
+    if provider == "quark":
+        if _truthy(entry.get("is_dir")):
+            return True
+        if "fc" in entry and str(entry.get("fc")) == "0":
+            return True
+        return False
+    return False
+
+
+def _video_ext_ok(name):
+    return os.path.splitext(str(name or ""))[1].lower() in VIDEO_EXTS
+
+
+def _sample_name(name):
+    return bool(_SAMPLE_RE.search(os.path.splitext(str(name or ""))[0]))
+
+
+def is_valid_video_entry(provider, entry):
+    """真实视频文件统一有效性：fid、非目录、非 0 字节、视频扩展名。
+
+    兼容测试/旧接口里可能省略 fc 的 115 文件项（无 fid 或 fc=0 仍判目录）。
+    """
+    if not isinstance(entry, dict) or is_dir_entry(provider, entry):
+        return False
+    fid = str(entry.get("fid") or "").strip()
+    if not fid or fid == "0":
+        return False
+    name = _entry_name(entry)
+    if not _video_ext_ok(name) or _sample_name(name):
+        return False
+    if _entry_size(entry) <= 0:
+        return False
+    return True
+
+
+def _video_names_match(names, movie, season, episode):
+    for name in names:
+        stem, ext = os.path.splitext(str(name or ""))
+        if ext.lower() not in VIDEO_EXTS or _SAMPLE_RE.search(stem):
+            continue
+        if movie:
+            return True
+        match = re.search(r"(?i)S(\d+)E(\d+)", stem)
+        if match and int(match[1]) == int(season or 1) and int(match[2]) == int(episode or 1):
+            return True
+    return False
+
+
+def _episode_from_video_name(name, movie=False):
+    if not movie:
+        m = re.search(r"(?i)S(\d{1,2})E(\d{1,4})", str(name or ""))
+        if m:
+            try:
+                return int(m.group(1)), int(m.group(2))
+            except (TypeError, ValueError):
+                return None
+    return (1, 1) if movie else None
+
+
+def _add_existing_video(out, key, name, size, virtual):
+    if not key or not name:
+        return
+    try:
+        size = int(size or 0)
+    except (TypeError, ValueError):
+        size = 0
+    info = {"name": str(name), "size": size, "path": virtual}
+    old = out.get(key)
+    if old is None:
+        out[key] = dict(info, videos=[dict(info)])
+        return
+    vids = [dict(v) for v in (old.get("videos") or [])]
+    if not vids:
+        vids = [{k: old.get(k) for k in ("name", "size", "path")}]
+    if not any(v.get("path") == virtual and v.get("name") == info["name"] for v in vids):
+        vids.append(dict(info))
+    vids.sort(key=lambda v: int(v.get("size") or 0), reverse=True)
+    out[key] = dict(vids[0], videos=vids)
+
+
+def _norm_variant_tag(value):
+    return re.sub(r"[\s._\-–—]+", " ", str(value or "")).strip().lower()
+
+
+def _strm_variant_from_fname(fname, movie=False, base_std=""):
+    """从最终视频文件名提取版本后缀（如 [Group] - 1080p / 2160p）。"""
+    stem = os.path.splitext(os.path.basename(str(fname or "")))[0].strip()
+    if not stem:
+        return ""
+    tag = ""
+    if not movie:
+        m = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
+        if m:
+            tag = m.group(1).strip(" ._-–—")
+    elif base_std and stem.lower().startswith(base_std.lower()):
+        rest = stem[len(base_std):]
+        m = re.match(r"^(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", rest)
+        if m:
+            tag = m.group(1).strip(" ._-–—")
+    if not tag:
+        try:
+            tag = layout.version_from_title(stem)
+        except Exception:
+            tag = ""
+    return re.sub(r'[\\/:*?"<>|]', "_", str(tag or "")).strip(" ._-–—")[:80]
+
+
+def _strm_item_variant(name, movie=False, base_std=""):
+    """解析已有 .strm 文件名的版本后缀。"""
+    stem = os.path.splitext(str(name or ""))[0]
+    if not movie:
+        m = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
+        return m.group(1).strip(" ._-–—") if m else ""
+    if base_std:
+        if stem.lower() == base_std.lower():
+            return ""
+        if stem.lower().startswith(base_std.lower()):
+            rest = stem[len(base_std):]
+            m = re.match(r"^(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", rest)
+            if m:
+                return m.group(1).strip(" ._-–—")
+    return ""
+
+
+def _virtual_join(*parts):
+    out = ""
+    for part in parts:
+        s = str(part or "").strip("/")
+        if not s:
+            continue
+        out = out + "/" + s
+    return out or "/"
+
+
+class VideoManager:
+    """Anifin 视频存在性、有效性与 .strm 播放地址的统一管理者。"""
+
+    def __init__(self, cfg=None, log=None):
+        self.cfg = cfg if cfg is not None else C.load()
+        self.log = log or (lambda *a, **k: None)
+
+    # ---------------- 目标与目录辅助 ----------------
+    def resolve_target(self, target):
+        return video_store.resolve_target(self.cfg, target)
+
+    def mount_type(self, mount_id):
+        return video_store.mount_type(self.cfg, mount_id)
+
+    def targets(self, target=None):
+        raw = [target] if target is not None else [
+            self.cfg.get("video_target"), self.cfg.get("video_fallback_target")]
+        out = []
+        for item in raw:
+            if not isinstance(item, dict) or not item:
+                continue
+            try:
+                out.append(self.resolve_target(item))
+            except Exception:
+                out.append(item)
+        return out
+
+    def target_virtual_base(self, target):
+        virtual = str((target or {}).get("virtual") or "").strip()
+        if virtual:
+            return virtual.rstrip("/")
+        mid = str((target or {}).get("mount_id") or "")
+        if mid:
+            mount = video_store.mounts.find(self.cfg, mid)
+            if mount and mount.get("name"):
+                return "/" + str(mount["name"]).strip("/")
+            return ""
+        path = str((target or {}).get("path") or "").strip()
+        if path:
+            return ROOT + "/" + path.strip("/")
+        return ""
+
+    # 旧名称兼容
+    def _existing_video_virtual_base(self, target):
+        return self.target_virtual_base(target)
+
+    def standard_path(self, work, season=None, episode=None, ext=".mkv"):
+        """标准视频落盘相对路径（不创建目录/文件）。"""
+        return layout.target_path({"video_dir": "/virtual"}, work, season, episode, ext)
+
+    def episode_plan(self, work, task, names):
+        return layout.episode_plan(work, task, names)
+
+    def plan_episodes(self, work, task, names):
+        return layout.episode_plan(work, task, names)
+
+    def normalize_cloud(self, task, work, items, provider):
+        import cloud_layout
+        return cloud_layout.normalize_cloud(self.cfg, task, work, items, provider)
+
+    def normalize_with(self, adapter, root, task, work, items):
+        import cloud_layout
+        return cloud_layout.normalize(adapter, root, work, task, items)
+
+    def normalize(self, adapter, root, task, work, items):
+        return self.normalize_with(adapter, root, task, work, items)
+
+    def cloud_adapter(self, dest, provider):
+        import cloud_layout
+        return cloud_layout.CloudLayout(self.cfg, dest, provider)
+
+    def variant_from_fname(self, fname, movie=False, base_std=""):
+        return _strm_variant_from_fname(fname, movie=movie, base_std=base_std)
+
+    def version_from_title(self, title):
+        return layout.version_from_title(title)
+
+    def read_version(self, name, movie=False, base_std=""):
+        return _strm_item_variant(name, movie=movie, base_std=base_std)
+
+    # ---------------- 115 / 夸克 / 本地 目录遍历 ----------------
+    def _list_115(self, cookie, cid):
+        return video_store.v115.list_dir(cookie, str(cid)) or []
+
+    def _list_quark(self, cookie, cid):
+        return (video_store.quark_offline.list_dir(cookie, str(cid)) or {}).get("files") or []
+
+    @staticmethod
+    def _child_dir(provider, entries, name):
+        for x in entries or []:
+            if _entry_name(x) == str(name or "") and is_dir_entry(provider, x):
+                return x
+        return None
+
+    def _walk_cloud(self, provider, list_fn, cookie, root_cid, parts):
+        cid = str(root_cid or "")
+        if not cid:
+            return ""
+        for part in parts or []:
+            if not part:
+                continue
+            child = self._child_dir(provider, list_fn(cookie, cid), part)
+            if child is None:
+                return ""
+            cid = str(child.get("cid") if provider == "115" else child.get("fid"))
+            if not cid:
+                cid = str(child.get("fid") or "")
+            if not cid:
+                return ""
+        return cid
+
+    def _walk_115(self, cookie, root_cid, parts):
+        cid = str(root_cid or "")
+        if not cid:
+            return ""
+        for part in parts or []:
+            if not part:
+                continue
+            child = self._child_dir("115", self._list_115(cookie, cid), part)
+            if child is None:
+                return ""
+            cid = str(child.get("cid") or child.get("fid") or "")
+            if not cid:
+                return ""
+        return cid
+
+    def _walk_quark(self, cookie, root_cid, parts):
+        cid = str(root_cid or "")
+        if not cid:
+            return ""
+        for part in parts or []:
+            if not part:
+                continue
+            child = self._child_dir("quark", self._list_quark(cookie, cid), part)
+            if child is None:
+                return ""
+            cid = str(child.get("fid") or "")
+            if not cid:
+                return ""
+        return cid
+
+    def _record(self, target, provider, entry, season, episode, virtual_dir):
+        name = _entry_name(entry)
+        size = _entry_size(entry)
+        return {
+            "season": int(season),
+            "episode": int(episode),
+            "name": name,
+            "size": size,
+            "path": _virtual_join(virtual_dir, name),
+            "provider": provider,
+            "fid": str(entry.get("fid") or ""),
+            "pc": str(entry.get("pc") or entry.get("pickcode") or entry.get("pick_code") or ""),
+            "mount_id": str(target.get("mount_id") or ""),
+            "source": "storage",
+        }
+
+    def _iter_115_records(self, target, work):
+        mid = str(target.get("mount_id") or "")
+        cookie = video_store.cookies(self.cfg, mid)
+        root = str(target.get("cid") or "")
+        if not cookie or not root:
+            return
+        movie = layout._category(work) == "电影"
+        base = self.target_virtual_base(target)
+        cat = layout._category(work)
+        title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
+        work_parts = [cat, title_dir]
+        wcid = self._walk_115(cookie, root, work_parts)
+        if not wcid:
+            return
+        if movie:
+            vdir = _virtual_join(base, cat, title_dir)
+            for x in self._list_115(cookie, wcid):
+                if not is_valid_video_entry("115", x):
+                    continue
+                yield self._record(target, "115", x, 1, 1, vdir)
+            return
+        for sd in self._list_115(cookie, wcid):
+            if not is_dir_entry("115", sd):
+                continue
+            sname = _entry_name(sd)
+            m = re.fullmatch(r"Season\s+(\d+)", sname, re.I)
+            if not m:
+                continue
+            sn = int(m.group(1))
+            scid = str(sd.get("cid") or sd.get("fid") or "")
+            if not scid:
+                continue
+            vdir = _virtual_join(base, cat, title_dir, sname)
+            for x in self._list_115(cookie, scid):
+                if not is_valid_video_entry("115", x):
+                    continue
+                parsed = _episode_from_video_name(_entry_name(x))
+                if not parsed or int(parsed[0]) != sn:
+                    continue
+                yield self._record(target, "115", x, sn, parsed[1], vdir)
+
+    def _iter_quark_records(self, target, work):
+        mid = str(target.get("mount_id") or "")
+        cookie = video_store._require_quark_cookie(self.cfg, mid)
+        root = str(target.get("cid") or "")
+        if not cookie or not root:
+            return
+        movie = layout._category(work) == "电影"
+        base = self.target_virtual_base(target)
+        cat = layout._category(work)
+        title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
+        work_parts = [cat, title_dir]
+        wcid = self._walk_quark(cookie, root, work_parts)
+        if not wcid:
+            return
+        if movie:
+            vdir = _virtual_join(base, cat, title_dir)
+            for x in self._list_quark(cookie, wcid):
+                if not is_valid_video_entry("quark", x):
+                    continue
+                yield self._record(target, "quark", x, 1, 1, vdir)
+            return
+        for sd in self._list_quark(cookie, wcid):
+            if not is_dir_entry("quark", sd):
+                continue
+            sname = _entry_name(sd)
+            m = re.fullmatch(r"Season\s+(\d+)", sname, re.I)
+            if not m:
+                continue
+            sn = int(m.group(1))
+            scid = str(sd.get("fid") or "")
+            if not scid:
+                continue
+            vdir = _virtual_join(base, cat, title_dir, sname)
+            for x in self._list_quark(cookie, scid):
+                if not is_valid_video_entry("quark", x):
+                    continue
+                parsed = _episode_from_video_name(_entry_name(x))
+                if not parsed or int(parsed[0]) != sn:
+                    continue
+                yield self._record(target, "quark", x, sn, parsed[1], vdir)
+
+    def _iter_local_records(self, target, work):
+        uid, path = target.get("uid"), str(target.get("path") or "")
+        if not uid or not path:
+            return
+        movie = layout._category(work) == "电影"
+        base = self.target_virtual_base(target)
+        cat = layout._category(work)
+        title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
+        work_rel = "/" + "/".join([p for p in path.split("/") if p] + [cat, title_dir])
+        try:
+            folder = video_store.drive.resolve(uid, work_rel, directory=True)
+        except (ValueError, OSError):
+            return
+        if not folder.is_dir():
+            return
+        if movie:
+            vdir = _virtual_join(base, cat, title_dir)
+            for p in folder.iterdir():
+                if not p.is_file() or p.is_symlink():
+                    continue
+                name = p.name
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    continue
+                if not _video_ext_ok(name) or _sample_name(name) or size <= 0:
+                    continue
+                yield {"season": 1, "episode": 1, "name": name, "size": size,
+                       "path": _virtual_join(vdir, name), "provider": "local",
+                       "fid": "", "pc": "", "mount_id": "",
+                       "source": "storage"}
+            return
+        for sd in folder.iterdir():
+            if not sd.is_dir() or sd.is_symlink():
+                continue
+            m = re.fullmatch(r"Season\s+(\d+)", sd.name, re.I)
+            if not m:
+                continue
+            sn = int(m.group(1))
+            try:
+                files = list(sd.iterdir())
+            except OSError:
+                continue
+            vdir = _virtual_join(base, cat, title_dir, sd.name)
+            for p in files:
+                if not p.is_file() or p.is_symlink():
+                    continue
+                name = p.name
+                if not _video_ext_ok(name) or _sample_name(name):
+                    continue
+                parsed = _episode_from_video_name(name)
+                if not parsed or int(parsed[0]) != sn:
+                    continue
+                try:
+                    size = p.stat().st_size
+                except OSError:
+                    continue
+                if size <= 0:
+                    continue
+                yield {"season": sn, "episode": int(parsed[1]), "name": name, "size": size,
+                       "path": _virtual_join(vdir, name), "provider": "local",
+                       "fid": "", "pc": "", "mount_id": "",
+                       "source": "storage"}
+
+    def _iter_target_records(self, target, work):
+        target = self.resolve_target(target) if isinstance(target, dict) else target
+        if not isinstance(target, dict) or not target:
+            return
+        if target.get("mount_id"):
+            typ = target.get("type") or self.mount_type(target["mount_id"])
+            if typ == "quark":
+                yield from self._iter_quark_records(target, work)
+            elif typ == "115":
+                yield from self._iter_115_records(target, work)
+        elif target.get("uid") and target.get("path"):
+            yield from self._iter_local_records(target, work)
+
+    # ---------------- 视频列表 / 有效性 / 清理 ----------------
+    def list_videos(self, work, season=None, episode=None, target=None, cleanup=False):
+        """返回某作品（可限定季/集）在存储目标中的有效真实视频列表。"""
+        records = []
+        if not isinstance(work, dict):
+            return records
+        if cleanup:
+            try:
+                self.cleanup_invalid_entries(work, season, episode)
+            except Exception:
+                pass
+        for tgt in self.targets(target):
+            try:
+                for rec in self._iter_target_records(tgt, work):
+                    if season is not None and int(rec["season"]) != int(season or 1):
+                        continue
+                    if episode is not None and int(rec["episode"]) != int(episode or 1):
+                        continue
+                    records.append(rec)
+            except (ValueError, OSError, RuntimeError):
+                if target is not None:
+                    raise
+        return records
+
+    # 语义别名
+    def videos(self, work, season=None, episode=None, target=None, cleanup=False):
+        return self.list_videos(work, season, episode, target=target, cleanup=cleanup)
+
+    def episode_videos(self, work, season=None, episode=None, target=None, cleanup=False):
+        return self.list_videos(work, season, episode, target=target, cleanup=cleanup)
+
+    def _target_has_video(self, target, work, season=None, episode=None):
+        sn, ep = int(season or 1), int(episode or 1)
+        movie = layout._category(work) == "电影"
+        for rec in self._iter_target_records(target, work):
+            if movie:
+                return True
+            if int(rec["season"]) == sn and int(rec["episode"]) == ep:
+                return True
+        return False
+
+    def has_video(self, work, season=None, episode=None, target=None):
+        """目标存储是否已存在有效视频（空目录/0 字节/占位 strm 不算）。"""
+        targets = [target] if target is not None else [
+            self.cfg.get("video_target"), self.cfg.get("video_fallback_target")]
+        last_error = None
+        for item in targets:
+            if not isinstance(item, dict) or not item:
+                continue
+            try:
+                if self._target_has_video(item, work, season, episode):
+                    return True
+            except (ValueError, OSError, RuntimeError) as exc:
+                last_error = exc
+                if target is not None:
+                    raise
+        if target is not None and last_error is not None:
+            raise last_error
+        return False
+
+    def _has_video_one(self, target, work, season=None, episode=None):
+        return self._target_has_video(target, work, season, episode)
+
+    def find_existing_video(self, target, work, season=None, episode=None):
+        """已存在目标目录的视频时返回 115 文件信息以便补写真实 .strm。"""
+        target = self.resolve_target(target)
+        if not isinstance(target, dict) or not target.get("mount_id"):
+            return None
+        typ = target.get("type") or self.mount_type(target["mount_id"])
+        if typ != "115":
+            return None
+        sn, ep = int(season or 1), int(episode or 1)
+        movie = layout._category(work) == "电影"
+        for rec in self._iter_115_records(target, work):
+            if movie or (int(rec["season"]) == sn and int(rec["episode"]) == ep):
+                return {"name": rec["name"], "fid": rec["fid"], "pc": rec["pc"],
+                        "size": rec["size"],
+                        "mount_id": str(target.get("mount_id") or ""),
+                        "provider": "115"}
+        return None
+
+    def real_video_present(self, work, season=None, episode=None):
+        return self.has_video(work, season, episode)
+
+    def check_existing_video(self, work, season, ep):
+        """下载预检：先清理无副作用的假视频，再判断是否已有真实视频。"""
+        try:
+            self.cleanup_invalid_entries(work, season, ep)
+        except Exception:
+            pass
+        if not self.has_video(work, season, ep):
+            return False, None
+        linked = None
+        for tgt in self.targets():
+            try:
+                hit = self.find_existing_video(tgt, work, season, ep)
+            except Exception:
+                hit = None
+            if hit:
+                linked = hit
+                break
+        return True, linked
+
+    def cleanup_invalid_entries(self, work, season=None, episode=None):
+        """删除预检目标目录中的空目录与 0 字节视频文件（仅限视频名条目）。"""
+        removed = []
+        if not isinstance(work, dict):
+            return removed
+        sn, ep = int(season or 1), int(episode or 1)
+        expected = layout.target_path({"video_dir": "/virtual"}, work, sn, ep)
+        if not expected:
+            return removed
+        rel_dir = os.path.relpath(os.path.dirname(expected), "/virtual")
+        parts = [p for p in rel_dir.split(os.sep) if p]
+        for raw_target in (self.cfg.get("video_target"), self.cfg.get("video_fallback_target")):
+            if not isinstance(raw_target, dict) or not raw_target:
+                continue
+            try:
+                target = self.resolve_target(raw_target)
+                if not target.get("mount_id"):
+                    continue
+                typ = target.get("type") or self.mount_type(target["mount_id"])
+                if typ == "115":
+                    removed.extend(self._cleanup_115_episode(target, work, parts))
+                elif typ == "quark":
+                    removed.extend(self._cleanup_quark_episode(target, work, parts))
+            except Exception:
+                continue
+        return removed
+
+    # 旧名称兼容
+    def cleanup_invalid_video_entries(self, work, season=None, episode=None):
+        return self.cleanup_invalid_entries(work, season, episode)
+
+    def cleanup_invalid_videos(self, work, season=None, episode=None):
+        return self.cleanup_invalid_entries(work, season, episode)
+
+    def _cleanup_115_episode(self, target, work, parts):
+        removed = []
+        cookie = video_store.cookies(self.cfg, target["mount_id"])
+        cid = str(target.get("cid") or "")
+        if not cookie or not cid:
+            return removed
+        cid = self._walk_115(cookie, cid, parts)
+        if not cid:
+            return removed
+        try:
+            client = video_store.v115.client(cookie)
+        except Exception:
+            return removed
+        for x in self._list_115(cookie, cid):
+            name = _entry_name(x)
+            if not _video_ext_ok(name):
+                continue
+            is_dir = is_dir_entry("115", x)
+            zero = (not is_dir) and _entry_size(x) == 0
+            if is_dir:
+                child_id = str(x.get("cid") or x.get("fid") or "")
+                try:
+                    zero = zero or (not self._list_115(cookie, child_id))
+                except Exception:
+                    zero = False
+            if not zero:
+                continue
+            fid = str(x.get("cid") if is_dir else x.get("fid") or "")
+            if not fid:
+                continue
+            try:
+                r = client.fs_delete({"fid": fid})
+                if isinstance(r, dict) and r.get("state"):
+                    removed.append({"name": name, "id": fid,
+                                    "kind": "dir" if is_dir else "zero"})
+            except Exception:
+                pass
+        return removed
+
+    def _cleanup_quark_episode(self, target, work, parts):
+        removed = []
+        cookie = video_store._require_quark_cookie(self.cfg, target.get("mount_id"))
+        cid = str(target.get("cid") or "")
+        if not cookie or not cid:
+            return removed
+        cid = self._walk_quark(cookie, cid, parts)
+        if not cid:
+            return removed
+        for x in self._list_quark(cookie, cid):
+            name = _entry_name(x)
+            if not _video_ext_ok(name):
+                continue
+            is_dir = is_dir_entry("quark", x)
+            zero = (not is_dir) and _entry_size(x) == 0
+            if is_dir:
+                child_id = str(x.get("fid") or "")
+                try:
+                    zero = zero or (not self._list_quark(cookie, child_id))
+                except Exception:
+                    zero = False
+            if not zero:
+                continue
+            fid = str(x.get("fid") or "")
+            if not fid:
+                continue
+            try:
+                ok = video_store.quark_offline.delete_items(cookie, [fid])
+                if ok:
+                    removed.append({"name": name, "id": fid,
+                                    "kind": "dir" if is_dir else "zero"})
+            except Exception:
+                pass
+        return removed
+
+    # ---------------- .strm 解析 / 真实地址 ----------------
+    def parse_strm_url(self, text):
+        """解析 .strm 内容：返回 real / placeholder / invalid 及 URL、provider、fid 等。"""
+        text = str(text or "").strip()
+        if not text:
+            return {"kind": "empty", "url": "", "is_real": False, "is_placeholder": False,
+                    "provider": "", "fid": "", "name": "", "path": "", "storage_path": ""}
+        import placeholder as PH
+        if PH.is_placeholder_url(text):
+            parsed = PH.parse_path(text) or {}
+            return {"kind": "placeholder", "url": text, "is_real": False,
+                    "is_placeholder": True, "provider": "placeholder",
+                    "fid": "", "name": "",
+                    "path": urllib.parse.urlsplit(text).path,
+                    "work_id": str(parsed.get("work_id") or ""),
+                    "movie": bool(parsed.get("movie")),
+                    "season": int(parsed.get("season") or 1),
+                    "episode": int(parsed.get("episode") or 1),
+                    "storage_path": ""}
+        try:
+            u = urllib.parse.urlsplit(text)
+        except ValueError:
+            return {"kind": "invalid", "url": text, "is_real": False,
+                    "is_placeholder": False, "provider": "", "fid": "", "name": "",
+                    "path": "", "storage_path": ""}
+        if u.scheme.lower() not in ("http", "https"):
+            return {"kind": "invalid", "url": text, "is_real": False,
+                    "is_placeholder": False, "provider": "", "fid": "", "name": "",
+                    "path": "", "storage_path": ""}
+        segs = [urllib.parse.unquote(x) for x in u.path.split("/") if x]
+        provider, fid, name = "", "", ""
+        if len(segs) >= 4 and segs[0] == "v" and segs[1] in ("115", "quark", "local"):
+            provider, fid, name = segs[1], segs[2], segs[-1]
+        elif len(segs) >= 3 and segs[0] == "v" and segs[1] in ("115", "quark", "local"):
+            provider, fid = segs[1], segs[2]
+        else:
+            provider = "external"
+            name = segs[-1] if segs else ""
+        return {"kind": "real", "url": text, "is_real": True, "is_placeholder": False,
+                "provider": provider, "fid": fid, "name": name,
+                "path": "/" + "/".join(segs) if segs else u.path,
+                "request_path": urllib.parse.unquote(u.path),
+                "storage_path": ""}
+
+    def parse_strm(self, text, work=None, season=None, episode=None, target=None):
+        """解析 .strm 并结合作品映射为存储路径（可选）。"""
+        info = self.parse_strm_url(text)
+        if work and info.get("is_real"):
+            info = dict(info)
+            info["storage_path"] = self.strm_storage_path(work, info, season, episode)
+        return info
+
+    def parse_strm_file(self, path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                text = fh.read(8192).strip()
+        except OSError:
+            return self.parse_strm_url("")
+        return self.parse_strm_url(text)
+
+    def is_real_strm(self, text):
+        return bool(self.parse_strm_url(text).get("is_real"))
+
+    def is_placeholder_strm(self, text):
+        return bool(self.parse_strm_url(text).get("is_placeholder"))
+
+    def strm_storage_path(self, work, parsed, season=None, episode=None, target=None):
+        """把解析出的 .strm 视频名映射到当前存储目标的虚拟路径。"""
+        if not isinstance(parsed, dict) or parsed.get("kind") != "real":
+            return ""
+        name = str(parsed.get("name") or "").strip()
+        if not name:
+            return ""
+        movie = layout._category(work) == "电影"
+        if not _video_ext_ok(name):
+            name = os.path.splitext(name)[0] + ".mkv"
+        if isinstance(target, dict) and target:
+            target = target
+        else:
+            target = (self.cfg.get("video_target")
+                      or self.cfg.get("video_fallback_target") or {})
+        base = self.target_virtual_base(target) if isinstance(target, dict) else ""
+        cat = layout._category(work)
+        title_dir = (layout.movie_folder_name(work) if movie
+                     else layout.series_folder_name(work))
+        rel_parts = [cat, title_dir]
+        if not movie:
+            rel_parts.append("Season %02d" % max(1, int(season or 1)))
+        rel_parts.append(name)
+        rel = "/".join(rel_parts)
+        return (base.rstrip("/") + "/" + rel) if base else "/" + rel
+
+    def find_real_url(self, work, season=1, ep=1, movie=False):
+        """在元数据目录查找非占位 .strm，返回真实播放地址；占位不算。"""
+        rel = str((work or {}).get("path") or "")
+        if not rel:
+            return ""
+        import library
+        import placeholder as PH
+        meta_dir = self.cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        roots = [meta_dir, "/data/user-library", "/data/user-library-upper",
+                 ML.META_ROOT, library.builtin_dir()]
+        for root in roots:
+            if not root:
+                continue
+            wd = os.path.join(root, rel)
+            if not os.path.isdir(wd):
+                continue
+            dirs = [wd] if movie else [os.path.join(wd, "Season %02d" % int(season))]
+            for d in dirs:
+                try:
+                    names = sorted(os.listdir(d))
+                except OSError:
+                    continue
+                for name in names:
+                    if not name.lower().endswith(".strm"):
+                        continue
+                    if not movie and PH.episode_from_name(name, int(season)) != int(ep):
+                        continue
+                    fp = os.path.join(d, name)
+                    info = self.parse_strm_file(fp)
+                    if info.get("is_real"):
+                        return info["url"]
+        return ""
+
+    def find_real_strm_file(self, work, season=1, ep=1, movie=False):
+        """返回 (真实 .strm 文件路径, 内容 URL)，占位/不存在返回 ("", "")。"""
+        rel = str((work or {}).get("path") or "")
+        if not rel:
+            return "", ""
+        import library
+        import placeholder as PH
+        meta_dir = self.cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        for root in (meta_dir, "/data/user-library", "/data/user-library-upper",
+                     ML.META_ROOT, library.builtin_dir()):
+            if not root:
+                continue
+            wd = os.path.join(root, rel)
+            if not os.path.isdir(wd):
+                continue
+            dirs = [wd] if movie else [os.path.join(wd, "Season %02d" % int(season))]
+            for d in dirs:
+                try:
+                    names = sorted(os.listdir(d))
+                except OSError:
+                    continue
+                for name in names:
+                    if not name.lower().endswith(".strm"):
+                        continue
+                    if not movie and PH.episode_from_name(name, int(season)) != int(ep):
+                        continue
+                    fp = os.path.join(d, name)
+                    info = self.parse_strm_file(fp)
+                    if info.get("is_real"):
+                        return fp, info["url"]
+        return "", ""
+
+    def placeholder_url(self, wid, season=1, ep=1, movie=False):
+        import placeholder as PH
+        try:
+            return PH.make_url(self.cfg, wid, season, ep, movie=movie)
+        except Exception:
+            return ""
+
+    def playable_url(self, work, season=1, ep=1, movie=None):
+        """单集最终可播放地址：优先真实 .strm，否则从有效存储视频生成。"""
+        if movie is None:
+            movie = layout._category(work) == "电影"
+        sn, epn = (1, 1) if movie else (int(season or 1), int(ep or 1))
+        url = self.find_real_url(work, sn, epn, movie=movie)
+        if url:
+            return url
+        return self.playable_url_from_storage(work, sn, epn)
+
+    def playable_url_from_storage(self, work, season=1, ep=1):
+        try:
+            records = self.list_videos(work, season, ep)
+        except Exception:
+            records = []
+        base = C.stream_base(self.cfg)
+        if not base:
+            return ""
+        for rec in records:
+            provider = str(rec.get("provider") or "")
+            if provider not in ("115", "quark"):
+                continue
+            fid = str(rec.get("fid") or "")
+            if not fid:
+                continue
+            mid = str(rec.get("mount_id") or "")
+            key = (mid + "~" + (str(rec.get("pc") or "") or fid)) if mid else fid
+            name = urllib.parse.quote(str(rec.get("name") or ""))
+            return f"{base.rstrip('/')}/v/{provider}/{key}/{name}"
+        return ""
+
+    def episode_status(self, work, season=1, episode=1, movie=None):
+        """单集存在性与播放地址的统一查询结果。"""
+        if movie is None:
+            movie = layout._category(work) == "电影"
+        sn, epn = (1, 1) if movie else (int(season or 1), int(episode or 1))
+        real = self.find_real_url(work, sn, epn, movie=movie)
+        try:
+            records = self.list_videos(work, sn, epn)
+        except Exception:
+            records = []
+        url = real or self.playable_url_from_storage(work, sn, epn)
+        return {"exists": bool(real or records), "url": url, "real_url": real,
+                "videos": records, "season": sn, "episode": epn, "movie": bool(movie),
+                "placeholder": not bool(real)}
+
+    # ---------------- .strm 扫描 -> 详情视频映射 ----------------
+    def _scan_strm_existing_videos(self, work, out):
+        import placeholder as PH
+        roots = []
+        for r in (getattr(ML, "USER_LAYER_ROOT", ""), getattr(ML, "META_ROOT", ""),
+                  self.cfg.get("meta_dir") or ""):
+            if not r:
+                continue
+            cand = os.path.join(str(r), str(work.get("path") or ""))
+            if os.path.isdir(cand) and cand not in roots:
+                roots.append(cand)
+        if not roots:
+            return
+        target = self.cfg.get("video_target") or self.cfg.get("video_fallback_target") or {}
+        base = self.target_virtual_base(target) if isinstance(target, dict) else ""
+        movie = layout._category(work) == "电影"
+        title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
+        records = []
+        patterns = "*.strm" if movie else os.path.join("Season *", "*.strm")
+        for root in roots:
+            for fp in glob.glob(os.path.join(root, patterns)):
+                info = self.parse_strm_file(fp)
+                if not info.get("is_real"):
+                    continue
+                text = info.get("url") or ""
+                name = info.get("name") or ""
+                if not name:
+                    continue
+                ext = os.path.splitext(name)[1].lower()
+                if ext not in VIDEO_EXTS:
+                    name = os.path.splitext(os.path.basename(fp))[0] + ".mkv"
+                    ext = ".mkv"
+                if movie:
+                    sn, ep = 1, 1
+                else:
+                    sdm = re.fullmatch(r"Season\s+(\d+)", os.path.basename(os.path.dirname(fp)), re.I)
+                    sn = int(sdm.group(1)) if sdm else 1
+                    try:
+                        ep = int(PH.episode_from_name(os.path.basename(fp), sn) or 0)
+                    except Exception:
+                        ep = 0
+                    if not ep:
+                        continue
+                stem = os.path.splitext(os.path.basename(fp))[0]
+                tag = ""
+                if not movie:
+                    vm = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
+                    tag = vm.group(1).strip(" ._-–—") if vm else ""
+                else:
+                    vm = re.search(r"(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", stem)
+                    tag = vm.group(1).strip(" ._-–—") if vm else ""
+                records.append({"root": root, "fp": fp, "name": name, "ext": ext,
+                                "sn": sn, "ep": ep, "tag": tag, "url": text})
+        groups = {}
+        for rec in records:
+            groups.setdefault((rec["sn"], rec["ep"], rec["name"]), []).append(rec)
+        for (sn, ep, _name), group in groups.items():
+            used = set()
+            for rec in group:
+                name = rec["name"]
+                stem, ext = os.path.splitext(name)
+                tag = rec["tag"]
+                if len(group) > 1 and tag and tag.lower() not in stem.lower():
+                    cand = f"{stem} - {tag}{ext}"
+                else:
+                    cand = name
+                if cand in used:
+                    n = 2
+                    base_cand = (f"{stem} - {tag}{ext}"
+                                 if tag and tag.lower() not in stem.lower() else cand)
+                    stem2, ext2 = os.path.splitext(base_cand)
+                    while f"{stem2} v{n}{ext2}" in used:
+                        n += 1
+                    cand = f"{stem2} v{n}{ext2}"
+                used.add(cand)
+                rel = "/".join([layout._category(work), title_dir]
+                               + ([] if movie else ["Season %02d" % sn]) + [cand])
+                vpath = (base.rstrip("/") + "/" + rel) if base else "/" + rel
+                _add_existing_video(out, (sn, ep), cand, 0, vpath)
+
+    def existing_video_map(self, work):
+        """详情页视频映射 {(season, ep): {name,size,path,videos}}（占位不算）。"""
+        out = {}
+        if not isinstance(work, dict):
+            return out
+        try:
+            self._scan_strm_existing_videos(work, out)
+            if out:
+                return out
+        except Exception:
+            out = {}
+        for tgt in self.targets():
+            try:
+                for rec in self._iter_target_records(tgt, work):
+                    _add_existing_video(out, (rec["season"], rec["episode"]),
+                                        rec["name"], rec["size"], rec["path"])
+            except Exception:
+                continue
+        return out
+
+    # ---------------- 写入/更新 .strm ----------------
+    def write_strm_text(self, path, text):
+        tmp = path + ".tmp-writing"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+        return path
+
+    def write_strm(self, work, title, fid, fname="", provider="115",
+                   season_number=None, episode=None):
+        """把新下的集写成 strm；同集多版本各自独立 .strm，覆盖占位。"""
+        cfg = self.cfg
+        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        base = C.stream_base(cfg)
+        if not base:
+            return None
+        import placeholder as _PH
+        wid = str(work.get("id") or "")
+        followed = bool(wid) and any(str(f.get("id") or "") == wid
+                                     for f in (cfg.get("follow") or []))
+        _user_view = False
+        if followed:
+            try:
+                import jf_libraries
+                root = os.path.join(jf_libraries.USER_LIBRARY_UPPER, work["path"])
+                _user_view = True
+            except Exception:
+                root = os.path.join(meta_dir, work["path"])
+        else:
+            root = os.path.join(meta_dir, work["path"])
+        movie = str(work.get("library") or "") == "电影"
+        if movie:
+            sdir = root
+            layout.ensure_work_dir(cfg, work, None, log=self.log)
+        else:
+            seasons = sorted(s["season"] for s in (work.get("seasons") or [])) or [1]
+            season = int(season_number or seasons[-1])
+            sdir = os.path.join(root, f"Season {int(season):02d}")
+            os.makedirs(sdir, exist_ok=True)
+            layout.ensure_work_dir(cfg, work, season, log=self.log)
+        base_name = os.path.splitext(fname)[0] if fname else title
+        safe = re.sub(r'[\\/:*?"<>|]', "_", base_name)[:150]
+        if episode is None and not movie:
+            episode = _PH.episode_from_name(fname or title, season_number)
+        wtitle = str(work.get("title") or title or "").strip()
+        ep_num = None
+        sn_num = 1
+        if movie:
+            base_std = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:150]
+        else:
+            try:
+                ep_num = int(episode) if episode is not None else None
+            except (TypeError, ValueError):
+                ep_num = None
+            try:
+                sn_num = int(season_number or (
+                    sorted(s["season"] for s in (work.get("seasons") or [])) or [1])[-1])
+            except (TypeError, ValueError):
+                sn_num = 1
+            safe_wtitle = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:120]
+            base_std = (f"{safe_wtitle} - S{sn_num:02d}E{ep_num:02d}") if ep_num else safe
+        version = _strm_variant_from_fname(fname or title, movie, base_std)
+
+        def _read_strm(path):
+            try:
+                with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                    return fh.read(4096).strip()
+            except OSError:
+                return ""
+
+        entries = []
+        try:
+            names = sorted(os.listdir(sdir))
+        except OSError:
+            names = []
+        for name in names:
+            if not name.lower().endswith(".strm"):
+                continue
+            fp = os.path.join(sdir, name)
+            txt = _read_strm(fp)
+            if not txt:
+                continue
+            if movie:
+                ep_ok = True
+            else:
+                if ep_num is None:
+                    continue
+                try:
+                    ep_ok = int(_PH.episode_from_name(name, season_number) or 0) == int(ep_num)
+                except Exception:
+                    ep_ok = False
+            if not ep_ok:
+                continue
+            entries.append({"path": fp, "name": name,
+                            "tag": _strm_item_variant(name, movie, base_std),
+                            "placeholder": bool(_PH.is_placeholder_url(txt)),
+                            "text": txt})
+        url = (f"{base}/v/{provider}/{fid}/"
+               f"{urllib.parse.quote(fname or (safe + '.mkv'))}")
+        version_norm = _norm_variant_tag(version)
+        same_real = next((e for e in entries if not e["placeholder"] and
+                          _norm_variant_tag(e["tag"]) == version_norm), None)
+        same_ph = next((e for e in entries if e["placeholder"] and
+                        _norm_variant_tag(e["tag"]) == version_norm), None)
+        consume = None
+        if same_real:
+            dst = same_real["path"]
+        elif same_ph:
+            dst = same_ph["path"]
+        else:
+            cand_stem = base_std + (f" - {version}" if version else "")
+            dst = os.path.join(sdir, cand_stem + ".strm")
+            old_txt = _read_strm(dst)
+            if (old_txt and not _PH.is_placeholder_url(old_txt) and old_txt != url):
+                n = 2
+                while True:
+                    alt_tag = (f"{version} v{n}" if version else f"v{n}")
+                    alt = os.path.join(sdir, f"{base_std} - {alt_tag}.strm")
+                    alt_txt = _read_strm(alt)
+                    if (not alt_txt or alt_txt == url
+                            or _PH.is_placeholder_url(alt_txt)):
+                        dst = alt
+                        break
+                    n += 1
+            if version:
+                consume = next((e["path"] for e in entries
+                                if e["placeholder"] and not e["tag"]
+                                and e["path"] != dst), None)
+        was_placeholder = False
+        try:
+            old_txt = _read_strm(dst)
+            was_placeholder = bool(old_txt and _PH.is_placeholder_url(old_txt))
+        except Exception:
+            was_placeholder = False
+        if consume:
+            was_placeholder = True
+        self.write_strm_text(dst, url)
+        if consume:
+            try:
+                os.remove(consume)
+            except OSError:
+                pass
+        try:
+            import video_events
+            video_events.playback_ready(wid, season_number, episode)
+            video_events.notify()
+        except Exception:
+            pass
+        if _user_view:
+            try:
+                import jf_libraries
+                jf_libraries.sync_user_work(work.get("path") or "")
+            except Exception:
+                pass
+        if was_placeholder:
+            try:
+                import threading
+                import played_guard
+                threading.Thread(target=played_guard.clear_local_path,
+                                 args=(dst,), kwargs={"log": self.log},
+                                 daemon=True).start()
+            except Exception:
+                pass
+        try:
+            import library
+            library.invalidate()
+        except Exception:
+            pass
+        return dst
+
+    def downgrade_invalid_real_strm(self, wid, work, season, episode):
+        """真实 .strm 指向的视频无效时回退成占位地址，让下载继续。"""
+        import placeholder as PH
+        movie = (work or {}).get("library") == "电影"
+        ph_url = PH.make_url(self.cfg, wid, season, episode, movie=movie)
+        if not ph_url:
+            return 0
+        count = 0
+        for root in (self.cfg.get("meta_dir") or "", "/data/user-library",
+                     "/data/user-library-upper", ML.META_ROOT, library_builtin_dir()):
+            if not root:
+                continue
+            wd = os.path.join(str(root), str(work.get("path") or ""))
+            dirs = [wd] if movie else [os.path.join(wd, "Season %02d" % int(season))]
+            for d in dirs:
+                try:
+                    names = os.listdir(d)
+                except OSError:
+                    continue
+                for fn in names:
+                    if not fn.lower().endswith(".strm"):
+                        continue
+                    if not movie and PH.episode_from_name(fn, season) != int(episode):
+                        continue
+                    fp = os.path.join(d, fn)
+                    try:
+                        info = self.parse_strm_file(fp)
+                        if not info.get("is_placeholder"):
+                            self.write_strm_text(fp, ph_url)
+                            count += 1
+                    except OSError:
+                        pass
+        return count
+
+    # 旧名称兼容
+    def _downgrade_invalid_real_strm(self, wid, work, season, episode):
+        return self.downgrade_invalid_real_strm(wid, work, season, episode)
+
+    # ---------------- proxy 缺失取流定位 ----------------
+    def strm_roots(self):
+        try:
+            import meta_layout as ML2
+        except Exception:
+            ML2 = None
+        candidates = [self.cfg.get("meta_dir") if isinstance(self.cfg, dict) else "",
+                      "/data/user-library", "/data/user-library-upper"]
+        if ML2 is not None:
+            candidates += [getattr(ML2, "USER_LAYER_ROOT", ""),
+                           getattr(ML2, "META_ROOT", ""),
+                           getattr(ML2, "LOCAL_ROOT", ""),
+                           getattr(ML2, "OFFICIAL_ROOT", "")]
+        roots, seen = [], set()
+        for raw in candidates:
+            p = str(raw or "").strip()
+            if not p or p in seen:
+                continue
+            try:
+                rp = os.path.realpath(p)
+            except OSError:
+                continue
+            if rp in seen or not os.path.isdir(rp):
+                continue
+            seen.add(rp)
+            roots.append(rp)
+        return roots
+
+    def find_strm_for_stream(self, stream_path):
+        """按 .strm 内容里的播放地址反查真实 .strm 文件与元数据根。"""
+        want = urllib.parse.unquote(str(stream_path or ""))
+        if not want.startswith("/"):
+            want = "/v/" + want
+        elif not want.startswith("/v/"):
+            want = "/v/" + want.lstrip("/")
+        for root in self.strm_roots():
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                for fn in filenames:
+                    if not fn.lower().endswith(".strm"):
+                        continue
+                    fp = os.path.join(dirpath, fn)
+                    try:
+                        if os.path.getsize(fp) > 8192:
+                            continue
+                    except OSError:
+                        continue
+                    info = self.parse_strm_file(fp)
+                    if not info.get("is_real"):
+                        continue
+                    if info.get("request_path") == want:
+                        return fp, root
+        return "", ""
+
+    def resolve_strm_file_target(self, fp, root):
+        """从 .strm 相对路径解析作品、季、集，供占位流与补下载使用。"""
+        import hashlib
+        import library
+        import placeholder as PH
+        try:
+            rel = os.path.relpath(fp, root).replace(os.sep, "/")
+        except ValueError:
+            return None
+        parts = [p for p in rel.split("/") if p]
+        if len(parts) < 3:
+            return None
+        season = 1
+        work_parts = parts[:-1]
+        for idx in range(len(parts) - 2, -1, -1):
+            m = re.fullmatch(r"Season\s+(\d+)", parts[idx], re.I)
+            if m:
+                season = int(m.group(1))
+                work_parts = parts[:idx]
+                break
+        if len(work_parts) < 2:
+            return None
+        work_rel = "/".join(work_parts)
+        wid = hashlib.sha1(work_rel.encode("utf-8")).hexdigest()[:12]
+        work = None
+        try:
+            work = library.catalog_entry(wid)
+        except Exception:
+            work = None
+        if not work:
+            try:
+                for w in (library.catalog() or []):
+                    if str(w.get("path") or "") == work_rel:
+                        work = w
+                        break
+            except Exception:
+                work = None
+        if not work:
+            title = re.sub(r"\s*\{tmdb-\d+\}", "", work_parts[-1])
+            title = re.sub(r"\s*\(\d{4}\)\s*$", "", title).strip() or work_parts[-1]
+            lib = work_parts[0] if work_parts[0] in ("动漫", "电视剧", "电影") else "动漫"
+            work = {"id": wid, "path": work_rel, "title": title, "library": lib}
+        movie = (str(work.get("library") or "") == "电影"
+                 or (work_parts and work_parts[0] == "电影"))
+        if movie:
+            season, ep = 1, 1
+        else:
+            try:
+                ep = int(PH.episode_from_name(os.path.basename(fp), season) or 0)
+            except Exception:
+                ep = 0
+            if ep < 1:
+                return None
+        return {"work": work, "season": int(season), "episode": int(ep),
+                "movie": bool(movie), "strm": fp}
+
+    def placeholder_route(self, parsed):
+        wid = str((parsed.get("work") or {}).get("id") or "")
+        tail = "movie" if parsed.get("movie") else "S%02dE%02d" % (
+            max(1, int(parsed.get("season") or 1)),
+            max(1, int(parsed.get("episode") or 1)))
+        return "/v/placeholder/%s/%s" % (wid, tail)
+
+    def reset_strm_to_placeholder(self, fp, parsed):
+        """失效真实 .strm 回退为占位地址，让播放走占位流并触发补下载。"""
+        import placeholder as PH
+        try:
+            target = PH.make_url(self.cfg, (parsed.get("work") or {}).get("id") or "",
+                                 parsed.get("season") or 1, parsed.get("episode") or 1,
+                                 movie=bool(parsed.get("movie")))
+        except Exception:
+            target = ""
+        if not target:
+            target = self.placeholder_route(parsed)
+        try:
+            self.write_strm_text(fp, target)
+            return True
+        except OSError:
+            return False
+
+
+def library_builtin_dir():
+    try:
+        import library
+        return library.builtin_dir()
+    except Exception:
+        return ""
+
+
+# ---------------- 模块级便捷入口（旧 wrapper / 外部调用） ----------------
+def get_manager(cfg=None, log=None):
+    return VideoManager(cfg, log=log)
+
+
+def existing_video_map(cfg, work):
+    return VideoManager(cfg).existing_video_map(work)
+
+
+def has_video(cfg, work, season=None, episode=None, target=None):
+    return VideoManager(cfg).has_video(work, season, episode, target=target)
+
+
+def find_existing_video(cfg, target, work, season=None, episode=None):
+    return VideoManager(cfg).find_existing_video(target, work, season, episode)
+
+
+def find_real_url(cfg, work, season=1, ep=1, movie=False):
+    return VideoManager(cfg).find_real_url(work, season, ep, movie=movie)
+
+
+def check_existing_video(cfg, work, season, ep):
+    return VideoManager(cfg).check_existing_video(work, season, ep)
+
+
+def cleanup_invalid_entries(cfg, work, season=None, episode=None):
+    return VideoManager(cfg).cleanup_invalid_entries(work, season, episode)
+
+
+def write_strm(cfg, work, title, fid, fname="", provider="115",
+               season_number=None, episode=None, log=None):
+    return VideoManager(cfg, log=log).write_strm(
+        work, title, fid, fname=fname, provider=provider,
+        season_number=season_number, episode=episode)
