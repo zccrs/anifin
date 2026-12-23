@@ -118,3 +118,17 @@
 - 覆盖：分集剧照缺失 4,948 → **4,864 / 25,798**；来源记录 `builtin_meta/provenance/tmdb_episode_thumbs.json`（84 条）；`REUSE.toml`/`NOTICE.md` 补充 `**/*-thumb.webp` 的 TMDB API 条款。
 - 同轮只读核实：fanart 1,135 / 1,927 部；cast.json 1,332 部；分集简介缺 9,019 集；`<aired>` 缺 4,048 集；剩余 4,864 缺 thumb 中 1,804 集 / 116 部有 TMDB（TMDB 无剧照或日期不对应），3,060 集 / 302 部无 TMDB id。
 - 单测：新增 `tests/test_backfill_episode_thumbs_tmdb.py` 7 项（按日期选季节、同日期按集号、无日期佐证跳过、已有 thumb/缺 NFO 不碰、apply 回填与幂等、provenance 去重）；主仓 **459** 通过（skipped 2），`builtin_meta/automation` 102 通过。TMDB key 走 `--config /home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key`，回读新增/修改文件 0 命中。
+
+
+## 2026-12-23 第十三轮：media-index id-map 补齐 TMDB id（22 部）+ 伍六七之记忆碎片 cast
+
+- 开工核实：主仓 `9bb2904`（仅子模块指针）、`builtin_meta` `aa5b776bf`；主仓单测 459 通过（skipped 2），`builtin_meta/automation` 102 通过。工作区另有视频来源补齐进程写入的 1,017 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`（修改态），本轮未触碰、未提交。
+- 缺口：catalog 1,927 部里 835 部无 `tmdb`（213 部有 Bangumi subject）；`media-index/data/id-map.json`（21,071 条 AniList 条目，含 `bangumi`/`tmdb`/`tmdb_type`）里，111 部可经 subject 唯一映射到带 `tmdb` 的条目。
+- 新增 `tools/backfill_tmdb_from_media_index.py`（默认 dry-run）：候选须「无 tmdb + subject 在 id-map 只对应一个带 tv/movie 的 TMDB 条目」；TV 要求 TMDB 详情里**恰好一个**正式季（`season_number>0`）同时满足 `episode_count == 作品集数` 且 `air_date` 年份 == 作品 `year`；标题与 TMDB 名称或 `alternative_titles`（CN/TW/HK/JP/US 等）规范化相似度 ≥0.85；Movie 要求 `release_date` 同年。写入 catalog `tmdb`、`tmdb_ids.json`（source=media-index）、作品 NFO 的 `<tmdbid>`+`<uniqueid type="tmdb">`。
+- 关键口径修正：试跑发现放宽到年份 ±1 会把 2025 的「王者天下 第六季」错配到 2024 年播出的 TMDB S5（集数 13 恰巧相等），改为只认同年；放宽后 22 条接受全部靠 `alternative_titles` 中文/别名命中（如「暗机 DARK MACHINE」↔TMDB「黑暗机器」、「用【循环利息】强制收回借出的魔力」↔TMDB 中文名），并用 `tests/test_backfill_tmdb_from_media_index.py` 固化「近一年季不得匹配」回归用例。
+- 实测：候选 111，接受 **22**，拒绝 88（title_mismatch 44、season_none 31、year_or_episodes_missing 13），详情请求错误 1；`--apply` 写入 22 部 catalog、22 个 NFO，`tmdb_ids.json` 新增 3 条（其余 19 条原有 search 来源记录，未覆盖）。catalog 有 tmdb 1,092 → **1,114 / 1,927**。
+- 联动：`tools/backfill_cast_tmdb.py --apply` 为伍六七之记忆碎片（tmdb 79141）写入 19 位演员、新头像 6 张（失败 0），cast.json 1,332 → **1,333 / 1,927**；`tools/backfill_fanart_tmdb.py`、`tools/backfill_episode_thumbs_tmdb.py` dry-run 均为 0（限制来自 TMDB 无 backdrop / 无 still 或标题不一致，不是本地缺口未扫）。
+- 同轮只读核实：TMDB 分集剧照剩余 1,804 集 / 116 部 dry-run 0（抽验神龙星主：48 集里 21 集有 still，缺的 27 集 TMDB `still_path` 为空）；分集简介 TMDB zh-CN 抽样基本无 overview（例：泡泡/黑暗学院 0 条，疾风劲射 zh 0 / en 26），不硬补；fanart 待补 0（29 部无 backdrop、120 部标题不一致跳过）。
+- 单测：主仓 **475** 通过（skipped 2，含新增 16 项），`builtin_meta/automation` 102 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key` 读取，回读改动文件 0 命中。
+- 环境备注：`backfill_cast_tmdb.py` 的 `convert_webp` 需 Pillow（系统 python 无 PIL），本轮用 `uv venv ~/.hermes/cache/scratch/pilvenv` + pillow 13.0.0 执行。
+- 下轮线索（本轮核实数字）：`tmdb_ids.json` 共 1,784 条 —— 11 条指向已删作品、383 条是「catalog 无 tmdb 但 ids 有候选」（search 316 / search_orig 67），尚未写回 catalog；须逐条按本轮严格口径（同年季+集数+标题含 alt）校验后再决定是否写入，不可直接照抄 search 结果。
