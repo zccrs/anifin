@@ -964,11 +964,22 @@ export default function App() {
     if (p === 'follow') loadFollow()
     if (p === 'settings') { loadMounts(); loadQList(); loadJfUsers(); loadBili() }
   }
-  const openStorageDir = (dir: string) => {
+  const openStorageDir = async (dir: string) => {
     const parts = String(dir || '').split('/').filter(Boolean)
     if (!parts.length) { showBanner('视频目录无效'); return }
-    const mt = mounts.find((m: Any) => String(m.name || '') === parts[0])
-    if (!mt) { showBanner('找不到对应的存储挂载：' + parts[0]); return }
+    let list = mounts
+    if (!Array.isArray(list) || !list.length) {
+      try {
+        const d = await api('/api/mounts')
+        if (d && d.ok) { list = d.mounts || []; setMounts(list) }
+      } catch (e) {}
+    }
+    const seg0 = parts[0].trim()
+    let mt = (list || []).find((m: Any) => String(m.name || '').trim() === seg0)
+    if (!mt) mt = (list || []).find((m: Any) => String(m.name || '').trim().toLowerCase() === seg0.toLowerCase())
+    if (!mt && seg0 === '115') mt = (list || []).find((m: Any) => m.type === '115')
+    if (!mt && seg0 === '夸克') mt = (list || []).find((m: Any) => m.type === 'quark')
+    if (!mt) { showBanner('找不到对应的存储挂载：' + seg0); return }
     setStorageTarget({ mid: mt.id, segments: parts.slice(1) })
     goPage('storage')
     loadMounts()
@@ -1888,8 +1899,8 @@ export default function App() {
                                 {epVideos.map((v: Any, vi: number) => (
                                   <tr key={vi} className="border-b border-current/5 align-top last:border-b-0">
                                     <td className="whitespace-nowrap py-1 pr-2">{v.source_label
-                                      ? (sourceWebUrl(v.source_label)
-                                        ? <a href={sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
+                                      ? ((v.source_page_url || sourceWebUrl(v.source_label))
+                                        ? <a href={v.source_page_url || sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
                                         : v.source_label)
                                       : '—'}</td>
                                     <td className="break-all py-1 text-[color:var(--text-3)]">{v.path || v.name
@@ -2296,8 +2307,8 @@ export default function App() {
                   {(videoPopup.videos || []).map((v: Any, i: number) => (
                     <tr key={i} className="border-b border-current/5 align-top last:border-b-0">
                       <td className="whitespace-nowrap py-1.5 pr-3">{v.source_label
-                        ? (sourceWebUrl(v.source_label)
-                          ? <a href={sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
+                        ? ((v.source_page_url || sourceWebUrl(v.source_label))
+                          ? <a href={v.source_page_url || sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
                           : v.source_label)
                         : '—'}</td>
                       <td className="break-all py-1.5 text-[color:var(--text-3)]">{v.path || v.name

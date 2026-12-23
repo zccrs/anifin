@@ -17,6 +17,24 @@ import assistant as AST
 import source_sites
 import videolayout as VL
 
+def _source_page_url(site, title):
+    q = urllib.parse.quote(str(title or "").strip())
+    site = str(site or "").strip().lower()
+    if not q or not site:
+        return ""
+    if site in ("mikan", "mikan_cn"):
+        return "https://mikanani.me/Home/Search?searchstr=" + q
+    if site == "dmhy":
+        return "https://www.dmhy.org/topics/list?keyword=" + q
+    if site == "acg_rip":
+        return "https://acg.rip/?term=" + q
+    if site == "nyaa":
+        return "https://nyaa.si/?q=" + q
+    if site == "bilibili":
+        return "https://search.bilibili.com/all?keyword=" + q
+    return ""
+
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
 MIGRATE_STATE = {"running": False, "done": False}
@@ -1075,7 +1093,7 @@ class H(BaseHTTPRequestHandler):
                             _lab = " · ".join(x for x in (_hsite, _hgrp) if x) or _hname[:80]
                             _lst = _dl_src_map.setdefault(_hk, [])
                             if not any(x.get("label") == _lab for x in _lst):
-                                _lst.append({"label": _lab, "title": _hname, "group": _hgrp})
+                                _lst.append({"label": _lab, "title": _hname, "group": _hgrp, "site": _hsite})
                     except Exception:
                         _dl_src_map = {}
                     for s in w.get("seasons") or []:
@@ -1132,6 +1150,10 @@ class H(BaseHTTPRequestHandler):
                                         if _best is None:
                                             _best = _hists[0]
                                     _v["source_label"] = (_best or {}).get("label") or ""
+                                    if _best:
+                                        _v["release_title"] = _best.get("title") or ""
+                                        _site0 = _best.get("site") or _v["source_label"].split(" · ")[0]
+                                        _v["source_page_url"] = _source_page_url(_site0, _best.get("title") or "")
                                     if _v["source_label"]:
                                         _used.add(_v["source_label"])
                                 target["videos"] = _vids
@@ -1218,6 +1240,18 @@ class H(BaseHTTPRequestHandler):
                                     else:
                                         _newlab = _fallback
                                     _v["source_label"] = _newlab or _lab
+                                    if not _v.get("source_page_url"):
+                                        for _sx in _srcs:
+                                            if isinstance(_sx, dict) and _sx.get("page_url"):
+                                                if (not _v.get("release_title")) or _sx.get("release_title") == _v.get("release_title"):
+                                                    _v["source_page_url"] = str(_sx.get("page_url"))
+                                                    break
+                                    if not _v.get("source_page_url"):
+                                        _site0 = (_v["source_label"].split(" · ")[0] if _v["source_label"] else _site)
+                                        _title0 = _v.get("release_title") or ""
+                                        if not _title0 and isinstance(_cand, dict):
+                                            _title0 = _cand.get("release_title") or _cand.get("title") or ""
+                                        _v["source_page_url"] = _source_page_url(_site0, _title0)
                                 _e["download_source_label"] = str(_vids[0].get("source_label") or "")
                     except Exception:
                         pass
