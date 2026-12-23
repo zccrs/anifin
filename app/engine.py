@@ -1367,6 +1367,20 @@ def add_video_download(cfg, args, log=_log):
         layout_work = found or VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
         try:
             if video_store.has_video(cfg, layout_work, season, episode):
+                try:
+                    rec = {"work": str((found or {}).get("id") or want_wid), "season": season,
+                           "ep": episode, "title": title, "status": "done", "preexisting": True,
+                           "stage": "目标目录已有视频", "added": int(time.time())}
+                    cur = C.load()
+                    hist = list(cur.get("history") or [])
+                    if not any(str(h.get("work") or "") == rec["work"] and
+                               str(h.get("season") or "") == str(season) and
+                               str(h.get("ep") or "") == str(episode) and
+                               h.get("preexisting") for h in hist if isinstance(h, dict)):
+                        hist.append(rec)
+                        C.patch({"history": hist[-300:]})
+                except Exception:
+                    pass
                 return {"ok": True, "duplicate": True, "message": "目标目录已有视频，已跳过下载"}
         except (ValueError, OSError, RuntimeError) as exc:
             return {"ok": False, "error": "检查视频目录失败：" + str(exc)}
