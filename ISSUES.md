@@ -107,3 +107,14 @@
 - 联动补齐：`tools/backfill_cast_tmdb.py --apply` 为 52 部新 tmdb 作品写入 `cast.json`（541 位演员、新增头像 280 张）；`tools/backfill_fanart_tmdb.py --apply` 为 64 部写入 `fanart.jpg`（37,158,148 字节，provenance 记录 343 条）。回读：cast.json 1,280 → **1,332** 部（`image` 引用 0 缺失）；fanart 1,071 → **1,135** 部；NFO tmdb 标记 0 缺失。
 - 单测：新增 `tests/test_backfill_tmdb_from_bangumi.py` 10 项（候选去重/多目标跳过、标题/年份/集数/缺季拒绝、电影、NFO 写入与幂等、已有 tmdb 不覆盖）；主仓 452 通过（skipped 2），`builtin_meta/automation` 102 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key` 读取，回读确认未写入任何改动文件。
 - 剩余：126 部候选映射被严格校验拒绝（多为中文译名差异，如韩文原名/译名不同，或分季集数与 TMDB 不一致）；catalog 仍有 835 部无 tmdb（其中 390 部有 subject 但 bangumi_tmdb 无映射或校验未过，445 部无 subject）。
+
+
+## 2026-12-23 第十二轮：TMDB 分集剧照补齐 84 集（22 部）
+
+- 开工核实：主仓 `4ebf097`、`builtin_meta` `182ea48c3`；主仓单测 452 通过（skipped 2），`builtin_meta/automation` 102 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口：catalog 25,798 集中 4,948 集缺 `thumb`（436 部）；其中 134 部已有 `tmdb` id，涉及 1,888 集。
+- 新增 `tools/backfill_episode_thumbs_tmdb.py`（默认 dry-run）：取 TMDB 剧集详情与分季分集，按 `aired`↔`air_date` 日期吻合选出对应的 TMDB 季（分季拆播/第 N 季不会硬套季号，如「狂王」catalog S1 对应 TMDB S2、「无职转生 第三季」对应 S3），同一日期多集同放且集数相等时按集号对应；无任何日期佐证的季直接跳过。剧照取 `still_path` 的 w1280，转 WebP（宽 ≤1280、quality 78），写 `<分集 NFO 主干>-thumb.webp`，回填 catalog 的 `thumb`，已有 thumb 不覆盖。TMDB `404`（电影/无 TV 条目）视为无分集剧照跳过。
+- 实测：dry-run 待补 84 集 / 22 部（`--workers 4`，无请求失败），`--apply` 写入 84 张 WebP（5,213,936 字节，全部 RIFF/WEBP、宽 1280），catalog 仅 84 个 `thumb` 字段变化（其他字段 diff 0），`git diff` 无 id 丢失。复跑 dry-run 为 0 条。
+- 覆盖：分集剧照缺失 4,948 → **4,864 / 25,798**；来源记录 `builtin_meta/provenance/tmdb_episode_thumbs.json`（84 条）；`REUSE.toml`/`NOTICE.md` 补充 `**/*-thumb.webp` 的 TMDB API 条款。
+- 同轮只读核实：fanart 1,135 / 1,927 部；cast.json 1,332 部；分集简介缺 9,019 集；`<aired>` 缺 4,048 集；剩余 4,864 缺 thumb 中 1,804 集 / 116 部有 TMDB（TMDB 无剧照或日期不对应），3,060 集 / 302 部无 TMDB id。
+- 单测：新增 `tests/test_backfill_episode_thumbs_tmdb.py` 7 项（按日期选季节、同日期按集号、无日期佐证跳过、已有 thumb/缺 NFO 不碰、apply 回填与幂等、provenance 去重）；主仓 **459** 通过（skipped 2），`builtin_meta/automation` 102 通过。TMDB key 走 `--config /home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key`，回读新增/修改文件 0 命中。
