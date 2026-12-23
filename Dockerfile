@@ -35,7 +35,7 @@ FROM base AS with-meta
 COPY meta_git /app/meta_git
 
 # 元数据根文件与公共资源（单独一层，极少变更）
-COPY builtin_meta/catalog.json.gz builtin_meta/platforms.json /app/builtin_meta/
+COPY builtin_meta/catalog.json.gz builtin_meta/platforms.json builtin_meta/airing.json /app/builtin_meta/
 COPY builtin_meta/tmdb_ids.json builtin_meta/tmdb_pages.jsonl builtin_meta/translation_cache.json \
      builtin_meta/bili_matches.json builtin_meta/xiaoya_matches.json \
      builtin_meta/download_sources_format.md builtin_meta/NOTICE.md \

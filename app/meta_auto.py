@@ -392,7 +392,21 @@ def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
         works, _ = library.merged(meta_dir)
     except Exception:
         works = library.catalog()
-    cand = [w for w in works if is_candidate(w, today, recent_days)]
+    # 本地刷新与在线协作任务保持同一份“在播/未完结”清单，不再按近4季度猜测。
+    airing_ids = None
+    for af in (os.path.join(ML.BUILTIN_ROOT, "airing.json"),
+               os.path.join(ML.META_ROOT, "airing.json"),
+               os.environ.get("CHASEANIME_AIRING_FILE", "")):
+        if af and os.path.isfile(af):
+            try:
+                airing_ids = {str(x.get("id")) for x in (json.load(open(af, encoding="utf-8")).get("works") or [])}
+                break
+            except Exception:
+                pass
+    if airing_ids is not None:
+        cand = [w for w in works if str(w.get("id")) in airing_ids]
+    else:
+        cand = [w for w in works if is_candidate(w, today, recent_days)]
     added_total = 0
     errors = []
     checked = 0
@@ -414,6 +428,13 @@ def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
         ML.request_view_reload(wait=True, log=log)
         try:
             library.invalidate()
+        except Exception:
+            pass
+    if added_total:
+        try:
+            marker = os.path.join(os.path.dirname(STATE_PATH), "meta_changed.marker")
+            with open(marker, "w", encoding="utf-8") as f:
+                f.write(str(int(time.time())))
         except Exception:
             pass
     with _STATE_LOCK:

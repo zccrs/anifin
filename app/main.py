@@ -597,6 +597,12 @@ def playback_loop():
 
 def engine_loop():
     """按轮询间隔处理下载，并按设置检查追番。"""
+    _marker = os.path.join(os.path.dirname(os.environ.get("CHASEANIME_CFG", "/data/config.json") or "/data"), "meta_changed.marker")
+    _last_marker = 0.0
+    try:
+        _last_marker = os.path.getmtime(_marker)
+    except Exception:
+        pass
     try:
         rfav = follow_ops.sync_all_jellyfin_favorites(force=True, log=log)
         if rfav.get("added"):
@@ -633,8 +639,16 @@ def engine_loop():
                 return _jf_after_download(jf)
             daily = eng.get("schedule_mode") == "daily"
             day = timing.daily_due(eng) if daily and enabled and follows else ""
-            r = engine.run_and_save(log=log, jf_refresh=_jf, force=bool(day),
-                                    follow_check=bool(enabled and follows and (not daily or day)))
+            _meta_changed = False
+            try:
+                _mt = os.path.getmtime(_marker)
+                if _mt > _last_marker:
+                    _last_marker = _mt
+                    _meta_changed = True
+            except Exception:
+                pass
+            r = engine.run_and_save(log=log, jf_refresh=_jf, force=bool(day or _meta_changed),
+                                    follow_check=bool(enabled and follows and (not daily or day or _meta_changed)))
             if day and r.get("ok"):
                 current = C.load().get("engine") or {}
                 if all(current.get(k) == eng.get(k) for k in ("schedule_mode", "daily_time", "timezone")):
