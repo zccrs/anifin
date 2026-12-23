@@ -15,7 +15,7 @@
 
 ## 当前仍需推进的实际事项（2026-12-24 第二十六轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,310 集 / 308 部（其中带 tmdb 的 29 部 / 493 集已无可用匹配，3,279 集无 tmdb）；分集简介缺 8,768 集 / 640 部；分集剧照缺 4,554 集 / 382 部；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,418 集 / 613 部；分集剧照缺 4,554 集 / 382 部；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
@@ -293,3 +293,19 @@
 - 覆盖：分集 `aired` 缺 3,340 → **3,310 / 25,753（308 部）**；其它缺口未变：分集简介缺 8,768 集 / 640 部、分集剧照缺 4,554 集 / 382 部、cast 1,439 / 1,927、fanart 1,174 / 1,927、catalog 有 tmdb 1,350 / 1,927、`.sources.json` 13,694 个文件（由 15 分钟补齐进程持续推进，本轮未统计未干预）。
 - 单测：主仓 **594** 通过（skipped 2，含本轮新增 5 项），`builtin_meta/automation` **117** 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件（35 个）key 泄漏扫描 0 命中。
 - 剩余：分集 aired 缺 3,310 集 / 308 部（带 tmdb 的 29 部只剩「季/年/集数口径不符」无安全匹配，其余 279 部无 tmdb/无 Bangumi subject）；分集简介缺 8,768 集、分集剧照缺 4,554 集；cast 缺 488 部、fanart 缺 753 部、无 tmdb 577 部。
+
+## 2026-12-24 第二十七轮：Bangumi 分集接口补简介 350 集 + 播出日期 15 集（35 部）
+
+- 开工核实：主仓 `a6a7327`（另有并行任务未跟踪的 `tools/repair_cloud_layout.py`，未触碰）、`builtin_meta` `65a87ed59`；主仓单测 **594** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的 27 个未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 新数据源（旧结论已修正）：此前记录「api.bgm.tv `/v0/episodes` 挂起不可用」，本轮实测已恢复正常 —— `GET https://api.bgm.tv/v0/episodes?subject_id=<id>&type=0&limit=100&offset=0` 返回 200（约 1.9s），带 `ep`/`sort`/`airdate`/`name_cn`/`desc`。
+- 缺口：分集简介缺 8,768 集 / 640 部、`aired` 缺 3,310 集 / 308 部；其中已绑定 Bangumi subject 的 260 部作品里 **3,961 集缺简介 / 80 集缺 aired**（其余作品无 subject，与本轮无关）。
+- 新增 `tools/backfill_bangumi_episodes.py`（默认 dry-run；`--apply` / `--zh-only` / `--limit` / `--workers` / `--delay` / `--refresh`；分集响应缓存 `builtin_meta/.bgm-cache/episodes/<subject>.json`（已 gitignore）；provenance `provenance/bangumi_episodes.json`）：
+  - **结构对齐守卫**：作品全部季的分集号必须唯一，且集合与 Bangumi 分集号完全一致，否则整部跳过（避免季号/集号错位；跳过 383 条候选）。
+  - **简介守卫**：先裁掉 Bangumi desc 尾部附带的制作/配音名单（`【制作人员】`/`【配音阵容】`/`脚本：…`/`分镜：…` 等）；裁完为空、或本身就是纯制作名单/CAST 名单（胶囊计划 奇迹 4 集、黄金庭院 2 集、驭灵师 1 集）、或英文为主（DDDD 恶魔的破坏 S1E18 裁后为纯英文）的一律不作简介；中文直写（42 条），日文用 `translate_util.Translator`（`translation_cache.json`，Hermes 托管网关）译成中文（308 条），译文允许保留假名人名（まめこ / あいるん）但必须中文为主、非制作名单。
+  - **aired 守卫**：只补空缺；要求同作品已有 aired 与 Bangumi 逐集完全一致（至少 1 条可比对且零冲突）且日期年份与作品年相差 ≤1 年。
+- 实测：`--apply` 写入 **350 条 `plot` + 15 条 `aired`**，涉及 35 部作品。catalog 改前/改后逐字段 diff：仅 **365 个叶子**（`ep.plot` 350、`ep.aired` 15）变化，其它字段与顶层键 0 变化；`provenance/bangumi_episodes.json` 365 条（plot 350＝中文直写 42 + 翻译 308；aired 15）；`translation_cache.json` 1,611 → **1,927** 条。执行中发现并已回滚 7 条不合格误写（纯制作名单/CAST/纯英文），另 16 条截掉尾部制作名单后保留；回滚的 NFO 恢复原状。
+- NFO：`tools/sync_episode_nfo_plots.py --meta-root builtin_meta --apply` 写入 365 个分集 NFO（365 行新增），复跑 dry-run 待同步 0；年份可疑跳过仍 1,915。逐个 NFO XML 解析校验 0 失败、无残留制作名单。
+- 覆盖：分集简介缺 8,768 → **8,418 集 / 613 部**；分集 `aired` 缺 3,310 → **3,295 集 / 277 部**；其它缺口本轮实测未变：分集剧照缺 4,554 集 / 382 部、cast 1,439 / 1,927、fanart 1,174 / 1,927、catalog 有 tmdb 1,350 / 1,927、`.sources.json` 13,694 个（真实路径，15 分钟补齐进程持续推进）。
+- 单测：新增 `tests/test_backfill_bangumi_episodes.py` 15 项（分集映射/重复检测、中文直写/日文翻译、对齐集合不符与集号重复跳过、aired 精确一致与年份守卫、拉取失败跳过、制作名单/CAST/英文混排拒绝、假名人名译文接受、apply 只补空缺与 provenance 幂等）；主仓 **609** 通过（skipped 2），`builtin_meta/automation` **117** 通过。
+- 提交：`builtin_meta` 本轮数据提交（catalog + 365 NFO + provenance + translation_cache）；主仓本轮工具/单测/本记录随本轮 commit。
+- 剩余（本轮实测）：Bangumi 260 部候选里 3,291 条候选仍无可用 desc（多为空/过短/纯制作名单），无本地可补来源；分集 `aired` 缺 3,295 集 / 277 部、简介缺 8,418 集 / 613 部、剧照缺 4,554 集 / 382 部；无 tmdb 577 部。
