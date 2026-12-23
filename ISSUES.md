@@ -258,3 +258,14 @@
 - 单测：`tests/test_backfill_aired_media_index.py` 新增 3 项（标题/别名标点匹配 + 严格同年拒绝 + 同名歧义 + 单字标题不参与；已有 tmdb 映射时不回退标题；apply 写 media-index provenance 且幂等）；主仓 **581** 通过（skipped 2），`builtin_meta/automation` 117 通过。
 - 提交：`builtin_meta` `72d44b079`（catalog + 335 NFO + provenance/media_index_episode_aired.json）；主仓本轮工具/单测/本记录随本轮 commit。
 
+
+
+## 2026-12-24 第二十四轮：TMDB 分集中文简介 105 集 + 分集剧照 129 集（含 NFO 同步）
+
+- 开工核实：主仓 `69db01d`、`builtin_meta` `72d44b079`；主仓单测 **581** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交；主仓未跟踪 `tools/repair_cloud_layout.py` 属并行任务，未动。
+- 缺口复测：catalog 1,927 部 / 25,753 集，1,350 部有 `tmdb`；缺分集简介 8,889 集 / 646 部、缺分集剧照 4,845 集 / 415 部、缺 `aired` 3,340 集 / 309 部（带 tmdb 493 集 / 59 部）。
+- 分集简介：`tools/backfill_episode_plots_tmdb.py` dry-run 命中 105 集 / 7 部（紫川 第二季 51、不死者之王 噗咧噗咧昴宿星团 4 13、画江湖之不良人Ⅵ 12、永生 第二季 11、火凤燎原 第二季 10、胶囊计划 奇迹 4、狐妖小红娘 黄风岭 4）。`--apply` 写入 105 条 `plot`（与改前 catalog 逐字段比对：仅 105 个 `plot` 变化、其它字段与顶层键 0 变化），`provenance/tmdb_episode_plots.json` 130 → 235 条；`tools/sync_episode_nfo_plots.py --meta-root builtin_meta --apply` 同步 105 个分集 NFO 的 `<plot>`（年份可疑跳过仍 1,915），复跑 dry-run 待同步 0。
+- 分集剧照：`tools/backfill_episode_thumbs_tmdb.py --apply`（Pillow，workers 6）写入 129 张 `<NFO 主干>-thumb.webp`，全部 RIFF/WEBP、宽 ≤1280，`catalog.thumb` 129 处，`provenance/tmdb_episode_thumbs.json` 86 → 215 条；复跑 dry-run 0 集（扫描 157 部）。
+- 回读覆盖：分集简介缺 8,784 集 / 642 部、分集剧照缺 4,716 集 / 407 部、分集 `aired` 缺 3,340 集 / 309 部；cast 1,439 / 1,927、fanart 1,174 / 1,927、`.sources.json` 13,693 / 25,753 集（53.2%）。
+- 同轮只读 dry-run：`backfill_cast_tmdb` 0 部（缺 cast 且带 tmdb 116 部 TMDB 无演员）；`backfill_fanart_tmdb` 0 部（无 backdrop 35、标题不一致 209）；`backfill_aired_tmdb` 0 集（59 部扫描）。
+- 提交：`builtin_meta` `8f3712aba`（catalog + 105 NFO + 129 thumb + 2 provenance），已推送；主仓本记录/待办随本轮 commit。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件扫描 0 命中。
