@@ -1,0 +1,177 @@
+import gzip
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import backfill_episode_plots_tmdb as B  # noqa: E402
+
+
+class TmdbEpisodePlotsTest(unittest.TestCase):
+    def _build(self, episodes, season_no=1):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        meta = Path(d.name) / "meta"
+        rel = "动漫/2026年-夏季番/测试作品 (2026)"
+        work = meta / rel
+        season_dir = work / ("Season %02d" % season_no)
+        season_dir.mkdir(parents=True)
+        for ep in episodes:
+            (season_dir / ("Test - S%02dE%02d.nfo" % (season_no, ep["ep"]))).write_text(
+                "<episodedetails/>", encoding="utf-8")
+        catalog = {"works": [{
+            "id": "w1", "title": "测试作品", "path": rel, "tmdb": "900",
+            "seasons": [{"season": season_no, "episodes": episodes}],
+        }]}
+        (meta / "catalog.json.gz").write_bytes(
+            gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+        return meta, catalog
+
+    def _collect(self, meta, detail, seasons, key="k"):
+        return B.collect(
+            meta, key,
+            detail_fn=lambda tid: detail,
+            season_fn=lambda tid, sn: seasons[sn],
+            workers=1)
+
+    def test_matches_correct_tmdb_season_by_air_dates(self):
+        meta, _ = self._build([
+            {"ep": 1, "aired": "2026-07-04", "plot": ""},
+            {"ep": 2, "aired": "2026-07-11", "plot": ""},
+            {"ep": 3, "aired": "2026-07-18", "plot": ""},
+        ])
+        detail = {"seasons": [
+            {"season_number": 1, "air_date": "2021-01-10", "episode_count": 23},
+            {"season_number": 2, "air_date": "2023-07-02", "episode_count": 24},
+            {"season_number": 3, "air_date": "2026-07-03", "episode_count": 3},
+        ]}
+        seasons = {
+            1: {"episodes": [{"episode_number": 1, "air_date": "2021-01-10", "overview": "第一季内容"}]},
+            2: {"episodes": [{"episode_number": 1, "air_date": "2026-07-04", "overview": "第二季内容"}]},
+            3: {"episodes": [
+                {"episode_number": 1, "air_date": "2026-07-04", "overview": "第三季第一集简介"},
+                {"episode_number": 2, "air_date": "2026-07-11", "overview": "第三季第二集简介"},
+                {"episode_number": 3, "air_date": "2026-07-18", "overview": "第三季第三集简介"},
+            ]},
+        }
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual(res["count"], 3)
+        self.assertEqual([it["tmdb_season"] for it in res["items"]], [3, 3, 3])
+        self.assertEqual([it["plot"] for it in res["items"]],
+                         ["第三季第一集简介", "第三季第二集简介", "第三季第三集简介"])
+        self.assertTrue(res["items"][0]["nfo"].endswith("Test - S01E01.nfo"))
+
+    def test_skips_non_chinese_and_placeholder_overviews(self):
+        meta, _ = self._build([
+            {"ep": 1, "aired": "2026-07-04", "plot": ""},
+            {"ep": 2, "aired": "2026-07-11", "plot": ""},
+            {"ep": 3, "aired": "2026-07-18", "plot": ""},
+            {"ep": 4, "aired": "2026-07-25", "plot": ""},
+        ])
+        detail = {"seasons": [{"season_number": 1, "air_date": "2026-07-03", "episode_count": 4}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2026-07-04", "overview": "中文简介正常"},
+            {"episode_number": 2, "air_date": "2026-07-11", "overview": "Japanese の あらすじ"},
+            {"episode_number": 3, "air_date": "2026-07-18", "overview": "English overview only"},
+            {"episode_number": 4, "air_date": "2026-07-25",
+             "overview": "暂无简介，请添加内容帮助我们完善数据库"},
+        ]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual([it["episode"] for it in res["items"]], [1])
+
+    def test_same_date_batch_maps_by_episode_number(self):
+        meta, _ = self._build([
+            {"ep": 1, "aired": "2026-10-20", "plot": ""},
+            {"ep": 2, "aired": "2026-10-20", "plot": ""},
+            {"ep": 3, "aired": "2026-10-20", "plot": ""},
+        ])
+        detail = {"seasons": [{"season_number": 1, "air_date": "2026-10-20", "episode_count": 3}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2026-10-20", "overview": "同日第一集"},
+            {"episode_number": 2, "air_date": "2026-10-20", "overview": "同日第二集"},
+            {"episode_number": 3, "air_date": "2026-10-20", "overview": "同日第三集"},
+        ]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual([it["plot"] for it in res["items"]], ["同日第一集", "同日第二集", "同日第三集"])
+
+    def test_missing_aired_episode_falls_back_to_episode_number(self):
+        meta, _ = self._build([
+            {"ep": 1, "aired": "2026-07-04", "plot": "已有简介"},
+            {"ep": 2, "aired": "", "plot": ""},
+        ])
+        detail = {"seasons": [{"season_number": 1, "air_date": "2026-07-03", "episode_count": 2}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2026-07-04", "overview": "第一集简介"},
+            {"episode_number": 2, "air_date": "2026-07-11", "overview": "第二集简介"},
+        ]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual([(it["episode"], it["plot"]) for it in res["items"]], [(2, "第二集简介")])
+
+    def test_skips_season_without_air_date_evidence(self):
+        meta, _ = self._build([
+            {"ep": 1, "aired": "2026-07-04", "plot": ""},
+        ])
+        detail = {"seasons": [{"season_number": 1, "air_date": "2020-01-01", "episode_count": 1}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2020-01-01", "overview": "无关日期简介"},
+        ]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual(res["count"], 0)
+
+    def test_apply_writes_only_empty_plot_and_provenance_is_idempotent(self):
+        meta, catalog = self._build([
+            {"ep": 1, "aired": "2026-07-04", "plot": "已有简介"},
+            {"ep": 2, "aired": "2026-07-11", "plot": ""},
+        ])
+        items = [
+            {"work": "测试作品", "work_path": "动漫/2026年-夏季番/测试作品 (2026)",
+             "tmdb": "900", "tmdb_season": 1, "season": 1, "episode": 1, "plot": "不应覆盖"},
+            {"work": "测试作品", "work_path": "动漫/2026年-夏季番/测试作品 (2026)",
+             "tmdb": "900", "tmdb_season": 1, "season": 1, "episode": 2, "plot": "补上的第二集简介"},
+        ]
+        stats = B.apply_all(meta, items, catalog)
+        self.assertEqual(stats["updated_fields"], 1)
+        saved = json.loads(gzip.decompress((meta / "catalog.json.gz").read_bytes()))
+        eps = saved["works"][0]["seasons"][0]["episodes"]
+        self.assertEqual(eps[0]["plot"], "已有简介")
+        self.assertEqual(eps[1]["plot"], "补上的第二集简介")
+        prov = meta / "provenance" / "tmdb_episode_plots.json"
+        self.assertEqual(B.merge_provenance(prov, items), 2)
+        self.assertEqual(B.merge_provenance(prov, items), 0)
+        rows = json.loads(prov.read_text(encoding="utf-8"))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["tmdb"], 900)
+
+    def test_detail_404_ignored_other_errors_reported(self):
+        meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "plot": ""}])
+
+        def not_found(tid):
+            raise RuntimeError("TMDB HTTP 404")
+
+        res = B.collect(meta, "k", detail_fn=not_found,
+                        season_fn=lambda tid, sn: {}, workers=1)
+        self.assertEqual(res["count"], 0)
+        self.assertEqual(res["errors"], [])
+
+        def boom(tid):
+            raise RuntimeError("TMDB request failed: TimeoutError")
+
+        res = B.collect(meta, "k", detail_fn=boom,
+                        season_fn=lambda tid, sn: {}, workers=1)
+        self.assertEqual(len(res["errors"]), 1)
+
+
+class PlotTextRulesTest(unittest.TestCase):
+    def test_acceptable_plot_rules(self):
+        self.assertTrue(B.acceptable_plot("七神之力引来了神域至高者的忌惮。"))
+        self.assertFalse(B.acceptable_plot("   "))
+        self.assertFalse(B.acceptable_plot("abc"))
+        self.assertFalse(B.acceptable_plot("日文のあらすじです"))
+        self.assertFalse(B.acceptable_plot("暂无简介，请添加内容帮助我们完善数据库"))
+
+
+if __name__ == "__main__":
+    unittest.main()

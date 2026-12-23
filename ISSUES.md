@@ -225,3 +225,14 @@
 - 单测：新增 `tests/test_backfill_aired_media_index.py` 4 项（tmdb/bangumi 两条候选来源与多季/年份不符跳过、歧义候选跳过、apply 只补空缺且幂等、候选集数/年份/缺日期校验收紧）；主仓 **561** 通过（skipped 2），`builtin_meta/automation` **117** 通过。
 - 提交：`builtin_meta` `77e189909`（catalog + 224 NFO）；主仓本轮工具/单测/本记录随本轮 commit。
 - 剩余（本轮只读核实）：分集 `aired` 仍缺 **3,824** 集；分集剧照缺 4,845 集、分集简介缺 9,019 集；cast 1,439 / 1,927 部、fanart 1,174 / 1,927 部、catalog 有 tmdb 1,350 / 1,927 部（与上轮一致，未变）。
+
+## 2026-12-24 第二十一轮：TMDB 分集中文简介补齐 130 集（21 部）
+
+- 开工核实：主仓 `ad422ba`、`builtin_meta` `77e189909`；主仓单测 **561** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交。另有其它进程未跟踪的 `tools/repair_cloud_layout.py`，未触碰。
+- 缺口：分集简介缺 **9,019 集 / 663 部**；其中 336 部 / 4,944 集已有 `tmdb` id。此前评判「TMDB 分集无 overview」只按少量作品抽样，本轮实测并非整体为空：`斩神之凡尘神域 第二季`、`云深不知梦 特别篇` 等作品 TMDB 有整季中文 overview，可补。
+- 新增 `tools/backfill_episode_plots_tmdb.py`（默认 dry-run）：复用 `backfill_episode_thumbs_tmdb` 的 `candidate_seasons` / `choose_tmdb_season`（按 `aired` ↔ TMDB `air_date` 匹配选季，分季拆播自动落到正确季，无日期佐证整季跳过）；逐集映射同日期唯一→该集，同日期多集且集数相等→按集号；只接受**中文**简介（含汉字且无假名）、≥4 字、非 `cleanup_placeholder_plots.is_placeholder` 占位文案；`--apply` 只填为空 `catalog.plot` 并写 `provenance/tmdb_episode_plots.json`（按 path/season/episode 去重）。分集 NFO 交 `tools/sync_episode_nfo_plots.py --apply` 同步。
+- 实测：dry-run 扫描 336 部 → 待补 **130 集 / 21 部**（请求错误 0）；`--apply` 写入 130 条 `plot`，`provenance/tmdb_episode_plots.json` +130。逐字段回读 diff：仅 130 集的 `plot`（位于 `seasons` 内）变化，其它字段与顶层键 0 变化。
+- NFO：`tools/sync_episode_nfo_plots.py --meta-root builtin_meta --apply` 写入 130 条 `<plot>`（130 个 NFO，+144 / -45 行，其中 45 条为替换自闭合 `<plot />`），回读 NFO 均含中文 `<plot>`；复跑 dry-run 待同步 0。
+- 覆盖：分集简介缺 9,019 → **8,889 / 25,753**；其余缺口未变（`aired` 缺 3,824、`thumb` 缺 4,845、cast 1,439、fanart 1,174、catalog 有 tmdb 1,350）。
+- 剩余结构（本轮 dry-run 统计）：336 部带 tmdb 的缺简介作品中，**256 部**已匹配季但 TMDB 该季无中文 overview（如 斩神之凡尘神域 第二季 TMDB S2 15 集 overview 全空；同 id 的 S1 有 overview 但属上一季，不能套用）、**41 部** tmdb id 404（电影/无 TV 条目）、18 部无可按播出日期匹配的 TMDB 季，21 部本轮已补；无 tmdb 的 4,075 集暂无来源。
+- 单测：新增 `tests/test_backfill_episode_plots_tmdb.py` 8 项（按日期选季、跳过非中文/占位、同日期按集号、缺 aired 且集数相等回退集号、无日期佐证跳过、apply 只填空且 provenance 幂等、404 忽略/其它错误上报、文本规则）；主仓 **569** 通过（skipped 2），`builtin_meta/automation` 117 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件 key 泄漏扫描 0 命中。
