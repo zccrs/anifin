@@ -128,6 +128,58 @@ def select_source(items, preferred="", expected_eps=None):
     return _engine().choose_series_source(items, preferred, expected_eps=expected_eps)
 
 
+def cleanup_invalid_video_entries(cfg, work, season=None, episode=None):
+    """删除目标目录中无副作用的假视频：空目录、0 字节文件（仅限视频文件名）。"""
+    removed = []
+    import os as _os
+    import v115 as _v115
+    import videolayout as _VL
+    for target in (cfg.get("video_target"), cfg.get("video_fallback_target")):
+        if not isinstance(target, dict) or not target or not target.get("mount_id"):
+            continue
+        if (target.get("type") or video_store.mount_type(cfg, target["mount_id"])) != "115":
+            continue
+        cookie = video_store.cookies(cfg, target["mount_id"])
+        cid = str(target.get("cid") or "")
+        if not cookie or not cid:
+            continue
+        rel = _os.path.dirname(_VL.target_path({"video_dir": "/virtual"}, work, season or 1, episode or 1))
+        parts = _os.path.relpath(rel, "/virtual").split(_os.sep)
+        ok = True
+        for part in parts:
+            ch = next((x for x in _v115.list_dir(cookie, cid) if x.get("n") == part and not x.get("fid")), None)
+            if not ch:
+                ok = False; break
+            cid = str(ch.get("cid") or "")
+        if not ok or not cid:
+            continue
+        try:
+            client = _v115.client(cookie)
+        except Exception:
+            continue
+        for x in _v115.list_dir(cookie, cid):
+            name = str(x.get("n") or "")
+            if not name.lower().endswith(tuple(_VL.VIDEO_EXTS)):
+                continue
+            is_dir = not x.get("fid")
+            zero = (not is_dir) and int(x.get("s") or x.get("size") or 0) == 0
+            if is_dir:
+                try:
+                    zero = zero or not _v115.list_dir(cookie, str(x.get("cid") or ""))
+                except Exception:
+                    zero = False
+            if not zero:
+                continue
+            fid = str(x.get("cid") if is_dir else x.get("fid"))
+            try:
+                r = client.fs_delete({"fid": fid})
+                if isinstance(r, dict) and r.get("state"):
+                    removed.append({"name": name, "id": fid, "kind": "dir" if is_dir else "zero"})
+            except Exception:
+                pass
+    return removed
+
+
 def check_existing_video(cfg, work, season, ep):
     """预检目标存储是否已有本集视频；返回 (exists, 可补写 .strm 的 115 文件信息)。"""
     if not video_store.has_video(cfg, work, season, ep):
@@ -646,6 +698,10 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True):
     work = library.catalog_entry(wid) or library.get(meta_dir, wid)
     if not work:
         return {"ok": False, "error": "找不到作品"}
+    try:
+        cleanup_invalid_video_entries(cfg, work, season, episode)
+    except Exception:
+        pass
     try:
         import placeholder as _PH
         _real_url = _PH._find_real_url(cfg, work, season, episode, movie=(work.get("library") == "电影"))
