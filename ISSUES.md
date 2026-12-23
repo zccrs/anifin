@@ -269,3 +269,16 @@
 - 回读覆盖：分集简介缺 8,784 集 / 642 部、分集剧照缺 4,716 集 / 407 部、分集 `aired` 缺 3,340 集 / 309 部；cast 1,439 / 1,927、fanart 1,174 / 1,927、`.sources.json` 13,693 / 25,753 集（53.2%）。
 - 同轮只读 dry-run：`backfill_cast_tmdb` 0 部（缺 cast 且带 tmdb 116 部 TMDB 无演员）；`backfill_fanart_tmdb` 0 部（无 backdrop 35、标题不一致 209）；`backfill_aired_tmdb` 0 集（59 部扫描）。
 - 提交：`builtin_meta` `8f3712aba`（catalog + 105 NFO + 129 thumb + 2 provenance），已推送；主仓本记录/待办随本轮 commit。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件扫描 0 命中。
+
+## 2026-12-24 第二十五轮：bangumi-tmdb 逐集映射补 TMDB 分集剧照 162 集 + 中文简介 16 集
+
+- 开工核实：主仓 `ada2aed`、`builtin_meta` `8f3712aba`；主仓单测 581 通过（skipped 2），`builtin_meta/automation` 117 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交；未跟踪 `tools/repair_cloud_layout.py` 属并行任务，未动。
+- 缺口：分集剧照缺 4,716 集 / 407 部、分集简介缺 8,784 集 / 642 部、分集 `aired` 缺 3,340 集 / 309 部、cast 1,439 / 1,927、fanart 1,174 / 1,927、catalog 有 tmdb 1,350 / 1,927。
+- 新数据源：本地 `/home/abc/.hermes/workspace/datasets/bangumi-tmdb/data/<subject>.json`（open-ani/bangumi-tmdb，Archive 2026-12-15）含 Bangumi 章节 sort → TMDB `(tmdbId, season, episode)` 规则（`rules[].{bangumiType, start, end, episodeStart}`）。此前 `backfill_episode_thumbs_tmdb.py` 只能靠 `aired` ↔ `air_date` 完全相等选季，缺 `aired` 或首播日差 1 天的作品整季被跳过。
+- 新增 `tools/backfill_episode_thumbs_bangumi.py`（默认 dry-run）：只用 `bangumiType == 0` 规则，catalog 集号落在 `[start, end]` 时映射 `episodeStart + (ep - start)`；**对齐校验**要求映射与 TMDB 季至少有 1 集双方都有日期，且全部重叠集日期差 ≤1 天（实测多数是首播日口径差 1 天；季号错位会差 8+ 天），有一集超 1 天整部跳过；只补空缺 `thumb`（`still_path`）与空缺 `plot`（zh-CN overview 须含汉字、无假名、≥4 字、非占位文案）；写 `provenance/tmdb_episode_thumbs.json` / `tmdb_episode_plots.json` 并带 `mapping: bangumi-tmdb`。
+- 实测 dry-run：扫描 311 部，待补 162 张剧照（25 部）+ 16 集简介（3 部）；跳过 无映射 22、无本编规则 13、无日期对齐 20、日期冲突 8、请求错误 0。`--apply`（Pillow venv 执行，workers 8）写入 162 张 `<分集 NFO 主干>-thumb.webp`（首跑被 180s 前台超时打断留下 45 张，续跑复用 45 + 新写 117），全部 RIFF/WEBP、宽 1280；`catalog.thumb` +162、`plot` +16，与改前备份逐字段 diff **仅 178 个叶子（thumb 162 / plot 16）**、其它字段与顶层键 0 变化；`tmdb_episode_thumbs.json` 215 → 377 条、`tmdb_episode_plots.json` 235 → 251 条。
+- NFO：`tools/sync_episode_nfo_plots.py --meta-root builtin_meta --apply` 同步 16 条 `<plot>`（3 部作品 16 个 NFO，年份可疑跳过仍 1,915），复跑 dry-run 待同步 0；再跑 bangumi 剧照工具 dry-run 为 0。
+- 覆盖：分集剧照缺 4,716 → **4,554 / 25,753（382 部）**；分集简介缺 8,784 → **8,768 集（640 部）**；`aired` 3,340 / 309、cast 1,439、fanart 1,174、tmdb 1,350 未变。
+- 单测：新增 `tests/test_backfill_episode_thumbs_bangumi.py` 8 项（规则集号/集偏移/范围、1 天漂移接受与周级冲突拒绝、无日期重叠跳过、只补空缺且非中文/假名简介被过滤、冲突整部跳过、无映射/非本编规则跳过、apply 写 catalog 与 provenance 且幂等）；主仓 **589** 通过（skipped 2），`builtin_meta/automation` 117 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件（181 个）与新增代码/测试 key 泄漏扫描 0 命中。执行需 Pillow：用 `/home/abc/.hermes/workspace/daily_stock_analysis/.venv/bin/python`。
+- 提交：`builtin_meta` `4d8606297`（181 文件：catalog + 162 webp + 16 NFO + 2 provenance；远端并发提交 `dba2d5218` 为视频来源/danmaku 刷新，已 rebase 在其上，未强推）；主仓本轮工具/单测/本记录见本轮 commit。
+- 剩余：分集 `aired` 缺 3,340 集 / 309 部（其中仅 16 部 / 81 集有 Bangumi subject；本轮 bangumi-tmdb 映射对这些集实测可补 aired **0**（TMDB 该季无 air_date 或集在规则区间外），抽验 `/v0/episodes` 两部（444634、349317）total=12 而 catalog 13 集、缺的正是第 13 集，Bangumi 侧也无该集；desc 抽样多为空，不能补简介）；分集剧照缺 4,554 集、简介缺 8,768 集；cast 缺 488 部、fanart 缺 753 部、无 tmdb 577 部；`.sources.json` 由 15 分钟补齐进程持续推进。
