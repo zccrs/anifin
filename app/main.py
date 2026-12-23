@@ -1053,7 +1053,7 @@ class H(BaseHTTPRequestHandler):
                                 _hk = (int(_h.get("season") or 1), int(_h.get("ep") or 0))
                             except (TypeError, ValueError):
                                 continue
-                            if _h.get("ep") is None or _hk in _dl_src_map:
+                            if _h.get("ep") is None:
                                 continue
                             _hname = str(_h.get("name") or _h.get("title") or "")
                             _hgrp = ""
@@ -1063,7 +1063,9 @@ class H(BaseHTTPRequestHandler):
                                 pass
                             _hsite = str(_h.get("source") or "")
                             _lab = " · ".join(x for x in (_hsite, _hgrp) if x) or _hname[:80]
-                            _dl_src_map[_hk] = _lab
+                            _lst = _dl_src_map.setdefault(_hk, [])
+                            if not any(x.get("label") == _lab for x in _lst):
+                                _lst.append({"label": _lab, "title": _hname, "group": _hgrp})
                     except Exception:
                         _dl_src_map = {}
                     for s in w.get("seasons") or []:
@@ -1091,8 +1093,41 @@ class H(BaseHTTPRequestHandler):
                                 _dkey = (int(sn or 1), int(target.get("ep") or 0))
                             except (TypeError, ValueError):
                                 _dkey = None
-                            if _dkey and _dkey in _dl_src_map:
-                                target["download_source_label"] = _dl_src_map[_dkey]
+                            _hists = (_dl_src_map.get(_dkey) or []) if _dkey else []
+                            if info:
+                                _vids = [dict(v) for v in (info.get("videos") or [])]
+                                if not _vids:
+                                    _vids = [{"name": info.get("name") or "", "size": info.get("size") or 0,
+                                              "path": info.get("path") or ""}]
+                                _used = set()
+
+                                def _norm_src(x):
+                                    return _re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(x or "").lower())
+                                for _v in _vids:
+                                    _tag = ""
+                                    _m = _re.match(r"^S\d{1,2}E\d{1,4}(?:\s*[-–—]\s*(.+?))?(?:\.[^.]+)$",
+                                                   str(_v.get("name") or ""), _re.I)
+                                    if _m:
+                                        _tag = str(_m.group(1) or "").strip()
+                                    _best, _best_sc = None, 0
+                                    if _tag and _hists:
+                                        for _c in _hists:
+                                            _tt = _norm_src(_c.get("title") or "")
+                                            _sc = sum(1 for _tok in _re.split(r"\s+", _tag)
+                                                      if _norm_src(_tok) and _norm_src(_tok) in _tt)
+                                            if _sc > _best_sc:
+                                                _best, _best_sc = _c, _sc
+                                    if not _best and _hists:
+                                        _best = next((_c for _c in _hists if _c.get("label") not in _used), None)
+                                        if _best is None:
+                                            _best = _hists[0]
+                                    _v["source_label"] = (_best or {}).get("label") or ""
+                                    if _v["source_label"]:
+                                        _used.add(_v["source_label"])
+                                target["videos"] = _vids
+                                target["download_source_label"] = _vids[0].get("source_label") or ""
+                                if len(_vids) > 1:
+                                    target["video_path"] = _vids[0].get("path") or target.get("video_path") or ""
                             episodes[i] = target
                     # 默认来源按整季字幕组覆盖率选：零散单集高清不能抢占整季完整字幕组
                     try:

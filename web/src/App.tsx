@@ -1670,7 +1670,15 @@ export default function App() {
                   try {
                     const r = await post('/api/follow/source_pref', { id: cur.id, season: dsn0, source, group })
                     showBanner(r.ok ? ('已设为默认下载来源：' + source + (group ? ' · ' + group : '')) : ('设置失败：' + (r.error || '')))
-                    if (r.ok) await loadFollow()
+                    if (r.ok) {
+                      await loadFollow()
+                      setConfirmDlg({
+                        title: '已切换默认来源',
+                        desc: '默认来源已设为 ' + source + (group ? ' · ' + group : '') + '。是否根据新的来源重新下载该季度视频？',
+                        okLabel: '重新下载',
+                        run: async () => { await downloadSource(source, group) },
+                      })
+                    }
                   } catch (e) { showBanner('设置失败') }
                 }
                 return <CorrectionTarget label="视频来源" posClass="right-7 top-1" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source', label: '视频来源' }, communityMode: 'issue' })}>
@@ -1751,9 +1759,17 @@ export default function App() {
                                   </span>
                                 )}
                               </span>
-                              {open && e.video_path && (
-                                <span title={'视频存放位置：' + e.video_path} className="break-all rounded-md bg-current/[0.06] px-1.5 py-1 text-[10px] leading-3 text-[color:var(--text-3)]">{e.video_path}</span>
-                              )}
+                              {open && (() => {
+                                const vids = (Array.isArray(e.videos) && e.videos.length)
+                                  ? e.videos
+                                  : (e.video_path ? [{ path: e.video_path, source_label: e.download_source_label || '' }] : [])
+                                return vids.map((v: Any, vi: number) => (
+                                  <span key={vi} title={'视频存放位置：' + String(v.path || '')} className="break-all rounded-md bg-current/[0.06] px-1.5 py-1 text-[10px] leading-3 text-[color:var(--text-3)]">
+                                    <span className="block">{v.path}</span>
+                                    {v.source_label && <span className="mt-0.5 block opacity-80">来源：{v.source_label}</span>}
+                                  </span>
+                                ))
+                              })()}
                             </span>
                             <span className="flex min-w-0 flex-1 flex-col gap-1">
                               <span className="flex items-start gap-1.5">
@@ -1769,10 +1785,7 @@ export default function App() {
                                   {segs.length > 0 && <span className="rounded-full bg-current/10 px-2 py-0.5">{segs.map((sg: Any) => (sg.type === 'Intro' ? 'OP ' : sg.type === 'Outro' ? 'ED ' : sg.type + ' ') + fmt(sg.start) + '-' + fmt(sg.end)).join(' · ')}</span>}
                                 </span>
                               )}
-                              {open && e.video_path && e.download_source_label && <span className="flex flex-col gap-1 text-xs">
-                                <span className="font-semibold">本集下载来源</span>
-                                <span className="break-words text-[color:var(--text-3)]">{e.download_source_label}</span>
-                              </span>}
+
                             </span>
                           </button>
                           {open && e.has_danmaku && <a className="mx-3 mb-2 inline-block text-xs text-[var(--accent)]"

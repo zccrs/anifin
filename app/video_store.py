@@ -872,8 +872,16 @@ def _add_existing_video(out, key, name, size, virtual):
         size = 0
     info = {"name": str(name), "size": size, "path": virtual}
     old = out.get(key)
-    if old is None or info["size"] >= int(old.get("size") or 0):
-        out[key] = info
+    if old is None:
+        out[key] = dict(info, videos=[dict(info)])
+        return
+    vids = [dict(v) for v in (old.get("videos") or [])]
+    if not vids:
+        vids = [{k: old.get(k) for k in ("name", "size", "path")}]
+    if not any(v.get("path") == virtual and v.get("name") == info["name"] for v in vids):
+        vids.append(dict(info))
+    vids.sort(key=lambda v: int(v.get("size") or 0), reverse=True)
+    out[key] = dict(vids[0], videos=vids)
 
 
 def _scan_115_existing_videos(cfg, target, work, out):
