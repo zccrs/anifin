@@ -77,3 +77,13 @@
 - 元数据提交：`fbb56e5bf`（113 个 cast.json + 502 张头像 + 说明文件）。当前 cast 覆盖 1,167 → **1,280 / 1,927 部**（真实路径去重）。
 - 同轮只读核实（未改数据）：TMDB 对分集补齐帮助很小 —— 217 部有 tmdb 且缺分集字段的作品最多只能补 44 集剧照、5 集中文简介、0 个播出日期；1,915 条年份可疑 `<aired>` 只涉及 6 部有 tmdb id 的作品，仅 39 集 TMDB 有 air_date。
 - 测试：主仓 421 通过（skipped 2），`builtin_meta/automation` 101 通过。工作区仍有其他进程（15 分钟视频来源补齐）写入的 482 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交。
+
+## 2026-12-23 第九轮：media-index 横幅补齐 fanart（785 部）
+
+- 开工核实：主仓 `bb7681f` 干净、`builtin_meta` `94d9dffd0`；主仓单测 421 通过（skipped 2），`builtin_meta/automation` 102 通过。
+- 缺口：`builtin_meta` 1,927 部作品中仅 7 部有 `fanart.jpg`；`/home/abc/.hermes/workspace/datasets/media-index/data`（含 21,071 条 id 映射与全部 AniList 条目 `images.banner`）可用。
+- 严格匹配口径：只处理单季作品；候选别名（romaji/english/native/bangumi name_cn/name/search_names，含去季号形式）规范化后与作品标题全等；候选 `season_year` == 作品 `year`；候选 `episodes` == 分季集数；多个候选同时命中视为歧义跳过；已有 `fanart.jpg` 不覆盖；下载内容必须为 JPEG 头。
+- 产出：`tools/backfill_fanart.py`（默认 dry-run，`--apply --limit N --workers N`），`tests/test_backfill_fanart.py` 9 项。实测匹配 785 部，分两批（40 + 745）下载写入 785 张 fanart.jpg，共 127,916,911 字节，失败 0；写入后全量校验 785 张均为有效 JPEG。
+- 提交：`builtin_meta` `1426b46e5`（仅 785 个 fanart.jpg）；主仓本轮工具/测试/文档与子模块指针见本轮提交。
+- 同轮只读核实（未改数据）：`tools/sync_episode_nfo_plots.py` 待同步 0、年份可疑跳过 1,915（early 1,821 / copy 12 / outlier 82）；`tools/scan_missing_works.py` stale_tmdb 11、dead_state 0、missing_dirs 0、online_missing 0；工作区有 15 分钟视频来源补齐进程写入的 525 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 测试：主仓 430 通过（skipped 2），`builtin_meta/automation` 102 通过。
