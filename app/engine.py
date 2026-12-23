@@ -1406,7 +1406,9 @@ def _task_dedupe_match(cfg, ih, url, wid, season, ep):
         if key_url and (t.get("source_url") or "").strip() == key_url:
             return t
     for h in reversed(cfg.get("history") or []):
-        if str(h.get("status") or "") not in ("searching", "queued", "downloading", "done"):
+        # 历史里的 queued/searching/downloading 只是旧尝试记录，任务不在 tasks 中就不代表还在下载；
+        # 不能让这些陈旧记录拦截用户重新发起下载。
+        if str(h.get("status") or "") != "done":
             continue
         if ih and h.get("hash") == ih:
             return h
