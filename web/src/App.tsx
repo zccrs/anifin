@@ -516,6 +516,7 @@ export default function App() {
   const [detailMenuOpen, setDetailMenuOpen] = useState(false)
   const [srcOpen, setSrcOpen] = useState(false)
   const [srcPlatform, setSrcPlatform] = useState('')
+  const [videoPopup, setVideoPopup] = useState<Any>(null)
 
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
@@ -1738,9 +1739,12 @@ export default function App() {
                       const fmt = (t: number) => Math.floor(t / 60) + ':' + String(Math.round(t % 60)).padStart(2, '0')
                       const open = epOpen === key
                       const thumbUrl = e.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + e.thumb)) : ''
+                      const epVideos = (Array.isArray(e.videos) && e.videos.length)
+                        ? e.videos
+                        : (e.video_path ? [{ path: e.video_path, name: e.video_name || '', size: e.video_size || 0, source_label: e.download_source_label || '' }] : [])
                       return (
                         <CorrectionTarget key={key} label={'S' + s.season + ' E' + e.ep}
-                          className="rounded-xl bg-current/[0.04]" placement="bottom"
+                          className="group/ep rounded-xl bg-current/[0.04]" placement="bottom"
                           onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep, label: '第' + s.season + '季第' + e.ep + '集' }, communityMode: 'issue' })}>
                         <div className="overflow-hidden rounded-xl">
                           <button className="flex w-full items-start gap-3 p-2 pr-12 text-left" onClick={() => setEpOpen(open ? '' : key)}>
@@ -1754,22 +1758,20 @@ export default function App() {
                                   <span className="absolute right-1 top-1 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + e.rating}</span>
                                 )}
                                 {e.video_path && (
-                                  <span title="已有视频" className="absolute bottom-1 left-1 z-20 inline-flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">
+                                  <span role="button" tabIndex={0} title="查看本集视频信息" aria-label="查看本集视频信息"
+                                    onClick={(ev: Any) => {
+                                      ev.stopPropagation()
+                                      if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(hover: none)').matches) {
+                                        setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos })
+                                      }
+                                    }}
+                                    onKeyDown={(ev: Any) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos }) } }}
+                                    className="absolute bottom-1 left-1 z-20 inline-flex cursor-pointer items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">
                                     <svg viewBox="0 0 24 24" className="size-2.5" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>视频
                                   </span>
                                 )}
                               </span>
-                              {open && (() => {
-                                const vids = (Array.isArray(e.videos) && e.videos.length)
-                                  ? e.videos
-                                  : (e.video_path ? [{ path: e.video_path, source_label: e.download_source_label || '' }] : [])
-                                return vids.map((v: Any, vi: number) => (
-                                  <span key={vi} title={'视频存放位置：' + String(v.path || '')} className="break-all rounded-md bg-current/[0.06] px-1.5 py-1 text-[10px] leading-3 text-[color:var(--text-3)]">
-                                    <span className="block">{v.path}</span>
-                                    {v.source_label && <span className="mt-0.5 block opacity-80">来源：{v.source_label}</span>}
-                                  </span>
-                                ))
-                              })()}
+
                             </span>
                             <span className="flex min-w-0 flex-1 flex-col gap-1">
                               <span className="flex items-start gap-1.5">
@@ -1792,6 +1794,23 @@ export default function App() {
                             href={'/api/work/danmaku?id=' + encodeURIComponent(cur.id) + '&season=' + s.season + '&episode=' + e.ep}
                             download>下载本集弹幕数据</a>}
                         </div>
+                        {epVideos.length > 0 && (
+                          <div className="pointer-events-none invisible absolute right-2 top-full z-30 mt-1 hidden w-[min(560px,70vw)] rounded-xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-left text-xs text-[color:var(--fg)] opacity-0 shadow-[0_12px_32px_rgba(0,0,0,.22)] transition-opacity duration-150 group-hover/ep:visible group-hover/ep:opacity-100 md:block">
+                            <div className="mb-1.5 font-semibold">S{String(s.season).padStart(2, '0')}E{String(e.ep).padStart(2, '0')} 视频信息</div>
+                            <table className="w-full border-collapse text-left text-[11px]">
+                              <thead><tr className="border-b border-current/10 text-[color:var(--text-3)]"><th className="py-1 pr-2 font-medium">来源</th><th className="py-1 pr-2 font-medium">视频文件</th><th className="py-1 font-medium">存放位置</th></tr></thead>
+                              <tbody>
+                                {epVideos.map((v: Any, vi: number) => (
+                                  <tr key={vi} className="border-b border-current/5 align-top last:border-b-0">
+                                    <td className="whitespace-nowrap py-1 pr-2">{v.source_label || '—'}</td>
+                                    <td className="break-all py-1 pr-2">{v.name || '—'}</td>
+                                    <td className="break-all py-1 text-[color:var(--text-3)]">{v.path || '—'}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
                         </CorrectionTarget>
                       )
                     })
@@ -2162,6 +2181,38 @@ export default function App() {
         </div>
       </div>
 
+      {videoPopup && (
+        <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/45 p-3" onClick={() => setVideoPopup(null)}>
+          <div role="dialog" aria-modal="true" aria-label="本集视频信息"
+            className="max-h-[85vh] w-full max-w-2xl overflow-auto rounded-2xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-4 text-[color:var(--fg)] shadow-[0_18px_48px_rgba(0,0,0,.28)]"
+            onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold">S{String(videoPopup.season || 1).padStart(2, '0')}E{String(videoPopup.ep || 0).padStart(2, '0')} 视频信息</h2>
+              <button type="button" className="rounded-xl border border-current/20 px-3 py-1.5 text-xs" onClick={() => setVideoPopup(null)}>关闭</button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-current/10 text-[color:var(--text-3)]">
+                    <th className="py-1.5 pr-3 font-medium">来源</th>
+                    <th className="py-1.5 pr-3 font-medium">视频文件</th>
+                    <th className="py-1.5 font-medium">存放位置</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(videoPopup.videos || []).map((v: Any, i: number) => (
+                    <tr key={i} className="border-b border-current/5 align-top last:border-b-0">
+                      <td className="whitespace-nowrap py-1.5 pr-3">{v.source_label || '—'}</td>
+                      <td className="break-all py-1.5 pr-3">{v.name || '—'}</td>
+                      <td className="break-all py-1.5 text-[color:var(--text-3)]">{v.path || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
       {communityWork && (communityWork.communityMode === 'pr'
         ? <ContributionDialog work={communityWork} onClose={() => setCommunityWork(null)} onConnect={() => {
             setCommunityWork(null); goPage('settings'); scrollToSetting('set-community')
