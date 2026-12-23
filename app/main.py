@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, jfproxy, meta_auto, meta_git, backfill_history
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, download_manager, jfproxy, meta_auto, meta_git, backfill_history
 import quark_offline
 import meta_layout as ML
 import video_store
@@ -2533,7 +2533,7 @@ class H(BaseHTTPRequestHandler):
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
                 def _run_season():
                     try:
-                        engine.run_and_save(log=log, force=True, only_work=wid, only_season=season)
+                        download_manager.run_engine(log=log, force=True, only_work=wid, only_season=season)
                     except Exception as exc:          # noqa: BLE001
                         log(f"下载本季触发引擎失败：{str(exc)[:120]}")
                 threading.Thread(target=_run_season, daemon=True).start()
@@ -2915,13 +2915,13 @@ class H(BaseHTTPRequestHandler):
                     season = int(body.get("season") or 1)
                 except (TypeError, ValueError):
                     season = 1
-                r = engine.download_source_season(
+                r = download_manager.download_source_season(
                     cfg, wid, season=season,
                     source=str(body.get("source") or ""), group=str(body.get("group") or ""), log=log)
                 if r.get("ok"):
                     def _bg():
                         try:
-                            engine.run_and_save(log=log, force=True, only_work=wid, only_season=season)
+                            download_manager.run_engine(log=log, force=True, only_work=wid, only_season=season)
                         except Exception as exc:
                             log(f"来源下载触发引擎失败：{str(exc)[:120]}")
                     threading.Thread(target=_bg, daemon=True).start()
@@ -2934,12 +2934,12 @@ class H(BaseHTTPRequestHandler):
                     episode = int(body.get("ep") or 1)
                 except (TypeError, ValueError):
                     return self._send(400, {"ok": False, "error": "无效的集号"})
-                r = engine.enqueue_trial_episode(cfg, wid, season=season, episode=episode,
-                                                 log=log, trial=False)
+                r = download_manager.enqueue_trial_episode(cfg, wid, season=season, episode=episode,
+                                                           log=log, trial=False)
                 if r.get("ok"):
                     def _bg_ep():
                         try:
-                            engine.run_and_save(log=log, force=True, only_work=wid, only_season=season)
+                            download_manager.run_engine(log=log, force=True, only_work=wid, only_season=season)
                         except Exception as exc:
                             log(f"单集下载触发引擎失败：{str(exc)[:120]}")
                     threading.Thread(target=_bg_ep, daemon=True).start()
@@ -2969,7 +2969,7 @@ class H(BaseHTTPRequestHandler):
                 exist = 0
                 errors = []
                 for ep in sorted(set(eps)):
-                    r = engine.enqueue_trial_episode(cfg, wid, season=season, episode=ep, log=log, trial=False)
+                    r = download_manager.enqueue_trial_episode(cfg, wid, season=season, episode=ep, log=log, trial=False)
                     if r.get("ok") and r.get("already"):
                         exist += 1
                     elif r.get("ok"):
@@ -2979,7 +2979,7 @@ class H(BaseHTTPRequestHandler):
                 if queued:
                     def _bg_s():
                         try:
-                            engine.run_and_save(log=log, force=True, only_work=wid, only_season=season)
+                            download_manager.run_engine(log=log, force=True, only_work=wid, only_season=season)
                         except Exception as exc:
                             log(f"补全本季视频触发引擎失败：{str(exc)[:120]}")
                     threading.Thread(target=_bg_s, daemon=True).start()
