@@ -17,7 +17,7 @@
 
 - 数据补齐：分集剧照、分集简介、作品级简介、fanart（按用户口径不强行补无来源的冷门/国产作品）
 - 视频来源覆盖：继续通过 Mikan / DMHY / ACG.RIP / Nyaa 等公开来源补 `.sources.json`
-- 配音演员 cast 覆盖：按 curated 映射批量补全已跑完（映射内 1,180 部中 898 部有 cast.json；剩余 282 部 Bangumi 角色数据为空，均在 7 天重试窗口内）；后续只能靠 `tools/enrich_cast.py` 的搜索匹配或补映射
+- 配音演员 cast 覆盖：1,550 / 1,927 部有 cast.json（含合并远端 CI 同步的 cast）；剩余主要靠 `tools/enrich_cast.py` 搜索匹配或补 Bangumi 映射
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：规则已细化为 `early`/`copy`/`outlier` 三类（`tools/sync_episode_nfo_plots.py`），本轮写入 26 集；仍有 1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，其中 `early` 多为整季抄了本系列更早一季的日期（如凡人修仙传 第五季），需先修 catalog 源数据，详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
@@ -30,3 +30,12 @@
 - 分集剧照缺失：4,918 集；分集 NFO 缺 `<aired>`：4,048 集（其中 1,941 集为年份可疑跳过）
 - 分集 NFO `<aired>`：本轮再补 26 集（3 部作品）→ NFO 带 `<aired>` 19,777 集；catalog 有日期而 NFO 仍缺 1,915 集（全部为可疑日期跳过）；catalog 本身无日期（无源）4,048 集
 - 单测：主仓 408 项通过（skipped 2），`builtin_meta/automation` 99 项通过
+- 视频来源 `.sources.json`：18,616 个文件（共 25,798 集）；弹幕 `.danmaku.json`：144 集；fanart：7 部
+
+## 2026-12-23 第四轮：builtin_meta 远端分叉合并（已推送）
+
+- 合并前：本地 ahead 18 / behind 2（远端 2 个 github-actions「data: sync Bangumi metadata」提交，含 206 个新增 cast.json / cast/*.webp / *.danmaku.json / *.sources.json 与 catalog 增量）。
+- 冲突 71 个（60 个 add/add `.sources.json`、7 个 add/add `cast.json`、3 个 automation 状态、`catalog.json.gz`）。
+- 解决口径：`.sources.json` 按 (source, release_title, infohash/magnet/torrent_url) 并集、本地顺序优先；`cast.json` 按 (name, role) 并集、头像取非空一侧；automation 状态按 key 并集、同 key 取 `last_attempt` 更新者；catalog 保留本地（占位简介清理/剧照）并补入 CI 新增 4 部作品与 48 集。
+- 合并结果：`builtin_meta` 1,927 部 / 25,798 集；已推送 `3f82d940c..8e531e98d`（远端 SHA 已核对一致）。
+
