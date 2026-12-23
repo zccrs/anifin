@@ -2379,7 +2379,7 @@ export default function App() {
                     {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : null}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-semibold">{w.title}</span>
+                    <span className="block line-clamp-2 text-[15px] font-semibold leading-snug">{w.title}</span>
                     <span className="block truncate text-xs text-[color:var(--text-3)]">
                       {[w.year, shortQuarter(quarterOf(w)), (parseInt(w.episodes, 10) || 0) > 0 ? w.episodes + ' 集' : '', parseFloat(w.rating) > 0 ? '★ ' + w.rating : ''].filter(Boolean).join(' · ')}
                     </span>
