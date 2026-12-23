@@ -1347,7 +1347,7 @@ export default function App() {
                         const itemCls = 'block w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-current/[0.06]'
                         return <>
                           {!isFollowed && <button className={itemCls + ' font-semibold text-[var(--accent)]'} onClick={act(() => openChannel(cur))}>开始追番</button>}
-                          {isFollowed && missingAll && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有视频</button>}
+                          {cur.library !== '电影' && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有季度的视频</button>}
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work' }, communityMode: 'issue' }))}>纠错</button>
