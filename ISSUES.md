@@ -13,7 +13,7 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第二十八轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第二十九轮核实）
 
 - 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,418 集 / 613 部；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
@@ -324,3 +324,13 @@
 - 单测：新增 `tests/test_backfill_rating_bangumi.py` 15 项（标题规范化/包含/token/LCS/错绑拒绝、评分合法性、票数门槛、已有评分不覆盖、标题不符计数、请求错误跳过、apply 写 catalog+NFO+provenance、已有 NFO 评分不覆盖、缺 `<rating>` 标签时插入 `</plot>` 后、缺 NFO 不致命、幂等）；主仓 **624** 通过（skipped 2），`builtin_meta/automation` 117 通过。
 - 提交：`builtin_meta` 本轮数据提交（catalog + 20 NFO + provenance/bangumi_ratings.json）；主仓本轮工具/单测/本记录随本轮 commit。
 - 同轮只读：`tools/translate_untranslated.py --root builtin_meta` dry-run 仍有 15 个 `untranslated` 字段待补翻（赛博朋克：边缘行者 2 的 10 集英文简介 + E03 名、世界最强的魔女 S01E12 name/plot、Pupstruction Season 3 title），本轮未执行。
+
+## 2026-12-24 第二十九轮：补翻 catalog 全部 15 条 untranslated 标记文本（残留 STAFF 名单清理）
+
+- 开工核实：主仓 `5bd6338`（另有并行任务未跟踪的 `tools/repair_cloud_layout.py`，未触碰）、`builtin_meta` `86802fa8e`（rebase 到 CI `8f10eb0e0` 之上）；主仓单测 **624** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的 33 个未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`（rebase 期间备份并于完成后原样恢复），本轮未提交、未改动。
+- 缺口：`tools/translate_untranslated.py --root builtin_meta` dry-run 报 15 个 `untranslated` 标记字段（上轮遗留）：`赛博朋克：边缘行者 2` 10 集英文简介 + E03 名 `0+2=1` + 作品简介标记、`世界最强的魔女，就此开始` S01E12 name/plot（日文）、`Pupstruction Season 3` title。
+- 代码改动（`tools/translate_untranslated.py`）：① 新增 `strip_staff_block()` —— 正文末尾若出现独立一行 `STAFF`（TMDB 英文简介附带的制作名单，E09 515 字、E10 663 字）先裁掉再翻译，避免把制作名单翻进简介；② `split_source()` 对不含任何 Unicode 字母的文本（如分集名 `0+2=1`）直接判 `ready` 原样保留并清除标记，不再永久滞留待译。`tests/test_translate_untranslated.py` 新增 2 项（STAFF 名单裁切、符号型标题免译），该文件 9 项通过。
+- 实测执行：`translate_untranslated.py --root builtin_meta --apply` 写入 **15 个字段 / 14 个文件**（catalog + 13 个 NFO），`pending=0`、`remaining_marked=0`，备份 `translate-untranslated-backup-20261224-074544`（含 manifest）。改前/改后 catalog 逐字段 diff 仅 **26 个叶子**（13 个值变化 + 13 处 `untranslated` 标记移除；其中作品 plot 原已是中文译文，只清标记），其它字段与顶层键 0 变化；13 个 NFO XML 全部可解析、无 `STAFF` 残留。`translation_cache.json` 1,927 → 1,941 条。复跑 `translate_untranslated.py` 输出 `no untranslated markers`、`sync_episode_nfo_plots.py` dry-run 待同步 0。
+- 覆盖/复核：catalog `untranslated` 标记 15 → **0**；其它缺口本轮复测未变：分集 `aired` 缺 3,295 集 / 277 部、分集简介缺 8,418 集 / 613 部、分集剧照缺 4,554 集 / 382 部、整部 `rating` 1,754 / 1,927、cast 1,439 / 1,927、fanart 1,174 / 1,927、catalog 有 tmdb 1,350 / 1,927、`.sources.json` 13,694 个（真实路径去重）。
+- 同轮只读核实：剩余 173 部无 `rating` 里仅 20 部能在 media-index 查到 AniList 条目，且这 20 个条目 `score_anilist` 全为空 → AniList 评分无可补；cast/fanart/剧照/简介/aired 其他来源此前已穷尽，本轮无新增可补来源。
+- 提交：`builtin_meta` `86802fa8e`（catalog + translation_cache + 13 NFO，已推送）；主仓本轮代码/单测/本记录随本轮 commit。

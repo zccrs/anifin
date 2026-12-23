@@ -26,6 +26,20 @@ class SplitSourceTest(unittest.TestCase):
         self.assertEqual(r["kind"], "ready")
         self.assertEqual(r["value"], zh)
 
+    def test_staff_block_dropped_before_translation(self):
+        text = ("A desperate call drags Weak back into danger.\r\n\r\nSTAFF\r\n"
+                "STORY LEAD: BARTOSZ SZTYBOR\r\nSCRIPT BY: MASAHIKO OTSUKA")
+        r = T.split_source(text)
+        self.assertEqual(r["kind"], "translate")
+        self.assertEqual(r["src"], "A desperate call drags Weak back into danger.")
+        self.assertNotIn("STAFF", r["src"])
+        self.assertNotIn("BARTOSZ", r["src"])
+
+    def test_symbolic_name_needs_no_translation(self):
+        r = T.split_source("0+2=1")
+        self.assertEqual(r["kind"], "ready")
+        self.assertEqual(r["value"], "0+2=1")
+
     def test_truncated_chinese_prefix_is_replaced_by_translation(self):
         text = "34岁，没工作又足不出户的男人，终于在某个雨天被赶出家门…一度\r\r\r[简介原文]\r\n34歳・無職の男は家を追い出された。"
         r = T.split_source(text)

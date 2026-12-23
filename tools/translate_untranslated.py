@@ -65,15 +65,27 @@ def _is_credit_line(line: str) -> bool:
     return (len(line) < 20 and (bool(re.match(r"^[^\s：:]{1,8}[：:]", line)) or len(line) <= 8))
 
 
+def strip_staff_block(text: str) -> str:
+    """丢弃正文末尾的制作人员名单块（以独立一行 `STAFF` 开头）。"""
+    lines = text.split("\n")
+    for i, line in enumerate(lines):
+        if line.strip().upper() == "STAFF":
+            return "\n".join(lines[:i]).strip()
+    return text
+
+
 def split_source(text) -> dict:
     """判断一段文本怎么变成中文。
 
     kind="ready": value 已是中文（或原文前带完整中文译文段，直接丢弃原文重复段）
     kind="translate": src 需要翻译，suffix 为原中文短行（如制作人员名单）
     """
-    t = normalize(text)
+    t = strip_staff_block(normalize(text))
     if not t:
         return {"kind": "ready", "value": ""}
+    if not re.search(r"[^\W\d_]", t):
+        # 纯数字/符号（如分集标题 "0+2=1"）无需翻译，原样保留并清标记
+        return {"kind": "ready", "value": t}
     if is_chinese(t):
         return {"kind": "ready", "value": t}
     lines = t.split("\n")
