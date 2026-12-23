@@ -2926,6 +2926,24 @@ class H(BaseHTTPRequestHandler):
                             log(f"来源下载触发引擎失败：{str(exc)[:120]}")
                     threading.Thread(target=_bg, daemon=True).start()
                 return self._send(200, r)
+            if path == "/api/work/download_episode":
+                cfg = C.load()
+                wid = str(body.get("id") or "")
+                try:
+                    season = int(body.get("season") or 1)
+                    episode = int(body.get("ep") or 1)
+                except (TypeError, ValueError):
+                    return self._send(400, {"ok": False, "error": "无效的集号"})
+                r = engine.enqueue_trial_episode(cfg, wid, season=season, episode=episode,
+                                                 log=log, trial=False)
+                if r.get("ok"):
+                    def _bg_ep():
+                        try:
+                            engine.run_and_save(log=log, force=True, only_work=wid, only_season=season)
+                        except Exception as exc:
+                            log(f"单集下载触发引擎失败：{str(exc)[:120]}")
+                    threading.Thread(target=_bg_ep, daemon=True).start()
+                return self._send(200, r)
             if path == "/api/meta/refresh_work":
                 wid = str(body.get("id") or "")
                 cfg = C.load()

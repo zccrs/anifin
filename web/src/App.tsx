@@ -2422,7 +2422,15 @@ export default function App() {
                 </thead>
                 <tbody>
                   {(!videoPopup.videos || !videoPopup.videos.length) && (
-                    <tr><td colSpan={2} className="py-4 text-center text-[color:var(--text-3)]">该集暂无已下载的视频</td></tr>
+                    <tr><td colSpan={2} className="py-4 text-center text-[color:var(--text-3)]">
+                      <div>该集暂无已下载的视频</div>
+                      <button type="button" className="mt-2 rounded-full bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white"
+                        onClick={async () => {
+                          const r = await post('/api/work/download_episode', { id: cur && cur.id, season: videoPopup.season, ep: videoPopup.ep })
+                          showBanner(r.ok ? (r.already ? '该集已有视频' : '已开始下载本期视频') : ('下载失败：' + (r.error || '请求失败')))
+                          if (r.ok) setVideoPopup(null)
+                        }}>下载本期视频</button>
+                    </td></tr>
                   )}
                   {(videoPopup.videos || []).map((v: Any, i: number) => (
                     <tr key={i} className="border-b border-current/5 align-top last:border-b-0">
