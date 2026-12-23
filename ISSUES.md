@@ -30,7 +30,7 @@
 - 分集剧照缺失：4,918 集；分集 NFO 缺 `<aired>`：4,048 集（其中 1,941 集为年份可疑跳过）
 - 分集 NFO `<aired>`：本轮再补 26 集（3 部作品）→ NFO 带 `<aired>` 19,777 集；catalog 有日期而 NFO 仍缺 1,915 集（全部为可疑日期跳过）；catalog 本身无日期（无源）4,048 集
 - 单测：主仓 408 项通过（skipped 2），`builtin_meta/automation` 99 项通过
-- 视频来源 `.sources.json`：18,616 个文件（共 25,798 集）；弹幕 `.danmaku.json`：144 集；fanart：7 部
+- 视频来源 `.sources.json`：12,476 个文件（共 25,798 集，48.4%；按去重后的真实路径统计，旧数 18,616 含 701 个跨季软链的重复计数）；弹幕 `.danmaku.json`：72 集；fanart：7 部；poster：1,919 个
 
 ## 2026-12-23 第四轮：builtin_meta 远端分叉合并（已推送）
 
@@ -39,3 +39,9 @@
 - 解决口径：`.sources.json` 按 (source, release_title, infohash/magnet/torrent_url) 并集、本地顺序优先；`cast.json` 按 (name, role) 并集、头像取非空一侧；automation 状态按 key 并集、同 key 取 `last_attempt` 更新者；catalog 保留本地（占位简介清理/剧照）并补入 CI 新增 4 部作品与 48 集。
 - 合并结果：`builtin_meta` 1,927 部 / 25,798 集；已推送 `3f82d940c..8e531e98d`（远端 SHA 已核对一致）。
 
+## 2026-12-23 第五轮：Bangumi 映射候选口径修正
+
+- 复跑 `tools/validate_bangumi_mapping.py --root builtin_meta`：候选 143 → 接受 6，但 6 个 subject 全部已被兄弟作品占用（如「两不疑 第二季 下部」的 358689 已归「两不疑 第二季」），`apply()` 实际写入 0 条 —— 属「接受但写不进」的幽灵结果。
+- 修正：`candidates()` 改为跳过 state / tvshow.nfo 里已被占用的 subject（新增 `_claimed()`），并补单测 `test_candidates_skip_subject_claimed_by_sibling_work`；修完复跑「候选 126，接受 0，跳过 126」。
+- 结论：当前启发式（季号唯一 + 年份 ±1 + 标题相似 + 集数不矛盾）已无可用新映射；`builtin_meta/.bgm-cache/` 加入 .gitignore。
+- 本轮只读核实：`backfill_episode_thumbs.py` 本地候选 0（缺的 4,948 集本地无素材，TMDB 无 key 不可取）；`sync_episode_nfo_plots.py` 待同步 0、年份可疑跳过 1,915；配音演员缺头像 464 条中仅 5 条能用同名演员头像补齐（未做）；`tmdb_ids.json` 有 37 条指向已删除作品。
