@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 核实）
+## 当前仍需推进的实际事项（2026-12-24 第二十六轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,675 集 / 330 部（其中 524 集有 tmdb、3,151 集无 tmdb）；分集简介缺 8,889 集 / 646 部；分集剧照缺 4,845 集 / 415 部；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
+- 数据补齐缺口：分集 `aired` 缺 3,310 集 / 308 部（其中带 tmdb 的 29 部 / 493 集已无可用匹配，3,279 集无 tmdb）；分集简介缺 8,768 集 / 640 部；分集剧照缺 4,554 集 / 382 部；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
@@ -282,3 +282,14 @@
 - 单测：新增 `tests/test_backfill_episode_thumbs_bangumi.py` 8 项（规则集号/集偏移/范围、1 天漂移接受与周级冲突拒绝、无日期重叠跳过、只补空缺且非中文/假名简介被过滤、冲突整部跳过、无映射/非本编规则跳过、apply 写 catalog 与 provenance 且幂等）；主仓 **589** 通过（skipped 2），`builtin_meta/automation` 117 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件（181 个）与新增代码/测试 key 泄漏扫描 0 命中。执行需 Pillow：用 `/home/abc/.hermes/workspace/daily_stock_analysis/.venv/bin/python`。
 - 提交：`builtin_meta` `4d8606297`（181 文件：catalog + 162 webp + 16 NFO + 2 provenance；远端并发提交 `dba2d5218` 为视频来源/danmaku 刷新，已 rebase 在其上，未强推）；主仓本轮工具/单测/本记录见本轮 commit。
 - 剩余：分集 `aired` 缺 3,340 集 / 309 部（其中仅 16 部 / 81 集有 Bangumi subject；本轮 bangumi-tmdb 映射对这些集实测可补 aired **0**（TMDB 该季无 air_date 或集在规则区间外），抽验 `/v0/episodes` 两部（444634、349317）total=12 而 catalog 13 集、缺的正是第 13 集，Bangumi 侧也无该集；desc 抽样多为空，不能补简介）；分集剧照缺 4,554 集、简介缺 8,768 集；cast 缺 488 部、fanart 缺 753 部、无 tmdb 577 部；`.sources.json` 由 15 分钟补齐进程持续推进。
+
+## 2026-12-24 第二十六轮：TMDB Movie 回退补单集作品 aired（30 集）
+
+- 开工核实：主仓 `b615ce7`（工作区另有并行任务未跟踪的 `tools/repair_cloud_layout.py`，未触碰）、`builtin_meta` `4d8606297`；主仓单测 **589** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口：catalog 25,753 集中 3,340 集缺 `aired`（309 部）；`tools/backfill_aired_tmdb.py` 只查 TMDB `/tv/{id}`，实测其中 30 部单集作品（剧场版/单集 OVA）`/tv/{id}` 全 404 而 `/movie/{id}` 有 `release_date`。复核 30 部全部标题/年份与 catalog 一致（如「遮天剧场版 背棺战王腾」2026-04-04、「七大罪 怨嗟的爱丁堡 前篇」2022-12-20、「漂流家园」2022-09-09）。
+- 代码改动：`tools/backfill_aired_tmdb.py` 新增 `fetch_movie()` 与 `collect(..., movie_fn=...)` 的 Movie 回退 —— 仅当 TV 详情 404、作品**全库恰好单季单集**、`release_date` 为合法 `YYYY-MM-DD`、年份与作品相差 ≤1、标题（`title`/`original_title`，`title_matches` 同步支持）通过时才写入；provenance 行记 `tmdb_type: "movie"`、`tmdb_season: null`；`--apply` 仍只填空 `aired` 且幂等。`tests/test_backfill_aired_tmdb.py` 新增 5 项（Movie 回退命中、标题/年份/非法日期拒绝与 ±1 接受、多集作品不调用 movie_fn、正常 TV 命中不走回退、Movie 404 忽略与传输错误上报）。
+- 实测 dry-run（`--config /home/abc/.hermes/state/anifin_credentials.json --workers 6`）：扫描 59 部带 tmdb 的缺 aired 作品 → 待补 **30 集 / 30 部**、请求错误 0（其余 29 部为多集作品 TMDB 季/年/集数口径不符或无可用季，`season_none` 类拒绝）。`--apply` 写入 30 条 `aired`；逐字段回读 diff（改前备份在 scratch）仅 **30 个 `aired` 叶子**变化、其它字段与顶层键 0 变化；`provenance/tmdb_episode_aired.json` 149 → **179 条**（movie 30 条）。
+- NFO：`tools/sync_episode_nfo_plots.py --meta-root builtin_meta --apply` 写入 30 个分集 NFO 的 `<aired>`（30 文件各 +1 行 / -0 行），逐个复查均含对应日期；复跑 dry-run 待同步 0，年份可疑跳过仍 1,915。NFO 带 `<aired>` 20,498 → **20,528**。
+- 覆盖：分集 `aired` 缺 3,340 → **3,310 / 25,753（308 部）**；其它缺口未变：分集简介缺 8,768 集 / 640 部、分集剧照缺 4,554 集 / 382 部、cast 1,439 / 1,927、fanart 1,174 / 1,927、catalog 有 tmdb 1,350 / 1,927、`.sources.json` 13,694 个文件（由 15 分钟补齐进程持续推进，本轮未统计未干预）。
+- 单测：主仓 **594** 通过（skipped 2，含本轮新增 5 项），`builtin_meta/automation` **117** 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件（35 个）key 泄漏扫描 0 命中。
+- 剩余：分集 aired 缺 3,310 集 / 308 部（带 tmdb 的 29 部只剩「季/年/集数口径不符」无安全匹配，其余 279 部无 tmdb/无 Bangumi subject）；分集简介缺 8,768 集、分集剧照缺 4,554 集；cast 缺 488 部、fanart 缺 753 部、无 tmdb 577 部。

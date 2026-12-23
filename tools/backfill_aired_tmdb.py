@@ -5,6 +5,9 @@
 - 先按标题校验 TMDB 条目（规范化全等 / 去季号基名全等 / 包含（双方≥4 字）/
   相似度 ≥0.85），避免把重名剧（如「狗」↔「天狗的厨房」、「死神 第二季」↔
   「决斗大师 LOST」）的日期写进来；
+- TV 条目 404 时对**单季单集**作品回退 TMDB Movie：``/movie/{id}`` 的
+  ``release_date``（合法 YYYY-MM-DD、年份与作品相差 ≤1、标题校验通过）作为该集
+  ``aired``，provenance 记 ``tmdb_type=movie``（剧场版/单集 OVA 常见只有 Movie 条目）；
 - 候选 TMDB 季须同时满足：特别篇（季号 0）只在 catalog 季号为 0 时采用、
   集数完全相等、该季首播年份（season ``air_date``）等于作品年份；候选不唯一
   直接跳过；
@@ -28,13 +31,14 @@ import difflib
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backfill_cast_tmdb import tmdb_api_key  # noqa: E402
 from backfill_episode_thumbs import load_catalog, save_catalog  # noqa: E402
 from backfill_episode_thumbs_tmdb import (  # noqa: E402
-    fetch_detail, fetch_season,
+    BASE_URL, _get_json, fetch_detail, fetch_season,
 )
 
 AIR_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -72,7 +76,7 @@ def title_matches(title, detail) -> bool:
     if not mine:
         return False
     theirs = set()
-    for key in ("name", "original_name"):
+    for key in ("name", "original_name", "title", "original_title"):
         theirs |= _title_forms((detail or {}).get(key))
     for a in mine:
         for b in theirs:
@@ -84,6 +88,12 @@ def title_matches(title, detail) -> bool:
                     difflib.SequenceMatcher(None, a, b).ratio() >= 0.85:
                 return True
     return False
+
+
+def fetch_movie(tmdb_id, key, get_json=_get_json):
+    url = "%s/movie/%s?api_key=%s&language=zh-CN" % (
+        BASE_URL, urllib.parse.quote(str(tmdb_id), safe=""), key)
+    return get_json(url)
 
 
 def catalog_season_episodes(season):
@@ -177,12 +187,15 @@ def map_missing_aired(cat_eps, tmdb_dates) -> dict:
 
 
 def collect(root, key, catalog=None, limit=0, workers=4,
-            detail_fn=None, season_fn=None):
+            detail_fn=None, season_fn=None, movie_fn=None):
     """扫描 catalog，返回可补分集 aired 的条目（不写盘）。"""
     root = Path(root)
     catalog = catalog if catalog is not None else load_catalog(root)
+    default_detail = detail_fn is None
     detail_fn = detail_fn or (lambda tid: fetch_detail(tid, key))
     season_fn = season_fn or (lambda tid, sn: fetch_season(tid, sn, key))
+    if movie_fn is None and default_detail:
+        movie_fn = lambda tid: fetch_movie(tid, key)  # noqa: E731
 
     works = []
     for work in catalog.get("works") or []:
@@ -206,13 +219,50 @@ def collect(root, key, catalog=None, limit=0, workers=4,
     if limit and len(works) > limit:
         works = works[:limit]
 
+    def movie_fallback(work, rel, tmdb, seasons):
+        """TV 404 时的单集作品 Movie 回退（release_date 作为该集 aired）。"""
+        if movie_fn is None:
+            return None, []
+        total_eps = sum(len(s.get("episodes") or [])
+                        for s in work.get("seasons") or [])
+        if total_eps != 1 or len(seasons) != 1 or len(seasons[0][1]) != 1:
+            return None, []
+        try:
+            movie = movie_fn(tmdb)
+        except RuntimeError as exc:
+            if "404" in str(exc):
+                return None, []
+            return None, [{"work": work.get("title"), "error": str(exc)}]
+        rel_date = str((movie or {}).get("release_date") or "").strip()[:10]
+        if not AIR_DATE_RE.match(rel_date):
+            return None, []
+        wy = str(work.get("year") or "").strip()
+        if wy.isdigit() and abs(int(rel_date[:4]) - int(wy)) > 1:
+            return None, []
+        if not title_matches(work.get("title"), movie):
+            return None, []
+        sn, cat_eps = seasons[0]
+        ep_no, aired, missing = cat_eps[0]
+        if not missing or aired:
+            return None, []
+        return [{
+            "work": work.get("title"),
+            "work_path": rel,
+            "tmdb": tmdb,
+            "tmdb_type": "movie",
+            "tmdb_season": None,
+            "season": sn,
+            "episode": ep_no,
+            "aired": rel_date,
+        }], []
+
     def process(item):
         work, rel, tmdb, seasons = item
         try:
             detail = detail_fn(tmdb)
         except RuntimeError as exc:
             if "404" in str(exc):
-                return None, []
+                return movie_fallback(work, rel, tmdb, seasons)
             return None, [{"work": work.get("title"), "error": str(exc)}]
         if not title_matches(work.get("title"), detail):
             return None, []
@@ -308,14 +358,17 @@ def merge_provenance(path, items):
         if key in seen:
             continue
         seen.add(key)
-        rows.append({
+        row = {
             "path": item.get("work_path"),
             "tmdb": int(item["tmdb"]) if str(item.get("tmdb", "")).isdigit() else item.get("tmdb"),
             "season": item.get("season"),
             "episode": item.get("episode"),
             "tmdb_season": item.get("tmdb_season"),
             "aired": item.get("aired"),
-        })
+        }
+        if item.get("tmdb_type"):
+            row["tmdb_type"] = item.get("tmdb_type")
+        rows.append(row)
         added += 1
     if added:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -350,8 +403,10 @@ def main(argv=None) -> int:
             len(items), res["works"], len(res["errors"]),
             "" if args.apply else "，dry-run 未写入"))
         for it in items[:20]:
-            print("  - %s S%02dE%02d tmdb S%02d -> %s" % (
-                it["work"], it["season"], it["episode"], it["tmdb_season"],
+            season_label = ("S%02d" % it["tmdb_season"]
+                            if it.get("tmdb_season") is not None else "movie")
+            print("  - %s S%02dE%02d tmdb %s -> %s" % (
+                it["work"], it["season"], it["episode"], season_label,
                 it["aired"]))
         for err in res["errors"][:5]:
             print("  ! %s: %s" % (err.get("work"), err.get("error")))

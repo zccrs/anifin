@@ -30,11 +30,12 @@ class TmdbAiredTest(unittest.TestCase):
             gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
         return meta, catalog
 
-    def _collect(self, meta, detail, seasons, key="k"):
+    def _collect(self, meta, detail, seasons, key="k", movie_fn=None):
         return B.collect(
             meta, key,
-            detail_fn=lambda tid: detail,
+            detail_fn=(detail if callable(detail) else (lambda tid: detail)),
             season_fn=lambda tid, sn: seasons[sn],
+            movie_fn=movie_fn,
             workers=1)
 
     # ---- 标题校验 -------------------------------------------------------
@@ -148,6 +149,83 @@ class TmdbAiredTest(unittest.TestCase):
 
         res = B.collect(meta, "k", detail_fn=boom,
                         season_fn=lambda tid, sn: {}, workers=1)
+        self.assertEqual(len(res["errors"]), 1)
+
+    # ---- Movie 回退（TV 404 时的单集作品） -------------------------------
+    def _tv_404(self, tid):
+        raise RuntimeError("TMDB HTTP 404")
+
+    def test_movie_fallback_fills_single_episode_release_date(self):
+        meta, _ = self._build([{"ep": 1, "aired": ""}], title="测试剧场版", year=2026)
+        movie = {"title": "测试剧场版", "release_date": "2026-09-01"}
+        res = self._collect(meta, self._tv_404, {}, movie_fn=lambda tid: movie)
+        self.assertEqual(res["count"], 1)
+        it = res["items"][0]
+        self.assertEqual((it["episode"], it["aired"]), (1, "2026-09-01"))
+        self.assertEqual(it["tmdb_type"], "movie")
+        self.assertIsNone(it["tmdb_season"])
+        self.assertEqual(res["errors"], [])
+
+    def test_movie_fallback_rejects_title_year_and_bad_date(self):
+        meta, _ = self._build([{"ep": 1, "aired": ""}], title="测试剧场版", year=2026)
+        for movie in (
+            {"title": "完全不同的电影", "release_date": "2026-09-01"},
+            {"title": "测试剧场版", "release_date": "2020-09-01"},
+            {"title": "测试剧场版", "release_date": ""},
+            {"title": "测试剧场版", "release_date": "2026/09/01"},
+        ):
+            res = self._collect(meta, self._tv_404, {},
+                                movie_fn=lambda tid, m=movie: m)
+            self.assertEqual(res["count"], 0, movie)
+        # 同年 ±1 内接受
+        res = self._collect(meta, self._tv_404, {},
+                            movie_fn=lambda tid: {"title": "测试剧场版",
+                                                 "release_date": "2025-12-31"})
+        self.assertEqual(res["count"], 1)
+
+    def test_movie_fallback_skips_multi_episode_work(self):
+        meta, _ = self._build([
+            {"ep": 1, "aired": ""},
+            {"ep": 2, "aired": ""},
+        ], title="测试作品", year=2026)
+        called = []
+
+        def movie_fn(tid):
+            called.append(tid)
+            return {"title": "测试作品", "release_date": "2026-09-01"}
+
+        res = self._collect(meta, self._tv_404, {}, movie_fn=movie_fn)
+        self.assertEqual(res["count"], 0)
+        self.assertEqual(called, [])
+
+    def test_valid_tv_detail_does_not_use_movie_fallback(self):
+        meta, _ = self._build([{"ep": 1, "aired": ""}], title="测试作品", year=2026)
+        detail = {"name": "测试作品", "seasons": [
+            {"season_number": 1, "episode_count": 1, "air_date": "2026-01-01"}]}
+        seasons = {1: {"episodes": [{"episode_number": 1, "air_date": "2026-01-01"}]}}
+
+        def movie_fn(tid):
+            raise AssertionError("movie fallback should not be called")
+
+        res = self._collect(meta, detail, seasons, movie_fn=movie_fn)
+        self.assertEqual(res["count"], 1)
+        self.assertEqual(res["items"][0]["aired"], "2026-01-01")
+
+    def test_movie_fallback_404_ignored_and_error_reported(self):
+        meta, _ = self._build([{"ep": 1, "aired": ""}], title="测试剧场版", year=2026)
+
+        def m404(tid):
+            raise RuntimeError("TMDB HTTP 404")
+
+        res = self._collect(meta, self._tv_404, {}, movie_fn=m404)
+        self.assertEqual(res["count"], 0)
+        self.assertEqual(res["errors"], [])
+
+        def boom(tid):
+            raise RuntimeError("TMDB request failed: TimeoutError")
+
+        res = self._collect(meta, self._tv_404, {}, movie_fn=boom)
+        self.assertEqual(res["count"], 0)
         self.assertEqual(len(res["errors"]), 1)
 
     # ---- 写回与 provenance -----------------------------------------------
