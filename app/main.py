@@ -1066,6 +1066,40 @@ class H(BaseHTTPRequestHandler):
                                 target["video_name"] = info.get("name") or ""
                                 target["video_size"] = info.get("size") or 0
                             episodes[i] = target
+                    # 默认来源按整季字幕组覆盖率选：零散单集高清不能抢占整季完整字幕组
+                    try:
+                        for _s in (w.get("seasons") or []):
+                            _sn = int(_s.get("season") or 1)
+                            _eps = _s.get("episodes") or _s.get("eps") or []
+                            _items = []
+                            for _e in _eps:
+                                if not isinstance(_e, dict):
+                                    continue
+                                for _src in (_e.get("sources") or []):
+                                    if isinstance(_src, dict):
+                                        _it = dict(_src)
+                                        _it["ep"] = _e.get("ep")
+                                        _it["season"] = _sn
+                                        _items.append(_it)
+                            if not _items:
+                                continue
+                            try:
+                                _expected = engine._season_expected_eps(w, _sn)
+                            except Exception:
+                                _expected = {int(x.get("ep")) for x in _eps if isinstance(x, dict) and x.get("ep")}
+                            _chosen, _info = engine.choose_series_source(_items, expected_eps=_expected)
+                            if _chosen:
+                                _s["default_source_group"] = _chosen
+                                for _e in _eps:
+                                    if not isinstance(_e, dict):
+                                        continue
+                                    _srcs = _e.get("sources") or []
+                                    _idx = next((_i for _i, _x in enumerate(_srcs)
+                                                 if isinstance(_x, dict) and engine._item_group(_x) == _chosen), None)
+                                    if _idx is not None:
+                                        _e["default_index"] = _idx
+                    except Exception:
+                        pass
                 except (OSError, ValueError, TypeError):
                     pass
                 # 中文简介覆盖表（离线翻译结果 data/plot_zh.json.gz）

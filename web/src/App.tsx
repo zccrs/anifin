@@ -1631,10 +1631,14 @@ export default function App() {
                   const m = t.match(/^[\[【]([^\]】]+)[\]】]/)
                   if (m) currentGroup = m[1]
                 }
+                let usingDefault = false
+                const defGroup = String((so0 && (so0 as Any).default_source_group) || '')
+                if (!currentGroup && defGroup) { currentGroup = defGroup; usingDefault = true }
                 const currentRow = currentGroup ? rows.find((r: any) => r.group === currentGroup) : null
-                const currentLabel = currentRow ? (currentRow.source + (currentRow.group ? ' · ' + currentRow.group : ''))
-                  : (currentGroup ? ('当前来源：' + currentGroup)
-                    : (rows.length ? ('未下载 · 可下载 ' + rows.length + ' 个来源') : '暂无来源记录'))
+                const currentLabel = currentRow
+                  ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : ''))
+                  : (currentGroup ? ((usingDefault ? '默认来源：' : '当前来源：') + currentGroup)
+                    : (rows.length ? ('可下载 ' + rows.length + ' 个来源') : '暂无来源记录'))
                 const vp = ((eps0.find((e: Any) => e && e.video_path) || {}) as Any).video_path || ''
                 const vdir = vp ? String(vp).replace(/\/[^\/]+$/, '') : ''
                 const downloadSource = async (source: string, group: string) => {
@@ -1659,7 +1663,7 @@ export default function App() {
                           <span className="min-w-0 flex-1 truncate">
                             {row.source}{row.group ? ' · ' + row.group : ''}
                             <span className="ml-1 opacity-60">{row.count} 个候选</span>
-                            {active && <span className="ml-2 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] text-white">当前来源</span>}
+                            {active && <span className="ml-2 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] text-white">{usingDefault ? '默认来源' : '当前来源'}</span>}
                           </span>
                           <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
                         </div>
@@ -1690,18 +1694,23 @@ export default function App() {
                           onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep }, communityMode: 'issue' })}>
                         <div className="overflow-hidden rounded-xl">
                           <button className="flex w-full items-start gap-3 p-2 pr-12 text-left" onClick={() => setEpOpen(open ? '' : key)}>
-                            <span className="relative block aspect-video w-[112px] shrink-0 overflow-hidden rounded-lg bg-black/10">
-                              {thumbUrl ? (
-                                <img src={thumbUrl} alt="" loading="lazy" className="relative z-10 size-full object-cover" onError={(ev: Any) => { ev.currentTarget.style.display = 'none' }} />
-                              ) : null}
-                              <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-[color:var(--text-3)]">{'E' + String(e.ep).padStart(2, '0')}</span>
-                              {parseFloat(e.rating) > 0 && (
-                                <span className="absolute right-1 top-1 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + e.rating}</span>
-                              )}
-                              {e.video_path && (
-                                <span title="已有视频" className="absolute bottom-1 left-1 z-20 inline-flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">
-                                  <svg viewBox="0 0 24 24" className="size-2.5" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>视频
-                                </span>
+                            <span className="flex w-[112px] shrink-0 flex-col gap-1">
+                              <span className="relative block aspect-video w-full overflow-hidden rounded-lg bg-black/10">
+                                {thumbUrl ? (
+                                  <img src={thumbUrl} alt="" loading="lazy" className="relative z-10 size-full object-cover" onError={(ev: Any) => { ev.currentTarget.style.display = 'none' }} />
+                                ) : null}
+                                <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-[color:var(--text-3)]">{'E' + String(e.ep).padStart(2, '0')}</span>
+                                {parseFloat(e.rating) > 0 && (
+                                  <span className="absolute right-1 top-1 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + e.rating}</span>
+                                )}
+                                {e.video_path && (
+                                  <span title="已有视频" className="absolute bottom-1 left-1 z-20 inline-flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">
+                                    <svg viewBox="0 0 24 24" className="size-2.5" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>视频
+                                  </span>
+                                )}
+                              </span>
+                              {open && e.video_path && (
+                                <span title={'视频存放位置：' + e.video_path} className="break-all rounded-md bg-current/[0.06] px-1.5 py-1 text-[10px] leading-3 text-[color:var(--text-3)]">{e.video_path}</span>
                               )}
                             </span>
                             <span className="flex min-w-0 flex-1 flex-col gap-1">
@@ -1711,7 +1720,7 @@ export default function App() {
                                 <span className="min-w-0 flex-1 whitespace-normal break-words text-[15px] font-semibold leading-snug">{cleanEpisodeName(e.name, detailTitle)}</span>
                               </span>
                               <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
-                              {open && e.video_path && <span className="break-all rounded-lg bg-current/[0.06] px-2 py-1 text-[11px] leading-4 text-[color:var(--text-2)]"><span className="font-semibold">视频存放位置：</span>{e.video_path}</span>}
+
                               {(e.aired || segs.length > 0) && (
                                 <span className="flex flex-wrap items-center gap-1.5 text-[10px] text-[color:var(--text-3)]">
                                   {e.aired && <span>{e.aired}</span>}
