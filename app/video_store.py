@@ -1029,6 +1029,57 @@ def _scan_local_existing_videos(cfg, target, work, out):
             _add_existing_video(out, (sn, parsed[1]), name, size, vpath)
 
 
+def _scan_strm_existing_videos(cfg, work, out):
+    """从已下载集的 .strm 读取真实播放来源，不实时访问网盘。"""
+    import glob
+    import meta_layout as ML
+    import placeholder as PH
+    import urllib.parse as UP
+    roots = []
+    for r in (getattr(ML, "USER_LAYER_ROOT", ""), getattr(ML, "META_ROOT", ""),
+              cfg.get("meta_dir") or ""):
+        if not r:
+            continue
+        cand = os.path.join(str(r), str(work.get("path") or ""))
+        if os.path.isdir(cand) and cand not in roots:
+            roots.append(cand)
+    if not roots:
+        return
+    target = cfg.get("video_target") or cfg.get("video_fallback_target") or {}
+    base = _existing_video_virtual_base(cfg, target) if isinstance(target, dict) else ""
+    movie = layout._category(work) == "电影"
+    title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
+    for root in roots:
+        for fp in glob.glob(os.path.join(root, "Season *", "*.strm")) if not movie else glob.glob(os.path.join(root, "*.strm")):
+            try:
+                text = open(fp, encoding="utf-8").read(4096).strip()
+            except OSError:
+                continue
+            if not text or PH.is_placeholder_url(text):
+                continue
+            parts = UP.urlsplit(text)
+            segs = [UP.unquote(x) for x in parts.path.split("/") if x]
+            if len(segs) < 4 or segs[0] != "v" or segs[1] not in ("115", "quark"):
+                continue
+            name = segs[-1]
+            if os.path.splitext(name)[1].lower() not in layout.VIDEO_EXTS:
+                name = os.path.splitext(os.path.basename(fp))[0] + ".mkv"
+            if movie:
+                sn, ep = 1, 1
+            else:
+                sdm = re.fullmatch(r"Season\s+(\d+)", os.path.basename(os.path.dirname(fp)), re.I)
+                sn = int(sdm.group(1)) if sdm else 1
+                try:
+                    ep = int(PH.episode_from_name(os.path.basename(fp), sn) or 0)
+                except Exception:
+                    ep = 0
+                if not ep:
+                    continue
+            rel = "/".join([layout._category(work), title_dir] + ([] if movie else [f"Season {sn:02d}"]) + [name])
+            vpath = (base.rstrip("/") + "/" + rel) if base else "/" + rel
+            _add_existing_video(out, (sn, ep), name, 0, vpath)
+
+
 def existing_video_map(cfg, work):
     """Return {(season, ep): {path, name, size}} for videos in configured targets.
 
@@ -1040,6 +1091,12 @@ def existing_video_map(cfg, work):
     out = {}
     if not isinstance(work, dict):
         return out
+    try:
+        _scan_strm_existing_videos(cfg, work, out)
+        if out:
+            return out
+    except Exception:  # noqa: BLE001
+        out = {}
     for target in (cfg.get("video_target"), cfg.get("video_fallback_target")):
         if not isinstance(target, dict) or not target:
             continue
