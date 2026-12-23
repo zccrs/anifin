@@ -92,6 +92,19 @@ class ValidateBangumiMappingTest(unittest.TestCase):
         reverse = V.load_index(self.root)
         self.assertEqual(V.candidates(self.root, V.load_catalog(self.root), reverse, {}), [])
 
+    def test_candidates_skip_subject_claimed_by_sibling_work(self):
+        # 兄弟条目（同名下半季）已经占用了该 subject，apply() 只能跳过，
+        # 候选里不该再出现这种「接受但写不进去」的幽灵结果。
+        works = [
+            _work("w1", "两不疑 第二季", "2022", tmdb="1001", episodes=12),
+            _work("w2", "两不疑 第二季 下部", "2023", tmdb="1001", episodes=12),
+        ]
+        index = {"500": {"targets": [{"type": "tv", "id": 1001, "season": 1}]}}
+        self.write(works, index, state={"500": {"work_id": "w1"}})
+        reverse = V.load_index(self.root)
+        catalog = V.load_catalog(self.root)
+        self.assertEqual(V.candidates(self.root, catalog, reverse, {}), [])
+
     def test_apply_skips_occupied_subject_and_writes_new(self):
         works = [_work("w1", "某番", "2026"), _work("w2", "另一番", "2026")]
         index = {}

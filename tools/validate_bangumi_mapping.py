@@ -99,9 +99,15 @@ def work_tmdb(work: dict, tmdb_ids: dict) -> str:
     return tmdb if tmdb.isdigit() else ""
 
 
-def curated_ids(root: Path, catalog: dict) -> set:
-    """已有 curated 映射的作品（state 或 tvshow.nfo 里的 bangumiid）。"""
+def _claimed(root: Path, catalog: dict):
+    """(已映射的作品 id 集合, 已被占用的 subject id 集合)。
+
+    subject 既可能被 state 里的 curated 映射占用，也可能被 tvshow.nfo 里的
+    bangumiid 占用；两种都算「已占用」，否则候选里会出现「接受但写不进去」的
+    幽灵结果（同一 subject 已被兄弟作品拿走，apply() 只能跳过）。
+    """
     mapped = set()
+    claimed = set()
     state_path = root / STATE_REL
     if state_path.is_file():
         try:
@@ -111,6 +117,7 @@ def curated_ids(root: Path, catalog: dict) -> set:
         for sid, row in (state.get("subjects") or {}).items():
             if str(sid).isdigit() and isinstance(row, dict) and row.get("work_id"):
                 mapped.add(row["work_id"])
+                claimed.add(str(sid))
     for work in catalog.get("works") or []:
         nfo = root / work["path"] / "tvshow.nfo"
         try:
@@ -123,12 +130,21 @@ def curated_ids(root: Path, catalog: dict) -> set:
                         if (n.get("type") or "").lower() == "bangumi"), "")
         if sid.isdigit():
             mapped.add(work["id"])
-    return mapped
+            claimed.add(sid)
+    return mapped, claimed
+
+
+def curated_ids(root: Path, catalog: dict) -> set:
+    """已有 curated 映射的作品（state 或 tvshow.nfo 里的 bangumiid）。"""
+    return _claimed(root, catalog)[0]
 
 
 def candidates(root: Path, catalog: dict, reverse: dict, tmdb_ids: dict):
-    """单季、未映射、按季号过滤后只剩唯一 subject 的作品候选。"""
-    mapped = curated_ids(root, catalog)
+    """单季、未映射、按季号过滤后只剩唯一 subject 的作品候选。
+
+    已被其他作品占用的 subject 不再作为候选（apply() 会跳过它们）。
+    """
+    mapped, claimed = _claimed(root, catalog)
     out = []
     for work in catalog.get("works") or []:
         if work.get("id") in mapped:
@@ -147,7 +163,10 @@ def candidates(root: Path, catalog: dict, reverse: dict, tmdb_ids: dict):
         exact = {bid for bid, s in pool if s == season}
         if len(exact) != 1:
             continue
-        out.append((work, next(iter(exact))))
+        sid = next(iter(exact))
+        if str(sid) in claimed:
+            continue
+        out.append((work, sid))
     out.sort(key=lambda item: (str(item[0].get("year") or ""), item[0]["id"]))
     return out
 
