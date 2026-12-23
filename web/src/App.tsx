@@ -331,7 +331,7 @@ function MobileStorageBrowser({mounts, target}: Any) {
   return (
     <Panel className="p-4">
       <div className="mb-2 flex items-center gap-2">
-        {stack.length > 1 && <button type="button" className="rounded-xl border border-current/15 px-3 py-1.5 text-sm" onClick={goBack}>‹ 返回</button>}
+        {stack.length > 0 && <button type="button" className="rounded-xl border border-current/15 px-3 py-1.5 text-sm" onClick={goBack}>‹ 返回</button>}
         <div className="min-w-0 flex-1 truncate text-[15px] font-semibold">{cur ? cur.name : '存储目录'}</div>
       </div>
       {!stack.length && (
