@@ -1536,7 +1536,7 @@ export default function App() {
           <div className="flex flex-col gap-3">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
             <div className="flex min-w-0 flex-col gap-3">
-            <CorrectionTarget label="作品海报" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster', label: '作品海报' }, communityMode: 'issue' })}>
+            <CorrectionTarget label="作品海报" posClass="right-3 top-2.5" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster', label: '作品海报' }, communityMode: 'issue' })}>
             <Panel className="mx-auto w-[168px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
               <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
                 {cur.has_poster ? <img src={posterUrl(cur)} alt={cur.title || ''} className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-3xl font-bold opacity-50">{(cur.title || '?').slice(0, 1)}</div>}
@@ -1544,7 +1544,7 @@ export default function App() {
             </Panel>
             </CorrectionTarget>
             <div className="hidden md:block">
-              <CorrectionTarget label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
+              <CorrectionTarget label="作品简介" posClass="right-3 top-4" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
                 <Panel className="p-4">
                   <div className="mb-2 text-sm font-semibold">作品简介</div>
                   <p className="whitespace-pre-wrap text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
