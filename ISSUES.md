@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第二十六轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第二十八轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,418 集 / 613 部；分集剧照缺 4,554 集 / 382 部；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,418 集 / 613 部；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
@@ -309,3 +309,18 @@
 - 单测：新增 `tests/test_backfill_bangumi_episodes.py` 15 项（分集映射/重复检测、中文直写/日文翻译、对齐集合不符与集号重复跳过、aired 精确一致与年份守卫、拉取失败跳过、制作名单/CAST/英文混排拒绝、假名人名译文接受、apply 只补空缺与 provenance 幂等）；主仓 **609** 通过（skipped 2），`builtin_meta/automation` **117** 通过。
 - 提交：`builtin_meta` 本轮数据提交（catalog + 365 NFO + provenance + translation_cache）；主仓本轮工具/单测/本记录随本轮 commit。
 - 剩余（本轮实测）：Bangumi 260 部候选里 3,291 条候选仍无可用 desc（多为空/过短/纯制作名单），无本地可补来源；分集 `aired` 缺 3,295 集 / 277 部、简介缺 8,418 集 / 613 部、剧照缺 4,554 集 / 382 部；无 tmdb 577 部。
+
+## 2026-12-24 第二十八轮：用已绑定 Bangumi subject 评分补整部 rating（20 部）
+
+- 开工核实：主仓 `a1597a7`（工作区另有并行任务未跟踪的 `tools/repair_cloud_layout.py`，未触碰）、`builtin_meta` `b9d34547b`；主仓单测 **609** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口：catalog 1,927 部里 193 部 `rating` 为空；其中 **86 部**已在 `automation/bangumi-state.json` 绑定了 Bangumi subject，但 `sync_bangumi.py` 只在新建作品时写 `rating`，这些作品绑定后从未回填整部评分。
+- 新增 `tools/backfill_rating_bangumi.py`（默认 dry-run；`--min-votes 5` / `--limit` / `--refresh` / `--apply`）：
+  - 只用 state 里已绑定的 subject，不自行猜 subject；
+  - 取 `GET https://api.bgm.tv/v0/subjects/<id>` 的 `rating.score`（0 < score <= 10）与 `rating.total`，要求票数 ≥ 5（1~3 票噪声不采用，跳过 8 部）；
+  - 标题兼容守卫 `title_compatible`：规范化（NFKC + 去零宽与标点 + 中文数字转阿拉伯数字）后「相等 / 互相包含 / token 相等 / 最长公共子串 ≥ 6」，拦下绑定错的「给我来个小和尚 → 给我来个小狐狸」；
+  - subject 详情缓存 `builtin_meta/.bgm-cache/subject-<id>.json`（已 gitignore）。
+- 实测：dry-run 扫描 193 部无评分 → 绑定 subject 86 部 → 接受 **20 部**（其余 58 部 Bangumi 无评分、8 部不足 5 票）；`--apply` 后 catalog 逐字段 diff 仅 **20 个 `rating` 叶子**变化、其它字段与顶层键 0 变化；20 个 `tvshow.nfo` 的 `<rating></rating>` 各写入 1 行（逐文件 1 行增删，XML 全部可解析且 rating 非空）；新增 `provenance/bangumi_ratings.json`（20 条，含 path/work_id/subject/votes/source）。
+- 覆盖：整部 `rating` 1,734 → **1,754 / 1,927（缺 173）**；剩余 173 部里 66 部有绑定 subject（58 部 Bangumi 无评分、8 部 <5 票），107 部无绑定 subject。其它缺口本轮复测未变：分集 `aired` 3,295 / 277 部、分集简介 8,418 / 613 部、分集剧照 4,554 / 382 部、cast 1,439 / 1,927、fanart 1,174 / 1,927、catalog 有 tmdb 1,350 / 1,927。
+- 单测：新增 `tests/test_backfill_rating_bangumi.py` 15 项（标题规范化/包含/token/LCS/错绑拒绝、评分合法性、票数门槛、已有评分不覆盖、标题不符计数、请求错误跳过、apply 写 catalog+NFO+provenance、已有 NFO 评分不覆盖、缺 `<rating>` 标签时插入 `</plot>` 后、缺 NFO 不致命、幂等）；主仓 **624** 通过（skipped 2），`builtin_meta/automation` 117 通过。
+- 提交：`builtin_meta` 本轮数据提交（catalog + 20 NFO + provenance/bangumi_ratings.json）；主仓本轮工具/单测/本记录随本轮 commit。
+- 同轮只读：`tools/translate_untranslated.py --root builtin_meta` dry-run 仍有 15 个 `untranslated` 字段待补翻（赛博朋克：边缘行者 2 的 10 集英文简介 + E03 名、世界最强的魔女 S01E12 name/plot、Pupstruction Season 3 title），本轮未执行。
