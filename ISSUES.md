@@ -172,3 +172,17 @@
 - 单测：新增 `tests/test_backfill_tmdb_from_search.py` 17 项（关键词构造、严格标题/短标题/电影副标题/alt 标题、目标筛选、歧义与跨关键词去重、电影跳过、apply 与 movie.nfo fallback、幂等）；主仓全量 **504** 项通过（skipped 2），`builtin_meta/automation` 102 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件 key 泄漏扫描 0 命中。
 - 提交：`builtin_meta` `c80a89155`（60 cast 头像 + 25 fanart + provenance/tmdb_ids；catalog/NFO/cast.json 随并发提交 `65da794db`/`351cc3f74` 落地）已推送；主仓代码/单测/本记录随本轮 commit。
 - 剩余：catalog 仍 677 部无 tmdb（其中 314 部历史候选已复核拒绝、其余多为同名多季/无 TMDB 条目的国产或冷门作品）；cast 缺 545 部、fanart 缺 764 部、分集剧照缺 4,863 集、分集简介缺 9,019 集、`<aired>` 缺 4,048 集；视频来源 `.sources.json` 由 15 分钟补齐进程持续推进（本轮未统计、未干预）。
+
+
+## 2026-12-23 第十七轮：AniList 标题匹配补齐 66 部 TMDB id（分集播出日期回退选季）+ 联动 cast/fanart/剧照
+
+- 开工核实：主仓 `98eec66`、`builtin_meta` `7a16a6bf0`（工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与已修改的 `automation/video-source-state.json`，本轮未触碰、未提交）；主仓单测 504 通过（skipped 2），`builtin_meta/automation` 102 通过。
+- 缺口：catalog 1,927 部中 677 部仍无 `tmdb`（且全部属「动漫」库）；上一轮 TVDB/TMDB 搜索口径（中文标题 + official 名称）对这批冷门/续作无命中，但 media-index 每个 AniList 条目自带 romaji/english/native 标题 + Bangumi `name_cn`/`search_names` 别名、`season_year`、`episodes`，与 `id-map.json` 的 TMDB 映射结合可绕开 Bangumi subject（此前只按 subject 关联）。
+- 新增 `tools/backfill_tmdb_from_anilist.py`（默认 dry-run）：标题规范化全等（去空白标点、保留季号）命中 media-index AniList 条目的任一标题/别名 → 要求命中条目唯一 →「年份严格同年 + 集数相等」过滤后仍唯一 → `id-map` 有唯一 tmdb/tmdb_type → 复用 `backfill_tmdb_from_media_index.validate`（TMDB 详情标题/译名相似度 ≥0.85，TV 恰好一个正式季同年且集数相等 / Movie 上映年同年）。另加**分集播出日期回退**：TMDB 把两季合并为一条（如 胆大党 S1=24 集覆盖 2024+2025、药屋 S1=72 集）时 `season_none`，改为逐季取 `/tv/{id}/season/{n}`，统计 `air_date` 年份 == 作品年の分集数，唯一命中即接受（`season_source=episodes`）。
+- 写回口径：`M.apply(..., source="anilist")`，`tmdb_ids.json` 新增/纠正条目并写 `anilist` 字段（不再写空 `subject_id`）；`tmdb_ids.json` 中 4 条历史 search 候选与本次验证结果冲突（如 更衣人偶 341323→123249、Keroro 63164→308977、乱马1_2 第三季 57706→259140）已一并纠正，回读 `catalog.tmdb` 与 `tmdb_ids.tmdb` 不一致 0 条。
+- 实测：`--config /home/abc/.hermes/state/anifin_credentials.json --workers 8` dry-run 候选 166 → 接受 66（TV 65 + Movie 1）、拒绝 98（season_none 44 / title_mismatch 48 / season_ambiguous 6）、404 错误 2（怪兽8号 鸣海的平日、凹凸世界 Reborn，TMDB 无条目）；`--apply` 写入 catalog 66 部、NFO 66 个（`<uniqueid type="tmdb">`+`<tmdbid>` 在 `<genre>` 前）、`tmdb_ids` 新增 9 条（其余 57 部已有记录仅校正）；catalog 内部 diff 仅 `tmdb` 字段 66 处变化。
+- 联动（同一批新 tmdb id）：`backfill_cast_tmdb.py --apply` 28 部 `cast.json` + 262 张 `cast/<id>-tmdb.webp`（`provenance/tmdb_cast.json` 同步）；`backfill_fanart_tmdb.py --apply` 8 张 `fanart.jpg`（`provenance/tmdb_fanart.json`）；`backfill_episode_thumbs_tmdb.py --apply` 1 集剧照（Keroro军曹☆ S01E12，`provenance/tmdb_episode_thumbs.json`）。
+- 覆盖现状：catalog 有 tmdb **1,316 / 1,927（68.3%）**（+66）；cast **1,410 / 1,927**（+28，全部 25,106 条 `image` 引用文件存在）；fanart **1,171 / 1,927**（+8）；分集剧照缺 4,862、分集简介缺 9,019、`<aired>` 缺 4,048；`tmdb_ids.json` 1,789 条。
+- 单测：新增 `tests/test_backfill_tmdb_from_anilist.py` 11 项（标题规范化、唯一匹配/严格年份集数/歧义与缺失映射跳过、NFO 原名、分集播出日期选季及歧义/不命中跳过、`season_none` 回退与严格命中不触发回退、apply 写 source=anilist 且不写空 subject_id）；`tests/test_backfill_tmdb_from_media_index.py` 新增 1 项（apply 覆盖冲突的旧 tmdb_ids）。主仓 **516** 通过（skipped 2），`builtin_meta/automation` 102 通过。
+- 提交：`builtin_meta` `3683edd1d`（catalog/tmdb_ids/66 NFO/29 cast.json/262 webp/8 fanart/1 thumb/3 provenance，已推送）；主仓本轮工具/单测/本记录随本轮 commit。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件回读扫描 0 命中。
+- 剩余：catalog 仍 611 部无 tmdb（多为国产/冷门剧集与 TMDB 无条目）；cast 缺 517 部（无 tmdb 且 Bangumi 角色列表为空）、fanart 缺 756 部、分集剧照缺 4,862 集、分集简介缺 9,019 集、`<aired>` 缺 4,048 集；视频来源 `.sources.json` 由 15 分钟补齐进程持续推进（本轮未统计、未干预）。

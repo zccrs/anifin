@@ -189,6 +189,22 @@ class ScanApplyTest(unittest.TestCase):
             # 幂等：再跑一遍 collect 不应再产生候选
             self.assertEqual(M.collect_candidates(meta, mi), [])
 
+    def test_apply_overwrites_mismatched_tmdb_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta, mi = _fixture(d)
+            ids_path = meta / "tmdb_ids.json"
+            rows = json.loads(ids_path.read_text(encoding="utf-8"))
+            rows["w1"] = {"tmdb": "111", "title": "甲 第二季", "year": "2024",
+                          "source": "search"}
+            ids_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+            catalog, _, accepted, _, _ = M.scan(
+                meta, mi, "key", detail_fn=lambda c: TV_DETAIL, alt_fn=lambda c: [])
+            stats = M.apply(meta, accepted, catalog)
+            self.assertEqual(stats["tmdb_ids_added"], 1)
+            ids = json.loads(ids_path.read_text(encoding="utf-8"))
+            self.assertEqual(ids["w1"]["tmdb"], "500")
+            self.assertEqual(ids["w1"]["source"], "media-index")
+
     def test_scan_reports_alt_fetch_failure_as_title_mismatch(self):
         with tempfile.TemporaryDirectory() as d:
             meta, mi = _fixture(d)

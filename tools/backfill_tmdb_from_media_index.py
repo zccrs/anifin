@@ -256,7 +256,7 @@ def scan(root, media_index, key, detail_fn=None, alt_fn=None, workers=8, limit=0
     return catalog, cands, accepted, rejected, errors
 
 
-def apply(root, accepted, catalog):
+def apply(root, accepted, catalog, source="media-index"):
     root = Path(root)
     by_id = {str(w.get("id")): w for w in catalog.get("works") or []}
     ids_path = root / "tmdb_ids.json"
@@ -274,14 +274,19 @@ def apply(root, accepted, catalog):
             if B._set_nfo_tmdb(nfo, item["tmdb"]):
                 stats["nfo_updated"] += 1
         cur = tmdb_ids.get(item["work_id"])
-        if not isinstance(cur, dict) or not str(cur.get("tmdb") or "").strip():
-            tmdb_ids[item["work_id"]] = {
+        same = isinstance(cur, dict) and str(cur.get("tmdb") or "").strip() == str(item["tmdb"])
+        if not same:
+            entry = {
                 "tmdb": item["tmdb"],
                 "title": item["title"],
                 "year": item["year"],
-                "source": "media-index",
-                "subject_id": item["subject_id"],
+                "source": source,
             }
+            if item.get("subject_id"):
+                entry["subject_id"] = item["subject_id"]
+            if item.get("anilist"):
+                entry["anilist"] = item["anilist"]
+            tmdb_ids[item["work_id"]] = entry
             stats["tmdb_ids_added"] += 1
     if stats["catalog_updated"]:
         raw = gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8"), mtime=0)
