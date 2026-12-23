@@ -11,6 +11,11 @@
 3. 候选 AniList 条目来源：
    - ``id-map.json`` 中 ``tmdb == work["tmdb"]`` 的条目；
    - ``automation/bangumi-state.json`` 的 subject → ``id-map.json`` 中 ``bangumi == subject``；
+   - 前两类都没有候选时，用作品标题规范化（NFKC + 小写 + 去标点空白）
+     全等匹配 AniList 条目任一标题/别名（``anilist.title`` 各语言 +
+     ``bangumi.name`` / ``name_cn`` / ``search_names``），键长须 >= 2；
+     标题来源额外要求候选 ``season_year`` 与作品年份**严格同年**；
+     命中多个条目时只保留通过后续全部校验的条目，仍不唯一即按歧义跳过；
 4. 候选须同时满足：
    - ``index.json`` 存在且 ``episodes`` 等于该季分集数；
    - ``season_year`` 与作品年份相差不超过 1 年；
@@ -32,6 +37,7 @@ import gzip
 import json
 import re
 import sys
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
@@ -56,6 +62,55 @@ def load_id_map(media_index: Path) -> dict:
         return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+
+
+_PUNCT = re.compile(
+    r"[\s\u3000·・:：\-—–_~!！?？,，.。'\"“”‘’()（）\[\]【】<>《》/\\|+&@#*]+")
+
+
+def match_key(text) -> str:
+    """标题/别名规范化：NFKC + 小写，去掉空白与标点（保留季号/续作数字）。"""
+    t = unicodedata.normalize("NFKC", str(text or "")).lower()
+    return _PUNCT.sub("", t)
+
+
+def _str_list(values):
+    out = []
+    for v in values:
+        if isinstance(v, str) and v.strip():
+            out.append(v.strip())
+    return out
+
+
+def load_title_index(media_index: Path) -> dict:
+    """AniList 条目标题/别名（规范化）→ set(anilist id)。"""
+    base = Path(media_index) / "anime"
+    index: dict = defaultdict(set)
+    if not base.is_dir():
+        return index
+    for path in sorted(base.glob("*/*/index.json")):
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(d, dict):
+            continue
+        al = d.get("anilist") if isinstance(d.get("anilist"), dict) else {}
+        ids = d.get("ids") if isinstance(d.get("ids"), dict) else {}
+        aid = ids.get("anilist") or al.get("id")
+        if not aid or not str(aid).isdigit():
+            continue
+        title = al.get("title") if isinstance(al.get("title"), dict) else {}
+        bgm = d.get("bangumi") if isinstance(d.get("bangumi"), dict) else {}
+        names = _str_list(
+            list(title.values())
+            + [bgm.get("name"), bgm.get("name_cn")]
+            + list(bgm.get("search_names") or []))
+        for name in names:
+            k = match_key(name)
+            if len(k) >= 2:
+                index[k].add(int(aid))
+    return index
 
 
 def build_lookups(id_map: dict) -> tuple[dict, dict]:
@@ -157,6 +212,8 @@ def plan(meta_root: Path, media_index: Path) -> dict:
     id_map = load_id_map(media_index)
     by_tmdb, by_bgm = build_lookups(id_map)
     work_subjects = load_work_subjects(meta_root)
+    title_index = load_title_index(media_index)
+    year_cache: dict = {}
 
     items = []
     skipped_no_candidate = 0
@@ -164,6 +221,13 @@ def plan(meta_root: Path, media_index: Path) -> dict:
     skipped_invalid = 0
     skipped_multi_season = 0
     works_candidate = 0
+    title_candidate_works = 0
+
+    def exact_season_year(aid: int, year: str) -> bool:
+        if aid not in year_cache:
+            ix, _ = load_anime_entry(media_index, aid)
+            year_cache[aid] = str((ix or {}).get("season_year") or "")
+        return year_cache[aid] == str(year)
 
     for work in (catalog.get("works") or []):
         seasons = work.get("seasons") or []
@@ -185,12 +249,19 @@ def plan(meta_root: Path, media_index: Path) -> dict:
         subj = work_subjects.get(str(work.get("id")))
         if subj:
             aids.update(by_bgm.get(subj, []))
+        title_only = not aids
+        if title_only:
+            aids.update(title_index.get(match_key(work.get("title")), set()))
+            if aids:
+                title_candidate_works += 1
         if not aids:
             skipped_no_candidate += 1
             continue
         works_candidate += 1
         valid = {}
         for aid in sorted(aids):
+            if title_only and not exact_season_year(aid, work.get("year")):
+                continue
             dates = valid_candidate(media_index, aid, str(work.get("year") or ""), len(episodes))
             if dates:
                 valid[aid] = dates
@@ -213,6 +284,7 @@ def plan(meta_root: Path, media_index: Path) -> dict:
                              "aired": dates[num], "anilist": aid})
         if fill:
             items.append({"work_id": work.get("id"), "title": work.get("title"),
+                          "path": work.get("path"),
                           "year": work.get("year"), "anilist": aid, "episodes": fill})
 
     return {
@@ -224,10 +296,11 @@ def plan(meta_root: Path, media_index: Path) -> dict:
         "skipped_ambiguous": skipped_ambiguous,
         "skipped_multi_season": skipped_multi_season,
         "works_with_candidate": works_candidate,
+        "title_candidate_works": title_candidate_works,
     }
 
 
-def apply_plan(meta_root: Path, items: list) -> int:
+def apply_plan(meta_root: Path, items: list, written_rows: list | None = None) -> int:
     catalog = load_catalog(meta_root)
     by_id = {str(w.get("id")): w for w in (catalog.get("works") or [])}
     written = 0
@@ -251,9 +324,50 @@ def apply_plan(meta_root: Path, items: list) -> int:
                 continue
             ep["aired"] = fill["aired"]
             written += 1
+            if written_rows is not None:
+                written_rows.append({
+                    "path": it.get("path"),
+                    "anilist": it.get("anilist"),
+                    "season": it.get("season", s.get("season")),
+                    "episode": int(fill["ep"]),
+                    "aired": fill["aired"],
+                })
     if written:
         save_catalog(meta_root, catalog)
     return written
+
+
+def merge_provenance(path: Path, rows: list) -> int:
+    """把本轮补齐记录并入 provenance JSON（按 path/season/episode 去重）。"""
+    path = Path(path)
+    try:
+        existing = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+    except (OSError, ValueError):
+        existing = []
+    if not isinstance(existing, list):
+        existing = []
+    seen = {(r.get("path"), r.get("season"), r.get("episode"))
+            for r in existing if isinstance(r, dict)}
+    added = 0
+    for row in rows:
+        key = (row.get("path"), row.get("season"), row.get("episode"))
+        if key in seen or not row.get("path"):
+            continue
+        seen.add(key)
+        existing.append({
+            "path": row.get("path"),
+            "anilist": row.get("anilist"),
+            "season": row.get("season"),
+            "episode": row.get("episode"),
+            "aired": row.get("aired"),
+            "source": "media-index",
+        })
+        added += 1
+    if added:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(existing, ensure_ascii=False, indent=1) + "\n",
+                        encoding="utf-8")
+    return added
 
 
 def main() -> None:
@@ -269,12 +383,17 @@ def main() -> None:
     items = result["items"]
     if args.limit and args.limit > 0:
         items = items[: args.limit]
-    written = apply_plan(args.root, items) if args.apply else 0
+    rows: list = []
+    written = apply_plan(args.root, items, rows) if args.apply else 0
+    prov_added = merge_provenance(args.root / "provenance" / "media_index_episode_aired.json",
+                                  rows) if rows else 0
     out = {
         "works": len(items),
         "count": sum(len(it["episodes"]) for it in items),
         "applied": written,
+        "provenance_added": prov_added,
         "dry_run": not args.apply,
+        "title_candidate_works": result.get("title_candidate_works", 0),
         "skipped_no_candidate": result["skipped_no_candidate"],
         "skipped_invalid": result["skipped_invalid"],
         "skipped_ambiguous": result["skipped_ambiguous"],
@@ -288,10 +407,10 @@ def main() -> None:
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        print("待补 %d 部 / %d 集（无候选 %d、候选不合法 %d、歧义 %d、多季跳过 %d），%s" % (
+        print("待补 %d 部 / %d 集（无候选 %d、候选不合法 %d、歧义 %d、多季跳过 %d；标题候选 %d 部），%s" % (
             out["works"], out["count"], out["skipped_no_candidate"], out["skipped_invalid"],
-            out["skipped_ambiguous"], out["skipped_multi_season"],
-            "已写入 %d 集" % written if args.apply else "dry-run 未写入"))
+            out["skipped_ambiguous"], out["skipped_multi_season"], out["title_candidate_works"],
+            "已写入 %d 集 / provenance +%d" % (written, prov_added) if args.apply else "dry-run 未写入"))
         for s in out["samples"]:
             print("  %s (%s) anilist=%s %s" % (s["work"], s["year"], s["anilist"], s["episodes"]))
 

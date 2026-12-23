@@ -246,3 +246,15 @@
 - NFO：`tools/sync_episode_nfo_plots.py --meta-root builtin_meta --apply` 写入 149 条 `<aired>`（149 文件、+149 行 / -0 行），复跑 dry-run 待同步 0；年份可疑跳过仍 1,915（未变）。
 - 覆盖：缺 `aired` 3,824 → **3,675 / 25,753（330 部）**；有 tmdb 的缺 aired 集 673 → 524（剩余 62 部 dry-run 复查无可用匹配：404 电影条目、季集数/年份不符、标题不符）。其它缺口未变：分集简介 8,889、分集剧照 4,845、cast 1,439、fanart 1,174、catalog 有 tmdb 1,350。
 - 单测：新增 `tests/test_backfill_aired_tmdb.py` 9 项（标题/去季号、候选季年份集数特别篇、季校验冲突/非法日期/非降序/年份越界、只补空缺、歧义跳过、404 忽略与其它错误上报、apply 只填空且 provenance 幂等）；主仓 **578** 通过（skipped 2），`builtin_meta/automation` 117 通过。key 泄漏扫描（153 个改动文件）0 命中。
+
+## 2026-12-24 第二十三轮：media-index 标题匹配补 335 集 aired（21 部）
+
+- 开工核实：主仓 `583eee3`（另有其它进程未跟踪的 `tools/repair_cloud_layout.py`，本轮未触碰未提交）、`builtin_meta` `1d09aaed7`；主仓单测 **578** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口：catalog 25,753 集中 3,675 集缺 `aired`（330 部作品；排除 4 部多季后单季可处理 326 部）。此前 `tools/backfill_aired_media_index.py` 只从「tmdb → id-map」与「Bangumi subject → id-map」拿候选，无 tmdb 且无 subject 的作品（122 部无任何候选）从未尝试按标题匹配 AniList 条目。
+- 代码改动（`tools/backfill_aired_media_index.py`）：新增 `match_key()`（NFKC + 小写 + 去空白标点）与 `load_title_index()`（AniList 条目的 `anilist.title` 各语言 + `bangumi.name`/`name_cn`/`search_names`，键长 ≥2）；只有 tmdb/Bangumi 映射**没有任何候选**时才启用标题回退，且标题来源额外要求候选 `season_year` 与作品年份**严格同年**（映射来源仍按原 ±1），命中多条时只保留通过全部原严格校验（集数、完整合法日期、日期年份匹配）的条目，仍不唯一按歧义跳过；新增 `merge_provenance()` 写 `provenance/media_index_episode_aired.json`（按 path/season/episode 去重，source=media-index）。
+- 实测（`--root builtin_meta`）：dry-run 待补 **21 部 / 335 集**（无候选 122、候选不合法 183、歧义 0、多季跳过 4；标题候选 171 部）。21 部含 双人单身露营 16、东京复仇者 天竺篇 13、銀河英雄伝説 Die Neue These 激突 12、链锯人 10、逃走中 终极任务 97、冒险大陆 安利亚王国 39、【我推的孩子】 第二季 13 等；`--apply` 写入 335 条 `aired`、provenance +335。
+- 回读校验：逐字段 diff（改前备份于 scratch）仅 **335 个 `aired` 叶子**变化、涉及 21 部作品，其余字段与顶层键 0 变化。`tools/sync_episode_nfo_plots.py --meta-root builtin_meta --apply` 写入 335 条 `<aired>`（335 个 NFO 各 +1 行 / -0 行），复跑 dry-run 待同步 0、年份可疑跳过仍 1,915；NFO 带 `<aired>` 20,498。
+- 覆盖：分集 `aired` 缺 3,675 → **3,340 / 25,753（309 部）**；其它缺口未变：分集简介缺 8,889、分集剧照缺 4,845、cast 1,439 / 1,927、fanart 1,174 / 1,927、catalog 有 tmdb 1,350 / 1,927。
+- 单测：`tests/test_backfill_aired_media_index.py` 新增 3 项（标题/别名标点匹配 + 严格同年拒绝 + 同名歧义 + 单字标题不参与；已有 tmdb 映射时不回退标题；apply 写 media-index provenance 且幂等）；主仓 **581** 通过（skipped 2），`builtin_meta/automation` 117 通过。
+- 提交：`builtin_meta` `72d44b079`（catalog + 335 NFO + provenance/media_index_episode_aired.json）；主仓本轮工具/单测/本记录随本轮 commit。
+

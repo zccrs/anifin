@@ -123,3 +123,119 @@ class AiredBackfillTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def _anime_entry_titles(mi, aid, year, episodes, dates, titles, bangumi=None):
+    d = mi / "anime" / str(aid // 1000) / str(aid)
+    d.mkdir(parents=True, exist_ok=True)
+    data = {
+        "ids": {"anilist": aid},
+        "anilist": {"id": aid, "title": titles},
+        "season_year": year,
+        "episodes": episodes,
+    }
+    if bangumi:
+        data["bangumi"] = bangumi
+    (d / "index.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    (d / "episodes.json").write_text(json.dumps([
+        {"number": i + 1, "air_date": dates[i]} for i in range(len(dates))
+    ]), encoding="utf-8")
+
+
+def _title_fixture(d):
+    meta = Path(d) / "meta"
+    (meta / "automation").mkdir(parents=True)
+    (meta / "automation" / "bangumi-state.json").write_text(
+        json.dumps({"subjects": {}}), encoding="utf-8")
+    mi = Path(d) / "mi"
+    (mi / "anime").mkdir(parents=True)
+    (mi / "id-map.json").write_text("{}", encoding="utf-8")
+    works = [
+        {"id": "t1", "title": "无映射之一", "year": "2024", "tmdb": "",
+         "path": "动漫/2024年-春季番/无映射之一 (2024)",
+         "seasons": [{"season": 1, "episodes": _eps(3)}]},
+        {"id": "t2", "title": "年份不符", "year": "2025", "tmdb": "",
+         "path": "动漫/2025年-冬季番/年份不符 (2025)",
+         "seasons": [{"season": 1, "episodes": _eps(3)}]},
+        {"id": "t3", "title": "星・空 第二季", "year": "2024", "tmdb": "",
+         "path": "动漫/2024年-夏季番/星・空 第二季 (2024)",
+         "seasons": [{"season": 1, "episodes": _eps(2)}]},
+        {"id": "t4", "title": "同名作", "year": "2024", "tmdb": "",
+         "path": "动漫/2024年-秋季番/同名作 (2024)",
+         "seasons": [{"season": 1, "episodes": _eps(2)}]},
+        {"id": "t6", "title": "九", "year": "2024", "tmdb": "",
+         "path": "动漫/2024年-秋季番/九 (2024)",
+         "seasons": [{"season": 1, "episodes": _eps(1)}]},
+    ]
+    _write_catalog(meta, works)
+    _anime_entry_titles(mi, 9101, 2024, 3,
+                        ["2024-04-01", "2024-04-08", "2024-04-15"],
+                        {"native": "无映射之一"})
+    # season_year 与作品年份差 1，但分集日期跨到 2025：标题来源须严格同年 → 拒绝
+    _anime_entry_titles(mi, 9102, 2024, 3,
+                        ["2024-12-30", "2025-01-06", "2025-01-13"],
+                        {"native": "年份不符"})
+    # 标点空白差异 + 靠 Bangumi 别名命中
+    _anime_entry_titles(mi, 9103, 2024, 2,
+                        ["2024-07-01", "2024-07-08"],
+                        {"romaji": "Hoshi Sora S2"},
+                        bangumi={"name_cn": "星 空 第二季"})
+    # 同名同年同集数两个条目 → 歧义
+    _anime_entry_titles(mi, 9104, 2024, 2,
+                        ["2024-01-01", "2024-01-08"], {"native": "同名作"})
+    _anime_entry_titles(mi, 9105, 2024, 2,
+                        ["2024-02-01", "2024-02-08"], {"native": "同名作"})
+    # 单字标题不参与标题回退
+    _anime_entry_titles(mi, 9106, 2024, 1, ["2024-03-01"], {"native": "九"})
+    return meta, mi
+
+
+class TitleFallbackTest(unittest.TestCase):
+    def test_title_match_fills_unmapped_works(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta, mi = _title_fixture(d)
+            res = A.plan(meta, mi)
+            by_id = {it["work_id"]: it for it in res["items"]}
+            self.assertEqual(set(by_id), {"t1", "t3"})
+            self.assertEqual([x["aired"] for x in by_id["t1"]["episodes"]],
+                             ["2024-04-01", "2024-04-08", "2024-04-15"])
+            self.assertEqual(by_id["t3"]["anilist"], 9103)
+            self.assertEqual(by_id["t3"]["path"], "动漫/2024年-夏季番/星・空 第二季 (2024)")
+            # t2 标题候选 season_year 差 1 被严格同年拒绝；t4 双候选歧义；t6 单字标题不匹配
+            self.assertEqual(res["skipped_ambiguous"], 1)
+            self.assertEqual(res["skipped_invalid"], 1)
+            self.assertEqual(res["skipped_no_candidate"], 1)
+            self.assertEqual(res["title_candidate_works"], 4)
+
+    def test_title_fallback_not_used_when_mapping_exists(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta, mi = _title_fixture(d)
+            cat = A.load_catalog(meta)
+            cat["works"][0]["tmdb"] = "999"
+            A.save_catalog(meta, cat)
+            idmap = {"9201": {"tmdb": 999}}
+            (mi / "id-map.json").write_text(json.dumps(idmap), encoding="utf-8")
+            _anime_entry_titles(mi, 9201, 2024, 3,
+                                ["2022-01-01", "2022-01-08", "2022-01-15"],
+                                {"native": "无映射之一"})
+            res = A.plan(meta, mi)
+            self.assertEqual({it["work_id"] for it in res["items"]}, {"t3"})
+            self.assertEqual(res["skipped_invalid"], 2)
+
+    def test_apply_writes_title_source_provenance_idempotently(self):
+        with tempfile.TemporaryDirectory() as d:
+            meta, mi = _title_fixture(d)
+            res = A.plan(meta, mi)
+            rows = []
+            written = A.apply_plan(meta, res["items"], rows)
+            self.assertEqual(written, 5)
+            prov = meta / "provenance" / "media_index_episode_aired.json"
+            self.assertEqual(A.merge_provenance(prov, rows), 5)
+            stored = json.loads(prov.read_text(encoding="utf-8"))
+            self.assertEqual(len(stored), 5)
+            self.assertEqual({r["source"] for r in stored}, {"media-index"})
+            self.assertEqual({r["anilist"] for r in stored}, {9101, 9103})
+            self.assertEqual({r["path"] for r in stored},
+                             {"动漫/2024年-春季番/无映射之一 (2024)",
+                              "动漫/2024年-夏季番/星・空 第二季 (2024)"})
+            self.assertEqual(A.merge_provenance(prov, rows), 0)
+            self.assertEqual(A.plan(meta, mi)["count"], 0)
