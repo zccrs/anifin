@@ -2275,6 +2275,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     pref = str(f["source_groups"].get(str(season)) or "")
                 if not pref and len(season_nums) == 1:
                     pref = str(f.get("source_group") or "")
+                if not pref:
+                    _wp = (cfg.get("source_prefs") or {}).get(wid) or {}
+                    _pv = _wp.get(str(season)) or {}
+                    pref = str((_pv.get("group") if isinstance(_pv, dict) else "") or "")
                 chosen_group, _ginfo = choose_series_source(items, pref, expected_eps=expected)
                 if chosen_group:
                     if len(season_nums) == 1:

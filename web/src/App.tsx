@@ -1701,7 +1701,9 @@ export default function App() {
                 const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.eps.size }))
                   .sort((a: any, b: any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
                 const fl = follow.find((x: Any) => String(x.id) === String(cur.id))
+                const _pref = (cur.source_prefs && cur.source_prefs[String(dsn0)]) || null
                 let currentGroup = fl ? ((fl.source_groups && fl.source_groups[String(dsn0)]) || fl.source_group || '') : ''
+                if (!currentGroup && _pref && _pref.group) currentGroup = String(_pref.group)
                 if (!currentGroup) {
                   const hdone = (dl && dl.history || []).filter((h: Any) => String(h.work || '') === String(cur.id) && String(h.status) === 'done' && h.title)
                   const t = hdone.length ? String(hdone[hdone.length - 1].title || '') : ''
@@ -1711,7 +1713,7 @@ export default function App() {
                 let usingDefault = false
                 const defGroup = String((so0 && (so0 as Any).default_source_group) || '')
                 if (!currentGroup && defGroup) { currentGroup = defGroup; usingDefault = true }
-                const flSource = fl ? String((fl.source_platforms && fl.source_platforms[String(dsn0)]) || '') : ''
+                const flSource = (fl ? String((fl.source_platforms && fl.source_platforms[String(dsn0)]) || '') : '') || (_pref && _pref.source ? String(_pref.source) : '')
                 const currentRow = currentGroup
                   ? ((flSource && rows.find((r: any) => r.group === currentGroup && r.source === flSource)) || rows.find((r: any) => r.group === currentGroup))
                   : null
@@ -1747,13 +1749,17 @@ export default function App() {
                     const r = await post('/api/follow/source_pref', { id: cur.id, season: dsn0, source, group })
                     showBanner(r.ok ? ('已设为默认下载来源：' + source + (group ? ' · ' + group : '')) : ('设置失败：' + (r.error || '')))
                     if (r.ok) {
-                      await loadFollow()
-                      setConfirmDlg({
-                        title: '已切换默认来源',
-                        desc: '默认来源已设为 ' + source + (group ? ' · ' + group : '') + '。是否根据新的来源重新下载该季度视频？',
-                        okLabel: '重新下载',
-                        run: async () => { await downloadSource(source, group) },
-                      })
+                      setCur((c: Any) => c ? { ...c, source_prefs: { ...(c.source_prefs || {}), [String(dsn0)]: { source, group } } } : c)
+                      const followedNow = follow.some((f: Any) => String(f.id) === String(cur.id))
+                      if (followedNow || !r.pending_follow) {
+                        await loadFollow()
+                        setConfirmDlg({
+                          title: '已切换默认来源',
+                          desc: '默认来源已设为 ' + source + (group ? ' · ' + group : '') + '。是否根据新的来源重新下载该季度视频？',
+                          okLabel: '重新下载',
+                          run: async () => { await downloadSource(source, group) },
+                        })
+                      }
                     }
                   } catch (e) { showBanner('设置失败') }
                 }

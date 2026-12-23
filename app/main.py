@@ -1040,6 +1040,7 @@ class H(BaseHTTPRequestHandler):
                                 _e["name"] = _good if _good else _re.sub(r"\s*[-–—]\s*S\d{1,2}E\d{1,3}$", "", _nm, flags=_re.I).strip()
                 except Exception:
                     pass
+                w["source_prefs"] = ((cfg.get("source_prefs") or {}).get(str(wid)) or {})
                 import platforms
                 w["platforms"] = platforms.for_work(w.get("id"))
                 try:
@@ -2428,8 +2429,6 @@ class H(BaseHTTPRequestHandler):
                 f = cfg.get("follow") or []
                 wid = str(body.get("id") or "")
                 it = next((x for x in f if str(x.get("id")) == wid), None)
-                if not it:
-                    return self._send(200, {"ok": False, "error": "请先开始追番，再设置默认下载来源"})
                 try:
                     season = int(body.get("season") or 1)
                 except (TypeError, ValueError):
@@ -2438,13 +2437,22 @@ class H(BaseHTTPRequestHandler):
                 source = str(body.get("source") or "").strip()
                 if not group:
                     return self._send(200, {"ok": False, "error": "缺少字幕组"})
+                prefs = dict(cfg.get("source_prefs") or {})
+                wp = dict(prefs.get(wid) or {})
+                wp[str(season)] = {"source": source, "group": group}
+                prefs[wid] = wp
+                if not it:
+                    # 未追番也可以先设默认来源，追番后自动应用
+                    C.patch({"source_prefs": prefs})
+                    return self._send(200, {"ok": True, "pending_follow": True,
+                                            "source": source, "group": group, "season": season})
                 sg = dict(it.get("source_groups") or {})
                 sg[str(season)] = group
                 it["source_groups"] = sg
                 sp = dict(it.get("source_platforms") or {})
                 sp[str(season)] = source
                 it["source_platforms"] = sp
-                C.patch({"follow": f})
+                C.patch({"follow": f, "source_prefs": prefs})
                 return self._send(200, {"ok": True, "source": source, "group": group, "season": season})
             if path == "/api/follow/update":
                 cfg = C.load()
