@@ -1161,6 +1161,54 @@ class H(BaseHTTPRequestHandler):
                                                  if isinstance(_x, dict) and engine._item_group(_x) == _chosen), None)
                                     if _idx is not None:
                                         _e["default_index"] = _idx
+                        # 下载来源标签补齐：历史记录缺字幕组/平台时按默认来源补全
+                        for _s in (w.get("seasons") or []):
+                            _dg = str(_s.get("default_source_group") or "")
+                            for _e in (_s.get("episodes") or _s.get("eps") or []):
+                                if not isinstance(_e, dict):
+                                    continue
+                                _vids = _e.get("videos") or []
+                                if not _vids:
+                                    continue
+                                _srcs = _e.get("sources") or []
+                                _cand = None
+                                for _x in _srcs:
+                                    if not isinstance(_x, dict):
+                                        continue
+                                    try:
+                                        _xg = engine._item_group(_x)
+                                    except Exception:
+                                        _xg = ""
+                                    if _dg and _xg == _dg:
+                                        _cand = _x
+                                        break
+                                if _cand is None:
+                                    try:
+                                        _di = int(_e.get("default_index") or 0)
+                                    except (TypeError, ValueError):
+                                        _di = 0
+                                    if 0 <= _di < len(_srcs) and isinstance(_srcs[_di], dict):
+                                        _cand = _srcs[_di]
+                                _site = str((_cand or {}).get("source") or "")
+                                _grp = _dg
+                                if not _grp and _cand:
+                                    try:
+                                        _grp = engine._item_group(_cand)
+                                    except Exception:
+                                        _grp = str((_cand.get("quality") or {}).get("group") or _cand.get("group") or "")
+                                _fallback = " · ".join(x for x in (_site, _grp) if x)
+                                for _v in _vids:
+                                    _lab = str(_v.get("source_label") or "").strip()
+                                    if _lab and " · " in _lab:
+                                        continue
+                                    if _lab and not _lab.startswith("第") and ".mkv" not in _lab.lower() and _lab != _site:
+                                        _newlab = " · ".join(x for x in (_site, _lab) if x)
+                                    elif _lab == _site and _grp:
+                                        _newlab = " · ".join(x for x in (_site, _grp) if x)
+                                    else:
+                                        _newlab = _fallback
+                                    _v["source_label"] = _newlab or _lab
+                                _e["download_source_label"] = str(_vids[0].get("source_label") or "")
                     except Exception:
                         pass
                 except (OSError, ValueError, TypeError):

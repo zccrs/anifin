@@ -1555,6 +1555,11 @@ export default function App() {
                     </select>
                   ) : <h1 className="pr-10 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{detailTitle}</h1>}
                 </CorrectionTarget>
+                {(() => {
+                  const fl = follow.find((x) => String(x.id) === String(cur.id))
+                  if (!fl || !(fl.channels || []).length) return null
+                  return <div className="mt-1 text-xs text-[color:var(--text-3)]">追番搜索渠道：{(fl.channels || []).join(' / ')}</div>
+                })()}
                 <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
                   {cur.year && <span>{cur.year}</span>}
                   {parseFloat((detailMeta && detailMeta.rating) || cur.rating) > 0 && <span className="text-xs font-medium tabular-nums">{'★ ' + ((detailMeta && detailMeta.rating) || cur.rating)}</span>}
@@ -1564,11 +1569,6 @@ export default function App() {
                 <CorrectionTarget className="mt-3 md:hidden" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
                   <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
-                {(() => {
-                  const fl = follow.find((x) => String(x.id) === String(cur.id))
-                  if (!fl || !(fl.channels || []).length) return null
-                  return <div className="mt-3 text-xs text-[color:var(--text-3)]">追番搜索渠道：{(fl.channels || []).join(' / ')}</div>
-                })()}
                 {(cur.actors || []).length > 0 && (
                   <CorrectionTarget className="mt-4" label="演员与配音" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '演员与配音' }, communityMode: 'issue' })}>
                     <div className="mb-2 text-sm font-semibold">演员与配音</div>
