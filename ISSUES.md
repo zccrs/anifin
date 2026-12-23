@@ -13,13 +13,12 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项
+## 当前仍需推进的实际事项（2026-12-24 核实）
 
-- 数据补齐：分集剧照、分集简介、作品级简介、fanart（按用户口径不强行补无来源的冷门/国产作品）
-- 视频来源覆盖：继续通过 Mikan / DMHY / ACG.RIP / Nyaa 等公开来源补 `.sources.json`
-- 配音演员 cast 覆盖：1,280 / 1,927 部有 cast.json（真实路径去重，1,167 → 本轮 +113）；剩余 647 部（66 部有 tmdb id 但 TMDB 无演员，581 部无 tmdb id），继续靠 `tools/enrich_cast.py` 搜索匹配或补 Bangumi 映射
+- 数据补齐缺口：分集 `aired` 缺 3,675 集 / 330 部（其中 524 集有 tmdb、3,151 集无 tmdb）；分集简介缺 8,889 集 / 646 部；分集剧照缺 4,845 集 / 415 部；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
+- 视频来源覆盖：`.sources.json` 由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
-- 播出日期可疑集：规则已细化为 `early`/`copy`/`outlier` 三类（`tools/sync_episode_nfo_plots.py`），本轮写入 26 集；仍有 1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，其中 `early` 多为整季抄了本系列更早一季的日期（如凡人修仙传 第五季），需先修 catalog 源数据，详见 `audit_episode_aired.md`
+- 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
 
 ## 本轮核实数据（2026-12-23）
@@ -236,3 +235,14 @@
 - 覆盖：分集简介缺 9,019 → **8,889 / 25,753**；其余缺口未变（`aired` 缺 3,824、`thumb` 缺 4,845、cast 1,439、fanart 1,174、catalog 有 tmdb 1,350）。
 - 剩余结构（本轮 dry-run 统计）：336 部带 tmdb 的缺简介作品中，**256 部**已匹配季但 TMDB 该季无中文 overview（如 斩神之凡尘神域 第二季 TMDB S2 15 集 overview 全空；同 id 的 S1 有 overview 但属上一季，不能套用）、**41 部** tmdb id 404（电影/无 TV 条目）、18 部无可按播出日期匹配的 TMDB 季，21 部本轮已补；无 tmdb 的 4,075 集暂无来源。
 - 单测：新增 `tests/test_backfill_episode_plots_tmdb.py` 8 项（按日期选季、跳过非中文/占位、同日期按集号、缺 aired 且集数相等回退集号、无日期佐证跳过、apply 只填空且 provenance 幂等、404 忽略/其它错误上报、文本规则）；主仓 **569** 通过（skipped 2），`builtin_meta/automation` 117 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件 key 泄漏扫描 0 命中。
+
+## 2026-12-24 第二十二轮：TMDB 分集播出日期补 149 集 aired（8 部）
+
+- 开工核实：主仓 `4158612`（仅子模块脏指针 + 其它进程未跟踪的 `tools/repair_cloud_layout.py`）、`builtin_meta` `09eba1006`；主仓单测 569 通过（skipped 2），`builtin_meta/automation` 117 通过。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json`（31 个）与修改态 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口：catalog 25,753 集中 3,824 集缺 `aired`（338 部），其中 673 集 / 70 部有 `tmdb` id。
+- 新增 `tools/backfill_aired_tmdb.py`（默认 dry-run）：先用标题校验 TMDB 条目（规范化全等 / 去季号基名全等 / 包含（双方≥4 字）/ 相似度 ≥0.85），挡掉了「狗」↔「天狗的厨房」、「九」↔「九义人」、「死神 第二季」↔「决斗大师 LOST」等重名错配；候选 TMDB 季须「集数完全相等 + 季首播年份 == 作品年份 + 特别篇（季号 0）只在 catalog 季号 0 时采用」，候选不唯一直接跳过；拉取分季后校验：集号集合覆盖整季、日期合法 `YYYY-MM-DD`、按集号非降序、已存在的 `aired` 必须逐集一致（冲突整季拒绝）、日期年份与作品年相差 ≤1。
+- 实测（`--config /home/abc/.hermes/state/anifin_credentials.json --workers 4`）：扫描 70 部 → 待补 **149 集 / 8 部**，请求错误 0 —— 风姿物语 仙罗篇 20、紫川 第二季 52、狐妖小红娘 黄风岭 16、胶囊计划 奇迹 8、火凤燎原 第二季 16、画江湖之不良人Ⅵ 12、不死者之王 噗咧噗咧昴宿星团 4 13、永生 第二季 12；逐部核对 TMDB 季名与作品对应（仙罗篇 / 光明王者 / 第 13 季 / 奇迹 / 第 2 季 / 执棋天下 巅峰对决 / 第 4 季 / 十年之约）。
+- `--apply` 写入 149 条 `aired`；逐字段回读 diff：仅 149 个 `aired` 叶子变化（其它字段与顶层键 0 变化），`provenance/tmdb_episode_aired.json` +149（含 aired 字段）。
+- NFO：`tools/sync_episode_nfo_plots.py --meta-root builtin_meta --apply` 写入 149 条 `<aired>`（149 文件、+149 行 / -0 行），复跑 dry-run 待同步 0；年份可疑跳过仍 1,915（未变）。
+- 覆盖：缺 `aired` 3,824 → **3,675 / 25,753（330 部）**；有 tmdb 的缺 aired 集 673 → 524（剩余 62 部 dry-run 复查无可用匹配：404 电影条目、季集数/年份不符、标题不符）。其它缺口未变：分集简介 8,889、分集剧照 4,845、cast 1,439、fanart 1,174、catalog 有 tmdb 1,350。
+- 单测：新增 `tests/test_backfill_aired_tmdb.py` 9 项（标题/去季号、候选季年份集数特别篇、季校验冲突/非法日期/非降序/年份越界、只补空缺、歧义跳过、404 忽略与其它错误上报、apply 只填空且 provenance 幂等）；主仓 **578** 通过（skipped 2），`builtin_meta/automation` 117 通过。key 泄漏扫描（153 个改动文件）0 命中。
