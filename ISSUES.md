@@ -45,3 +45,14 @@
 - 修正：`candidates()` 改为跳过 state / tvshow.nfo 里已被占用的 subject（新增 `_claimed()`），并补单测 `test_candidates_skip_subject_claimed_by_sibling_work`；修完复跑「候选 126，接受 0，跳过 126」。
 - 结论：当前启发式（季号唯一 + 年份 ±1 + 标题相似 + 集数不矛盾）已无可用新映射；`builtin_meta/.bgm-cache/` 加入 .gitignore。
 - 本轮只读核实：`backfill_episode_thumbs.py` 本地候选 0（缺的 4,948 集本地无素材，TMDB 无 key 不可取）；`sync_episode_nfo_plots.py` 待同步 0、年份可疑跳过 1,915；配音演员缺头像 464 条中仅 5 条能用同名演员头像补齐（未做）；`tmdb_ids.json` 有 37 条指向已删除作品。
+
+## 2026-12-23 第六轮：来源采集补原名别名 + 新一批 `.sources.json`
+
+- 开工核实：主仓与 `builtin_meta` 均干净；主仓 `1f948a0`、`builtin_meta` `4d18e25cb`；主仓单测 409 通过（skipped 2），`builtin_meta/automation` 99 通过。
+- 定位缺口：538 部待重试作品里 528 部的 `tvshow.nfo` originaltitle 只有中文名，而分集 NFO/strm 文件名保留了原名（如 `Code Geass  Dakkan no Rozé - S01E01.nfo`）→ 站点按原名索引，中文名搜不到。
+- 代码改动（`automation/video_sources.py`）：新增 `_filename_aliases()` 从分集文件名提取原名并入搜索别名；`collect_work()` 中站点连接失败（非 `HTTPError`）后跳出别名循环，不再对每个别名重复等超时；顺带修掉 `aliases_for()` 内 `root` 变量被覆盖。新增 2 个单测，README 同步。
+- A/B 对照（同一 20 部随机 due 作品）：旧别名 0 集 → 新别名 12 集（超技舞台 11 集、缘结甘神家 1 集，均来自 nyaa 的罗马字原名命中）。
+- 批次结果：扫描 70 部作品（30 + 40），命中 20 部，写入 **142 个 `.sources.json` / 569 条候选**；已推送 `builtin_meta` `50c373e79`（代码）+ `f2dc70c5b`（数据）、主仓 `d89584f`（子模块指针），远端 SHA 已核对。
+- 现状：`.sources.json` 12,693 / 25,798 集（49.2%）；状态表 1,016 部，其中 479 部到期待重试、涉及 6,817 集。
+- 环境事实：`acg.rip` 直连 URLError（http 307→https 连不上，acgrip.com 同样 000），是每部作品白等超时的根源；mikan/dmhy/nyaa 可直连。
+- 另：工作区有 63 个 10:17 出现的 `.sources.json` 属其他进程产出，未提交、未改动。
