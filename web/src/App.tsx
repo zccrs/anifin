@@ -286,6 +286,11 @@ function MobileStorageBrowser({mounts, target}: Any) {
   const [items, setItems] = useState<Any[] | null>(null)
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
+  useEffect(() => {
+    const home = () => setStack([])
+    window.addEventListener('anifin:storage-home', home)
+    return () => window.removeEventListener('anifin:storage-home', home)
+  }, [])
   const load = async (mid: string, path: string) => {
     setLoading(true); setErr('')
     const d = await api('/api/mount/tree?id=' + encodeURIComponent(mid) + '&path=' + encodeURIComponent(path || ''))
@@ -1051,7 +1056,7 @@ export default function App() {
     setPage(p)
     if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadBackfill() }
     if (p === 'help') loadAbout()
-    if (p === 'storage') loadMounts()
+    if (p === 'storage') { loadMounts(); try { window.dispatchEvent(new Event('anifin:storage-home')) } catch (e) {} }
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
     if (p === 'follow') loadFollow()
     if (p === 'settings') { loadMounts(); loadQList(); loadJfUsers(); loadBili() }
