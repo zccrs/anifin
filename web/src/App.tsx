@@ -1901,28 +1901,6 @@ export default function App() {
                             href={'/api/work/danmaku?id=' + encodeURIComponent(cur.id) + '&season=' + s.season + '&episode=' + e.ep}
                             download>下载本集弹幕数据</a>}
                         </div>
-                        {epVideos.length > 0 && (
-                          <div className="pointer-events-auto invisible absolute right-2 top-full z-30 mt-1 w-[min(560px,70vw)] rounded-xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-left text-xs text-[color:var(--fg)] opacity-0 shadow-[0_12px_32px_rgba(0,0,0,.22)] transition-opacity duration-150 group-hover/ep:visible group-hover/ep:opacity-100">
-                            <div className="mb-1.5 font-semibold">S{String(s.season).padStart(2, '0')}E{String(e.ep).padStart(2, '0')} 视频信息</div>
-                            <table className="w-full border-collapse text-left text-[11px]">
-                              <thead><tr className="border-b border-current/10 text-[color:var(--text-3)]"><th className="py-1 pr-2 font-medium">来源</th><th className="py-1 font-medium">视频文件</th></tr></thead>
-                              <tbody>
-                                {epVideos.map((v: Any, vi: number) => (
-                                  <tr key={vi} className="border-b border-current/5 align-top last:border-b-0">
-                                    <td className="whitespace-nowrap py-1 pr-2">{v.source_label
-                                      ? ((v.source_page_url || sourceWebUrl(v.source_label))
-                                        ? <a href={v.source_page_url || sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
-                                        : v.source_label)
-                                      : '—'}</td>
-                                    <td className="break-all py-1 text-[color:var(--text-3)]">{v.path || v.name
-                                      ? <button type="button" className="break-all text-left text-[var(--accent)] underline underline-offset-2" onClick={() => openStorageDir(videoDirOf(v.path || v.name))}>{v.path || v.name}</button>
-                                      : '—'}</td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
                         </CorrectionTarget>
                       )
                     })
