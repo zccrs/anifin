@@ -17,7 +17,7 @@
 
 - 数据补齐：分集剧照、分集简介、作品级简介、fanart（按用户口径不强行补无来源的冷门/国产作品）
 - 视频来源覆盖：继续通过 Mikan / DMHY / ACG.RIP / Nyaa 等公开来源补 `.sources.json`
-- 配音演员 cast 覆盖：1,550 / 1,927 部有 cast.json（含合并远端 CI 同步的 cast）；剩余主要靠 `tools/enrich_cast.py` 搜索匹配或补 Bangumi 映射
+- 配音演员 cast 覆盖：1,280 / 1,927 部有 cast.json（真实路径去重，1,167 → 本轮 +113）；剩余 647 部（66 部有 tmdb id 但 TMDB 无演员，581 部无 tmdb id），继续靠 `tools/enrich_cast.py` 搜索匹配或补 Bangumi 映射
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：规则已细化为 `early`/`copy`/`outlier` 三类（`tools/sync_episode_nfo_plots.py`），本轮写入 26 集；仍有 1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，其中 `early` 多为整季抄了本系列更早一季的日期（如凡人修仙传 第五季），需先修 catalog 源数据，详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
@@ -66,3 +66,14 @@
 - 不做自动改键（remap）：3 条「同名且现存作品 tmdb 为空」的候选（YouTu喵 285418 / 影之诗F 98823 / 拳愿阿修罗 Season2 90660）实测不可信——TMDB 285418 页是「Youth (TV Series 2026)」与 YouTu喵(2023) 不符；另一条 stale「测不准的阿波连同学 第二季」带的 130237 本来就是第一季作品的 id。工具只列 `remap?` 供人工核实。核实途中 TMDB 网页被 Cloudflare 403 限流，无法批量验。
 - 新增 `tests/test_cleanup_tmdb_ids.py`（3 项：分类、只删 duplicate/dirty、非 dict 行归 dirty）。单测：主仓 412 通过（skipped 2），`builtin_meta/automation` 101 通过。
 - 本轮只读核实（未改数据）：`cast.json` 1,167 部（`find` 不跟软链；glob 会因 701 个跨季软链重复计数成 1,550）；演员 30,959 条里 794 条无头像、图片链接断链 0，同名可补仅 3 个名字 / 6 条（同名≠同人，未做）；fanart 7 部；无 poster 8 部（均为 2026/2027 未播）；只有 1 部用 `movie.nfo`（超辉夜姬！2026，无 Season 目录但 catalog 记 1 集）。
+
+
+## 2026-12-23 第八轮：TMDB 配音演员 cast 补齐（113 部）
+
+- 开工核实：主仓 `c5a47c4` 干净、`builtin_meta` `1a098ba35`；主仓单测 412 通过（skipped 2），`builtin_meta/automation` 101 通过。
+- 修正上一轮误判：TMDB API key 已配置在线上 Anifin `/data/config.json` 的 `tmdb.api_key`（32 位），不是「无 key」。本轮未把 key 写入日志、元数据或提交（已回读校验 0 命中）。
+- 缺口与产出：1,927 部作品中 760 部没有 `cast.json`，其中 179 部有 `tmdb` id；对这 179 部调用 TMDB `aggregate_credits`（tv→movie 兜底），113 部有配音演员 → 写入 113 个 `cast.json`（`source=tmdb`）共 790 位演员，694 位带头像（96 位 TMDB 本身无头像）；新增 `cast/<person_id>-tmdb.webp` 502 张（最长边 ≤240，WebP；首轮 487 + 重试补 15），回读 `image` 引用 0 缺失。
+- 代码：`tools/backfill_cast_tmdb.py`（默认 dry-run，`--apply`；key 按 `TMDB_API_KEY` → `--config`/`ANIFIN_CONFIG`/`/data/config.json` 的 `tmdb.api_key` 解析；去 `(voice)` 后缀、按 (name, role) 去重、最多 30 位），`tests/test_backfill_cast_tmdb.py` 9 项；元数据 `REUSE.toml`/`NOTICE.md` 补充 TMDB 条款，新增 `provenance/tmdb_cast.json`。
+- 元数据提交：`fbb56e5bf`（113 个 cast.json + 502 张头像 + 说明文件）。当前 cast 覆盖 1,167 → **1,280 / 1,927 部**（真实路径去重）。
+- 同轮只读核实（未改数据）：TMDB 对分集补齐帮助很小 —— 217 部有 tmdb 且缺分集字段的作品最多只能补 44 集剧照、5 集中文简介、0 个播出日期；1,915 条年份可疑 `<aired>` 只涉及 6 部有 tmdb id 的作品，仅 39 集 TMDB 有 air_date。
+- 测试：主仓 421 通过（skipped 2），`builtin_meta/automation` 101 通过。工作区仍有其他进程（15 分钟视频来源补齐）写入的 482 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交。
