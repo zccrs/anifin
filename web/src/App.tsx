@@ -1806,8 +1806,10 @@ export default function App() {
                           className="group/ep rounded-xl bg-current/[0.04]" placement="bottom"
                           onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep, label: '第' + s.season + '季第' + e.ep + '集' }, communityMode: 'issue' })}>
                         <div className="overflow-hidden rounded-xl">
-                          <button className="flex w-full items-start gap-3 p-2 pr-12 text-left" onClick={() => setEpOpen(open ? '' : key)}>
-                            <span className="flex w-[112px] shrink-0 flex-col gap-1">
+                          <div className="flex w-full items-start gap-3 p-2 pr-12 text-left">
+                            <button type="button" className="flex w-[112px] shrink-0 flex-col gap-1 text-left"
+                              aria-label={'查看第' + e.ep + '集视频信息'} title={epVideos.length ? '点击查看本集视频信息' : '暂无视频信息'}
+                              onClick={(ev: Any) => { ev.stopPropagation(); setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos }) }}>
                               <span className="relative block aspect-video w-full overflow-hidden rounded-lg bg-black/10">
                                 {thumbUrl ? (
                                   <img src={thumbUrl} alt="" loading="lazy" className="relative z-10 size-full object-cover" onError={(ev: Any) => { ev.currentTarget.style.display = 'none' }} />
@@ -1817,20 +1819,14 @@ export default function App() {
                                   <span className="absolute right-1 top-1 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + e.rating}</span>
                                 )}
                                 {e.video_path && (
-                                  <span role="button" tabIndex={0} title="查看本集视频信息" aria-label="查看本集视频信息"
-                                    onClick={(ev: Any) => {
-                                      ev.stopPropagation()
-                                      setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos })
-                                    }}
-                                    onKeyDown={(ev: Any) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos }) } }}
-                                    className="absolute bottom-1 left-1 z-20 inline-flex cursor-pointer items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">
+                                  <span title="已有视频" className="absolute bottom-1 left-1 z-20 inline-flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">
                                     <svg viewBox="0 0 24 24" className="size-2.5" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>视频
                                   </span>
                                 )}
                               </span>
 
-                            </span>
-                            <span className="flex min-w-0 flex-1 flex-col gap-1">
+                            </button>
+                            <button type="button" className="flex min-w-0 flex-1 flex-col gap-1 text-left" onClick={() => setEpOpen(open ? '' : key)}>
                               <span className="flex items-start gap-1.5">
                                 {(cur.seasons || []).length > 1 && <span className="shrink-0 text-[11px] font-semibold tabular-nums text-[color:var(--text-3)]">{'S' + s.season}</span>}
                                 <span className="shrink-0 text-[13px] font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
@@ -1845,8 +1841,8 @@ export default function App() {
                                 </span>
                               )}
 
-                            </span>
-                          </button>
+                            </button>
+                          </div>
                           {open && e.has_danmaku && <a className="mx-3 mb-2 inline-block text-xs text-[var(--accent)]"
                             href={'/api/work/danmaku?id=' + encodeURIComponent(cur.id) + '&season=' + s.season + '&episode=' + e.ep}
                             download>下载本集弹幕数据</a>}
@@ -2258,6 +2254,9 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody>
+                  {(!videoPopup.videos || !videoPopup.videos.length) && (
+                    <tr><td colSpan={3} className="py-4 text-center text-[color:var(--text-3)]">该集暂无已下载的视频</td></tr>
+                  )}
                   {(videoPopup.videos || []).map((v: Any, i: number) => (
                     <tr key={i} className="border-b border-current/5 align-top last:border-b-0">
                       <td className="whitespace-nowrap py-1.5 pr-3">{v.source_label || '—'}</td>
