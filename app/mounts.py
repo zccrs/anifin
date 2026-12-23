@@ -120,28 +120,40 @@ def test_conn(m):
         return {"ok": False, "error": str(e)[:140]}
 
 
-def list_children(m, path=None):
+def list_children(m, path=None, include_files=False):
     """列某个挂载路径下的一级子目录"""
     m = _fill(m)
     t = m.get("type")
     p = path if path not in (None, "") else (m.get("root") or "0")
     if t == "115":
         items = v115.list_dir(m.get("cookies", ""), str(p))
-        return [{"name": x.get("n"), "id": str(x.get("cid")),
-                 "has_children": True} for x in items if x.get("cid") and not x.get("fid")]
+        out = []
+        for x in items:
+            if x.get("cid") and not x.get("fid"):
+                out.append({"name": x.get("n"), "id": str(x.get("cid")), "has_children": True, "dir": True})
+            elif include_files and x.get("fid"):
+                out.append({"name": x.get("n"), "id": str(x.get("fid")), "has_children": False, "dir": False,
+                            "size": int(x.get("s") or x.get("size") or 0)})
+        return out
     if t == "quark":
         if m.get("cookies"):
             r = quark_offline.list_dir(m.get("cookies", ""), str(p), page_size=100)
-            return [{"name": x.get("name"), "id": str(x.get("fid"))}
-                    for x in (r.get("files") or []) if x.get("is_dir")]
+            files = r.get("files") or []
+            out = [{"name": x.get("name"), "id": str(x.get("fid")), "dir": True}
+                   for x in files if x.get("is_dir")]
+            if include_files:
+                out += [{"name": x.get("name"), "id": str(x.get("fid")), "dir": False,
+                         "size": int(x.get("size") or 0)} for x in files if not x.get("is_dir")]
+            return out
         items = []
         page = 1
         while True:
             r = vquark.list_dir(m.get("access_token", ""), m.get("device_id", ""), str(p),
                                 page=page, page_size=100)
             files = r.get("files") or []
-            items.extend({"name": f.get("filename"), "id": str(f.get("fid"))}
-                         for f in files if f.get("isdir") == 1)
+            items.extend({"name": f.get("filename"), "id": str(f.get("fid")), "dir": f.get("isdir") == 1,
+                          "size": int(f.get("size") or 0)}
+                         for f in files if include_files or f.get("isdir") == 1)
             if len(files) < 100 or page * 100 >= int(r.get("total") or 0):
                 break
             page += 1

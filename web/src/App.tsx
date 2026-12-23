@@ -260,6 +260,15 @@ function TreeNode({ mid, name, path, tag, autoPath }: Any) {
           {err && <div className="py-1 text-xs text-red-500">{err}</div>}
           {items !== null && items.length === 0 && !err && <div className="py-1 text-xs text-[color:var(--text-3)]">（空目录）</div>}
           {(items || []).map((it: Any) => {
+            if (it.dir === false) {
+              return (
+                <div key={it.id || it.name} className="flex items-center gap-2 rounded-xl px-2 py-2 text-sm text-[color:var(--text-3)]">
+                  <span className="size-3.5 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{it.name}</span>
+                  {it.size ? <span className="shrink-0 text-[10px] tabular-nums">{Math.round(Number(it.size) / 1048576 * 10) / 10} MB</span> : null}
+                </div>
+              )
+            }
             const match = autoKey !== null && Array.isArray(autoPath) && autoPath.length > 0 && String(it.name || '') === String(autoPath[0])
             return (
               <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id}

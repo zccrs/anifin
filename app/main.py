@@ -1341,7 +1341,7 @@ class H(BaseHTTPRequestHandler):
                 if not m:
                     return self._send(200, {"ok": False, "error": "挂载不存在"})
                 try:
-                    items = M.list_children(m, (q.get("path") or [""])[0] or None)
+                    items = M.list_children(m, (q.get("path") or [""])[0] or None, include_files=True)
                     return self._send(200, {"ok": True, "items": items,
                                             "path": (q.get("path") or [""])[0] or m.get("root") or "/"})
                 except Exception as e:              # noqa: BLE001
