@@ -2209,7 +2209,7 @@ export default function App() {
         )}
 
         {page === 'storage' && (
-          (typeof document !== 'undefined' && document.documentElement.classList.contains('mob')) ? (
+          (typeof window !== 'undefined' && (window.matchMedia('(max-width: 640px)').matches || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''))) ? (
             <MobileStorageBrowser mounts={mounts} target={storageTarget} />
           ) : (
           <Panel className="p-4">
