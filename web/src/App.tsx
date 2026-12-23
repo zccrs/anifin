@@ -515,6 +515,7 @@ export default function App() {
   const [qr, setQr] = useState<Any>(null)
   const [detailMenuOpen, setDetailMenuOpen] = useState(false)
   const [srcOpen, setSrcOpen] = useState(false)
+  const [srcPlatform, setSrcPlatform] = useState('')
 
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
@@ -534,7 +535,7 @@ export default function App() {
   const tabRefs = useRef<Any>({})
   const [navHL, setNavHL] = useState<Any>({ x: 0, y: 0, w: 0, h: 0, ready: false })
   const bannerTimer = useRef<Any>(null)
-  useEffect(() => { setDetailMenuOpen(false); setSrcOpen(false) }, [cur && cur.id, detailSeason])
+  useEffect(() => { setDetailMenuOpen(false); setSrcOpen(false); setSrcPlatform('') }, [cur && cur.id, detailSeason])
   useEffect(() => {
     const h = (e: Any) => {
       const t = e && e.detail && e.detail.text
@@ -1633,11 +1634,28 @@ export default function App() {
                 let usingDefault = false
                 const defGroup = String((so0 && (so0 as Any).default_source_group) || '')
                 if (!currentGroup && defGroup) { currentGroup = defGroup; usingDefault = true }
-                const currentRow = currentGroup ? rows.find((r: any) => r.group === currentGroup) : null
+                const flSource = fl ? String((fl.source_platforms && fl.source_platforms[String(dsn0)]) || '') : ''
+                const currentRow = currentGroup
+                  ? ((flSource && rows.find((r: any) => r.group === currentGroup && r.source === flSource)) || rows.find((r: any) => r.group === currentGroup))
+                  : null
                 const currentLabel = currentRow
                   ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : ''))
                   : (currentGroup ? ((usingDefault ? '默认来源：' : '当前来源：') + currentGroup)
                     : (rows.length ? ('可下载 ' + rows.length + ' 个来源') : '暂无来源记录'))
+                const platformMap: Record<string, any[]> = {}
+                for (const row of rows) (platformMap[row.source] = platformMap[row.source] || []).push(row)
+                for (const pkey of Object.keys(platformMap)) {
+                  platformMap[pkey].sort((a: any, b: any) => (b.count - a.count) || String(a.group).localeCompare(String(b.group)))
+                }
+                const platforms = Object.keys(platformMap).sort((a, b) => {
+                  const ca = platformMap[a].reduce((n: number, r: any) => n + (r.count || 0), 0)
+                  const cb = platformMap[b].reduce((n: number, r: any) => n + (r.count || 0), 0)
+                  return (cb - ca) || a.localeCompare(b)
+                })
+                const activePlatform = srcPlatform && platformMap[srcPlatform]
+                  ? srcPlatform
+                  : ((currentRow && platformMap[currentRow.source]) ? currentRow.source : (platforms[0] || ''))
+                const activeGroups = platformMap[activePlatform] || []
                 const vp = ((eps0.find((e: Any) => e && e.video_path) || {}) as Any).video_path || ''
                 const vdir = vp ? String(vp).replace(/\/[^\/]+$/, '') : ''
                 const downloadSource = async (source: string, group: string) => {
@@ -1647,6 +1665,13 @@ export default function App() {
                     if (r.ok) setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200)
                   } catch (e) { showBanner('下载触发失败') }
                 }
+                const setDefaultSource = async (source: string, group: string) => {
+                  try {
+                    const r = await post('/api/follow/source_pref', { id: cur.id, season: dsn0, source, group })
+                    showBanner(r.ok ? ('已设为默认下载来源：' + source + (group ? ' · ' + group : '')) : ('设置失败：' + (r.error || '')))
+                    if (r.ok) await loadFollow()
+                  } catch (e) { showBanner('设置失败') }
+                }
                 return <CorrectionTarget label="视频来源" posClass="right-7 top-1" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source', label: '视频来源' }, communityMode: 'issue' })}>
                 <Panel className="p-4">
                   <button type="button" aria-expanded={srcOpen} className="flex w-full items-center gap-2 text-left" onClick={() => setSrcOpen((v) => !v)}>
@@ -1655,18 +1680,36 @@ export default function App() {
                     <span className="shrink-0 text-xs text-[color:var(--text-3)]">{srcOpen ? '▴' : '▾'}</span>
                   </button>
                   {srcOpen && (
-                    <div className="mt-3 flex flex-col gap-1.5">
-                      {rows.length ? rows.map((row: any) => {
-                        const active = currentRow ? row.key === currentRow.key : (!!currentGroup && row.group === currentGroup)
-                        return <div key={row.key} className={'flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ' + (active ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-transparent bg-current/[0.04]')}>
-                          <span className="min-w-0 flex-1 truncate">
-                            {row.source}{row.group ? ' · ' + row.group : ''}
-                            <span className="ml-1 opacity-60">{row.count} 个候选</span>
-                            {active && <span className="ml-2 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] text-white">{usingDefault ? '默认来源' : '当前来源'}</span>}
-                          </span>
-                          <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2.5 py-1 text-[11px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
-                        </div>
-                      }) : <div className="text-xs opacity-70">暂无来源记录</div>}
+                    <div className="mt-3 flex flex-col gap-2">
+                      {rows.length ? (
+                        <>
+                          <div className="flex flex-wrap gap-1.5">
+                            {platforms.map((pkey: string) => {
+                              const on = pkey === activePlatform
+                              return <button key={pkey} type="button" onClick={() => setSrcPlatform(pkey)}
+                                className={'rounded-full border px-2.5 py-1 text-[11px] font-semibold ' + (on ? 'border-[var(--accent)] bg-[var(--accent)] text-white' : 'border-current/15 bg-current/[0.04] text-[color:var(--text-2)]')}>
+                                {pkey}
+                                <span className="ml-1 opacity-70">{platformMap[pkey].length}</span>
+                                {currentRow && currentRow.source === pkey && <span className="ml-1">●</span>}
+                              </button>
+                            })}
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            {activeGroups.map((row: any) => {
+                              const active = currentRow ? row.key === currentRow.key : (!!currentGroup && row.group === currentGroup)
+                              return <div key={row.key} className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs ' + (active ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-transparent bg-current/[0.04]')}>
+                                <span className="min-w-0 flex-1 truncate" title={row.group || ''}>
+                                  {row.group || '未命名字幕组'}
+                                  <span className="ml-1 opacity-60">{row.count} 个候选</span>
+                                  {active && <span className="ml-2 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] text-white">{usingDefault ? '默认来源' : '当前来源'}</span>}
+                                </span>
+                                <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>
+                                <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
+                              </div>
+                            })}
+                          </div>
+                        </>
+                      ) : <div className="text-xs opacity-70">暂无来源记录</div>}
                       {vdir && <div className="mt-1 rounded-xl bg-current/[0.04] px-3 py-2 text-[11px] leading-5">
                         <div className="font-semibold">视频文件存放位置</div>
                         <div className="break-all text-[color:var(--text-3)]">{vdir}</div>
@@ -1726,12 +1769,9 @@ export default function App() {
                                   {segs.length > 0 && <span className="rounded-full bg-current/10 px-2 py-0.5">{segs.map((sg: Any) => (sg.type === 'Intro' ? 'OP ' : sg.type === 'Outro' ? 'ED ' : sg.type + ' ') + fmt(sg.start) + '-' + fmt(sg.end)).join(' · ')}</span>}
                                 </span>
                               )}
-                              {open && (e.sources || []).length > 0 && <span className="flex flex-col gap-1 text-xs">
-                                <span className="font-semibold">候选视频来源</span>
-                                {(e.sources || []).map((src: Any, i: number) => <span key={i} className="break-words text-[color:var(--text-3)]">
-                                  {i === Number(e.default_index || 0) ? '默认 · ' : ''}{src.source || '未知来源'} · {src.release_title || src.title || ''}
-                                  {src.score != null ? ' · 选源分 ' + src.score : ''}
-                                </span>)}
+                              {open && e.video_path && e.download_source_label && <span className="flex flex-col gap-1 text-xs">
+                                <span className="font-semibold">本集下载来源</span>
+                                <span className="break-words text-[color:var(--text-3)]">{e.download_source_label}</span>
                               </span>}
                             </span>
                           </button>

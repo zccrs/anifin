@@ -1044,6 +1044,28 @@ class H(BaseHTTPRequestHandler):
                         video_map = video_store.existing_video_map(cfg, w)
                     except Exception:
                         video_map = {}
+                    _dl_src_map = {}
+                    try:
+                        for _h in reversed(cfg.get("history") or []):
+                            if str(_h.get("work") or "") != str(wid) or str(_h.get("status") or "") != "done":
+                                continue
+                            try:
+                                _hk = (int(_h.get("season") or 1), int(_h.get("ep") or 0))
+                            except (TypeError, ValueError):
+                                continue
+                            if _h.get("ep") is None or _hk in _dl_src_map:
+                                continue
+                            _hname = str(_h.get("name") or _h.get("title") or "")
+                            _hgrp = ""
+                            try:
+                                _hgrp = engine.group_of(_hname) or ""
+                            except Exception:
+                                pass
+                            _hsite = str(_h.get("source") or "")
+                            _lab = " · ".join(x for x in (_hsite, _hgrp) if x) or _hname[:80]
+                            _dl_src_map[_hk] = _lab
+                    except Exception:
+                        _dl_src_map = {}
                     for s in w.get("seasons") or []:
                         sn = s.get("season")
                         if "episodes" in s:
@@ -1065,6 +1087,12 @@ class H(BaseHTTPRequestHandler):
                                 target["video_path"] = info.get("path") or ""
                                 target["video_name"] = info.get("name") or ""
                                 target["video_size"] = info.get("size") or 0
+                            try:
+                                _dkey = (int(sn or 1), int(target.get("ep") or 0))
+                            except (TypeError, ValueError):
+                                _dkey = None
+                            if _dkey and _dkey in _dl_src_map:
+                                target["download_source_label"] = _dl_src_map[_dkey]
                             episodes[i] = target
                     # 默认来源按整季字幕组覆盖率选：零散单集高清不能抢占整季完整字幕组
                     try:
@@ -2303,6 +2331,29 @@ class H(BaseHTTPRequestHandler):
                 threading.Thread(target=_run_season, daemon=True).start()
                 log(f"检查本季更新：{work.get('title') or wid} 第{season}季")
                 return self._send(200, {"ok": True, "id": wid, "season": season})
+            if path == "/api/follow/source_pref":
+                cfg = C.load()
+                f = cfg.get("follow") or []
+                wid = str(body.get("id") or "")
+                it = next((x for x in f if str(x.get("id")) == wid), None)
+                if not it:
+                    return self._send(200, {"ok": False, "error": "请先开始追番，再设置默认下载来源"})
+                try:
+                    season = int(body.get("season") or 1)
+                except (TypeError, ValueError):
+                    season = 1
+                group = str(body.get("group") or "").strip()
+                source = str(body.get("source") or "").strip()
+                if not group:
+                    return self._send(200, {"ok": False, "error": "缺少字幕组"})
+                sg = dict(it.get("source_groups") or {})
+                sg[str(season)] = group
+                it["source_groups"] = sg
+                sp = dict(it.get("source_platforms") or {})
+                sp[str(season)] = source
+                it["source_platforms"] = sp
+                C.patch({"follow": f})
+                return self._send(200, {"ok": True, "source": source, "group": group, "season": season})
             if path == "/api/follow/update":
                 cfg = C.load()
                 f = cfg.get("follow") or []
