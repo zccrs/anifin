@@ -1,7 +1,7 @@
 """取流代理：/v/115/{fid}/{name} —— 解析直链并按 115 能接受的 UA 转发，支持 Range。"""
 import timing
 import http.server, json, socketserver, threading, urllib.request, urllib.parse, urllib.error, sys, os
-import hashlib, time
+import hashlib, re, time
 from collections import OrderedDict
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -157,6 +157,221 @@ def _safe_hdr(v):
         return v.encode("utf-8", "replace").decode("latin-1")
 
 
+def _strm_roots(cfg):
+    """元数据里真实 .strm 所在的可写目录（按优先级去重）。"""
+    try:
+        import meta_layout as ML
+    except Exception:
+        ML = None
+    candidates = [cfg.get("meta_dir") if isinstance(cfg, dict) else "",
+                  "/data/user-library", "/data/user-library-upper"]
+    if ML is not None:
+        candidates += [getattr(ML, "USER_LAYER_ROOT", ""),
+                      getattr(ML, "META_ROOT", ""),
+                      getattr(ML, "LOCAL_ROOT", ""),
+                      getattr(ML, "OFFICIAL_ROOT", "")]
+    roots, seen = [], set()
+    for raw in candidates:
+        p = str(raw or "").strip()
+        if not p or p in seen:
+            continue
+        try:
+            rp = os.path.realpath(p)
+        except OSError:
+            continue
+        if rp in seen or not os.path.isdir(rp):
+            continue
+        seen.add(rp)
+        roots.append(rp)
+    return roots
+
+
+def _find_strm_for_stream(cfg, stream_path):
+    """按 .strm 内容里的播放地址反查真实 .strm 文件与所在元数据根。"""
+    want = urllib.parse.unquote(str(stream_path or ""))
+    if not want.startswith("/"):
+        want = "/v/" + want
+    elif not want.startswith("/v/"):
+        want = "/v/" + want.lstrip("/")
+    try:
+        import placeholder as PH
+    except Exception:
+        PH = None
+    for root in _strm_roots(cfg):
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            for fn in filenames:
+                if not fn.lower().endswith(".strm"):
+                    continue
+                fp = os.path.join(dirpath, fn)
+                try:
+                    if os.path.getsize(fp) > 8192:
+                        continue
+                    with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                        text = fh.read(4096).strip()
+                except OSError:
+                    continue
+                if not text or (PH is not None and PH.is_placeholder_url(text)):
+                    continue
+                try:
+                    path = urllib.parse.urlsplit(text).path
+                except ValueError:
+                    continue
+                if urllib.parse.unquote(path) == want:
+                    return fp, root
+    return "", ""
+
+
+def _resolve_strm_target(cfg, fp, root):
+    """从 .strm 相对路径解析作品、季、集，供占位流与补下载使用。"""
+    try:
+        import placeholder as PH, library
+    except Exception:
+        return None
+    try:
+        rel = os.path.relpath(fp, root).replace(os.sep, "/")
+    except ValueError:
+        return None
+    parts = [p for p in rel.split("/") if p]
+    if len(parts) < 3:
+        return None
+    season = 1
+    work_parts = parts[:-1]
+    for idx in range(len(parts) - 2, -1, -1):
+        m = re.fullmatch(r"Season\s+(\d+)", parts[idx], re.I)
+        if m:
+            season = int(m.group(1))
+            work_parts = parts[:idx]
+            break
+    if len(work_parts) < 2:
+        return None
+    work_rel = "/".join(work_parts)
+    wid = hashlib.sha1(work_rel.encode("utf-8")).hexdigest()[:12]
+    work = None
+    try:
+        work = library.catalog_entry(wid)
+    except Exception:
+        work = None
+    if not work:
+        try:
+            for w in (library.catalog() or []):
+                if str(w.get("path") or "") == work_rel:
+                    work = w
+                    break
+        except Exception:
+            work = None
+    if not work:
+        title = re.sub(r"\s*\{tmdb-\d+\}", "", work_parts[-1])
+        title = re.sub(r"\s*\(\d{4}\)\s*$", "", title).strip() or work_parts[-1]
+        lib = work_parts[0] if work_parts[0] in ("动漫", "电视剧", "电影") else "动漫"
+        work = {"id": wid, "path": work_rel, "title": title, "library": lib}
+    movie = (str(work.get("library") or "") == "电影"
+             or (work_parts and work_parts[0] == "电影"))
+    if movie:
+        season, ep = 1, 1
+    else:
+        try:
+            ep = int(PH.episode_from_name(os.path.basename(fp), season) or 0)
+        except Exception:
+            ep = 0
+        if ep < 1:
+            return None
+    return {"work": work, "season": int(season), "episode": int(ep),
+            "movie": bool(movie), "strm": fp}
+
+
+def _placeholder_route(parsed):
+    wid = str((parsed.get("work") or {}).get("id") or "")
+    tail = "movie" if parsed.get("movie") else "S%02dE%02d" % (
+        max(1, int(parsed.get("season") or 1)), max(1, int(parsed.get("episode") or 1)))
+    return "/v/placeholder/%s/%s" % (wid, tail)
+
+
+def _reset_strm_to_placeholder(cfg, fp, parsed):
+    """失效真实 .strm 回退为占位地址，让播放走占位流并触发补下载。"""
+    try:
+        import placeholder as PH
+        target = PH.make_url(cfg, (parsed.get("work") or {}).get("id") or "",
+                             parsed.get("season") or 1, parsed.get("episode") or 1,
+                             movie=bool(parsed.get("movie")))
+    except Exception:
+        target = _placeholder_route(parsed)
+    if not target:
+        target = _placeholder_route(parsed)
+    try:
+        tmp = fp + ".tmp-writing"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(target)
+        os.replace(tmp, fp)
+        return True
+    except OSError:
+        return False
+
+
+def _serve_placeholder_clip(handler, parsed):
+    """极端情况下（.strm 无法回写）直接返回占位提示流，避免 502。"""
+    try:
+        import placeholder as PH
+        work = parsed.get("work") or {}
+        title = str(work.get("title") or "")
+        if parsed.get("movie"):
+            text = "《%s》\n正在准备播放，请稍候" % title
+        else:
+            text = "《%s》第 %d 集\n正在准备播放，请稍候" % (title, int(parsed.get("episode") or 1))
+        clip = PH.make_long_clip(text)
+        if not clip:
+            clip = PH.make_clip(text)
+        if not clip:
+            return False
+        PH._serve_file(handler, clip)
+        return True
+    except Exception:
+        return False
+
+
+def _serve_missing_stream(handler, cfg, stream_path):
+    """真实 .strm 指向的网盘文件取流失败时：解析作品/季/集 → 占位流/补下载。"""
+    fp, root = _find_strm_for_stream(cfg, stream_path)
+    if not fp:
+        return False
+    parsed = _resolve_strm_target(cfg, fp, root)
+    if not parsed:
+        return False
+    wid = str((parsed.get("work") or {}).get("id") or "")
+    try:
+        import video_events
+        video_events.request_playback(wid, parsed["season"], parsed["episode"])
+    except Exception:
+        video_events = None
+    reset_ok = _reset_strm_to_placeholder(cfg, fp, parsed)
+    try:
+        import placeholder as PH
+        threading.Thread(target=PH._queue_playback,
+                         args=(parsed.get("work") or {}, parsed["season"], parsed["episode"],
+                               parsed.get("movie")),
+                         daemon=True).start()
+    except Exception:
+        pass
+    try:
+        import library
+        library.invalidate()
+    except Exception:
+        pass
+    try:
+        if video_events is not None:
+            video_events.notify()
+    except Exception:
+        pass
+    if not reset_ok:
+        return _serve_placeholder_clip(handler, parsed)
+    handler.send_response(302)
+    handler.send_header("Location", _placeholder_route(parsed))
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Content-Length", "0")
+    handler.end_headers()
+    return True
+
+
 def handle_request(handler, path):
     """/v/115/<fid>/<name>"""
     parts = path.split("/")
@@ -165,6 +380,7 @@ def handle_request(handler, path):
     kind, fid = parts[0], parts[1]
     if kind not in ("115", "quark"):
         _jerr(handler, 404, "未知取流类型"); return
+    req_path = "/v/" + str(path or "").lstrip("/")
     cfg = C.load()
     rng = handler.headers.get("Range")
     try:
@@ -194,6 +410,11 @@ def handle_request(handler, path):
                 r, ua = open_stream(cookies, recovered, rng)
                 _remember_recovered(recovery_key, recovered)
     except Exception as e:                          # noqa: BLE001
+        try:
+            if _serve_missing_stream(handler, cfg, req_path):
+                return
+        except Exception:
+            pass
         _jerr(handler, 502, str(e)[:160]); return
     try:
         handler.send_response(r.status)

@@ -5,9 +5,11 @@
 - 新集写成 nfo + 占位 strm，写入 meta-view（OverlayFS 上层）和已存在的 user_meta 副本；不覆盖已有集。
 """
 import html
+import importlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -25,6 +27,167 @@ _STATE_LOCK = threading.Lock()
 STATE_PATH = os.path.join(os.path.dirname(os.environ.get("CHASEANIME_CFG", "/data/config.json") or "/data"),
                           "auto_meta_state.json")
 _WORK_LOCK = threading.Lock()
+
+_AUTOMATION_MODULES = {}
+_AUTO_PATH_READY = False
+
+
+def _automation_dirs():
+    """Candidate dirs containing the shared ``builtin_meta/automation`` core."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.environ.get("ANIFIN_AUTOMATION_DIR", "").strip(),
+                  os.path.join(os.path.dirname(here), "builtin_meta", "automation"),
+                  os.path.join(here, "builtin_meta", "automation"),
+                  os.path.join(str(ML.BUILTIN_ROOT or ""), "automation"),
+                  "/app/builtin_meta/automation",
+                  "/data/builtin_meta/automation",
+                  "/data/meta-official/current/automation"]
+    out, seen = [], set()
+    for path in candidates:
+        if not path:
+            continue
+        path = os.path.abspath(path)
+        if path in seen or not os.path.isdir(path):
+            continue
+        seen.add(path)
+        out.append(path)
+    return out
+
+
+def automation_module(name):
+    """Import a shared automation module so local refresh reuses CI logic."""
+    if name in _AUTOMATION_MODULES:
+        return _AUTOMATION_MODULES[name]
+    dirs = _automation_dirs()
+    if not dirs:
+        return None
+    for d in reversed(dirs):
+        if d not in sys.path:
+            sys.path.insert(0, d)
+    try:
+        mod = importlib.import_module(name)
+    except Exception:                                   # noqa: BLE001
+        return None
+    mod_file = getattr(mod, "__file__", "") or ""
+    if not any(os.path.abspath(mod_file).startswith(d + os.sep) for d in dirs):
+        # A different module with the same name was already imported.
+        return None
+    _AUTOMATION_MODULES[name] = mod
+    return mod
+
+
+def automation_status():
+    return {"available": automation_module("meta_core") is not None,
+            "dirs": _automation_dirs()}
+
+
+# ---------------------------------------------------------------------------
+# Events (event-driven follow/metadata refresh)
+# ---------------------------------------------------------------------------
+_EVENT_LOCK = threading.Lock()
+_EVENT_WAKE = threading.Event()
+_EVENTS = []
+_EXTERNAL_EVENT = False
+_LISTENERS = []
+_FOLLOW_REFRESHER = None
+
+
+def notify_event(kind, internal=False, **data):
+    """Record an event and wake the refresh loop."""
+    global _EXTERNAL_EVENT
+    event = {"kind": str(kind), "at": time.time(), **data}
+    with _EVENT_LOCK:
+        _EVENTS.append(event)
+        if len(_EVENTS) > 100:
+            del _EVENTS[:-100]
+        if not internal:
+            _EXTERNAL_EVENT = True
+        _EVENT_WAKE.set()
+    for fn in list(_LISTENERS):
+        try:
+            fn(event)
+        except Exception:                               # noqa: BLE001
+            pass
+    return event
+
+
+def trigger_refresh(reason="manual", **data):
+    """External trigger: wake the loop and schedule a metadata pass."""
+    return notify_event("refresh_requested", internal=False, reason=reason, **data)
+
+
+def register_listener(fn):
+    if callable(fn) and fn not in _LISTENERS:
+        _LISTENERS.append(fn)
+
+
+def set_follow_refresher(fn):
+    global _FOLLOW_REFRESHER
+    _FOLLOW_REFRESHER = fn if callable(fn) else None
+
+
+def recent_events(limit=20):
+    with _EVENT_LOCK:
+        return list(_EVENTS[-max(1, int(limit)):])
+
+
+def _consume_external_event():
+    global _EXTERNAL_EVENT
+    with _EVENT_LOCK:
+        value = _EXTERNAL_EVENT
+        _EXTERNAL_EVENT = False
+        _EVENT_WAKE.clear()
+    return value
+
+
+def wait_for_event(timeout, stop_event=None):
+    """Wait for an external trigger; returns True when one was consumed."""
+    timeout = max(0.0, float(timeout))
+    if stop_event is not None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if stop_event.is_set():
+                return False
+            if _EVENT_WAKE.wait(min(0.5, max(0.01, deadline - time.time()))):
+                return _consume_external_event()
+        return _consume_external_event()
+    return _EVENT_WAKE.wait(timeout) and _consume_external_event()
+
+
+def _video_version():
+    try:
+        import video_events
+        return video_events.version()
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def _write_meta_marker():
+    try:
+        marker = os.path.join(os.path.dirname(STATE_PATH), "meta_changed.marker")
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())))
+    except Exception:                                   # noqa: BLE001
+        pass
+
+
+def trigger_follow_refresh(reason, log=None, **data):
+    """Ask the app/follow pipeline to refresh after metadata or video events."""
+    _write_meta_marker()
+    notify_event("follow_refresh", internal=True, reason=str(reason), **data)
+    fn = _FOLLOW_REFRESHER
+    if fn is not None:
+        try:
+            return fn(reason=reason, **data)
+        except Exception as exc:                       # noqa: BLE001
+            if log:
+                log(f"追番刷新触发失败：{str(exc)[:120]}")
+            return None
+    try:
+        import follow_ops
+        return follow_ops.refresh_user_library(log=log)
+    except Exception:                                   # noqa: BLE001
+        return None
 
 
 def _state_load():
@@ -282,6 +445,55 @@ def _write_episode(root, work, sn, ep, item, cfg, save_thumb=True):
     return made
 
 
+def _local_episode_provenance(entries, source, license):
+    """Record locally fetched episode metadata under ``LOCAL_ROOT/provenance``."""
+    if not entries:
+        return
+    with _WORK_LOCK:
+        try:
+            root = str(ML.LOCAL_ROOT or "")
+            if not root:
+                return
+            rel = os.path.join("provenance", "local_episodes.json")
+            path = os.path.join(root, rel)
+            base = {}
+            if os.path.isfile(path):
+                try:
+                    loaded = json.load(open(path, encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        base = loaded
+                except (OSError, ValueError):
+                    base = {}
+            rows, index = [], {}
+            for row in base.get("entries") or []:
+                if not isinstance(row, dict):
+                    continue
+                key = (str(row.get("path") or ""), str(row.get("season") or ""),
+                       str(row.get("episode") or ""))
+                if key not in index:
+                    index[key] = len(rows)
+                    rows.append(row)
+            for row in entries:
+                key = (str(row.get("path") or ""), str(row.get("season") or ""),
+                       str(row.get("episode") or ""))
+                if key in index:
+                    rows[index[key]] = row
+                else:
+                    index[key] = len(rows)
+                    rows.append(row)
+            doc = {"schema": 1, "kind": "local_episodes", "source": source,
+                   "license": license, "updated": time.strftime("%Y-%m-%d"),
+                   "count": len(rows), "entries": rows}
+            tmp = path + ".tmp"
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(doc, f, ensure_ascii=False, sort_keys=True, indent=2)
+                f.write("\n")
+            os.replace(tmp, path)
+        except Exception:                               # noqa: BLE001
+            pass
+
+
 def sync_work(work, cfg, today=None, log=None, save_thumb=True):
     """检查一部作品，必要时写入新集元数据；返回新增集数。"""
     today = today or time.strftime("%Y-%m-%d")
@@ -292,8 +504,10 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
     if not latest:
         return 0
     src = _tmdb_fetch(work)
+    src_kind = "tmdb"
     if not src:
         src = _bgm_fetch(work)
+        src_kind = "bangumi"
     if not src:
         return 0
     # 已有日期或 (season,ep) 集合
@@ -326,6 +540,7 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
     if not roots:
         return 0
     added = 0
+    prov_rows = []
     # 按源顺序确定目标本地季号/集号
     all_src = sorted(src, key=lambda x: (x["season"], x["ep"]))
     last_sn = max([r["sn"] for r in rows] or [1])
@@ -360,6 +575,21 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
             made_any.extend(_write_episode(rp, work, sn, ep, x, cfg, save_thumb=save_thumb))
         if made_any:
             added += 1
+            nfo_made = next((x for x in made_any if str(x).endswith(".nfo")), "")
+            if nfo_made:
+                try:
+                    prov_rows.append({
+                        "path": os.path.relpath(nfo_made, ML.LOCAL_ROOT),
+                        "work_id": str(work.get("id") or ""),
+                        "title": str(work.get("title") or ""),
+                        "season": int(sn), "episode": int(ep),
+                        "aired": str(x.get("aired") or ""),
+                        "source": src_kind,
+                        "license": ("TMDB API Terms of Use" if src_kind == "tmdb"
+                                    else "CC BY-SA 3.0"),
+                    })
+                except (OSError, ValueError):
+                    pass
             # 同步更新内存中的 work，便于连续多集映射
             s = next((ss for ss in work.get("seasons") or [] if int(ss.get("season") or 1) == sn), None)
             if s is None:
@@ -379,7 +609,121 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
             library.invalidate()
         except Exception:
             pass
+        if prov_rows:
+            _local_episode_provenance(
+                prov_rows, src_kind,
+                "TMDB API Terms of Use" if src_kind == "tmdb" else "CC BY-SA 3.0")
+        notify_event("episodes_added", internal=True,
+                     work_id=str(work.get("id") or ""),
+                     title=str(work.get("title") or ""), added=added)
     return added
+
+
+def _airing_document():
+    """Read airing.json via the shared automation core (with fallback)."""
+    explicit = (os.environ.get("CHASEANIME_AIRING_FILE")
+                or os.environ.get("ANIFIN_AIRING_FILE") or "").strip()
+    core = automation_module("meta_core")
+    roots = [ML.BUILTIN_ROOT, ML.META_ROOT]
+    if core is not None:
+        for root in roots:
+            if not root:
+                continue
+            try:
+                data = core.load_airing(root, explicit or None)
+            except Exception:                           # noqa: BLE001
+                data = None
+            if isinstance(data, dict):
+                return data
+    candidates = []
+    if explicit:
+        candidates.append(explicit)
+    for root in roots:
+        if root:
+            candidates.append(os.path.join(str(root), "airing.json"))
+    for path in candidates:
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except Exception:                               # noqa: BLE001
+            continue
+        if isinstance(data, dict) and isinstance(data.get("works"), list):
+            return data
+    return None
+
+
+def airing_works():
+    """Works listed in airing.json, or None when the file is unavailable."""
+    data = _airing_document()
+    if data is None:
+        return None
+    return [w for w in data.get("works") or [] if isinstance(w, dict) and w.get("id")]
+
+
+def airing_ids():
+    works = airing_works()
+    if works is None:
+        return None
+    return {str(w.get("id")) for w in works}
+
+
+def local_extras_enabled(cfg):
+    raw = os.environ.get("ANIFIN_LOCAL_EXTRAS", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    am = (cfg or {}).get("auto_meta") if isinstance(cfg, dict) else None
+    if isinstance(am, dict):
+        extra = am.get("extras")
+        if isinstance(extra, dict):
+            return bool(extra.get("enabled", True))
+        if extra is False:
+            return False
+    return True
+
+
+def refresh_local_extras(works, all_works, cfg, today=None, log=None):
+    """Refresh sources/danmaku/cast/platforms into the local layer only."""
+    mod = automation_module("local_refresh")
+    core = automation_module("meta_core")
+    if mod is None or core is None:
+        return {"ok": False, "skipped": "automation-unavailable", "files": 0}
+    am = (cfg or {}).get("auto_meta") if isinstance(cfg, dict) else {}
+    if not isinstance(am, dict):
+        am = {}
+    extra_cfg = am.get("extras") if isinstance(am.get("extras"), dict) else {}
+    limits = {
+        "sources": extra_cfg.get("sources_limit", 4),
+        "cast": extra_cfg.get("cast_limit", 4),
+        "danmaku": extra_cfg.get("danmaku_limit", 2),
+    }
+    try:
+        os.makedirs(ML.LOCAL_ROOT, exist_ok=True)
+    except OSError as exc:
+        return {"ok": False, "error": f"local-root:{str(exc)[:60]}", "files": 0}
+    try:
+        writes, stats = mod.refresh_local(
+            ML.LOCAL_ROOT, ML.META_ROOT, works or [], all_works=all_works,
+            builtin_root=ML.BUILTIN_ROOT, now=int(time.time()), limits=limits)
+    except Exception as exc:                            # noqa: BLE001
+        if log:
+            log(f"本地元数据增量刷新失败：{type(exc).__name__}: {str(exc)[:120]}")
+        return {"ok": False, "error": type(exc).__name__, "files": 0}
+    files = 0
+    if writes:
+        try:
+            core.apply_writes(ML.LOCAL_ROOT, writes)
+        except Exception as exc:                        # noqa: BLE001
+            if log:
+                log(f"写入本地元数据层失败：{type(exc).__name__}: {str(exc)[:120]}")
+            return {"ok": False, "error": type(exc).__name__, "files": 0}
+        files = len([p for p in writes
+                     if not str(p).startswith(("automation/", "provenance/"))])
+        try:
+            library.invalidate()
+        except Exception:
+            pass
+    return {"ok": True, "files": files, "stats": stats}
 
 
 def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
@@ -393,18 +737,9 @@ def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
     except Exception:
         works = library.catalog()
     # 本地刷新与在线协作任务保持同一份“在播/未完结”清单，不再按近4季度猜测。
-    airing_ids = None
-    for af in (os.path.join(ML.BUILTIN_ROOT, "airing.json"),
-               os.path.join(ML.META_ROOT, "airing.json"),
-               os.environ.get("CHASEANIME_AIRING_FILE", "")):
-        if af and os.path.isfile(af):
-            try:
-                airing_ids = {str(x.get("id")) for x in (json.load(open(af, encoding="utf-8")).get("works") or [])}
-                break
-            except Exception:
-                pass
-    if airing_ids is not None:
-        cand = [w for w in works if str(w.get("id")) in airing_ids]
+    ids = airing_ids()
+    if ids is not None:
+        cand = [w for w in works if str(w.get("id")) in ids]
     else:
         cand = [w for w in works if is_candidate(w, today, recent_days)]
     added_total = 0
@@ -423,50 +758,65 @@ def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
             added_total += n or 0
             if err:
                 errors.append((w.get("title"), err))
-    if added_total:
+    extras = {"ok": True, "files": 0, "skipped": "disabled"}
+    if local_extras_enabled(cfg) and cand:
+        extras = refresh_local_extras(cand, works, cfg, today=today, log=log)
+    if added_total or extras.get("files"):
         # 写入本地自更新层 backing 后重挂载 OverlayFS，让合并视图立即看到新集。
         ML.request_view_reload(wait=True, log=log)
         try:
             library.invalidate()
         except Exception:
             pass
-    if added_total:
-        try:
-            marker = os.path.join(os.path.dirname(STATE_PATH), "meta_changed.marker")
-            with open(marker, "w", encoding="utf-8") as f:
-                f.write(str(int(time.time())))
-        except Exception:
-            pass
+    if added_total or extras.get("files"):
+        _write_meta_marker()
+        trigger_follow_refresh("episodes_added" if added_total else "local_extras",
+                               log=log, added=added_total,
+                               files=extras.get("files") or 0)
     with _STATE_LOCK:
         st = _state_load()
         st.update(last_run=int(time.time()), last_day=today, checked=checked,
                   added=added_total, candidates=len(cand),
+                  extras={k: v for k, v in extras.items() if k != "stats"},
                   errors=errors[:20], updated_at=time.strftime("%F %T"))
         _state_save(st)
     if log:
         log(f"元数据自动检查完成：候选 {len(cand)} 部，新增 {added_total} 集" +
+            (f"，增量文件 {extras.get('files')} 个" if extras.get("files") else "") +
             (f"，失败 {len(errors)} 部" if errors else ""))
     return {"ok": True, "checked": checked, "candidates": len(cand), "added": added_total,
-            "errors": errors[:20], "last_day": today}
+            "extras": extras, "errors": errors[:20], "last_day": today}
 
 
 def loop(log=None, stop_event=None):
-    """后台循环：启动后延迟一段时间执行首次检查，之后按配置间隔运行。"""
+    """后台循环：定期检查；元数据新增集/视频就绪事件会立即唤醒。"""
     initial = float(os.environ.get("CHASEANIME_AUTO_META_INITIAL_DELAY") or 45)
-    if stop_event:
-        stop_event.wait(initial)
-    else:
-        time.sleep(initial)
+    if wait_for_event(initial, stop_event):
+        pass
+    last_run = 0.0
+    last_video = _video_version()
     while True:
+        if stop_event is not None and stop_event.is_set():
+            break
         try:
             cfg = C.load()
             ms = cfg.get("meta_sync") or {}
-            if str(ms.get("mode") or "local") == "git":
-                # Git 仓库模式：元数据由 meta_git 增量同步，本地自动检查模式停用。
-                pass
-            elif (cfg.get("auto_meta") or {}).get("enabled", True):
+            auto = cfg.get("auto_meta") or {}
+            mode_ok = (str(ms.get("mode") or "local") != "git"
+                       and bool(auto.get("enabled", True)))
+            iv = max(300, int(auto.get("interval_minutes") or 180) * 60)
+            now = time.time()
+            video_now = _video_version()
+            if last_video is not None and video_now is not None and video_now != last_video:
+                last_video = video_now
+                notify_event("video_ready", internal=True, version=video_now)
+                trigger_follow_refresh("video_ready", log=log)
+            external = _consume_external_event()
+            due = last_run == 0.0 or (now - last_run >= iv)
+            if mode_ok and (due or external):
                 r = run_once(cfg, log=log, workers=4)
-                if r.get("added"):
+                last_run = time.time()
+                if r.get("added") or (r.get("extras") or {}).get("files"):
                     jf = cfg.get("jellyfin") or {}
                     if jf.get("url") and jf.get("api_key"):
                         try:
@@ -474,14 +824,17 @@ def loop(log=None, stop_event=None):
                             jelly.refresh_all(jf["url"], jf["api_key"])
                         except Exception:
                             pass
+            elif not mode_ok:
+                last_run = last_run or time.time()
+            if mode_ok:
+                target = (last_run or time.time()) + iv
+                wait_s = max(1.0, min(iv, target - time.time()))
+            else:
+                wait_s = 30.0
+            # 分片等待以便及时感知 video_events 版本变化。
+            if wait_for_event(min(wait_s, 15.0), stop_event):
+                last_run = 0.0
         except Exception as exc:                 # noqa: BLE001
             if log:
                 log(f"元数据自动检查异常：{str(exc)[:160]}")
-        cfg = C.load()
-        iv = int(((cfg.get("auto_meta") or {}).get("interval_minutes") or 180)) * 60
-        iv = max(300, iv)
-        if stop_event:
-            if stop_event.wait(iv):
-                break
-        else:
-            time.sleep(iv)
+            last_run = time.time()

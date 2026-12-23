@@ -1030,7 +1030,7 @@ def _scan_local_existing_videos(cfg, target, work, out):
 
 
 def _scan_strm_existing_videos(cfg, work, out):
-    """从已下载集的 .strm 读取真实播放来源，不实时访问网盘。"""
+    """从已下载集的 .strm 读取真实播放来源，不实时访问网盘；多版本逐条保留。"""
     import glob
     import meta_layout as ML
     import placeholder as PH
@@ -1049,10 +1049,12 @@ def _scan_strm_existing_videos(cfg, work, out):
     base = _existing_video_virtual_base(cfg, target) if isinstance(target, dict) else ""
     movie = layout._category(work) == "电影"
     title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
+    records = []
     for root in roots:
         for fp in glob.glob(os.path.join(root, "Season *", "*.strm")) if not movie else glob.glob(os.path.join(root, "*.strm")):
             try:
-                text = open(fp, encoding="utf-8").read(4096).strip()
+                with open(fp, encoding="utf-8") as fh:
+                    text = fh.read(4096).strip()
             except OSError:
                 continue
             if not text or PH.is_placeholder_url(text):
@@ -1062,8 +1064,10 @@ def _scan_strm_existing_videos(cfg, work, out):
             if len(segs) < 4 or segs[0] != "v" or segs[1] not in ("115", "quark"):
                 continue
             name = segs[-1]
-            if os.path.splitext(name)[1].lower() not in layout.VIDEO_EXTS:
+            ext = os.path.splitext(name)[1].lower()
+            if ext not in layout.VIDEO_EXTS:
                 name = os.path.splitext(os.path.basename(fp))[0] + ".mkv"
+                ext = ".mkv"
             if movie:
                 sn, ep = 1, 1
             else:
@@ -1075,9 +1079,40 @@ def _scan_strm_existing_videos(cfg, work, out):
                     ep = 0
                 if not ep:
                     continue
-            rel = "/".join([layout._category(work), title_dir] + ([] if movie else [f"Season {sn:02d}"]) + [name])
+            stem = os.path.splitext(os.path.basename(fp))[0]
+            tag = ""
+            if not movie:
+                vm = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
+                tag = vm.group(1).strip(" ._-–—") if vm else ""
+            else:
+                vm = re.search(r"(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", stem)
+                tag = vm.group(1).strip(" ._-–—") if vm else ""
+            records.append({"root": root, "fp": fp, "name": name, "ext": ext, "sn": sn,
+                            "ep": ep, "tag": tag, "url": text})
+    groups = {}
+    for rec in records:
+        groups.setdefault((rec["sn"], rec["ep"], rec["name"]), []).append(rec)
+    for (sn, ep, _name), group in groups.items():
+        used = set()
+        for rec in group:
+            name = rec["name"]
+            stem, ext = os.path.splitext(name)
+            tag = rec["tag"]
+            if len(group) > 1 and tag and tag.lower() not in stem.lower():
+                cand = f"{stem} - {tag}{ext}"
+            else:
+                cand = name
+            if cand in used:
+                n = 2
+                base_cand = f"{stem} - {tag}{ext}" if tag and tag.lower() not in stem.lower() else cand
+                stem2, ext2 = os.path.splitext(base_cand)
+                while f"{stem2} v{n}{ext2}" in used:
+                    n += 1
+                cand = f"{stem2} v{n}{ext2}"
+            used.add(cand)
+            rel = "/".join([layout._category(work), title_dir] + ([] if movie else [f"Season {sn:02d}"]) + [cand])
             vpath = (base.rstrip("/") + "/" + rel) if base else "/" + rel
-            _add_existing_video(out, (sn, ep), name, 0, vpath)
+            _add_existing_video(out, (sn, ep), cand, 0, vpath)
 
 
 def existing_video_map(cfg, work):

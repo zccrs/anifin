@@ -520,6 +520,7 @@ def main(argv=None) -> int:
     meta = {
         "source": "Fribb/anime-lists",
         "source_url": args.url,
+        "license": "upstream licenses (see builtin_meta/NOTICE.md)",
         "source_sha256": sha256_file(src),
         "source_bytes": src.stat().st_size,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

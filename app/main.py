@@ -427,6 +427,80 @@ def _apply_poster_cache(w):
     return w
 
 
+def _library_light_work(w):
+    """首页/推荐接口统一的作品轻量字段（不含任何凭据）。"""
+    return {"id": w["id"], "title": w["title"], "year": w["year"],
+            "rating": w.get("rating", ""), "plot": (w.get("plot") or "")[:200],
+            "episodes": w.get("episodes", 0), "library": w.get("library", ""),
+            "updated": w.get("updated", 0), "quality": w.get("quality", []),
+            "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),
+            "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
+            "last_ep": w.get("last_ep"),
+            "poster": w.get("poster_name", ""), "poster_cache": w.get("poster_cache", False),
+            "path": w.get("path", ""), "quarters": w.get("quarters") or library.work_quarters(w),
+            "weekdays": library.work_weekdays(w),
+            "season_meta": w.get("season_meta") or library.season_meta(w),
+            "season_by_quarter": w.get("season_by_quarter") or library.work_quarter_seasons(w),
+            "local": w.get("local", True)}
+
+
+def _recommendations_payload(cfg=None):
+    """小龙猫推荐作品（首页轮播用）：附带完整作品轻量字段与推荐理由，不受季度限制。"""
+    cfg = cfg if cfg is not None else C.load()
+    meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    items = []
+    for rec in cfg.get("assistant_recommendations") or []:
+        if not isinstance(rec, dict):
+            continue
+        wid = str(rec.get("work_id") or rec.get("id") or "").strip()
+        if not wid:
+            continue
+        w = None
+        try:
+            w = library.get(meta, wid)
+        except Exception:
+            w = None
+        if not w:
+            w = library.catalog_entry(wid)
+            if w:
+                w = dict(w)
+                w["local"] = False
+        if not w:
+            continue
+        try:
+            work = _apply_poster_cache(_library_light_work(w))
+        except Exception:
+            continue
+        items.append({"id": str(rec.get("id") or ("rec_" + wid)),
+                      "work_id": wid,
+                      "title": str(rec.get("title") or work.get("title") or ""),
+                      "reason": str(rec.get("reason") or ""),
+                      "source": str(rec.get("source") or "小龙猫"),
+                      "created_at": rec.get("created_at") or 0,
+                      "updated_at": rec.get("updated_at") or 0,
+                      "work": work})
+    return {"ok": True, "items": items, "count": len(items)}
+
+
+def _remove_recommendation(rid="", wid=""):
+    rid, wid = str(rid or "").strip(), str(wid or "").strip()
+    if not rid and not wid:
+        return {"ok": False, "error": "需要推荐 id 或 work_id"}
+    cfg = C.load()
+    recs = [x for x in (cfg.get("assistant_recommendations") or []) if isinstance(x, dict)]
+    kept, removed = [], 0
+    for x in recs:
+        match = (rid and (str(x.get("id") or "") == rid or str(x.get("work_id") or "") == rid)) or \
+                (wid and str(x.get("work_id") or "") == wid)
+        if match:
+            removed += 1
+        else:
+            kept.append(x)
+    if removed:
+        C.patch({"assistant_recommendations": kept})
+    return {"ok": True, "removed": removed, "count": len(kept)}
+
+
 _PLOT_ZH = {"mt": 0, "map": {}}
 
 
@@ -801,6 +875,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/notifications":
                 return self._send(200, {"ok": True, **notify.snapshot()})
+            if path == "/api/recommendations":
+                return self._send(200, _recommendations_payload())
             if path == "/api/meta/job":
                 return self._send(200, {"ok": True, **metajobs.snapshot()})
             if path == "/api/meta/auto":
@@ -941,19 +1017,7 @@ class H(BaseHTTPRequestHandler):
                 force = (q.get("force") or [""])[0] == "1"
                 works, scanning = library.merged(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, force=force)
                 works = _apply_work_filter(works, cfg)
-                light = [{"id": w["id"], "title": w["title"], "year": w["year"],
-                          "rating": w.get("rating", ""), "plot": (w.get("plot") or "")[:200],
-                          "episodes": w.get("episodes", 0), "library": w.get("library", ""),
-                          "updated": w.get("updated", 0), "quality": w.get("quality", []),
-                          "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),
-                          "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
-                          "last_ep": w.get("last_ep"),
-                          "poster": w.get("poster_name", ""), "poster_cache": w.get("poster_cache", False),
-                          "path": w.get("path", ""), "quarters": w.get("quarters") or library.work_quarters(w),
-                          "weekdays": library.work_weekdays(w),
-                          "season_meta": w.get("season_meta") or library.season_meta(w),
-                          "season_by_quarter": w.get("season_by_quarter") or library.work_quarter_seasons(w),
-                          "local": w.get("local", True)} for w in works]
+                light = [_library_light_work(w) for w in works]
                 for _w in light:
                     _apply_poster_cache(_w)
                 return self._send(200, {"ok": True, "works": light, "scanning": scanning,
@@ -1969,6 +2033,9 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/assistant/test":
                 import assistant as _AST
                 return self._send(200, _AST.test_connection())
+            if path == "/api/recommendations/remove":
+                return self._send(200, _remove_recommendation(body.get("id") or body.get("recommendation_id"),
+                                                              body.get("work_id")))
             if path == "/api/meta/pause":
                 j = metajobs.pause(body.get("job_id"), bool(body.get("paused", True)))
                 if not j:

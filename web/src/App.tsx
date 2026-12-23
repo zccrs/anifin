@@ -84,7 +84,7 @@ const SETTINGS_INDEX = [
   { id: 'set-bili', label: '视频下载来源：哔哩哔哩', keys: '视频下载来源 哔哩哔哩 bilibili B站 扫码登录 大会员 镜像 站点 RSS 蜜柑 mikan nyaa' },
   { id: 'set-meta', label: '元数据与评分源（可选）', keys: 'TMDB OMDb Bangumi 评分源 元数据' },
   { id: 'set-community', label: 'GitHub 社区', keys: 'GitHub 登录 授权 元数据 纠错 PR 贡献' },
-  { id: 'set-assistant', label: '小龙猫联动', keys: '小龙猫 AI 助手 MCP 技能 选源 质检 连接' },
+  { id: 'set-assistant', label: '小龙猫联动', keys: '小龙猫 AI 助手 MCP 技能 选源 质检 连接 观看历史 观看时长 偏好 推荐' },
 ]
 
 function scrollToSetting(id: string) {
@@ -596,6 +596,8 @@ export default function App() {
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
+  const [recs, setRecs] = useState<Any[]>([])
+  const [recView, setRecView] = useState<Any>(null)
   const [quarter, setQuarterState] = useState<string | null>(() => {
     try { return localStorage.getItem('anifin_home_quarter') || quarterForDate() } catch (e) { return quarterForDate() }
   })
@@ -730,6 +732,10 @@ export default function App() {
     if (d && d.ok) { setWorks(d.works || []); return !!d.scanning }
     return false
   })
+  const loadRecs = () => api('/api/recommendations').then((d) => {
+    if (d && d.ok) { setRecs(d.items || []); return d.items || [] }
+    return []
+  })
   const loadMounts = () => api('/api/mounts').then((d) => d.ok && setMounts(d.mounts || []))
   const loadQList = () => api('/api/quarters').then((d) => d.ok && setQList(d.quarters || []))
   const loadJfUsers = () => api('/api/jellyfin/users?with_secrets=1').then((d) => { if (d.ok) setJfUsers(d.users || []) })
@@ -806,7 +812,7 @@ export default function App() {
     (async () => {
       const st = await api('/api/state')
       if (st && st.ok) setCfg(st.config || {})
-      await Promise.all([loadLibrary(), loadFollow(), loadNotes(), loadBili(), loadAbout()])
+      await Promise.all([loadLibrary(), loadFollow(), loadNotes(), loadBili(), loadAbout(), loadRecs()])
     })()
   }, [])
 
@@ -842,6 +848,7 @@ export default function App() {
         loadMetaJob()
       } else if (page === 'home') {
         loadLibrary()
+        loadRecs()
       } else if (page === 'follow') {
         loadFollow()
       }
@@ -914,11 +921,30 @@ export default function App() {
 
   const qw = useMemo(() => sortWorks(works.filter((w) => inQuarter(w, quarter))), [works, quarter, sortBy])
   const list = qw.length ? qw : sortWorks(works)
+  const recWorks = useMemo(() => {
+    const byId = new Map(works.map((w: Any) => [String(w.id), w]))
+    const out: Any[] = []
+    const seen = new Set<string>()
+    for (const r of (recs || []) as Any[]) {
+      const wid = String((r && (r.work_id || r.id)) || '')
+      if (!wid || seen.has(wid)) continue
+      const base = byId.get(wid)
+      const src = base || (r && r.work)
+      if (!src) continue
+      seen.add(wid)
+      out.push({ ...src, _rec: r })
+    }
+    return out.slice(0, 12)
+  }, [recs, works])
   const heroPool = useMemo(() => {
-    const withImg = list.filter((w) => w.has_poster || w.poster)
+    const recIds = new Set(recWorks.map((w: Any) => String(w.id)))
+    const baseList = list.filter((w) => !recIds.has(String(w.id)))
+    const withImg = baseList.filter((w) => w.has_poster || w.poster)
     const fan = withImg.filter((w) => w.has_fanart)
-    return (fan.length ? fan.concat(withImg.filter((w) => !w.has_fanart)) : withImg).slice(0, 8)
-  }, [list])
+    const basePool = (fan.length ? fan.concat(withImg.filter((w) => !w.has_fanart)) : withImg).slice(0, 8)
+    if (!recWorks.length) return basePool
+    return [...recWorks, ...basePool].slice(0, Math.max(8, recWorks.length))
+  }, [list, recWorks])
   const timelineEntries = useMemo(() => {
     const defs = followTimeline && Array.isArray(followTimeline.entries) ? followTimeline.entries : []
     if (defs.length) return defs
@@ -945,7 +971,8 @@ export default function App() {
     return Array.from(map.entries()).sort((a, b) => qkey(b[0]) - qkey(a[0]))
   }, [timelineEntries, quarterSet])
   const currentQuarter = (followTimeline && followTimeline.current_quarter) || ''
-  useEffect(() => { setHeroIdx(0) }, [quarter])
+  const recsKey = (recs || []).map((r: Any) => String((r && (r.id || r.work_id)) || '') + ':' + String((r && r.updated_at) || 0)).join('|')
+  useEffect(() => { setHeroIdx(0) }, [quarter, recsKey])
   const [heroPaused, setHeroPaused] = useState(false)
   const [heroDx, setHeroDx] = useState(0)
   const [heroPull, setHeroPull] = useState(0)
@@ -1056,6 +1083,7 @@ export default function App() {
     setPage(p)
     if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadBackfill() }
     if (p === 'help') loadAbout()
+    if (p === 'home') loadRecs()
     if (p === 'storage') { loadMounts(); try { window.dispatchEvent(new Event('anifin:storage-home')) } catch (e) {} }
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
     if (p === 'follow') loadFollow()
@@ -1619,12 +1647,19 @@ export default function App() {
                     <div
                       key={h.id + '-' + i}
                       className="relative h-full w-full shrink-0 cursor-pointer"
-                      onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } openDetail(h.id, seasonForQuarter(h, quarter)) }}
+                      onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } if (h._rec) { setRecView({ rec: h._rec, work: h }); return } openDetail(h.id, seasonForQuarter(h, quarter)) }}
                     >
-                      <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
+                      {(h.has_poster || h.poster)
+                        ? <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
+                        : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-[96px] font-bold text-white/50">{(h.title || '?').slice(0, 1)}</div>}
                       <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                       <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-2 px-4 text-center">
-                        <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{titleForQuarter(h)}</h1>
+                        {h._rec && (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-[11px] font-semibold text-white shadow-sm backdrop-blur-sm">
+                            来自小龙猫推荐<span className="font-normal text-white/70">· 点击查看推荐理由</span>
+                          </span>
+                        )}
+                        <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{h._rec ? displayTitle(h.title) : titleForQuarter(h)}</h1>
                         <div className="flex items-center gap-2">
                           {parseFloat(h.rating) > 0 && <span className="text-xs font-medium tabular-nums text-white/90">{'★ ' + h.rating}</span>}
                           <span className="text-xs text-white/90 drop-shadow">{h.year}</span>
@@ -1642,7 +1677,7 @@ export default function App() {
                 </div>
               </div>
             )}
-            {list.length === 0 && (
+            {list.length === 0 && recWorks.length === 0 && (
               <div className="flex min-h-[68vh] items-center justify-center px-4">
                 <Panel className="w-full max-w-md p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
               </div>
@@ -2562,6 +2597,39 @@ export default function App() {
         </GlassDialogContent>
       </GlassDialog>
 
+      <GlassDialog open={!!recView} onOpenChange={(o: boolean) => { if (!o) setRecView(null) }}>
+        <GlassDialogContent>
+          <GlassDialogTitle>{recView && recView.work ? (recView.work.title || '小龙猫推荐') : '小龙猫推荐'}</GlassDialogTitle>
+          <GlassDialogDescription>来自小龙猫推荐</GlassDialogDescription>
+          <div className="mt-3 flex gap-3">
+            <div className="h-36 w-24 shrink-0 overflow-hidden rounded-xl bg-white/5">
+              {recView && recView.work && (recView.work.has_poster || recView.work.poster)
+                ? <img src={posterUrl(recView.work)} alt="" className="size-full object-cover" />
+                : <div className="flex size-full items-center justify-center text-2xl font-bold opacity-40">{String((recView && recView.work && recView.work.title) || '?').slice(0, 1)}</div>}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐理由</div>
+              <div className="mt-1 whitespace-pre-wrap text-sm leading-6">{String((recView && recView.rec && recView.rec.reason) || '小龙猫没有留下推荐理由')}</div>
+            </div>
+          </div>
+          <GlassDialogFooter>
+            <GlassDialogClose>关闭</GlassDialogClose>
+            <GlassDialogClose variant="destructive" onClick={async () => {
+              const r = recView && recView.rec
+              setRecView(null)
+              if (!r) return
+              const res = await post('/api/recommendations/remove', { id: r.id, work_id: r.work_id })
+              if (res && res.ok) { showBanner('已移除这条小龙猫推荐'); loadRecs() } else showBanner('移除失败：' + ((res && res.error) || ''))
+            }}>移除推荐</GlassDialogClose>
+            <GlassDialogClose variant="solid" onClick={() => {
+              const w = recView && recView.work
+              setRecView(null)
+              if (w && w.id) openDetail(w.id, seasonForQuarter(w, quarter))
+            }}>查看作品详情</GlassDialogClose>
+          </GlassDialogFooter>
+        </GlassDialogContent>
+      </GlassDialog>
+
       <GlassDialog open={!!(qr && qr.open)} onOpenChange={(o: boolean) => {
         if (!o && qr && qr.kind === '115' && qr.uid) post('/api/115/qr/cancel', { uid: qr.uid }).catch(() => {})
         setQr((q: Any) => ({ ...(q || {}), open: o }))
@@ -2867,6 +2935,7 @@ function Settings(p: Any) {
     asst_verify: !!(cfg.assistant || {}).post_verify,
     asst_endpoint: (cfg.assistant || {}).endpoint || '',
     asst_allow_github: (cfg.assistant || {}).allow_github !== false,
+    asst_share_history: (cfg.assistant || {}).share_watch_history !== false,
   }))
   const set = (k: string, v: Any) => setF((o: Any) => ({ ...o, [k]: v }))
   const [srcName, setSrcName] = useState('')
@@ -2996,7 +3065,7 @@ function Settings(p: Any) {
         })),
         custom: (f.custom_sources || []).map((x: Any) => ({ id: String(x.id || ''), name: String(x.name || '自定义来源').trim(), url: String(x.url || '').trim(), enabled: x.enabled !== false })).filter((x: Any) => x.url),
       },
-      assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '', allow_github: !!f.asst_allow_github },
+      assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '', allow_github: !!f.asst_allow_github, share_watch_history: !!f.asst_share_history },
     }
 
     if (f.tmdb) patch.tmdb = { api_key: f.tmdb }
@@ -3444,6 +3513,10 @@ function Settings(p: Any) {
             已向小龙猫发送探测消息，正在等待它上报状态…
           </div>
         )}
+        <div className="mb-4 flex flex-col gap-1 rounded-xl border border-current/10 bg-current/[0.02] px-3 py-2">
+          <Toggle label="允许小龙猫读取我的观看历史（已看剧集、观看时长）与偏好" labelSide="left" checked={!!f.asst_share_history} onChange={(v: boolean) => set('asst_share_history', v as Any)} />
+          <div className="text-xs leading-5 text-[color:var(--text-3)]">默认开启。开启后小龙猫可通过 MCP 读取你看过哪些剧、各看了多少分钟与题材偏好，用于推荐；关闭后相关接口会拒绝返回。</div>
+        </div>
         {!(asstStatus && asstStatus.connected) ? (
           <>
             <div className="text-xs leading-5 text-[color:var(--text-3)]">Anifin 不内置 AI。点下面的按钮，复制一段连接说明粘贴到小龙猫对话，小龙猫即可通过 MCP + 技能连接并管理你的番剧库（搜索、追番、改设置、排查问题等）。</div>

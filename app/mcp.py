@@ -3,14 +3,18 @@
 挂载点：POST /mcp
 支持方法：initialize / tools/list / tools/call / ping
 """
+import datetime
 import gzip
 import json
 import os
 import threading
 import time
+import urllib.parse
+import uuid
 
 import config as C
 import engine
+import jelly
 import library
 import notify
 import seasons
@@ -72,6 +76,487 @@ def _translation_stats(works):
         return TR.stats(works)
     except Exception as e:                          # noqa: BLE001
         return {"error": str(e)[:120]}
+
+
+# ---------------- 观看历史 / 小龙猫推荐 ----------------
+_WATCH_TTL_SECONDS = 300
+_WATCH_PATH_PREFIXES = ("/media/anif/meta-view/", "/media/anif/meta/", "/media/anif/user_meta/",
+                        "/media/anif/builtin_meta/", "/media/anif/", "/data/meta-view/",
+                        "/data/meta/", "/data/user-library/", "/data/")
+_WATCH_TICKS_PER_MINUTE = 600000000.0
+
+
+def _watch_share_enabled(cfg=None):
+    cfg = cfg if cfg is not None else C.load()
+    return (cfg.get("assistant") or {}).get("share_watch_history") is not False
+
+
+def _watch_denied():
+    return {"ok": False, "shared": False,
+            "error": "用户未允许共享观看历史/观看时长/偏好给小龙猫，请在 Anifin 设置 → 小龙猫联动中开启「允许小龙猫读取我的观看历史与偏好」"}
+
+
+def _int_ticks(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _ticks_minutes(ticks):
+    return _int_ticks(ticks) / _WATCH_TICKS_PER_MINUTE
+
+
+def _parse_watch_ts(value):
+    s = str(value or "").strip()
+    if not s:
+        return 0
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def _ts_watch_iso(ts):
+    try:
+        return datetime.datetime.fromtimestamp(int(ts), tz=datetime.timezone.utc).isoformat()
+    except Exception:
+        return ""
+
+
+def _watch_rel_path(path):
+    p = str(path or "").replace("\\", "/")
+    for pref in _WATCH_PATH_PREFIXES:
+        if p.startswith(pref):
+            return p[len(pref):].strip("/")
+    if "/media/anif/" in p:
+        return p.split("/media/anif/", 1)[1].strip("/")
+    return ""
+
+
+def _watch_works(cfg):
+    try:
+        works, _ = library.merged(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
+    except Exception:
+        try:
+            works = library.catalog()
+        except Exception:
+            works = []
+    entries = []
+    for w in works or []:
+        if not isinstance(w, dict):
+            continue
+        p = str(w.get("path") or "").strip("/")
+        if p:
+            entries.append((p, w))
+    entries.sort(key=lambda x: len(x[0]), reverse=True)
+    return entries
+
+
+def _watch_match_work(entries, path):
+    rel = _watch_rel_path(path)
+    if not rel:
+        return None
+    for p, w in entries:
+        if rel == p or rel.startswith(p + "/"):
+            return w
+    return None
+
+
+def _jf_users(base, token):
+    code, data = jelly._req(base.rstrip("/") + "/Users", token)
+    if code and int(code) >= 400:
+        raise RuntimeError("媒体服务用户列表返回 HTTP %s" % code)
+    return [u for u in (data or []) if isinstance(u, dict) and u.get("Id")]
+
+
+def _pick_watch_user(base, token, cfg, requested=""):
+    users = _jf_users(base, token)
+    if not users:
+        raise RuntimeError("没有可用的媒体服务用户")
+    req = str(requested or "").strip()
+    if req:
+        for u in users:
+            if str(u.get("Id")) == req or str(u.get("Name")) == req:
+                return str(u.get("Id")), str(u.get("Name") or "")
+    jf = cfg.get("jellyfin") or {}
+    prefer = str(jf.get("user_id") or jf.get("admin_user") or "").strip()
+    if prefer:
+        for u in users:
+            if str(u.get("Id")) == prefer or str(u.get("Name")) == prefer:
+                return str(u.get("Id")), str(u.get("Name") or "")
+    for u in users:
+        if ((u.get("Policy") or {}).get("IsAdministrator")):
+            return str(u.get("Id")), str(u.get("Name") or "")
+    return str(users[0].get("Id")), str(users[0].get("Name") or "")
+
+
+def _jf_watch_pages(base, token, uid, endpoint="", extra=None, page_size=200, max_pages=25):
+    root = base.rstrip("/") + "/Users/" + urllib.parse.quote(str(uid))
+    suffix = "/" + endpoint.strip("/") if endpoint else "/Items"
+    q0 = {
+        "Recursive": "true", "IncludeItemTypes": "Episode,Movie",
+        "Fields": "Path,RunTimeTicks,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,ProviderIds,Genres,ProductionYear",
+        "EnableImages": "false", "EnableTotalRecordCount": "false",
+        "EnableUserData": "true", "Limit": page_size,
+    }
+    if extra:
+        q0.update(extra)
+    out = []
+    start = 0
+    for _ in range(max_pages):
+        q = dict(q0, StartIndex=start)
+        code, data = jelly._req(f"{root}{suffix}?{urllib.parse.urlencode(q)}", token)
+        if code and int(code) >= 400:
+            raise RuntimeError("媒体服务观看历史返回 HTTP %s" % code)
+        items = (data or {}).get("Items") if isinstance(data, dict) else None
+        if not items:
+            break
+        out.extend(x for x in items if isinstance(x, dict))
+        if len(items) < page_size:
+            break
+        start += len(items)
+    return out
+
+
+def _jf_watch_raw(base, token, uid):
+    played = _jf_watch_pages(base, token, uid, extra={"Filters": "IsPlayed"})
+    try:
+        resume = _jf_watch_pages(base, token, uid, endpoint="Items/Resume",
+                                 extra={"MediaTypes": "Video"})
+    except Exception:
+        resume = []
+    merged = {}
+    for it in list(played) + list(resume):
+        iid = str(it.get("Id") or it.get("Path") or "")
+        if not iid:
+            continue
+        cur = merged.get(iid)
+        ud = it.get("UserData") or {}
+        is_played = bool(ud.get("Played")) or _int_ticks(ud.get("PlayCount")) > 0
+        if cur is None:
+            merged[iid] = it
+            continue
+        cud = cur.get("UserData") or {}
+        cur_played = bool(cud.get("Played")) or _int_ticks(cud.get("PlayCount")) > 0
+        if is_played and not cur_played:
+            merged[iid] = it
+        elif is_played == cur_played:
+            if _parse_watch_ts(ud.get("LastPlayedDate")) > _parse_watch_ts(cud.get("LastPlayedDate")):
+                merged[iid] = it
+    return list(merged.values())
+
+
+def _watch_aggregate(raw_items, entries):
+    groups = {}
+    for it in raw_items or []:
+        if not isinstance(it, dict):
+            continue
+        usr = it.get("UserData")
+        ud: dict = usr if isinstance(usr, dict) else {}
+        played = bool(ud.get("Played")) or _int_ticks(ud.get("PlayCount")) > 0
+        pos_ticks = _int_ticks(ud.get("PlaybackPositionTicks"))
+        if not played and pos_ticks <= 0:
+            continue
+        runtime_ticks = _int_ticks(it.get("RunTimeTicks"))
+        if played:
+            mins = _ticks_minutes(runtime_ticks) if runtime_ticks > 0 else 0.0
+        else:
+            mins = _ticks_minutes(pos_ticks)
+        if mins <= 0 and not played:
+            continue
+        last_raw = str(ud.get("LastPlayedDate") or "")
+        last_ts = _parse_watch_ts(last_raw)
+        w = _watch_match_work(entries, it.get("Path") or "")
+        wid = str(w.get("id") or "") if w else ""
+        is_movie = (str(w.get("library") or "") == "电影") if w else (str(it.get("Type") or "") == "Movie")
+        if wid:
+            key = "w:" + wid
+        elif it.get("SeriesId"):
+            key = "s:" + str(it.get("SeriesId"))
+        else:
+            key = "i:" + str(it.get("Id") or it.get("Path") or "")
+        title = ((w.get("title") if w else "") or it.get("SeriesName") or it.get("Name") or
+                 it.get("OriginalTitle") or key)
+        g = groups.get(key)
+        if g is None:
+            year = (w.get("year") if w else "") or it.get("ProductionYear") or ""
+            g = {
+                "key": key, "id": wid, "work_id": wid, "title": str(title),
+                "type": "movie" if is_movie else "series",
+                "library": str((w.get("library") if w else "") or ("电影" if is_movie else "电视剧")),
+                "year": str(year or ""),
+                "rating": w.get("rating") if w else "",
+                "genres": list((w.get("genres") if w else None) or it.get("Genres") or []),
+                "has_poster": bool(w.get("has_poster")) if w else False,
+                "minutes": 0.0, "played_minutes": 0.0, "progress_minutes": 0.0,
+                "watched_episodes": 0, "in_progress_episodes": 0,
+                "in_progress": False, "last_played": "", "last_played_ts": 0,
+            }
+            groups[key] = g
+        else:
+            if not g.get("id") and wid:
+                g["id"] = g["work_id"] = wid
+            if not g.get("genres") and it.get("Genres"):
+                g["genres"] = list(it.get("Genres") or [])
+        if played:
+            g["played_minutes"] += mins
+            g["watched_episodes"] += 1
+        else:
+            g["progress_minutes"] += mins
+            g["in_progress_episodes"] += 1
+            g["in_progress"] = True
+        if last_ts >= int(g.get("last_played_ts") or 0):
+            g["last_played_ts"] = last_ts
+            if last_raw:
+                g["last_played"] = last_raw
+    out = []
+    for g in groups.values():
+        g["played_minutes"] = round(float(g.get("played_minutes") or 0), 1)
+        g["progress_minutes"] = round(float(g.get("progress_minutes") or 0), 1)
+        g["minutes"] = round(float(g["played_minutes"]) + float(g["progress_minutes"]), 1)
+        if not g.get("last_played") and g.get("last_played_ts"):
+            g["last_played"] = _ts_watch_iso(g["last_played_ts"])
+        g["in_progress"] = bool(g.get("in_progress_episodes"))
+        out.append(g)
+    out.sort(key=lambda x: (-int(x.get("last_played_ts") or 0), -float(x.get("minutes") or 0),
+                            str(x.get("title") or "")))
+    return out
+
+
+def _watch_preferences(items):
+    genre_w, genre_c, lib_w, lib_c, years = {}, {}, {}, {}, {}
+    for x in items or []:
+        if not isinstance(x, dict):
+            continue
+        mins = float(x.get("minutes") or 0)
+        weight = mins if mins > 0 else 1.0
+        for g in x.get("genres") or []:
+            name = str(g or "").strip()
+            if not name:
+                continue
+            genre_w[name] = genre_w.get(name, 0.0) + weight
+            genre_c[name] = genre_c.get(name, 0) + 1
+        lib = str(x.get("library") or "").strip()
+        if lib:
+            lib_w[lib] = lib_w.get(lib, 0.0) + weight
+            lib_c[lib] = lib_c.get(lib, 0) + 1
+        yr = str(x.get("year") or "").strip()
+        if yr:
+            years[yr] = years.get(yr, 0.0) + weight
+    top_genres = [{"name": k, "minutes": round(genre_w[k], 1), "works": genre_c[k]}
+                  for k in sorted(genre_w, key=lambda k: (-genre_w[k], -genre_c[k], k))[:10]]
+    top_libs = [{"name": k, "minutes": round(lib_w[k], 1), "works": lib_c[k]}
+                for k in sorted(lib_w, key=lambda k: (-lib_w[k], -lib_c[k], k))[:5]]
+    top_years = [k for k in sorted(years, key=lambda k: (-years[k], k))[:5]]
+    recent = sorted(items or [], key=lambda x: -int(x.get("last_played_ts") or 0))[:10]
+    most = sorted(items or [], key=lambda x: -float(x.get("minutes") or 0))[:5]
+    return {
+        "top_genres": top_genres,
+        "top_libraries": top_libs,
+        "top_years": top_years,
+        "recent_titles": [str(x.get("title") or "") for x in recent if x.get("title")],
+        "most_watched": [{"title": str(x.get("title") or ""), "minutes": x.get("minutes") or 0}
+                         for x in most if x.get("title")],
+    }
+
+
+def collect_watch_history(cfg=None, user_id=None):
+    """从媒体服务采集观看历史与时长；不可用时回退到本地缓存（source=local）。"""
+    cfg = cfg if cfg is not None else C.load()
+    if not _watch_share_enabled(cfg):
+        return _watch_denied()
+    now = int(time.time())
+    prev = cfg.get("watch_history") if isinstance(cfg.get("watch_history"), dict) else {}
+    jf = cfg.get("jellyfin") or {}
+    base = str(jf.get("url") or "").strip().rstrip("/")
+    token = str(jf.get("api_key") or "").strip()
+    warning = ""
+    if base and token:
+        try:
+            uid, uname = _pick_watch_user(base, token, cfg, requested=user_id or "")
+            raw = _jf_watch_raw(base, token, uid)
+            entries = _watch_works(cfg)
+            items = _watch_aggregate(raw, entries)
+            prefs = _watch_preferences(items)
+            snap = {
+                "updated_at": now,
+                "source": "jellyfin",
+                "user": uname,
+                "items": items,
+                "total_minutes": round(sum(float(x.get("minutes") or 0) for x in items), 1),
+                "watched_episodes": sum(int(x.get("watched_episodes") or 0) for x in items),
+                "in_progress_episodes": sum(int(x.get("in_progress_episodes") or 0) for x in items),
+                "watched_works": len(items),
+                "preferences": prefs,
+            }
+            try:
+                C.patch({"watch_history": snap})
+            except Exception:
+                pass
+            return {"ok": True, "shared": True, **snap}
+        except Exception as exc:                    # noqa: BLE001
+            warning = "媒体服务观看历史获取失败，已使用本地缓存：" + str(exc)[:120]
+            _log("watch history fetch failed: %s" % str(exc)[:160])
+    else:
+        warning = "媒体服务未配置，暂无媒体服务观看历史" + ("，已使用本地缓存" if prev.get("items") else "")
+    items = [x for x in (prev.get("items") or []) if isinstance(x, dict)]
+    prefs = prev.get("preferences") if isinstance(prev.get("preferences"), dict) else _watch_preferences(items)
+    out = {
+        "ok": True, "shared": True, "source": "local",
+        "updated_at": int(prev.get("updated_at") or 0),
+        "cached_source": str(prev.get("source") or ""),
+        "items": items,
+        "total_minutes": round(sum(float(x.get("minutes") or 0) for x in items), 1),
+        "watched_episodes": sum(int(x.get("watched_episodes") or 0) for x in items),
+        "in_progress_episodes": sum(int(x.get("in_progress_episodes") or 0) for x in items),
+        "watched_works": len(items),
+        "preferences": prefs,
+    }
+    if prev.get("user"):
+        out["user"] = prev.get("user")
+    if warning:
+        out["warning"] = warning
+    return out
+
+
+def t_watch_history(a=None):
+    """小龙猫读取用户观看历史（已看哪些剧、各看了多少分钟）与偏好。"""
+    a = a or {}
+    cfg = C.load()
+    if not _watch_share_enabled(cfg):
+        return _watch_denied()
+    cache = cfg.get("watch_history") if isinstance(cfg.get("watch_history"), dict) else {}
+    now = time.time()
+    updated = float(cache.get("updated_at") or 0)
+    fresh = updated > 0 and (now - updated) < _WATCH_TTL_SECONDS
+    if a.get("refresh") or not fresh:
+        data = collect_watch_history(cfg, user_id=str(a.get("user_id") or "").strip() or None)
+    else:
+        data = {"ok": True, "shared": True, **cache}
+    if not data.get("ok"):
+        return data
+    try:
+        limit = int(a.get("limit") or 50)
+    except (TypeError, ValueError):
+        limit = 50
+    limit = max(1, min(limit, 200))
+    items = list(data.get("items") or [])
+    out = {k: v for k, v in data.items() if k != "items"}
+    out["items"] = items[:limit]
+    out["count"] = len(out["items"])
+    out["total_count"] = len(items)
+    out.setdefault("watched_works", len(items))
+    out["total_minutes"] = round(sum(float(x.get("minutes") or 0) for x in items), 1)
+    return out
+
+
+def _norm_title_for_match(value):
+    s = str(value or "").strip().lower()
+    for ch in " \t\u3000·・-—_:：,，。.!！?？/\\'\"“”‘’()（）[]【】～~":
+        s = s.replace(ch, "")
+    return s
+
+
+def _resolve_recommend_work(cfg, wid="", title=""):
+    meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    wid = str(wid or "").strip()
+    title = str(title or "").strip()
+    if wid:
+        try:
+            w = library.get(meta, wid) or library.catalog_entry(wid)
+        except Exception:
+            w = None
+        if w:
+            return w
+    if title:
+        try:
+            works, _ = library.merged(meta)
+        except Exception:
+            try:
+                works = library.catalog()
+            except Exception:
+                works = []
+        nt = _norm_title_for_match(title)
+        if nt:
+            exact = [w for w in works if isinstance(w, dict) and _norm_title_for_match(w.get("title")) == nt]
+            if exact:
+                return exact[0]
+            contains = [w for w in works if isinstance(w, dict) and nt in _norm_title_for_match(w.get("title"))]
+            if len(contains) >= 1:
+                return contains[0]
+    return None
+
+
+def t_recommend(a=None):
+    """小龙猫向首页轮播推荐一部作品，并附带推荐理由。"""
+    a = a or {}
+    cfg = C.load()
+    reason = str(a.get("reason") or a.get("recommendation_reason") or a.get("why") or a.get("note") or "").strip()
+    if not reason:
+        return {"ok": False, "error": "请提供推荐理由 reason（首页点击推荐作品时会展示给用户）"}
+    wid = str(a.get("id") or a.get("work_id") or "").strip()
+    title = str(a.get("title") or a.get("name") or "").strip()
+    work = _resolve_recommend_work(cfg, wid, title)
+    if not work:
+        return {"ok": False, "error": "媒体库中找不到推荐作品，请用 anifin_search 确认作品 id 或标题"}
+    wid = str(work.get("id") or wid)
+    title = str(work.get("title") or title or wid)
+    recs = [x for x in (cfg.get("assistant_recommendations") or []) if isinstance(x, dict)]
+    now = int(time.time())
+    item = None
+    for x in recs:
+        if str(x.get("work_id") or "") == wid:
+            item = x
+            x["title"] = title
+            x["reason"] = reason[:1000]
+            x["source"] = "小龙猫"
+            x["updated_at"] = now
+            if not x.get("id"):
+                x["id"] = "rec_" + uuid.uuid4().hex[:10]
+            if not x.get("created_at"):
+                x["created_at"] = now
+            break
+    if item is None:
+        item = {"id": "rec_" + uuid.uuid4().hex[:10], "work_id": wid, "title": title,
+                "reason": reason[:1000], "source": "小龙猫",
+                "created_at": now, "updated_at": now}
+        recs.insert(0, item)
+    recs = recs[:30]
+    C.patch({"assistant_recommendations": recs})
+    return {"ok": True, "item": item, "count": len(recs),
+            "note": "已加入首页轮播；不受当前季度筛选限制，用户点击可查看推荐理由"}
+
+
+def t_recommendations(a=None):
+    recs = [x for x in (C.load().get("assistant_recommendations") or []) if isinstance(x, dict)]
+    return {"ok": True, "count": len(recs), "items": recs}
+
+
+def t_recommend_remove(a=None):
+    a = a or {}
+    rid = str(a.get("id") or a.get("recommendation_id") or "").strip()
+    wid = str(a.get("work_id") or "").strip()
+    if not rid and not wid:
+        return {"ok": False, "error": "需要推荐 id 或 work_id"}
+    recs = [x for x in (C.load().get("assistant_recommendations") or []) if isinstance(x, dict)]
+    kept = []
+    removed = 0
+    for x in recs:
+        match = (rid and (str(x.get("id") or "") == rid or str(x.get("work_id") or "") == rid)) or \
+                (wid and str(x.get("work_id") or "") == wid)
+        if match:
+            removed += 1
+        else:
+            kept.append(x)
+    if removed:
+        C.patch({"assistant_recommendations": kept})
+    return {"ok": True, "removed": removed, "count": len(kept)}
 
 
 # ---------------- tools ----------------
@@ -295,8 +780,9 @@ def t_assistant_tasks(a=None):
     if a.get("pending_only"):
         tasks = [x for x in tasks if x.get("status") != "done"]
     lim = int(a.get("limit") or 30)
+    import assistant as AST
     return {"ok": True, "tasks": tasks[:lim], "results": (cfg.get("assistant_results") or [])[:lim],
-            "settings": cfg.get("assistant") or {}}
+            "settings": AST._mask_objs(cfg.get("assistant") or {})}
 
 
 def t_assistant_task_done(a):
@@ -491,6 +977,28 @@ TOOLS = [
          "work_id": {"type": "string"}, "title": {"type": "string"},
          "channel": {"type": "string"}, "source": {"type": "string"},
          "note": {"type": "string"}, "episode": {"type": "string"}}, "required": ["work_id", "source"]}},
+    {"name": "anifin_watch_history",
+     "description": "读取用户观看历史清单（已看哪些剧/电影、各看了多少分钟、最近观看与偏好），数据来自内置媒体服务（Jellyfin）或本地缓存。需要用户在设置→小龙猫联动中允许共享观看历史；关闭时会拒绝。",
+     "inputSchema": {"type": "object", "properties": {
+         "limit": {"type": "integer", "description": "最多返回作品数，默认 50，最大 200"},
+         "refresh": {"type": "boolean", "description": "true=立即从媒体服务重新采集；默认使用 5 分钟内缓存"},
+         "user_id": {"type": "string", "description": "指定媒体服务用户（可空，默认管理员用户）"}}}},
+    {"name": "anifin_recommend",
+     "description": "向 Anifin 首页轮播推荐一部媒体库作品，必须附推荐理由。推荐作品不受当前首页季度筛选限制，会标注“来自小龙猫推荐”，用户点击可查看理由。",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "作品 id（可先用 anifin_search 得到）"},
+         "work_id": {"type": "string", "description": "同 id"},
+         "title": {"type": "string", "description": "作品标题（无 id 时可按标题匹配）"},
+         "reason": {"type": "string", "description": "推荐理由（必填，结合用户观看偏好/作品看点说明）"}},
+         "required": ["reason"]}},
+    {"name": "anifin_recommendations",
+     "description": "查看当前已设置的小龙猫推荐作品及推荐理由",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "anifin_recommend_remove",
+     "description": "移除一条小龙猫推荐（按推荐 id 或作品 id）",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "推荐记录 id（可空）"},
+         "work_id": {"type": "string", "description": "作品 id（可空）"}}}},
     {"name": "anifin_translations_pending",
      "description": "获取仍缺中文翻译的元数据（作品简介 / 分集简介与标题，原文可能是英文）。小龙猫用此工具拉取待翻译内容，逐条翻译后用 anifin_translation_save 写回。",
      "inputSchema": {"type": "object", "properties": {
@@ -530,6 +1038,10 @@ DISPATCH = {
     "anifin_assistant_tasks": t_assistant_tasks,
     "anifin_assistant_task_done": t_assistant_task_done,
     "anifin_source_decision": t_source_decision,
+    "anifin_watch_history": t_watch_history,
+    "anifin_recommend": t_recommend,
+    "anifin_recommendations": t_recommendations,
+    "anifin_recommend_remove": t_recommend_remove,
     "anifin_translations_pending": t_translations_pending,
     "anifin_translation_save": t_translation_save,
 }

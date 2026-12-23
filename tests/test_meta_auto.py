@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -98,6 +99,150 @@ class MetaAutoTests(unittest.TestCase):
                "path": "动漫/2020年-冬季番/旧番 (2020)"}
         self.assertTrue(meta_auto.is_candidate(recent, "2026-12-20"))
         self.assertFalse(meta_auto.is_candidate(old, "2026-12-20"))
+
+
+class SharedAutomationTests(unittest.TestCase):
+    def tearDown(self):
+        meta_auto.set_follow_refresher(None)
+        meta_auto._consume_external_event()
+
+    def test_automation_bridge_imports_shared_core(self):
+        core = meta_auto.automation_module("meta_core")
+        local = meta_auto.automation_module("local_refresh")
+        self.assertIsNotNone(core)
+        self.assertIsNotNone(local)
+        self.assertTrue(core.airing_ids.__name__ == "airing_ids")
+        self.assertIn("available", meta_auto.automation_status())
+
+    def test_airing_ids_reads_shared_airing_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            builtin = Path(td) / "builtin"
+            builtin.mkdir()
+            (builtin / "airing.json").write_text(json.dumps({
+                "schema": 1, "works": [{"id": "w1"}, {"id": "w2"}]}), encoding="utf-8")
+            with patch.object(meta_auto.ML, "BUILTIN_ROOT", str(builtin)), \
+                    patch.object(meta_auto.ML, "META_ROOT", str(Path(td) / "meta")), \
+                    patch.dict(os.environ, {"CHASEANIME_AIRING_FILE": "",
+                                            "ANIFIN_AIRING_FILE": ""}, clear=False):
+                self.assertEqual(meta_auto.airing_ids(), {"w1", "w2"})
+                self.assertEqual(len(meta_auto.airing_works()), 2)
+
+    def test_run_once_selects_airing_works_and_calls_extras(self):
+        works = [
+            {"id": "w1", "title": "一", "path": "动漫/x/一 (2026)",
+             "seasons": [{"season": 1, "episodes": [{"ep": 1, "aired": "2026-12-20"}]}]},
+            {"id": "w2", "title": "二", "path": "动漫/x/二 (2026)",
+             "seasons": [{"season": 1, "episodes": [{"ep": 1, "aired": "2026-12-20"}]}]},
+        ]
+        calls = []
+        with tempfile.TemporaryDirectory() as td:
+            cfg = {"meta_dir": td, "auto_meta": {"enabled": True},
+                   "meta_sync": {"mode": "local"}}
+            with patch.object(meta_auto, "airing_ids", return_value={"w1"}), \
+                    patch.object(meta_auto.library, "merged", return_value=(works, False)), \
+                    patch.object(meta_auto, "sync_work", side_effect=lambda w, *a, **k: calls.append(w["id"]) or 0), \
+                    patch.object(meta_auto, "refresh_local_extras",
+                                 return_value={"ok": True, "files": 0}) as extras, \
+                    patch.object(meta_auto.ML, "request_view_reload"):
+                r = meta_auto.run_once(cfg, log=lambda *_: None)
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["checked"], 1)
+        self.assertEqual(calls, ["w1"])
+        self.assertEqual(extras.call_args[0][0], [works[0]])
+
+    def test_refresh_local_extras_writes_only_local_layer(self):
+        with tempfile.TemporaryDirectory() as td:
+            local = Path(td) / "local"
+            view = Path(td) / "view"
+            local.mkdir(); view.mkdir()
+            writes = {"动漫/x/一 (2026)/Season 01/a.sources.json": b"{}"}
+
+            class FakeCore:
+                @staticmethod
+                def apply_writes(root, data):
+                    meta_core_real.apply_writes(root, data)
+
+            import sys as _sys
+            auto_dir = str(Path(__file__).resolve().parents[1] / "builtin_meta" / "automation")
+            if auto_dir not in _sys.path:
+                _sys.path.insert(0, auto_dir)
+            import meta_core as meta_core_real
+
+            class FakeLocal:
+                @staticmethod
+                def refresh_local(write_root, read_root, works, **kw):
+                    self.assertEqual(write_root, str(local))
+                    self.assertEqual(read_root, str(view))
+                    self.assertEqual(works, [{"id": "w1"}])
+                    return dict(writes), {"files": 1}
+
+            def fake_module(name):
+                return {"local_refresh": FakeLocal, "meta_core": FakeCore}.get(name)
+
+            with patch.object(meta_auto, "automation_module", side_effect=fake_module), \
+                    patch.object(meta_auto.ML, "LOCAL_ROOT", str(local)), \
+                    patch.object(meta_auto.ML, "META_ROOT", str(view)), \
+                    patch.object(meta_auto.ML, "BUILTIN_ROOT", str(view / "b")), \
+                    patch.object(meta_auto.library, "invalidate"):
+                r = meta_auto.refresh_local_extras([{"id": "w1"}], [{"id": "w1"}],
+                                                   {"auto_meta": {}}, log=lambda *_: None)
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["files"], 1)
+            self.assertTrue((local / "动漫/x/一 (2026)/Season 01/a.sources.json").is_file())
+            self.assertFalse((view / "动漫").exists())
+
+    def test_trigger_follow_refresh_writes_marker_and_calls_hook(self):
+        with tempfile.TemporaryDirectory() as td:
+            seen = []
+            meta_auto.set_follow_refresher(lambda **kw: seen.append(kw) or {"ok": True})
+            with patch.object(meta_auto, "STATE_PATH", os.path.join(td, "auto_meta_state.json")):
+                meta_auto.trigger_follow_refresh("video_ready")
+            self.assertTrue(os.path.isfile(os.path.join(td, "meta_changed.marker")))
+            self.assertEqual(seen[0]["reason"], "video_ready")
+            kinds = [e["kind"] for e in meta_auto.recent_events()]
+            self.assertIn("follow_refresh", kinds)
+
+    def test_trigger_refresh_wakes_wait_for_event(self):
+        meta_auto._consume_external_event()
+        self.assertFalse(meta_auto.wait_for_event(0.01))
+        meta_auto.trigger_refresh("manual")
+        self.assertTrue(meta_auto.wait_for_event(0.5))
+        self.assertFalse(meta_auto.wait_for_event(0.01))
+
+    def test_sync_work_emits_episodes_added_event(self):
+        with tempfile.TemporaryDirectory() as td:
+            work = {"id": "wid123456789", "title": "测试番", "year": "2026",
+                    "path": "动漫/2026年-秋季番/测试番 (2026)",
+                    "seasons": [{"season": 1, "episodes": [{"ep": 1, "name": "A",
+                                                           "aired": "2026-10-01"}]}]}
+            root = Path(td) / work["path"]
+            (root / "Season 01").mkdir(parents=True)
+            src = [{"season": 1, "ep": 1, "name": "A", "plot": "", "aired": "2026-10-01",
+                    "rating": "", "img": ""},
+                   {"season": 1, "ep": 2, "name": "B", "plot": "", "aired": "2026-12-08",
+                    "rating": "", "img": ""}]
+            cfg = {"meta_dir": os.path.join(td, "user"), "auto_meta": {"enabled": True}}
+            seen = []
+            listener = seen.append
+            meta_auto.register_listener(listener)
+            try:
+                with patch.object(meta_auto.ML, "META_ROOT", td), \
+                        patch.object(meta_auto.ML, "LOCAL_ROOT", td), \
+                        patch.object(meta_auto, "_tmdb_fetch", return_value=src), \
+                        patch.object(meta_auto, "_http_bytes", return_value=b""):
+                    added = meta_auto.sync_work(work, cfg, today="2026-12-10",
+                                                log=lambda *_: None)
+            finally:
+                if listener in meta_auto._LISTENERS:
+                    meta_auto._LISTENERS.remove(listener)
+            self.assertEqual(added, 1)
+            self.assertTrue(any(e.get("kind") == "episodes_added" and e.get("added") == 1
+                                for e in seen))
+            prov = Path(td) / "provenance" / "local_episodes.json"
+            self.assertTrue(prov.is_file())
+            doc = json.loads(prov.read_text(encoding="utf-8"))
+            self.assertEqual(doc["entries"][0]["source"], "tmdb")
+            self.assertEqual(doc["license"], "TMDB API Terms of Use")
 
 
 if __name__ == "__main__":

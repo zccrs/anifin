@@ -1002,8 +1002,53 @@ def update_user_meta_host(cfg, log=_log, roots=None):
     return count
 
 
+def _norm_variant_tag(value):
+    return re.sub(r"[\s._\-–—]+", " ", str(value or "")).strip().lower()
+
+
+def _strm_variant_from_fname(fname, movie=False, base_std=""):
+    """从最终视频文件名提取版本后缀（如 [Group] - 1080p / 2160p）。"""
+    stem = os.path.splitext(os.path.basename(str(fname or "")))[0].strip()
+    if not stem:
+        return ""
+    tag = ""
+    if not movie:
+        m = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
+        if m:
+            tag = m.group(1).strip(" ._-–—")
+    elif base_std and stem.lower().startswith(base_std.lower()):
+        rest = stem[len(base_std):]
+        m = re.match(r"^(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", rest)
+        if m:
+            tag = m.group(1).strip(" ._-–—")
+    if not tag:
+        try:
+            import videolayout as _VL
+            tag = _VL.version_from_title(stem)
+        except Exception:
+            tag = ""
+    return re.sub(r'[\\/:*?"<>|]', "_", str(tag or "")).strip(" ._-–—")[:80]
+
+
+def _strm_item_variant(name, movie=False, base_std=""):
+    """解析已有 .strm 文件名的版本后缀。"""
+    stem = os.path.splitext(str(name or ""))[0]
+    if not movie:
+        m = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
+        return m.group(1).strip(" ._-–—") if m else ""
+    if base_std:
+        if stem.lower() == base_std.lower():
+            return ""
+        if stem.lower().startswith(base_std.lower()):
+            rest = stem[len(base_std):]
+            m = re.match(r"^(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", rest)
+            if m:
+                return m.group(1).strip(" ._-–—")
+    return ""
+
+
 def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=None, episode=None):
-    """把新下的集写成 strm；优先覆盖该集占位 .strm，避免同一集出现两条。"""
+    """把新下的集写成 strm；同集多版本各自独立 .strm（带版本后缀，不互相覆盖）。"""
     meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     base = _stream_base(cfg)
     if not base:
@@ -1032,54 +1077,108 @@ def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=N
         VL.ensure_work_dir(cfg, work, season, log=_log)
     base_name = os.path.splitext(fname)[0] if fname else title
     safe = re.sub(r'[\\/:*?"<>|]', "_", base_name).strip()[:150]
-    dst = ""
     try:
         import placeholder as _PH
-        if episode is None and not movie:
-            episode = _PH.episode_from_name(fname or title, season_number)
-        if movie or episode:
-            for name in sorted(os.listdir(sdir)):
-                if not name.lower().endswith(".strm"):
-                    continue
-                fp = os.path.join(sdir, name)
-                try:
-                    txt = open(fp, encoding="utf-8").read(2048)
-                except OSError:
-                    continue
-                if not _PH.is_placeholder_url(txt):
-                    continue
-                if movie or _PH.episode_from_name(name, season_number) == int(episode):
-                    dst = fp
-                    break
     except Exception:
-        pass
-    if not dst:
-        wtitle = str(work.get("title") or title or "").strip()
+        _PH = None
+    if _PH is not None and episode is None and not movie:
+        episode = _PH.episode_from_name(fname or title, season_number)
+    wtitle = str(work.get("title") or title or "").strip()
+    if movie:
+        base_std = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:150]
+    else:
+        try:
+            ep_num = int(episode) if episode is not None else None
+        except (TypeError, ValueError):
+            ep_num = None
+        try:
+            sn_num = int(season_number or (sorted(s["season"] for s in (work.get("seasons") or [])) or [1])[-1])
+        except (TypeError, ValueError):
+            sn_num = 1
+        safe_wtitle = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:120]
+        base_std = (f"{safe_wtitle} - S{sn_num:02d}E{ep_num:02d}") if ep_num else safe
+    version = _strm_variant_from_fname(fname or title, movie, base_std)
+
+    def _read_strm(path):
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as fh:
+                return fh.read(4096).strip()
+        except OSError:
+            return ""
+
+    entries = []
+    try:
+        names = sorted(os.listdir(sdir))
+    except OSError:
+        names = []
+    for name in names:
+        if not name.lower().endswith(".strm"):
+            continue
+        fp = os.path.join(sdir, name)
+        txt = _read_strm(fp)
+        if not txt:
+            continue
         if movie:
-            std = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:150]
+            ep_ok = True
         else:
+            if _PH is None or ep_num is None:
+                continue
             try:
-                ep_num = int(episode) if episode is not None else None
-            except (TypeError, ValueError):
-                ep_num = None
-            try:
-                sn_num = int(season_number or (sorted(s["season"] for s in (work.get("seasons") or [])) or [1])[-1])
-            except (TypeError, ValueError):
-                sn_num = 1
-            std = (f"{re.sub(r'[\\/:*?\"<>|]', '_', wtitle or title).strip()[:120]}"
-                   f" - S{sn_num:02d}E{ep_num:02d}") if ep_num else safe
-        dst = os.path.join(sdir, std + ".strm")
+                ep_ok = int(_PH.episode_from_name(name, season_number) or 0) == int(ep_num)
+            except Exception:
+                ep_ok = False
+        if not ep_ok:
+            continue
+        entries.append({"path": fp, "name": name,
+                        "tag": _strm_item_variant(name, movie, base_std),
+                        "placeholder": bool(_PH is not None and _PH.is_placeholder_url(txt)),
+                        "text": txt})
     url = f"{base}/v/{provider}/{fid}/{urllib.parse.quote(fname or (safe + '.mkv'))}"
+    version_norm = _norm_variant_tag(version)
+    same_real = next((e for e in entries if not e["placeholder"] and
+                      _norm_variant_tag(e["tag"]) == version_norm), None)
+    same_ph = next((e for e in entries if e["placeholder"] and
+                    _norm_variant_tag(e["tag"]) == version_norm), None)
+    consume = None
+    if same_real:
+        dst = same_real["path"]
+    elif same_ph:
+        dst = same_ph["path"]
+    else:
+        cand_stem = base_std + (f" - {version}" if version else "")
+        dst = os.path.join(sdir, cand_stem + ".strm")
+        old_txt = _read_strm(dst)
+        if old_txt and not (_PH is not None and _PH.is_placeholder_url(old_txt)) and old_txt != url:
+            n = 2
+            while True:
+                alt_tag = (f"{version} v{n}" if version else f"v{n}")
+                alt = os.path.join(sdir, f"{base_std} - {alt_tag}.strm")
+                alt_txt = _read_strm(alt)
+                if not alt_txt or alt_txt == url or (_PH is not None and _PH.is_placeholder_url(alt_txt)):
+                    dst = alt
+                    break
+                n += 1
+            consume = None
+        if version:
+            consume = next((e["path"] for e in entries
+                            if e["placeholder"] and not e["tag"] and e["path"] != dst), None)
     was_placeholder = False
     try:
-        with open(dst, "rb") as _old:
-            was_placeholder = _PH.is_placeholder_url(_old.read(4096).decode("utf-8", "ignore"))
+        old_txt = _read_strm(dst)
+        was_placeholder = bool(old_txt and _PH is not None and _PH.is_placeholder_url(old_txt))
     except Exception:
         was_placeholder = False
+    if consume:
+        was_placeholder = True
     mode_tmp = dst + ".tmp-writing"
     with open(mode_tmp, "w", encoding="utf-8") as fh:
         fh.write(url)
     os.replace(mode_tmp, dst)
+    if consume:
+        try:
+            os.remove(consume)
+        except OSError:
+            pass
     try:
         import video_events
         video_events.playback_ready(wid, season_number, episode)

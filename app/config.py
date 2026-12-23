@@ -39,7 +39,10 @@ DEFAULTS = {
     "jellyfin": {"url": "", "api_key": "", "user_id": "", "library_root": ""},
     "hermes": {"base_url": "", "api_key": ""},          # 旧内置 AI 配置（已废弃，仅兼容）
     # 小龙猫联动：不内嵌 AI；通过 MCP+Skill 双向协作
-    "assistant": {"pick_source": False, "post_verify": False, "endpoint": ""},
+    "assistant": {"pick_source": False, "post_verify": False, "endpoint": "", "share_watch_history": True},
+    "assistant_recommendations": [],         # 小龙猫推荐的作品（首页轮播优先展示，含推荐理由）
+    "watch_history": {"updated_at": 0, "source": "", "items": [], "total_minutes": 0,
+                      "watched_episodes": 0, "preferences": {}},  # 观看历史本地缓存
     "assistant_tasks": [],
     "assistant_results": [],
     "bangumi": {"token": ""},
