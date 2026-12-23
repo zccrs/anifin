@@ -1851,13 +1851,12 @@ export default function App() {
                           <div className="pointer-events-none invisible absolute right-2 top-full z-30 mt-1 w-[min(560px,70vw)] rounded-xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-left text-xs text-[color:var(--fg)] opacity-0 shadow-[0_12px_32px_rgba(0,0,0,.22)] transition-opacity duration-150 group-hover/ep:visible group-hover/ep:opacity-100">
                             <div className="mb-1.5 font-semibold">S{String(s.season).padStart(2, '0')}E{String(e.ep).padStart(2, '0')} 视频信息</div>
                             <table className="w-full border-collapse text-left text-[11px]">
-                              <thead><tr className="border-b border-current/10 text-[color:var(--text-3)]"><th className="py-1 pr-2 font-medium">来源</th><th className="py-1 pr-2 font-medium">视频文件</th><th className="py-1 font-medium">存放位置</th></tr></thead>
+                              <thead><tr className="border-b border-current/10 text-[color:var(--text-3)]"><th className="py-1 pr-2 font-medium">来源</th><th className="py-1 font-medium">视频文件</th></tr></thead>
                               <tbody>
                                 {epVideos.map((v: Any, vi: number) => (
                                   <tr key={vi} className="border-b border-current/5 align-top last:border-b-0">
                                     <td className="whitespace-nowrap py-1 pr-2">{v.source_label || '—'}</td>
-                                    <td className="break-all py-1 pr-2">{v.name || '—'}</td>
-                                    <td className="break-all py-1 text-[color:var(--text-3)]">{v.path || '—'}</td>
+                                    <td className="break-all py-1 text-[color:var(--text-3)]">{v.path || v.name || '—'}</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -2249,19 +2248,17 @@ export default function App() {
                 <thead>
                   <tr className="border-b border-current/10 text-[color:var(--text-3)]">
                     <th className="py-1.5 pr-3 font-medium">来源</th>
-                    <th className="py-1.5 pr-3 font-medium">视频文件</th>
-                    <th className="py-1.5 font-medium">存放位置</th>
+                    <th className="py-1.5 font-medium">视频文件</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(!videoPopup.videos || !videoPopup.videos.length) && (
-                    <tr><td colSpan={3} className="py-4 text-center text-[color:var(--text-3)]">该集暂无已下载的视频</td></tr>
+                    <tr><td colSpan={2} className="py-4 text-center text-[color:var(--text-3)]">该集暂无已下载的视频</td></tr>
                   )}
                   {(videoPopup.videos || []).map((v: Any, i: number) => (
                     <tr key={i} className="border-b border-current/5 align-top last:border-b-0">
                       <td className="whitespace-nowrap py-1.5 pr-3">{v.source_label || '—'}</td>
-                      <td className="break-all py-1.5 pr-3">{v.name || '—'}</td>
-                      <td className="break-all py-1.5 text-[color:var(--text-3)]">{v.path || '—'}</td>
+                      <td className="break-all py-1.5 text-[color:var(--text-3)]">{v.path || v.name || '—'}</td>
                     </tr>
                   ))}
                 </tbody>
