@@ -198,3 +198,20 @@
 - 提交：`builtin_meta` `82a15206d`（180 文件：34 NFO + 29 cast.json + 110 webp + 3 fanart + catalog + tmdb_ids + 2 provenance）；主仓本轮工具/单测/本记录随本轮 commit。
 - 测试：主仓 **547** 通过（skipped 2，含本轮新增 3 项）；`builtin_meta/automation` 116 项中 1 项失败，失败项在其它进程在建的 `test_local_refresh.py`（`stats["files"] == 0 != 1`），与本轮改动无关，本轮未修改该文件。
 - 剩余：catalog 仍 **577 部**无 tmdb（200 部本轮复核拒绝 + 其余无候选）；cast 缺 488 部、fanart 缺 753 部、分集剧照缺 4,862 集、分集简介缺 9,019 集、`<aired>` 缺 4,048 集。
+
+## 2026-12-23 第十九轮：重复分集再清理（45 集）+ Bangumi 同步查重守卫
+
+- 开工核实：主仓 `d6884d2`（仅子模块指针与 1 个未跟踪的 `tools/repair_cloud_layout.py`，非本轮改动）、`builtin_meta` `a2ddcf056`；主仓单测 **551** 通过（skipped 2），`builtin_meta/automation` **116** 通过（上一轮失败的 `test_local_refresh.py` 已由其它进程修好）。工作区另有 15 分钟视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口定位：`tools/audit_duplicate_episodes.py` 报 3 部作品 45 集同名同播出日的幻影分集（绝世战魂 第二季 20 / 足球小将 13 / 街角魔族 2丁目 12），且 catalog 里有 28 条 `thumb` 路径指向已不存在的文件。根因：第 4 轮合并 origin 的 CI catalog 时把这 45 集又写回（`8e531e98d`，此前 `6918780a2` 已清理过一次）；另外 `tools/dedupe_duplicate_episodes.py` 要求「同名同播出日且 plot 相同」，而这 45 集里 20 集的 plot 是 TMDB 占位文案（「暂无英文版的简介…」），与真正那集的空 plot 不等，工具因此漏掉它们。
+- 代码改动：
+  - `tools/dedupe_duplicate_episodes.py`：新增 `plot_key()`，把 `cleanup_placeholder_plots.is_placeholder` 认出的 TMDB 占位文案按空 plot 比较（原「同名同播出日 + plot 相同」口径不变）；`tests/test_dedupe_duplicate_episodes.py` 新增 1 项。
+  - `builtin_meta/automation/sync_bangumi.py`：新增 `episode_signature()`（规范化 name + aired + plot），追加 Bangumi 分集前把同一季已有分集登记进 `signatures`，命中即跳过 —— 防止 CI 同步把清掉的重复集再写回来；`automation/test_sync_bangumi.py` 新增 1 项（上游返回重复集只保留第一个）。
+- 数据执行：`tools/dedupe_duplicate_episodes.py --meta-root builtin_meta --apply` 剔除 45 集（磁盘 sidecar 文件此前已被删，本轮 `files=0`）；catalog 25,798 → **25,753 集**，3 部作品集数分别 100→80、39→26、24→12（与磁盘 NFO/剧照数量一致）。逐字段回读 diff：仅这 3 部作品的 `seasons`/`episodes` 变化，其它 1,924 部与顶层键 0 变化。
+- 复核：`audit_duplicate_episodes.py` 0 集；catalog 悬空 `thumb` 引用 28 → **0**；`cleanup_placeholder_plots.py` dry-run 0 条（占位文案随重复集一起消失）。
+- 本轮只读核实（未改数据）：
+  - 分集简介缺 9,019 集 / 663 部、分集剧照缺 4,845 集 / 416 部、`<aired>` 缺 4,048 集 / 362 部；
+  - 用 media-index `episodes.json`（经 id-map 的 bangumi→anilist 精确映射）核对剩余缺口：可映射且有剧集文件的 95 部 / 1,508 集里 overview 与 still 命中 **0**（`index` 本地无可用素材，与 `import_media_index.py` dry-run 结果 plots 1 / thumbs 0 一致）；
+  - 配音 cast 缺 488 部：其中 84 部能经 subject → id-map 映射到唯一 AniList 条目，逐个调 AniList GraphQL 查 `characters` 后 **有 voiceActors 的 0 部**（这批多为国产 ONA，AniList 无配音数据）→ cast 侧现有三类来源（Bangumi 角色列表 / TMDB aggregate_credits / AniList）已全部取尽；
+  - api.bgm.tv 的 `/v0/subjects/<id>` 正常（200），但 `/v0/episodes?subject_id=...` 连续 20s/60s 无响应（挂起，非 4xx）→ 暂不能用它补分集播出日；`.bgm-cache/` 只有 subject 级快照（无分集）。
+- 单测：主仓 **557** 通过（skipped 2），`builtin_meta/automation` **117** 通过。
+- 提交：`builtin_meta` `be792eb93`（catalog + sync_bangumi.py + 其单测）；主仓本轮工具/单测/本记录随本轮 commit。

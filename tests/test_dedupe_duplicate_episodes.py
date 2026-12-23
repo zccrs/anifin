@@ -31,6 +31,14 @@ class DuplicateEpisodeDedupeTests(unittest.TestCase):
         season["episodes"][1]["plot"] = "p2"
         self.assertEqual(duplicate_groups(season), [])
 
+    def test_duplicate_groups_ignore_placeholder_plot(self):
+        season = {"season": 2, "episodes": [
+            {"ep": 1, "name": "A", "aired": "2022-04-08", "plot": ""},
+            {"ep": 2, "name": "A", "aired": "2022-04-08",
+             "plot": "暂无英文版的简介，请添加内容帮助我们完善数据库。"},
+        ]}
+        self.assertEqual(len(duplicate_groups(season)), 1)
+
     def test_plan_keeps_lowest_episode_number(self):
         catalog = catalog_with([
             {"ep": 1, "name": "A", "aired": "2022-04-08", "plot": "p"},

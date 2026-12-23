@@ -20,9 +20,18 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+from cleanup_placeholder_plots import is_placeholder
 
 def norm(text):
     return re.sub(r"[\s\W_]+", "", str(text or "")).casefold()
+
+
+def plot_key(text):
+    """Comparable plot text: TMDB placeholder sentences count as empty."""
+    value = str(text or "").strip()
+    if is_placeholder(value):
+        return ""
+    return value
 
 
 def duplicate_groups(season):
@@ -39,7 +48,7 @@ def duplicate_groups(season):
     for (name, aired), eps in groups.items():
         if len(eps) < 2:
             continue
-        plots = {str(e.get("plot") or "").strip() for e in eps}
+        plots = {plot_key(e.get("plot")) for e in eps}
         if len(plots) > 1:
             continue
         eps = sorted(eps, key=lambda e: int(e.get("ep") or 0))
