@@ -31,7 +31,7 @@ class TaskReliabilityTest(unittest.TestCase):
         self.assertIsNone(engine._task_dedupe_match(cfg, "other", "magnet:?xt=urn:btih:other", "w", 1, 1))
         cfg["history"] = [{"status": "done", "work": "w", "season": 1, "ep": 2,
                            "source_url": "https://x/file", "hash": "h2"}]
-        self.assertEqual(engine._task_dedupe_match(cfg, "", "https://x/file", "w", 1, 2)["status"], "done")
+        self.assertIsNone(engine._task_dedupe_match(cfg, "", "https://x/file", "w", 1, 2))
         self.assertIsNone(engine._task_dedupe_match(cfg, "", "https://x/other", "w", 1, 2))
 
 

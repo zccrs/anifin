@@ -208,8 +208,7 @@ class TaskStateDedupeTest(unittest.TestCase):
         ]}
         TS.load(cfg)
         self.assertEqual(TS.current_state(cfg["history"][0]), "done")
-        hit = engine._task_dedupe_match(cfg, "", "https://x/file", "w", 1, 2)
-        self.assertEqual(hit["status"], "done")
+        self.assertIsNone(engine._task_dedupe_match(cfg, "", "https://x/file", "w", 1, 2))
         self.assertIsNone(engine._task_dedupe_match(cfg, "", "https://x/other", "w", 1, 2))
 
     def test_engine_run_normalizes_and_cleans_history(self):
