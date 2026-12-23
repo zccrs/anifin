@@ -2122,13 +2122,14 @@ export default function App() {
                               {h.ep && (h.name || h.title) ? <div className="mt-0.5 break-words text-[10px] leading-4 text-[color:var(--text-3)]" title={h.name || h.title}>{h.name || h.title}</div> : null}
                               {(() => {
                                 const done = h.status === 'done'
+                                const exists = done && !!h.preexisting
                                 const ts = Number(done ? (h.done_at || h.finished_at || h.at) : (h.started_at || h.added || h.at)) || 0
                                 const sz = done ? fmtSize(h.size_bytes ?? h.size ?? h.file_size) : ''
-                                return ts ? <div className="mt-0.5 text-[10px] text-[color:var(--text-3)]">{done ? '完成 ' : '启动 '}{fmtHistTime(ts)}{sz ? ' · ' + sz : ''}</div> : null
+                                return ts ? <div className="mt-0.5 text-[10px] text-[color:var(--text-3)]">{exists ? '已存在 ' : done ? '完成 ' : '启动 '}{fmtHistTime(ts)}{sz ? ' · ' + sz : ''}</div> : null
                               })()}
                             </div>
                             <span className={'max-w-[45%] break-words text-right ' + (h.status === 'failed' || h.error ? 'text-red-500' : 'opacity-60')}>
-                              {h.status === 'done' ? '已完成'
+                              {(h.status === 'done' && !!h.preexisting) ? '已存在' : h.status === 'done' ? '已完成'
                                 : h.status === 'failed' ? ('失败：' + (h.error || h.warning || h.accel_message || '下载失败'))
                                 : h.status === 'searching' ? '查找片源中…'
                                 : h.status === 'queued' ? (h.state ? String(h.state) : (h.progress != null ? ('已找到片源 ' + h.progress + '%') : '已找到片源，准备下载'))
