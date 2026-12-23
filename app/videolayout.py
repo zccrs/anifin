@@ -93,21 +93,27 @@ def work_dir(cfg, work):
 
 
 def version_from_title(title):
-    """从发布名提取稳定的多版本标签：优先分辨率，其次字幕组。"""
+    """从发布名提取多版本标签：字幕组 + 分辨率(+位深)，避免同分辨率不同字幕组撞名。"""
     s = str(title or "")
     low = s.lower()
-    if "2160p" in low or "4k" in low:
-        return "2160p"
-    if "1080p" in low:
-        return "1080p"
-    if "720p" in low:
-        return "720p"
-    if "480p" in low:
-        return "480p"
-    m = re.search(r"[\[【]([^\]】]{1,24})[\]】]", s)
-    if m:
-        return _sanitize(m.group(1))[:24]
-    return ""
+    res = ""
+    for tag, words in (("2160p", ("2160p", "4k")), ("1080p", ("1080p",)),
+                       ("720p", ("720p",)), ("480p", ("480p",))):
+        if any(w in low for w in words):
+            res = tag
+            break
+    group = ""
+    for m in re.finditer(r"[\[【]([^\]】]{1,24})[\]】]", s):
+        g = _sanitize(m.group(1)).strip()
+        gl = g.lower()
+        if not g or any(k in gl for k in ("1080p", "2160p", "720p", "480p", "4k", "hevc",
+                                         "avc", "10bit", "8bit", "web", "bd", "简", "繁", "内封", "字幕")):
+            continue
+        group = g[:24]
+        break
+    bit = "10bit" if "10bit" in low else ("8bit" if "8bit" in low else "")
+    parts = [x for x in (group, res, bit if res else "") if x]
+    return " - ".join(parts)
 
 
 def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
