@@ -97,3 +97,13 @@
 - 配套：新增 `provenance/tmdb_fanart.json`（279 条 path/tmdb/backdrop 记录）；`NOTICE.md`/`REUSE.toml` 补充 `**/fanart.jpg` 的 AniList/TMDB 条款；新增 `tests/test_backfill_fanart_tmdb.py` 12 项。
 - 测试：主仓 442 通过（skipped 2），`builtin_meta/automation` 102 通过。
 
+
+## 2026-12-23 第十一轮：用 bangumi-tmdb 映射补齐 TMDB id（235 部）+ cast/fanart
+
+- 开工核实：主仓 `112499d` 干净（仅子模块指针），`builtin_meta` `c4a6740d7`；主仓单测 442 通过（skipped 2），`builtin_meta/automation` 102 通过。工作区另有 15 分钟视频来源补齐进程写入的 703 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口：catalog 1,927 部里 1,070 部没有 `tmdb` id（其中 448 部已有 Bangumi subject）。`builtin_meta/bangumi_tmdb.json`（20,416 条 subject→TMDB 映射）里有 361 部作品可映射到唯一 (tv/movie, id)。
+- 新增 `tools/backfill_tmdb_from_bangumi.py`（默认 dry-run）：候选须「catalog 无 tmdb + subject 唯一映射同一个 (type,id)」；再用 TMDB 详情逐条复核——标题规范化相似度 ≥0.85（对中文名/原文名）、年份差 ≤1（tv 用目标季 air_date，缺则 first_air_date）、目标季存在、集数不矛盾。通过才写 `catalog.json.gz` 的 `tmdb`、`tmdb_ids.json`、作品 NFO 的 `<tmdbid>`+`<uniqueid type="tmdb">`；`--sync-nfo` 另给已有 tmdb 但 NFO 缺标记的作品补写。
+- 实测：候选 361，接受 **235**，拒绝 126（标题不符 79、集数不符 35、年份不符 11、缺目标季 1），请求错误 0。catalog 有 tmdb 的作品 857 → **1,092 / 1,927**。`--sync-nfo` 顺带补齐 3 部（无职转生 第二季/第2部分/第三季，catalog 有 tmdb 但 NFO 未写）。
+- 联动补齐：`tools/backfill_cast_tmdb.py --apply` 为 52 部新 tmdb 作品写入 `cast.json`（541 位演员、新增头像 280 张）；`tools/backfill_fanart_tmdb.py --apply` 为 64 部写入 `fanart.jpg`（37,158,148 字节，provenance 记录 343 条）。回读：cast.json 1,280 → **1,332** 部（`image` 引用 0 缺失）；fanart 1,071 → **1,135** 部；NFO tmdb 标记 0 缺失。
+- 单测：新增 `tests/test_backfill_tmdb_from_bangumi.py` 10 项（候选去重/多目标跳过、标题/年份/集数/缺季拒绝、电影、NFO 写入与幂等、已有 tmdb 不覆盖）；主仓 452 通过（skipped 2），`builtin_meta/automation` 102 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key` 读取，回读确认未写入任何改动文件。
+- 剩余：126 部候选映射被严格校验拒绝（多为中文译名差异，如韩文原名/译名不同，或分季集数与 TMDB 不一致）；catalog 仍有 835 部无 tmdb（其中 390 部有 subject 但 bangumi_tmdb 无映射或校验未过，445 部无 subject）。
