@@ -157,3 +157,18 @@
 - 覆盖现状：cast **1,368 / 1,927**、fanart **1,138 / 1,927**、catalog 有 tmdb **1,183 / 1,927**；分集剧照缺 4,863、分集简介缺 9,019、`<aired>` 缺 4,048；缺 cast 且带 tmdb 94 部（TMDB 无演员），缺 fanart 且带 tmdb 186 部（无 backdrop 或标题不一致）。
 - 提交：`builtin_meta` `6fd004072`（294 个文件：35 cast.json + 251 头像 + 3 fanart + 1 剧照 + catalog + 3 provenance）；主仓代码/单测/本记录见本轮 commit。
 - 测试：主仓 **487** 通过（skipped 2），`builtin_meta/automation` 102 通过。合成头像/剧照需 Pillow，系统 python 无 PIL，用 `/home/abc/.hermes/workspace/daily_stock_analysis/.venv/bin/python` 执行。
+
+## 2026-12-23 第十六轮：TMDB 搜索 API 补齐 67 部作品 tmdb id + 联动 cast/fanart
+
+- 开工核实：主仓 `0851488`、`builtin_meta` `7a16a6bf0`（工作区另有 15 分钟视频来源补齐进程产出的未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交）。期间另有并发进程提交 `65da794db`/`351cc3f74`（清理 NFO `[简介原文]` 段落，顺带包含本轮已写入的 catalog/NFO/cast.json），未回滚、未覆盖。
+- 缺口：catalog 1,927 部中 744 部仍无 `tmdb`（`fail` 286 / `search` 257 / 无记录 144 / `search_orig` 57）；此前 TMDB 网页搜索只能按中文全名，带「第二季」等后缀检索不到，且无严格校验。
+- 新增 `tools/backfill_tmdb_from_search.py`（默认 dry-run）：对无 tmdb 且有年份的作品，用 `/search/tv` 与 `/search/movie` 检索最多 3 个关键词（标题 → 去季号基础名 → tvshow.nfo originaltitle/sorttitle/title → 分集文件名保留原名），每类取前 5 个候选查详情，复用 `backfill_tmdb_from_media_index.validate` 的同季集数+同年校验；标题额外收紧为「规范化全等 / TV 允许 ≥4 字前缀包含 / 相似度 ≥0.88、Movie 不做包含匹配」。只有唯一候选通过才接受，多个通过记 ambiguous 跳过。
+- 收紧原因（首轮 dry-run 73 部里核出误配）：宽松 `title_ratio` 的包含规则把「星 第三季」配到「明星大侦探」、「猫」配到「猫眼三姐妹」、把「哆啦A梦 / 名侦探柯南 / 黑色五叶草 第二季」等 1 集条目配到同名续作电影。修正后 dry-run 73 → 67，全部逐条核对标题/年份/集数。
+- 实测：目标 744 → 接受 **67**、拒绝 677（`no_match` 250、`season_none` 209、`title_mismatch` 188、`year_or_episodes_missing` 22、`season_ambiguous` 6、`ambiguous` 1、`year_mismatch` 1），请求错误 0。catalog 有 tmdb 1,183 → **1,250 / 1,927（64.9%）**；`tmdb_ids.json` 共 1,787 条，其中 `source=tmdb-search` 67 条。67 个 NFO 全部回读含 `<tmdbid>`；顺带修 `apply` 的 NFO 选择——`library` 非电影但只有 `movie.nfo` 的作品（超辉夜姬！）原来会漏写，已 fallback。
+- 联动补齐（同一批新 tmdb id）：
+  - `tools/backfill_cast_tmdb.py --apply`：14 部 `cast.json`（170 位演员、新头像 60 张失败 0），cast 覆盖 1,368 → **1,382 / 1,927**，provenance `tmdb_cast` 201 → **215** 条；
+  - `tools/backfill_fanart_tmdb.py --apply`：25 张 `fanart.jpg`（14,253,826 字节，失败 0），fanart 1,138 → **1,163 / 1,927**，provenance `tmdb_fanart` 343 → **371** 条；
+  - `tools/backfill_episode_thumbs_tmdb.py` dry-run：候选 0 集（164 部待补，TMDB 无可用 still 或日期不对应），未写入。
+- 单测：新增 `tests/test_backfill_tmdb_from_search.py` 17 项（关键词构造、严格标题/短标题/电影副标题/alt 标题、目标筛选、歧义与跨关键词去重、电影跳过、apply 与 movie.nfo fallback、幂等）；主仓全量 **504** 项通过（skipped 2），`builtin_meta/automation` 102 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件 key 泄漏扫描 0 命中。
+- 提交：`builtin_meta` `c80a89155`（60 cast 头像 + 25 fanart + provenance/tmdb_ids；catalog/NFO/cast.json 随并发提交 `65da794db`/`351cc3f74` 落地）已推送；主仓代码/单测/本记录随本轮 commit。
+- 剩余：catalog 仍 677 部无 tmdb（其中 314 部历史候选已复核拒绝、其余多为同名多季/无 TMDB 条目的国产或冷门作品）；cast 缺 545 部、fanart 缺 764 部、分集剧照缺 4,863 集、分集简介缺 9,019 集、`<aired>` 缺 4,048 集；视频来源 `.sources.json` 由 15 分钟补齐进程持续推进（本轮未统计、未干预）。
