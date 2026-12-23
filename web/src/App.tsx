@@ -1336,18 +1336,16 @@ export default function App() {
       <Onboarding open={onboardingOpen} onClose={() => setOnboardingOpen(false)}
         onNavigate={(destination) => goPage(destination)} />
       {(newVer || banner) && (
-        <div className="pointer-events-none fixed inset-0 z-[120] flex items-center justify-center px-4">
-          <div className="pointer-events-auto">
-            {newVer ? (
-              <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={refreshVersion}>
-                发现新版本，点此刷新 ↻
-              </Btn>
-            ) : (
-              <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => setBanner('')}>
-                {banner}
-              </Btn>
-            )}
-          </div>
+        <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
+          {newVer ? (
+            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={refreshVersion}>
+              发现新版本，点此刷新 ↻
+            </Btn>
+          ) : (
+            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => setBanner('')}>
+              {banner}
+            </Btn>
+          )}
         </div>
       )}
       <header className="fixed inset-x-0 top-0 z-40" style={{ paddingTop: 'env(safe-area-inset-top, 0px)', display: searchOpen ? 'none' : undefined }}>
@@ -1557,7 +1555,9 @@ export default function App() {
               </div>
             )}
             {list.length === 0 && (
-              <Panel className="p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
+              <div className="flex min-h-[68vh] items-center justify-center px-4">
+                <Panel className="w-full max-w-md p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
+              </div>
             )}
             {homeIsCurrent && homeWeekdayGroups.length ? (
               <div className="flex flex-col gap-4">
