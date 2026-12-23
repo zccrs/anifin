@@ -1235,7 +1235,7 @@ export default function App() {
     const sqMeta = seasonMetaOf(w, sqSn)
     const cardTitle = displayTitle(w.title || '')
     const cardEps = workEpisodeCount(w, sqSn ? [sqSn] : undefined)
-    const seasonTag = w.library === '电影' ? '' : seasonBadgeText(sqSn)
+    const seasonTag = w.library === '电影' ? '' : (Number(sqSn) > 1 ? seasonBadgeText(sqSn) : '')
     return (
     <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id, sqSn) }}>
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
@@ -1640,8 +1640,31 @@ export default function App() {
                   const group = (src.quality && src.quality.group) || src.group || ''
                   const sourceName = src.source || '未知来源'
                   const key = sourceName + '|' + group
-                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, count: 0, eps: new Set<number>() }
-                  rowMap[key].eps.add(Number(e.ep) || 0)
+                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false }
+                  const row = rowMap[key]
+                  row.eps.add(Number(e.ep) || 0)
+                  const q = (src.quality && typeof src.quality === 'object') ? src.quality : {}
+                  const title = String(src.release_title || src.title || '')
+                  const low = title.toLowerCase()
+                  let res = String(q.resolution || '').toLowerCase()
+                  if (!res) {
+                    if (low.includes('2160p') || low.includes('4k')) res = '2160p'
+                    else if (low.includes('1080p') || low.includes('1080')) res = '1080p'
+                    else if (low.includes('720p')) res = '720p'
+                    else if (low.includes('480p')) res = '480p'
+                  }
+                  const rank = res === '2160p' ? 4 : res === '1080p' ? 3 : res === '720p' ? 2 : res === '480p' ? 1 : 0
+                  if (rank > row.resRank) {
+                    row.resRank = rank
+                    row.res = res === '2160p' ? '2160P' : res ? res.toUpperCase() : ''
+                  }
+                  let bit = Number(q.bit_depth || 0)
+                  if (!bit) {
+                    if (/10bit|hi10/.test(low)) bit = 10
+                    else if (/8bit/.test(low)) bit = 8
+                  }
+                  if (bit > row.bit) row.bit = bit
+                  if (/hdr10|hdr|dolby|杜比|dovi|\bdv\b/.test(low)) row.hdr = true
                 }
                 const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.eps.size }))
                   .sort((a: any, b: any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
@@ -1728,9 +1751,14 @@ export default function App() {
                             {activeGroups.map((row: any) => {
                               const active = currentRow ? row.key === currentRow.key : (!!currentGroup && row.group === currentGroup)
                               return <div key={row.key} className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs ' + (active ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-transparent bg-current/[0.04]')}>
-                                <span className="min-w-0 flex-1 truncate" title={row.group || ''}>
-                                  {row.group || '未命名字幕组'}
-                                  <span className="ml-1 opacity-60">{row.count} 个视频</span>
+                                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                  <span className="flex min-w-0 flex-wrap items-center gap-1">
+                                    <span className="min-w-0 truncate font-medium" title={row.group || ''}>{row.group || '未命名字幕组'}</span>
+                                    {row.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.res}</span>}
+                                    {row.bit > 0 && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.bit}bit</span>}
+                                    {row.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
+                                  </span>
+                                  <span className="text-[10px] opacity-60">{row.count} 个视频</span>
                                 </span>
                                 {!active && <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>}
                                 <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
