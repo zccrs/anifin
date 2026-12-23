@@ -218,20 +218,35 @@ const Panel = ({ className = '', children, ...rest }: Any) => (
   </div>
 )
 
-function TreeNode({ mid, name, path, tag }: Any) {
+function TreeNode({ mid, name, path, tag, autoPath }: Any) {
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<Any[] | null>(null)
   const [err, setErr] = useState('')
-  const toggle = async () => {
-    if (open) { setOpen(false); return }
-    setOpen(true)
+  const ref = useRef<Any>(null)
+  const autoKey = Array.isArray(autoPath) ? autoPath.join('/') : null
+  const loadItems = async () => {
     if (items !== null) return
     const d = await api('/api/mount/tree?id=' + encodeURIComponent(mid) + '&path=' + encodeURIComponent(path || ''))
     if (!d.ok) { setErr(d.error || '加载失败'); setItems([]); return }
     setItems(d.items || [])
   }
+  const toggle = async () => {
+    if (open) { setOpen(false); return }
+    setOpen(true)
+    await loadItems()
+  }
+  useEffect(() => {
+    if (autoKey === null) return
+    setOpen(true)
+    void loadItems()
+  }, [autoKey, mid, path])
+  useEffect(() => {
+    if (autoKey !== null && Array.isArray(autoPath) && autoPath.length === 0 && items !== null) {
+      try { ref.current && ref.current.scrollIntoView({ block: 'center', behavior: 'smooth' }) } catch (e) {}
+    }
+  }, [autoKey, items])
   return (
-    <div className="text-sm">
+    <div ref={ref} className="text-sm">
       <div className="flex items-center">
       <button className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-2 text-left active:bg-current/5" onClick={toggle}>
         <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
@@ -244,9 +259,13 @@ function TreeNode({ mid, name, path, tag }: Any) {
           {items === null && <div className="py-1 text-xs text-[color:var(--text-3)]">加载中…</div>}
           {err && <div className="py-1 text-xs text-red-500">{err}</div>}
           {items !== null && items.length === 0 && !err && <div className="py-1 text-xs text-[color:var(--text-3)]">（空目录）</div>}
-          {(items || []).map((it: Any) => (
-            <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id} />
-          ))}
+          {(items || []).map((it: Any) => {
+            const match = autoKey !== null && Array.isArray(autoPath) && autoPath.length > 0 && String(it.name || '') === String(autoPath[0])
+            return (
+              <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id}
+                autoPath={match ? autoPath.slice(1) : undefined} />
+            )
+          })}
         </div>
       )}
     </div>
@@ -517,6 +536,7 @@ export default function App() {
   const [srcOpen, setSrcOpen] = useState(false)
   const [srcPlatform, setSrcPlatform] = useState('')
   const [videoPopup, setVideoPopup] = useState<Any>(null)
+  const [storageTarget, setStorageTarget] = useState<Any>(null)
 
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
@@ -1719,10 +1739,21 @@ export default function App() {
                           </div>
                         </>
                       ) : <div className="text-xs opacity-70">暂无来源记录</div>}
-                      {vdir && <div className="mt-1 rounded-xl bg-current/[0.04] px-3 py-2 text-[11px] leading-5">
-                        <div className="font-semibold">视频文件存放位置</div>
-                        <div className="break-all text-[color:var(--text-3)]">{vdir}</div>
-                      </div>}
+                      {vdir && (
+                        <button type="button" className="mt-1 w-full rounded-xl bg-current/[0.04] px-3 py-2 text-left text-[11px] leading-5 transition-colors hover:bg-current/[0.08]"
+                          onClick={() => {
+                            const parts = String(vdir).split('/').filter(Boolean)
+                            if (!parts.length) return
+                            const mt = mounts.find((m: Any) => String(m.name || '') === parts[0])
+                            if (!mt) { showBanner('找不到对应的存储挂载：' + parts[0]); return }
+                            setStorageTarget({ mid: mt.id, segments: parts.slice(1) })
+                            goPage('storage')
+                            loadMounts()
+                          }}>
+                          <div className="font-semibold">视频文件存放位置</div>
+                          <div className="break-all text-[color:var(--text-3)] underline underline-offset-2">{vdir}</div>
+                        </button>
+                      )}
                     </div>
                   )}
                 </Panel>
@@ -2037,7 +2068,8 @@ export default function App() {
             <div className="mb-2 text-xs text-[color:var(--text-3)]">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
             {mounts.map((m: Any) => (
               <div key={m.id} className="border-b border-current/10 py-1 last:border-b-0">
-                <TreeNode mid={m.id} name={m.name} path="" tag={m.fixed ? "本地" : m.type} />
+                <TreeNode mid={m.id} name={m.name} path="" tag={m.fixed ? "本地" : m.type}
+                  autoPath={storageTarget && String(storageTarget.mid) === String(m.id) ? (storageTarget.segments || []) : undefined} />
               </div>
             ))}
             {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克</div>}
