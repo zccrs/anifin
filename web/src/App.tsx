@@ -1701,9 +1701,8 @@ export default function App() {
                                 <span className="min-w-0 flex-1 truncate" title={row.group || ''}>
                                   {row.group || '未命名字幕组'}
                                   <span className="ml-1 opacity-60">{row.count} 个候选</span>
-                                  {active && <span className="ml-2 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] text-white">{usingDefault ? '默认来源' : '当前来源'}</span>}
                                 </span>
-                                <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>
+                                {!active && <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>}
                                 <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
                               </div>
                             })}
