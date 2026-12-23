@@ -1384,7 +1384,7 @@ export default function App() {
                   className="gbtn h-11 max-w-[112px] appearance-none rounded-full pr-8 pl-3 text-[13px] font-semibold outline-none"
                 >
                   {quarters.map((q) => (
-                    <option key={q} value={q}>{shortQuarter(q)}</option>
+                    <option key={q} value={q}>{shortQuarter(q)} · {works.filter((w: Any) => inQuarter(w, q)).length} 部</option>
                   ))}
                 </select>
                 <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
