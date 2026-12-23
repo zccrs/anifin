@@ -9,6 +9,7 @@
 - API key 按顺序解析：环境变量 ``TMDB_API_KEY`` → ``--config`` / 环境变量
   ``ANIFIN_CONFIG`` / 默认 ``/data/config.json`` 中的 ``tmdb.api_key``。
   key 只用于请求，不写入日志、输出或元数据文件。
+- ``--apply`` 时同步合并写 ``provenance/tmdb_cast.json``（path/tmdb/actors/with_image，按 path 去重）。
 - 默认 dry-run，``--apply`` 才写盘。
 
 用法：
@@ -280,6 +281,55 @@ def apply_items(root, items, key, get_bytes=_get_bytes, convert=convert_webp, wo
     return stats
 
 
+def write_provenance(root, items, path=None):
+    """合并写入 TMDB cast 来源记录（按 path 去重，仅记 source=tmdb 的 cast.json）。"""
+    root = Path(root)
+    dest = Path(path) if path else (root / "provenance" / "tmdb_cast.json")
+    existing = []
+    try:
+        existing = json.loads(dest.read_text(encoding="utf-8"))
+        if not isinstance(existing, list):
+            existing = []
+    except (OSError, ValueError):
+        existing = []
+    by_path = {}
+    for row in existing:
+        if isinstance(row, dict) and row.get("path"):
+            by_path[row["path"]] = row
+    added = 0
+    for item in items:
+        rel = item.get("path")
+        if not rel:
+            continue
+        dest_cast = root / rel / "cast.json"
+        try:
+            payload = json.loads(dest_cast.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict) or payload.get("source") != "tmdb":
+            continue
+        actors = payload.get("actors") or []
+        if not actors:
+            continue
+        tmdb = str(payload.get("subject_id") or item.get("tmdb") or "")
+        row = {
+            "path": rel,
+            "tmdb": int(tmdb) if tmdb.isdigit() else tmdb,
+            "actors": len(actors),
+            "with_image": sum(1 for a in actors if isinstance(a, dict) and a.get("image")),
+        }
+        if by_path.get(rel) != row:
+            added += 1
+        by_path[rel] = row
+    if by_path:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload_text = json.dumps(list(by_path.values()), ensure_ascii=False, indent=1)
+        tmp = dest.with_name(dest.name + ".anifin-tmp")
+        tmp.write_text(payload_text, encoding="utf-8")
+        os.replace(tmp, dest)
+    return len(by_path)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", default="builtin_meta")
@@ -305,6 +355,7 @@ def main(argv=None):
     if args.apply and items:
         stats = apply_items(args.root, items, key)
         out["apply"] = stats
+        out["provenance"] = write_provenance(args.root, items)
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
@@ -315,8 +366,9 @@ def main(argv=None):
             print("  - %s (tmdb %s) %d 位演员" % (it["title"], it["tmdb"], len(it["actors"])))
         if "apply" in out:
             s = out["apply"]
-            print("已写入 cast.json %d 部（%d 位演员），新头像 %d 个（失败 %d），跳过 %d 部" % (
-                s["cast_written"], s["actors"], s["images_written"], s["images_failed"], s["skipped_existing"]))
+            print("已写入 cast.json %d 部（%d 位演员），新头像 %d 个（失败 %d），跳过 %d 部，provenance 记录 %d 条" % (
+                s["cast_written"], s["actors"], s["images_written"], s["images_failed"], s["skipped_existing"],
+                out["provenance"]))
     return 0
 
 

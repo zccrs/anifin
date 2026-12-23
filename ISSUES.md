@@ -143,3 +143,17 @@
 - 回读校验：catalog 1,927 部不变、顶层其他键未动；diff 仅 69 部作品的 `tmdb` 字段变化（其他字段 0 变化）；catalog 有 tmdb 1,114 → **1,183 / 1,927（61.4%）**；`tmdb_ids.json` 键集不变、仅 69 条 `source` 变 `validated` 并加 `kind`；69 个 NFO 均含 `<tmdbid>` 且位于 `<genre>` 之前；key 泄漏扫描（catalog/tmdb_ids/NFO/新增代码）0 命中。
 - 剩余：catalog 无 tmdb **744** 部，其中 314 部仍带已复核拒绝的候选（44 部有 Bangumi subject、270 部无 subject）、145 部有 subject 但无候选、285 部既无候选也无 subject；`tmdb_ids.json` 仍有 11 条 stale（上轮定的 backlog，保留不动）。
 - 单测：新增 `tests/test_backfill_tmdb_from_ids.py` 11 项（候选筛选、TV/Movie 双实体 404 兜底、歧义跳过、both-404、传输错误、标题/年份拒绝、alt 标题命中、apply 写 catalog/NFO/ids 与幂等、错误计数）；主仓 **486** 通过（skipped 2），`builtin_meta/automation` 102 通过。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key` 读取，未落地任何文件。
+
+## 2026-12-23 第十五轮：TMDB 联动补齐 cast/fanart/剧照 + tmdb_cast provenance 断链修复
+
+- 开工核实：主仓 `672e6a7`（子模块指针脏）、`builtin_meta` 干净（另有 15 分钟视频来源补齐进程写入的 1,027 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交）。
+- 上一轮新增的 TMDB id（1,092 → 1,183 部）未联动三件套，先跑 dry-run 定位：缺 cast 且带 tmdb 129 部里 35 部能取到演员；缺 fanart 且带 tmdb 189 部里 3 部有 backdrop；缺分集剧照的 TMDB 候选中仅剩 1 集。
+- 写入（`--config /home/abc/.hermes/state/anifin_credentials.json`，key 未落地）：
+  - `tools/backfill_cast_tmdb.py --apply`：35 部 `cast.json`（546 位演员）+ 251 张 `cast/<person_id>-tmdb.webp`，失败 0；
+  - `tools/backfill_fanart_tmdb.py --apply`：3 张 `fanart.jpg`（1,773,964 字节）；
+  - `tools/backfill_episode_thumbs_tmdb.py --apply`：1 集剧照（极致软弱千金小姐 S01E12）。
+- 发现并修复真实缺口：`tools/backfill_cast_tmdb.py` 从不写 `provenance/tmdb_cast.json`，该文件仍停在第 8 轮 113 条，第 11 轮 52 部、本轮 35 部及更早 1 部共 **88 条 TMDB cast 无归属记录**。新增 `write_provenance()`（按 path 去重、只记 `source=tmdb`、统计 `actors`/`with_image`、原子写），`--apply` 时自动调用；补齐后 provenance 113 → **201 条**，与 `cast.json` source=tmdb 的 201 部逐条对齐。
+- 单测：`tests/test_backfill_cast_tmdb.py` 新增 `ProvenanceTest`（合并已有行、跳过非 tmdb 与缺失 cast、with_image 计数、幂等），10 项通过。
+- 覆盖现状：cast **1,368 / 1,927**、fanart **1,138 / 1,927**、catalog 有 tmdb **1,183 / 1,927**；分集剧照缺 4,863、分集简介缺 9,019、`<aired>` 缺 4,048；缺 cast 且带 tmdb 94 部（TMDB 无演员），缺 fanart 且带 tmdb 186 部（无 backdrop 或标题不一致）。
+- 提交：`builtin_meta` `6fd004072`（294 个文件：35 cast.json + 251 头像 + 3 fanart + 1 剧照 + catalog + 3 provenance）；主仓代码/单测/本记录见本轮 commit。
+- 测试：主仓 **487** 通过（skipped 2），`builtin_meta/automation` 102 通过。合成头像/剧照需 Pillow，系统 python 无 PIL，用 `/home/abc/.hermes/workspace/daily_stock_analysis/.venv/bin/python` 执行。

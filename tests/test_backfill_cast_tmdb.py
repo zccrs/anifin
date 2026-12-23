@@ -144,5 +144,38 @@ class CollectApplyTest(unittest.TestCase):
             self.assertEqual(data["actors"][0]["image"], "")
 
 
+class ProvenanceTest(unittest.TestCase):
+    def test_write_provenance_merges_and_counts_images(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "meta"
+            root.mkdir()
+            for rel in ("动漫/甲", "动漫/乙", "动漫/丙"):
+                (root / rel).mkdir(parents=True)
+            (root / "动漫/甲/cast.json").write_text(json.dumps({
+                "source": "tmdb", "subject_id": 101,
+                "actors": [{"name": "A", "role": "r", "image": "/i/1"},
+                           {"name": "B", "role": "r", "image": ""}],
+            }, ensure_ascii=False), encoding="utf-8")
+            (root / "动漫/乙/cast.json").write_text(json.dumps({
+                "source": "bangumi", "subject_id": 7, "actors": [{"name": "C", "role": "r", "image": ""}],
+            }, ensure_ascii=False), encoding="utf-8")
+            prov = root / "provenance" / "tmdb_cast.json"
+            prov.parent.mkdir()
+            prov.write_text(json.dumps([{"path": "动漫/旧", "tmdb": 9, "actors": 1, "with_image": 1},
+                                        {"path": "动漫/甲", "tmdb": 101, "actors": 1, "with_image": 1}],
+                                       ensure_ascii=False), encoding="utf-8")
+            items = [{"path": "动漫/甲", "tmdb": "101"}, {"path": "动漫/乙", "tmdb": "102"},
+                     {"path": "动漫/丙", "tmdb": "103"}]
+            n = B.write_provenance(root, items)
+            rows = {r["path"]: r for r in json.loads(prov.read_text(encoding="utf-8"))}
+            self.assertEqual(n, 2)
+            self.assertEqual(rows["动漫/旧"]["tmdb"], 9)
+            self.assertEqual(rows["动漫/甲"], {"path": "动漫/甲", "tmdb": 101, "actors": 2, "with_image": 1})
+            self.assertNotIn("动漫/乙", rows)
+            self.assertNotIn("动漫/丙", rows)
+            # 幂等
+            self.assertEqual(B.write_provenance(root, items), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
