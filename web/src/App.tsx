@@ -1647,7 +1647,7 @@ export default function App() {
                     if (r.ok) setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200)
                   } catch (e) { showBanner('下载触发失败') }
                 }
-                return <CorrectionTarget label="视频来源" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source', label: '视频来源' }, communityMode: 'issue' })}>
+                return <CorrectionTarget label="视频来源" posClass="right-7 top-1" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source', label: '视频来源' }, communityMode: 'issue' })}>
                 <Panel className="p-4">
                   <button type="button" aria-expanded={srcOpen} className="flex w-full items-center gap-2 text-left" onClick={() => setSrcOpen((v) => !v)}>
                     <span className="shrink-0 text-sm font-semibold">视频来源</span>

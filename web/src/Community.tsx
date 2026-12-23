@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-export function CorrectionTarget({ children, label, onCorrect, className = '', placement = 'top' }: {
-  children: ReactNode, label: string, onCorrect: () => void, className?: string, placement?: 'top' | 'bottom'
+export function CorrectionTarget({ children, label, onCorrect, className = '', placement = 'top', posClass = '' }: {
+  children: ReactNode, label: string, onCorrect: () => void, className?: string, placement?: 'top' | 'bottom', posClass?: string
 }) {
-  const pos = placement === 'bottom' ? 'bottom-2 right-3' : 'right-3 top-2.5'
+  const pos = posClass || (placement === 'bottom' ? 'bottom-2 right-3' : 'right-3 top-2.5')
   return <div className={'group/correction relative ' + className}>
     {children}
     <button type="button" data-correction title={'纠错 · ' + label} aria-label={'纠错 · ' + label}
