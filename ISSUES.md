@@ -87,3 +87,13 @@
 - 提交：`builtin_meta` `1426b46e5`（仅 785 个 fanart.jpg）；主仓本轮工具/测试/文档与子模块指针见本轮提交。
 - 同轮只读核实（未改数据）：`tools/sync_episode_nfo_plots.py` 待同步 0、年份可疑跳过 1,915（early 1,821 / copy 12 / outlier 82）；`tools/scan_missing_works.py` stale_tmdb 11、dead_state 0、missing_dirs 0、online_missing 0；工作区有 15 分钟视频来源补齐进程写入的 525 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交。
 - 测试：主仓 430 通过（skipped 2），`builtin_meta/automation` 102 通过。
+
+## 2026-12-23 第十轮：TMDB backdrop 补齐 fanart（279 部）
+
+- 开工核实：主仓 `ce73d41` 干净、`builtin_meta` `1426b46e5`；主仓单测 430 通过（skipped 2），`builtin_meta/automation` 102 通过。工作区另有 15 分钟视频来源补齐进程写入的 583+ 个未跟踪 `.sources.json` 与 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 缺口：1,927 部作品中 1,135 部没有 `fanart.jpg`，其中 339 部带 `tmdb` id。新增 `tools/backfill_fanart_tmdb.py`（默认 dry-run）：`/tv/{id}` 404 回退 `/movie/{id}`，只接受标题规范化后（或去季号后）与作品标题完全一致且年份差 ≤1 的条目，下载 TMDB `backdrop_path` 的 `original` 图、校验 JPEG 头后原子写入，不覆盖已有 `fanart.jpg`。
+- 实测：339 部候选中 24 部 TMDB 无 `backdrop_path`、36 部标题不一致（含外传/日剧版/同名异作，宁缺毋滥跳过）、279 部命中；分两批写入 279 张 `fanart.jpg`，共 164,538,602 字节，失败 0（首轮 7 个瞬时请求错误第二批重试全部成功）；全量回读 1,071 张 `fanart.jpg` JPEG 魔数全部有效。
+- 覆盖：fanart 792 → **1,071 / 1,927（55.6%）**；剩余 856 部无 fanart（其中 60 部有 tmdb 但无 backdrop 或标题不匹配，796 部无 tmdb）。
+- 配套：新增 `provenance/tmdb_fanart.json`（279 条 path/tmdb/backdrop 记录）；`NOTICE.md`/`REUSE.toml` 补充 `**/fanart.jpg` 的 AniList/TMDB 条款；新增 `tests/test_backfill_fanart_tmdb.py` 12 项。
+- 测试：主仓 442 通过（skipped 2），`builtin_meta/automation` 102 通过。
+
