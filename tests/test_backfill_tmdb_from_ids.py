@@ -22,6 +22,26 @@ TV_FOR_700 = {
     "name": "甲 第四季", "original_name": "Jia IV", "first_air_date": "2024-01-05",
     "seasons": [{"season_number": 1, "air_date": "2024-01-05", "episode_count": 10}],
 }
+# TMDB 把两季合并成一条（S1=24 集，2024+2025 各 12 集），同类目没有集数相等的单季
+TV_MERGED = {
+    "name": "甲 合并", "original_name": "Jia Merged", "first_air_date": "2024-01-05",
+    "seasons": [{"season_number": 1, "air_date": "2024-01-05", "episode_count": 24}],
+}
+
+
+def _season_merged(no):
+    """S1 里 12 集落在 2024、12 集落在 2025。"""
+    if no != 1:
+        return {}
+    eps = [{"episode_number": i, "air_date": "2024-%02d-05" % ((i % 12) + 1)} for i in range(1, 13)]
+    eps += [{"episode_number": i, "air_date": "2025-%02d-05" % ((i % 12) + 1)} for i in range(13, 25)]
+    return {"season_number": 1, "episodes": eps}
+
+
+def _season_ambig(no):
+    """两季都能按播出年份凑出 12 集 -> 歧义。"""
+    eps = [{"episode_number": i, "air_date": "2024-%02d-05" % ((i % 12) + 1)} for i in range(1, 13)]
+    return {"season_number": no, "episodes": eps}
 
 
 def _fixture(d):
@@ -146,6 +166,40 @@ class EvaluateTest(unittest.TestCase):
         acc, rej, err = T.evaluate(cand, _detail, lambda k, t: ["别名名字"])
         self.assertIsNotNone(acc)
         self.assertEqual(acc["title_source"], "alt")
+
+    def test_episode_air_date_fallback_accepts_merged_season(self):
+        cand = self._cand(work_id="w7", title="甲 合并", tmdb="800", episodes=12, year="2024")
+        acc, rej, err = T.evaluate(cand, lambda k, t: TV_MERGED if k == "tv" else _detail(k, t),
+                                   lambda k, t: [], lambda tid, no: _season_merged(no))
+        self.assertIsNone(rej)
+        self.assertEqual(acc["kind"], "tv")
+        self.assertEqual(acc["season"], 1)
+        self.assertEqual(acc["season_source"], "episodes")
+
+    def test_episode_fallback_only_for_tv_season_none(self):
+        # 年份对不上（2026）时回退也凑不出集数 -> 仍拒绝，不写 season_source
+        cand = self._cand(work_id="w7", title="甲 合并", tmdb="800", episodes=12, year="2026")
+        acc, rej, err = T.evaluate(cand, lambda k, t: TV_MERGED if k == "tv" else _detail(k, t),
+                                   lambda k, t: [], lambda tid, no: _season_merged(no))
+        self.assertIsNone(acc)
+        self.assertIsNone(rej.get("season_source"))
+        # 标题不匹配等其它原因不触发回退
+        cand2 = self._cand(title="完全无关的名字", tmdb="500")
+        calls = []
+        acc2, rej2, _ = T.evaluate(cand2, _detail, lambda k, t: [],
+                                   lambda tid, no: calls.append(no) or {})
+        self.assertIsNone(acc2)
+        self.assertEqual(calls, [])
+
+    def test_episode_fallback_ambiguous_stays_rejected(self):
+        cand = self._cand(work_id="w8", title="甲 合并", tmdb="800", episodes=12, year="2024")
+        merged = {"name": "甲 合并", "original_name": "Jia Merged", "first_air_date": "2024-01-05",
+                  "seasons": [{"season_number": 1, "air_date": "2024-01-05", "episode_count": 24},
+                              {"season_number": 2, "air_date": "2024-06-01", "episode_count": 24}]}
+        acc, rej, err = T.evaluate(cand, lambda k, t: merged if k == "tv" else _detail(k, t),
+                                   lambda k, t: [], lambda tid, no: _season_ambig(no))
+        self.assertIsNone(acc)
+        self.assertIsNotNone(rej)
 
     def test_year_must_match_exactly(self):
         cand = self._cand(year="2025")

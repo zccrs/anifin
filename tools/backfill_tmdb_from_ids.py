@@ -11,6 +11,9 @@ catalog。本工具按与 ``backfill_tmdb_from_media_index.py`` 相同的严格�
    化后相似度 >= 0.85；基础名不达标时才取 ``alternative_titles`` 再比；
 4. TV：必须**恰好一个**正式季（``season_number > 0``）同时满足
    ``episode_count == 作品集数`` 且 ``air_date`` 年份 == 作品 year（只认同年）；
+   若仅因 TMDB 把多季合并成一条（``season_none``）失败，回退到分集播出日期校验：
+   逐个正式季取 ``/tv/{id}/season/{n}``，统计 ``air_date`` 落在作品年内、集数恰好
+   等于作品集数的季，唯一命中即接受（``season_source=episodes``）；
 5. Movie：``release_date`` 年份 == 作品 year；
 6. 只有一个实体通过校验才接受；TV 与 Movie 都通过视为歧义跳过（``ambiguous_kind``）。
 
@@ -32,6 +35,7 @@ import json
 import os
 from pathlib import Path
 
+import backfill_tmdb_from_anilist as A  # noqa: E402
 import backfill_tmdb_from_bangumi as B  # noqa: E402
 import backfill_tmdb_from_media_index as M  # noqa: E402
 
@@ -69,7 +73,7 @@ def collect_candidates(root, catalog=None):
 
 
 def _try_kind(cand, kind, detail_fn, alt_fn):
-    """尝试一个实体；不存在返回 None，否则返回 (ok, info)。"""
+    """尝试一个实体；不存在返回 None，否则返回 (payload, (ok, info))。"""
     try:
         payload = detail_fn(kind, cand["tmdb"])
     except RuntimeError as exc:
@@ -83,10 +87,10 @@ def _try_kind(cand, kind, detail_fn, alt_fn):
             alts = alt_fn(kind, cand["tmdb"]) or []
         except RuntimeError:
             alts = []
-    return M.validate(cc, payload, alts)
+    return payload, M.validate(cc, payload, alts)
 
 
-def evaluate(cand, detail_fn, alt_fn):
+def evaluate(cand, detail_fn, alt_fn, season_fn=None):
     """校验单个候选，返回 (accepted_row|None, rejected_row|None, error|None)。"""
     found = {}
     errors = []
@@ -102,7 +106,22 @@ def evaluate(cand, detail_fn, alt_fn):
         return None, None, dict(cand, error="; ".join(errors))
     if not found:
         return None, dict(cand, kind=None, reason="not_found"), None
-    good = [(k, info) for k, (ok, info) in found.items() if ok]
+    good = []
+    for k, (payload, (ok, info)) in found.items():
+        if not ok and k == "tv" and season_fn is not None \
+                and info.get("reason") == "season_none" and cand.get("episodes"):
+            # TMDB 把多季合并成一条时，按分集播出年份回退确定季号。
+            try:
+                season, _why = A.pick_season_by_episodes(
+                    payload, cand["tmdb"], cand["episodes"], cand.get("year"),
+                    lambda no: season_fn(cand["tmdb"], no))
+            except RuntimeError:
+                season = None
+            if season is not None:
+                ok = True
+                info = dict(info, reason="ok", season=season, season_source="episodes")
+        if ok:
+            good.append((k, info))
     if len(good) == 1:
         kind, info = good[0]
         return dict(cand, **info, kind=kind), None, None
@@ -110,13 +129,13 @@ def evaluate(cand, detail_fn, alt_fn):
         return None, dict(cand, kind=None, reason="ambiguous_kind"), None
     # 都不合格：TV 优先取原因（更常见），否则取 movie
     if "tv" in found:
-        kind, (_, info) = "tv", found["tv"]
+        kind, info = "tv", found["tv"][1][1]
     else:
-        kind, (_, info) = next(iter(found.items()))
+        kind, (_payload, (_ok, info)) = next(iter(found.items()))
     return None, dict(cand, **info, kind=kind), None
 
 
-def scan(root, key, detail_fn=None, alt_fn=None, workers=8, limit=0):
+def scan(root, key, detail_fn=None, alt_fn=None, season_fn=None, workers=8, limit=0):
     root = Path(root)
     catalog = B.load_catalog(root)
     cands = collect_candidates(root, catalog)
@@ -124,9 +143,12 @@ def scan(root, key, detail_fn=None, alt_fn=None, workers=8, limit=0):
         cands = cands[:limit]
     detail_fn = detail_fn or (lambda kind, tid: B.fetch_detail(kind, tid, key))
     alt_fn = alt_fn or (lambda kind, tid: M.fetch_alt_titles(kind, tid, key))
+    season_fn = season_fn or (
+        lambda tid, no: M._get_json("%s/tv/%s/season/%s?api_key=%s&language=zh-CN" % (
+            M.BASE_URL, tid, no, key)))
 
     def one(c):
-        return evaluate(c, detail_fn, alt_fn)
+        return evaluate(c, detail_fn, alt_fn, season_fn)
 
     results = []
     if workers > 1 and len(cands) > 1:

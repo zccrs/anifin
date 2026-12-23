@@ -186,3 +186,15 @@
 - 单测：新增 `tests/test_backfill_tmdb_from_anilist.py` 11 项（标题规范化、唯一匹配/严格年份集数/歧义与缺失映射跳过、NFO 原名、分集播出日期选季及歧义/不命中跳过、`season_none` 回退与严格命中不触发回退、apply 写 source=anilist 且不写空 subject_id）；`tests/test_backfill_tmdb_from_media_index.py` 新增 1 项（apply 覆盖冲突的旧 tmdb_ids）。主仓 **516** 通过（skipped 2），`builtin_meta/automation` 102 通过。
 - 提交：`builtin_meta` `3683edd1d`（catalog/tmdb_ids/66 NFO/29 cast.json/262 webp/8 fanart/1 thumb/3 provenance，已推送）；主仓本轮工具/单测/本记录随本轮 commit。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json` 读取，改动文件回读扫描 0 命中。
 - 剩余：catalog 仍 611 部无 tmdb（多为国产/冷门剧集与 TMDB 无条目）；cast 缺 517 部（无 tmdb 且 Bangumi 角色列表为空）、fanart 缺 756 部、分集剧照缺 4,862 集、分集简介缺 9,019 集、`<aired>` 缺 4,048 集；视频来源 `.sources.json` 由 15 分钟补齐进程持续推进（本轮未统计、未干预）。
+
+## 2026-12-23 第十八轮：tmdb_ids 候选按分集播出年份回退校验（34 部）+ 联动 cast/fanart
+
+- 开工核实：主仓 `3991aeb`（干净，仅子模块指针）、`builtin_meta` `40531f093`；主仓单测 516 通过（skipped 2），`builtin_meta/automation` 102 通过。工作区另有视频来源补齐进程写入的未跟踪 `.sources.json` 与修改态 `automation/video-source-state.json`，以及其它进程在建的 `automation/local_refresh.py`/`meta_core.py`（含修改中的 `sync_*.py`/`video_sources.py`/`update_airing.py`），本轮均未触碰、未提交。
+- 缺口：`tools/backfill_tmdb_from_ids.py` 只能靠「TMDB 恰好一个正式季同年且集数相等」通过，而 TMDB 常把多季/分季拆播合并成一条（如 咒术回战 S1=59 集、非人哉 S2=48 集、光阴之外 S1=78 集），这批候选被 `season_none` 挡掉，catalog 仍有 611 部无 tmdb。
+- 代码改动：`tools/backfill_tmdb_from_ids.py` 复用 `backfill_tmdb_from_anilist.pick_season_by_episodes` 作为 `season_none` 回退 —— 逐个正式季取 `/tv/{id}/season/{n}`，统计 `air_date` 年份等于作品 year 的分集数恰好等于作品集数的季，唯一命中才接受（`season_source=episodes`）；标题/年份/歧义等其它失败原因不触发回退；`season_fn` 缺省从 `--config` 的 key 构造，测试可注入。`tests/test_backfill_tmdb_from_ids.py` 新增 3 项（合并季回退接受、年份不符与标题不符不触发回退、双季同时命中仍拒绝），该文件 14 项通过。
+- 实测（`--config /home/abc/.hermes/state/anifin_credentials.json --workers 8`）：候选 234，接受 **34**，拒绝 200（`season_none` 120 / `title_mismatch` 75 / `season_ambiguous` 5），请求错误 0。34 部逐条核对：TMDB 名称与标题规范化相似度均 ≥0.86（`瓦尼塔斯的手记`→`瓦尼塔斯的手札` 0.86，其余 1.00），接受项全部为同系列续作/分部（一拳超人 S3 2025 12 集在 2025、死神 2023→BLEACH S2、咒术回战 2023→S1 中 23 集落在 2023、非人哉 三季/两部、光阴之外2、怪獣８号 第二季等），无跨作品错配。
+- 写入：catalog `tmdb` 只改 34 处（其它字段 diff 0）、34 个 `tvshow.nfo` 补 `<tmdbid>`+`<uniqueid type="tmdb">`（位于 `<genre>` 之前）、`tmdb_ids.json` 34 条 `source` → `validated`。覆盖：catalog 有 tmdb 1,316 → **1,350 / 1,927（70.1%）**。
+- 联动（同一批新 tmdb id）：`backfill_cast_tmdb.py --apply` 29 部 `cast.json`（545 位演员、新头像 110 张失败 0，`provenance/tmdb_cast.json` 215 → **272** 条）；`backfill_fanart_tmdb.py --apply` 3 张 `fanart.jpg`（1,259,925 字节，`provenance/tmdb_fanart.json` 371 → **382** 条）；`backfill_episode_thumbs_tmdb.py` dry-run 0 集（扫描 165 部）。回读：cast 覆盖 1,410 → **1,439 / 1,927**（全部 `image` 引用文件存在，0 缺失）、fanart 1,171 → **1,174 / 1,927**。key 泄漏扫描（catalog/tmdb_ids/34 NFO）0 命中。
+- 提交：`builtin_meta` `82a15206d`（180 文件：34 NFO + 29 cast.json + 110 webp + 3 fanart + catalog + tmdb_ids + 2 provenance）；主仓本轮工具/单测/本记录随本轮 commit。
+- 测试：主仓 **547** 通过（skipped 2，含本轮新增 3 项）；`builtin_meta/automation` 116 项中 1 项失败，失败项在其它进程在建的 `test_local_refresh.py`（`stats["files"] == 0 != 1`），与本轮改动无关，本轮未修改该文件。
+- 剩余：catalog 仍 **577 部**无 tmdb（200 部本轮复核拒绝 + 其余无候选）；cast 缺 488 部、fanart 缺 753 部、分集剧照缺 4,862 集、分集简介缺 9,019 集、`<aired>` 缺 4,048 集。
