@@ -1792,9 +1792,7 @@ export default function App() {
                                   <span role="button" tabIndex={0} title="查看本集视频信息" aria-label="查看本集视频信息"
                                     onClick={(ev: Any) => {
                                       ev.stopPropagation()
-                                      if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(hover: none)').matches) {
-                                        setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos })
-                                      }
+                                      setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos })
                                     }}
                                     onKeyDown={(ev: Any) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); ev.stopPropagation(); setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos }) } }}
                                     className="absolute bottom-1 left-1 z-20 inline-flex cursor-pointer items-center gap-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">
@@ -1826,7 +1824,7 @@ export default function App() {
                             download>下载本集弹幕数据</a>}
                         </div>
                         {epVideos.length > 0 && (
-                          <div className="pointer-events-none invisible absolute right-2 top-full z-30 mt-1 hidden w-[min(560px,70vw)] rounded-xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-left text-xs text-[color:var(--fg)] opacity-0 shadow-[0_12px_32px_rgba(0,0,0,.22)] transition-opacity duration-150 group-hover/ep:visible group-hover/ep:opacity-100 md:block">
+                          <div className="pointer-events-none invisible absolute right-2 top-full z-30 mt-1 w-[min(560px,70vw)] rounded-xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-3 text-left text-xs text-[color:var(--fg)] opacity-0 shadow-[0_12px_32px_rgba(0,0,0,.22)] transition-opacity duration-150 group-hover/ep:visible group-hover/ep:opacity-100">
                             <div className="mb-1.5 font-semibold">S{String(s.season).padStart(2, '0')}E{String(e.ep).padStart(2, '0')} 视频信息</div>
                             <table className="w-full border-collapse text-left text-[11px]">
                               <thead><tr className="border-b border-current/10 text-[color:var(--text-3)]"><th className="py-1 pr-2 font-medium">来源</th><th className="py-1 pr-2 font-medium">视频文件</th><th className="py-1 font-medium">存放位置</th></tr></thead>
