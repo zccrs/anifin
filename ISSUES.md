@@ -553,3 +553,7 @@
 - 顺手：`backfill_episode_titles_media_index.is_placeholder_name` 现在也认中文数字占位（「第一集」「第十一集」等）共 35 集 / 4 部（大理寺日志 第二季 12、绝代双骄 18、大理寺日志 第三季 4、婚后日常 1）；TMDB / Bangumi / media-index 三个标题工具 dry-run 仍 0（这 4 部 TMDB zh-CN 分集名本身就是「第一集」类占位，Bangumi/media-index 无候选），并改掉 3 处把「第一集」当真实标题的测试夹具。
 - 单测：新增 3 项（`fetch_card` 收集分季年份、`card_year_matches` 用分季年份、`collect` 接受分季条目并把年份不符归 `skipped_year`）+ 占位判定补中文数字用例；主仓 **801** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
 - 提交：`builtin_meta`（82 张 fanart.jpg + `provenance/tmdb_fanart.json`），主仓（工具/单测/本记录 + 子模块指针）。
+
+## 2026-12-24 第四十九轮：发布 1.4.5（最终 meta-20261224p）
+
+- 汇总 1.4.4 之后全部改动：UI（季度排序/开始追番平台下拉/锁定滚动/字幕组可选+推荐默认+选中才可点/评分徽标）、三平台来源采集、全量已有 sidecar 刷新 1142 部 +78260 候选、AniList cast、分集 rating/名称/imdb/简介、fanart 82 等。全量单测通过；构建 LPK 1.4.5 安装。
