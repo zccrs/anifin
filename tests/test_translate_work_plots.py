@@ -138,6 +138,41 @@ class PlanApplyTest(unittest.TestCase):
         cat2 = T.load_catalog(self.root)
         self.assertEqual({w["id"]: w["plot"] for w in cat2["works"]}["w1"], JP)
 
+    def test_apply_plan_no_items_returns_consistent_counts(self):
+        ft = FakeTranslator({JP: JP, EN: "嗯"})
+        plan = T.build_plan(self.root, ft)
+        self.assertEqual(plan["items"], [])
+        before = (self.root / "catalog.json.gz").read_bytes()
+        res = T.apply_plan(self.root, plan)
+        self.assertEqual(res["applied"], 0)
+        self.assertEqual(res["files"], 0)
+        self.assertEqual(res["prov_added"], 0)
+        self.assertEqual(res["remaining_candidates"], 2)
+        self.assertIsNone(res["backup_dir"])
+        self.assertEqual((self.root / "catalog.json.gz").read_bytes(), before)
+
+    def test_main_apply_all_rejected_prints_summary(self):
+        import io
+        from contextlib import redirect_stdout
+        import translate_util
+        old_tr, old_bp = translate_util.Translator, T.build_plan
+        try:
+            translate_util.Translator = lambda **kw: None
+            T.build_plan = lambda root, tr, limit=0: {
+                "root": str(root), "catalog": T.load_catalog(root), "items": [],
+                "pending": [{"title": "某番", "lang": "japanese", "reason": "rejected"}],
+                "candidates": 1,
+            }
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = T.main(["--root", str(self.root), "--apply"])
+        finally:
+            translate_util.Translator, T.build_plan = old_tr, old_bp
+        self.assertEqual(rc, 0)
+        out = buf.getvalue()
+        self.assertIn("待译 1 部，已写入 0 部，文件 0 个，provenance +0，剩余待译候选 2", out)
+        self.assertIn("未采用 某番", out)
+
     def test_missing_tvshow_nfo_tolerated(self):
         ft = FakeTranslator({EN: "被卷入异世界的高中生获得糟糕技能，却因遇见女神而改变命运。"})
         works = [w for w in self.works if w["id"] == "w3"]

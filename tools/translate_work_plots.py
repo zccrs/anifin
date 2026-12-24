@@ -229,7 +229,9 @@ def apply_plan(root: Path, plan: dict, backup_dir=None) -> dict:
     root = Path(root).resolve()
     items = plan["items"]
     if not items:
-        return {"applied": 0, "files": [], "backup_dir": None}
+        left = len(select_candidates(load_catalog(root)))
+        return {"applied": 0, "files": 0, "backup_dir": None,
+                "prov_added": 0, "remaining_candidates": left}
     catalog = plan["catalog"]
     by_path = {str(w.get("path") or "").strip("/"): w for w in catalog.get("works") or []}
     applied = 0
