@@ -1588,8 +1588,7 @@ class H(BaseHTTPRequestHandler):
                                     _best = max(_saved, key=lambda x: (int(x.get("score") or 0), len(str(x.get("release_title") or ""))))
                                     c["score"] = int(_best.get("score") or 0)
                                     c["best_title"] = str(_best.get("release_title") or _best.get("title") or "")
-                                    c["note"] = "元数据已有 %d 条来源 · 最高分 %d · %s" % (
-                                        len(_saved), c["score"], c["best_title"])
+                                    c["note"] = "元数据已有 %d 条来源" % len(_saved)
                                     c["from_metadata"] = True
                                     return
                                 if _meta_sources:
@@ -1622,7 +1621,7 @@ class H(BaseHTTPRequestHandler):
                                 scored.sort(key=lambda x: (x[0], len(x[1])), reverse=True)
                                 c["score"] = scored[0][0]
                                 c["best_title"] = scored[0][1]
-                                c["note"] = "最高分 %d · %s" % (c["score"], scored[0][1])
+                                c["note"] = "找到 %d 条资源" % len(scored)
                             else:
                                 c["score"] = -1
                                 c["note"] = "未找到当前候选"
