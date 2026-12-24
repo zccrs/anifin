@@ -54,20 +54,13 @@ def _get_json(url, timeout=25):
 
 
 def _get_bytes(url, timeout=30):
-    last_err = None
-    for attempt in range(3):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "image/*"})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = resp.read(MAX_BYTES + 1)
-            if len(data) > MAX_BYTES:
-                raise ValueError("image too large")
-            return data
-        except Exception as exc:  # noqa: BLE001
-            last_err = exc
-            if attempt < 2:
-                time.sleep(1 + attempt)
-    raise RuntimeError("image download failed: %s" % type(last_err).__name__)
+    """下载剧照（委托 ``tmdb_http.get_bytes``：http.client + 截断校验 + 重试）。
+
+    旧实现走 ``urllib`` 且不校验长度，实测经常只收到半张 jpg（IncompleteRead），
+    交给 PIL 时报 "image file is truncated"，剧照写不进去。
+    """
+    return tmdb_http.get_bytes(url, timeout=timeout, attempts=3, ua=UA,
+                               max_bytes=MAX_BYTES)
 
 
 def fetch_detail(tmdb_id, key, get_json=_get_json):

@@ -13,12 +13,12 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第四十九轮核实）
+## 当前仍需推进的实际事项（2026-12-25 第五十八轮核实，口径 `tools/audit_meta_gaps.py`）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；分集 `rating` 缺 12,795 集 / 985 部；分集 `name` 占位 5,010 集 / 451 部（另有「第一集」这类中文数字占位 35 集；本轮 Bangumi 分集名补 303 集 / 20 部，剩余占位作品多数无 Bangumi subject 或 subject 分集名本身为空/日文）；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，tmdb/Bangumi/AniList 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,351 / 1,927 部（缺 576，本轮 TMDB 补 1 部）；`imdb` 1,064 / 1,927 部（缺 863，本轮 TMDB 补 1 部）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
-- 视频来源覆盖：`.sources.json` 共 14,362 个（13,708 已跟踪 + 654 未跟踪，由 15 分钟视频来源补齐进程持续写；本轮未提交该目录的改动）
-- 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
-- 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 本轮实测 `skipped_year`=1,193），需先修 catalog 源数据，详见 `audit_episode_aired.md`
+- 数据补齐缺口（catalog 1,927 部 / 25,753 集）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,398 集 / 606 部、`thumb` 缺 4,550 集 / 379 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,045 集 / 451 部；作品级 `rating` 缺 166、`plot` 缺 33、`tmdb` 缺 576、`imdb` 缺 862、`cast` 缺 472、`fanart` 缺 634、`poster` 缺 8（均为 2026/2027 未播）
+- 上述缺口本轮已逐项复核可用来源（TMDB 评分/简介/剧照/背图、Bangumi、AniList、media-index、本地 NFO 反向核对）均无新候选：TMDB 分集评分 80 部 dry-run 0 候选（新番 vote_count 普遍 <5）；AniList cast 余 88 部有映射但角色条目的日文声优全为空（国产 2D）；TMDB 背图 142 部 0 候选（标题/年份守卫）；NFO→catalog 反向仅 9 集有 `<plot>`（作品级简介已有同文）
+- 视频来源覆盖：`.sources.json` 14,491 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
+- 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 实测 `skipped_year`=1,193），详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
 
 ## 本轮核实数据（2026-12-23）
@@ -637,3 +637,23 @@
 - 新增 `tools/audit_meta_gaps.py`（只读、无副作用）：固定口径统计分集 `rating`/`plot`/`thumb`/`aired`/`name_placeholder`（复用 `is_placeholder_name`，含中文数字占位）与作品 `rating`/`plot`/`tmdb`/`imdb` 及磁盘文件 `cast.json`（需 `actors` 非空）/`fanart`/`poster`；`--json` 出快照、`--compare old.json` 打印逐项变化（负=缺口减少）。此前每轮缺口数字都是临时手写脚本，口径与统计范围易漂移（例如手写正则把占位标题数算成 5,050，本工具用官方 `is_placeholder_name` 得 5,045），今后统一以它为准。
 - 单测：新增 `tests/test_audit_meta_gaps.py` 7 项（分集占位/缺失计数与涉及作品数、空目录零值、作品级字段+磁盘文件（空 actors 判缺、列表 cast 算有、backdrop 算 fanart）、audit 返回结构、compare 只列变化项、report 覆盖全部指标、CLI `--json` 与 `--compare` 输出 `(-1)`）；主仓 **885** 通过（skipped 2）。
 - 本轮缺口快照（`audit_meta_gaps.py`，catalog 1,927 部 / 25,753 集）：分集 `rating` 缺 12,795 集/985 部、`plot` 8,398 集/606 部、`thumb` 4,551 集/380 部、`aired` 3,295 集/277 部、`name_placeholder` 5,045 集/451 部；作品 `rating` 缺 166、`plot` 33、`tmdb` 576、`imdb` 862、`cast` 472、`fanart` 634、`poster` 8（均为 2026/2027 未播）。
+
+
+## 2026-12-25 第五十八轮：AniList 传输层重试 + TMDB 图片下载截断修复（+1 集剧照）
+
+- 开工核实：主仓 `41aa2d3`（工作区另有并行任务改的 `content/nginx.conf`，未触碰），`builtin_meta` `dab36275e`；主仓全量单测 **885** 通过（skipped 2），`builtin_meta/automation` **123** 通过。`builtin_meta` 工作区另有 15 分钟来源补齐进程写入的 `automation/video-source-state.json` / `provenance/episode_sources.json` 与未跟踪 `.sources.json`、`.catalog_hash`，本轮未触碰、未提交。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json`（`--config` 传入，未打印未入库）。
+- 缺口复核（`tools/audit_meta_gaps.py`，本轮实测）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 8,398 / 606、`thumb` 4,551 / 380、`aired` 3,295 / 277、`name_placeholder` 5,045 / 451；作品 `rating` 166、`plot` 33、`tmdb` 576、`imdb` 862、`cast` 472、`fanart` 634、`poster` 8。
+- 问题 1（本轮实测）：`tools/backfill_cast_anilist.py` 直接崩 —— `RuntimeError: AniList request failed: RemoteDisconnected`。根因：`_post_json` / `_get_bytes` 只捕 `URLError` / `TimeoutError` / `OSError`，而 `http.client.RemoteDisconnected` / `IncompleteRead` 属 `http.client.HTTPException`，且 `fetch_media` 首批失败即抛穿整批（与第五十五/五十六轮 TMDB 同型）。
+  - 新增 `tools/anilist_http.py`：`post_graphql()` / `get_bytes()`，`http.client` 传输 + `Accept-Encoding: gzip` + 最多 3 次重试（1s/2s 退避，含 `HTTPException`/`EOFError`/`zlib.error`），HTTP 状态码错误不重试，耗尽归一成 `RuntimeError("AniList request failed: <类名>")` / `"image download failed: <类名>"`。
+  - `backfill_cast_anilist.py`：`_post_json` / `_get_bytes` 委托新模块；`fetch_media(..., errors=None)` 新增可选错误列表（传入时单批失败记 `{ids,error}` 并继续，不传保持旧抛错语义）；`plan()` 把批次错误并入 `errors`。
+  - 实测：修复前整批崩；修复后 dry-run **88 部映射作品、0 错误、0 部有日文声优**（抽验 22 部有角色条目但 `voiceActors` 全空，属国产 2D 未登日配）→ cast 缺口 472 部无 AniList 来源，不再重试该通道。
+  - 单测：新增 `tests/test_anilist_http.py` 8 项（gzip 头与解压、RemoteDisconnected 重试+退避、耗尽归一、截断 gzip 重试、HTTP 状态不重试、URLError 包装、图片重试/错误文案）；`tests/test_backfill_cast_anilist.py` +4 项（批次错误隔离、无 errors 时仍抛、`_post_json` 委托、`plan` 保留其他批次结果）。
+- 问题 2（本轮实测）：`tools/backfill_episode_thumbs_bangumi.py --apply` 唯一候选（萤火虫的出嫁 S01E12）写盘失败 —— `image file is truncated (4 bytes not processed)`。复现：`urllib.request.urlopen` 抓 `image.tmdb.org/t/p/w1280/iYioIG3FFlyPzrFCdnGaetUiFz6.jpg` 抛 `IncompleteRead(81544 of 154463 bytes)`，而 `http.client` 同 URL 拿到完整 154,463 B 且 PIL 正常解码（1280×720 JPEG）→ 与第五十六轮同根因，图片链路没跟着改。
+  - `tools/tmdb_http.py` 新增 `_fetch_bytes_http_client()` + `get_bytes(url, timeout=30, attempts=2, ...)`：`http.client` + `Accept-Encoding: gzip`，按 `Content-Length` 校验截断（不符抛 `EOFError` 进重试），`max_bytes` 超限抛 `ValueError("image too large")`，耗尽 `RuntimeError("image download failed: <类名>")`。
+  - `tools/backfill_episode_thumbs_tmdb.py` 的 `_get_bytes` 改为委托（3 次尝试、`max_bytes=15MB`），`download_still` 默认参数随之生效（`backfill_episode_thumbs_bangumi.py` 复用同一函数）。
+  - 实测（`/tmp/afvenv` 的 Pillow 13.0.0 执行 `--apply`）：写入 `动漫/2026年-秋季番/萤火虫的出嫁 (2026)/Season 01/萤火虫的出嫁 - S01E12-thumb.webp`（61,818 B，头 `RIFF....WEBP`）；catalog 逐叶子 diff **仅 1 处**（`/works/762/seasons/0/episodes/11/thumb`，原值为空）；`provenance/tmdb_episode_thumbs.json` 380 → 381。备份 `backfill-episode-thumbs-bangumi-backup-20261225-040743/`（主仓根，含 catalog 与 provenance）。
+  - 单测：`tests/test_tmdb_http.py` +8 项（opener 成功与头、HTTP 404 不重试、IncompleteRead 重试与退避、耗尽文案、`max_bytes` 超限、gzip 解压、`http.client` 传输的 Content-Length 截断重试与 429 不重试）。
+- 缺口更新：分集 `thumb` 缺 4,551 → **4,550 集 / 379 部**；其它不变（`rating` 12,795、`plot` 8,398、`aired` 3,295、`name_placeholder` 5,045；作品 `rating` 166 / `plot` 33 / `tmdb` 576 / `imdb` 862 / `cast` 472 / `fanart` 634 / `poster` 8）。
+- 只读核实（本轮，均无新候选）：`backfill_episode_ratings_tmdb.py --limit 80` 0 候选 0 错误；`backfill_fanart_tmdb.py` 142 部有 tmdb 缺背图 → 标题不符 100 / 无背图 34 / 年份 6 / 错误 2，0 候选；`backfill_episode_thumbs.py`（本地媒体库）0 候选；`backfill_episode_thumbs_bangumi.py` 268 部里仅上述 1 集；本地 NFO→catalog 反向核对（评分/播出日/标题/简介）除 9 集 `<plot>`（作品级已有同文）外 0 命中；catalog 中文文本里的假名均为专有名词，非未翻译。
+- 测试：主仓 **905** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 提交：`builtin_meta`（catalog + 1 张剧照 + provenance），主仓（`tools/anilist_http.py`、`tools/tmdb_http.py`、`tools/backfill_cast_anilist.py`、`tools/backfill_episode_thumbs_tmdb.py`、3 个测试文件、本记录 + 子模块指针）。

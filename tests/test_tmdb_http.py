@@ -214,3 +214,155 @@ class GetJsonTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeImageResp:
+    def __init__(self, status, body, headers):
+        self.status = status
+        self._body = body
+        self._headers = headers or {}
+
+    def read(self, n=None):
+        if n is None:
+            return self._body
+        return self._body[:n]
+
+    def getheader(self, name):
+        for k, v in self._headers.items():
+            if k.lower() == name.lower():
+                return v
+        return None
+
+
+class _FakeImageConn:
+    """替身 HTTPSConnection：记录请求，按脚本依次返回响应或抛异常。"""
+    script = []
+    calls = []
+
+    def __init__(self, host, port=None, timeout=None):
+        self.host, self.port, self.timeout = host, port, timeout
+
+    def request(self, method, target, body=None, headers=None):
+        _FakeImageConn.calls.append((method, target, headers or {}))
+
+    def getresponse(self):
+        step = _FakeImageConn.script.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    def close(self):
+        pass
+
+
+class GetBytesTest(unittest.TestCase):
+    def test_success_via_opener(self):
+        calls = []
+        sleeps = []
+
+        def opener(req, timeout=None):
+            calls.append((req.full_url, req.get_header("Accept-encoding"),
+                          req.get_header("Accept")))
+            return _Resp(b"JPEGDATA")
+
+        out = T.get_bytes("https://image.tmdb.org/t/p/w1280/e.jpg", opener=opener,
+                          sleep=sleeps.append)
+        self.assertEqual(out, b"JPEGDATA")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "https://image.tmdb.org/t/p/w1280/e.jpg")
+        self.assertEqual(calls[0][1], "gzip")
+        self.assertEqual(calls[0][2], "image/*")
+        self.assertEqual(sleeps, [])
+
+    def test_http_error_not_retried(self):
+        calls = []
+
+        def opener(req, timeout=None):
+            calls.append(1)
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+        with self.assertRaises(RuntimeError) as cm:
+            T.get_bytes("https://image.tmdb.org/x.jpg", opener=opener,
+                        attempts=3, sleep=lambda s: None)
+        self.assertEqual(str(cm.exception), "TMDB HTTP 404")
+        self.assertEqual(len(calls), 1)
+
+    def test_incomplete_read_retried_with_backoff(self):
+        state = {"n": 0}
+        sleeps = []
+
+        def opener(req, timeout=None):
+            state["n"] += 1
+            if state["n"] < 3:
+                raise http.client.IncompleteRead(b"half", 100)
+            return _Resp(b"FULL")
+
+        out = T.get_bytes("https://image.tmdb.org/x.jpg", opener=opener,
+                          attempts=3, sleep=sleeps.append, delay=1.0)
+        self.assertEqual(out, b"FULL")
+        self.assertEqual(state["n"], 3)
+        self.assertEqual(sleeps, [1.0, 2.0])
+
+    def test_exhausted_message(self):
+        def opener(req, timeout=None):
+            raise http.client.IncompleteRead(b"", 5)
+
+        with self.assertRaises(RuntimeError) as cm:
+            T.get_bytes("https://image.tmdb.org/x.jpg", opener=opener,
+                        attempts=2, sleep=lambda s: None)
+        self.assertEqual(str(cm.exception), "image download failed: IncompleteRead")
+
+    def test_max_bytes_raises_value_error(self):
+        def opener(req, timeout=None):
+            return _Resp(b"X" * 200)
+
+        with self.assertRaises(ValueError) as cm:
+            T.get_bytes("https://image.tmdb.org/x.jpg", opener=opener,
+                        max_bytes=100, sleep=lambda s: None)
+        self.assertEqual(str(cm.exception), "image too large")
+
+    def test_gzip_body_decoded(self):
+        def opener(req, timeout=None):
+            return _RespWithHeaders(gzip.compress(b"RAWJPEG"),
+                                    {"Content-Encoding": "gzip"})
+
+        out = T.get_bytes("https://image.tmdb.org/x.jpg", opener=opener,
+                          sleep=lambda s: None)
+        self.assertEqual(out, b"RAWJPEG")
+
+    def test_http_client_transport_verifies_content_length(self):
+        _FakeImageConn.script = [
+            _FakeImageResp(200, b"HALF", {"Content-Length": "10"}),
+            _FakeImageResp(200, b"0123456789", {"Content-Length": "10"}),
+        ]
+        _FakeImageConn.calls = []
+        orig = T.http.client.HTTPSConnection
+        T.http.client.HTTPSConnection = _FakeImageConn
+        try:
+            out = T.get_bytes("https://image.tmdb.org/x.jpg", attempts=2,
+                              sleep=lambda s: None)
+        finally:
+            T.http.client.HTTPSConnection = orig
+        self.assertEqual(out, b"0123456789")
+        self.assertEqual(len(_FakeImageConn.calls), 2)
+        method, target, headers = _FakeImageConn.calls[0]
+        self.assertEqual(method, "GET")
+        self.assertEqual(target, "/x.jpg")
+        self.assertEqual(headers["Accept-Encoding"], "gzip")
+
+    def test_http_client_transport_http_status(self):
+        _FakeImageConn.script = [_FakeImageResp(429, b"", {})]
+        orig = T.http.client.HTTPSConnection
+        T.http.client.HTTPSConnection = _FakeImageConn
+        try:
+            with self.assertRaises(RuntimeError) as cm:
+                T.get_bytes("https://image.tmdb.org/x.jpg", attempts=2,
+                            sleep=lambda s: None)
+        finally:
+            T.http.client.HTTPSConnection = orig
+        self.assertEqual(str(cm.exception), "TMDB HTTP 429")
+        self.assertEqual(len(_FakeImageConn.calls), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

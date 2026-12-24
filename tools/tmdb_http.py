@@ -88,6 +88,82 @@ def _fetch_http_client(url, headers, timeout):
     return raw, encoding
 
 
+def _fetch_bytes_http_client(url, headers, timeout, max_bytes=None):
+    """图片传输：``http.client`` + Content-Length 截断校验，返回 (body, encoding)。
+
+    实测（2026-12-25）：``urllib.request.urlopen`` 抓 ``image.tmdb.org`` 的 jpg 经常
+    只收到一半（``IncompleteRead(81544 of 154463 bytes)``，同一个 URL 用
+    ``http.client`` 100% 拿全），半张图会被 PIL 报 "image file is truncated"。
+    """
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname
+    if not host:
+        raise urllib.error.URLError("invalid URL")
+    if parts.scheme == "http":
+        conn = http.client.HTTPConnection(host, parts.port or 80, timeout=timeout)
+    else:
+        conn = http.client.HTTPSConnection(host, parts.port or 443, timeout=timeout)
+    target = parts.path or "/"
+    if parts.query:
+        target += "?" + parts.query
+    try:
+        conn.request("GET", target, headers=headers)
+        resp = conn.getresponse()
+        status = resp.status
+        encoding = resp.getheader("Content-Encoding") or ""
+        expected = resp.getheader("Content-Length") or ""
+        raw = resp.read() if max_bytes is None else resp.read(max_bytes + 1)
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    if status != 200:
+        raise RuntimeError("TMDB HTTP %s" % status)
+    if max_bytes is not None and len(raw) > max_bytes:
+        raise ValueError("image too large")
+    if (expected.isdigit() and "gzip" not in (encoding or "").lower()
+            and len(raw) != int(expected)):
+        raise EOFError("truncated response: %d of %s bytes" % (len(raw), expected))
+    return raw, encoding
+
+
+def get_bytes(url, timeout=30, attempts=2, delay=DEFAULT_DELAY, ua=DEFAULT_UA,
+              opener=None, sleep=None, max_bytes=None):
+    """下载图片原始字节：可重试，截断/超限直接报错而不是交半张图给 PIL。"""
+    sleep = sleep or time.sleep
+    attempts = max(1, int(attempts or 1))
+    headers = {
+        "User-Agent": ua,
+        "Accept": "image/*",
+        "Accept-Encoding": "gzip",
+    }
+    last = None
+    for attempt in range(attempts):
+        try:
+            if opener is not None:
+                req = urllib.request.Request(url, headers=headers)
+                with opener(req, timeout=timeout) as resp:
+                    raw = resp.read() if max_bytes is None else resp.read(max_bytes + 1)
+                    encoding = str(getattr(resp, "headers", None) and resp.headers.get("Content-Encoding") or "")
+            else:
+                raw, encoding = _fetch_bytes_http_client(url, headers, timeout, max_bytes)
+            data = _decode_body(raw, encoding)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError("TMDB HTTP %s" % exc.code) from None
+        except RuntimeError:
+            raise
+        except TRANSIENT as exc:
+            last = exc
+            if attempt < attempts - 1:
+                sleep(delay * (attempt + 1))
+            continue
+        if max_bytes is not None and len(data) > max_bytes:
+            raise ValueError("image too large")
+        return data
+    raise RuntimeError("image download failed: %s" % type(last).__name__)
+
+
 def get_json(url, timeout=20, attempts=DEFAULT_ATTEMPTS, delay=DEFAULT_DELAY,
              ua=DEFAULT_UA, opener=None, sleep=None):
     """拉取 JSON：可重试的网络抖动自动重试，失败统一抛 ``RuntimeError``。"""

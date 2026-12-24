@@ -25,10 +25,10 @@ import hashlib
 import io
 import json
 import os
-import urllib.error
 import urllib.parse
-import urllib.request
 from pathlib import Path
+
+import anilist_http
 
 ENDPOINT = "https://graphql.anilist.co"
 UA = "AnifinMetadataSync/1.0 (+https://github.com/zccrs/anifin-meta)"
@@ -49,29 +49,38 @@ QUERY = (
 ) % BATCH
 
 
-def _post_json(payload, timeout=30):
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(
-        ENDPOINT, data=body,
-        headers={"User-Agent": UA, "Content-Type": "application/json",
-                 "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError("AniList HTTP %s" % exc.code) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError("AniList request failed: %s" % type(exc).__name__) from None
+def _post_json(payload, timeout=30, attempts=None, sleep=None):
+    """POST GraphQL：委托 ``anilist_http``（http.client + gzip + 重试 3 次）。
+
+    旧实现只捕 ``URLError`` / ``OSError``，AniList 偶发 ``RemoteDisconnected``
+    （``http.client.HTTPException``）会击穿整批扫描，见 tools/anilist_http.py。
+    """
+    kwargs = {"timeout": timeout, "ua": UA, "endpoint": ENDPOINT}
+    if attempts is not None:
+        kwargs["attempts"] = attempts
+    if sleep is not None:
+        kwargs["sleep"] = sleep
+    return anilist_http.post_graphql(payload, **kwargs)
 
 
-def fetch_media(ids, post_json=None, batch=BATCH):
-    """批量取 AniList 条目（返回 {id: media}）。一次失败只影响这一批。"""
+def fetch_media(ids, post_json=None, batch=BATCH, errors=None):
+    """批量取 AniList 条目（返回 {id: media}）。一次失败只影响这一批。
+
+    ``errors`` 传入列表时，单批失败记入该列表并继续（不让一批网络抖动报废整轮）；
+    不传时保持旧行为（抛 ``RuntimeError``）。
+    """
     post = post_json or _post_json
     out = {}
     ids = [int(i) for i in ids]
     for i in range(0, len(ids), max(1, batch)):
         chunk = ids[i:i + max(1, batch)]
-        data = post({"query": QUERY, "variables": {"ids": chunk}})
+        try:
+            data = post({"query": QUERY, "variables": {"ids": chunk}})
+        except RuntimeError as exc:
+            if errors is None:
+                raise
+            errors.append({"ids": chunk, "error": str(exc)})
+            continue
         page = ((data or {}).get("data") or {}).get("Page") or {}
         for item in page.get("media") or []:
             if isinstance(item, dict) and item.get("id") is not None:
@@ -212,8 +221,10 @@ def plan(root, media_index_dir, limit=0, catalog=None, post_json=None):
     """解析候选并抓 AniList 条目，返回可写入的 items 与统计。"""
     candidates, _ = collect(root, media_index_dir, catalog=catalog, limit=limit)
     ids = sorted({c["anilist"] for c in candidates})
-    media_map = fetch_media(ids, post_json=post_json) if ids else {}
-    items, errors = [], []
+    batch_errors = []
+    media_map = (fetch_media(ids, post_json=post_json, errors=batch_errors)
+                 if ids else {})
+    items, errors = [], list(batch_errors)
     for cand in candidates:
         media = media_map.get(cand["anilist"])
         if not media:
@@ -236,15 +247,9 @@ def plan(root, media_index_dir, limit=0, catalog=None, post_json=None):
 
 
 def _get_bytes(url, timeout=30, retries=1):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "image/*"})
-    last = None
-    for attempt in range(retries + 1):
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read(8 * 1024 * 1024 + 1)
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last = exc
-    raise RuntimeError("image download failed: %s" % type(last).__name__) from None
+    """下载头像字节（委托 ``anilist_http.get_bytes``：可重试 + 异常归一）。"""
+    return anilist_http.get_bytes(url, timeout=timeout, ua=UA,
+                                  attempts=max(1, int(retries) + 1))
 
 
 def convert_webp(raw, dest, max_size=AVATAR_SIZE, quality=WEBP_QUALITY):

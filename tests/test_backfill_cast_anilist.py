@@ -97,6 +97,77 @@ class FetchTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             B.fetch_media([1], post_json=post)
 
+    def test_batch_failure_isolated_when_errors_passed(self):
+        def post(payload):
+            ids = payload["variables"]["ids"]
+            if ids[0] == 1:
+                raise RuntimeError("AniList request failed: RemoteDisconnected")
+            return {"data": {"Page": {"media": [{"id": i} for i in ids]}}}
+
+        errs = []
+        out = B.fetch_media([1, 2, 3, 4], post_json=post, batch=2, errors=errs)
+        self.assertEqual(sorted(out), [3, 4])
+        self.assertEqual(len(errs), 1)
+        self.assertEqual(errs[0]["ids"], [1, 2])
+        self.assertIn("RemoteDisconnected", errs[0]["error"])
+
+    def test_batch_failure_raises_without_errors_list(self):
+        def post(payload):
+            raise RuntimeError("AniList request failed: RemoteDisconnected")
+
+        with self.assertRaises(RuntimeError):
+            B.fetch_media([1, 2], post_json=post, batch=2)
+
+    def test_post_json_delegates_to_anilist_http(self):
+        seen = {}
+        orig = B.anilist_http.post_graphql
+
+        def fake(payload, **kwargs):
+            seen.update(kwargs)
+            seen["payload"] = payload
+            return {"data": {"Page": {"media": []}}}
+
+        B.anilist_http.post_graphql = fake
+        try:
+            out = B._post_json({"query": "q"}, timeout=9)
+        finally:
+            B.anilist_http.post_graphql = orig
+        self.assertEqual(out, {"data": {"Page": {"media": []}}})
+        self.assertEqual(seen["timeout"], 9)
+        self.assertEqual(seen["ua"], B.UA)
+        self.assertEqual(seen["endpoint"], B.ENDPOINT)
+        self.assertEqual(seen["payload"], {"query": "q"})
+
+    def test_plan_records_batch_error_and_keeps_other_items(self):
+        # 30 部映射 → fetch_media 分两批（25 + 5）；第一批失败只记错误、第二批照常出结果
+        def post(payload):
+            ids = payload["variables"]["ids"]
+            if 11 in ids:
+                raise RuntimeError("AniList request failed: RemoteDisconnected")
+            media = [{"id": i, "characters": {"edges": [_edge("角色", [
+                {"id": i, "name": {"full": "Actor %d" % i},
+                 "image": {"large": "https://x/a%d.jpg" % i}}])]}} for i in ids]
+            return {"data": {"Page": {"media": media}}}
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        root = Path(d) / "meta"
+        (root / "automation").mkdir(parents=True)
+        midx = Path(d) / "media-index"
+        midx.mkdir()
+        catalog = {"works": [
+            {"id": "w%d" % i, "title": "作品%d" % i, "path": "动漫/作品%d" % i,
+             "tmdb": str(100 + i), "library": "动漫"} for i in range(1, 31)
+        ]}
+        (root / "catalog.json.gz").write_bytes(gzip.compress(json.dumps(catalog, ensure_ascii=False).encode()))
+        (midx / "id-map.json").write_text(json.dumps({
+            str(10 + i): {"tmdb": 100 + i, "confidence": "MAPPED"} for i in range(1, 31)
+        }), encoding="utf-8")
+        res = B.plan(root, midx, post_json=post)
+        self.assertEqual(len(res["items"]), 5)
+        self.assertEqual(sorted(it["anilist"] for it in res["items"]), [36, 37, 38, 39, 40])
+        self.assertTrue(any("RemoteDisconnected" in e.get("error", "") for e in res["errors"]))
+
 
 class PlanApplyTest(unittest.TestCase):
     def _meta(self, d):
