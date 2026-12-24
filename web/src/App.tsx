@@ -2423,6 +2423,7 @@ export default function App() {
             </div>
             <div className="overflow-x-auto">
               <table className="w-full table-fixed border-collapse text-left text-xs">
+                <colgroup><col style={{ width: '38%' }} /><col style={{ width: '62%' }} /></colgroup>
                 <thead>
                   <tr className="border-b border-current/10 text-[color:var(--text-3)]">
                     <th className="py-1.5 pr-3 font-medium">来源</th>
@@ -2443,10 +2444,10 @@ export default function App() {
                   )}
                   {(videoPopup.videos || []).map((v: Any, i: number) => (
                     <tr key={i} className="border-b border-current/5 align-top last:border-b-0">
-                      <td className="whitespace-nowrap py-1.5 pr-3">{v.source_label
+                      <td className="whitespace-normal break-words py-1.5 pr-3 align-top">{v.source_label
                         ? ((v.source_page_url || sourceWebUrl(v.source_label))
-                          ? <a href={v.source_page_url || sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
-                          : v.source_label)
+                          ? <a href={v.source_page_url || sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="break-words text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
+                          : <span className="break-words">{v.source_label}</span>)
                         : '—'}</td>
                       <td className="whitespace-normal break-all py-1.5 text-[color:var(--text-3)]">{v.path || v.name
                         ? <button type="button" className="break-all text-left text-[var(--accent)] underline underline-offset-2" onClick={() => { setVideoPopup(null); openStorageDir(videoDirOf(v.path || v.name)) }}>{v.path || v.name}</button>
