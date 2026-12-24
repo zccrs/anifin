@@ -15,7 +15,7 @@
 
 ## 当前仍需推进的实际事项（2026-12-24 第三十轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,431 集 / 617 部（并行进程清理点播占位简介后增加 13 集）；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,421 集 / 616 部（第三十一轮 TMDB 补 10 集）；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
@@ -346,3 +346,11 @@
 - 单测：新增 `tests/test_backfill_fanart_subject.py` 9 项（唯一 STRONG subject 接受、已有 fanart 跳过、多 subject/无 subject、歧义映射与非 STRONG 忽略、标题/年份拒绝与 ±1 接受、集数冲突与在播集数/缺集数接受、非 AniList 域名拒绝、多季跳过、apply 写文件与 provenance 幂等、非 JPEG 拒绝）；主仓 **639** 通过（skipped 2），`builtin_meta/automation` **117** 通过。NOTICE.md 补充 `provenance/media_index_fanart.json` 来源说明（fanart 的 AniList/TMDB 许可声明原本已覆盖）。
 - 提交：`builtin_meta` 本轮数据提交（37 个 fanart.jpg + provenance + NOTICE.md）；主仓本轮工具/单测/本记录随本轮 commit。
 - 剩余：fanart 缺 716（无 subject 448、有 subject 但 AniList 条目无 banner 176、id-map 无 STRONG 映射 85、多季 6、标题不符 1）；分集 `aired` 3,295 / 277 部、简介 8,431 / 617 部、剧照 4,554 / 382 部、rating 173 部、cast 488 部、无 tmdb 577 部；`.sources.json` 由 15 分钟补齐进程持续推进。
+
+## 2026-12-24 第三十一轮：TMDB 分集简介补 10 集 + 元数据镜像重发 + 详情页下拉放大统一
+
+- 开工核实：主仓 `7a69cbf`（meta-20261224 已由并行流程发布并更新默认镜像）、`builtin_meta` `4e0cd1981`；工作区保留并行任务未提交的 `app/*.py` 改动与未跟踪 `tools/repair_cloud_layout.py`，本轮未触碰。
+- 只读 dry-run 复核剩余缺口：`backfill_aired_tmdb` 0、`backfill_episode_thumbs_tmdb` 0、`backfill_cast_tmdb` 0、`backfill_rating_bangumi` 0、`backfill_fanart_subject` 0、`translate_untranslated` 0、`cleanup_placeholder_plots` 0、`sync_episode_nfo_plots` 0；`backfill_episode_plots_tmdb` 命中 **10 集 / 1 部**（`冷淡的佐藤同学只对我撒娇` S01E01–E10，TMDB 316891，当前在播作品）。
+- 补齐：`backfill_episode_plots_tmdb --apply` 写入 10 条中文 `plot`（catalog 逐字段 diff 仅 10 个 `plot` 叶子变化），`provenance/tmdb_episode_plots.json` 251 → **261** 条；`sync_episode_nfo_plots --apply` 同步 10 个分集 NFO 的 `<plot>`，复跑 dry-run 0。分集简介缺 8,431 集 / 617 部 → **8,421 集 / 616 部**；其它缺口未变：aired 3,295 / 277 部、剧照 4,554 / 382 部、rating 1,754 / 1,927、cast 1,439 / 1,927、fanart 1,211 / 1,927、catalog 有 tmdb 1,350 / 1,927。
+- 提交：`builtin_meta` `a579284ef`（catalog + 10 NFO + provenance，已推送）。因该提交在 meta-20261224 构建后产生，重新触发 docker.yml 发布 `meta-20261224b`，`build_lpk.py` 默认 `META_IMAGE` 更新为该 tag，主仓同步子模块指针。
+- UI 修复：首页轮播与详情页此前都只靠 `object-cover` + 容器高度增长产生“放大”，方形海报会触发缩放而竖版 2:3 海报只露出更多纵向内容，观感不一致。现两处统一改为显式 `translate(-50%,-50%) scale(1 + pagePull / 基础高度)` 的媒体层（以中心四周等比放大），首页/详情页方形与竖版海报实测拉拽放大倍率一致（0.975→1.279、0.848→1.112，+31%），且缩放后媒体层与容器等高无露底。
