@@ -15,7 +15,7 @@ import vbili
 import meta_layout as ML
 import task_state as TS
 import download_history
-import download_manager
+import video_manager
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
@@ -39,7 +39,7 @@ def _log(msg):
 
 
 def _done_notify_title(work, task):
-    return download_manager.done_notify_title(work, task)
+    return video_manager.VideoManager.done_notify_title(work, task)
 
 
 def _get(url, timeout=None, headers=None, retries=3):
@@ -992,20 +992,21 @@ def update_user_meta_host(cfg, log=_log, roots=None):
 
 
 def _norm_variant_tag(value):
-    return download_manager._norm_variant_tag(value)
+    return video_manager._norm_variant_tag(value)
 
 
 def _strm_variant_from_fname(fname, movie=False, base_std=""):
-    return download_manager._strm_variant_from_fname(fname, movie=movie, base_std=base_std)
+    return video_manager._strm_variant_from_fname(fname, movie=movie, base_std=base_std)
 
 
 def _strm_item_variant(name, movie=False, base_std=""):
-    return download_manager._strm_item_variant(name, movie=movie, base_std=base_std)
+    return video_manager._strm_item_variant(name, movie=movie, base_std=base_std)
 
 
 def _write_strm(cfg, work, title, fid, fname="", provider="115", season_number=None, episode=None):
-    return download_manager.write_strm(cfg, work, title, fid, fname=fname, provider=provider,
-                                       season_number=season_number, episode=episode)
+    return video_manager.VideoManager(cfg, log=_log).write_strm(
+        work, title, fid, fname=fname, provider=provider,
+        season_number=season_number, episode=episode)
 
 
 
@@ -1201,20 +1202,20 @@ def cleanup_stale_tmp(base=None, max_age_seconds=86400):
 
 
 def _task_dedupe_match(cfg, ih, url, wid, season, ep):
-    return download_manager.task_dedupe_match(cfg, ih, url, wid, season, ep)
+    return video_manager.VideoManager(cfg).task_dedupe_match(ih, url, wid, season, ep)
 
 def add_video_download(cfg, args, log=_log):
-    return download_manager.add_video_download(cfg, args, log=log)
+    return video_manager.VideoManager(cfg, log=log).add_video_download(args)
 
 
 
 def download_source_season(cfg, wid, season=1, source="", group="", log=_log):
-    return download_manager.download_source_season(cfg, wid, season=season, source=source,
-                                                  group=group, log=log)
+    return video_manager.VideoManager(cfg, log=log).download_source_season(
+        wid, season=season, source=source, group=group)
 
 def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log, trial=True):
-    return download_manager.enqueue_trial_episode(cfg, wid, season=season, episode=episode,
-                                                  log=log, trial=trial)
+    return video_manager.VideoManager(cfg, log=log).enqueue_trial_episode(
+        wid, season=season, episode=episode, trial=trial)
 
 def save_engine_changes(before, after):
     """Merge engine changes back into current config without clobbering unrelated edits."""
@@ -1304,9 +1305,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
         if not isinstance(hist, list):
             hist = []
         result = {"queued": 0, "done": 0, "works": 0, "failed": 0}
+        vm = video_manager.VideoManager(cfg, log=log)
 
         def _record(entry):
-            download_manager.record_history(hist, entry)
+            vm.record_history(hist, entry)
 
         def _fail_searching(wid, season, err):
             changed = False
@@ -1327,22 +1329,22 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
         # ---- 1) 收尾（由下载管理者执行验证/整理/写 strm/记录/通知） ----
         cloud_tasks = [t for t in tasks if t.get("cloud_destination")]
         tasks = [t for t in tasks if not t.get("cloud_destination")]
-        cloud_pending, cloud_requeued = download_manager.process_cloud_tasks(
-            cfg, cloud_tasks, meta_dir, result, _record, log=log)
+        cloud_pending, cloud_requeued = vm.process_cloud_tasks(
+            cloud_tasks, meta_dir, result, _record)
         tasks.extend(cloud_requeued)
         direct_tasks = [t for t in tasks if t.get("bili")]
         tasks = [t for t in tasks if not t.get("bili")]
-        direct_pending = download_manager.process_direct_tasks(
-            cfg, direct_tasks, meta_dir, result, _record, log=log)
+        direct_pending = vm.process_direct_tasks(
+            direct_tasks, meta_dir, result, _record)
         tasks.extend(direct_pending)
         local_tasks = [t for t in tasks if t.get("downloader_id")]
         tasks = [t for t in tasks if not t.get("downloader_id")]
-        local_tasks, local_cloud = download_manager.process_local_tasks(
-            cfg, local_tasks, meta_dir, result, _record, log=log)
+        local_tasks, local_cloud = vm.process_local_tasks(
+            local_tasks, meta_dir, result, _record)
         cloud_pending.extend(local_cloud)
         if cookies and tasks:
-            tasks = download_manager.process_legacy_tasks(
-                cfg, tasks, cookies, meta_dir, result, _record, log=log)
+            tasks = vm.process_legacy_tasks(
+                tasks, cookies, meta_dir, result, _record)
         tasks.extend(local_tasks)
         tasks.extend(cloud_pending)
         # ---- 2) 找缺集 ----
@@ -1504,7 +1506,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     _wp = (cfg.get("source_prefs") or {}).get(wid) or {}
                     _pv = _wp.get(str(season)) or {}
                     pref = str((_pv.get("group") if isinstance(_pv, dict) else "") or "")
-                chosen_group, _ginfo = download_manager.select_source(items, pref, expected_eps=expected)
+                chosen_group, _ginfo = vm.select_source(items, pref, expected_eps=expected)
                 if chosen_group:
                     if len(season_nums) == 1:
                         f["source_group"] = chosen_group
@@ -1540,7 +1542,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         pass
                     if cfg.get("video_target") or cfg.get("video_fallback_target"):
                         try:
-                            _exists, linked = download_manager.check_existing_video(cfg, work, season, ep)
+                            _exists, linked = vm.check_existing_video(work, season, ep)
                             if _exists:
                                 log(f"追番 {name} S{season}E{ep}：目标目录已有视频，跳过下载")
                                 if linked:

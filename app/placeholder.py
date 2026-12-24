@@ -340,8 +340,8 @@ def _queue_playback(work, season, ep, movie=False):
         except Exception:
             pass
     try:
-        import download_manager
-        res = download_manager.enqueue_trial_episode(C.load(), wid, season, ep)
+        import video_manager
+        res = video_manager.VideoManager(C.load()).enqueue_trial_episode(wid, season, ep)
         if res.get("ok"):
             try:
                 errs = dict(C.load().get("playback_errors") or {})

@@ -9,6 +9,7 @@ import download_manager as DM
 import engine
 import lazy_drive
 import library
+import video_manager
 import video_store
 
 
@@ -56,8 +57,9 @@ class DownloadManagerLayeringTest(unittest.TestCase):
                  patch.object(engine, "collect_sources", return_value=src), \
                  patch.object(DM.video_store, "has_video", return_value=False), \
                  patch.object(DM.video_store, "find_existing_video", return_value=None), \
-                 patch.object(DM, "_downgrade_invalid_real_strm",
-                              wraps=DM._downgrade_invalid_real_strm) as downgrade, \
+                 patch.object(video_manager.VideoManager, "downgrade_invalid_real_strm",
+                              autospec=True,
+                              wraps=video_manager.VideoManager.downgrade_invalid_real_strm) as downgrade, \
                  patch("placeholder.make_url", return_value="http://example.test/v/placeholder/%s/S01E01" % wid), \
                  patch.object(engine, "add_video_download",
                               return_value={"ok": True, "task": {"work": wid, "ep": 1}}) as add, \
@@ -117,7 +119,7 @@ class DownloadManagerLayeringTest(unittest.TestCase):
                  patch("cloud_layout.normalize_cloud",
                        return_value=[{"fid": "1", "pc": "p", "n": "S01E01.mkv",
                                       "season": 1, "ep": 1}]), \
-                 patch.object(DM, "write_strm", return_value="/tmp/demo.strm") as write, \
+                 patch.object(video_manager.VideoManager, "write_strm", return_value="/tmp/demo.strm") as write, \
                  patch.object(DM, "notify_done") as notify_done, \
                  patch.object(DM, "record_history", wraps=DM.record_history) as record:
                 result = engine.run(cfg, log=lambda *a: None)

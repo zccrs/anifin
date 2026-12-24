@@ -1,7 +1,8 @@
-"""下载管理者：下单预检、选源与去重，提交给引擎执行，并负责完成后的收尾处理。
+"""下载编排的内部实现：下单预检、选源与去重，提交给引擎执行，并负责完成后的收尾处理。
 
-引擎只保留下载执行原语与轮询；所有“是否该下 / 下到哪里 / 下完怎么入库”的决策
-集中在这里，供 HTTP 路由、MCP、占位播放与引擎委托共同调用。
+对外统一入口是 :class:`video_manager.VideoManager`（单集存在性、.strm 真假判断、
+空目录/0 字节清理等查询都走 VideoManager）；本模块只保留下载编排实现与旧模块级
+名称的兼容导出，供 VideoManager 委托及旧测试 patch 使用。
 """
 import hashlib
 import json
@@ -135,39 +136,8 @@ def cleanup_invalid_video_entries(cfg, work, season=None, episode=None):
 
 
 def check_existing_video(cfg, work, season, ep):
-    """预检目标存储是否已有本集视频；返回 (exists, 可补写 .strm 的 115 文件信息)。"""
-    try:
-        cleanup_invalid_video_entries(cfg, work, season, ep)
-    except Exception:
-        pass
-    if not video_store.has_video(cfg, work, season, ep):
-        return False, None
-    linked = None
-    for _tgt in (cfg.get("video_target"), cfg.get("video_fallback_target")):
-        if not isinstance(_tgt, dict) or not _tgt:
-            continue
-        try:
-            hit = video_store.find_existing_video(cfg, _tgt, work, season, ep)
-        except Exception:
-            hit = None
-        if hit:
-            linked = hit
-            break
-    return True, linked
-
-
-def _real_video_present(cfg, work, season, episode):
-    """确认目标存储里确有真实视频；空目录、占位 .strm 不算已下载。"""
-    try:
-        return bool(video_store.has_video(cfg, work, season, episode))
-    except Exception:
-        return False
-
-
-def _downgrade_invalid_real_strm(cfg, wid, work, season, episode):
-    """.strm 指向的真实地址在网盘不存在时回退为占位地址，让下载继续。"""
-    return video_manager.VideoManager(cfg).downgrade_invalid_real_strm(
-        wid, work, season, episode)
+    """兼容 wrapper：单集存在性与可补写 .strm 的视频信息统一委托 VideoManager。"""
+    return video_manager.VideoManager(cfg).check_existing_video(work, season, ep)
 
 
 # ---------------- 写 .strm / 完成收尾原语 ----------------
@@ -257,11 +227,8 @@ def add_video_download(cfg, args, log=None):
     if (cfg.get("video_target") or cfg.get("video_fallback_target")) and not bool((args or {}).get("allow_multi_version")):
         layout_work = found or VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
         try:
-            cleanup_invalid_video_entries(cfg, layout_work, season, episode)
-        except Exception:
-            pass
-        try:
-            if video_store.has_video(cfg, layout_work, season, episode):
+            if video_manager.VideoManager(cfg, log=log).check_existing_video(
+                    layout_work, season, episode)[0]:
                 try:
                     rec = {"work": str((found or {}).get("id") or want_wid), "season": season,
                            "ep": episode, "title": title, "status": "done", "preexisting": True,
@@ -436,18 +403,17 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True):
     work = library.catalog_entry(wid) or library.get(meta_dir, wid)
     if not work:
         return {"ok": False, "error": "找不到作品"}
+    vm = video_manager.VideoManager(cfg, log=log)
     try:
-        cleanup_invalid_video_entries(cfg, work, season, episode)
+        vm.cleanup_invalid_entries(work, season, episode)
     except Exception:
         pass
     try:
-        import placeholder as _PH
-        _real_url = _PH._find_real_url(cfg, work, season, episode, movie=(work.get("library") == "电影"))
-        if _real_url:
-            if _real_video_present(cfg, work, season, episode):
+        if vm.find_real_url(work, season, episode, movie=(work.get("library") == "电影")):
+            if vm.real_video_present(work, season, episode):
                 return {"ok": True, "already": True}
             # .strm 指向的真实地址在网盘不存在：回退为占位地址，继续走下载。
-            _downgrade_invalid_real_strm(cfg, wid, work, season, episode)
+            vm.downgrade_invalid_real_strm(wid, work, season, episode)
     except Exception:
         pass
     title = work.get("title") or ""
@@ -796,16 +762,11 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
             if not fid_info:
                 try:
                     _w = library.get(meta_dir, tk.get("work"))
-                    for _tname in ("video_target", "video_fallback_target"):
-                        _tgt = cfg.get(_tname)
-                        if not isinstance(_tgt, dict) or not _tgt:
-                            continue
-                        _hit = video_store.find_existing_video(
-                            cfg, _tgt, _w, tk.get("season") or 1, tk.get("ep") or 1) if _w else None
-                        if _hit:
-                            fid_info = {**_hit, "name": _hit.get("name") or "",
-                                        "pc": _hit.get("pc") or _hit.get("fid") or ""}
-                            break
+                    _hit = (video_manager.VideoManager(cfg, log=log).check_existing_video(
+                        _w, tk.get("season") or 1, tk.get("ep") or 1)[1] if _w else None)
+                    if _hit:
+                        fid_info = {**_hit, "name": _hit.get("name") or "",
+                                    "pc": _hit.get("pc") or _hit.get("fid") or ""}
                 except Exception:
                     fid_info = None
             if fid_info:

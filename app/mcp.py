@@ -14,7 +14,7 @@ import uuid
 
 import config as C
 import engine
-import download_manager
+import video_manager
 import jelly
 import library
 import notify
@@ -729,7 +729,7 @@ def t_downloads(a=None):
 def t_video_download(a):
     """通用视频下载：电影/电视剧/动漫/其他，任意 magnet/ed2k/HTTP 链接按视频目录使用懒猫下载器或 115 离线下载。"""
     cfg = C.load()
-    r = download_manager.add_video_download(cfg, a or {})
+    r = video_manager.VideoManager(cfg).add_video_download(a or {})
     if r.get("ok") and not r.get("duplicate"):
         C.patch({"tasks": cfg.get("tasks") or []})
     return r

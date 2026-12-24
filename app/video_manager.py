@@ -11,6 +11,9 @@
   并映射到标准虚拟存储路径。
 - 写入 / 更新 `.strm`（覆盖同版本占位、同集多版本互不覆盖）、版本标签读取、
   标准路径、重命名整理。
+- 下载编排统一入口（下单预检/选源/试看入队/触发引擎/完成收尾）也挂在
+  :class:`VideoManager` 上，内部委托 ``download_manager`` 的编排实现，
+  调用方不再直接依赖 ``download_manager``。
 
 旧模块里的函数保留为薄 wrapper，兼容现有导入与测试 patch。
 """
@@ -210,6 +213,7 @@ class VideoManager:
 
     def __init__(self, cfg=None, log=None):
         self.cfg = cfg if cfg is not None else C.load()
+        self._explicit_log = log
         self.log = log or (lambda *a, **k: None)
 
     # ---------------- 目标与目录辅助 ----------------
@@ -1383,6 +1387,70 @@ class VideoManager:
             return True
         except OSError:
             return False
+
+    # ---------------- 下载编排统一入口（内部委托 download_manager 实现） ----------------
+    @staticmethod
+    def _downloads():
+        import download_manager
+        return download_manager
+
+    def _orch_log(self, log):
+        return log if log is not None else self._explicit_log
+
+    @staticmethod
+    def done_notify_title(work, task):
+        import download_manager
+        return download_manager.done_notify_title(work, task)
+
+    def notify_done(self, work, task, body=None, extra=None):
+        return self._downloads().notify_done(work, task, body=body, extra=extra)
+
+    def record_history(self, hist, entry):
+        return self._downloads().record_history(hist, entry)
+
+    def task_dedupe_match(self, ih, url, wid, season, ep):
+        return self._downloads().task_dedupe_match(self.cfg, ih, url, wid, season, ep)
+
+    def select_source(self, items, preferred="", expected_eps=None):
+        return self._downloads().select_source(items, preferred, expected_eps=expected_eps)
+
+    def add_video_download(self, args, log=None):
+        """通用视频下载入口：统一预检（含空目录/0 字节清理）后提交给引擎。"""
+        return self._downloads().add_video_download(
+            self.cfg, args, log=self._orch_log(log))
+
+    def download_source_season(self, wid, season=1, source="", group="", log=None):
+        return self._downloads().download_source_season(
+            self.cfg, wid, season=season, source=source, group=group,
+            log=self._orch_log(log))
+
+    def enqueue_trial_episode(self, wid, season=1, episode=1, log=None, trial=True):
+        return self._downloads().enqueue_trial_episode(
+            self.cfg, wid, season=season, episode=episode,
+            log=self._orch_log(log), trial=trial)
+
+    def run_engine(self, log=None, jf_refresh=None, force=False, follow_check=True,
+                   playback_only=False, only_work=None, only_season=None):
+        return self._downloads().run_engine(
+            log=self._orch_log(log), jf_refresh=jf_refresh, force=force,
+            follow_check=follow_check, playback_only=playback_only,
+            only_work=only_work, only_season=only_season)
+
+    def process_cloud_tasks(self, cloud_tasks, meta_dir, result, record, log=None):
+        return self._downloads().process_cloud_tasks(
+            self.cfg, cloud_tasks, meta_dir, result, record, log=self._orch_log(log))
+
+    def process_direct_tasks(self, direct_tasks, meta_dir, result, record, log=None):
+        return self._downloads().process_direct_tasks(
+            self.cfg, direct_tasks, meta_dir, result, record, log=self._orch_log(log))
+
+    def process_local_tasks(self, local_tasks, meta_dir, result, record, log=None):
+        return self._downloads().process_local_tasks(
+            self.cfg, local_tasks, meta_dir, result, record, log=self._orch_log(log))
+
+    def process_legacy_tasks(self, tasks, cookies, meta_dir, result, record, log=None):
+        return self._downloads().process_legacy_tasks(
+            self.cfg, tasks, cookies, meta_dir, result, record, log=self._orch_log(log))
 
 
 def library_builtin_dir():
