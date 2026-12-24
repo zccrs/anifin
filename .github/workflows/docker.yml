@@ -49,6 +49,10 @@ jobs:
           du -sh meta_git/base.git
           cat meta_git/BASE_COMMIT
 
+      - name: Prepare metadata layers (static / sources / danmaku)
+        shell: bash
+        run: python3 tools/prepare_meta_layers.py --src builtin_meta --out build_meta
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 

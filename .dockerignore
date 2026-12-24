@@ -10,3 +10,6 @@ resources
 data
 jellyfin
 .env
+
+# metadata is staged into build_meta/{static,sources,danmaku} by CI
+builtin_meta

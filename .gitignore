@@ -9,3 +9,5 @@ tools/__pycache__/
 web/test-results/
 web/playwright-report/
 *-backup-*/
+
+build_meta/

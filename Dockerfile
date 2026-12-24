@@ -34,17 +34,13 @@ FROM base AS with-meta
 # 单 commit blobless Git 基座（构建前由 CI 生成）
 COPY meta_git /app/meta_git
 
-# 元数据根文件与公共资源（单独一层，极少变更）
-COPY builtin_meta/catalog.json.gz builtin_meta/platforms.json builtin_meta/airing.json /app/builtin_meta/
-COPY builtin_meta/tmdb_ids.json builtin_meta/tmdb_pages.jsonl builtin_meta/translation_cache.json \
-     builtin_meta/bili_matches.json builtin_meta/xiaoya_matches.json \
-     builtin_meta/download_sources_format.md builtin_meta/NOTICE.md \
-     builtin_meta/README.md builtin_meta/REUSE.toml /app/builtin_meta/
-COPY builtin_meta/LICENSES /app/builtin_meta/LICENSES
-COPY builtin_meta/cast /app/builtin_meta/cast
-# 元数据仓当前仅含 动漫 分类（电视剧/电影 目录不存在，应用启动时会按需创建）。
-# 季度目录随元数据更新新增/调整，这里整体拷贝，避免硬编码季度列表与元数据仓漂移。
-COPY builtin_meta/动漫 /app/builtin_meta/动漫
+# 元数据由 tools/prepare_meta_layers.py 拆成三层（最终路径完全合并到 /app/builtin_meta）：
+#   static: catalog/NFO/图片/cast 等（极少变化，层最大但缓存复用）
+#   sources: 每天变化的 *.sources.json（只重建这一小层）
+#   danmaku: *.danmaku.json（独立小层）
+COPY build_meta/static/ /app/builtin_meta/
+COPY build_meta/sources/ /app/builtin_meta/
+COPY build_meta/danmaku/ /app/builtin_meta/
 
 # 默认目标：完整独立 Docker 镜像（含内置元数据）；LPK 用 --target lpk-code 只要小代码镜像
 FROM with-meta AS final
