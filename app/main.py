@@ -1646,8 +1646,48 @@ class H(BaseHTTPRequestHandler):
                                                               x.get("domestic") is True), reverse=True)
                         _CHANNEL_CACHE[wid] = (time.time(), ranked)
                     chans = [dict(x) for x in ranked]
+                    def _summarize_srcs(srcs):
+                        groups = {}
+                        for s0 in srcs or []:
+                            if not isinstance(s0, dict):
+                                continue
+                            q0 = s0.get("quality") if isinstance(s0.get("quality"), dict) else {}
+                            t0 = str(s0.get("release_title") or s0.get("title") or "")
+                            gm = re.match(r"\s*[\[【]([^\]】]{1,32})[\]】]", t0)
+                            gname = str(q0.get("group") or (gm.group(1) if gm else "") or "未命名字幕组")
+                            row = groups.setdefault(gname, {"name": gname, "count": 0, "score": 0,
+                                                           "res": "", "bit": 0, "hdr": False,
+                                                           "codec": "", "best_title": t0})
+                            row["count"] += 1
+                            row["score"] = max(row["score"], int(s0.get("score") or 0))
+                            low = t0.lower()
+                            res = str(q0.get("resolution") or "").lower()
+                            if not res:
+                                res = "2160p" if ("2160p" in low or "4k" in low) else "1080p" if "1080p" in low else "720p" if "720p" in low else ""
+                            if res and (not row["res"] or (res == "2160p" and row["res"] != "2160P")):
+                                row["res"] = "2160P" if res in ("2160p", "4k") else res.upper()
+                            bit = int(q0.get("bit_depth") or 0) or (10 if ("10bit" in low or "hi10" in low) else 8 if "8bit" in low else 0)
+                            row["bit"] = max(row["bit"], bit)
+                            row["hdr"] = row["hdr"] or bool(re.search(r"hdr10|hdr|dolby|杜比|dovi|\bdv\b", low))
+                            if "bdrip" in low or re.search(r"\bbd\b", low):
+                                row["codec"] = row["codec"] or "BDRip"
+                            elif "webrip" in low or "web-dl" in low or "webdl" in low:
+                                row["codec"] = row["codec"] or "WEB-DL"
+                            elif re.search(r"x265|hevc|h\.?265", low):
+                                row["codec"] = row["codec"] or "HEVC"
+                            elif re.search(r"x264|avc|h\.?264", low):
+                                row["codec"] = row["codec"] or "AVC"
+                            if not row["best_title"] or len(t0) < len(str(row["best_title"])):
+                                row["best_title"] = t0
+                        out = []
+                        for r0 in groups.values():
+                            r0.pop("best_title", None)
+                            out.append(r0)
+                        out.sort(key=lambda x: (-int(x["count"]), -int(x["score"]), str(x["name"])))
+                        return out
                     if chans:
                         for c in chans:
+                            c["groups"] = _summarize_srcs(_meta_by_source.get(str(c.get("id"))) or [])
                             c["recommended"] = False
                         chans[0]["recommended"] = True
                 else:

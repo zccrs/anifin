@@ -2547,20 +2547,46 @@ export default function App() {
             <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐搜索渠道（按选源分排序，默认最高分；单选）</div>
             {channelLoading && <div role="status" className="text-sm opacity-70">正在查询各来源并计算选源分…</div>}
             {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions()}>重试</button></div>}
-            {channelOptions.map((c) => (
-              <label key={c.id} className={'flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-left text-sm ' + (chSel.includes(c.id) ? 'border-sky-400 bg-sky-400/10' : 'border-current/15') + (c.available ? '' : ' opacity-45')}>
-                <input type="radio" name="follow-channel" className="mt-1 h-4 w-4 shrink-0" disabled={!c.available}
-                  checked={chSel.includes(c.id)} onChange={() => setChSel([c.id])} />
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium break-words">{c.name}</span>
-                    {c.recommended && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] text-emerald-600 dark:text-emerald-400">推荐</span>}
-                    {c.score != null && <span className="text-xs font-semibold text-sky-600 dark:text-sky-400">选源分 {c.score}</span>}
-                  </span>
-                  {c.note && <span className="mt-0.5 block break-words text-xs leading-4 text-[color:var(--text-3)]">{c.note}</span>}
-                </span>
-              </label>
-            ))}
+            {(() => {
+              const active = channelOptions.find((c: Any) => chSel.includes(c.id)) || channelOptions.find((c: Any) => c.recommended) || channelOptions.find((c: Any) => c.available) || channelOptions[0]
+              const shortName = (n: Any) => String(n || '').replace(/（[^）]*）\s*$/, '')
+              return <>
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {channelOptions.map((c: Any) => {
+                    const on = !!(active && active.id === c.id)
+                    return <button key={c.id} type="button" disabled={!c.available} onClick={() => c.available && setChSel([c.id])}
+                      className={'flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all ' + (on ? 'border-[var(--accent)] bg-[var(--accent)] text-white' : 'border-current/15 bg-current/[0.04] text-[color:var(--text-2)]') + (c.available ? '' : ' opacity-40')}>
+                      {shortName(c.name)}
+                      {c.score != null && <span className={'tabular-nums ' + (on ? 'text-white/80' : 'text-[color:var(--text-3)]')}>{c.score >= 0 ? c.score : '—'}</span>}
+                    </button>
+                  })}
+                </div>
+                {active && (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="text-xs leading-4 text-[color:var(--text-3)]">
+                      {active.note || ''}
+                      {active.recommended ? <span className="ml-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">推荐</span> : null}
+                      {active.score != null && <span className="ml-1 font-semibold text-sky-600 dark:text-sky-400">选源分 {active.score}</span>}
+                    </div>
+                    {(active.groups || []).length > 0 ? (active.groups || []).map((g: Any) => (
+                      <button key={g.name} type="button" onClick={() => active.available && setChSel([active.id])}
+                        className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors ' + (chSel.includes(active.id) ? 'border-[var(--accent)]/60 bg-[var(--accent)]/10' : 'border-current/15 bg-current/[0.04]')}>
+                        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                          <span className="min-w-0 truncate font-medium" title={g.name}>{g.name || '未命名字幕组'}</span>
+                          {g.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.res}</span>}
+                          {!!g.bit && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.bit}bit</span>}
+                          {g.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
+                          {g.codec && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.codec}</span>}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-[color:var(--text-3)]">{g.count} 个</span>
+                      </button>
+                    )) : (
+                      <div className="rounded-xl border border-current/10 px-3 py-2 text-xs text-[color:var(--text-3)]">该平台暂无字幕组分集记录</div>
+                    )}
+                  </div>
+                )}
+              </>
+            })()}
             {chTarget && siblingsOf(chTarget).length > 0 && (
               <div className="mt-2 rounded-xl border border-current/10 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
                 默认不自动下载历史季度/旧集；追番后可在详情页点「补全所有视频」。

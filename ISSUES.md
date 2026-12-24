@@ -446,3 +446,10 @@
 
 - 用户指出之前已完成的并行改动没带入发布：本轮把工作区中已完成的 `app/config.py`、`metadata/meta_auto.py`、`mcp.py`、`proxy.py`、`quark_offline.py`、`video_manager.py`、`video_store.py`、`download_manager.py` 及对应 tests（含 `tests/test_cloud_fallback_root_cause.py` 6 项）、`tools/repair_cloud_layout.py` 一并提交并入镜像；全量单测 697 项通过（skipped 2）。
 - 统一发 `meta-20261224i`（含以上已完成改动 + Ani-RSS Mikan 全字幕组来源 + 无职转生第二季扩充 + 选源元数据优先 + 超时/重试 + UI 修复 + 最新内置数据）。
+
+## 2026-12-24 第四十二轮：Ani-RSS 三平台移植补齐（Mikan/AnimeGarden/AniBT）+ 开始追番弹窗标准化
+
+- `video_sources.py` 新增 AnimeGarden（`POST api.animes.garden/resources` subject=bgmId）与 AniBT（`GET anibt.net/api/anime/groups?bgmId=`）查找；bgmId 从 tvshow.nfo `<bangumiid>` 读取；与 Mikan 番剧页共同作为元数据来源采集器；无职转生第二季已加入 anime_garden 来源。
+- `/api/channels` 返回每个平台 `groups`（字幕组、集数、分辨率、10bit、HDR、编码、BDRip/WEB-DL），优先取元数据已有来源，其次实时搜索（25s 超时/重试 2 次/别名查询）。
+- 前端开始追番弹窗改为与详情「视频来源」一致的规范布局：横向平台标签切换，切换后逐行显示字幕组 + 1080P/4K/HDR/10bit/HEVC 等标识与数量，选择平台作为追番渠道；同时保留选源分/推荐标识。
+- 统一发 `meta-20261224j`；之前取消 meta-20261224i 避免重复构建缺项。
