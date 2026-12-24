@@ -1710,65 +1710,30 @@ export default function App() {
 
         {page === 'detail' && cur && (
           <div className="flex flex-col gap-3">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-[220px_1fr]">
-            <div className="flex min-w-0 flex-col gap-3">
-            <CorrectionTarget label="作品海报" posClass="right-3 top-2.5" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster', label: '作品海报' }, communityMode: 'issue' })}>
-            <Panel className="mx-auto w-[168px] shrink-0 overflow-hidden p-0 md:mx-0 md:w-full">
-              <div className="aspect-[2/3] w-full overflow-hidden bg-white/5">
-                {cur.has_poster ? <img src={posterUrl(cur)} alt={cur.title || ''} className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-3xl font-bold opacity-50">{(cur.title || '?').slice(0, 1)}</div>}
-              </div>
-            </Panel>
-            </CorrectionTarget>
-            <div className="hidden md:block">
-              <CorrectionTarget label="作品简介" posClass="right-3 top-4" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
-                <Panel className="p-4">
-                  <div className="mb-2 text-sm font-semibold">作品简介</div>
-                  <p className="whitespace-pre-wrap text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
-                </Panel>
-              </CorrectionTarget>
-            </div>
-            </div>
-            <div className="flex min-w-0 flex-col gap-3">
-              <Panel className="p-4">
-                <CorrectionTarget label="作品标题与评分" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品标题与评分' }, communityMode: 'issue' })}>
-                  {canSwitchDetailSeason ? (
-                    <select aria-label="季度切换"
-                      className="max-w-full border-0 bg-transparent pr-4 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em] outline-none"
-                      value={'c:' + cur.id + ':' + (detailSn || 1)}
-                      onChange={(e: Any) => {
-                        const parts = String(e.target.value || '').split(':')
-                        if (parts[0] === 'w') { openDetail(parts[1]); return }
-                        const sn = Number(parts[2] || 1)
-                        setDetailSeason(sn); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {}
-                      }}>
-                      {curSeasonList.map((s: Any) => (
-                        <option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>
-                          {displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季'))}
-                        </option>
-                      ))}
-                      {detailSibs.map((x: Any) => (
-                        <option key={'w:' + x.id} value={'w:' + x.id}>{displayTitle(x.title)}</option>
-                      ))}
-                    </select>
-                  ) : <h1 className="pr-10 text-[clamp(22px,5vw,32px)] leading-tight font-bold tracking-[-0.02em]">{detailTitle}</h1>}
-                </CorrectionTarget>
-                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
+          <div className="relative w-full overflow-hidden rounded-b-[28px] md:rounded-[24px]" style={{ height: 'min(58vh, 440px)' }}>
+            <CorrectionTarget className="absolute inset-0" label="作品海报" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'poster', label: '作品海报' }, communityMode: 'issue' })}>
+              {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + ep0.thumb)) : ''); return img ? <img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
+              <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.45) 58%, rgba(0,0,0,.88) 100%)' }} />
+              <div className="absolute inset-x-0 bottom-5 flex flex-col items-center gap-1.5 px-4 text-center">
+                {canSwitchDetailSeason ? (
+                  <select aria-label="季度切换" className="max-w-full border-0 bg-transparent text-center text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white outline-none [text-shadow:0_2px_12px_rgba(0,0,0,.55)]" value={'c:' + cur.id + ':' + (detailSn || 1)} onChange={(e: Any) => { const parts = String(e.target.value || '').split(':'); if (parts[0] === 'w') { openDetail(parts[1]); return } setDetailSeason(Number(parts[2] || 1)); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {} }}>
+                    {curSeasonList.map((s: Any) => (<option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>{displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季'))}</option>))}
+                    {detailSibs.map((x: Any) => (<option key={'w:' + x.id} value={'w:' + x.id}>{displayTitle(x.title)}</option>))}
+                  </select>
+                ) : <h1 className="text-balance text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{detailTitle}</h1>}
+                <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-white/90">
                   {cur.year && <span>{cur.year}</span>}
-                  {parseFloat((detailMeta && detailMeta.rating) || cur.rating) > 0 && <span className="text-xs font-medium tabular-nums">{'★ ' + ((detailMeta && detailMeta.rating) || cur.rating)}</span>}
+                  {parseFloat((detailMeta && detailMeta.rating) || cur.rating) > 0 && <span className="font-medium tabular-nums">{'★ ' + ((detailMeta && detailMeta.rating) || cur.rating)}</span>}
                   {detailEpCount ? <span>{detailEpCount} 集</span> : null}
                   {(cur.genres || []).length ? <span>{(cur.genres || []).join(' / ')}</span> : null}
-                  {(() => {
-                    const fl = follow.find((x) => String(x.id) === String(cur.id))
-                    if (!fl || !(fl.channels || []).length) return null
-                    return <span>追番搜索渠道：{(fl.channels || []).map((c: any, ci: number) => {
-                      const url = sourceWebUrl(c)
-                      return <span key={String(c)}>{ci > 0 ? ' / ' : ''}{url
-                        ? <a href={url} target="_blank" rel="noreferrer" className="text-[var(--accent)] underline underline-offset-2">{c}</a>
-                        : c}</span>
-                    })}</span>
-                  })()}
+                  {(() => { const fl = follow.find((x) => String(x.id) === String(cur.id)); if (!fl || !(fl.channels || []).length) return null; return <span>追番搜索渠道：{(fl.channels || []).map((c: any, ci: number) => { const url = sourceWebUrl(c); return <span key={String(c)}>{ci > 0 ? ' / ' : ''}{url ? <a href={url} target="_blank" rel="noreferrer" className="underline underline-offset-2">{c}</a> : c}</span> })}</span> })()}
                 </div>
-                <CorrectionTarget className="mt-3 md:hidden" label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
+              </div>
+            </CorrectionTarget>
+          </div>
+          <div className="flex flex-col gap-3">
+              <Panel className="p-4">
+                <CorrectionTarget label="作品简介" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品简介' }, communityMode: 'issue' })}>
                   <p className="whitespace-pre-wrap pr-10 text-sm leading-7 opacity-85">{(detailPlot || '暂无简介').slice(0, 800)}</p>
                 </CorrectionTarget>
                 {(cur.actors || []).length > 0 && (
@@ -2038,7 +2003,6 @@ export default function App() {
                 )}
               </Panel>
             </div>
-          </div>
           </div>
         )}
 
