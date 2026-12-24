@@ -1710,11 +1710,11 @@ export default function App() {
 
         {page === 'detail' && cur && (
           <div className="flex flex-col gap-3">
-          <div className="relative w-full overflow-hidden rounded-b-[28px] md:rounded-[24px]" style={{ height: 'min(58vh, 440px)' }}>
+          <div className="relative left-1/2 mb-4 w-screen -translate-x-1/2 overflow-hidden md:mb-6 [--heroH:min(46vh,400px)] md:[--heroH:520px]" style={{ height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px))' }}>
             <div className="absolute inset-0">
               {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + ep0.thumb)) : ''); return img ? <img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
               <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.45) 58%, rgba(0,0,0,.88) 100%)' }} />
-              <div className="absolute inset-x-0 bottom-5 flex flex-col items-center gap-1.5 px-4 text-center">
+              <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
                 {canSwitchDetailSeason ? (
                   <select aria-label="季度切换" className="max-w-full border-0 bg-transparent text-center text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white outline-none [text-shadow:0_2px_12px_rgba(0,0,0,.55)]" value={'c:' + cur.id + ':' + (detailSn || 1)} onChange={(e: Any) => { const parts = String(e.target.value || '').split(':'); if (parts[0] === 'w') { openDetail(parts[1]); return } setDetailSeason(Number(parts[2] || 1)); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {} }}>
                     {curSeasonList.map((s: Any) => (<option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>{displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季'))}</option>))}
