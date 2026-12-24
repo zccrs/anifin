@@ -567,3 +567,11 @@
 - 顺手（现有工具补缺口，均先备份 `backfill-episode-thumbs-bangumi-backup-20261224-222144/`）：`backfill_episode_thumbs_bangumi.py --apply` 本轮 dry-run 有 **剧照 2 张 + 中文简介 3 集**（扫描 270 部）→ 写《第一序列 第二季》S01E01/E02 两张 `*-thumb.webp`（55,426 / 37,480 B，RIFF WEBP）与《镇魂街 王国纷争篇》S01E01–E03 中文简介（catalog + `provenance/tmdb_episode_thumbs.json` +2 / `provenance/tmdb_episode_plots.json` +3）；`sync_episode_nfo_plots.py --apply` 把 3 条简介同步进 3 个分集 NFO（年份可疑跳过仍为 1,193）。验收：catalog 本轮第二段 diff 仅 5 个叶子（2 thumb + 3 plot，原值全空）；新增 WebP 头 `RIFF....WEBP`；分集 `thumb` 缺 4,553 → **4,551**、分集 `plot` 缺 8,401 → **8,398**。
 - 单测：新增 `tests/test_backfill_rating_tmdb.py` 23 项（评分格式/范围、tv→movie 回退与非 404 上抛、标题/年份守卫、前缀匹配、票数阈值与 `--min-votes`、共享 tmdb 已有评分跳过、collect 跳过已有评分/无 tmdb 与 limit、apply 写 catalog/NFO/provenance 且幂等、已有评分/NFO 评分不覆盖、缺 NFO 仍写 catalog、provenance 去重）；另修正本轮 TMDB key/meta 使用方式（不再只看环境变量）。主仓新增 23 项全过；`builtin_meta/automation` 未改。
 
+
+## 2026-12-24 第五十二轮：修复 Dockerfile 元数据分层单元测试（829 项全绿）
+
+- 开工核实：主仓 `9c1725d`、`builtin_meta` `1aa7398f8`；主仓工作区有并行任务未提交的 `content/nginx.conf` 与子模块指针，`builtin_meta` 工作区有 15 分钟来源补齐进程写入的 `automation/video-source-state.json`、`provenance/episode_sources.json` 与未跟踪 `.sources.json`，本轮只改自己的文件、未触碰未提交其它改动。main 全量单测开工时 **829 项 1 失败**（`test_dockerfile_metadata_copy.test_all_quarter_dirs_covered`），`builtin_meta/automation` 120 项通过。
+- 归因：上轮 `9c1725d` 把 Dockerfile 从「逐季度 COPY builtin_meta」改成「COPY build_meta/{static,sources,danmaku} 三层」（CI 先运行 `tools/prepare_meta_layers.py`），旧测试仍按旧布局逐季度核对 `builtin_meta/动漫/<季度>` 的 COPY 行 → 必然全量未覆盖失败，属于测试未随构建方式更新，不是镜像构建坏了。
+- 改动：`tools/prepare_meta_layers.py` 抽出可测试函数 `build_layers(src, out) -> dict`（CLI 输出与行为不变）；`tests/test_dockerfile_metadata_copy.py` 重写为 6 项：① Dockerfile 按 static→sources→danmaku 顺序 COPY 到 `/app/builtin_meta/` 且不再直接 COPY `builtin_meta`；② CI workflow 在 docker build 前运行 prepare 脚本；③ `.dockerignore` 排除 `builtin_meta` 但不排除 `build_meta`；④ 合成树上分类计数（static 6 / sources 2 / danmaku 1）、原路径保持、动态文件不落 static、`provenance/` 等未列入 ROOT_FILES 不拷贝；⑤ 重跑幂等且清理残留层文件；⑥ 真实 `builtin_meta/动漫` 季度目录非空且被规则覆盖（浅扫，不落盘复制）。
+- 真实数据验证：`python3 tools/prepare_meta_layers.py --src builtin_meta --out <临时目录>` 实跑 9.7s，输出 `static=84924 sources=14490 danmaku=72`；三层合并后无重名冲突，27 个季度目录里 26 个进 static、空目录 `2027年-春季番` 属正常（其下仅空子目录）。
+- 单测：主仓 **829** 通过（skipped 2），`builtin_meta/automation` **120** 通过。

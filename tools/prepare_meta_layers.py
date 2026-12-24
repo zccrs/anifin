@@ -34,24 +34,19 @@ def place(src: Path, dst: Path):
         shutil.copy2(src, dst)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--src", default="builtin_meta")
-    ap.add_argument("--out", default="build_meta")
-    args = ap.parse_args()
-    src = Path(args.src).resolve()
-    out = Path(args.out).resolve()
+def build_layers(src: Path, out: Path) -> dict:
+    """Split *src* into static/sources/danmaku layers under *out*."""
     if out.exists():
         shutil.rmtree(out)
     static, sources, danmaku = out / "static", out / "sources", out / "danmaku"
     for d in (static, sources, danmaku):
         d.mkdir(parents=True, exist_ok=True)
-    n_static = n_sources = n_danmaku = 0
+    counts = {"static": 0, "sources": 0, "danmaku": 0}
     for name in ROOT_FILES:
         p = src / name
         if p.is_file():
             place(p, static / name)
-            n_static += 1
+            counts["static"] += 1
     for name in ROOT_DIRS:
         base = src / name
         if not base.is_dir():
@@ -60,7 +55,7 @@ def main():
             if p.is_file():
                 rel = p.relative_to(src)
                 place(p, static / rel)
-                n_static += 1
+                counts["static"] += 1
     cat = src / CAT_DIR
     if cat.is_dir():
         for p in cat.rglob("*"):
@@ -69,14 +64,25 @@ def main():
             rel = p.relative_to(src)
             if p.name.endswith(".sources.json"):
                 place(p, sources / rel)
-                n_sources += 1
+                counts["sources"] += 1
             elif p.name.endswith(".danmaku.json"):
                 place(p, danmaku / rel)
-                n_danmaku += 1
+                counts["danmaku"] += 1
             else:
                 place(p, static / rel)
-                n_static += 1
-    print(f"meta layers: static={n_static} sources={n_sources} danmaku={n_danmaku} -> {out}")
+                counts["static"] += 1
+    return counts
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--src", default="builtin_meta")
+    ap.add_argument("--out", default="build_meta")
+    args = ap.parse_args()
+    src = Path(args.src).resolve()
+    out = Path(args.out).resolve()
+    counts = build_layers(src, out)
+    print(f"meta layers: static={counts['static']} sources={counts['sources']} danmaku={counts['danmaku']} -> {out}")
 
 
 if __name__ == "__main__":
