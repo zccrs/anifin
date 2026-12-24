@@ -586,3 +586,14 @@
 - 剩余 33 部（本轮核实）：30 部无 tmdb（多为 2026–2027 新番/国产短片，Bangumi/AniList 也无中文简介）；3 部带 tmdb 但无来源——Vikings Versus Cannibals（TMDB 中英文 overview 都为空）、你的友好邻居蜘蛛侠 第二季（TMDB 名「你的好邻居蜘蛛侠」标题守卫不符）、无职转生 第二季 第2部分（与第1部分共用 tmdb 94664，第1部分已有简介）。
 - 单测：新增 `tests/test_backfill_work_plots_tmdb.py` 28 项（中文/假名/占位/长度判定、`plot_missing`、fetch_card 读 overview 与分季年份、tv 404 回退 movie、非 404 上抛、zh 空时抓 en overview、title/year 守卫、needs_translation、no_overview/no_tmdb_entry、collect 跳过已有 plot/无 tmdb、shared_tmdb_plotted、翻译候选分离、跳过原因与错误计数、limit、translate_plan 验收与失败、NFO 插在 `</year>` 后/填空 plot/已有 plot 不动/XML 转义/无 year 插到闭合标签前、apply 写 catalog+NFO+备份+provenance 且幂等、不覆盖已有 plot、缺 NFO、restore 还原）；主仓 **857** 通过（skipped 2），`builtin_meta/automation` **120** 通过。
 - 提交：`builtin_meta`（catalog + 4 NFO + provenance + translation_cache），主仓（工具/单测/本记录 + 子模块指针）。
+
+
+## 2026-12-25 第五十四轮：视频来源站点健康度熔断（acg_rip 死站不再逐部等 20s 超时）
+
+- 开工核实：主仓 `7b595a7`（工作区仅并行任务改的 `content/nginx.conf` 与子模块指针），`builtin_meta` `2ee2111d8`；主仓全量单测 **857** 通过（skipped 2），`builtin_meta/automation` **120** 通过。`builtin_meta` 工作区另有 15 分钟来源补齐进程写入的 323 个已跟踪 `.sources.json` 改动与 `automation/video-source-state.json`，本轮未触碰、未提交。
+- 问题定位（本轮实测）：`automation/video-source-state.json` 1,026 部里 **881 部**记录 `acg_rip: URLError`。实测 `video_sources.search("acg_rip", ...)` = `_ssl.c:983: The handshake operation timed out`，**每次 20.02s**（单镜像、DNS 可解但 TLS 握手超时）。`collect_work` 对每部作品都会重新探一次该站点，881×20s ≈ 4.9 小时线程时间（16 并发约 18 分钟）纯空等。
+- 改动：`automation/video_sources.py` 新增 `SiteHealth`（线程安全、按单次运行隔离）与 `DEAD_AFTER=3`：同一站点本轮内连续 3 次「宿主级」失败（非 `HTTPError` 的 `URLError`/超时/OSError）即标记 dead，后续作品直接跳过并记 `"<site>: skipped_dead_host"`（保留错误印记 → 仍走 6 小时重试，不会被误判成「明确无候选」拉长到 7 天退避；任一成功响应清零计数）。`collect_work(..., site_health=None)` 新增可选参数（不传则行为与旧版完全一致）；`plan()` 每轮建一个 `SiteHealth` 并共享给线程池；`refresh_existing_sources.py`、`local_refresh.py` 各自在入口建一个共享实例；`plan()`/`refresh_existing_sources` 收尾打印 `dead_sites=`。
+- 单测：`automation/test_video_sources.py` 新增 3 项（阈值后跳过且 calls=0、成功响应重置连败计数、`plan()` 跨 5 部作品共享熔断：「5 部里只前 3 部真的探测，18 次调用 vs 旧版 30 次」，workers 固定 1 保证确定性）；`builtin_meta/automation` **123** 通过。
+- 实测：`refresh_existing_sources.py --root .. --limit 4 --workers 4`（dry-run）输出 `dead_sites=acg_rip`，确认第 3 部之后不再等该站超时；本轮未写任何元数据。
+- 本轮缺口复核（catalog 1,927 部 / 25,753 集）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,398 集 / 606 部、`thumb` 缺 4,551 集 / 380 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,050 集 / 451 部；整部 `rating` 缺 166、`plot` 缺 33、`tmdb` 缺 576、`imdb` 缺 863、`cast` 缺 472、`fanart` 缺 634。只读复核未发现新可用来源：AniList 评分对 166 部缺评分作品仅 2 部有分（百炼飞升录二季 58、兵主奇魂 下 55，量太少不做）；media-index `schedule/*.json` 对 3,295 集缺 `aired` **0 命中**；`episodes.json` 对缺 `plot`/`rating`/`thumb` 仅零星命中（plot 31 / rating 46 / thumb 144 集）；缺 `thumb`/`plot` 的 4,551/8,398 集中大量作品无 AniList/TMDB 映射。分集 NFO→catalog 反向核对：仅 9 集（9 部剧场版）NFO 有 `<plot>` 而 catalog 为空（作品级 plot 已有同文，未改）。
+- 这些 NFO/字段反向校验另确认：catalog 引用的 21,202 个 `thumb` 文件 0 缺失；25,744 个配音演员头像（`cast/<id>.webp`）0 缺失；8 部无 poster 的作品均为 2026/2027 未播（其中 4 部有 tmdb）。
