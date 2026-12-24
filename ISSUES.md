@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第四十七轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第四十八轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；分集 `rating` 缺 12,795 集 / 985 部；分集 `name` 占位 5,593 集 / 486 部（本轮 media-index 补 386 集 / 38 部，剩余无可用标题源）；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，tmdb/Bangumi/AniList 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,351 / 1,927 部（缺 576，本轮 TMDB 补 1 部）；`imdb` 1,063 / 1,927 部（缺 864）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；分集 `rating` 缺 12,795 集 / 985 部；分集 `name` 占位 5,313 集 / 466 部（本轮 TMDB 分集名补 280 集 / 20 部，剩余无可用标题源）；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，tmdb/Bangumi/AniList 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,351 / 1,927 部（缺 576，本轮 TMDB 补 1 部）；`imdb` 1,064 / 1,927 部（缺 863，本轮 TMDB 补 1 部）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 共 14,362 个（13,708 已跟踪 + 654 未跟踪，由 15 分钟视频来源补齐进程持续写；本轮未提交该目录的改动）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 本轮实测 `skipped_year`=1,193），需先修 catalog 源数据，详见 `audit_episode_aired.md`
@@ -522,3 +522,14 @@
 - 顺手补 TMDB：`backfill_tmdb_from_bangumi.py` dry-run 唯一通过项「街角魔族 2丁目」→ tmdb 88806（title_ratio 1.0、season 2、12 集；`from_media_index`/`from_anilist` 同一候选）→ `--apply` 写 catalog `tmdb` + `tvshow.nfo`（`<uniqueid type="tmdb">`/`<tmdbid>`），`tmdb_ids.json` 已有旧 `search` 候选（同为 88806）未改写；备份 `backfill-tmdb-backup-20261224-1842/`。catalog 逐叶子 diff 仅 1 个 `tmdb` 叶子（空→88806）。`tmdb` 1,351 / 1,927（缺 576）。
 - 复跑只读核实：`backfill_tmdb_from_bangumi` / `from_media_index` / `from_anilist` dry-run 现均 **accepted 0**（剩余候选被标题/季结构/年份守卫拒绝）；`backfill_aired_tmdb` 0、`backfill_aired_media_index` 0；media-index 剩余占位标题无可用候选（no_candidate 154 / invalid 250 / ambiguous 4 / multi_season 15），且该批条目 `overview` 基本为空 → 分集简介/剧照仍无可用来源，tvshow 层 TMDB 仍缺 576。
 - 单测：主仓 **766** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+
+
+## 2026-12-24 第四十八轮：TMDB 分集名称补 280 集（新工具）+ TMDB 补 1 部 imdb
+
+- 开工核实：主仓 `208b2af`（工作区干净）、`builtin_meta` `fb42aae84`；主仓单测 **766** 通过（skipped 2），`builtin_meta/automation` **118** 通过。`builtin_meta` 工作区有 15 分钟来源补齐进程（`refresh_existing_sources.py --apply`，18:37 起）写入的 4,672 个已跟踪修改 + 689 个未跟踪 `.sources.json`，以及 `automation/video-source-state.json`、`provenance/episode_sources.json` 改动，本轮未触碰、未提交。
+- 缺口口径（本轮实测，catalog 1,927 部 / 25,753 集）：分集 `name` 占位（第 N 集 / 第 N 话 / Episode N）**5,593 集 / 486 部**，其中 **2,337 集 / 189 部带 TMDB id**（此前只有 media-index 一条标题来源，没有工具走过 TMDB 分集名）；分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,401 集 / 607 部、`thumb` 缺 4,553 集 / 381 部、`aired` 缺 3,295 集 / 277 部；整部 `rating` 1,754、`plot` 1,890、`tmdb` 1,351 / 1,927（缺 576）、`imdb` 1,063 / 1,927（缺 864）。
+- 新增 `tools/backfill_episode_titles_tmdb.py`（默认 dry-run；`--apply` / `--limit` / `--workers` / `--config` / `--json`）：只处理带 tmdb 且分集 `name` 为空白/占位的作品；沿用 `backfill_episode_thumbs_tmdb` 的 `candidate_seasons` + `choose_tmdb_season`（按 `aired` ↔ TMDB `air_date` 锚定季，至少 1 集日期相同；同日多集且集数相等时按集号对应；无日期且集数相等按集号）；TMDB 分集名（`language=zh-CN`）必须非空、非占位、中文（`CJK` 且无假名，`・` U+30FB 不算假名）、长度 ≤120；`--apply` 只写占位/空白 `name` 到 `catalog.json.gz`、分集 NFO `<title>`（复用 `backfill_episode_titles_media_index.apply_title_to_nfo`，已有真实标题不动）与 `provenance/tmdb_episode_titles.json`（path/season/episode 去重）。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json`（`tmdb.api_key`）经 `--config` 读取，未打印、未入库。
+- 实测：dry-run **280 集 / 189 部扫描（0 错误）** → 备份 `backfill-episode-titles-tmdb-backup-20261224-193545/`（catalog + 280 个 NFO）→ `--apply` 写 catalog 280 个 `name`、280 个 NFO `<title>`、provenance +280。验收：catalog 逐叶子 diff **仅 280 个 `name` 叶子**（原值 100% 占位，非占位覆盖 0，works/其它字段不变）；`git diff --stat -- '*.nfo'` = 280 files changed / 280 insertions(+) / 280 deletions(-)；280 个 NFO `xml.etree` 全部可解析且 `<title>` 恰 1 个；复跑 dry-run **0**（扫描 169 部）。分集 `name` 占位 5,593 → **5,313 集 / 486 → 466 部**。
+- 同轮只读核实（无新候选）：`backfill_episode_plots_tmdb` dry-run 0（扫描 288 部 0 错误）、`backfill_episode_ratings_tmdb` dry-run 0（扫描 495 部）、`fix_suspicious_aired_tmdb` dry-run 0（扫描 34 部）、`fix_suspicious_aired_bangumi` dry-run 0（扫描 5 部）。媒体索引 `episodes.json` 对缺 `plot` 作品 `overview` 0 命中、对缺 `thumb` 作品仅 2 集 `still`（无实际补齐意义）。
+- 顺手补 TMDB imdb：`backfill_imdb_tmdb.py` dry-run 唯一通过项「街角魔族 2丁目」→ `tt10417572`（tmdb 88806）→ 备份 `backfill-imdb-backup-20261224-194007/` → `--apply` 写 catalog `imdb` + `tvshow.nfo`（`<imdbid>`/`<uniqueid type="imdb">`）+ `provenance/tmdb_imdb.json` +1；catalog 逐叶子 diff 合计 281 个（`name` 280 + `imdb` 1）。`imdb` 1,063 → **1,064 / 1,927**（缺 863）。
+- 单测：新增 `tests/test_backfill_episode_titles_tmdb.py` 12 项（中文/假名/占位/超长判定、坏集号跳过、只补占位不改已有标题、同日期多集按集号、无日期按集号、歧义日期无等长跳过、按播出日期选对 TMDB 季、无日期锚点整季跳过、404 不算错误、apply 写 catalog+NFO+provenance 且幂等、已有真实标题的 NFO 不动）；主仓 **778** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
