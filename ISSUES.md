@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第四十八轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第四十九轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；分集 `rating` 缺 12,795 集 / 985 部；分集 `name` 占位 5,313 集 / 466 部（本轮 TMDB 分集名补 280 集 / 20 部，剩余无可用标题源）；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，tmdb/Bangumi/AniList 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,351 / 1,927 部（缺 576，本轮 TMDB 补 1 部）；`imdb` 1,064 / 1,927 部（缺 863，本轮 TMDB 补 1 部）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；分集 `rating` 缺 12,795 集 / 985 部；分集 `name` 占位 5,010 集 / 451 部（另有「第一集」这类中文数字占位 35 集；本轮 Bangumi 分集名补 303 集 / 20 部，剩余占位作品多数无 Bangumi subject 或 subject 分集名本身为空/日文）；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，tmdb/Bangumi/AniList 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,351 / 1,927 部（缺 576，本轮 TMDB 补 1 部）；`imdb` 1,064 / 1,927 部（缺 863，本轮 TMDB 补 1 部）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 共 14,362 个（13,708 已跟踪 + 654 未跟踪，由 15 分钟视频来源补齐进程持续写；本轮未提交该目录的改动）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 本轮实测 `skipped_year`=1,193），需先修 catalog 源数据，详见 `audit_episode_aired.md`
@@ -533,3 +533,12 @@
 - 同轮只读核实（无新候选）：`backfill_episode_plots_tmdb` dry-run 0（扫描 288 部 0 错误）、`backfill_episode_ratings_tmdb` dry-run 0（扫描 495 部）、`fix_suspicious_aired_tmdb` dry-run 0（扫描 34 部）、`fix_suspicious_aired_bangumi` dry-run 0（扫描 5 部）。媒体索引 `episodes.json` 对缺 `plot` 作品 `overview` 0 命中、对缺 `thumb` 作品仅 2 集 `still`（无实际补齐意义）。
 - 顺手补 TMDB imdb：`backfill_imdb_tmdb.py` dry-run 唯一通过项「街角魔族 2丁目」→ `tt10417572`（tmdb 88806）→ 备份 `backfill-imdb-backup-20261224-194007/` → `--apply` 写 catalog `imdb` + `tvshow.nfo`（`<imdbid>`/`<uniqueid type="imdb">`）+ `provenance/tmdb_imdb.json` +1；catalog 逐叶子 diff 合计 281 个（`name` 280 + `imdb` 1）。`imdb` 1,063 → **1,064 / 1,927**（缺 863）。
 - 单测：新增 `tests/test_backfill_episode_titles_tmdb.py` 12 项（中文/假名/占位/超长判定、坏集号跳过、只补占位不改已有标题、同日期多集按集号、无日期按集号、歧义日期无等长跳过、按播出日期选对 TMDB 季、无日期锚点整季跳过、404 不算错误、apply 写 catalog+NFO+provenance 且幂等、已有真实标题的 NFO 不动）；主仓 **778** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+
+## 2026-12-24 第四十九轮：Bangumi 分集名称补 303 集占位标题（新工具）
+
+- 开工核实：主仓 `6a41b43`、`builtin_meta` `b4d7ffb34`；主仓单测 **778** 通过（skipped 2），`builtin_meta/automation` 118 通过。`builtin_meta` 工作区有 15 分钟来源补齐进程写入的 `automation/video-source-state.json`、`provenance/episode_sources.json` 改动，本轮未触碰、未提交。
+- 缺口口径（本轮实测，catalog 1,927 部 / 25,753 集）：分集 `name` 占位 **5,313 集 / 466 部**（按 `第 N 集`/`Episode N` 口径），其中 **133 部 / 1,726 集**在 `automation/bangumi-state.json` 绑定了唯一 subject；另有 35 集是「第一集」这类中文数字占位（此前正则不认）。分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,401 集 / 607 部、`thumb` 缺 4,553 集 / 381 部、`aired` 缺 3,295 集 / 277 部；整部 `rating` 1,754、`plot` 1,890、`tmdb` 1,351、`imdb` 1,064、`cast` 1,455、`fanart` 1,211、`poster` 1,919。
+- 新增 `tools/backfill_episode_titles_bangumi.py`（默认 dry-run；`--apply` / `--limit` / `--workers` / `--delay` / `--cache-dir` / `--refresh` / `--json`）：复用 `backfill_bangumi_episodes` 的 `fetch_episodes` / 分集缓存 / `work_season_numbers` / `subset_align_ok`，只处理绑定**唯一** subject 的作品（同作品多 subject 记 `ambiguous_subject` 跳过）；标题取 `name_cn` 优先、其次 `name`，必须非占位且中文（含汉字、无假名/谚文、≤120 字、空白折叠）；只补占位 `name`，绝不覆盖已有真实标题；`--apply` 写 `catalog.json.gz` 的 `name`、分集 NFO `<title>`（复用占位判定，插入/替换都做 XML 转义）与 `provenance/bangumi_episode_titles.json`（按 path/season/episode 去重）。
+- 实测：dry-run **303 集 / 20 部**（跳过 对齐 141 / 无来源 1,316 / 歧义 0）→ 备份 `backfill-episode-titles-bangumi-backup-20261224-202711/`（catalog + 303 个 NFO）→ `--apply` 写 catalog 303 条、NFO 303 个、provenance +303。验收：catalog 逐叶子 diff **仅 303 个 `name` 叶子**（原值 100% 为占位，非占位覆盖 0，works/其它字段不变）；`git diff --stat -- '*.nfo'` = 303 files changed / 303 insertions(+) / 303 deletions(-)；复跑 dry-run **0**。分集 `name` 占位 5,313 → **5,010 集 / 451 部**（含中文数字占位合计 5,045 集）。
+- 单测：新增 `tests/test_backfill_episode_titles_bangumi.py` 20 项（占位判定含中文数字、中文/假名/谚文/超长、`name_cn` 优先、分集映射与重复集号、只补占位不改真实标题、重复集号整部跳过、catalog 超集跳过、子集 aired 锚点全等才放行、多 subject 歧义、apply 写 catalog/NFO/provenance 与幂等、NFO 缺标签插入与 XML 转义、已有真实 NFO 标题不动、缓存命中不发请求）；主仓 **798** 通过（skipped 2），`builtin_meta/automation` 118 通过。
+- 提交：`builtin_meta 484613159`（catalog + 303 个 NFO + provenance），主仓（工具/单测/本记录 + 子模块指针）。
