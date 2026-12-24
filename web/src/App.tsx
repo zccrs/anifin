@@ -1347,41 +1347,6 @@ export default function App() {
     })).filter((g) => g.items.length)
   }, [homeIsCurrent, list, quarter])
   const displayTitle = (t: Any): string => String(t || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim()
-  const cnSeasonNo = (n: number): string => {
-    const d = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九']
-    if (!Number.isFinite(n) || n <= 0) return String(n || 1)
-    if (n < 10) return d[n]
-    if (n < 20) return '十' + (n % 10 ? d[n % 10] : '')
-    if (n < 100) { const t = Math.floor(n / 10), o = n % 10; return d[t] + '十' + (o ? d[o] : '') }
-    return String(n)
-  }
-  const cnSeasonVal = (s: string): number | null => {
-    if (/^\d+$/.test(s)) return Number(s)
-    const d: Record<string, number> = { 零: 0, 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 }
-    if (s === '十') return 10
-    if (!s.includes('十')) return s.length === 1 && d[s] != null ? d[s] : null
-    const [a, b] = s.split('十')
-    const tens = a ? d[a] : 1
-    const ones = b ? d[b] : 0
-    if (tens == null || ones == null) return null
-    return tens * 10 + ones
-  }
-  const seasonNoInTitle = (t: Any): number | null => {
-    const s = String(t || '')
-    const m = s.match(/第\s*([0-9一二三四五六七八九十百]+)\s*[季期]/)
-    if (m) return cnSeasonVal(m[1])
-    const m2 = s.match(/(?:season|\bS)\s*(\d+)/i)
-    return m2 ? Number(m2[1]) : null
-  }
-  const seasonLabel = (t: Any, sn?: number | null): string => {
-    const raw = displayTitle(t)
-    const m = raw.match(/第\s*([0-9一二三四五六七八九十百]+)\s*([季期])/)
-    if (m && /^\d+$/.test(m[1]) === false) return raw
-    if (m) return raw.slice(0, m.index) + '第' + cnSeasonNo(Number(m[1])) + m[2] + raw.slice(m.index + m[0].length)
-    const m2 = raw.match(/(?:season|\bS)\s*(\d+)/i)
-    if (m2) return raw.slice(0, m2.index) + '第' + cnSeasonNo(Number(m2[1])) + '季' + raw.slice(m2.index + m2[0].length)
-    return raw + ' 第' + cnSeasonNo(Number(sn || 1)) + '季'
-  }
   const cleanEpisodeName = (raw: Any, workTitle: string): string => {
     const t = String(raw || '').trim()
     if (!t) return ''
@@ -1753,8 +1718,8 @@ export default function App() {
                 {canSwitchDetailSeason ? (
                   <span className="relative inline-flex max-w-full items-center justify-center">
                   <select aria-label="季度切换" className="hero-season-select max-w-full appearance-none border-0 bg-transparent pr-7 text-center text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] !text-white outline-none [text-shadow:0_2px_12px_rgba(0,0,0,.55)] [&>option]:!text-black [&>option]:!bg-white" style={{ color: '#fff', WebkitTextFillColor: '#fff', fontSize: 'clamp(22px, 5vw, 34px)' }} value={'c:' + cur.id + ':' + (detailSn || 1)} onChange={(e: Any) => { const parts = String(e.target.value || '').split(':'); if (parts[0] === 'w') { openDetail(parts[1]); return } setDetailSeason(Number(parts[2] || 1)); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {} }}>
-                    {curSeasonList.map((s: Any) => (<option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>{seasonLabel((seasonMetaOf(cur, Number(s.season))?.title) || cur.title, s.season)}</option>))}
-                    {detailSibs.map((x: Any) => (<option key={'w:' + x.id} value={'w:' + x.id}>{seasonLabel(x.title, seasonNoInTitle(x.title) || 1)}</option>))}
+                    {curSeasonList.map((s: Any) => (<option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>{displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季'))}</option>))}
+                    {detailSibs.map((x: Any) => (<option key={'w:' + x.id} value={'w:' + x.id}>{displayTitle(x.title)}</option>))}
                   </select>
                   <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-0 size-5 shrink-0 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,.55)]" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
                 </span>
