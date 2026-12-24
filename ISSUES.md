@@ -386,3 +386,13 @@
 - 单测：新增 `tests/test_translate_work_plots.py` 16 项（分类：中文/带假名专名的中文/日文/英文/双语跳过/空与占位；译文验收：假名输出/过短/原样/占位拒绝；候选筛选、计划生成与拒绝、apply 写 catalog+NFO+provenance 且幂等、备份在根目录外、restore、缺 tvshow.nfo 容错、dry-run 不写盘）；主仓 **674** 通过（skipped 2，含并行任务新增测试），`builtin_meta/automation` **117** 通过。
 - 提交：`builtin_meta` `952121e2e`（catalog 454 plot + 454 NFO + provenance + translation_cache），与并行任务的 `5dbd6aa56`（季标题 115 部）合并为 `f7e9808`（catalog = 季标题 + 454 plot，NFO 各自保留，translation_cache 取并集）；主仓 `e0f8a39`（工具/单测/本记录）+ `8bf65e7`（子模块指针 f7e9808）。
 - 剩余：分集 `aired` 3,295 / 277 部、分集简介 8,421 / 616 部、分集剧照 4,554 / 382 部、整部 `rating` 173 部、cast 488 部、fanart 716 部、无 tmdb 577 部（以上均无新可用来源）；作品简介余 1 部日文 MV 名单 + 37 部空。
+
+## 2026-12-24 第三十四轮：TMDB 纠正可疑分集播出日期（34 部 / 471 集）
+
+- 开工核实：主仓 `a9cdd37`（工作区另有并行任务未提交的 13 个 `app/*.py` 等改动与未跟踪 `tools/repair_cloud_layout.py`，本轮未触碰、未提交）、`builtin_meta` `f7e9808cd`（并行 15 分钟来源进程的 `automation/video-source-state.json`、`translation_cache.json` 修改态未提交、未改动）；开工时主仓单测 **674** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+- 缺口：`sync_episode_nfo_plots.py` 的年份审计里，分集 `aired` 与作品年份对不上的可疑集为 `early` 1,821 + `copy` + `outlier` 182（共 1,915 集，本轮口径），这些日期因可疑既不写 NFO 也未纠正，根因是 catalog 的整季日期抄了系列前作/兄弟季（如 `重来吧、魔王大人！`(2024) 整季是 2019 第一季日期、`诛仙 第二季` 是 2016 日期）。既有 `backfill_aired_tmdb.py` 只补**空缺** aired，且遇到已有日期冲突整季拒绝，无法纠正错误值。
+- 新增 `tools/fix_suspicious_aired_tmdb.py`（默认 dry-run，`--apply`，`--restore <backup_dir>`）：只纠正 `classify_aired` 判为 `early/copy/outlier` 的集，口径很严——作品有 `tmdb`、TMDB 名称过 `title_matches`、候选季唯一（集数相等且首播年份等于作品年份）、TMDB 集号集合与 catalog 一致、日期合法且按集号非降序、全部日期年份与作品年份差 ≤1、**非可疑集已有 aired 必须逐集与 TMDB 相同**（`other_conflict` 整季跳过），且当前值仍等于扫描时旧值才改。`--apply` 先备份 catalog 与将改动的 NFO 到元数据根目录外（`fix-suspicious-aired-backup-<ts>/`），同步替换/插入分集 NFO 的 `<aired>`，old→new 记 `provenance/suspicious_aired_fixes.json`。
+- 实测（TMDB key 从线上 `/data/config.json` 的 `tmdb.api_key` 经 stdout 直接落 600 权限临时文件注入，未出现在日志/提交）：dry-run 候选 **471 集 / 34 部**（扫描 88 部有 tmdb 的可疑作品，另 5 部 TMDB 404）；`--apply` 写入 catalog 471 条、NFO 471 个、provenance +471，备份目录 `fix-suspicious-aired-backup-20261224-101148`；回读 471 条 catalog 与 provenance 逐条一致（bad=0），471 个 NFO `xml.etree` 全部可解析，抽查 diff 仅 `<aired>` 行变化/插入；复跑 dry-run **0 集**。可疑集 `early` 1,821 → **1,387**、`outlier` 182 → **145**、同日期重复（copy 口径）1,752 → **1,708**。
+- 仍未纠正的剩余可疑：有 tmdb 但候选季不唯一/标题不符/TMDB 404 的 54 部（如 `cands_0` 24、`title_mismatch` 23、`404` 5、`other_conflict` 1、`nonmonotonic` 1），以及没有 tmdb id 的 74 部作品。
+- 单测：新增 `tests/test_fix_suspicious_aired_tmdb.py` 8 项（可疑集识别、严格校验 4 类拒绝、collect+apply 写 catalog/NFO/provenance 且幂等、备份落在根目录外、restore、并发改动跳过、非可疑/标题不符不产出）；主仓 **682** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+- 提交：`builtin_meta` `bafccc0eb`（catalog + 471 个分集 NFO + `provenance/suspicious_aired_fixes.json`）；主仓本轮工具/单测/本记录随本轮 commit。
