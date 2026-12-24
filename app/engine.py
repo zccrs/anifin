@@ -463,41 +463,41 @@ def source_enabled(cfg, key, default=True):
     return bool(v.get("enabled", default))
 
 
-def mikan_search(name, log=_log, base_url="https://mikanime.tv"):
+def mikan_search(name, log=_log, base_url="https://mikanime.tv", timeout=None, retries=3):
     base = (base_url or "https://mikanime.tv").rstrip("/")
     url = base + "/RSS/Search?searchstr=" + urllib.parse.quote(name)
     try:
-        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
+        return _rss_items(_get(url, timeout=timeout or timing.seconds("search_seconds"), retries=retries))
     except Exception as e:                          # noqa: BLE001
         log(f"蜜柑搜索失败 {name}: {str(e)[:60]}")
         return []
 
 
-def nyaa_search(name, log=_log, base_url="https://nyaa.si"):
+def nyaa_search(name, log=_log, base_url="https://nyaa.si", timeout=None, retries=3):
     base = (base_url or "https://nyaa.si").rstrip("/")
     url = base + "/?page=rss&q=" + urllib.parse.quote(name) + "&c=1_2"
     try:
-        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
+        return _rss_items(_get(url, timeout=timeout or timing.seconds("search_seconds"), retries=retries))
     except Exception as e:                          # noqa: BLE001
         log(f"Nyaa 搜索失败 {name}: {str(e)[:60]}")
         return []
 
 
-def dmhy_search(name, log=_log, base_url="https://www.dmhy.org"):
+def dmhy_search(name, log=_log, base_url="https://www.dmhy.org", timeout=None, retries=3):
     base = (base_url or "https://www.dmhy.org").rstrip("/")
     url = base + "/topics/rss/rss.xml?keyword=" + urllib.parse.quote(name)
     try:
-        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
+        return _rss_items(_get(url, timeout=timeout or timing.seconds("search_seconds"), retries=retries))
     except Exception as e:                          # noqa: BLE001
         log(f"动漫花园搜索失败 {name}: {str(e)[:60]}")
         return []
 
 
-def acg_rip_search(name, log=_log, base_url="https://acg.rip"):
+def acg_rip_search(name, log=_log, base_url="https://acg.rip", timeout=None, retries=3):
     base = (base_url or "https://acg.rip").rstrip("/")
     url = base + "/.xml?term=" + urllib.parse.quote(name)
     try:
-        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
+        return _rss_items(_get(url, timeout=timeout or timing.seconds("search_seconds"), retries=retries))
     except Exception as e:                          # noqa: BLE001
         log(f"ACG.RIP 搜索失败 {name}: {str(e)[:60]}")
         return []
@@ -520,20 +520,20 @@ def rss_search(name, url_tpl, log=_log, label="自定义 RSS"):
         return []
 
 
-def search_site(cfg, sid, name, log=_log):
+def search_site(cfg, sid, name, log=_log, timeout=None, retries=3):
     site = source_sites.by_id(sid)
     if not site:
         return []
     base = source_base(cfg, sid, site["url"])
     kind = site.get("kind")
     if kind == "mikan":
-        return mikan_search(name, log=log, base_url=base)
+        return mikan_search(name, log=log, base_url=base, timeout=timeout, retries=retries)
     if kind == "dmhy":
-        return dmhy_search(name, log=log, base_url=base)
+        return dmhy_search(name, log=log, base_url=base, timeout=timeout, retries=retries)
     if kind == "acg_rip":
-        return acg_rip_search(name, log=log, base_url=base)
+        return acg_rip_search(name, log=log, base_url=base, timeout=timeout, retries=retries)
     if kind == "nyaa":
-        return nyaa_search(name, log=log, base_url=base)
+        return nyaa_search(name, log=log, base_url=base, timeout=timeout, retries=retries)
     return []
 
 
@@ -1125,6 +1125,8 @@ def _submit_video_target(cfg, url, log=_log):
             local = _submit_target(cfg, target, url)
             local["storage_role"] = role
             if role == "fallback":
+                if errors:
+                    local["primary_error"] = "；".join(errors)[:240]
                 log("主用视频存储目录不可用，已改用备用视频存储目录")
             return local
         except Exception as exc:                  # noqa: BLE001
@@ -1142,8 +1144,10 @@ def _task_source_url(task):
     return "magnet:?xt=urn:btih:" + ih if ih else ""
 
 
-def _submit_video_fallback(cfg, task, log=_log):
+def _submit_video_fallback(cfg, task, log=_log, primary_error=""):
     """Retry a failed primary task on the configured backup target once."""
+    if primary_error:
+        task["primary_error"] = str(primary_error)[:240]
     if task.get("storage_role") == "fallback" or task.get("using_fallback"):
         return ""
     backup = cfg.get("video_fallback_target")

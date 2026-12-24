@@ -1573,10 +1573,22 @@ class H(BaseHTTPRequestHandler):
                                 except Exception:
                                     items = []
                             else:
-                                try:
-                                    items = _E.search_site(cfg, cid, title, log=lambda *a: None)
-                                except Exception:
-                                    items = []
+                                items = []
+                                queries = [title]
+                                stripped = re.sub(r"[～〜~][^～〜~]*[～〜~]", " ", title).strip()
+                                if stripped and stripped not in queries:
+                                    queries.append(stripped)
+                                base_q = re.sub(r"\s*第\s*[0-9一二三四五六七八九十]+\s*[季期部].*$", "", stripped).strip()
+                                if base_q and base_q not in queries:
+                                    queries.append(base_q)
+                                for q in queries[:2]:
+                                    try:
+                                        items = _E.search_site(cfg, cid, q, log=lambda *a: None,
+                                                               timeout=3, retries=1)
+                                    except Exception:
+                                        items = []
+                                    if any(_E.parse_ep(it.get("title") or "") for it in (items or [])):
+                                        break
                             scored = []
                             for it in items or []:
                                 if not _E.parse_ep(it.get("title") or ""):
@@ -1593,7 +1605,7 @@ class H(BaseHTTPRequestHandler):
                         from concurrent.futures import ThreadPoolExecutor, wait
                         pool = ThreadPoolExecutor(max_workers=min(6, max(1, len(chans))))
                         fut_map = {pool.submit(_score_channel, c): c for c in chans}
-                        done, _pending = wait(fut_map, timeout=5)
+                        done, _pending = wait(fut_map, timeout=8)
                         for f in done:
                             try:
                                 f.result()

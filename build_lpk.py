@@ -30,7 +30,7 @@ CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
 # 可选：--remote / ANIFIN_IMAGE 使用远程代码镜像（调试用）。
 REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:c61f4b3ea063ee33")
-META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "ghcr.io/zccrs/anifin:meta-20261224f")
+META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "ghcr.io/zccrs/anifin:meta-20261224g")
 
 JELLYFIN_IMAGE = "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2"
 JF_KEY = hashlib.sha256(JELLYFIN_IMAGE.encode()).hexdigest()
