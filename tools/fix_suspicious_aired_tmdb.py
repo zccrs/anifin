@@ -146,14 +146,62 @@ def season_fix_ok(work, season, tmdb_dates, sus) -> str | None:
     return None
 
 
+def movie_fallback(work, rel, tmdb, seasons, movie_fn):
+    """TV 404 时的单集作品 Movie 回退（release_date 作为该集 aired）。"""
+    if movie_fn is None:
+        return None, []
+    all_eps = [ep for s in (work.get("seasons") or [])
+               for ep in (s.get("episodes") or [])]
+    if len(all_eps) != 1 or len(seasons) != 1:
+        return None, []
+    sn, season, sus = seasons[0]
+    eps = B.catalog_season_episodes(season)
+    if len(eps) != 1:
+        return None, []
+    ep_no, aired, _missing = eps[0]
+    if ep_no not in sus:
+        return None, []
+    try:
+        movie = movie_fn(tmdb)
+    except RuntimeError as exc:
+        if "404" in str(exc):
+            return None, []
+        return None, [{"work": work.get("title"), "error": str(exc)[:120]}]
+    rel_date = str((movie or {}).get("release_date") or "").strip()[:10]
+    if not B.AIR_DATE_RE.match(rel_date):
+        return None, []
+    wy = work_year_int(work)
+    if wy and abs(int(rel_date[:4]) - wy) > 1:
+        return None, []
+    if not B.title_matches(work.get("title"), movie):
+        return None, []
+    old = str(aired or "").strip()[:10]
+    if old == rel_date:
+        return None, []
+    return [{
+        "work": work.get("title"),
+        "work_path": rel,
+        "tmdb": tmdb,
+        "tmdb_type": "movie",
+        "tmdb_season": None,
+        "season": sn,
+        "episode": ep_no,
+        "old": old,
+        "aired": rel_date,
+    }], []
+
+
 def collect(root, key, catalog=None, limit=0, workers=4,
-            detail_fn=None, season_fn=None, alt_fn=None):
+            detail_fn=None, season_fn=None, alt_fn=None, movie_fn=None):
     """扫描 catalog，返回可用 TMDB 纠正可疑 aired 的条目（不写盘）。"""
     root = Path(root)
     catalog = catalog if catalog is not None else load_catalog(root)
+    default_detail = detail_fn is None
     detail_fn = detail_fn or (lambda tid: B.fetch_detail(tid, key))
     season_fn = season_fn or (lambda tid, sn: B.fetch_season(tid, sn, key))
     alt_fn = alt_fn or (lambda tid: fetch_alternative_titles(tid, key))
+    if movie_fn is None and default_detail:
+        movie_fn = lambda tid: B.fetch_movie(tid, key)  # noqa: E731
     franchise = SY.build_franchise_index(catalog)
 
     works = []
@@ -182,6 +230,8 @@ def collect(root, key, catalog=None, limit=0, workers=4,
         try:
             detail = detail_fn(tmdb)
         except RuntimeError as exc:
+            if "404" in str(exc):
+                return movie_fallback(work, rel, tmdb, seasons, movie_fn)
             return None, [{"work": work.get("title"), "error": str(exc)[:120]}]
         if not B.title_matches(work.get("title"), detail):
             # TMDB 主标题未命中时，用 alternative_titles（地区/译名别名）复核；
@@ -368,6 +418,7 @@ def merge_provenance(path, items) -> int:
             "season": item.get("season"),
             "episode": item.get("episode"),
             "tmdb_season": item.get("tmdb_season"),
+            "tmdb_type": item.get("tmdb_type"),
             "old": item.get("old"),
             "aired": item.get("aired"),
             "at": int(time.time()),
@@ -432,9 +483,11 @@ def main(argv=None) -> int:
             len(items), len(works), res["works"], len(res["errors"]),
             "" if args.apply else "，dry-run 未写入"))
         for it in items[:25]:
-            print("  - %s S%02dE%02d: %s -> %s (tmdb S%02d)" % (
+            tno = it.get("tmdb_season")
+            tag = "tmdb movie" if tno is None else ("tmdb S%02d" % tno)
+            print("  - %s S%02dE%02d: %s -> %s (%s)" % (
                 it["work"], it["season"], it["episode"], it["old"] or "-",
-                it["aired"], it["tmdb_season"]))
+                it["aired"], tag))
         for err in res["errors"][:5]:
             print("  ! %s: %s" % (err.get("work"), err.get("error")))
 

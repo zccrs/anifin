@@ -407,3 +407,13 @@
 - 剩余可疑 aired 1,250 集 / 111 部：有 tmdb 但 TMDB 404（5 部）或候选季不唯一/集数年份不符需继续找证据；无 tmdb 的 71 部。
 - 单测：主仓 **686** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
 - 提交：`builtin_meta`（catalog + 244 NFO + provenance），主仓（工具/单测/本记录 + 子模块指针）。
+
+## 2026-12-24 第三十六轮：单集作品 TV 404 的 Movie 回退纠正可疑 aired（5 部 / 5 集）
+
+- 开工核实：主仓 `28793f5`（工作区另有并行任务未提交的 13 个 `app/*.py`/`tests/*`/未跟踪 `tools/repair_cloud_layout.py` 等，本轮未触碰、未提交）、`builtin_meta` `2419e67d6`（并行 15 分钟来源进程的 `automation/video-source-state.json`、`translation_cache.json` 修改态未提交、未改动）；开工时主仓 686 测试通过（skipped 2），`builtin_meta/automation` 118 通过。
+- 缺口：上轮复跑 dry-run 仍有 40 部带 `tmdb` 的可疑作品被拒，其中 **5 部**整部 `TMDB HTTP 404`。核实后确认这 5 部是**单集作品（剧场版/OVA）**，其 `tmdb` id 是 TMDB **movie** id（`/movie/{id}` 有真实 `release_date` 且标题一致），而工具只查 `/tv/{id}` → 404 后直接放弃；`backfill_aired_tmdb.py` 的 `movie_fallback` 只补「aired 为空」的集，不覆盖「已有但可疑」的集。
+- 代码：`tools/fix_suspicious_aired_tmdb.py` 新增 `movie_fallback()`（仅 全作品 1 集 + 该季 1 集 + 该集可疑 + `/movie` release_date 合法 + 年份与作品年差 ≤1 + `title_matches` 通过 才产出，`tmdb_type=movie`、`tmdb_season=None`），`collect()` 在 detail 抛 404 时走回退（非 404 错误照旧记 error）；provenance 增记 `tmdb_type`；CLI 打印兼容 `tmdb_season=None`（显示 `tmdb movie`）。新增 2 项单测（回退命中并写入 catalog/NFO/provenance；标题不符/年份偏差/日期无效/movie 也 404/多集作品一律不产出）。
+- 实测：dry-run **5 集 / 5 部**（扫描 40 部，请求错误 0）：画江湖之天罡 2015-10-08→2023-12-29、中国惊奇先生 2014-02-28→2023-11-30、两人份的证明 2009-01-10→2022-12-23、天体観測 2002-07-02→2023-03-20、秘密的花园 2003-01-19→2023-03-21。`--apply` 写入 catalog 5 条、NFO 5 个（缺 NFO 0）、provenance +5，备份 `fix-suspicious-aired-backup-20261224-114434`；逐条回读 catalog/NFO/XML 解析/provenance 一致；复跑 dry-run **0 集**（扫描 35 部）。可疑 aired 1,250 → **1,245 集**、111 → **106 部**（带 tmdb 40 → 35，无 tmdb 仍 71）。
+- 剩余可疑口径（本轮复核）：带 tmdb 35 部里 31 部是 TMDB 季结构与 catalog 对不上（TMDB 把多季并成一季，例：药屋少女的呢喃 第二季 n=24 vs TMDB season1=72、青之箱 sn2 n=11 vs TMDB season1=37）；已试「TMDB 单季集数 = catalog 季集数 ×k 分块」启发式，仅 1 部通过非可疑集比对（药屋），且对上的分块正是被复制的旧错日期 → 证据不足，不采用。另 2 部 title_mismatch（闇芝居 十期 / 武庚纪 第四季 下）、2 部 `season_problem`（aired_conflict / not_monotonic）、71 部无 tmdb（待补 id，无可靠来源）。
+- 单测：主仓 **688** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+- 提交：`builtin_meta`（catalog + 5 NFO + provenance），主仓（工具/单测/本记录 + 子模块指针）。

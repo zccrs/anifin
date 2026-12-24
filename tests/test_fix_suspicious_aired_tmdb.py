@@ -215,6 +215,73 @@ class SuspiciousAiredFixTest(unittest.TestCase):
         self.assertEqual(res["count"], 2)
         self.assertEqual(called, [])
 
+    def test_collect_movie_fallback_when_tv_404(self):
+        eps = [{"ep": 1, "aired": "2015-10-08", "plot": "p", "name": "a"}]
+        meta, _ = self._build(eps, title="测试电影", year=2023)
+        calls = []
+
+        def _detail(tid):
+            calls.append(tid)
+            raise RuntimeError("TMDB HTTP 404")
+
+        def _movie(tid):
+            return {"title": "测试电影", "release_date": "2023-12-29"}
+
+        res = F.collect(meta, "k", detail_fn=_detail, movie_fn=_movie,
+                        season_fn=lambda tid, sn: {"episodes": []}, workers=1)
+        self.assertEqual(calls, ["900"])
+        self.assertEqual(res["count"], 1)
+        item = res["items"][0]
+        self.assertEqual(item["tmdb_type"], "movie")
+        self.assertIsNone(item["tmdb_season"])
+        self.assertEqual(item["old"], "2015-10-08")
+        self.assertEqual(item["aired"], "2023-12-29")
+
+        catalog = F.load_catalog(meta)
+        stats = F.apply_all(meta, res["items"], catalog)
+        self.assertEqual(stats["updated_fields"], 1)
+        self.assertEqual(stats["nfo_written"], 1)
+        saved = F.load_catalog(meta)
+        self.assertEqual(saved["works"][0]["seasons"][0]["episodes"][0]["aired"],
+                         "2023-12-29")
+        self.assertEqual(F.merge_provenance(meta / F.PROVENANCE, res["items"]), 1)
+
+    def test_movie_fallback_requires_strict_evidence(self):
+        eps = [{"ep": 1, "aired": "2015-10-08", "plot": "p", "name": "a"}]
+
+        def _detail(tid):
+            raise RuntimeError("TMDB HTTP 404")
+
+        # 标题不符 / 年份偏差过大 / 无效日期 / movie 也 404 → 都不纠正
+        cases = [
+            lambda tid: {"title": "完全不同的作品", "release_date": "2023-12-29"},
+            lambda tid: {"title": "测试电影", "release_date": "2015-01-01"},
+            lambda tid: {"title": "测试电影", "release_date": ""},
+        ]
+        for movie_fn in cases:
+            meta, _ = self._build(eps, title="测试电影", year=2023)
+            res = F.collect(meta, "k", detail_fn=_detail, movie_fn=movie_fn,
+                            season_fn=lambda tid, sn: {"episodes": []}, workers=1)
+            self.assertEqual(res["count"], 0)
+
+        def _movie_404(tid):
+            raise RuntimeError("TMDB HTTP 404")
+
+        meta, _ = self._build(eps, title="测试电影", year=2023)
+        res = F.collect(meta, "k", detail_fn=_detail, movie_fn=_movie_404,
+                        season_fn=lambda tid, sn: {"episodes": []}, workers=1)
+        self.assertEqual(res["count"], 0)
+        self.assertEqual(res["errors"], [])
+
+        # 多集作品不走 movie 回退
+        eps2 = [{"ep": 1, "aired": "2015-10-08"}, {"ep": 2, "aired": "2015-10-15"}]
+        meta2, _ = self._build(eps2, title="测试电影", year=2023)
+        res2 = F.collect(meta2, "k", detail_fn=_detail,
+                         movie_fn=lambda tid: {"title": "测试电影",
+                                               "release_date": "2023-12-29"},
+                         season_fn=lambda tid, sn: {"episodes": []}, workers=1)
+        self.assertEqual(res2["count"], 0)
+
     def test_alt_title_matches_normalized(self):
         self.assertTrue(F.alt_title_matches("百妖谱·司府篇", ["百妖谱 司府篇"]))
         self.assertTrue(F.alt_title_matches("妖神记 第八季", ["妖神记"]))
