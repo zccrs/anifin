@@ -13,10 +13,10 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第三十轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第三十二轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,421 集 / 616 部（第三十一轮 TMDB 补 10 集）；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
-- 视频来源覆盖：`.sources.json` 由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,421 集 / 616 部（第三十一轮 TMDB 补 10 集）；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488，已核实 TMDB 116 部无 cast、Bangumi 147 部角色无配音演员）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
+- 视频来源覆盖：`.sources.json` 共 13,707 个（真实路径），由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
@@ -370,3 +370,19 @@
 - 按用户要求回退：`2525b07`（详情/首页显式媒体层 scale 下拉放大）引入观感回归，已 `61077cb` 回退；`9186a68` 前端 `seasonLabel()` 猜名方案也按用户意见回退（`21a706a`），改为修元数据本身。设备上临时回退到 1.4.0 恢复原缩放，随后向前迭代新包。
 - 元数据修复：新增 `tools/fix_split_season_titles.py`（默认 dry-run；同系列分组、有季号兄弟条目时裸标题补「第一季」、`Part N` 归一为中文第N季，保留原目录路径/originaltitle；同步 tvshow.nfo `<title>` + `provenance/season_titles.json`），单测 `tests/test_fix_split_season_titles.py` 3 项通过。对 `builtin_meta` 应用 **115 部**（如 `胆大党 第一季`、`擅长逃跑的殿下 第一季`），提交 `builtin_meta` `5dbd6aa56`。
 - 镜像/包：`meta-20261224c` 因含回退前界面已取消；重新触发 `meta-20261224d`（含回退后的缩放、来源修复、季标题数据），`build_lpk.py` 默认镜像改为 `meta-20261224d`，随后打 1.4.3 包安装验证。
+
+
+## 2026-12-24 第三十二轮：整部作品简介补译中文 454 部（日文 431 + 英文 23）
+
+- 开工核实：主仓 `21a706a`（工作区另有并行任务未跟踪的 `tools/repair_cloud_layout.py`、`tools/fix_split_season_titles.py` 等改动，未触碰）、`builtin_meta` `270100bec`；主仓单测 **674** 通过（skipped 2），`builtin_meta/automation` **117** 通过。`.sources.json` 13,707 个（本轮未干预）。
+- 缺口：catalog 1,927 部里有 510 部日本语简介、23 部英文简介（`translate_untranslated.py` 只处理带 `untranslated` 标记的字段，这些未打标记所以一直没译）；另有 37 部简介为空（实测 36 部有 Bangumi subject，但 `/v0/subjects/<id>` 的 `summary` 全为空 → 无来源，保持空）。
+- 新增 `tools/translate_work_plots.py`（默认 dry-run，`--apply`；`--restore <manifest>` 按哈希恢复）：
+  - 分类守卫 `classify_plot`：无假名的中文 / 含中文段（无假名且 ≥4 汉字的行占 ≥30%）/ 汉字 ≥8 且假名×3 ≤ 汉字（中文译文里夹日文专名）→ `chinese` 不动；平假名 ≥5 或（假名 ≥5 且有汉字）→ `japanese`；无汉字且拉丁字母 ≥15 → `english`。
+  - 译文守卫：≥8 汉字、假名×2 ≤ 汉字、非占位、长度 ≥ 原文 15%、与原文不同。
+  - 复用 `translate_util.Translator` + `translation_cache.json`；`--apply` 先备份到元数据根目录外（`translate-work-plots-backup-<ts>/`），catalog 只改 `works[].plot`，`tvshow.nfo` 只改 `<plot>`，追加 `provenance/translated_work_plots.json`（按 path 去重），回读校验。
+- 实测：dry-run 待译 **455 部**（日文 432 + 英文 23）；`--apply` 写入 **454 部**（日文 431 + 英文 23），catalog 与备份逐字段 diff 仅 **454 个 `plot` 叶子**变化、其它字段与顶层键 0 变化；454 个 `tvshow.nfo` 抽查 60 个 XML 解析一致、除 `<plot>` 外标签 0 变化；provenance 454 条、`translation_cache.json` 1,941 → 2,323 条。复跑 dry-run 仅剩 **1 部**（「胡言乱语的世界情节剧」是日文 MV 制作名单，译文含假名专名被守卫拒绝）。
+- 覆盖：作品简介中文可读 **1,889 / 1,927**（含 52 部中+日双语已带中文段），余 1 部日文 + 37 部空（均无来源）。
+- 同轮只读核实：分集 `aired` 缺 3,295 集 / 277 部（有 tmdb 仅 27 部）、简介缺 8,421 集 / 616 部、剧照缺 4,554 集 / 382 部、整部 `rating` 1,754 / 1,927、cast 1,439 / 1,927（缺的 488 部里 116 部 TMDB `aggregate_credits` 无 cast；147 部有 Bangumi subject 的角色列表只有 8 部有角色且全部 `actors=[]` → 无配音演员来源）、fanart 1,211 / 1,927、catalog 有 tmdb 1,350 / 1,927。
+- 单测：新增 `tests/test_translate_work_plots.py` 16 项（分类：中文/带假名专名的中文/日文/英文/双语跳过/空与占位；译文验收：假名输出/过短/原样/占位拒绝；候选筛选、计划生成与拒绝、apply 写 catalog+NFO+provenance 且幂等、备份在根目录外、restore、缺 tvshow.nfo 容错、dry-run 不写盘）；主仓 **674** 通过（skipped 2，含并行任务新增测试），`builtin_meta/automation` **117** 通过。
+- 提交：`builtin_meta` `952121e2e`（catalog 454 plot + 454 NFO + provenance + translation_cache；并行任务的 115 个标题改动与 `season_titles.json` 未提交、留在工作区）；主仓本轮工具/单测/本记录随本轮 commit。
+- 剩余：分集 `aired` 3,295 / 277 部、分集简介 8,421 / 616 部、分集剧照 4,554 / 382 部、整部 `rating` 173 部、cast 488 部、fanart 716 部、无 tmdb 577 部（以上均无新可用来源）；作品简介余 1 部日文 MV 名单 + 37 部空。
