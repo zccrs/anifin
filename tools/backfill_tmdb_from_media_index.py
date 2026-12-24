@@ -45,6 +45,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backfill_tmdb_from_bangumi as B  # noqa: E402
 from validate_bangumi_mapping import title_ratio  # noqa: E402
+import tmdb_http  # noqa: E402
 
 BASE_URL = "https://api.themoviedb.org/3"
 UA = "AnifinMetadataSync/1.0 (+https://github.com/zccrs/anifin-meta)"
@@ -54,14 +55,7 @@ KINDS = ("tv", "movie")
 
 
 def _get_json(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError("TMDB HTTP %s" % exc.code) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError("TMDB request failed: %s" % type(exc).__name__) from None
+    return tmdb_http.get_json(url, timeout=timeout, ua=UA)
 
 
 def fetch_alt_titles(kind, tmdb_id, key, get_json=_get_json):

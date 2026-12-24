@@ -167,6 +167,36 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(len(acc), 1)
 
+    def test_unexpected_exception_in_search_does_not_abort_batch(self):
+        """单部作品的 http.client 异常（如 IncompleteRead）不能击穿整批扫描。"""
+        import http.client
+
+        def search(kind, query):
+            raise http.client.IncompleteRead(b"")
+
+        with tempfile.TemporaryDirectory() as d:
+            meta = _fixture(d)
+            _catalog, _targets, acc, rej, err = S.scan(
+                meta, "KEY", workers=1, search_fn=search,
+                detail_fn=lambda k, t: TV_DETAIL, alt_fn=lambda k, t: [])
+            self.assertEqual(acc, [])
+            self.assertEqual(len(rej), 2)
+            self.assertTrue(any("IncompleteRead" in e["error"] for e in err))
+            self.assertTrue(all(e["error"].startswith("IncompleteRead") for e in err))
+
+    def test_unexpected_exception_in_detail_does_not_abort_batch(self):
+        import http.client
+
+        def details(kind, tid):
+            if tid == "500":
+                raise http.client.RemoteDisconnected("closed")
+            return {}
+
+        acc, rej, err = self._run({("tv", "甲 第二季"): [{"id": 500}]}, details)
+        self.assertEqual(acc, [])
+        self.assertEqual(len(rej), 2)
+        self.assertTrue(any("RemoteDisconnected" in e["error"] for e in err))
+
     def test_search_error_recorded(self):
         def search(kind, query):
             raise RuntimeError("TMDB request failed: URLError")

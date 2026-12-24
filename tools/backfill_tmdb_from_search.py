@@ -40,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backfill_tmdb_from_bangumi as B  # noqa: E402
 import backfill_tmdb_from_media_index as M  # noqa: E402
 from validate_bangumi_mapping import normalize_title  # noqa: E402
+import tmdb_http  # noqa: E402
 
 BASE_URL = "https://api.themoviedb.org/3"
 UA = "AnifinMetadataSync/1.0 (+https://github.com/zccrs/anifin-meta)"
@@ -52,14 +53,7 @@ MIN_FUZZY_RATIO = 0.88
 
 
 def _get_json(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError("TMDB HTTP %s" % exc.code) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError("TMDB request failed: %s" % type(exc).__name__) from None
+    return tmdb_http.get_json(url, timeout=timeout, ua=UA)
 
 
 def search_url(kind, query, key):
@@ -206,6 +200,12 @@ def scan(root, key, limit=0, workers=8, search_fn=None, detail_fn=None, alt_fn=N
     detail_fn = detail_fn or (lambda kind, tid: B.fetch_detail(kind, tid, key))
     alt_fn = alt_fn or (lambda kind, tid: M.fetch_alt_titles(kind, tid, key))
 
+    def _label(exc):
+        """把任意异常压成短标签，避免单部作品的意外错误中断整批扫描。"""
+        if isinstance(exc, RuntimeError):
+            return str(exc)
+        return "%s: %s" % (type(exc).__name__, exc)
+
     def one(t):
         queries = queries_for(root, t)
         passing = {}
@@ -219,8 +219,8 @@ def scan(root, key, limit=0, workers=8, search_fn=None, detail_fn=None, alt_fn=N
                     continue
                 try:
                     rows = search_fn(kind, query)
-                except RuntimeError as exc:
-                    errors.append(str(exc))
+                except Exception as exc:  # noqa: BLE001 - 单部作品失败不能中断整批
+                    errors.append(_label(exc))
                     continue
                 for row in (rows or [])[:TOP_RESULTS]:
                     tid = str(row.get("id") or "").strip()
@@ -230,8 +230,8 @@ def scan(root, key, limit=0, workers=8, search_fn=None, detail_fn=None, alt_fn=N
                     tried += 1
                     try:
                         payload = detail_fn(kind, tid)
-                    except RuntimeError as exc:
-                        errors.append(str(exc))
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(_label(exc))
                         continue
                     allow_containment = kind == "tv"
                     names = M.base_names(payload or {}, kind)
@@ -239,7 +239,7 @@ def scan(root, key, limit=0, workers=8, search_fn=None, detail_fn=None, alt_fn=N
                     if not _strict_title_match(t["title"], names, allow_containment):
                         try:
                             alts = alt_fn(kind, tid) or []
-                        except RuntimeError:
+                        except Exception:  # noqa: BLE001
                             alts = []
                     if not _strict_title_match(t["title"], names + alts, allow_containment):
                         reasons.append("title_mismatch")

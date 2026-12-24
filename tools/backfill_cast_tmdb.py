@@ -30,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+import tmdb_http  # noqa: E402
 
 BASE_URL = "https://api.themoviedb.org/3"
 IMAGE_URL = "https://image.tmdb.org/t/p/w185"
@@ -67,14 +68,7 @@ def tmdb_api_key(config_path=None, config_env=None):
 
 
 def _get_json(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError("TMDB HTTP %s" % exc.code) from None
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError("TMDB request failed: %s" % type(exc).__name__) from None
+    return tmdb_http.get_json(url, timeout=timeout, ua=UA)
 
 
 def _get_bytes(url, timeout=20):

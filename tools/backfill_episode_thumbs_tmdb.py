@@ -38,6 +38,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from backfill_cast_tmdb import tmdb_api_key  # noqa: E402
 from backfill_episode_thumbs import find_meta_nfo, load_catalog, save_catalog  # noqa: E402
+import tmdb_http  # noqa: E402
 
 BASE_URL = "https://api.themoviedb.org/3"
 IMAGE_URL = "https://image.tmdb.org/t/p/w1280"
@@ -49,19 +50,7 @@ MAX_BYTES = 15 * 1024 * 1024
 
 
 def _get_json(url, timeout=25):
-    last_err = None
-    for attempt in range(3):
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8", "replace"))
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError("TMDB HTTP %s" % exc.code) from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last_err = exc
-            if attempt < 2:
-                time.sleep(1 + attempt)
-    raise RuntimeError("TMDB request failed: %s" % type(last_err).__name__)
+    return tmdb_http.get_json(url, timeout=timeout, ua=UA)
 
 
 def _get_bytes(url, timeout=30):
