@@ -132,6 +132,9 @@ def open_stream_quark(cfg, fid, rng=None, timeout=None):
                 raise RuntimeError(f"夸克取流 HTTP {r.status}")
             return r, ua
         except Exception as e:
+            if quark_offline.is_auth_expired_error(e):
+                # CDN 回调明确返回 auth expired 时重试无意义，直接给出可操作错误。
+                raise RuntimeError(quark_offline.AUTH_EXPIRED_ERROR) from e
             if attempt or not _retry_link(e):
                 raise
 

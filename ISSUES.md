@@ -441,3 +441,8 @@
 - 用户反馈 Mikan 上《无职转生》第二季明明有很多字幕组，我们的来源只有 ANi/GJ.Y。核实：旧 `video_sources.py` 只走 `/RSS/Search?searchstr=` 关键词 RSS，只返回最新 100 条且无 Mikan 番剧页全量分组；Ani-RSS 的 `MikanService.search` → `/Home/Search` 找到 bangumiId → `/Home/Bangumi/<id>` 解析 `.leftbar-item` 字幕组与每个 `tbody` 分集行（磁力 `data-clipboard-text`、种子链接、大小、时间）才是全量来源。
 - 实现：`builtin_meta/automation/video_sources.py` 新增 `_mikan_html_items/_mikan_entries/_pick_mikan_entry/_mikan_bangumi_items`，按 Ani-RSS 路径抓取番剧页全部字幕组分集并直接解析磁力；`release_season` 补 2期/罗马数字季号；移除“命中一集就停止别名循环”的限制，按站点逐别名聚合全部候选。实测《无职转生 第二季》Mikan 页 13 个字幕组、161 条目，重写 13 集来源后每集 4–16 个候选，覆盖 喵萌奶茶屋&LoliHouse、星空字幕组、爱恋字幕社&漫猫字幕社、Skymoon-Raws、ANi、Lilith-Raws、GJ.Y、北宇治字幕组、桜都字幕组、沸羊羊制作、萌樱字幕组等；提交 `builtin_meta 6bd2dc333`。
 - 元数据定时刷新/历史批量尚未改完：`video_sources.py plan()` 默认只处理 `airing.json` 在播作品且 `retry_after` 7 天，导致历史 backlog 不被扫描、cron 多次 eligible=0 / 新增 0 文件；将增加 `--all`/刷新模式并把 cron 切到全量轮转队列。
+
+## 2026-12-24 第四十一轮：并入已完成未提交改动（网盘回退/通知/观看历史/推荐等）
+
+- 用户指出之前已完成的并行改动没带入发布：本轮把工作区中已完成的 `app/config.py`、`metadata/meta_auto.py`、`mcp.py`、`proxy.py`、`quark_offline.py`、`video_manager.py`、`video_store.py`、`download_manager.py` 及对应 tests（含 `tests/test_cloud_fallback_root_cause.py` 6 项）、`tools/repair_cloud_layout.py` 一并提交并入镜像；全量单测 697 项通过（skipped 2）。
+- 统一发 `meta-20261224i`（含以上已完成改动 + Ani-RSS Mikan 全字幕组来源 + 无职转生第二季扩充 + 选源元数据优先 + 超时/重试 + UI 修复 + 最新内置数据）。

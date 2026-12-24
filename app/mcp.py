@@ -81,10 +81,16 @@ def _translation_stats(works):
 
 # ---------------- 观看历史 / 小龙猫推荐 ----------------
 _WATCH_TTL_SECONDS = 300
+# 注意顺序：/media/anif/user-library/ 这类具体层必须先于通用的 /media/anif/
 _WATCH_PATH_PREFIXES = ("/media/anif/meta-view/", "/media/anif/meta/", "/media/anif/user_meta/",
+                        "/media/anif/user-meta/", "/media/anif/user-library/",
                         "/media/anif/builtin_meta/", "/media/anif/", "/data/meta-view/",
-                        "/data/meta/", "/data/user-library/", "/data/")
+                        "/data/meta/", "/data/user-library/", "/data/user_meta/", "/data/")
 _WATCH_TICKS_PER_MINUTE = 600000000.0
+_WATCH_RUNTIME_BUDGET = 24
+_WATCH_RUNTIME_WORKERS = 6
+_WATCH_RUNTIME_TIMEOUT = 8
+_WATCH_RUNTIME_RETRY = 86400
 
 
 def _watch_share_enabled(cfg=None):
@@ -141,20 +147,33 @@ def _watch_rel_path(path):
 
 
 def _watch_works(cfg):
+    meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     try:
-        works, _ = library.merged(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
+        works, _ = library.merged(meta)
     except Exception:
         try:
             works = library.catalog()
         except Exception:
             works = []
-    entries = []
+    by_path = {}
     for w in works or []:
         if not isinstance(w, dict):
             continue
         p = str(w.get("path") or "").strip("/")
         if p:
-            entries.append((p, w))
+            by_path[p] = w
+    # 用户在首页忽略/隐藏（ignored_builtin）的作品不在 merged 里，但真实观看记录仍要能对上作品
+    try:
+        local, _ = library.ensure(meta)
+        for w in local or []:
+            if not isinstance(w, dict):
+                continue
+            p = str(w.get("path") or "").strip("/")
+            if p and p not in by_path:
+                by_path[p] = w
+    except Exception:
+        pass
+    entries = list(by_path.items())
     entries.sort(key=lambda x: len(x[0]), reverse=True)
     return entries
 
@@ -225,6 +244,104 @@ def _jf_watch_pages(base, token, uid, endpoint="", extra=None, page_size=200, ma
     return out
 
 
+def _watch_runtime_cache_file():
+    cfgp = str(getattr(C, "CFG_PATH", "") or os.environ.get("CHASEANIME_CFG", "/data/config.json"))
+    return os.path.join(os.path.dirname(cfgp) or "/data", "watch_runtime_cache.json")
+
+
+def _load_watch_runtime_cache():
+    try:
+        with open(_watch_runtime_cache_file(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_watch_runtime_cache(data):
+    try:
+        p = _watch_runtime_cache_file()
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
+def _jf_item_runtime(base, token, uid, item_id):
+    """单条 PlaybackInfo 取真实时长（.strm 在列表接口常缺 RunTimeTicks）。"""
+    try:
+        url = "%s/Items/%s/PlaybackInfo?UserId=%s" % (
+            base.rstrip("/"), urllib.parse.quote(str(item_id)), urllib.parse.quote(str(uid)))
+        code, info = jelly._req(url, token, timeout=_WATCH_RUNTIME_TIMEOUT)
+    except Exception:
+        return 0
+    if code and int(code) >= 400:
+        return 0
+    for ms in ((info or {}).get("MediaSources") or []):
+        if isinstance(ms, dict):
+            t = _int_ticks(ms.get("RunTimeTicks"))
+            if t > 0:
+                return t
+    return _int_ticks((info or {}).get("RunTimeTicks"))
+
+
+def _watch_fill_runtime(base, token, uid, items):
+    """播放过的条目若缺 RunTimeTicks，按需调 PlaybackInfo 补全时长（带本地缓存与条数上限）。"""
+    cache = _load_watch_runtime_cache()
+    now = int(time.time())
+    todo = []
+    for it in items or []:
+        if not isinstance(it, dict) or _int_ticks(it.get("RunTimeTicks")) > 0:
+            continue
+        ud = it.get("UserData")
+        if not isinstance(ud, dict):
+            ud = {}
+        played = bool(ud.get("Played")) or _int_ticks(ud.get("PlayCount")) > 0
+        iid = str(it.get("Id") or "")
+        if not played or not iid:
+            continue
+        rec = cache.get(iid) if isinstance(cache.get(iid), dict) else None
+        if rec:
+            t = _int_ticks(rec.get("ticks"))
+            if t > 0:
+                it["RunTimeTicks"] = t
+                continue
+            if now - int(rec.get("ts") or 0) < _WATCH_RUNTIME_RETRY:
+                continue
+        todo.append(iid)
+    if not todo:
+        return items
+    changed = False
+    target = todo[:_WATCH_RUNTIME_BUDGET]
+    try:
+        import concurrent.futures as _cf
+        with _cf.ThreadPoolExecutor(max_workers=_WATCH_RUNTIME_WORKERS) as ex:
+            futs = {ex.submit(_jf_item_runtime, base, token, uid, iid): iid for iid in target}
+            for fut in _cf.as_completed(futs):
+                iid = futs[fut]
+                try:
+                    t = _int_ticks(fut.result())
+                except Exception:
+                    t = 0
+                cache[iid] = {"ticks": t, "ts": now}
+                changed = True
+    except Exception as exc:                        # noqa: BLE001
+        _log("watch runtime fill failed: %s" % str(exc)[:120])
+    if changed:
+        if len(cache) > 4000:
+            keep = sorted(cache.items(), key=lambda kv: -int((kv[1] or {}).get("ts") or 0))[:3000]
+            cache = dict(keep)
+        _save_watch_runtime_cache(cache)
+    for it in items or []:
+        if isinstance(it, dict) and _int_ticks(it.get("RunTimeTicks")) <= 0:
+            rec = cache.get(str(it.get("Id") or ""))
+            if isinstance(rec, dict) and _int_ticks(rec.get("ticks")) > 0:
+                it["RunTimeTicks"] = _int_ticks(rec.get("ticks"))
+    return items
+
+
 def _jf_watch_raw(base, token, uid):
     played = _jf_watch_pages(base, token, uid, extra={"Filters": "IsPlayed"})
     try:
@@ -250,7 +367,8 @@ def _jf_watch_raw(base, token, uid):
         elif is_played == cur_played:
             if _parse_watch_ts(ud.get("LastPlayedDate")) > _parse_watch_ts(cud.get("LastPlayedDate")):
                 merged[iid] = it
-    return list(merged.values())
+    out = list(merged.values())
+    return _watch_fill_runtime(base, token, uid, out)
 
 
 def _watch_aggregate(raw_items, entries):
@@ -374,6 +492,10 @@ def collect_watch_history(cfg=None, user_id=None):
         return _watch_denied()
     now = int(time.time())
     prev = cfg.get("watch_history") if isinstance(cfg.get("watch_history"), dict) else {}
+    req = str(user_id or "").strip()
+    if str(prev.get("requested_user") or "") != req:
+        # 缓存是给另一个媒体用户采集的，不能拿来当本次结果/回退
+        prev = {}
     jf = cfg.get("jellyfin") or {}
     base = str(jf.get("url") or "").strip().rstrip("/")
     token = str(jf.get("api_key") or "").strip()
@@ -389,6 +511,7 @@ def collect_watch_history(cfg=None, user_id=None):
                 "updated_at": now,
                 "source": "jellyfin",
                 "user": uname,
+                "requested_user": req,
                 "items": items,
                 "total_minutes": round(sum(float(x.get("minutes") or 0) for x in items), 1),
                 "watched_episodes": sum(int(x.get("watched_episodes") or 0) for x in items),
@@ -434,10 +557,12 @@ def t_watch_history(a=None):
         return _watch_denied()
     cache = cfg.get("watch_history") if isinstance(cfg.get("watch_history"), dict) else {}
     now = time.time()
+    req = str(a.get("user_id") or "").strip()
     updated = float(cache.get("updated_at") or 0)
-    fresh = updated > 0 and (now - updated) < _WATCH_TTL_SECONDS
+    fresh = (updated > 0 and (now - updated) < _WATCH_TTL_SECONDS and
+             str(cache.get("requested_user") or "") == req)
     if a.get("refresh") or not fresh:
-        data = collect_watch_history(cfg, user_id=str(a.get("user_id") or "").strip() or None)
+        data = collect_watch_history(cfg, user_id=req or None)
     else:
         data = {"ok": True, "shared": True, **cache}
     if not data.get("ok"):
@@ -448,7 +573,7 @@ def t_watch_history(a=None):
         limit = 50
     limit = max(1, min(limit, 200))
     items = list(data.get("items") or [])
-    out = {k: v for k, v in data.items() if k != "items"}
+    out = {k: v for k, v in data.items() if k not in ("items", "requested_user")}
     out["items"] = items[:limit]
     out["count"] = len(out["items"])
     out["total_count"] = len(items)

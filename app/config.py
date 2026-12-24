@@ -64,7 +64,8 @@ DEFAULTS = {
                "daily_time": "09:00", "timezone": "Asia/Shanghai", "last_daily": ""},
     "timing": dict(timing.DEFAULTS),
     "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": "", "channels": []},
-    "auto_meta": {"enabled": True, "interval_minutes": 180, "recent_days": 60},  # 自动检查连载番剧元数据
+    "auto_meta": {"enabled": True, "interval_minutes": 180, "recent_days": 60,
+                  "airing_notify": True, "airing_notify_recent_days": 3},  # 自动检查连载番剧元数据 + 新番开播通知
     "ignored_builtin": [],          # 用户隐藏的内置番剧 id（不改包内文件）
     "notifications": [],
 }

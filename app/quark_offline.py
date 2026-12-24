@@ -67,6 +67,28 @@ WG_KEYS = {
 TV_ONLY_ERROR = ("当前夸克是 TV 端登录（无网页 Cookie）：TV 令牌只能浏览/播放，"
                  "不能用于离线下载；请使用“夸克网页扫码登录”重新扫码")
 NO_COOKIE_ERROR = "未登录夸克网页 Cookie：离线下载必须使用“夸克网页扫码登录”重新扫码"
+AUTH_EXPIRED_ERROR = "夸克网页登录已过期，请重新使用“夸克网页扫码登录”扫码"
+_AUTH_EXPIRED_MARKERS = (
+    "auth expired", "require login", "requestdeniedbycallback",
+    "登录已过期", "登录失效", "登录状态已失效", "未登录",
+)
+
+
+def is_auth_expired_error(exc):
+    """判断夸克接口/CDN 报错是否是网页登录态失效（重试 30 分钟也不会恢复）。"""
+    if exc is None:
+        return False
+    text = str(exc)
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            body = exc.read()
+            if isinstance(body, bytes):
+                body = body.decode("utf-8", "replace")
+            text += " " + str(body or "")[:600]
+        except Exception:                               # noqa: BLE001
+            pass
+    low = text.lower()
+    return any(marker in low for marker in _AUTH_EXPIRED_MARKERS)
 
 
 def login_mode(account):

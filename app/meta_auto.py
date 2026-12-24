@@ -726,6 +726,116 @@ def refresh_local_extras(works, all_works, cfg, today=None, log=None):
     return {"ok": True, "files": files, "stats": stats}
 
 
+def airing_notify_enabled(cfg):
+    """新番开播通知开关：默认开启，auto_meta.airing_notify=false 可关闭。"""
+    am = (cfg or {}).get("auto_meta") if isinstance(cfg, dict) else None
+    if isinstance(am, dict):
+        return bool(am.get("airing_notify", True))
+    return True
+
+
+def _airing_notify_days(cfg):
+    am = (cfg or {}).get("auto_meta") if isinstance(cfg, dict) else None
+    try:
+        days = int((am or {}).get("airing_notify_recent_days", 3))
+    except (TypeError, ValueError):
+        days = 3
+    return max(0, min(days, 30))
+
+
+def _premiere_entries(work):
+    """每季的首集（最小集号且已定档）：用于识别新番/新季开播。"""
+    out = []
+    by_season = {}
+    for r in _ep_rows(work):
+        if not r.get("aired"):
+            continue
+        cur = by_season.get(r["sn"])
+        if cur is None or r["ep"] < cur["ep"]:
+            by_season[r["sn"]] = r
+    for sn in sorted(by_season):
+        r = by_season[sn]
+        out.append({"sn": sn, "ep": r["ep"], "aired": r["aired"],
+                    "name": r.get("name") or ""})
+    return out
+
+
+def notify_airing_premieres(works, cfg=None, today=None, log=None):
+    """元数据发现新番/新季开播时推送通知；按 work/season/episode 去重持久化。"""
+    if not airing_notify_enabled(cfg if cfg is not None else C.load()):
+        return []
+    import datetime
+    today = today or time.strftime("%Y-%m-%d")
+    try:
+        y, m, d = (int(x) for x in today.split("-"))
+        today_date = datetime.date(y, m, d)
+    except (TypeError, ValueError):
+        return []
+    days = _airing_notify_days(cfg if cfg is not None else C.load())
+    notified = []
+    pending = []
+    with _STATE_LOCK:
+        st = _state_load()
+        seen = st.get("airing_notified")
+        if not isinstance(seen, dict):
+            seen = {}
+        cutoff = today_date - datetime.timedelta(days=365)
+        for key, val in list(seen.items()):
+            aired = _norm_date((val or {}).get("aired") if isinstance(val, dict) else "")
+            if aired:
+                try:
+                    ay, am, ad = (int(x) for x in aired.split("-"))
+                    if datetime.date(ay, am, ad) < cutoff:
+                        seen.pop(key, None)
+                except (TypeError, ValueError):
+                    pass
+        for work in works or []:
+            if not isinstance(work, dict):
+                continue
+            wid = str(work.get("id") or "")
+            title = str(work.get("title") or work.get("name") or "")
+            if not wid or not title:
+                continue
+            for item in _premiere_entries(work):
+                aired = item["aired"]
+                try:
+                    ay, am, ad = (int(x) for x in aired.split("-"))
+                    delta = (today_date - datetime.date(ay, am, ad)).days
+                except (TypeError, ValueError):
+                    continue
+                if not (0 <= delta <= days):
+                    continue
+                key = f"{wid}:{item['sn']}:{item['ep']}"
+                if key in seen:
+                    continue
+                pending.append((key, work, title, item, aired))
+        for key, work, title, item, aired in pending:
+            try:
+                import notify
+                ep = int(item["ep"])
+                sn = int(item["sn"])
+                body = f"{title} 第{sn}季第{ep}集已开播（{aired}）"
+                if item.get("name"):
+                    body = f"{title} S{sn:02d}E{ep:02d} 已开播（{aired}）：{item['name']}"
+                notify.push(f"新番开播：{title}", body, kind="airing_premiere",
+                            extra={"work_id": str(work.get("id") or ""), "season": sn,
+                                   "episode": ep, "aired": aired})
+            except Exception as exc:                    # noqa: BLE001
+                if log:
+                    log(f"新番开播通知失败：{title}（{str(exc)[:80]}）")
+                continue
+            seen[key] = {"aired": aired, "title": title,
+                         "at": int(time.time())}
+            notified.append({"work_id": str(work.get("id") or ""), "title": title,
+                             "season": item["sn"], "episode": item["ep"], "aired": aired})
+            if log:
+                log(f"新番开播通知：{title} S{int(item['sn']):02d}E{int(item['ep']):02d}（{aired}）")
+        if notified:
+            st["airing_notified"] = seen
+            _state_save(st)
+    return notified
+
+
 def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
     cfg = cfg or C.load()
     if not (cfg.get("auto_meta") or {}).get("enabled", True):
@@ -758,6 +868,13 @@ def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
             added_total += n or 0
             if err:
                 errors.append((w.get("title"), err))
+    airing_notified = []
+    if cand:
+        try:
+            airing_notified = notify_airing_premieres(cand, cfg, today=today, log=log)
+        except Exception as exc:                 # noqa: BLE001
+            if log:
+                log(f"新番开播通知异常：{str(exc)[:120]}")
     extras = {"ok": True, "files": 0, "skipped": "disabled"}
     if local_extras_enabled(cfg) and cand:
         extras = refresh_local_extras(cand, works, cfg, today=today, log=log)
@@ -777,14 +894,17 @@ def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
         st = _state_load()
         st.update(last_run=int(time.time()), last_day=today, checked=checked,
                   added=added_total, candidates=len(cand),
+                  airing_notified=len(airing_notified),
                   extras={k: v for k, v in extras.items() if k != "stats"},
                   errors=errors[:20], updated_at=time.strftime("%F %T"))
         _state_save(st)
     if log:
         log(f"元数据自动检查完成：候选 {len(cand)} 部，新增 {added_total} 集" +
             (f"，增量文件 {extras.get('files')} 个" if extras.get("files") else "") +
+            (f"，开播通知 {len(airing_notified)} 条" if airing_notified else "") +
             (f"，失败 {len(errors)} 部" if errors else ""))
     return {"ok": True, "checked": checked, "candidates": len(cand), "added": added_total,
+            "airing_notified": airing_notified,
             "extras": extras, "errors": errors[:20], "last_day": today}
 
 

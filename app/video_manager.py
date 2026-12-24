@@ -581,7 +581,8 @@ class VideoManager:
                 last_error = exc
                 if target is not None:
                     raise
-        if target is not None and last_error is not None:
+        if last_error is not None:
+            # 网盘接口/挂载异常不能当成“没有视频”，否则预检会把已有集重新下单。
             raise last_error
         return False
 

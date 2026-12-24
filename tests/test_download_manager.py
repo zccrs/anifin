@@ -56,6 +56,7 @@ class DownloadManagerLayeringTest(unittest.TestCase):
                  patch.object(DM.DS, "sources_for_work", return_value={}), \
                  patch.object(engine, "collect_sources", return_value=src), \
                  patch.object(DM.video_store, "has_video", return_value=False), \
+                 patch.object(video_manager.VideoManager, "has_video", return_value=False), \
                  patch.object(DM.video_store, "find_existing_video", return_value=None), \
                  patch.object(video_manager.VideoManager, "downgrade_invalid_real_strm",
                               autospec=True,

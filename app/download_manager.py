@@ -48,6 +48,19 @@ def _byte_count(value):
         return 0
 
 
+def _failure_error(task, error):
+    """把主用失败原因和备用目录失败原因合并进最终错误，避免回退后信息丢失。"""
+    error = str(error or "")
+    primary = str((task or {}).get("primary_error") or "").strip()
+    fallback = str((task or {}).get("fallback_error") or "").strip()
+    extras = []
+    if primary and primary != error and primary not in error:
+        extras.append("主用失败：" + primary)
+    if fallback and fallback != error and fallback not in error and fallback not in primary:
+        extras.append("备用目录失败：" + fallback)
+    return error + ("（" + "；".join(extras) + "）" if extras else "")
+
+
 # ---------------- 通知 / 历史记录 ----------------
 def done_notify_title(work, task):
     wt = str((work or {}).get("title") or (task or {}).get("title") or "")
@@ -549,7 +562,11 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
                     pass
                 continue
         except video_store.CloudTaskFailed as exc:
-            kind = E._submit_video_fallback(cfg, task, log=log)
+            err = str(exc)
+            if not task.get("using_fallback"):
+                task["primary_error"] = err[:240]
+            kind = E._submit_video_fallback(cfg, task, log=log,
+                                            primary_error=task.get("primary_error") or err)
             if kind == "cloud":
                 cloud_pending.append(task)
                 continue
@@ -557,7 +574,7 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
                 local_requeued.append(task)
                 continue
             result["failed"] += 1
-            record(dict(task, status="failed", error=str(exc)))
+            record(dict(task, status="failed", error=_failure_error(task, err)))
             continue
         except Exception as exc:
             task["error"] = str(exc)[:120]
@@ -683,7 +700,8 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             if task.get("status") != "error":
                 task.pop("error", None)
             if task.get("status") == "error":
-                kind = E._submit_video_fallback(cfg, task, log=log)
+                kind = E._submit_video_fallback(cfg, task, log=log,
+                                                primary_error=task.get("error") or "")
                 if kind == "cloud":
                     local_tasks.remove(task)
                     cloud_requeued.append(task)
@@ -691,7 +709,8 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
                 if kind == "local":
                     continue
                 result["failed"] += 1
-                record(dict(task, status="failed"))
+                record(dict(task, status="failed",
+                            error=_failure_error(task, task.get("error") or "")))
                 local_tasks.remove(task)
                 continue
             if not videos:
@@ -726,12 +745,13 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             task.pop("_transfers", None)
             task["error"] = str(exc)[:140]
             log("懒猫下载器：" + task["error"])
-            kind = E._submit_video_fallback(cfg, task, log=log)
+            kind = E._submit_video_fallback(cfg, task, log=log,
+                                            primary_error=task.get("error") or "")
             if kind == "cloud":
                 local_tasks.remove(task)
                 cloud_requeued.append(task)
             elif kind != "local":
-                pass
+                task["error"] = _failure_error(task, task.get("error") or "")
     return local_tasks, cloud_requeued
 
 

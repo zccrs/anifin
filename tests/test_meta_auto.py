@@ -245,5 +245,108 @@ class SharedAutomationTests(unittest.TestCase):
             self.assertEqual(doc["license"], "TMDB API Terms of Use")
 
 
+class AiringPremiereNotifyTests(unittest.TestCase):
+    def _work(self, wid="w_prem", title="新番测试", aired="2026-12-24", sn=1):
+        return {"id": wid, "title": title, "year": "2026",
+                "path": f"动漫/2026年-冬季番/{title} (2026)",
+                "seasons": [{"season": sn, "episodes": [
+                    {"ep": 1, "name": "第一话", "aired": aired},
+                    {"ep": 2, "name": "第二话", "aired": "2026-12-31"}]}]}
+
+    def test_first_premiere_notifies_and_persists_dedupe(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = os.path.join(td, "auto_meta_state.json")
+            cfg = {"auto_meta": {"enabled": True, "airing_notify": True}}
+            with patch.object(meta_auto, "STATE_PATH", state), \
+                    patch("notify.push") as push:
+                got = meta_auto.notify_airing_premieres(
+                    [self._work()], cfg, today="2026-12-24", log=lambda *_: None)
+                self.assertEqual(len(got), 1)
+                self.assertEqual(push.call_count, 1)
+                title, body = push.call_args[0][0], push.call_args[0][1]
+                self.assertIn("新番开播", title)
+                self.assertIn("2026-12-24", body)
+                self.assertEqual(push.call_args[1]["kind"], "airing_premiere")
+                doc = json.loads(Path(state).read_text(encoding="utf-8"))
+                self.assertIn("w_prem:1:1", doc["airing_notified"])
+                # 第二次（同一天/隔天）不重复通知
+                again = meta_auto.notify_airing_premieres(
+                    [self._work()], cfg, today="2026-12-25", log=lambda *_: None)
+                self.assertEqual(again, [])
+                self.assertEqual(push.call_count, 1)
+
+    def test_toggle_off_skips_notification_and_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = os.path.join(td, "auto_meta_state.json")
+            cfg = {"auto_meta": {"enabled": True, "airing_notify": False}}
+            with patch.object(meta_auto, "STATE_PATH", state), \
+                    patch("notify.push") as push:
+                got = meta_auto.notify_airing_premieres(
+                    [self._work()], cfg, today="2026-12-24", log=lambda *_: None)
+            self.assertEqual(got, [])
+            push.assert_not_called()
+            self.assertFalse(os.path.exists(state))
+
+    def test_default_switch_is_on(self):
+        self.assertTrue(meta_auto.airing_notify_enabled({}))
+        self.assertTrue(meta_auto.airing_notify_enabled({"auto_meta": {"enabled": True}}))
+        self.assertFalse(meta_auto.airing_notify_enabled(
+            {"auto_meta": {"airing_notify": False}}))
+
+    def test_non_premiere_episode_and_stale_premiere_do_not_notify(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = os.path.join(td, "auto_meta_state.json")
+            cfg = {"auto_meta": {"enabled": True}}
+            mid_series = {"id": "w_mid", "title": "连载中", "year": "2026", "path": "x",
+                          "seasons": [{"season": 1, "episodes": [
+                              {"ep": 1, "name": "第一话", "aired": "2026-10-01"},
+                              {"ep": 12, "name": "第十二话", "aired": "2026-12-24"}]}]}
+            old_premiere = self._work(wid="w_old", aired="2026-11-01")
+            with patch.object(meta_auto, "STATE_PATH", state), \
+                    patch("notify.push") as push:
+                got = meta_auto.notify_airing_premieres(
+                    [mid_series, old_premiere], cfg, today="2026-12-24", log=lambda *_: None)
+            self.assertEqual(got, [])
+            push.assert_not_called()
+
+    def test_new_season_premiere_notifies_separately(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = os.path.join(td, "auto_meta_state.json")
+            cfg = {"auto_meta": {"enabled": True}}
+            work = {"id": "w_s2", "title": "续作", "year": "2026", "path": "x",
+                    "seasons": [
+                        {"season": 1, "episodes": [{"ep": 1, "aired": "2026-04-01"}]},
+                        {"season": 2, "episodes": [{"ep": 1, "aired": "2026-12-24"}]},
+                    ]}
+            with patch.object(meta_auto, "STATE_PATH", state), \
+                    patch("notify.push") as push:
+                got = meta_auto.notify_airing_premieres(
+                    [work], cfg, today="2026-12-24", log=lambda *_: None)
+            self.assertEqual(len(got), 1)
+            self.assertEqual(got[0]["season"], 2)
+            push.assert_called_once()
+
+    def test_run_once_notifies_premiere(self):
+        works = [self._work(wid="w1"), self._work(wid="w2", title="另一部")]
+        with tempfile.TemporaryDirectory() as td:
+            state = os.path.join(td, "auto_meta_state.json")
+            cfg = {"meta_dir": td, "auto_meta": {"enabled": True},
+                   "meta_sync": {"mode": "local"}}
+            today = "2026-12-24"
+            with patch.object(meta_auto, "STATE_PATH", state), \
+                    patch.object(meta_auto, "airing_ids", return_value={"w1"}), \
+                    patch.object(meta_auto.library, "merged", return_value=(works, False)), \
+                    patch.object(meta_auto, "sync_work", return_value=0), \
+                    patch.object(meta_auto, "refresh_local_extras",
+                                 return_value={"ok": True, "files": 0}), \
+                    patch.object(meta_auto.ML, "request_view_reload"), \
+                    patch.object(meta_auto.time, "strftime", return_value=today), \
+                    patch("notify.push") as push:
+                r = meta_auto.run_once(cfg, log=lambda *_: None)
+            self.assertTrue(r["ok"])
+            self.assertEqual(len(r["airing_notified"]), 1)
+            push.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

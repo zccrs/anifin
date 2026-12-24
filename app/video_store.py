@@ -337,23 +337,33 @@ def ensure_115_temp_root(client, root_cid):
     return fid
 
 
+def _infohash_from_url(url):
+    m = re.search(r"xt=urn:btih:([0-9A-Za-z]+)", str(url or ""))
+    return m.group(1).lower() if m else ""
+
+
 def _submit_115(cfg, dest, url):
     client = v115.client(cookies(cfg, dest["mount_id"]))
     import secrets
     temp_root = ensure_115_temp_root(client, dest.get("cid"))
-    made = client.fs_mkdir("Anifin-" + secrets.token_hex(8), pid=temp_root)
-    cid = str(made.get("cid") or "")
-    if not made.get("state") or not cid.isdigit() or cid == "0":
-        raise ValueError("无法创建任务目录")
-    r = client.clouddownload_task_add_url({"url":url, "wp_path_id":cid})
+
+    def _add_new_task():
+        made = client.fs_mkdir("Anifin-" + secrets.token_hex(6), pid=temp_root)
+        cid = str(made.get("cid") or "")
+        if not made.get("state") or not cid.isdigit() or cid == "0":
+            raise ValueError("无法创建任务目录")
+        response = client.clouddownload_task_add_url({"url": url, "wp_path_id": cid})
+        return response, cid
+
+    r, cid = _add_new_task()
     if not r.get("state"):
         data = r.get("data") if isinstance(r.get("data"), dict) else {}
         errcode = r.get("errcode") or data.get("errcode")
         msg = str(r.get("error_msg") or data.get("error_msg") or "")
-        ih = str(data.get("info_hash") or r.get("info_hash") or "").lower()
+        ih = str(data.get("info_hash") or r.get("info_hash") or _infohash_from_url(url) or "").lower()
         if errcode == 10008 or "任务已存在" in msg:
-            # 115 已有同一 info_hash 的离线任务：若已完成，直接复用它的临时目录，
-            # 由收尾流程列出文件并归位；不再报“未接受离线任务”。
+            # 115 已有同一 info_hash 的离线任务：只在旧任务的临时目录仍有可读文件时复用，
+            # 否则（任务完成后文件已被整理走、临时目录已清空）会陷入永远找不到视频再回退备用盘。
             try:
                 row = next((x for x in offline_rows(client)
                             if ih and str(x.get("info_hash") or "").lower() == ih), None)
@@ -369,34 +379,60 @@ def _submit_115(cfg, dest, url):
                 return {"cloud_destination": dict(dest, task_cid=row_cid),
                         "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
             if row and row_cid.isdigit() and row_cid != "0":
-                if str(row.get("status")) == "-1":
-                    # 旧的失败任务：删除旧任务后重试一次
+                status = str(row.get("status"))
+                if status == "-1":
+                    # 旧的失败任务：删除旧任务后重试一次。
                     try:
                         client.clouddownload_task_del(ih)
                     except Exception:
                         pass
-                    made2 = client.fs_mkdir("Anifin-" + secrets.token_hex(8), pid=temp_root)
-                    cid2 = str(made2.get("cid") or "")
-                    if made2.get("state") and cid2.isdigit() and cid2 != "0":
-                        r2 = client.clouddownload_task_add_url({"url":url, "wp_path_id":cid2})
-                        if r2.get("state"):
-                            return {"cloud_destination":dict(dest, task_cid=cid2,
-                                                             temp_root_cid=temp_root),
-                                    "cloud_hash": r2.get("info_hash") or ih, "reused_existing": True}
-                        try:
-                            client.fs_delete(cid2)
-                        except Exception:
-                            pass
+                    r2, cid2 = _add_new_task()
+                    if r2.get("state"):
+                        return {"cloud_destination": dict(dest, task_cid=cid2, temp_root_cid=temp_root),
+                                "cloud_hash": r2.get("info_hash") or ih}
+                    try:
+                        client.fs_delete(cid2)
+                    except Exception:
+                        pass
+                elif status == "2":
+                    try:
+                        existing_files = _list_115_files(client, row_cid)
+                    except Exception:
+                        # 列目录暂时失败时仍交给完成阶段重试，不贸然删任务重下。
+                        existing_files = None
+                    if existing_files is None or existing_files:
+                        return {"cloud_destination": dict(dest, task_cid=row_cid),
+                                "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
+                    # 旧任务已完成但临时目录为空（通常文件已被 move/rename 整理到标准目录）。
+                    # 清掉旧任务记录并重新提交；不能复用这个空目录等 30 分钟超时后静默回退。
+                    old_hash = ih or str(row.get("info_hash") or "").lower()
+                    if not old_hash:
+                        raise ValueError("115 已有完成的离线任务但临时目录为空，且无法确定 info_hash 重试")
+                    try:
+                        deleted = client.clouddownload_task_del(old_hash)
+                        if isinstance(deleted, dict) and deleted.get("state") is False:
+                            raise ValueError(str(deleted.get("error_msg") or "删除旧离线任务失败"))
+                    except Exception as exc:
+                        raise ValueError("115 已有完成的离线任务但临时目录为空，清理旧任务失败：" + str(exc)[:100])
+                    r2, cid2 = _add_new_task()
+                    if r2.get("state"):
+                        return {"cloud_destination": dict(dest, task_cid=cid2, temp_root_cid=temp_root),
+                                "cloud_hash": r2.get("info_hash") or old_hash}
+                    try:
+                        client.fs_delete(cid2)
+                    except Exception:
+                        pass
+                    raise ValueError("115 已有完成的离线任务但临时目录为空，重新提交失败：" + msg[:100])
                 else:
-                    return {"cloud_destination":dict(dest, task_cid=row_cid),
+                    return {"cloud_destination": dict(dest, task_cid=row_cid),
                             "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
         try:
             client.fs_delete(cid)
         except Exception:
             pass
         raise ValueError("115 未接受离线任务：" + (msg or str(r)[:160]))
-    return {"cloud_destination":dict(dest, task_cid=cid, temp_root_cid=temp_root),
-            "cloud_hash":r.get("info_hash") or ""}
+    return {"cloud_destination": dict(dest, task_cid=cid, temp_root_cid=temp_root),
+            "cloud_hash": r.get("info_hash") or ""}
 
 
 def _submit_quark(cfg, dest, url):
@@ -475,6 +511,27 @@ def _completed_115(cfg, task):
             files = []
     else:
         files = _list_115_files(client, task_cid)
+    if not files and task.get("reused_existing"):
+        # 复用的旧离线任务临时目录可能已被整理清空：回读标准目录里是否已有本集真实视频，
+        # 有则直接收尾，避免等 30 分钟后再把任务错丢到备用存储。
+        try:
+            import video_manager
+            work = dict(task.get("layout") or {})
+            if task.get("work"):
+                work.setdefault("id", task.get("work"))
+            if task.get("rel"):
+                work.setdefault("path", task.get("rel"))
+            if task.get("library"):
+                work.setdefault("library", task.get("library"))
+            hit = video_manager.VideoManager(cfg).find_existing_video(
+                dict(dest, type="115"), work, task.get("season"), task.get("ep"))
+            if hit:
+                files = [{"fid": str(hit.get("fid") or ""),
+                          "pc": str(hit.get("pc") or hit.get("fid") or ""),
+                          "n": str(hit.get("name") or ""),
+                          "s": int(hit.get("size") or 0)}]
+        except Exception:
+            files = []
     if not files:
         now = time.time()
         task.setdefault("_115_ready_since", now)
@@ -632,6 +689,10 @@ def _ensure_cloud_ready(task, label, key, file_ids, open_stream):
                 response.close()
     except Exception as exc:
         task.setdefault(ready_since, now)
+        if str(key) == "quark" and quark_offline.is_auth_expired_error(exc):
+            task["error"] = quark_offline.AUTH_EXPIRED_ERROR
+            task["progress_text"] = "夸克网页登录已过期，等待重新扫码"
+            raise CloudTaskFailed(quark_offline.AUTH_EXPIRED_ERROR) from exc
         task["error"] = label + " 视频暂不可播放：" + type(exc).__name__
         if now - float(task[ready_since]) >= 1800:
             raise CloudTaskFailed(label + " 离线完成后 30 分钟仍无法读取视频")
