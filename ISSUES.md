@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第二十九轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第三十轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,418 集 / 613 部；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,174 / 1,927 部（缺 753）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,431 集 / 617 部（并行进程清理点播占位简介后增加 13 集）；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
@@ -334,3 +334,15 @@
 - 覆盖/复核：catalog `untranslated` 标记 15 → **0**；其它缺口本轮复测未变：分集 `aired` 缺 3,295 集 / 277 部、分集简介缺 8,418 集 / 613 部、分集剧照缺 4,554 集 / 382 部、整部 `rating` 1,754 / 1,927、cast 1,439 / 1,927、fanart 1,174 / 1,927、catalog 有 tmdb 1,350 / 1,927、`.sources.json` 13,694 个（真实路径去重）。
 - 同轮只读核实：剩余 173 部无 `rating` 里仅 20 部能在 media-index 查到 AniList 条目，且这 20 个条目 `score_anilist` 全为空 → AniList 评分无可补；cast/fanart/剧照/简介/aired 其他来源此前已穷尽，本轮无新增可补来源。
 - 提交：`builtin_meta` `86802fa8e`（catalog + translation_cache + 13 NFO，已推送）；主仓本轮代码/单测/本记录随本轮 commit。
+
+
+## 2026-12-24 第三十轮：已绑定 Bangumi subject 经 id-map 补 fanart 37 部
+
+- 开工核实：主仓 `dac3a4f`（工作区另有并行任务未跟踪的 `tools/repair_cloud_layout.py`，未触碰）、`builtin_meta` `e223f0cc7`（并行提交「清理点播占位集标题/简介」）；主仓单测 **630** 通过（skipped 2），`builtin_meta/automation` **117** 通过。工作区另有 15 分钟视频来源补齐进程写入的 `automation/video-source-state.json`（修改态）与未跟踪 `.sources.json`（并发提交后仅余少量），本轮未触碰、未提交。
+- 缺口：fanart 缺 753 部（上一轮口径）；其中 299 部已绑定 Bangumi subject，此前 `backfill_fanart.py` 只按标题全等匹配 AniList，`backfill_fanart_tmdb.py` 对无 backdrop 的 TMDB 条目无能为力。
+- 新增 `tools/backfill_fanart_subject.py`（默认 dry-run，`--apply --workers N --limit N`）：作品只绑**一个** subject → id-map 反查 `bangumi_confidence in {STRONG, OVERRIDE}` 且**唯一**的 AniList 条目 → `index.json` 的 `images.banner` 必须是 `*.anilist.co` 的 https URL → 标题兼容守卫复用 `backfill_rating_bangumi.title_compatible` → `season_year` 与 `year` 差 ≤1 → 条目 `episodes` 非空且作品集数 >0 时要求 作品集数 ≤ 条目集数（在播作品只记已播集数）→ 只处理单季作品、已有 `fanart.jpg` 不覆盖。写 `provenance/media_index_fanart.json`（按 path 去重）。
+- 实测：dry-run 候选 **37** 部；跳过 `has_fanart=1174`、`no_subject=448`、`no_banner=176`、`no_mapping=85`、`multi_season=6`、`title_mismatch=1`（「给丑女献花」被标题守卫拦下）。`--apply` 写入 37 张 `fanart.jpg`，共 **6,380,582 字节**，失败 0；回读 37 张均为 JPEG 魔数 `FFD8FF`、provenance 37 条且 0 缺失；复跑 dry-run 待补 **0**。
+- 覆盖：fanart 1,174 → **1,211 / 1,927（62.8%）**，缺口 753 → **716** 部（余：`no_subject` 448、`no_banner` 176、`no_mapping` 85、`multi_season` 6、`title_mismatch` 1）。其它缺口本轮实测未变：分集 `aired` 缺 3,295 集 / 277 部、分集简介缺 **8,431** 集 / 617 部（并行进程清理点播占位简介 8,418→8,431）、分集剧照缺 4,554 集 / 382 部、整部 `rating` 1,754 / 1,927、cast 1,439 / 1,927、catalog 有 tmdb 1,350 / 1,927、`.sources.json` 13,694 个（真实路径去重）。
+- 单测：新增 `tests/test_backfill_fanart_subject.py` 9 项（唯一 STRONG subject 接受、已有 fanart 跳过、多 subject/无 subject、歧义映射与非 STRONG 忽略、标题/年份拒绝与 ±1 接受、集数冲突与在播集数/缺集数接受、非 AniList 域名拒绝、多季跳过、apply 写文件与 provenance 幂等、非 JPEG 拒绝）；主仓 **639** 通过（skipped 2），`builtin_meta/automation` **117** 通过。NOTICE.md 补充 `provenance/media_index_fanart.json` 来源说明（fanart 的 AniList/TMDB 许可声明原本已覆盖）。
+- 提交：`builtin_meta` 本轮数据提交（37 个 fanart.jpg + provenance + NOTICE.md）；主仓本轮工具/单测/本记录随本轮 commit。
+- 剩余：fanart 缺 716（无 subject 448、有 subject 但 AniList 条目无 banner 176、id-map 无 STRONG 映射 85、多季 6、标题不符 1）；分集 `aired` 3,295 / 277 部、简介 8,431 / 617 部、剧照 4,554 / 382 部、rating 173 部、cast 488 部、无 tmdb 577 部；`.sources.json` 由 15 分钟补齐进程持续推进。
