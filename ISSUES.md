@@ -13,12 +13,12 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第四十四轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第四十五轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，本轮 AniList 日文声优补 14 部；其余 tmdb/Bangumi 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
-- 视频来源覆盖：`.sources.json` 共 13,707 个（真实路径），由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；分集 `rating` 缺 12,795 集 / 985 部（本轮 TMDB 补 1,296 集；另有 2,290 集 TMDB 票数 <5 未采用）；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，本轮 AniList 日文声优补 14 部；其余 tmdb/Bangumi 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
+- 视频来源覆盖：`.sources.json` 共 14,286 个（13,708 已跟踪 + 578 未跟踪，由 15 分钟视频来源补齐进程持续写；本轮未提交该目录的改动）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
-- 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
+- 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 本轮实测 `skipped_year`=1,193），需先修 catalog 源数据，详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
 
 ## 本轮核实数据（2026-12-23）
@@ -491,3 +491,14 @@
 
 - 汇总自 1.4.4 之后的改动：UI 季度下拉按季号/部分/年份排序、开始追番弹窗平台下拉/锁定背景滚动/字幕组可选并默认推荐/单选中项才允许开始、字幕组评分与质量徽标、元数据三平台来源采集（Mikan/AnimeGarden/AniBT）、AniList cast 与简介/剧照、Bangumi 子集对齐等。
 - 全量单测 722 项通过（skip 2），并入 meta-20261224o；LPK 1.4.5 安装到设备。
+
+## 2026-12-24 第四十五轮：TMDB 分集评分补 1,296 集（新工具）
+
+- 开工核实：主仓 `6d8cca8`（工作区仅子模块指针）、`builtin_meta` `b95fb5d46`；主仓单测 722 项通过（skipped 2），`builtin_meta/automation` 118 项通过。`builtin_meta` 工作区有 15 分钟来源补齐进程写的 `automation/video-source-state.json`、`provenance/episode_sources.json` 改动与 578 个未跟踪 `.sources.json`，本轮只提交自己改的文件（未触碰上述路径）。
+- 本轮重新核实的缺口（脚本实测，非沿用旧数据）：catalog 1,927 部 / 25,753 集；分集 `rating` 空 **14,091 集**（985 部有缺，其中 567 部带 tmdb id，7,383 集有 aired 日期可做锚点）；分集 `aired` 缺 3,295 / 277 部、`plot` 缺 8,401 / 607 部、`thumb` 缺 4,553 / 381 部；整部 `rating` 缺 173（`backfill_rating_bangumi` dry-run 0：66 部有 subject 但 58 无 score、8 票数不足）；`fanart` 缺 716；`cast` 缺 472；`tmdb` 缺 577；整部简介缺 37。既有分集评分本就来自 TMDB 分集页（episode NFO `<rating>`），分集评分此前没有任何回填工具，属未记录的大缺口。
+- 新增 `tools/backfill_episode_ratings_tmdb.py`（默认 dry-run；`--apply` / `--min-votes`（默认 5）/ `--limit` / `--workers` / `--config` / `--json`）：复用 `backfill_episode_thumbs_tmdb` 的 `candidate_seasons` / `choose_tmdb_season`（按 `aired` ↔ TMDB `air_date` 选季，至少 1 集日期相同；同日多集仅集数相等时按集号对应），`match_episode_info` 产出 catalog 集 → TMDB `(vote_average, vote_count)`；只有 `vote_count >= min_votes` 且 `0 < vote_average <= 10` 才采用；评分格式 `%.1f` 去尾 `.0`（8 / 8.4）；只补空缺不覆盖；`--apply` 写 `catalog.json.gz`、分集 NFO `<rating>`（复用 `backfill_rating_bangumi.set_nfo_rating`，本轮顺手给它加了 `</episodedetails>` 锚点）与 `provenance/tmdb_episode_ratings.json`（按 path/season/episode 去重）。TMDB key 从 `/home/abc/.hermes/state/anifin_credentials.json`（`tmdb.api_key`，600 权限）经 `--config` 读取，未打印、未入库。
+- 修 bug：首版 provenance/`items` 里的 `votes` 按 catalog 集号取 TMDB 集，遇到「catalog 拆季 / TMDB 合并整季」的日期偏移（如胆大党 第二季 → TMDB S01E13）会写错票数（28 票写成 50 票）；已拆出 `match_episode_info()` 统一返回匹配到的 TMDB 集信息，并加单测（`test_votes_follow_date_matched_tmdb_episode_not_number`）锁住。
+- 实测：dry-run **1,296 集 / 567 部**（请求错误 0）→ `--apply` 写 catalog 1,296 条、分集 NFO 1,296 个（`nfo_skipped` 空）、`provenance/tmdb_episode_ratings.json` 1,296 行（`votes` 最小 5 最大 122）；备份 `fix-episode-ratings-tmdb-backup-20261224-163755/`。验收：catalog 逐叶子 diff **只有 1,296 个 `rating` 叶子变化、原值全为空**（非 rating 或原值非空 0 条），works 数不变；1,296 个 NFO 全部 `xml.etree` 可解析、`<rating>` 恰 1 个、`git diff --stat -- '*.nfo'` = 1296 files changed / 1296 insertions(+)。分集 `rating` 空 14,091 → **12,795**（1,296 集补齐）。
+- 剩余核验：`--min-votes 1` 只读 dry-run 还有 2,290 集 / 494 部（票数 1~4，噪声大，本轮不采用）；分集 `rating` 空里的 985 部只有 494 部带 tmdb，其余无 TMDB 分集评分来源。
+- 单测：新增 `tests/test_backfill_episode_ratings_tmdb.py` 12 项（评分格式、坏集号跳过、播出日期选季、票数阈值/非法评分、同日多集按集号、缺日期回退集号、无日期证据跳过、offset 情形 votes 对齐、apply 只补空值 + NFO + provenance 幂等、NFO 已有评分不覆盖、`</episodedetails>` 锚点、detail 404 忽略/其它错误上报）；主仓 **734** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+- 缺口更新：分集 `rating` 缺 12,795 集 / 985 部；分集 `aired` 缺 3,295 集 / 277 部；`plot` 缺 8,401 集 / 607 部；`thumb` 缺 4,553 集 / 381 部；整部 `rating` 缺 173；`cast` 缺 472；`fanart` 缺 716；`tmdb` 缺 577。

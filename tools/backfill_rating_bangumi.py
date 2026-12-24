@@ -283,7 +283,7 @@ def set_nfo_rating(path: Path, value: str):
             end = idx + len("</plot>")
             new = text[:end] + tag + text[end:]
         else:
-            close = "</tv>" if "</tv>" in text else None
+            close = next((c for c in ("</episodedetails>", "</tv>") if c in text), None)
             if not close:
                 return False, "no_anchor"
             new = text.replace(close, "  <rating>%s</rating>\n%s" % (value, close), 1)
