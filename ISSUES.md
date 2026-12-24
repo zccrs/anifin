@@ -364,3 +364,9 @@
 - 数据：补齐无职转生第二季 13 集 `.sources.json`（mikan/dmhy 候选，13/13，每集 3–4 个来源）；备份后重写第2部分 12 个 sidecar 为正确的第二季 13–24 集来源（内部 E01–E12 对应总集 13–24）；`provenance/episode_sources.json` 同步更新。旧误配文件备份在 scratch `anifin_wuzhuan_part2_backup`。
 - 提交：`builtin_meta` `270100bec`（代码+测试+数据+provenance，已推送）。因 UI 季度下拉修复（`9186a68`）与来源修复均在 meta-20261224b 之后，重新触发 docker.yml 发布 `meta-20261224c`，`build_lpk.py` 默认镜像切到该 tag。
 - 另：详情季度下拉名字来源不一致原因——同作品多季用后端 `season_title()` 生成「作品名 第N季」，独立兄弟作品用原始 title（第一季常是裸标题、第二季才带季号）；已在前端统一 `seasonLabel()` 归一为「作品名 第N季」，`第2季/Season 2` 转中文、裸标题补「第一季」，已提交 `9186a68`。
+
+## 2026-12-24 第三十三轮：回退详情下拉放大改动 + 元数据层统一季标题（115 部）
+
+- 按用户要求回退：`2525b07`（详情/首页显式媒体层 scale 下拉放大）引入观感回归，已 `61077cb` 回退；`9186a68` 前端 `seasonLabel()` 猜名方案也按用户意见回退（`21a706a`），改为修元数据本身。设备上临时回退到 1.4.0 恢复原缩放，随后向前迭代新包。
+- 元数据修复：新增 `tools/fix_split_season_titles.py`（默认 dry-run；同系列分组、有季号兄弟条目时裸标题补「第一季」、`Part N` 归一为中文第N季，保留原目录路径/originaltitle；同步 tvshow.nfo `<title>` + `provenance/season_titles.json`），单测 `tests/test_fix_split_season_titles.py` 3 项通过。对 `builtin_meta` 应用 **115 部**（如 `胆大党 第一季`、`擅长逃跑的殿下 第一季`），提交 `builtin_meta` `5dbd6aa56`。
+- 镜像/包：`meta-20261224c` 因含回退前界面已取消；重新触发 `meta-20261224d`（含回退后的缩放、来源修复、季标题数据），`build_lpk.py` 默认镜像改为 `meta-20261224d`，随后打 1.4.3 包安装验证。
