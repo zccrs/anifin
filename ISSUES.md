@@ -486,3 +486,8 @@
 - 单测：新增 `tests/test_backfill_cast_anilist.py` 12 项（id-map 置信度门槛与歧义、native 名优先、`default.jpg` 占位跳过、去重与 30 上限、批查询与 GraphQL 报错、collect tmdb/bangumi 双入口、plan、apply 幂等、头像失败清空、provenance 合并）；主仓 **722** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
 - 缺口更新：cast 1,455 / 1,927（缺 472）；分集剧照缺 4,553 集 / 381 部；分集简介缺 8,401 集 / 607 部；分集 aired 缺 3,295 集 / 277 部；fanart 1,211 / 1,927（缺 716）；no tmdb 577。
 - 提交：`builtin_meta b95fb5d46`（14 cast.json + 73 anilist webp + 1 thumb + catalog + provenance 两文件 + NOTICE/REUSE），主仓（工具/单测/本记录 + 子模块指针）。
+
+## 2026-12-24 第四十五轮：发布 1.4.5（meta-20261224o）
+
+- 汇总自 1.4.4 之后的改动：UI 季度下拉按季号/部分/年份排序、开始追番弹窗平台下拉/锁定背景滚动/字幕组可选并默认推荐/单选中项才允许开始、字幕组评分与质量徽标、元数据三平台来源采集（Mikan/AnimeGarden/AniBT）、AniList cast 与简介/剧照、Bangumi 子集对齐等。
+- 全量单测 722 项通过（skip 2），并入 meta-20261224o；LPK 1.4.5 安装到设备。
