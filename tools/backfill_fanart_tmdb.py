@@ -4,7 +4,8 @@
 - 只处理已带 ``tmdb`` id 且没有 ``fanart.jpg`` 的作品；
 - 先查 ``/tv/{id}``，404 再查 ``/movie/{id}``；
 - 只有 TMDB 返回的标题（name/title/original_name/original_title，去掉季号后）
-  与作品标题**规范化后完全一致**才采用；年份相差超过 1 年也跳过；
+  与作品标题**规范化后完全一致**才采用；年份比较取 TMDB 首播年**或任一分季播出年**
+  （分季作品在 TMDB 只有一个总条目，first_air_date 往往是第一季年份），相差超过 1 年跳过；
 - 优先 ``backdrop_path``，下载 ``original`` 原图，校验 JPEG 头后原子写入；
 - 已有 ``fanart.jpg`` 不覆盖。
 
@@ -119,12 +120,43 @@ def fetch_card(tmdb_id, key, get_json=_get_json):
         if not isinstance(data, dict):
             continue
         date = str(data.get("first_air_date") or data.get("release_date") or "")
+        years = []
+        if date[:4].isdigit():
+            years.append(date[:4])
+        for season in data.get("seasons") or []:
+            if not isinstance(season, dict):
+                continue
+            sd = str(season.get("air_date") or "")
+            if sd[:4].isdigit():
+                years.append(sd[:4])
+        # 去重并按年份排序
+        years = sorted(set(years))
         return {
             "backdrop": str(data.get("backdrop_path") or "").strip(),
             "names": _detail_names(data),
             "year": date[:4],
+            "years": years,
         }
     return None
+
+
+def card_year_matches(work_year, card) -> bool:
+    """作品年份与 TMDB 首播年或任一分季播出年相差 ≤1（分季作品在 TMDB 只有总条目）。"""
+    try:
+        wy = int(str(work_year or "").strip())
+    except (TypeError, ValueError):
+        return True
+    years = []
+    for y in (card or {}).get("years") or []:
+        if str(y).isdigit():
+            years.append(int(y))
+    if not years:
+        y = str((card or {}).get("year") or "")
+        if y.isdigit():
+            years.append(int(y))
+    if not years:
+        return True
+    return any(abs(y - wy) <= 1 for y in years)
 
 
 def title_matches(title, names, work_year="", result_year="") -> bool:
@@ -182,7 +214,7 @@ def collect(root, key, get_json=_get_json, limit=0, workers=8):
     else:
         results = [fetch(item) for item in candidates]
 
-    items, skipped_title, skipped_nobackdrop, errors = [], [], [], []
+    items, skipped_title, skipped_year, skipped_nobackdrop, errors = [], [], [], [], []
     for work, rel, tmdb, card, err in results:
         if err is not None:
             errors.append({"work": work.get("title"), "error": err})
@@ -193,10 +225,14 @@ def collect(root, key, get_json=_get_json, limit=0, workers=8):
         if not card.get("backdrop"):
             skipped_nobackdrop.append({"title": work.get("title"), "tmdb": tmdb})
             continue
-        if not title_matches(work.get("title") or "", card.get("names") or [],
-                             str(work.get("year") or ""), card.get("year") or ""):
+        if not title_matches(work.get("title") or "", card.get("names") or []):
             skipped_title.append({"title": work.get("title"), "tmdb": tmdb,
                                   "names": card.get("names") or []})
+            continue
+        if not card_year_matches(str(work.get("year") or ""), card):
+            skipped_year.append({"title": work.get("title"), "tmdb": tmdb,
+                                 "year": work.get("year") or "",
+                                 "years": card.get("years") or [card.get("year") or ""]})
             continue
         items.append({
             "work_id": work.get("id"),
@@ -209,8 +245,8 @@ def collect(root, key, get_json=_get_json, limit=0, workers=8):
         if limit and len(items) >= limit:
             break
     return {"items": items, "count": len(items), "works_missing": works_missing,
-            "skipped_title": skipped_title, "skipped_nobackdrop": skipped_nobackdrop,
-            "errors": errors}
+            "skipped_title": skipped_title, "skipped_year": skipped_year,
+            "skipped_nobackdrop": skipped_nobackdrop, "errors": errors}
 
 
 def save_fanart(work_dir, image_url, fetch=fetch_bytes) -> int:
@@ -311,6 +347,7 @@ def main(argv=None):
         "count": len(items),
         "works_missing": plan["works_missing"],
         "skipped_title": len(plan["skipped_title"]),
+        "skipped_year": len(plan.get("skipped_year") or []),
         "skipped_nobackdrop": len(plan["skipped_nobackdrop"]),
         "errors": len(plan["errors"]),
         "items": [{"title": it["title"], "tmdb": it["tmdb"], "backdrop": it["backdrop"]}
@@ -323,8 +360,9 @@ def main(argv=None):
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        print("缺 fanart 且有 TMDB backdrop 待补：%d 部（无倒影/无 backdrop %d，标题不一致跳过 %d，错误 %d）%s" % (
+        print("缺 fanart 且有 TMDB backdrop 待补：%d 部（无倒影/无 backdrop %d，标题不一致跳过 %d，年份不符跳过 %d，错误 %d）%s" % (
             len(items), len(plan["skipped_nobackdrop"]), len(plan["skipped_title"]),
+            len(plan.get("skipped_year") or []),
             len(plan["errors"]), "" if args.apply else "，dry-run 未写入"))
         for it in items[:5]:
             print("  - %s (tmdb %s)" % (it["title"], it["tmdb"]))

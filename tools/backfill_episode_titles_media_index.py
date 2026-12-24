@@ -38,7 +38,8 @@ import backfill_aired_media_index as aired
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[1] / "builtin_meta"
 PLACEHOLDER_RE = re.compile(
-    r"^(?:第\s*\d+\s*[集话話]|Episode\s*\d+|EP\.?\s*\d+)$", re.I)
+    r"^(?:第\s*(?:\d+|[零〇一二三四五六七八九十百两]+)\s*[集话話]"
+    r"|Episode\s*\d+|EP\.?\s*\d+)$", re.I)
 TITLE_TAG_RE = re.compile(r"<title\s*/>|<title>(.*?)</title>", re.S)
 
 

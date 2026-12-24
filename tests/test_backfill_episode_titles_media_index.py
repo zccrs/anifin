@@ -96,10 +96,11 @@ def _fixture(d):
 class PlaceholderTest(unittest.TestCase):
     def test_is_placeholder_name(self):
         for s in ("", "   ", "第1集", "第 12 集", "第3话", "第4話",
-                  "Episode 1", "EP 2", "EP.3"):
+                  "Episode 1", "EP 2", "EP.3",
+                  "第一集", "第二集", "第十一集", "第 三 集", "第二十一话"):
             self.assertTrue(T.is_placeholder_name(s), s)
         for s in ("真正的标题", "第101次告白", "Episode of Savanaclaw",
-                  "S01E01", "Alpha"):
+                  "S01E01", "Alpha", "第一集 上", "第N集", "三集"):
             self.assertFalse(T.is_placeholder_name(s), s)
 
     def test_apply_title_to_nfo_only_placeholder(self):

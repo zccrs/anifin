@@ -119,6 +119,60 @@ class TmdbFanartTest(unittest.TestCase):
             self.assertEqual(plan["count"], 2)
 
 
+    def test_fetch_card_collects_season_years(self):
+        def get_json(url):
+            return {"name": "王者天下", "first_air_date": "2012-06-04",
+                    "backdrop_path": "/b.jpg",
+                    "seasons": [{"season_number": 1, "air_date": "2012-06-04"},
+                                {"season_number": 5, "air_date": "2024-01-07"},
+                                {"season_number": 6, "air_date": None}]}
+
+        card = F.fetch_card("46437", "KEY", get_json=get_json)
+        self.assertEqual(card["year"], "2012")
+        self.assertEqual(card["years"], ["2012", "2024"])
+
+    def test_card_year_matches_uses_any_season_year(self):
+        card = {"year": "2012", "years": ["2012", "2024"]}
+        # 分季条目：作品年份是第五季的 2024，首播年 2012 差太远但分季年对得上
+        self.assertTrue(F.card_year_matches("2024", card))
+        self.assertTrue(F.card_year_matches("2023", card))
+        self.assertFalse(F.card_year_matches("2019", card))
+        # 老数据没有 years 时回退单个 year
+        self.assertTrue(F.card_year_matches("2024", {"year": "2024"}))
+        self.assertFalse(F.card_year_matches("2020", {"year": "2024"}))
+        # 任一侧缺年份不拦（沿用旧行为）
+        self.assertTrue(F.card_year_matches("", card))
+        self.assertTrue(F.card_year_matches("2024", {}))
+
+    def test_collect_accepts_season_entry_via_tmdb_season_year(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "meta"
+            works = [{"id": "1", "title": "王者天下 第五季", "year": "2024",
+                      "tmdb": "46437", "path": "动漫/a"},
+                     {"id": "2", "title": "年份不符番", "year": "2024",
+                      "tmdb": "20", "path": "动漫/b"}]
+            for w in works:
+                (root / w["path"]).mkdir(parents=True)
+            (root / "catalog.json.gz").write_bytes(
+                __import__("gzip").compress(json.dumps(_catalog(works), ensure_ascii=False).encode("utf-8")))
+
+            def get_json(url):
+                if "/46437?" in url:
+                    return {"name": "王者天下", "first_air_date": "2012-06-04",
+                            "backdrop_path": "/k.jpg",
+                            "seasons": [{"air_date": "2012-06-04"}, {"air_date": "2024-01-07"}]}
+                if "/20?" in url:
+                    return {"name": "年份不符番", "first_air_date": "2010-01-01",
+                            "backdrop_path": "/x.jpg",
+                            "seasons": [{"air_date": "2010-01-01"}]}
+                raise RuntimeError("TMDB HTTP 404")
+
+            plan = F.collect(root, "KEY", get_json=get_json, workers=1)
+            self.assertEqual([it["path"] for it in plan["items"]], ["动漫/a"])
+            self.assertEqual(len(plan["skipped_year"]), 1)
+            self.assertEqual(plan["skipped_year"][0]["title"], "年份不符番")
+
+
 class FanartWriteTest(unittest.TestCase):
     def test_save_writes_jpeg_and_skips_existing(self):
         with tempfile.TemporaryDirectory() as d:

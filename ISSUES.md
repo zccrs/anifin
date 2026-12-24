@@ -542,3 +542,14 @@
 - 实测：dry-run **303 集 / 20 部**（跳过 对齐 141 / 无来源 1,316 / 歧义 0）→ 备份 `backfill-episode-titles-bangumi-backup-20261224-202711/`（catalog + 303 个 NFO）→ `--apply` 写 catalog 303 条、NFO 303 个、provenance +303。验收：catalog 逐叶子 diff **仅 303 个 `name` 叶子**（原值 100% 为占位，非占位覆盖 0，works/其它字段不变）；`git diff --stat -- '*.nfo'` = 303 files changed / 303 insertions(+) / 303 deletions(-)；复跑 dry-run **0**。分集 `name` 占位 5,313 → **5,010 集 / 451 部**（含中文数字占位合计 5,045 集）。
 - 单测：新增 `tests/test_backfill_episode_titles_bangumi.py` 20 项（占位判定含中文数字、中文/假名/谚文/超长、`name_cn` 优先、分集映射与重复集号、只补占位不改真实标题、重复集号整部跳过、catalog 超集跳过、子集 aired 锚点全等才放行、多 subject 歧义、apply 写 catalog/NFO/provenance 与幂等、NFO 缺标签插入与 XML 转义、已有真实 NFO 标题不动、缓存命中不发请求）；主仓 **798** 通过（skipped 2），`builtin_meta/automation` 118 通过。
 - 提交：`builtin_meta 484613159`（catalog + 303 个 NFO + provenance），主仓（工具/单测/本记录 + 子模块指针）。
+
+## 2026-12-24 第五十轮：TMDB backdrop 补 fanart 82 部（分季年份判定修正）+ 占位标题识别补中文数字
+
+- 开工核实：主仓 `1d33834`、`builtin_meta` `484613159`；主仓单测 798 通过（skipped 2），`builtin_meta/automation` 118 通过。`builtin_meta` 工作区有 15 分钟来源补齐进程写入的 `automation/video-source-state.json`、`provenance/episode_sources.json` 改动与未跟踪 `.sources.json`，本轮未触碰、未提交。
+- 缺口（本轮实测，catalog 1,927 部 / 25,753 集）：`fanart.jpg` 1,211 / 1,927（缺 716），其中 224 部带 tmdb；`backfill_fanart_tmdb` 旧口径 dry-run 0（`skipped_title` 190 / `skipped_nobackdrop` 34）。分集 `rating` 缺 12,795、`plot` 缺 8,401、`thumb` 缺 4,553、`aired` 缺 3,295、`name` 占位 5,045 集 / 451 部（含中文数字占位 35 集）；整部 `rating` 缺 173、`plot` 缺 37、`tmdb` 缺 576、`imdb` 缺 863、`cast` 缺 472。
+- 归因：`tools/backfill_fanart_tmdb.py` 旧口径把作品年份和 TMDB `first_air_date` 直接比。分季作品在 TMDB 只有一个总条目，`first_air_date` 是第一季年份（王者天下 第五季 2024 vs 2012、汉化日记 第四季 2024 vs 2019、武动乾坤 第三季 2022 vs 2019 等），整批被年份守卫拒掉并统计成「标题不一致」。
+- 代码：`fetch_card` 额外返回 `years`（首播/上映年 + 各季 `air_date` 年份去重排序）；新增 `card_year_matches()` 任一分季年份与作品年份差 ≤1 即通过，无 `years` 时回退 `year`；`collect` 年份不符单独计入 `skipped_year`（JSON/文本输出同步）；标题仍要求规范化全等/去季号全等，`title_matches` 签名与行为不变（`backfill_imdb_tmdb` 仍复用）。
+- 实测：dry-run **82 部**（`skipped_title` 102 / `skipped_year` 6 / `skipped_nobackdrop` 34 / errors 0）→ `--apply` 写 **82 张 `fanart.jpg`**（52,443,348 字节，0 失败），全部 JPEG 魔数校验通过（最小 102,232 B / 最大 1,876,694 B）；`provenance/tmdb_fanart.json` 382 → 464 条（+82）；复跑 dry-run 0。fanart 1,211 → **1,293 / 1,927（缺 716 → 634）**。
+- 顺手：`backfill_episode_titles_media_index.is_placeholder_name` 现在也认中文数字占位（「第一集」「第十一集」等）共 35 集 / 4 部（大理寺日志 第二季 12、绝代双骄 18、大理寺日志 第三季 4、婚后日常 1）；TMDB / Bangumi / media-index 三个标题工具 dry-run 仍 0（这 4 部 TMDB zh-CN 分集名本身就是「第一集」类占位，Bangumi/media-index 无候选），并改掉 3 处把「第一集」当真实标题的测试夹具。
+- 单测：新增 3 项（`fetch_card` 收集分季年份、`card_year_matches` 用分季年份、`collect` 接受分季条目并把年份不符归 `skipped_year`）+ 占位判定补中文数字用例；主仓 **801** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+- 提交：`builtin_meta`（82 张 fanart.jpg + `provenance/tmdb_fanart.json`），主仓（工具/单测/本记录 + 子模块指针）。

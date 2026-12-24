@@ -96,13 +96,13 @@ class TmdbEpisodeTitlesTest(unittest.TestCase):
             1: {"episodes": [
                 {"episode_number": 1, "air_date": "2021-01-10", "name": "旧季标题"}]},
             3: {"episodes": [
-                {"episode_number": 1, "air_date": "2026-07-04", "name": "第一集"},
-                {"episode_number": 2, "air_date": "2026-07-11", "name": "第二集"}]},
+                {"episode_number": 1, "air_date": "2026-07-04", "name": "启程"},
+                {"episode_number": 2, "air_date": "2026-07-11", "name": "归途"}]},
         }
         res = self._collect(meta, detail, seasons)
         self.assertEqual(res["count"], 2)
         self.assertEqual([it["tmdb_season"] for it in res["items"]], [3, 3])
-        self.assertEqual([it["name"] for it in res["items"]], ["第一集", "第二集"])
+        self.assertEqual([it["name"] for it in res["items"]], ["启程", "归途"])
         self.assertEqual([it["old"] for it in res["items"]], ["第1集", "第2集"])
         self.assertTrue(res["items"][0]["nfo"].endswith("Test - S01E01.nfo"))
 
@@ -132,8 +132,8 @@ class TmdbEpisodeTitlesTest(unittest.TestCase):
         detail = {"seasons": [
             {"season_number": 1, "air_date": "2026-07-03", "episode_count": 2}]}
         seasons = {1: {"episodes": [
-            {"episode_number": 1, "air_date": "2026-07-04", "name": "第一集"},
-            {"episode_number": 2, "air_date": "2026-07-11", "name": "第二集"}]}}
+            {"episode_number": 1, "air_date": "2026-07-04", "name": "启程"},
+            {"episode_number": 2, "air_date": "2026-07-11", "name": "归途"}]}}
         res = self._collect(meta, detail, seasons)
         self.assertEqual([it["episode"] for it in res["items"]], [1])
         rows = []
@@ -142,11 +142,11 @@ class TmdbEpisodeTitlesTest(unittest.TestCase):
         # 只改占位的那一集；已有真实标题不动
         cat2 = json.loads(gzip.decompress((meta / "catalog.json.gz").read_bytes()))
         eps = cat2["works"][0]["seasons"][0]["episodes"]
-        self.assertEqual([e["name"] for e in eps], ["第一集", "真实旧标题"])
+        self.assertEqual([e["name"] for e in eps], ["启程", "真实旧标题"])
         nfo1 = max((meta / REL / "Season 01").glob("*E01.nfo")).read_text(encoding="utf-8")
-        self.assertIn("<title>第一集</title>", nfo1)
+        self.assertIn("<title>启程</title>", nfo1)
         nfo2 = max((meta / REL / "Season 01").glob("*E02.nfo")).read_text(encoding="utf-8")
-        self.assertNotIn("第二集", nfo2)
+        self.assertNotIn("归途", nfo2)
         prov = meta / "provenance" / "tmdb_episode_titles.json"
         added = B.merge_provenance(prov, rows)
         self.assertEqual(added, 1)
@@ -155,7 +155,7 @@ class TmdbEpisodeTitlesTest(unittest.TestCase):
         obj = json.loads(prov.read_text(encoding="utf-8"))
         self.assertEqual(obj[0]["source"], "tmdb")
         self.assertEqual(obj[0]["old"], "第1集")
-        self.assertEqual(obj[0]["name"], "第一集")
+        self.assertEqual(obj[0]["name"], "启程")
         # 幂等：再次 apply 不应再写
         stats2 = B.apply_all(meta, res["items"], cat2, [])
         self.assertEqual(stats2["written"], 0)
@@ -178,7 +178,7 @@ class TmdbEpisodeTitlesTest(unittest.TestCase):
             gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
         items = [{"work": "测试作品", "work_path": REL, "tmdb": "900",
                   "tmdb_season": 1, "season": 1, "episode": 1,
-                  "name": "第一集", "old": "第1集", "nfo": str(nfo)}]
+                  "name": "启程", "old": "第1集", "nfo": str(nfo)}]
         stats = B.apply_all(meta, items, catalog, [])
         self.assertEqual(stats, {"written": 1, "nfo_written": 0})
         self.assertIn("已有的标题", nfo.read_text(encoding="utf-8"))
