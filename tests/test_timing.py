@@ -43,15 +43,17 @@ class TimingTest(unittest.TestCase):
             library.ensure(d+"/meta")
             self.assertTrue(started.wait(5))
             library.invalidate();finish.set()
-            for _ in range(100):
+            for _ in range(500):
                 if not library._SCAN["on"]:break
                 threading.Event().wait(.01)
+            self.assertFalse(library._SCAN["on"],"后台扫描未在 5s 内结束")
             self.assertIsNone(library._CACHE["data"])
             self.assertFalse(os.path.exists(d+"/library_cache.json"))
             library.ensure(d+"/meta")
-            for _ in range(100):
+            for _ in range(500):
                 if not library._SCAN["on"]:break
                 threading.Event().wait(.01)
+            self.assertFalse(library._SCAN["on"],"后台扫描未在 5s 内结束")
             self.assertEqual(library._CACHE["data"],[{"id":"old"}])
 
 class SchedulerLoopTest(unittest.TestCase):

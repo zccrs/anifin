@@ -669,3 +669,14 @@
 - 只读复核（本轮无新候选）：`backfill_bangumi_episodes.py --limit 30` 0 候选（align 302 / no_source 3,364）；`fix_suspicious_aired_tmdb.py` 扫描 34 部 0 候选；`backfill_cast_tmdb.py --limit 80` 0 候选；`sync_episode_nfo_plots.py` 待同步 0（年份可疑仍 1,193：early 1,135 / copy 12 / outlier 46）；`translate_untranslated.py` 无未翻译标记；`audit_duplicate_episodes.py` 0 组重复。TV 路径本轮全量 dry-run 0 候选（288 部，先 7 条 SSLEOF 重试后 apply 轮 0 错误）。
 - 单测：`tests/test_backfill_episode_plots_tmdb.py` +6 项（单集 Movie 回退写入 catalog/正确 NFO、多集作品拒绝回退、标题/年份守卫、中英文/空简介拒绝、movie 报错上报与 404 忽略、provenance 记 `tmdb_type`）；主仓 **911** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
 - 提交：`builtin_meta`（catalog + 22 NFO + provenance），主仓（工具/单测/本记录 + 子模块指针）。
+
+
+## 2026-12-25 第六十轮：TMDB 分集剧照补 1 集（铁旅！meet with 铁道少女 S01E12）+ 测试等待加固
+
+- 开工核实：主仓 `f8b99c5`（工作区仅并行任务改的 `content/nginx.conf`，本轮未触碰），`builtin_meta` `ca52b1c20`（工作区另有 15 分钟来源补齐进程写入的 `automation/video-source-state.json`、`provenance/episode_sources.json` 与未跟踪 `.sources.json`/`.catalog_hash`，本轮未触碰、未提交）；主仓全量单测首跑 911 项中 `test_timing.test_invalidation_during_scan_discards_old_result` 偶发失败一次（第二轮等待仅 1s 预算，机器有并行进程时后台线程未调度完即断言），其余全过；`builtin_meta/automation` **123** 通过。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json`（`--config` 传入，未打印未入库）。
+- 缺口复核（`tools/audit_meta_gaps.py`，本轮实测）：分集 `rating` 缺 12,795 集/985 部、`plot` 8,369/577、`thumb` 4,550/379、`aired` 3,295/277、`name_placeholder` 5,045/451；作品 `rating` 166、`plot` 33、`tmdb` 576、`imdb` 862、`cast` 472、`fanart` 634、`poster` 8。
+- 分集剧照复核（`backfill_episode_thumbs_tmdb.py` 全量 dry-run）：147 部扫描得 **1** 候选 —— 铁旅！meet with 铁道少女 S01E12（tmdb 302020 / TMDB S01 / `/vpWgTgrLZT2ZAFpQwjBCJEqUgND.jpg`），4 条 `SSLEOFError` 请求错误（修仙者大战超能力、火、你还是不懂群马～令和版～、GROTESQQQUE -怪诞-）；随后复跑 146 部 **0 候选 0 错误**，确认无遗漏候选。
+- 落地（先备份 `builtin_meta/../backfill-episode-thumbs-tmdb-backup-20261225-0607/` 的 `catalog.json.gz` + `provenance/tmdb_episode_thumbs.json`）：`--apply` 写入 `.../Season 01/铁旅！meet with 铁道少女 - S01E12-thumb.webp`（30,092 B，RIFF WEBP 1280×720）；catalog 逐叶子 diff **仅 1 处**（`/works/779/seasons/0/episodes/11/thumb` 空 → `Season 01/铁旅！meet with 铁道少女 - S01E12-thumb.webp`）；`provenance/tmdb_episode_thumbs.json` 381 → **382** 行；缺口 `thumb` 4,550 → **4,549 集 / 379 → 378 部**。
+- 分集标题只读复核（本轮无候选）：`backfill_episode_titles_tmdb.py` 158 部 0 候选 0 错误；`backfill_episode_titles_media_index.py --limit 2000` 占位 451 部/候选作品 164 部最终 0 采用（invalid 231 / no_candidate 153 / multi_season 15）；`backfill_episode_titles_bangumi.py --limit 60` 0 候选（align 141 / no_source 1316）。
+- 测试加固：`tests/test_timing.py` 两处等待 `_SCAN["on"]` 的循环 100 → 500 次（1s → 5s）并 `assertFalse(..., "后台扫描未在 5s 内结束")`，避免并行进程负载下假失败。主仓全量单测 **911** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 提交：`builtin_meta`（catalog + 1 张剧照 + provenance），主仓（test_timing 加固 + 本记录 + 子模块指针）。
