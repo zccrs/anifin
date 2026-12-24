@@ -332,7 +332,10 @@ function MobileStorageBrowser({mounts, target}: Any) {
     <Panel className="p-4">
       <div className="mb-2 flex items-center gap-2">
         {stack.length > 0 && <button type="button" className="rounded-xl border border-current/15 px-3 py-1.5 text-sm" onClick={goBack}>‹ 返回</button>}
-        <div className="min-w-0 flex-1 truncate text-[15px] font-semibold">{cur ? cur.name : '存储目录'}</div>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[15px] font-semibold">{cur ? cur.name : '存储目录'}</div>
+          {!!stack.length && <div className="mt-0.5 break-all text-[11px] leading-4 text-[color:var(--text-3)]">{stack.map((x: Any) => x.name).join(' / ')}</div>}
+        </div>
       </div>
       {!stack.length && (
         <div>
