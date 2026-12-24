@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第三十二轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第四十四轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,421 集 / 616 部（第三十一轮 TMDB 补 10 集）；分集剧照缺 4,554 集 / 382 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,439 / 1,927 部（缺 488，已核实 TMDB 116 部无 cast、Bangumi 147 部角色无配音演员）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，本轮 AniList 日文声优补 14 部；其余 tmdb/Bangumi 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
 - 视频来源覆盖：`.sources.json` 共 13,707 个（真实路径），由 15 分钟视频来源补齐进程持续推进（本轮未统计、未干预）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,915 集（`early` 1,821 + `copy` 12 + `outlier` 82）待核实，需先修 catalog 源数据，详见 `audit_episode_aired.md`
@@ -474,3 +474,15 @@
 - 结果：分集简介缺 8,421 → **8,401 集**（616 → **607 部**）；`sync_episode_nfo_plots.py` 待同步 0；复跑 `backfill_episode_plots_tmdb.py` dry-run **0 集**（扫描 288 部，错误 0）、`backfill_bangumi_episodes.py` dry-run **0 集**。
 - 单测：主仓 **708** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
 - 提交：`builtin_meta 08e18bbb4`（catalog + 20 个 NFO + 2 个 provenance 文件），主仓（工具/单测/本记录 + 子模块指针）。
+
+## 2026-12-24 第四十四轮：AniList 日文声优补 cast 14 部 + bangumi-tmdb 补 1 集剧照
+
+- 开工核实：主仓 `6a31f56`、`builtin_meta` `3d4b45f70`；主仓单测 710 项通过（skipped 2），`builtin_meta/automation` 118 项通过。并行进程（15 分钟 `refill_video_sources.py`）仍在写 `.sources.json` / `automation/video-source-state.json` / `provenance/episode_sources.json`（本轮期间 `.sources.json` 13,879→14,147 个），本轮未触碰、未提交。
+- 缺口与来源核实（本轮实测）：cast 缺 486 部，其中 114 部有 tmdb（`backfill_cast_tmdb` dry-run 0）、147 部绑 Bangumi（角色无配音演员）、**102 部经 media-index `id-map.json` 唯一映射到 AniList**（tmdb 相等或 bangumi subject + `bangumi_confidence` STRONG）。
+- 新增 `tools/backfill_cast_anilist.py`（默认 dry-run；`--apply` / `--limit` / `--media-index`）：按 id-map 映射到 AniList，GraphQL `Page(perPage:25){media(id_in:$ids){characters{s edges{node name voiceActors(language:JAPANESE)}}}}` 批量取日文声优；只补没有 `cast.json` 的动漫；演员字段同 Bangumi 结构（`source=anilist`、`subject_id=anilist id`、`actors[{name,role,image}]`，最多 30 位，名字取 native 优先）；头像下载 `cast/<staff_id>-anilist.webp`（最长边 ≤240 WebP），跳过 AniList `default.jpg` 占位；`provenance/anilist_cast.json` 按 path 去重。
+- 实测 `--apply`：102 candidate 里 AniList 有日文声优 **14 部** → 写 14 个 `cast.json` / **85 位演员**（82 条带图；落盘 73 张 `*-anilist.webp`，同一声优跨作品共用；2 条 AniList `default.jpg` 占位、1 条无图按空处理）。回读：`provenance/anilist_cast.json` 14 条，85 条 image 引用文件全部存在（RIFF WebP 校验）。cast 覆盖 1,441 → **1,455 / 1,927**（缺 486 → 472）。注：首次用系统 python3 跑（无 Pillow）头像转码全败，已删 14 个 cast.json 重跑，改用 `/tmp/anifin-work` venv（Pillow 13.0.0）。
+- 剧照：`backfill_episode_thumbs_bangumi.py` dry-run 本轮 1 集候选（迪士尼 扭曲仙境 EPISODE of SAVANACLAW S01E01）→ `--apply` 写 1 张 thumb（65,674 B）+ catalog 1 条 `thumb` + `provenance/tmdb_episode_thumbs.json` +1；catalog 逐叶子 diff 仅 1 处 `thumb`。分集剧照缺 4,554 → 4,553。
+- 复跑 dry-run 全 0：`backfill_aired_tmdb` 0（扫描 27 部）、`backfill_aired_media_index` 0、`backfill_episode_thumbs_tmdb` 0（扫描 148 部）、`backfill_fanart_tmdb` 0 部、`backfill_cast_tmdb` 0 部（缺 cast 有 tmdb 114 部）、`backfill_fanart_subject` 0 部、`backfill_rating_bangumi` 0 候选、`backfill_bangumi_episodes` 0、`backfill_episode_thumbs` 0（本地库）。
+- 单测：新增 `tests/test_backfill_cast_anilist.py` 12 项（id-map 置信度门槛与歧义、native 名优先、`default.jpg` 占位跳过、去重与 30 上限、批查询与 GraphQL 报错、collect tmdb/bangumi 双入口、plan、apply 幂等、头像失败清空、provenance 合并）；主仓 **722** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+- 缺口更新：cast 1,455 / 1,927（缺 472）；分集剧照缺 4,553 集 / 381 部；分集简介缺 8,401 集 / 607 部；分集 aired 缺 3,295 集 / 277 部；fanart 1,211 / 1,927（缺 716）；no tmdb 577。
+- 提交：`builtin_meta b95fb5d46`（14 cast.json + 73 anilist webp + 1 thumb + catalog + provenance 两文件 + NOTICE/REUSE），主仓（工具/单测/本记录 + 子模块指针）。
