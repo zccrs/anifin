@@ -625,6 +625,7 @@ export default function App() {
     return () => { document.body.style.overflow = b; document.documentElement.style.overflow = h }
   }, [chOpen])
   const [chSel, setChSel] = useState<string[]>([])
+  const [chGroup, setChGroup] = useState<string>('')
   const [channelOptions, setChannelOptions] = useState<Any[]>([])
   const [channelLoading, setChannelLoading] = useState(false)
   const [channelError, setChannelError] = useState('')
@@ -1039,6 +1040,7 @@ export default function App() {
       setChannelOptions(options)
       const preferred = options.find((x) => x.available && x.recommended) || options.find((x) => x.available)
       setChSel(preferred ? [preferred.id] : [])
+      setChGroup((preferred && preferred.groups && preferred.groups[0] && preferred.groups[0].name) || '')
     }
     setChannelLoading(false)
   }
@@ -1052,6 +1054,9 @@ export default function App() {
     if (!r0 || !r0.ok) {
       showBanner('追番失败：' + ((r0 && r0.error) || '请求失败'))
       return
+    }
+    if (chGroup && chSel[0]) {
+      try { await post('/api/follow/source_pref', { id: chTarget.id, season: 1, source: chSel[0], group: chGroup }) } catch (e) {}
     }
     setChOpen(false)
     await loadFollow()
@@ -2576,7 +2581,12 @@ export default function App() {
               const shortName = (n: Any) => String(n || '').replace(/（[^）]*）\s*$/, '')
               return <>
                 <select aria-label="搜索推荐渠道" className="gbtn h-10 w-full rounded-xl px-3 text-sm font-semibold outline-none"
-                  value={active ? active.id : ''} onChange={(e: Any) => setChSel([e.target.value])}>
+                  value={active ? active.id : ''} onChange={(e: Any) => {
+                    const v = e.target.value
+                    setChSel([v])
+                    const ch = channelOptions.find((x: Any) => x.id === v)
+                    setChGroup((ch && ch.groups && ch.groups[0] && ch.groups[0].name) || '')
+                  }}>
                   {channelOptions.map((c: Any) => <option key={c.id} value={c.id} disabled={!c.available}>{shortName(c.name)}{c.recommended ? '（推荐）' : ''}{!c.available ? '（不可用）' : ''}</option>)}
                 </select>
                 {active && (
@@ -2585,10 +2595,13 @@ export default function App() {
                       {active.note || ''}
                       {active.recommended ? <span className="ml-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">推荐</span> : null}
                     </div>
-                    {(active.groups || []).length > 0 ? (active.groups || []).map((g: Any) => (
-                      <div key={g.name} className="flex items-center gap-1.5 rounded-xl border border-current/15 bg-current/[0.04] px-2.5 py-2 text-left text-xs">
+                    {(active.groups || []).length > 0 ? (active.groups || []).map((g: Any, gi: number) => {
+                      const gsel = chGroup === g.name
+                      return <button key={g.name} type="button" onClick={() => { setChSel([active.id]); setChGroup(g.name) }}
+                        className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors ' + (gsel ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-current/15 bg-current/[0.04]')}>
                         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                           <span className="min-w-0 truncate font-medium" title={g.name}>{g.name || '未命名字幕组'}</span>
+                          {gi === 0 && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">推荐</span>}
                           {g.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.res}</span>}
                           {!!g.bit && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.bit}bit</span>}
                           {g.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
@@ -2596,8 +2609,8 @@ export default function App() {
                         </span>
                         <span className="shrink-0 text-[10px] text-[color:var(--text-3)]">{g.count} 个</span>
                         <span className="shrink-0 rounded-full bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--accent)]">选源分 {g.score}</span>
-                      </div>
-                    )) : (
+                      </button>
+                    }) : (
                       <div className="rounded-xl border border-current/10 px-3 py-2 text-xs text-[color:var(--text-3)]">该平台暂无字幕组分集记录</div>
                     )}
                   </div>
