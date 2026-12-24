@@ -1716,7 +1716,7 @@ export default function App() {
               <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.45) 58%, rgba(0,0,0,.88) 100%)' }} />
               <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
                 {canSwitchDetailSeason ? (
-                  <select aria-label="季度切换" className="max-w-full border-0 bg-transparent text-center text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white outline-none [text-shadow:0_2px_12px_rgba(0,0,0,.55)]" value={'c:' + cur.id + ':' + (detailSn || 1)} onChange={(e: Any) => { const parts = String(e.target.value || '').split(':'); if (parts[0] === 'w') { openDetail(parts[1]); return } setDetailSeason(Number(parts[2] || 1)); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {} }}>
+                  <select aria-label="季度切换" className="max-w-full border-0 bg-transparent text-center text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] !text-white outline-none [text-shadow:0_2px_12px_rgba(0,0,0,.55)] [&>option]:!text-black [&>option]:!bg-white" value={'c:' + cur.id + ':' + (detailSn || 1)} onChange={(e: Any) => { const parts = String(e.target.value || '').split(':'); if (parts[0] === 'w') { openDetail(parts[1]); return } setDetailSeason(Number(parts[2] || 1)); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {} }}>
                     {curSeasonList.map((s: Any) => (<option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>{displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季'))}</option>))}
                     {detailSibs.map((x: Any) => (<option key={'w:' + x.id} value={'w:' + x.id}>{displayTitle(x.title)}</option>))}
                   </select>
@@ -1952,7 +1952,7 @@ export default function App() {
                           className="group/ep rounded-xl bg-current/[0.04]" placement="bottom"
                           onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'episode', season: s.season, episode: e.ep, label: '第' + s.season + '季第' + e.ep + '集' }, communityMode: 'issue' })}>
                         <div className="overflow-hidden rounded-xl">
-                          <div className="flex w-full items-start gap-3 p-2 pr-12 text-left">
+                          <div className="flex w-full items-start gap-3 p-2 pr-6 text-left">
                             <button type="button" className="flex w-[112px] shrink-0 flex-col gap-1 text-left"
                               aria-label={'查看第' + e.ep + '集视频信息'} title={epVideos.length ? '点击查看本集视频信息' : '暂无视频信息'}
                               onClick={(ev: Any) => { ev.stopPropagation(); setVideoPopup({ season: s.season, ep: e.ep, videos: epVideos }) }}>
