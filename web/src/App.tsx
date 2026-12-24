@@ -1390,6 +1390,23 @@ export default function App() {
         if (tsn && curSeasonList.some((ss: Any) => Number(ss.season) === tsn)) return false
         return true
       })
+      .sort((a: Any, b: Any) => {
+        const key = (t: Any) => {
+          const s0 = String(t || '')
+          const m = s0.match(/第\s*([0-9一二三四五六七八九十]+)\s*[季期]/)
+          const cn = {一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10}
+          const sn = m ? (m[1].match(/^\d+$/) ? Number(m[1]) : (cn[m[1]] || 0)) : 0
+          const pm = s0.match(/第\s*(\d+)\s*部分|Part\s*(\d+)/i)
+          const part = pm ? Number(pm[1] || pm[2] || 1) : 1
+          const yr = Number((s0.match(/(20\d{2})/) || [])[1] || 0)
+          return [sn || 9999, part, yr, s0]
+        }
+        const ka = key(a.title), kb = key(b.title)
+        for (let i = 0; i < 4; i++) {
+          if (ka[i] !== kb[i]) return (ka[i] as any) > (kb[i] as any) ? 1 : -1
+        }
+        return 0
+      })
     : []
   const canSwitchDetailSeason = !!(cur && (curSeasonList.length > 1 || detailSibs.length > 0))
   const detailSeasonOptions: Any[] = cur ? [
