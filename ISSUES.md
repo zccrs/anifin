@@ -396,3 +396,14 @@
 - 仍未纠正的剩余可疑：有 tmdb 但候选季不唯一/标题不符/TMDB 404 的 54 部（如 `cands_0` 24、`title_mismatch` 23、`404` 5、`other_conflict` 1、`nonmonotonic` 1），以及没有 tmdb id 的 74 部作品。
 - 单测：新增 `tests/test_fix_suspicious_aired_tmdb.py` 8 项（可疑集识别、严格校验 4 类拒绝、collect+apply 写 catalog/NFO/provenance 且幂等、备份落在根目录外、restore、并发改动跳过、非可疑/标题不符不产出）；主仓 **682** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
 - 提交：`builtin_meta` `bafccc0eb`（catalog + 471 个分集 NFO + `provenance/suspicious_aired_fixes.json`）；主仓本轮工具/单测/本记录随本轮 commit。
+
+## 2026-12-24 第三十五轮：TMDB 别名（alternative_titles）纠正可疑分集播出日期（14 部 / 244 集）
+
+- 开工核实：主仓 `6cda409`（工作区另有并行任务未提交的 `app/*.py`、`tests/*`、未跟踪 `tools/repair_cloud_layout.py` 等，本轮未触碰、未提交）、`builtin_meta` `bafccc0eb`（并行 15 分钟来源进程的 `automation/video-source-state.json`、`translation_cache.json` 修改态未提交、未改动）；开工时主仓 682 测试通过（skipped 2），`builtin_meta/automation` 118 通过。
+- 缺口：上一轮后仍剩 54 部带 `tmdb` 的可疑 `aired` 作品被拒，其中 **23 部**因 `title_mismatch` 整部跳过——实测是 TMDB 主标题用了译名/标点变体（如「公主大人“拷问”的时间到了」↔「公主殿下，“拷问”的时间到了」），而 `/tv/{id}/alternative_titles` 中存在与作品标题规范化后完全一致的别名。
+- 代码：`tools/fix_suspicious_aired_tmdb.py` 新增 `fetch_alternative_titles()` 与 `alt_title_matches()`（只用规范化**全等/包含**，不含模糊相似，避免「闇芝居 十期」误配「闇芝居 十三期」）；`collect()` 在主标题不匹配时用别名复核，别名接口失败/404 只记错误不通过；季校验（集数、年份、逐集日期、非可疑集一致）口径不变。新增 4 项单测（别名命中/别名不命中与报错/主标题命中不请求别名/严格规范化）。
+- 实测：dry-run 候选 **244 集 / 14 部**（扫描 54 部，5 部 TMDB 404、35 部仍无可用季/证据）；`--apply` 写入 catalog 244 条、NFO 244 个、provenance +244，备份目录 `fix-suspicious-aired-backup-20261224-105903`；复跑 dry-run **0 集**。按 `classify_aired` 复核：可疑集 **1,494 → 1,250**（`early` 1,387 → 1,143，`outlier` 95、`copy` 12 不变）；抽查 207 个 NFO XML 解析与 `<aired>` 一致（0 坏）。
+- 受影响 14 部：妖神记 第八季 52、雄兵连3 雷霆万钧 27、小书痴的下克上 领主的养女 24、眷思量之风烟迭起 15、青春猪头少年不会梦到圣诞服女郎 13、最遊記RELOAD -ZEROIN 13、黑执事 -绿之魔女篇- 13、卡片战斗先导者 Divinez Deluxe篇 13、我家大师兄有点靠谱 13、弦音 -连结的一射- 13、百妖谱·司府篇 12、增田幸助剧场 搞笑漫画日和GO 12、辉夜大小姐想让我告白-超级浪漫- 12、战国千年 12。
+- 剩余可疑 aired 1,250 集 / 111 部：有 tmdb 但 TMDB 404（5 部）或候选季不唯一/集数年份不符需继续找证据；无 tmdb 的 71 部。
+- 单测：主仓 **686** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+- 提交：`builtin_meta`（catalog + 244 NFO + provenance），主仓（工具/单测/本记录 + 子模块指针）。

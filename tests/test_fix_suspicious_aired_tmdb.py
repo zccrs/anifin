@@ -159,6 +159,67 @@ class SuspiciousAiredFixTest(unittest.TestCase):
                          workers=1)
         self.assertEqual(res2["count"], 0)
 
+    def test_alt_title_matches_allows_title_mismatch(self):
+        meta, _ = self._build(self._episodes_old_2019())
+        detail = {"name": "完全不同的作品", "seasons": [
+            {"season_number": 1, "episode_count": 2, "air_date": "2024-01-01"}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2024-07-04"},
+            {"episode_number": 2, "air_date": "2024-07-11"},
+        ]}}
+        res = F.collect(meta, "k", detail_fn=lambda tid: detail,
+                        season_fn=lambda tid, sn: seasons[sn],
+                        alt_fn=lambda tid: ["无关别名", "测试作品"],
+                        workers=1)
+        self.assertEqual(res["count"], 2)
+        self.assertEqual([it["aired"] for it in res["items"]],
+                         ["2024-07-04", "2024-07-11"])
+
+    def test_alt_title_requires_matching_alt(self):
+        meta, _ = self._build(self._episodes_old_2019())
+        detail = {"name": "完全不同的作品", "seasons": [
+            {"season_number": 1, "episode_count": 2, "air_date": "2024-01-01"}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2024-07-04"},
+            {"episode_number": 2, "air_date": "2024-07-11"},
+        ]}}
+        res = F.collect(meta, "k", detail_fn=lambda tid: detail,
+                        season_fn=lambda tid, sn: seasons[sn],
+                        alt_fn=lambda tid: ["完全无关的别名"],
+                        workers=1)
+        self.assertEqual(res["count"], 0)
+        # 别名接口报错不当作通过
+        def _boom(tid):
+            raise RuntimeError("TMDB HTTP 500")
+        res2 = F.collect(meta, "k", detail_fn=lambda tid: detail,
+                         season_fn=lambda tid, sn: seasons[sn],
+                         alt_fn=_boom, workers=1)
+        self.assertEqual(res2["count"], 0)
+        self.assertEqual(len(res2["errors"]), 1)
+
+    def test_alt_title_not_fetched_when_main_title_matches(self):
+        meta, _ = self._build(self._episodes_old_2019())
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2024-07-04"},
+            {"episode_number": 2, "air_date": "2024-07-11"},
+        ]}}
+        called = []
+
+        def _alt(tid):
+            called.append(tid)
+            return []
+
+        res = F.collect(meta, "k", detail_fn=lambda tid: self._detail(),
+                        season_fn=lambda tid, sn: seasons[sn],
+                        alt_fn=_alt, workers=1)
+        self.assertEqual(res["count"], 2)
+        self.assertEqual(called, [])
+
+    def test_alt_title_matches_normalized(self):
+        self.assertTrue(F.alt_title_matches("百妖谱·司府篇", ["百妖谱 司府篇"]))
+        self.assertTrue(F.alt_title_matches("妖神记 第八季", ["妖神记"]))
+        self.assertFalse(F.alt_title_matches("闇芝居 十期", ["闇芝居 十三期"]))
+
 
 if __name__ == "__main__":
     unittest.main()

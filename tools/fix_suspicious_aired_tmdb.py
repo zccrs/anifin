@@ -10,7 +10,8 @@ NFO 的 ``<aired>`` 因可疑被跳过写入，而 catalog 里的日期本身仍
 
 本脚本只用 TMDB 官方分集日期纠正**被判定为可疑**的那些集，口径极严（任一不满足
 即整季跳过）：
-1. 作品有 ``tmdb`` id，TMDB 条目名称通过 ``title_matches`` 校验；
+1. 作品有 ``tmdb`` id，TMDB 条目名称通过 ``title_matches`` 校验（主标题未命中时
+   再用 TMDB ``alternative_titles`` 的地区/译名别名做同样规范化校验）；
 2. 该季存在可疑 aired（复用 ``sync_episode_nfo_plots.classify_aired`` 的
    ``early`` / ``copy`` / ``outlier`` 判定）；
 3. TMDB 候选季唯一（集数完全相等、首播年份等于作品年份，规则同
@@ -57,11 +58,43 @@ from backfill_episode_thumbs import load_catalog, save_catalog  # noqa: E402
 DEFAULT_ROOT = HERE.parent / "builtin_meta"
 PROVENANCE = "provenance/suspicious_aired_fixes.json"
 AIRED_TAG_RE = re.compile(r"<aired\s*/>|<aired>(.*?)</aired>", re.S)
+ALT_TITLES_URL = "https://api.themoviedb.org/3/tv/%s/alternative_titles?api_key=%s"
 
 
 def work_year_int(work) -> int:
     yr = str((work or {}).get("year") or "").strip()
     return int(yr[:4]) if yr[:4].isdigit() else 0
+
+
+def fetch_alternative_titles(tmdb_id, key, get_json=None) -> list:
+    """TMDB alternative_titles（含中文/港台/地区别名）标题列表。"""
+    import urllib.parse
+    if get_json is None:
+        get_json = B._get_json
+    data = get_json(ALT_TITLES_URL % (
+        urllib.parse.quote(str(tmdb_id), safe=""), key))
+    out = []
+    for row in (data or {}).get("results") or []:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or "").strip()
+        if title:
+            out.append(title)
+    return out
+
+
+def alt_title_matches(title, alt_titles) -> bool:
+    """作品标题是否与 TMDB 别名规范化后相等/包含（不含模糊相似，避免串季）。"""
+    mine = B._title_forms(title)
+    for name in alt_titles or []:
+        theirs = B._title_forms(name)
+        for a in mine:
+            for b in theirs:
+                if a == b:
+                    return True
+                if len(a) >= 4 and len(b) >= 4 and (a in b or b in a):
+                    return True
+    return False
 
 
 def suspicious_eps(work, season, franchise_entries=None) -> set:
@@ -114,12 +147,13 @@ def season_fix_ok(work, season, tmdb_dates, sus) -> str | None:
 
 
 def collect(root, key, catalog=None, limit=0, workers=4,
-            detail_fn=None, season_fn=None):
+            detail_fn=None, season_fn=None, alt_fn=None):
     """扫描 catalog，返回可用 TMDB 纠正可疑 aired 的条目（不写盘）。"""
     root = Path(root)
     catalog = catalog if catalog is not None else load_catalog(root)
     detail_fn = detail_fn or (lambda tid: B.fetch_detail(tid, key))
     season_fn = season_fn or (lambda tid, sn: B.fetch_season(tid, sn, key))
+    alt_fn = alt_fn or (lambda tid: fetch_alternative_titles(tid, key))
     franchise = SY.build_franchise_index(catalog)
 
     works = []
@@ -150,7 +184,17 @@ def collect(root, key, catalog=None, limit=0, workers=4,
         except RuntimeError as exc:
             return None, [{"work": work.get("title"), "error": str(exc)[:120]}]
         if not B.title_matches(work.get("title"), detail):
-            return None, []
+            # TMDB 主标题未命中时，用 alternative_titles（地区/译名别名）复核；
+            # 后续季校验（集数/年份/逐集日期）仍按原口径严格执行。
+            try:
+                alt_titles = alt_fn(tmdb)
+            except RuntimeError as exc:
+                if "404" in str(exc):
+                    return None, []
+                return None, [{"work": work.get("title"),
+                               "error": "alternative_titles: " + str(exc)[:100]}]
+            if not alt_title_matches(work.get("title"), alt_titles):
+                return None, []
         items, errors = [], []
         for sn, season, sus in seasons:
             eps = B.catalog_season_episodes(season)
