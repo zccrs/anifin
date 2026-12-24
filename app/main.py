@@ -1539,7 +1539,17 @@ class H(BaseHTTPRequestHandler):
                         ranked = [dict(x) for x in cached[1]]
                     else:
                         import engine as _E
+                        import download_sources as _DS
                         from concurrent.futures import ThreadPoolExecutor
+                        try:
+                            _meta_sources = _DS.sources_for_work(wid, meta_dir=(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
+                                                                 rel_path=work.get("path"))
+                        except Exception:
+                            _meta_sources = []
+                        _meta_by_source = {}
+                        for _ms in _meta_sources or []:
+                            if isinstance(_ms, dict) and _ms.get("source"):
+                                _meta_by_source.setdefault(str(_ms.get("source")), []).append(_ms)
                         def _score_channel(c):
                             cid = c["id"]
                             c["score"] = None
@@ -1573,6 +1583,19 @@ class H(BaseHTTPRequestHandler):
                                 except Exception:
                                     items = []
                             else:
+                                _saved = _meta_by_source.get(cid) or []
+                                if _saved:
+                                    _best = max(_saved, key=lambda x: (int(x.get("score") or 0), len(str(x.get("release_title") or ""))))
+                                    c["score"] = int(_best.get("score") or 0)
+                                    c["best_title"] = str(_best.get("release_title") or _best.get("title") or "")
+                                    c["note"] = "元数据已有 %d 条来源 · 最高分 %d · %s" % (
+                                        len(_saved), c["score"], c["best_title"])
+                                    c["from_metadata"] = True
+                                    return
+                                if _meta_sources:
+                                    c["score"] = -1
+                                    c["note"] = "元数据未记录该渠道来源"
+                                    return
                                 items = []
                                 queries = [title]
                                 stripped = re.sub(r"[～〜~][^～〜~]*[～〜~]", " ", title).strip()
@@ -1584,7 +1607,8 @@ class H(BaseHTTPRequestHandler):
                                 for q in queries[:2]:
                                     try:
                                         items = _E.search_site(cfg, cid, q, log=lambda *a: None,
-                                                               timeout=3, retries=1)
+                                                               timeout=timing.seconds("search_seconds"),
+                                                               retries=3)
                                     except Exception:
                                         items = []
                                     if any(_E.parse_ep(it.get("title") or "") for it in (items or [])):
@@ -1605,7 +1629,7 @@ class H(BaseHTTPRequestHandler):
                         from concurrent.futures import ThreadPoolExecutor, wait
                         pool = ThreadPoolExecutor(max_workers=min(6, max(1, len(chans))))
                         fut_map = {pool.submit(_score_channel, c): c for c in chans}
-                        done, _pending = wait(fut_map, timeout=8)
+                        done, _pending = wait(fut_map, timeout=timing.seconds("search_seconds") * 3 + 10)
                         for f in done:
                             try:
                                 f.result()

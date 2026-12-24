@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # 默认值、最小值、最大值。长轮询需要覆盖服务端等待时间。
 LIMITS = {
-    "network_seconds": (30, 1, 600),
+    "network_seconds": (10, 1, 600),
     "search_seconds": (25, 1, 600),
     "cloud_seconds": (40, 1, 900),
     "stream_seconds": (600, 10, 86400),
