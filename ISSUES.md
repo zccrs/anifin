@@ -597,3 +597,17 @@
 - 实测：`refresh_existing_sources.py --root .. --limit 4 --workers 4`（dry-run）输出 `dead_sites=acg_rip`，确认第 3 部之后不再等该站超时；本轮未写任何元数据。
 - 本轮缺口复核（catalog 1,927 部 / 25,753 集）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,398 集 / 606 部、`thumb` 缺 4,551 集 / 380 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,050 集 / 451 部；整部 `rating` 缺 166、`plot` 缺 33、`tmdb` 缺 576、`imdb` 缺 863、`cast` 缺 472、`fanart` 缺 634。只读复核未发现新可用来源：AniList 评分对 166 部缺评分作品仅 2 部有分（百炼飞升录二季 58、兵主奇魂 下 55，量太少不做）；media-index `schedule/*.json` 对 3,295 集缺 `aired` **0 命中**；`episodes.json` 对缺 `plot`/`rating`/`thumb` 仅零星命中（plot 31 / rating 46 / thumb 144 集）；缺 `thumb`/`plot` 的 4,551/8,398 集中大量作品无 AniList/TMDB 映射。分集 NFO→catalog 反向核对：仅 9 集（9 部剧场版）NFO 有 `<plot>` 而 catalog 为空（作品级 plot 已有同文，未改）。
 - 这些 NFO/字段反向校验另确认：catalog 引用的 21,202 个 `thumb` 文件 0 缺失；25,744 个配音演员头像（`cast/<id>.webp`）0 缺失；8 部无 poster 的作品均为 2026/2027 未播（其中 4 部有 tmdb）。
+
+
+## 2026-12-25 第五十五轮：TMDB JSON 拉取共享层（HTTPException 不再击穿整批扫描）
+
+- 开工核实：主仓 `6b832af`（工作区仅并行任务改的 `content/nginx.conf` 与子模块指针），`builtin_meta` `78a1cc988`（工作区有 15 分钟来源补齐进程写入的 `.sources.json` / `automation/video-source-state.json` / `provenance/episode_sources.json` 与未跟踪 `.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **857** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 问题（本轮实测复现）：跑 `tools/backfill_tmdb_from_search.py` 全量 dry-run 中途整批崩溃 —— `http.client.IncompleteRead: IncompleteRead(0 bytes read)`（`api.themoviedb.org` 分块响应偶发截断）。根因：各工具自带的 `_get_json` 只捕 `URLError` / `TimeoutError` / `OSError`，而 `IncompleteRead` / `BadStatusLine` / `RemoteDisconnected` 属 `http.client.HTTPException`（不是 `OSError`）→ 原样抛出 `ThreadPoolExecutor.map`，一部作品的网络抖动报废整轮 576 部扫描。
+- 改动：
+  - 新增 `tools/tmdb_http.py`：`get_json(url, timeout=20, attempts=3, delay=1.0, ua=..., opener=None, sleep=None)` —— `HTTPError` 立即 `RuntimeError("TMDB HTTP <code>")`（不重试，调用方按 "404" 回退 movie 的逻辑不变）；`URLError`/`TimeoutError`/`OSError`/`http.client.HTTPException` 重试 3 次（1s / 2s 退避）后归一成 `RuntimeError("TMDB request failed: <异常类名>")`；UA 可传，不打印 URL 与 key。
+  - 6 个 TMDB 工具的 `_get_json` 改为委托 `tmdb_http.get_json(..., ua=UA)`：`backfill_cast_tmdb`、`backfill_episode_thumbs_tmdb`（保留 timeout=25）、`backfill_fanart_tmdb`、`backfill_tmdb_from_bangumi`、`backfill_tmdb_from_media_index`、`backfill_tmdb_from_search`。
+  - `backfill_tmdb_from_search.scan`：作品级 `try` 从 `except RuntimeError` 放宽到 `except Exception` 并用 `_label()` 记录 `<类名>: <消息>`，单部作品的意外异常只进 `errors` 不中断整批。
+- 单测：新增 `tests/test_tmdb_http.py` 9 项（成功不重试且超时/UA 透传、IncompleteRead 重试后成功、3 次耗尽报 `TMDB request failed: IncompleteRead`、HTTP 404 不重试、URLError 两次退避 1s/2s、BadStatusLine 重试、attempts=1 不重试、自定义 UA、模块 `_get_json` 委托并带自身 UA）+ `tests/test_backfill_tmdb_from_search.py` 2 项（search 抛 IncompleteRead 时整批仍完成且错误含类名；detail 抛 RemoteDisconnected 同样只记错误）；主仓 **868** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 真实验证（全量 dry-run，576 部缺 tmdb 的作品）：`目标 576 部，接受 0，拒绝 576，请求错误 43`（no_match 254 / title_mismatch 176 / season_none 116 / year_or_episodes_missing 22 / season_ambiguous 6 / ambiguous 1 / year_mismatch 1）—— 43 条网络错误全部进 `errors`，整批正常跑完（旧代码即在该处崩掉）。结论：TMDB 搜索通道当前对这 576 部无可用新映射（0 接受）。
+- 本轮缺口复核（catalog 1,927 部 / 25,753 集，脚本实算）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,398 集 / 606 部、`thumb` 缺 4,551 集 / 380 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,045 集 / 451 部；整部 `rating` 缺 166、`plot` 缺 33、`tmdb` 缺 576、`imdb` 缺 863、`cast` 缺 472（1,455/1,927）、`fanart` 缺 634（1,293/1,927）、`poster` 缺 8（1,919/1,927，均为 2026/2027 未播）。
+- 提交：主仓 `56535d2`（工具 / 单测 / 本记录）。
