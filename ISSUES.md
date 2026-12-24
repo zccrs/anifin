@@ -355,3 +355,12 @@
 - 提交：`builtin_meta` `a579284ef`（catalog + 10 NFO + provenance，已推送）。因该提交在 meta-20261224 构建后产生，重新触发 docker.yml 发布 `meta-20261224b`，`build_lpk.py` 默认 `META_IMAGE` 更新为该 tag，主仓同步子模块指针。
 - UI 修复：首页轮播与详情页此前都只靠 `object-cover` + 容器高度增长产生“放大”，方形海报会触发缩放而竖版 2:3 海报只露出更多纵向内容，观感不一致。现两处统一改为显式 `translate(-50%,-50%) scale(1 + pagePull / 基础高度)` 的媒体层（以中心四周等比放大），首页/详情页方形与竖版海报实测拉拽放大倍率一致（0.975→1.279、0.848→1.112，+31%），且缩放后媒体层与容器等高无露底。
 - UI 修复（季度下拉命名统一）：详情页季度切换原来混用两种名字来源——同一作品内部分季用后端 `library.season_title()` 生成的「作品名 第N季」，独立兄弟作品（如 `胆大党` / `胆大党 第二季`）直接用作品原始标题，导致第一季显示裸标题、第二季带「第二季」。现前端统一走 `seasonLabel()`：裸标题按第 1 季补「第一季」，`第2季/Season 2` 归一为中文「第N季」，两季以上合并/兄弟作品都显示「作品名 第N季」。
+
+## 2026-12-24 第三十二轮：无职转生视频来源根因修复 + 季度下拉命名统一（补记）
+
+- 现象：用户反馈 24h 前就报过的「无职转生没有视频来源」仍未解决。排查：catalog 里 `无职转生 第二季 ～到了异世界就拿出真本事～`（c7b03755ca45，2023，13 集）0 个 `.sources.json`；state 显示 2026-12-23 01:37 扫描过，missing 全 13 集，`retry_after=2026-12-30 01:37`（默认 168h 重试）。
+- 根因：`automation/video_sources.py` 的 `collect_work()` 别名循环里 `usable` 只比较集号、不看解析出的季号。mikan 先搜到 `Mushoku Tensei II` 的第三季 S03E13（同集号、不同季），误判为可用而提前退出别名循环，没再尝试后续中文别名 `无职转生 第二季`（mikan 该词有 1–24 集完整单集源），最终候选全被季号过滤 → 0 条。同类问题让 `第2部分` 12 个 sidecar 被写成第三季 1–12 集（误配）。
+- 修复：抽出 `resolve_season(work, title, seasons)`（含季号映射、跨季拒绝、无季号旧片拒绝），`usable` 与候选筛选共用；新增回归测试 `test_wrong_season_hit_does_not_stop_alias_search`（automation 12 项通过）。
+- 数据：补齐无职转生第二季 13 集 `.sources.json`（mikan/dmhy 候选，13/13，每集 3–4 个来源）；备份后重写第2部分 12 个 sidecar 为正确的第二季 13–24 集来源（内部 E01–E12 对应总集 13–24）；`provenance/episode_sources.json` 同步更新。旧误配文件备份在 scratch `anifin_wuzhuan_part2_backup`。
+- 提交：`builtin_meta` `270100bec`（代码+测试+数据+provenance，已推送）。因 UI 季度下拉修复（`9186a68`）与来源修复均在 meta-20261224b 之后，重新触发 docker.yml 发布 `meta-20261224c`，`build_lpk.py` 默认镜像切到该 tag。
+- 另：详情季度下拉名字来源不一致原因——同作品多季用后端 `season_title()` 生成「作品名 第N季」，独立兄弟作品用原始 title（第一季常是裸标题、第二季才带季号）；已在前端统一 `seasonLabel()` 归一为「作品名 第N季」，`第2季/Season 2` 转中文、裸标题补「第一季」，已提交 `9186a68`。
