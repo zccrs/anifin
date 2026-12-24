@@ -2625,7 +2625,13 @@ export default function App() {
           </div>
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
-            <button type="button" className="onboarding-primary" disabled={channelLoading || !chSel.length} onClick={startFollow}>开始追番</button>
+            <button type="button" className="onboarding-primary" disabled={channelLoading || !chSel.length || !(() => {
+              const c = channelOptions.find((x: Any) => x.id === chSel[0])
+              if (!c || !c.available) return false
+              const groups = (c.groups || []) as Any[]
+              if (groups.length) return !!chGroup
+              return Number(c.score || 0) > 0
+            })()} onClick={startFollow}>开始追番</button>
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>
