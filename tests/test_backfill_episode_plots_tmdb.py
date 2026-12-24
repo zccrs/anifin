@@ -164,6 +164,115 @@ class TmdbEpisodePlotsTest(unittest.TestCase):
         self.assertEqual(len(res["errors"]), 1)
 
 
+class MovieFallbackTest(unittest.TestCase):
+    def _build(self, episodes, season_no=1, title="测试作品", year="2026"):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        meta = Path(d.name) / "meta"
+        rel = "动漫/2026年-夏季番/测试作品 (2026)"
+        work = meta / rel
+        season_dir = work / ("Season %02d" % season_no)
+        season_dir.mkdir(parents=True)
+        for ep in episodes:
+            (season_dir / ("Test - S%02dE%02d.nfo" % (season_no, ep["ep"]))).write_text(
+                "<episodedetails/>", encoding="utf-8")
+        catalog = {"works": [{
+            "id": "w1", "title": title, "path": rel, "tmdb": "900", "year": year,
+            "seasons": [{"season": season_no, "episodes": episodes}],
+        }]}
+        (meta / "catalog.json.gz").write_bytes(
+            gzip.compress(json.dumps(catalog, ensure_ascii=False).encode("utf-8")))
+        return meta, catalog
+
+    def _collect(self, meta, movie, catalog=None):
+        def not_found(tid):
+            raise RuntimeError("TMDB HTTP 404")
+
+        return B.collect(
+            meta, "k", catalog=catalog, detail_fn=not_found,
+            season_fn=lambda tid, sn: {}, movie_fn=lambda tid: movie, workers=1)
+
+    def test_movie_fallback_single_episode(self):
+        meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "plot": ""}])
+        res = self._collect(meta, {
+            "title": "测试作品", "release_date": "2026-07-01",
+            "overview": "单集作品的完整中文剧情简介。",
+        })
+        self.assertEqual(res["count"], 1)
+        it = res["items"][0]
+        self.assertEqual(it["tmdb_type"], "movie")
+        self.assertIsNone(it["tmdb_season"])
+        self.assertEqual(it["plot"], "单集作品的完整中文剧情简介。")
+        self.assertTrue(it["nfo"].endswith("S01E01.nfo"))
+
+    def test_movie_fallback_rejects_multiple_episodes(self):
+        meta, _ = self._build([
+            {"ep": 1, "aired": "2026-07-04", "plot": ""},
+            {"ep": 2, "aired": "2026-07-11", "plot": ""},
+        ])
+        res = self._collect(meta, {
+            "title": "测试作品", "overview": "不应回退到多集作品的中文简介。",
+        })
+        self.assertEqual(res["count"], 0)
+
+    def test_movie_fallback_title_and_year_guards(self):
+        meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "plot": ""}])
+        bad_title = self._collect(meta, {
+            "title": "完全不同的作品", "release_date": "2026-07-01",
+            "overview": "标题对不上的中文简介内容。",
+        })
+        self.assertEqual(bad_title["count"], 0)
+        bad_year = self._collect(meta, {
+            "title": "测试作品", "release_date": "2020-07-01",
+            "overview": "年份差超过一年的中文简介。",
+        })
+        self.assertEqual(bad_year["count"], 0)
+
+    def test_movie_fallback_plot_text_rules(self):
+        meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "plot": ""}])
+        for overview in ("English overview only", "", "   "):
+            res = self._collect(meta, {
+                "title": "测试作品", "release_date": "2026-07-01",
+                "overview": overview,
+            })
+            self.assertEqual(res["count"], 0)
+
+    def test_movie_fallback_errors_and_404(self):
+        meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "plot": ""}])
+
+        def boom(tid):
+            raise RuntimeError("TMDB request failed: TimeoutError")
+
+        def not_found(tid):
+            raise RuntimeError("TMDB HTTP 404")
+
+        def collect(movie_fn):
+            def tv404(tid):
+                raise RuntimeError("TMDB HTTP 404")
+            return B.collect(meta, "k", detail_fn=tv404,
+                             season_fn=lambda tid, sn: {},
+                             movie_fn=movie_fn, workers=1)
+
+        res = collect(boom)
+        self.assertEqual(res["count"], 0)
+        self.assertEqual(len(res["errors"]), 1)
+        res = collect(not_found)
+        self.assertEqual(res["count"], 0)
+        self.assertEqual(res["errors"], [])
+
+    def test_movie_provenance_records_type(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        prov = Path(d.name) / "prov.json"
+        items = [{"work_path": "动漫/x (2026)", "tmdb": "900", "season": 1,
+                  "episode": 1, "tmdb_season": None, "tmdb_type": "movie"}]
+        self.assertEqual(B.merge_provenance(prov, items), 1)
+        rows = json.loads(prov.read_text(encoding="utf-8"))
+        self.assertEqual(rows[0]["tmdb_type"], "movie")
+        self.assertIsNone(rows[0]["tmdb_season"])
+        self.assertEqual(B.merge_provenance(prov, items), 0)
+
+
 class PlotTextRulesTest(unittest.TestCase):
     def test_acceptable_plot_rules(self):
         self.assertTrue(B.acceptable_plot("七神之力引来了神域至高者的忌惮。"))

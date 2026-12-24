@@ -8,6 +8,9 @@
 - 只有存在播出日期佐证（至少 1 集日期完全相同）才采用整季，避免张冠李戴；
   同一日期多集同时放出且集数相等时按集号顺序对应；
 - 只接受**中文**简介（含汉字且无假名），英文/日文原文与占位文案一律跳过；
+- TV 条目 ``/tv/{id}`` 404 时对**单集作品**回退 TMDB Movie（``/movie/{id}``）：
+  标题（复用 ``backfill_aired_tmdb.title_matches``）与上映年份守卫通过、
+  ``overview`` 为中文非占位文案才采用；多集作品不走 Movie 回退；
 - 默认 dry-run，``--apply`` 才写 catalog.json.gz；分集 NFO 的 ``<plot>``
   由 ``tools/sync_episode_nfo_plots.py --apply`` 从 catalog 同步。
 - API key 解析顺序与其它 TMDB 工具一致（``TMDB_API_KEY`` →
@@ -30,6 +33,7 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from backfill_aired_tmdb import fetch_movie, title_matches  # noqa: E402
 from backfill_cast_tmdb import tmdb_api_key  # noqa: E402
 from backfill_episode_thumbs import find_meta_nfo, load_catalog, save_catalog  # noqa: E402
 from backfill_episode_thumbs_tmdb import (  # noqa: E402
@@ -124,12 +128,16 @@ def map_missing_plots(cat_eps, tmdb_eps):
     return out
 
 
-def collect(root, key, catalog=None, limit=0, workers=4, detail_fn=None, season_fn=None):
+def collect(root, key, catalog=None, limit=0, workers=4, detail_fn=None, season_fn=None,
+            movie_fn=None):
     """扫描 catalog，返回可补分集简介条目（不写盘）。"""
     root = Path(root)
     catalog = catalog if catalog is not None else load_catalog(root)
+    default_detail = detail_fn is None
     detail_fn = detail_fn or (lambda tid: fetch_detail(tid, key))
     season_fn = season_fn or (lambda tid, sn: fetch_season(tid, sn, key))
+    if movie_fn is None and default_detail:
+        movie_fn = lambda tid: fetch_movie(tid, key)  # noqa: E731
 
     works = []
     for work in catalog.get("works") or []:
@@ -153,14 +161,57 @@ def collect(root, key, catalog=None, limit=0, workers=4, detail_fn=None, season_
     if limit and len(works) > limit:
         works = works[:limit]
 
+    def movie_fallback(work, rel, tmdb, seasons):
+        """TV 404 时的单集作品 Movie 回退（overview 作为该集 plot）。"""
+        if movie_fn is None:
+            return None, []
+        total_eps = sum(len(s.get("episodes") or [])
+                        for s in work.get("seasons") or [])
+        if total_eps != 1 or len(seasons) != 1 or len(seasons[0][1]) != 1:
+            return None, []
+        try:
+            movie = movie_fn(tmdb)
+        except RuntimeError as exc:
+            if "404" in str(exc):
+                return None, []
+            return None, [{"work": work.get("title"), "error": str(exc)}]
+        if not isinstance(movie, dict):
+            return None, []
+        if not title_matches(work.get("title"), movie):
+            return None, []
+        release_date = str(movie.get("release_date") or "").strip()[:10]
+        wy = str(work.get("year") or "").strip()
+        ry = release_date[:4]
+        if wy.isdigit() and ry.isdigit() and abs(int(ry) - int(wy)) > 1:
+            return None, []
+        overview = str(movie.get("overview") or "").strip()
+        if not acceptable_plot(overview):
+            return None, []
+        sn, cat_eps = seasons[0]
+        ep_no, aired, missing = cat_eps[0]
+        if not missing:
+            return None, []
+        nfo = find_meta_nfo(root / rel, sn, ep_no)
+        return [{
+            "work": work.get("title"),
+            "work_path": rel,
+            "tmdb": tmdb,
+            "tmdb_type": "movie",
+            "tmdb_season": None,
+            "season": sn,
+            "episode": ep_no,
+            "plot": overview,
+            "nfo": str(nfo) if nfo is not None else "",
+        }], []
+
     def process(item):
         work, rel, tmdb, seasons = item
         try:
             detail = detail_fn(tmdb)
         except RuntimeError as exc:
-            # 404 = 该 id 是电影/无 TV 条目，不算失败
+            # 404 = 该 id 是电影/无 TV 条目 → 单集作品回退 Movie；其它错误上报
             if "404" in str(exc):
-                return None, []
+                return movie_fallback(work, rel, tmdb, seasons)
             return None, [{"work": work.get("title"), "error": str(exc)}]
         items, errors = [], []
         for sn, eps in seasons:
@@ -250,13 +301,16 @@ def merge_provenance(path, items):
         if key in seen:
             continue
         seen.add(key)
-        rows.append({
+        row = {
             "path": item.get("work_path"),
             "tmdb": int(item["tmdb"]) if str(item.get("tmdb", "")).isdigit() else item.get("tmdb"),
             "season": item.get("season"),
             "episode": item.get("episode"),
             "tmdb_season": item.get("tmdb_season"),
-        })
+        }
+        if item.get("tmdb_type") == "movie":
+            row["tmdb_type"] = "movie"
+        rows.append(row)
         added += 1
     if added:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -292,8 +346,9 @@ def main(argv=None):
             len(items), res["works"], len(res["errors"]),
             "" if args.apply else "，dry-run 未写入"))
         for it in items[:8]:
-            print("  - %s S%02dE%02d tmdb S%02d %s" % (
-                it["work"], it["season"], it["episode"], it["tmdb_season"], it["plot"][:40]))
+            src = "电影" if it.get("tmdb_type") == "movie" else "S%02d" % it["tmdb_season"]
+            print("  - %s S%02dE%02d tmdb %s %s" % (
+                it["work"], it["season"], it["episode"], src, it["plot"][:40]))
         for err in res["errors"][:5]:
             print("  ! %s: %s" % (err.get("work"), err.get("error")))
 

@@ -657,3 +657,15 @@
 - 只读核实（本轮，均无新候选）：`backfill_episode_ratings_tmdb.py --limit 80` 0 候选 0 错误；`backfill_fanart_tmdb.py` 142 部有 tmdb 缺背图 → 标题不符 100 / 无背图 34 / 年份 6 / 错误 2，0 候选；`backfill_episode_thumbs.py`（本地媒体库）0 候选；`backfill_episode_thumbs_bangumi.py` 268 部里仅上述 1 集；本地 NFO→catalog 反向核对（评分/播出日/标题/简介）除 9 集 `<plot>`（作品级已有同文）外 0 命中；catalog 中文文本里的假名均为专有名词，非未翻译。
 - 测试：主仓 **905** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
 - 提交：`builtin_meta`（catalog + 1 张剧照 + provenance），主仓（`tools/anilist_http.py`、`tools/tmdb_http.py`、`tools/backfill_cast_anilist.py`、`tools/backfill_episode_thumbs_tmdb.py`、3 个测试文件、本记录 + 子模块指针）。
+
+## 2026-12-25 第五十九轮：TMDB Movie 回退补单集作品分集简介 29 部（含 22 NFO 同步）
+
+- 开工核实：主仓 `f31eeaf`（工作区仅并行任务改的 `content/nginx.conf` 与子模块指针），`builtin_meta` `4274075ab`（工作区另有 15 分钟来源补齐进程写入的 `automation/video-source-state.json`、`provenance/episode_sources.json` 与未跟踪 `.sources.json`/`.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **905** 通过（skipped 2），`builtin_meta/automation` **123** 通过。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json`（`--config` 传入，未打印未入库）。
+- 归因：`tools/backfill_episode_plots_tmdb.py` 只看 `/tv/{id}` 分季，TV 404 直接当无候选跳过 → 单集剧场版（`tmdb` 实为 Movie 条目）分集 `plot` 长期缺失。实测这类作品 48 部，其中 32 部 `/movie/{id}` 有中文 `overview`。
+- 改动 `tools/backfill_episode_plots_tmdb.py`：`collect()` 新增 `movie_fn`（仅默认 detail_fn 时默认 `backfill_aired_tmdb.fetch_movie`）；`/tv` 404 时走 `movie_fallback()`（复用 `backfill_aired_tmdb.title_matches` 标题守卫、上映年与作品 year 差 ≤1、总集数/待补季均恰 1 集、`acceptable_plot()` 中文非占位校验）；条目带 `tmdb_type: "movie"`、`tmdb_season: None`；`merge_provenance()` 对 movie 行记 `tmdb_type`；非 JSON 输出兼容 `tmdb_season=None`。
+- 实测（`backfill_episode_plots_tmdb.py --apply`，288 部扫描）：候选 **29 集 / 29 部**（全部 `tmdb_type=movie`，均已有剧集 NFO），写 catalog `plot` 29 条；备份 `backfill-episode-plots-movie-backup-20261225-052109/`（catalog + provenance + 29 NFO）。验收：catalog 逐叶子 diff **仅 29 个 `plot` 叶子且原值全为空**；`provenance/tmdb_episode_plots.json` 278 → 307 行（+29，movie 29 行）；复跑 dry-run 0 候选无误写。
+- NFO 同步：`sync_episode_nfo_plots.py --apply` 写 **22 张 NFO** `<plot>`（22 files changed, 22 insertions, 18 deletions — `<plot />` 空标签替换为文本）；另 7 张 NFO 已有 `<plot>` 未覆盖（5 张与新 catalog 文本一致；鬼灭之刃剧场版 无限列车篇 / 无限城篇 保留原有更简短文案，工具设计只补空不覆盖）。
+- 缺口更新（`audit_meta_gaps.py --compare`）：分集 `plot` 8,398 → **8,369 集 / 606 → 577 部**；其它不变（`rating` 12,795、`thumb` 4,550、`aired` 3,295、`name_placeholder` 5,045；作品 `rating` 166 / `plot` 33 / `tmdb` 576 / `imdb` 862 / `cast` 472 / `fanart` 634 / `poster` 8）。
+- 只读复核（本轮无新候选）：`backfill_bangumi_episodes.py --limit 30` 0 候选（align 302 / no_source 3,364）；`fix_suspicious_aired_tmdb.py` 扫描 34 部 0 候选；`backfill_cast_tmdb.py --limit 80` 0 候选；`sync_episode_nfo_plots.py` 待同步 0（年份可疑仍 1,193：early 1,135 / copy 12 / outlier 46）；`translate_untranslated.py` 无未翻译标记；`audit_duplicate_episodes.py` 0 组重复。TV 路径本轮全量 dry-run 0 候选（288 部，先 7 条 SSLEOF 重试后 apply 轮 0 错误）。
+- 单测：`tests/test_backfill_episode_plots_tmdb.py` +6 项（单集 Movie 回退写入 catalog/正确 NFO、多集作品拒绝回退、标题/年份守卫、中英文/空简介拒绝、movie 报错上报与 404 忽略、provenance 记 `tmdb_type`）；主仓 **911** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 提交：`builtin_meta`（catalog + 22 NFO + provenance），主仓（工具/单测/本记录 + 子模块指针）。
