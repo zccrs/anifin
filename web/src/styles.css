@@ -135,6 +135,7 @@ html[data-theme="dark"] .dockglass {
 /* 移动端输入控件统一 16px，避免 iOS Safari 聚焦时自动放大页面 */
 @media (max-width: 767px) {
   input, select, textarea { font-size: 16px !important; }
+  .hero-season-select { font-size: clamp(22px, 5vw, 34px) !important; }
 }
 
 
