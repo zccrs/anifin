@@ -1534,22 +1534,22 @@ class H(BaseHTTPRequestHandler):
                     work = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid)
                 if work:
                     title = str(work.get("title") or work.get("name") or "")
+                    import engine as _E
+                    import download_sources as _DS
+                    from concurrent.futures import ThreadPoolExecutor
+                    try:
+                        _meta_sources = _DS.sources_for_work(wid, meta_dir=(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
+                                                             rel_path=work.get("path"))
+                    except Exception:
+                        _meta_sources = []
+                    _meta_by_source = {}
+                    for _ms in _meta_sources or []:
+                        if isinstance(_ms, dict) and _ms.get("source"):
+                            _meta_by_source.setdefault(str(_ms.get("source")), []).append(_ms)
                     cached = _CHANNEL_CACHE.get(wid)
                     if cached and time.time() - cached[0] < 300:
                         ranked = [dict(x) for x in cached[1]]
                     else:
-                        import engine as _E
-                        import download_sources as _DS
-                        from concurrent.futures import ThreadPoolExecutor
-                        try:
-                            _meta_sources = _DS.sources_for_work(wid, meta_dir=(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
-                                                                 rel_path=work.get("path"))
-                        except Exception:
-                            _meta_sources = []
-                        _meta_by_source = {}
-                        for _ms in _meta_sources or []:
-                            if isinstance(_ms, dict) and _ms.get("source"):
-                                _meta_by_source.setdefault(str(_ms.get("source")), []).append(_ms)
                         def _score_channel(c):
                             cid = c["id"]
                             c["score"] = None
