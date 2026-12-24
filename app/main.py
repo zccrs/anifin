@@ -1688,7 +1688,7 @@ class H(BaseHTTPRequestHandler):
                             if _eps:
                                 r0["count"] = len(_eps)
                             out.append(r0)
-                        out.sort(key=lambda x: (-int(x["count"]), -int(x["score"]), str(x["name"])))
+                        out.sort(key=lambda x: (-int(x["score"]), -int(x["count"]), str(x["name"])))
                         return out
                     if chans:
                         for c in chans:
