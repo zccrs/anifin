@@ -129,5 +129,27 @@ class ApiPathsTest(unittest.TestCase):
                 self.assertFalse(self.call(path, body)["ok"])
 
 
+
+    def test_channels_cache_hit_survives_second_open(self):
+        import time
+        works = A.library.catalog() or []
+        self.assertTrue(works)
+        wid = str(works[0].get("id"))
+        old = dict(A._CHANNEL_CACHE)
+        A._CHANNEL_CACHE.clear()
+        A._CHANNEL_CACHE[wid] = (time.time(), [{
+            "id": "mikan_cn", "name": "蜜柑计划", "available": True,
+            "recommended": True, "score": 100, "groups": [],
+        }])
+        try:
+            first = self.call("/api/channels?id=" + wid)
+            second = self.call("/api/channels?id=" + wid)
+        finally:
+            A._CHANNEL_CACHE.clear()
+            A._CHANNEL_CACHE.update(old)
+        self.assertTrue(first.get("ok"), first)
+        self.assertTrue(second.get("ok"), second)
+        self.assertTrue(second.get("channels"))
+
 if __name__ == "__main__":
     unittest.main()

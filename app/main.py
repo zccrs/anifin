@@ -1656,8 +1656,11 @@ class H(BaseHTTPRequestHandler):
                             gname = str(q0.get("group") or (gm.group(1) if gm else "") or "未命名字幕组")
                             row = groups.setdefault(gname, {"name": gname, "count": 0, "score": 0,
                                                            "res": "", "bit": 0, "hdr": False,
-                                                           "codec": "", "best_title": t0})
+                                                           "codec": "", "best_title": t0,
+                                                           "eps": set()})
                             row["count"] += 1
+                            if s0.get("episode") is not None:
+                                row["eps"].add((s0.get("season") or 1, s0.get("episode")))
                             row["score"] = max(row["score"], int(s0.get("score") or 0))
                             low = t0.lower()
                             res = str(q0.get("resolution") or "").lower()
@@ -1681,6 +1684,9 @@ class H(BaseHTTPRequestHandler):
                         out = []
                         for r0 in groups.values():
                             r0.pop("best_title", None)
+                            _eps = r0.pop("eps", set())
+                            if _eps:
+                                r0["count"] = len(_eps)
                             out.append(r0)
                         out.sort(key=lambda x: (-int(x["count"]), -int(x["score"]), str(x["name"])))
                         return out
