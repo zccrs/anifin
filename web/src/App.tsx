@@ -1960,7 +1960,7 @@ export default function App() {
                                 {thumbUrl ? (
                                   <img src={thumbUrl} alt="" loading="lazy" className="relative z-10 size-full object-cover" onError={(ev: Any) => { ev.currentTarget.style.display = 'none' }} />
                                 ) : null}
-                                <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-[color:var(--text-3)]">{'E' + String(e.ep).padStart(2, '0')}</span>
+                                <span className="absolute left-1 top-1 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'E' + String(e.ep).padStart(2, '0')}</span>
                                 {parseFloat(e.rating) > 0 && (
                                   <span className="absolute right-1 top-1 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + e.rating}</span>
                                 )}
@@ -1974,8 +1974,6 @@ export default function App() {
                             </button>
                             <button type="button" className="flex min-w-0 flex-1 flex-col gap-1 text-left" onClick={() => setEpOpen(open ? '' : key)}>
                               <span className="flex items-start gap-1.5">
-                                {(cur.seasons || []).length > 1 && <span className="shrink-0 text-[11px] font-semibold tabular-nums text-[color:var(--text-3)]">{'S' + s.season}</span>}
-                                <span className="shrink-0 text-[13px] font-bold tabular-nums text-[var(--accent)]">{'E' + String(e.ep).padStart(2, '0')}</span>
                                 <span className="min-w-0 flex-1 whitespace-normal break-words text-[15px] font-semibold leading-snug">{cleanEpisodeName(e.name, detailTitle)}</span>
                               </span>
                               <span className={'text-xs leading-5 text-[color:var(--text-3)] ' + (open ? '' : 'line-clamp-2')}>{e.plot || '暂无简介'}</span>
