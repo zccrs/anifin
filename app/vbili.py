@@ -266,10 +266,44 @@ def season_episodes(cookies, season_id):
     return out
 
 
+def _season_key(title):
+    """(规范化基础名, 季号) —— 忽略 ～副标题～、标点与季号写法差异。"""
+    t = _clean_title(title)
+    m = re.search(r"第\s*([0-9一二三四五六七八九十]+)\s*[季期]", t)
+    sn = None
+    if m:
+        v = m.group(1)
+        if v.isdigit():
+            sn = int(v)
+        else:
+            digits = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+            if v == "十":
+                sn = 10
+            elif "十" in v:
+                a, _, b = v.partition("十")
+                sn = (digits.get(a, 1) if a else 1) * 10 + (digits.get(b, 0) if b else 0)
+            else:
+                sn = digits.get(v)
+    if sn is None:
+        m = re.search(r"\b(?:Season|Part)\s*(\d+)", t, re.I)
+        if m:
+            sn = int(m.group(1))
+        else:
+            m = re.search(r"\bS(\d{1,2})\b", t, re.I)
+            if m:
+                sn = int(m.group(1))
+    base = re.sub(r"[～〜~][^～〜~]*[～〜~]", " ", t)
+    base = re.sub(r"第\s*[0-9一二三四五六七八九十]+\s*[季期部]", " ", base)
+    base = re.sub(r"\b(?:Season|Part|S)\s*\d+\b", " ", base, flags=re.I)
+    base = re.sub(r"第\s*\d+\s*部分?", " ", base)
+    return _norm_title(base), sn
+
+
 def match_season(cookies, titles):
-    """按作品标题/别名严格匹配唯一 B站番剧季。"""
+    """按作品标题/别名匹配唯一 B站番剧季：先严格全等，失败后按基础名+季号兜底。"""
     wanted = {_norm_title(t) for t in titles if _norm_title(t)}
-    found = {}
+    wanted_keys = {_season_key(t) for t in titles if _season_key(t)[0]}
+    exact, fuzzy = {}, {}
     for t in titles:
         if not t:
             continue
@@ -278,24 +312,43 @@ def match_season(cookies, titles):
         except Exception:
             continue
         for x in rs:
-            if _norm_title(x["title"]) in wanted:
-                found[x["season_id"]] = x
-        if found:
+            xt = str(x.get("title") or "")
+            if _norm_title(xt) in wanted:
+                exact[x["season_id"]] = x
+            elif _season_key(xt) in wanted_keys:
+                fuzzy[x["season_id"]] = x
+        if exact:
             break
+    found = exact or fuzzy
     if not found:
         return None
     return sorted(found.values(), key=lambda x: x["season_id"])[0]
 
 
-def find_work_episodes(cookies, work, log=None):
-    """给作品找 B站番剧并返回 {ep: epinfo}；找不到返回 {}。"""
+def _query_aliases(work):
     titles = []
     for k in ("title", "name"):
         if work.get(k):
-            titles.append(work.get(k))
+            titles.append(str(work.get(k)))
     for a in (work.get("aliases") or work.get("alias") or []):
         if a:
-            titles.append(a)
+            titles.append(str(a))
+    out = []
+    for t in titles:
+        out.append(t)
+        stripped = re.sub(r"[～〜~][^～〜~]*[～〜~]", " ", t)
+        stripped = re.sub(r"\s+", " ", stripped).strip()
+        if stripped and stripped not in out:
+            out.append(stripped)
+        base = re.sub(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季期部]|Season\s*\d+|Part\s*\d+|S\s*\d+).*$", "", stripped, flags=re.I).strip()
+        if base and base not in out:
+            out.append(base)
+    return out
+
+
+def find_work_episodes(cookies, work, log=None):
+    """给作品找 B站番剧并返回 {ep: epinfo}；找不到返回 {}。"""
+    titles = _query_aliases(work)
     season = match_season(cookies, titles)
     if not season:
         if log:

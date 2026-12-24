@@ -1392,6 +1392,15 @@ export default function App() {
       })
     : []
   const canSwitchDetailSeason = !!(cur && (curSeasonList.length > 1 || detailSibs.length > 0))
+  const detailSeasonOptions: Any[] = cur ? [
+    ...curSeasonList.map((s: Any) => ({
+      value: 'c:' + cur.id + ':' + s.season,
+      label: displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季')),
+    })),
+    ...detailSibs.map((x: Any) => ({ value: 'w:' + x.id, label: displayTitle(x.title) })),
+  ] : []
+  const detailSeasonValue = cur ? ('c:' + cur.id + ':' + (detailSn || 1)) : ''
+  const detailSeasonLabel = ((detailSeasonOptions.find((o: Any) => o.value === detailSeasonValue) || detailSeasonOptions[0] || {}).label) || detailTitle
   const detailPlot = (detailMeta && detailMeta.overview) || (cur && cur.plot) || ''
   const detailEpCount = detailSeasonObj
     ? ((detailSeasonObj.episodes || detailSeasonObj.eps || []) as Any[]).length
@@ -1541,12 +1550,12 @@ export default function App() {
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品详情' }, communityMode: 'issue' }))}>纠错</button>
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品资料' }, communityMode: 'pr' }))}>贡献元数据</button>
                           <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
-                          {isFollowed && <div className="my-1 border-t border-current/10" />}
-                          {isFollowed && <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>}
-                          {isFollowed && <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '补全历史季度元数据'}</button>}
-                          {isFollowed && bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成的元数据</button>}
-                          {isFollowed && bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
-                          {isFollowed && bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}</div>}
+                          <div className="my-1 border-t border-current/10" />
+                          <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>
+                          <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '补全历史季度元数据'}</button>
+                          {bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成的元数据</button>}
+                          {bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
+                          {bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}</div>}
                           {cur.library !== '电影' && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有季度的视频</button>}
                         </>
                       })()}
@@ -1717,11 +1726,13 @@ export default function App() {
               <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
                 {canSwitchDetailSeason ? (
                   <span className="relative inline-flex max-w-full items-center justify-center">
-                  <select aria-label="季度切换" className="hero-season-select max-w-full appearance-none border-0 bg-transparent pr-7 text-center text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] !text-white outline-none [text-shadow:0_2px_12px_rgba(0,0,0,.55)] [&>option]:!text-black [&>option]:!bg-white" style={{ color: '#fff', WebkitTextFillColor: '#fff', fontSize: 'clamp(22px, 5vw, 34px)' }} value={'c:' + cur.id + ':' + (detailSn || 1)} onChange={(e: Any) => { const parts = String(e.target.value || '').split(':'); if (parts[0] === 'w') { openDetail(parts[1]); return } setDetailSeason(Number(parts[2] || 1)); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {} }}>
-                    {curSeasonList.map((s: Any) => (<option key={'c:' + cur.id + ':' + s.season} value={'c:' + cur.id + ':' + s.season}>{displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季'))}</option>))}
-                    {detailSibs.map((x: Any) => (<option key={'w:' + x.id} value={'w:' + x.id}>{displayTitle(x.title)}</option>))}
-                  </select>
-                  <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-0 size-5 shrink-0 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,.55)]" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+                  <span className="relative inline-flex w-full max-w-full items-center justify-center">
+                    <span className="hero-season-label block w-full whitespace-normal break-words px-8 text-center leading-tight font-bold tracking-[-0.02em] !text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]" style={{ color: '#fff', WebkitTextFillColor: '#fff', fontSize: 'clamp(20px, 4.8vw, 32px)' }}>{detailSeasonLabel}</span>
+                    <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-1 top-1/2 size-5 shrink-0 -translate-y-1/2 text-white drop-shadow-[0_2px_8px_rgba(0,0,0,.55)]" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+                    <select aria-label="季度切换" className="absolute inset-0 size-full cursor-pointer appearance-none bg-transparent opacity-0" value={detailSeasonValue} onChange={(e: Any) => { const parts = String(e.target.value || '').split(':'); if (parts[0] === 'w') { openDetail(parts[1]); return } setDetailSeason(Number(parts[2] || 1)); setEpOpen(''); try { window.scrollTo({ top: 0, behavior: 'smooth' }) } catch (err) {} }}>
+                      {detailSeasonOptions.map((o: Any) => (<option key={o.value} value={o.value}>{o.label}</option>))}
+                    </select>
+                  </span>
                 </span>
                 ) : <h1 className="w-full whitespace-normal break-words px-2 text-[clamp(22px,5vw,34px)] leading-tight font-bold tracking-[-0.02em] text-white [text-shadow:0_2px_12px_rgba(0,0,0,.55)]">{detailTitle}</h1>}
                 <div className="flex flex-wrap items-center justify-center gap-2 text-xs text-white/90">

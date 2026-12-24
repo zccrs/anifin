@@ -417,3 +417,9 @@
 - 剩余可疑口径（本轮复核）：带 tmdb 35 部里 31 部是 TMDB 季结构与 catalog 对不上（TMDB 把多季并成一季，例：药屋少女的呢喃 第二季 n=24 vs TMDB season1=72、青之箱 sn2 n=11 vs TMDB season1=37）；已试「TMDB 单季集数 = catalog 季集数 ×k 分块」启发式，仅 1 部通过非可疑集比对（药屋），且对上的分块正是被复制的旧错日期 → 证据不足，不采用。另 2 部 title_mismatch（闇芝居 十期 / 武庚纪 第四季 下）、2 部 `season_problem`（aired_conflict / not_monotonic）、71 部无 tmdb（待补 id，无可靠来源）。
 - 单测：主仓 **688** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
 - 提交：`builtin_meta`（catalog + 5 NFO + provenance），主仓（工具/单测/本记录 + 子模块指针）。
+
+## 2026-12-24 第三十七轮：详情长标题换行 + 管理菜单历史季度入口常显 + 选源候选完整换行 + B站番剧匹配兜底
+
+- 用户反馈 4 项：详情长标题（无职转生 第二季副标题）单行硬截断；管理菜单缺少「补全历史季度元数据」（未追番时被 `isFollowed` 隐藏）；“开始追番”弹窗最高分候选说明被后端 `[:70]` 截断；B 站提示未找到剧集但 B 站有全集。
+- 修复：① 详情季度标题改为可见 `span`（`whitespace-normal break-words` 允许换行）+ 透明原生 `<select>` 覆盖，选项与箭头对齐；② 管理菜单「历史季度元数据补全」分组/按钮/状态不再要求已追番，常显；③ `/api/channels` 的 `最高分 X · release_title` 不再截断 70 字，完整换行显示；④ `vbili.match_season()` 增加“基础名+季号”兜底匹配（忽略 ～副标题～ 顺序、标点、中文/Season/S 季号写法），搜索关键词自动派生去掉副标题和基础名标题；新增 `tests/test_bilibili_title_match.py` 3 项。
+- `builtin_meta` 最新数据 `a52fe16f4`（第三十六轮 TV/Movie 纠正完成）；`meta-20261224e` 已构建但随后 UI 修复落地，统一改发 `meta-20261224f` 并更新默认镜像。

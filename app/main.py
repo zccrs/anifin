@@ -1586,7 +1586,7 @@ class H(BaseHTTPRequestHandler):
                                 scored.sort(key=lambda x: (x[0], len(x[1])), reverse=True)
                                 c["score"] = scored[0][0]
                                 c["best_title"] = scored[0][1]
-                                c["note"] = "最高分 %d · %s" % (c["score"], scored[0][1][:70])
+                                c["note"] = "最高分 %d · %s" % (c["score"], scored[0][1])
                             else:
                                 c["score"] = -1
                                 c["note"] = "未找到当前候选"
