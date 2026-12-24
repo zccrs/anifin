@@ -2,7 +2,9 @@
 """用 Bangumi 分集接口补 catalog 缺失的分集简介（``desc``）与播出日期（``airdate``）。
 
 - 只处理 ``automation/bangumi-state.json`` 里已绑定 Bangumi subject 的作品；
-- 结构校验（对齐）：作品全部季的分集号必须唯一且与 Bangumi 分集号集合完全一致，
+- 结构校验（对齐）：作品全部季的分集号必须唯一且都落在 Bangumi 分集号内；
+  catalog 分集号是 Bangumi 的严格子集时（例如长番只收录了前若干集），还要求
+  已有播出日期与 Bangumi 逐集完全一致（至少 1 条可比对且零冲突）才放行，
   否则整部跳过（避免季号/集号错位把简介写到别的集上）；
 - 简介：只补空缺 ``plot``；``desc`` 需 ≥10 字且非占位文案。中文简介直接写入；
   日文/其它语言用 ``translate_util.Translator``（Hermes 托管网关 + 持久缓存
@@ -277,6 +279,24 @@ def collect_candidates(catalog, state):
     return out, invalid
 
 
+def subset_align_ok(seasons, bgm):
+    """严格子集对齐：catalog 分集号全部落在 Bangumi 编号内，且已有播出日期逐集一致。
+
+    只用于 catalog 只列了部分分集（例如长番只收录前 k 集）的作品。要求至少
+    1 条可比对的 aired 且零冲突，避免编号偏移把简介写到别的集上。
+    """
+    compared = agreed = 0
+    for _sn, eps in seasons:
+        for _s, n, ep in eps:
+            cur = str(ep.get("aired") or "").strip()
+            other = (bgm.get(n) or {}).get("air") or ""
+            if cur and DATE_RE.match(other):
+                compared += 1
+                if cur == other:
+                    agreed += 1
+    return compared > 0 and agreed == compared
+
+
 def build_plan(catalog, state, fetch_subject, sleep=time.sleep, delay=0.55, workers=4,
                cache_dir=None):
     """抓取 Bangumi 分集并按对齐/日期/年份守卫产出候选（不带译文）。"""
@@ -324,7 +344,10 @@ def build_plan(catalog, state, fetch_subject, sleep=time.sleep, delay=0.55, work
             bgm, conflict = episodes.get(cand["subject"], ({}, True))
             cache[key] = (seasons, numbers, bgm, conflict)
         seasons, numbers, bgm, conflict = cache[key]
-        if conflict or not numbers or set(numbers) != set(bgm):
+        if conflict or not numbers or not set(numbers) <= set(bgm):
+            skipped["align"] += 1
+            continue
+        if set(numbers) != set(bgm) and not subset_align_ok(seasons, bgm):
             skipped["align"] += 1
             continue
         b = bgm.get(cand["episode"]) or {}

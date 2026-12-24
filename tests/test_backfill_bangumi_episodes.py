@@ -81,8 +81,57 @@ class BuildPlanTest(unittest.TestCase):
         self.assertEqual(skipped["no_source"], 2)
 
     def test_alignment_set_mismatch_skips_all(self):
-        cat = self._catalog([{"ep": 1, "plot": "", "aired": "2024-01-01"}])
-        bgm = [raw(1, "2024-01-01", "中文简介：第一集。"), raw(2, "2024-01-08", "多出来的集")]
+        # catalog 比 Bangumi 多集（编号对不上）→ 整部跳过
+        cat = self._catalog([
+            {"ep": 1, "plot": "", "aired": "2024-01-01"},
+            {"ep": 2, "plot": "", "aired": "2024-01-08"},
+        ])
+        bgm = [raw(1, "2024-01-01", "中文简介：第一集。")]
+        plan, skipped = B.build_plan(cat, self._state(), lambda sid: bgm)
+        self.assertEqual(plan, [])
+        self.assertGreaterEqual(skipped["align"], 1)
+
+    def test_subset_alignment_fills_with_date_anchor(self):
+        # catalog 只列了前 2 集，Bangumi 有 4 集；已有播出日期逐集一致 → 允许按集号补
+        cat = self._catalog([
+            {"ep": 1, "plot": "", "aired": "2024-01-01"},
+            {"ep": 2, "plot": "", "aired": "2024-01-08"},
+        ])
+        bgm = [
+            raw(1, "2024-01-01", "中文简介：主角踏上旅途的第一集。"),
+            raw(2, "2024-01-08", "中文简介：主角抵达新城市遇见同伴。"),
+            raw(3, "2024-01-15", "中文简介：第三集的剧情内容。"),
+            raw(4, "2024-01-22", "中文简介：第四集的剧情内容。"),
+        ]
+        plan, skipped = B.build_plan(cat, self._state(), lambda sid: bgm)
+        plots = {p["episode"]: p["value"] for p in plan if p["field"] == "plot"}
+        self.assertEqual(plots, {1: "中文简介：主角踏上旅途的第一集。", 2: "中文简介：主角抵达新城市遇见同伴。"})
+        self.assertEqual(skipped["align"], 0)
+
+    def test_subset_alignment_rejects_conflicting_anchor(self):
+        cat = self._catalog([
+            {"ep": 1, "plot": "", "aired": "2024-01-02"},
+            {"ep": 2, "plot": "", "aired": "2024-01-08"},
+        ])
+        bgm = [
+            raw(1, "2024-01-01", "中文简介：第一集。"),
+            raw(2, "2024-01-08", "中文简介：第二集。"),
+            raw(3, "2024-01-15", "中文简介：第三集。"),
+        ]
+        plan, skipped = B.build_plan(cat, self._state(), lambda sid: bgm)
+        self.assertEqual(plan, [])
+        self.assertGreaterEqual(skipped["align"], 1)
+
+    def test_subset_alignment_requires_anchor_date(self):
+        cat = self._catalog([
+            {"ep": 1, "plot": "", "aired": ""},
+            {"ep": 2, "plot": "", "aired": ""},
+        ])
+        bgm = [
+            raw(1, "2024-01-01", "中文简介：第一集。"),
+            raw(2, "2024-01-08", "中文简介：第二集。"),
+            raw(3, "2024-01-15", "中文简介：第三集。"),
+        ]
         plan, skipped = B.build_plan(cat, self._state(), lambda sid: bgm)
         self.assertEqual(plan, [])
         self.assertGreaterEqual(skipped["align"], 1)
