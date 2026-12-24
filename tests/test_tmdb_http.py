@@ -1,4 +1,5 @@
 """tmdb_http.get_json：网络抖动重试与异常归一（HTTPException 不再击穿整批扫描）。"""
+import gzip
 import http.client
 import io
 import json
@@ -23,6 +24,12 @@ class _Resp(io.BytesIO):
 
 def _ok(payload):
     return _Resp(json.dumps(payload).encode("utf-8"))
+
+
+class _RespWithHeaders(_Resp):
+    def __init__(self, body, headers):
+        super().__init__(body)
+        self.headers = headers
 
 
 class GetJsonTest(unittest.TestCase):
@@ -128,6 +135,52 @@ class GetJsonTest(unittest.TestCase):
                        opener=opener, sleep=lambda s: None)
         self.assertEqual(str(cm.exception), "TMDB request failed: TimeoutError")
         self.assertEqual(state["n"], 1)
+
+    def test_requests_gzip_encoding(self):
+        seen = []
+
+        def opener(req, timeout=None):
+            seen.append(req.get_header("Accept-encoding"))
+            return _ok({"ok": 1})
+
+        T.get_json("https://api.themoviedb.org/3/tv/5", opener=opener,
+                   sleep=lambda s: None)
+        self.assertEqual(seen, ["gzip"])
+
+    def test_gzip_response_decoded(self):
+        body = gzip.compress(json.dumps({"name": "闪电侠"}).encode("utf-8"))
+
+        def opener(req, timeout=None):
+            return _RespWithHeaders(body, {"Content-Encoding": "gzip"})
+
+        out = T.get_json("https://api.themoviedb.org/3/tv/60735", opener=opener,
+                         sleep=lambda s: None)
+        self.assertEqual(out, {"name": "闪电侠"})
+
+    def test_identity_response_still_parsed(self):
+        def opener(req, timeout=None):
+            return _RespWithHeaders(json.dumps({"ok": 3}).encode("utf-8"),
+                                    {"Content-Encoding": "identity"})
+
+        out = T.get_json("https://api.themoviedb.org/3/tv/5", opener=opener,
+                         sleep=lambda s: None)
+        self.assertEqual(out, {"ok": 3})
+
+    def test_truncated_gzip_retried(self):
+        state = {"n": 0}
+
+        def opener(req, timeout=None):
+            state["n"] += 1
+            if state["n"] == 1:
+                body = gzip.compress(b'{"ok": 1}')[:-4]
+                return _RespWithHeaders(body, {"Content-Encoding": "gzip"})
+            body = gzip.compress(json.dumps({"ok": 2}).encode("utf-8"))
+            return _RespWithHeaders(body, {"Content-Encoding": "gzip"})
+
+        out = T.get_json("https://api.themoviedb.org/3/tv/5", opener=opener,
+                         sleep=lambda s: None)
+        self.assertEqual(out, {"ok": 2})
+        self.assertEqual(state["n"], 2)
 
     def test_custom_ua_passed(self):
         seen = []

@@ -611,3 +611,19 @@
 - 真实验证（全量 dry-run，576 部缺 tmdb 的作品）：`目标 576 部，接受 0，拒绝 576，请求错误 43`（no_match 254 / title_mismatch 176 / season_none 116 / year_or_episodes_missing 22 / season_ambiguous 6 / ambiguous 1 / year_mismatch 1）—— 43 条网络错误全部进 `errors`，整批正常跑完（旧代码即在该处崩掉）。结论：TMDB 搜索通道当前对这 576 部无可用新映射（0 接受）。
 - 本轮缺口复核（catalog 1,927 部 / 25,753 集，脚本实算）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,398 集 / 606 部、`thumb` 缺 4,551 集 / 380 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,045 集 / 451 部；整部 `rating` 缺 166、`plot` 缺 33、`tmdb` 缺 576、`imdb` 缺 863、`cast` 缺 472（1,455/1,927）、`fanart` 缺 634（1,293/1,927）、`poster` 缺 8（1,919/1,927，均为 2026/2027 未播）。
 - 提交：主仓 `56535d2`（工具 / 单测 / 本记录）。
+
+
+## 2026-12-25 第五十六轮：TMDB 传输层换 http.client（keep-alive + gzip），IncompleteRead 清零
+
+- 开工核实：主仓 `50d2444`（工作区有并行任务改的 `content/nginx.conf`，另有子模块指针），`builtin_meta` `78a1cc988`（工作区有 15 分钟来源补齐进程写入的 `.sources.json` / `automation/video-source-state.json` / `provenance/episode_sources.json` 与未跟踪 `.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **868** 通过（skipped 2），`builtin_meta/automation` **123** 通过。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key`（32 位，实测 `GET /3/configuration` 200），未打印、未写盘。
+- 问题定位（本轮实测）：上一轮 `tmdb_http` 仍走 `urllib.request.urlopen`，跑 `backfill_episode_ratings_tmdb.py --limit 40 --workers 6` 得 **请求错误 26/40**（`IncompleteRead` / `RemoteDisconnected`）；同一 URL（`/3/tv/60735`、`/3/tv/60735/season/1`）用 curl `--http1.1` 200，用 `http.client.HTTPSConnection` 200、36,362 B（gzip）/177,383 B（原始），只有 `urlopen` 必失败。对照发现 `urlopen` 强制 `Connection: close` → CloudFront chunked 响应在结束标记前被切断（`IncompleteRead(0 bytes read)`）。另外无 `Accept-Encoding` 时同批 10 个 id 仅 **4/10** 成功，加 `Accept-Encoding: gzip` 后 **9/10**。
+- 改动：
+  - `tools/tmdb_http.py`：默认传输换成 `http.client`（`_fetch_http_client(url, headers, timeout)`，不发 `Connection: close`，返回 `(raw, Content-Encoding)`）；请求统一带 `Accept-Encoding: gzip`，`_decode_body()` 按头解压（非 gzip 原样）；`TRANSIENT` 增补 `EOFError`、`zlib.error`（截断 gzip：`BadGzipFile` 已属 `OSError`）；`opener` 参数保留给测试，HTTP != 200 → `RuntimeError("TMDB HTTP <code>")`（不重试，调用方 404 回退逻辑不变）。
+  - `app/tmdb.py`：`_get()` 同样用 `http.client` + `Accept-Encoding: gzip` + 2 次重试（`_fetch_json`），修掉应用内 `tmdb_detail` 大响应必 `IncompleteRead` 的问题（改前 3/3 失败，改后 `ok=True 闪电侠 cast 7 imdb tt3107288`，3.41 s）。
+- 单测：`tests/test_tmdb_http.py` +5（请求带 `Accept-Encoding: gzip`、gzip 响应解码、identity 响应仍解析、截断 gzip 重试成功、原 8 项全过）→ 13 项；新增 `tests/test_app_tmdb.py` 6 项（keep-alive/无 `Connection: close` + gzip 头、gzip 解码、`IncompleteRead` 重试、404 不重试、重试耗尽报 `request failed: RemoteDisconnected`、`tmdb_detail` 捕获上游异常返 `ok=False`）。主仓 **878** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 真实验证（本轮）：
+  - `backfill_episode_ratings_tmdb.py --limit 40 --workers 6`：错误 26 →（urllib+gzip）13 →（换 `http.client`）**0**，耗时 1m19s，候选 0 集（这 40 部都是新番，TMDB 分集 `vote_count` 普遍 4–7，低于默认 `--min-votes 5`；样例测 `min-votes=1` 时 12 集可得 5.8–6.8）。
+  - `backfill_aired_tmdb.py`（27 部）：先前 1 条 `IncompleteRead` → 现在 **0 错误 / 0 候选**，17.9 s。
+  - 只读 dry-run 复核：`backfill_episode_plots_tmdb.py --limit 40` → 0 候选 / 0 错误；`backfill_rating_tmdb.py` → 24 部有 tmdb 中 0 候选（`below_min_votes` 14、`title_mismatch` 6、`shared_tmdb_rated` 2、`year_mismatch` 2）；`backfill_work_plots_tmdb.py` → 3 部有 tmdb 中 0 候选（`shared_tmdb_plotted` 1、`no_overview` 1、`title_mismatch` 1）。
+- 本轮缺口复核（catalog 1,927 部 / 25,753 集，脚本实算）：整部 `tmdb` 缺 576、`imdb` 缺 863、`rating` 缺 166、`plot` 缺 33；分集 `rating` 缺 12,795、`plot` 缺 8,398、`thumb` 缺 4,551、`aired` 缺 3,295；分集 `name` 占位 regex 实测 5,050 集 / 454 部。
+- 提交：主仓（`tools/tmdb_http.py` / `app/tmdb.py` / 两个测试文件 / 本记录）。
