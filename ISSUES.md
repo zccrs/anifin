@@ -384,5 +384,5 @@
 - 覆盖：作品简介中文可读 **1,889 / 1,927**（含 52 部中+日双语已带中文段），余 1 部日文 + 37 部空（均无来源）。
 - 同轮只读核实：分集 `aired` 缺 3,295 集 / 277 部（有 tmdb 仅 27 部）、简介缺 8,421 集 / 616 部、剧照缺 4,554 集 / 382 部、整部 `rating` 1,754 / 1,927、cast 1,439 / 1,927（缺的 488 部里 116 部 TMDB `aggregate_credits` 无 cast；147 部有 Bangumi subject 的角色列表只有 8 部有角色且全部 `actors=[]` → 无配音演员来源）、fanart 1,211 / 1,927、catalog 有 tmdb 1,350 / 1,927。
 - 单测：新增 `tests/test_translate_work_plots.py` 16 项（分类：中文/带假名专名的中文/日文/英文/双语跳过/空与占位；译文验收：假名输出/过短/原样/占位拒绝；候选筛选、计划生成与拒绝、apply 写 catalog+NFO+provenance 且幂等、备份在根目录外、restore、缺 tvshow.nfo 容错、dry-run 不写盘）；主仓 **674** 通过（skipped 2，含并行任务新增测试），`builtin_meta/automation` **117** 通过。
-- 提交：`builtin_meta` `952121e2e`（catalog 454 plot + 454 NFO + provenance + translation_cache；并行任务的 115 个标题改动与 `season_titles.json` 未提交、留在工作区）；主仓本轮工具/单测/本记录随本轮 commit。
+- 提交：`builtin_meta` `952121e2e`（catalog 454 plot + 454 NFO + provenance + translation_cache），与并行任务的 `5dbd6aa56`（季标题 115 部）合并为 `f7e9808`（catalog = 季标题 + 454 plot，NFO 各自保留，translation_cache 取并集）；主仓 `e0f8a39`（工具/单测/本记录）+ `8bf65e7`（子模块指针 f7e9808）。
 - 剩余：分集 `aired` 3,295 / 277 部、分集简介 8,421 / 616 部、分集剧照 4,554 / 382 部、整部 `rating` 173 部、cast 488 部、fanart 716 部、无 tmdb 577 部（以上均无新可用来源）；作品简介余 1 部日文 MV 名单 + 37 部空。
