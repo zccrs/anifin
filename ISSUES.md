@@ -435,3 +435,9 @@
 - 按用户要求调整默认：`timing.network_seconds` 默认 30s→**10s**（数据拉取）；`search_seconds` 默认保持 **25s**（搜索类慢响应）；RSS/HTTP 失败 `_get` 默认重试 3 次尝试（首次 + 重试 2 次）。
 - `/api/channels` 评分不再无条件实时抓全部渠道：先读元数据 `.sources.json`（`download_sources.sources_for_work`）按 `source` 统计，已有记录的渠道直接用元数据最高分/候选和条数（`from_metadata`，注记“元数据已有 N 条来源 · 最高分 …”）；没有记录但元数据已有其他来源的渠道显示“元数据未记录该渠道来源”；仅当该作品完全没有元数据来源时才对 RSS 渠道做实时搜索（超时 25s、retries=3、外层等待 `search_seconds*3+10`）。
 - 合并发布：`meta-20261224g` 取消，统一发 `meta-20261224h`（含详情标题换行、历史季度入口常显、候选完整、B站匹配、超时/重试与元数据优先选源）。
+
+## 2026-12-24 第四十轮：移植 Ani-RSS Mikan 番剧页查找能力（全字幕组/全分集/磁力）
+
+- 用户反馈 Mikan 上《无职转生》第二季明明有很多字幕组，我们的来源只有 ANi/GJ.Y。核实：旧 `video_sources.py` 只走 `/RSS/Search?searchstr=` 关键词 RSS，只返回最新 100 条且无 Mikan 番剧页全量分组；Ani-RSS 的 `MikanService.search` → `/Home/Search` 找到 bangumiId → `/Home/Bangumi/<id>` 解析 `.leftbar-item` 字幕组与每个 `tbody` 分集行（磁力 `data-clipboard-text`、种子链接、大小、时间）才是全量来源。
+- 实现：`builtin_meta/automation/video_sources.py` 新增 `_mikan_html_items/_mikan_entries/_pick_mikan_entry/_mikan_bangumi_items`，按 Ani-RSS 路径抓取番剧页全部字幕组分集并直接解析磁力；`release_season` 补 2期/罗马数字季号；移除“命中一集就停止别名循环”的限制，按站点逐别名聚合全部候选。实测《无职转生 第二季》Mikan 页 13 个字幕组、161 条目，重写 13 集来源后每集 4–16 个候选，覆盖 喵萌奶茶屋&LoliHouse、星空字幕组、爱恋字幕社&漫猫字幕社、Skymoon-Raws、ANi、Lilith-Raws、GJ.Y、北宇治字幕组、桜都字幕组、沸羊羊制作、萌樱字幕组等；提交 `builtin_meta 6bd2dc333`。
+- 元数据定时刷新/历史批量尚未改完：`video_sources.py plan()` 默认只处理 `airing.json` 在播作品且 `retry_after` 7 天，导致历史 backlog 不被扫描、cron 多次 eligible=0 / 新增 0 文件；将增加 `--all`/刷新模式并把 cron 切到全量轮转队列。
