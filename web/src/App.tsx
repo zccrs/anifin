@@ -2569,10 +2569,10 @@ export default function App() {
       )}
 
       <GlassDialog open={chOpen} onOpenChange={setChOpen}>
-        <GlassDialogContent initialFocus="content" className="max-h-[78dvh] flex-col">
+        <GlassDialogContent initialFocus="content" className="!max-h-[78dvh] flex-col">
           <GlassDialogTitle>开始追番</GlassDialogTitle>
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
-          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
+          <div className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1 [&>*]:shrink-0">
             <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐搜索渠道（按选源分排序，默认最高分；单选）</div>
             {channelLoading && <div role="status" className="text-sm opacity-70">正在查询各来源并计算选源分…</div>}
             {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions()}>重试</button></div>}
