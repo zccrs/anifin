@@ -13,10 +13,10 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-24 第四十五轮核实）
+## 当前仍需推进的实际事项（2026-12-24 第四十六轮核实）
 
-- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；分集 `rating` 缺 12,795 集 / 985 部（本轮 TMDB 补 1,296 集；另有 2,290 集 TMDB 票数 <5 未采用）；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，本轮 AniList 日文声优补 14 部；其余 tmdb/Bangumi 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
-- 视频来源覆盖：`.sources.json` 共 14,286 个（13,708 已跟踪 + 578 未跟踪，由 15 分钟视频来源补齐进程持续写；本轮未提交该目录的改动）
+- 数据补齐缺口：分集 `aired` 缺 3,295 集 / 277 部；分集简介缺 8,401 集 / 607 部；分集剧照缺 4,553 集 / 381 部；分集 `rating` 缺 12,795 集 / 985 部（上一轮 TMDB 补 1,296 集；另有 2,290 集 TMDB 票数 <5 未采用）；整部 `rating` 1,754 / 1,927 部（缺 173）；配音演员 cast 1,455 / 1,927 部（缺 472，上一轮 AniList 日文声优补 14 部；其余 tmdb/Bangumi 已 dry-run 0）；fanart 1,211 / 1,927 部（缺 716）；catalog 有 tmdb 1,350 / 1,927 部（缺 577）；`imdb` 1,063 / 1,927 部（缺 864，本轮 TMDB 补 314 部；剩余 304 部有 tmdb 但被守卫跳过：无 imdb 190 / 标题不一致 85 / 年份或分季不符 28，另 560 部无 tmdb）；整部作品简介缺 37 部（36 部有 Bangumi subject 但 summary 为空，无来源）。按用户口径不硬补无来源的冷门/国产作品
+- 视频来源覆盖：`.sources.json` 共 14,317 个（13,708 已跟踪 + 609 未跟踪，由 15 分钟视频来源补齐进程持续写；本轮未提交该目录的改动）
 - 元数据清理：仅保留有证据的审计项，不再产生「人工复核」待办
 - 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 本轮实测 `skipped_year`=1,193），需先修 catalog 源数据，详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
@@ -502,3 +502,13 @@
 - 剩余核验：`--min-votes 1` 只读 dry-run 还有 2,290 集 / 494 部（票数 1~4，噪声大，本轮不采用）；分集 `rating` 空里的 985 部只有 494 部带 tmdb，其余无 TMDB 分集评分来源。
 - 单测：新增 `tests/test_backfill_episode_ratings_tmdb.py` 12 项（评分格式、坏集号跳过、播出日期选季、票数阈值/非法评分、同日多集按集号、缺日期回退集号、无日期证据跳过、offset 情形 votes 对齐、apply 只补空值 + NFO + provenance 幂等、NFO 已有评分不覆盖、`</episodedetails>` 锚点、detail 404 忽略/其它错误上报）；主仓 **734** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
 - 缺口更新：分集 `rating` 缺 12,795 集 / 985 部；分集 `aired` 缺 3,295 集 / 277 部；`plot` 缺 8,401 集 / 607 部；`thumb` 缺 4,553 集 / 381 部；整部 `rating` 缺 173；`cast` 缺 472；`fanart` 缺 716；`tmdb` 缺 577。
+
+## 2026-12-24 第四十六轮：TMDB 补作品 imdb id 314 部（新工具）
+
+- 开工核实：主仓 `9f1047c`（工作区仅子模块指针），`builtin_meta` `c24ac43f3`；主仓单测 **734** 通过（skipped 2），`builtin_meta/automation` **118** 通过。`builtin_meta` 工作区另有来源补齐进程写的 `automation/video-source-state.json`、`provenance/episode_sources.json` 与 600 个未跟踪 `.sources.json`，本轮未触碰、未提交。
+- 本轮重新核实的缺口（脚本实测）：catalog 1,927 部 / 25,753 集；`imdb` 只有 749 部（其中 732 部同时有 tmdb）；**缺 imdb 1,178 部，其中 618 部已有 tmdb id**（可经 TMDB `external_ids` 取），560 部连 tmdb 都没有。分集缺口与上一轮一致（`rating` 12,795 集 / 985 部、`plot` 8,401 / 607、`thumb` 4,553 / 381、`aired` 3,295 / 277；整部 `rating` 173、`plot` 37、`tmdb` 577）。
+- 新增 `tools/backfill_imdb_tmdb.py`（默认 dry-run；`--apply` / `--limit` / `--workers` / `--config` / `--json`）：每个条目 1 次请求 `/{tv|movie}/{id}?append_to_response=external_ids`（tv 404 回退 movie）；标题守卫＝规范化全等/去季号全等，或规范化后作品标题以 TMDB 标题为前缀（拆季条目 TMDB 只给总条目名，如「石纪元 科学与未来」↔「石纪元」）；年份守卫＝movie 比 `release_date` 年份、tv 比任一分季（含 `first_air_date`）年份，差 ≤1 年（tv 不比集数，TMDB 常把多季合并成 1 季）；imdb 必须匹配 `^tt\d{6,10}$`；只补空缺不覆盖已有值。`--apply` 写 `catalog.json.gz` 的 `imdb`、作品 `tvshow.nfo`/`movie.nfo`（在 `<genre>` 前、tmdb 行后插入 `<uniqueid type="imdb">` + `<imdbid>`）、合并写 `provenance/tmdb_imdb.json`（按 path 去重）。TMDB key 经 `--config /home/abc/.hermes/state/anifin_credentials.json` 读取（`tmdb.api_key`），未打印、未入库。
+- 事前验证（不改数据）：在有 tmdb+imdb 的 732 部里随机抽 40 部回查，31 部 id 一致、8 部是标题变体被守卫拦下（值本身一致）、1 部发现既有值冲突；随后全量只读审计 732 部＝**582 一致 / 12 冲突 / 138 标题变体跳过**。12 部冲突里多为「catalog 拆季用该季专属 imdb、TMDB 给整剧 imdb」（如 BLEACH 千年血戦篇 `tt14986406` vs 整剧 `tt0434665`），既有值不动。唯一确证跨作品串号：**`邪神与厨二病少女 X`（tmdb 80713）误写 `tt13706018`（间谍过家家）→ 已改 `tt8400662`**（catalog + tvshow.nfo，备份在 `backfill-imdb-backup-20261224-174554/`）。
+- 实测：dry-run **314 部**（请求错误 0）→ `--apply` 写 catalog 314 条、NFO 314 个（`nfo_skipped` 空）、provenance +314；复跑 dry-run 待补 **0**（剩 304 部有 tmdb 的：no_imdb 190 / title_mismatch 85 / year_mismatch 28，另 1 部 URLError 属瞬时错误）。验收：catalog 逐叶子 diff **只有 314 个 `imdb` 叶子、原值全为空**，works 数不变；315 个 NFO（314 + 修正 1）`xml.etree` 全部可解析、`<imdbid>`/`<uniqueid type="imdb">` 各恰 1 个、`git diff --stat -- '*.nfo'` = 315 files changed / 630 insertions(+)。`imdb` 749 → **1,063 / 1,927**。
+- 单测：新增 `tests/test_backfill_imdb_tmdb.py` 23 项（标题全等/前缀/无关/空、tv 任一分季年份与超年份拒收、movie 上映年、fetch_card 读 `external_ids`、tv 404 回退 movie、非 404 报错上抛、无 imdb 返回空、classify 五类结果、collect 跳过已有 imdb/无 tmdb、跳过原因计数与报错、limit 截断、apply 写 catalog+NFO+provenance 与插入位置、幂等、无 `<genre>` 时插到闭合标签前、既有 `<imdbid>` 不重复、缺 NFO 仍写 catalog、已有 catalog imdb 不覆盖、provenance 幂等）；主仓 **757** 通过（skipped 2），`builtin_meta/automation` **118** 通过。
+- 缺口更新：`imdb` 缺 864 部（其中带 tmdb 的 304 部被守卫判为无来源/标题不一致/年份不符）；其余缺口同上轮未变。
