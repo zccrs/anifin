@@ -983,21 +983,6 @@ export default function App() {
   const pagePullRef = useRef(0)
   const pageTouch = useRef<Any>({ sx: 0, sy: 0, dragging: false, axis: '', moved: false })
   const heroTouch = useRef<Any>({ sx: 0, sy: 0, dragging: false, axis: '', moved: false })
-  const heroBoxRef = useRef<Any>(null)
-  const [heroBaseH, setHeroBaseH] = useState(0)
-  useEffect(() => {
-    const el = heroBoxRef.current
-    if (!el) return
-    const measure = () => {
-      const h = el.getBoundingClientRect().height - pagePullRef.current
-      if (h > 0) setHeroBaseH(h)
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    window.addEventListener('orientationchange', measure)
-    return () => { window.removeEventListener('resize', measure); window.removeEventListener('orientationchange', measure) }
-  }, [page, heroPool[heroIdx] && heroPool[heroIdx].id, cur && cur.id])
-  const pageZoom = pagePull > 0 && heroBaseH > 0 ? 1 + pagePull / heroBaseH : 1
   useEffect(() => {
     if (heroPool.length < 2) return
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
@@ -1659,7 +1644,6 @@ export default function App() {
           <>
             {hero && (
               <div
-                ref={heroBoxRef}
                 className="relative left-1/2 mb-4 w-screen -translate-x-1/2 touch-pan-y overflow-hidden md:mb-6 [--heroH:min(46vh,400px)] md:[--heroH:520px]"
                 style={{
                   height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px) + ' + pagePull.toFixed(1) + 'px)',
@@ -1704,11 +1688,9 @@ export default function App() {
                       className="relative h-full w-full shrink-0 cursor-pointer"
                       onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } if (h._rec) { setRecView({ rec: h._rec, work: h }); return } openDetail(h.id, seasonForQuarter(h, quarter)) }}
                     >
-                      <div className="absolute left-1/2 top-1/2 w-full" style={{ height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px))', transform: 'translate(-50%, -50%) scale(' + pageZoom.toFixed(4) + ')', transformOrigin: 'center center', transition: pagePull ? 'none' : 'transform .5s cubic-bezier(.23,1,.32,1)' }}>
                       {(h.has_poster || h.poster)
                         ? <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
                         : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-[96px] font-bold text-white/50">{(h.title || '?').slice(0, 1)}</div>}
-                      </div>
                       <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                       <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-2 px-4 text-center">
                         {h._rec && (
@@ -1763,9 +1745,9 @@ export default function App() {
 
         {page === 'detail' && cur && (
           <div className="flex flex-col gap-3">
-          <div ref={heroBoxRef} className="relative left-1/2 -mt-[calc(68px+env(safe-area-inset-top,0px))] mb-4 w-screen -translate-x-1/2 overflow-hidden md:mb-6 [--heroH:min(46vh,400px)] md:[--heroH:520px]" style={{ height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px) + ' + pagePull.toFixed(1) + 'px)', transition: pagePull ? 'none' : 'height .5s cubic-bezier(.23,1,.32,1)' }}>
+          <div className="relative left-1/2 -mt-[calc(68px+env(safe-area-inset-top,0px))] mb-4 w-screen -translate-x-1/2 overflow-hidden md:mb-6 [--heroH:min(46vh,400px)] md:[--heroH:520px]" style={{ height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px) + ' + pagePull.toFixed(1) + 'px)', transition: pagePull ? 'none' : 'height .5s cubic-bezier(.23,1,.32,1)' }}>
             <div className="absolute inset-0">
-              {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + ep0.thumb)) : ''); return img ? <div className="absolute left-1/2 top-1/2 w-full" style={{ height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px))', transform: 'translate(-50%, -50%) scale(' + pageZoom.toFixed(4) + ')', transformOrigin: 'center center', transition: pagePull ? 'none' : 'transform .5s cubic-bezier(.23,1,.32,1)' }}><img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /></div> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
+              {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + ep0.thumb)) : ''); return img ? <img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
               <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.45) 58%, rgba(0,0,0,.88) 100%)' }} />
               <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
                 {canSwitchDetailSeason ? (
