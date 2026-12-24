@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-25 第五十八轮核实，口径 `tools/audit_meta_gaps.py`）
+## 当前仍需推进的实际事项（2026-12-25 第六十一轮核实，口径 `tools/audit_meta_gaps.py`）
 
-- 数据补齐缺口（catalog 1,927 部 / 25,753 集）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,398 集 / 606 部、`thumb` 缺 4,550 集 / 379 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,045 集 / 451 部；作品级 `rating` 缺 166、`plot` 缺 33、`tmdb` 缺 576、`imdb` 缺 862、`cast` 缺 472、`fanart` 缺 634、`poster` 缺 8（均为 2026/2027 未播）
+- 数据补齐缺口（catalog 1,927 部 / 25,753 集）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,370 集 / 578 部、`thumb` 缺 4,549 集 / 378 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,046 集 / 452 部；作品级 `rating` 缺 166、`plot` 缺 33、`tmdb` 缺 576、`imdb` 缺 862、`cast` 缺 472、`fanart` 缺 634、`poster` 缺 8（均为 2026/2027 未播）
 - 上述缺口本轮已逐项复核可用来源（TMDB 评分/简介/剧照/背图、Bangumi、AniList、media-index、本地 NFO 反向核对）均无新候选：TMDB 分集评分 80 部 dry-run 0 候选（新番 vote_count 普遍 <5）；AniList cast 余 88 部有映射但角色条目的日文声优全为空（国产 2D）；TMDB 背图 142 部 0 候选（标题/年份守卫）；NFO→catalog 反向仅 9 集有 `<plot>`（作品级简介已有同文）
 - 视频来源覆盖：`.sources.json` 14,491 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
 - 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 实测 `skipped_year`=1,193），详见 `audit_episode_aired.md`
@@ -680,3 +680,15 @@
 - 分集标题只读复核（本轮无候选）：`backfill_episode_titles_tmdb.py` 158 部 0 候选 0 错误；`backfill_episode_titles_media_index.py --limit 2000` 占位 451 部/候选作品 164 部最终 0 采用（invalid 231 / no_candidate 153 / multi_season 15）；`backfill_episode_titles_bangumi.py --limit 60` 0 候选（align 141 / no_source 1316）。
 - 测试加固：`tests/test_timing.py` 两处等待 `_SCAN["on"]` 的循环 100 → 500 次（1s → 5s）并 `assertFalse(..., "后台扫描未在 5s 内结束")`，避免并行进程负载下假失败。主仓全量单测 **911** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
 - 提交：`builtin_meta`（catalog + 1 张剧照 + provenance），主仓（test_timing 加固 + 本记录 + 子模块指针）。
+
+## 2026-12-25 第六十一轮：bangumi-tmdb 集数偏移修正 迷你幼女战记2 串味的分集元数据（TMDB S0 E18–29）
+
+- 开工核实：主仓 `642d69c`（工作区仅并行任务改的 `content/nginx.conf`，未触碰），`builtin_meta` `e2ba8c8f6`（工作区另有 15 分钟来源补齐进程写入的 `automation/video-source-state.json`、`provenance/episode_sources.json` 与未跟踪 `.sources.json` / `.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **911** 通过（skipped 2），`builtin_meta/automation` **123** 通过。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json`（`--config` 传入，未打印未入库）。
+- 问题（本轮实测）：`迷你幼女战记2`（work `8ea54c732578`，Bangumi 658254，TMDB 69346）12 集的分集标题/简介/剧照全是 2017《幼女战记》第一季内容（莱茵的恶魔…）——`bangumi_tmdb.json` 的规则明确该 Bangumi 条目应映射 **TMDB 69346 第 0 季（特别篇）第 18–29 集**（`episodeStart=18`），而此前按 catalog 季号直达 `/season/1` 抓到了本篇 S1；aired 已被第 34–36 轮日期修正改成 2026-07-08..09-23（与 TMDB S0 E18–29 一致）。实测 TMDB S0 E18–29 有中文名（`迷你幼女战记2 #01/#02…`）、中文简介 11 条（E29 无简介且名是占位「第 29 集」）与 12 张剧照。
+- 新增 `tools/backfill_episode_tmdb_offset.py`：读 `builtin_meta/bangumi_tmdb.json`（open-ani/bangumi-tmdb 投影）的 `bangumiId→rules[start,end,episodeStart,season,tmdbId]` 与 `automation/bangumi-state.json` 的 subject→work 绑定，catalog 第 `ep` 集 → TMDB 第 `episodeStart + (ep - start)` 集。安全口径：单季作品、集号严格等于规则区间、规则唯一且 `tmdbId == work.tmdb`、规则确有偏移（`season≠季号` 或 `episodeStart≠start`）、目标季逐集取得到、catalog `aired` 与 TMDB `air_date` 非空项全部相等（≥1 集），数据与目标完全相同则跳过（`unchanged`），已有 offset 修复记录则跳过（`already_fixed`，`--refresh` 可重跑）；`--apply` 先备份 catalog + 作品目录 + 4 个 provenance 文件。写入 catalog `name/plot/aired/thumb`、NFO `<title>/<plot>/<aired>`、剧照 WebP（沿用 `-tmdb.webp` 命名），并记 `provenance/tmdb_episode_{plots,titles,thumbs}.json` + 新文件 `provenance/tmdb_season_offset_fixes.json`。TMDB 占位名回落「第N集」，非中文简介不接受（清空）。
+- 全量 dry-run 候选 8 部 / 122 集：除迷你幼女战记2 外，文豪野犬 汪！第二季 / 胶囊计划 奇迹 / 狂王 第2季 / 熊出没之神奇宝物 第二季 4 部已与目标完全一致（unchanged）；黑暗学院 第二季 仅占位标题空格差、闹鬼酒店 第二季 标题英文→中文、赛博朋克：边缘行者 2 现有中文译文与 TMDB zh-CN 不同 —— 本轮**只** `--work-id 8ea54c732578 --apply`，其余不动。
+- 实测落地（备份 `backfill-tmdb-offset-backup-20261225-0706/`）：12 集全部重写 —— 标题 `迷你幼女战记2 #01..#11`（第 12 集 TMDB 名占位 → `第12集`）、简介 11 条中文（第 12 集 TMDB 无简介 → 清空旧错简介）、12 张剧照重新下载（30–41KB WebP，头部 `RIFF…WEBP`）、12 个 NFO `<title>/<plot>` 同步、aired 保持 2026-07-08..09-23；catalog 逐叶子 diff 仅 24 处（name 12 + plot 12），无其它作品字段变化；provenance 新增 12 行（plots/titles/thumbs）+ 1 条 offset fix。
+- 缺口（`audit_meta_gaps.py`，本轮实测）：plot 8,369 → **8,370** 集 / 577 → 578 部、name_placeholder 5,045 → **5,046** 集 / 451 → 452 部（清掉错误内容后按口径计缺失，属预期）；其他不变：分集 rating 12,795、thumb 4,549、aired 3,295；作品级 rating 166 / plot 33 / tmdb 576 / imdb 862 / cast 472 / fanart 634 / poster 8。
+- 只读复核（本轮均无新候选）：`backfill_fanart_subject.py` 0 部（has_fanart 1293 / no_subject 425 / no_banner 130 / no_mapping 72 / multi_season 6）；`backfill_rating_bangumi.py` 0 候选（无评分 54 / 票数不足 8）；`backfill_aired_media_index.py` 0 部 / 0 集；media-index 对缺失集逐集核（79,442 集含 overview 35,958 / still 45,193 / air 77,404）无可补新候选（与 catalog 同源）；`sync_episode_nfo_plots.py` 待同步 0（年份可疑跳过 1,193＝early 1,135 + copy 12 + outlier 46）。
+- 单测：新增 `tests/test_backfill_episode_tmdb_offset.py` 9 项（偏移映射与占位回落/清空、identity 忽略、日期不符跳过、tmdb 不符/多规则跳过、完全一致跳过、区间不覆盖跳过、非中文简介拒绝、apply 写 catalog/NFO/剧照/provenance 与二次 `already_fixed`、备份目录）；主仓 **920** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 提交：`builtin_meta`（catalog + 12 NFO + 12 剧照 + 4 provenance），主仓（新工具/单测/本记录 + 子模块指针）。
