@@ -627,3 +627,13 @@
   - 只读 dry-run 复核：`backfill_episode_plots_tmdb.py --limit 40` → 0 候选 / 0 错误；`backfill_rating_tmdb.py` → 24 部有 tmdb 中 0 候选（`below_min_votes` 14、`title_mismatch` 6、`shared_tmdb_rated` 2、`year_mismatch` 2）；`backfill_work_plots_tmdb.py` → 3 部有 tmdb 中 0 候选（`shared_tmdb_plotted` 1、`no_overview` 1、`title_mismatch` 1）。
 - 本轮缺口复核（catalog 1,927 部 / 25,753 集，脚本实算）：整部 `tmdb` 缺 576、`imdb` 缺 863、`rating` 缺 166、`plot` 缺 33；分集 `rating` 缺 12,795、`plot` 缺 8,398、`thumb` 缺 4,551、`aired` 缺 3,295；分集 `name` 占位 regex 实测 5,050 集 / 454 部。
 - 提交：主仓（`tools/tmdb_http.py` / `app/tmdb.py` / 两个测试文件 / 本记录）。
+
+## 2026-12-25 第五十七轮：TMDB imdb 补 1 部 + 新增只读缺口审计工具（口径固定）
+
+- 开工核实：主仓 `82b5b1a`（工作区仅并行任务改的 `content/nginx.conf` 与子模块指针），`builtin_meta` `78a1cc988`（工作区有 15 分钟来源补齐进程写入的 `automation/video-source-state.json` / `provenance/episode_sources.json` / `.sources.json` 等，另有未跟踪 `.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **885** 通过（skipped 2，含本轮新增 7 项），`builtin_meta/automation` **123** 通过。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key`（经 `--config` 传入，未打印、未入库）。
+- TMDB imdb 复核（`tools/backfill_imdb_tmdb.py` 全量 dry-run，缺 `imdb` 且带 `tmdb` 的 **304** 部）：接受 **1** 部（金吾卫之风起金陵 2024 / tmdb 254577 → `tt43622007`），跳过 `no_imdb` 189、`title_mismatch` 86、`year_mismatch` 28，请求错误 0（上一轮 http.client 传输层修复后仍稳定）。
+- 抽样核实 45 部被拒条目（实测拉 TMDB 详情）：`title_mismatch` / `year_mismatch` 均为真实差异或守卫合理拦截 —— 译名变体且语义偏移（「弱角友崎同学 第二季」↔「弱势角色友崎君」、「和班上第二可爱的女生成了朋友」↔「…女孩子成为了朋友」）、TMDB 条目只到旧季（「更衣人偶坠入爱河 第二季」2025 对 TMDB 仅 2022 一季、「百姓贵族 第三季」2025 对 2023）、真不同作品（「青春猪头少年不会梦到圣诞服女郎」↔「…兔女郎学姐」）、只有日文名（「最強王図鑑」）。结论：不放宽守卫，该批维持跳过。
+- 落地（先备份 `backfill-imdb-backup-20261225-031732/`）：`backfill_imdb_tmdb.py --apply --limit 1` 写 catalog `imdb`、作品 `tvshow.nfo`（`<uniqueid type="imdb">` + `<imdbid>`）与 `provenance/tmdb_imdb.json`（`nfo_written=1`、`provenance_added=1`）。catalog 逐叶子 diff 仅 1 处（`/works/1207/imdb`）；`imdb` 1,064 → **1,065 / 1,927**。
+- 新增 `tools/audit_meta_gaps.py`（只读、无副作用）：固定口径统计分集 `rating`/`plot`/`thumb`/`aired`/`name_placeholder`（复用 `is_placeholder_name`，含中文数字占位）与作品 `rating`/`plot`/`tmdb`/`imdb` 及磁盘文件 `cast.json`（需 `actors` 非空）/`fanart`/`poster`；`--json` 出快照、`--compare old.json` 打印逐项变化（负=缺口减少）。此前每轮缺口数字都是临时手写脚本，口径与统计范围易漂移（例如手写正则把占位标题数算成 5,050，本工具用官方 `is_placeholder_name` 得 5,045），今后统一以它为准。
+- 单测：新增 `tests/test_audit_meta_gaps.py` 7 项（分集占位/缺失计数与涉及作品数、空目录零值、作品级字段+磁盘文件（空 actors 判缺、列表 cast 算有、backdrop 算 fanart）、audit 返回结构、compare 只列变化项、report 覆盖全部指标、CLI `--json` 与 `--compare` 输出 `(-1)`）；主仓 **885** 通过（skipped 2）。
+- 本轮缺口快照（`audit_meta_gaps.py`，catalog 1,927 部 / 25,753 集）：分集 `rating` 缺 12,795 集/985 部、`plot` 8,398 集/606 部、`thumb` 4,551 集/380 部、`aired` 3,295 集/277 部、`name_placeholder` 5,045 集/451 部；作品 `rating` 缺 166、`plot` 33、`tmdb` 576、`imdb` 862、`cast` 472、`fanart` 634、`poster` 8（均为 2026/2027 未播）。
