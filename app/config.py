@@ -20,6 +20,7 @@ DEFAULTS = {
         "token": "",
         "interval_minutes": 360,
         "priority": "local",         # 同名元数据优先级：local=本地自更新层；official=官方Git层
+        "mirror": "github",          # Git 默认主站：github/ghproxy/ghfast/kkgithub/ghproxynet，失败自动回退
     },
     "video_dir": "",                   # 视频存储目录：无默认值，必须由用户设置（取决于用户加的网盘挂载）
     "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},

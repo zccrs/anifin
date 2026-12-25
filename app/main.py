@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, video_manager, jfproxy, meta_auto, meta_git, backfill_history
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, video_manager, jfproxy, meta_auto, meta_git, backfill_history, meta_storage
 import quark_offline
 import meta_layout as ML
 import video_store
@@ -389,6 +389,14 @@ def _apply_work_filter(works, cfg):
     return [w for w in works if ok(w)]
 
 
+def _file_version(path):
+    try:
+        st = os.stat(path)
+        return "%x-%x" % (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+
+
 def _builtin_poster_file(wid, prefix=""):
     """内置只读元数据里的海报文件：内置树 <dir>/<path>/poster.jpg，或 dev 目录 posters/<id>.jpg"""
     if not re.match(r"^[0-9a-fA-F]{6,24}$", str(wid or "")):
@@ -405,25 +413,42 @@ def _builtin_poster_file(wid, prefix=""):
     return ""
 
 
-def _apply_poster_cache(w):
-    """内置目录/无目录作品：封面缓存在 /data/posters/<id>.(jpg|png)，或内置元数据作品目录 poster.jpg，标记可用"""
-    if not isinstance(w, dict) or w.get("has_poster"):
+def _apply_poster_cache(w, meta_dir=None):
+    """内置目录/无目录作品：封面缓存在 /data/posters/<id>.(jpg|png)，或内置元数据作品目录 poster.jpg，标记可用并写入 poster_v 版本"""
+    if not isinstance(w, dict):
         return w
     wid = str(w.get("id") or "")
     if not re.match(r"^[0-9a-fA-F]{6,24}$", wid):
         return w
+    found = ""
     for ext in (".jpg", ".png", ".webp"):
-        if os.path.isfile(f"/data/posters/{wid}{ext}"):
+        cand = f"/data/posters/{wid}{ext}"
+        if os.path.isfile(cand):
             w["has_poster"] = True
             w["poster_cache"] = True
-            return w
-    bpath = str(w.get("path") or "")
-    if bpath and _builtin_poster_file(wid, os.path.join(library.builtin_dir(), bpath)):
-        w["has_poster"] = True
-        w["poster_cache"] = True
-    elif _builtin_poster_file(wid):
-        w["has_poster"] = True
-        w["poster_cache"] = True
+            found = cand
+            break
+    if not found and w.get("has_poster") and meta_dir:
+        rel = os.path.join(str(w.get("path") or ""), str(w.get("poster") or w.get("poster_name") or "poster.jpg"))
+        cand = os.path.abspath(os.path.join(meta_dir, rel))
+        if os.path.isfile(cand):
+            found = cand
+    if not found:
+        bpath = str(w.get("path") or "")
+        if bpath:
+            cand = _builtin_poster_file(wid, os.path.join(library.builtin_dir(), bpath))
+            if cand:
+                found = cand
+                w["has_poster"] = True
+                w["poster_cache"] = True
+        if not found:
+            cand = _builtin_poster_file(wid)
+            if cand:
+                found = cand
+                w["has_poster"] = True
+                w["poster_cache"] = True
+    if found:
+        w["poster_v"] = _file_version(found)
     return w
 
 
@@ -437,6 +462,7 @@ def _library_light_work(w):
             "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
             "last_ep": w.get("last_ep"),
             "poster": w.get("poster_name", ""), "poster_cache": w.get("poster_cache", False),
+            "poster_v": w.get("poster_v", ""),
             "path": w.get("path", ""), "quarters": w.get("quarters") or library.work_quarters(w),
             "weekdays": library.work_weekdays(w),
             "season_meta": w.get("season_meta") or library.season_meta(w),
@@ -589,14 +615,31 @@ def _work_metadata_root(cfg, work):
 
 def _after_meta_git_update(res):
     """After the official Git delta layer is mounted, refresh app/JF views."""
+    res = res or {}
+    updated = bool(res.get("updated"))
     try:
         import metajobs
-        files = int((res or {}).get("files") or 0)
-        metajobs.record("meta_git", str((res or {}).get("version") or ""),
-                        done=files, total=files, ok=files,
-                        started=(res or {}).get("checked_at"), ended=int(time.time()))
+        if updated:
+            files = int(res.get("files") or 0)
+            metajobs.record("meta_git", str(res.get("version") or ""),
+                            done=files, total=files, ok=files,
+                            started=res.get("checked_at"), ended=int(time.time()),
+                            source=res.get("source") or "")
+        cleaned = res.get("cleaned") or {}
+        freed = int(cleaned.get("freed_bytes") or 0)
+        removed = int(cleaned.get("versions_removed") or 0)
+        if freed > 0 or removed > 0:
+            mb = freed / 1048576.0
+            metajobs.record("meta_git_cleanup",
+                            f"清理 Git 元数据历史（释放 {mb:.1f} MB）" if freed else "清理旧元数据版本",
+                            done=0, total=0, ok=0,
+                            started=res.get("checked_at"), ended=int(time.time()),
+                            freed_bytes=freed, versions_removed=removed,
+                            source=res.get("source") or "")
     except Exception as exc:                      # noqa: BLE001
-        log(f"记录 Git 元数据更新历史失败：{str(exc)[:100]}")
+        log(f"记录 Git 元数据历史失败：{str(exc)[:100]}")
+    if not updated:
+        return
     try:
         library.invalidate()
     except Exception as exc:                      # noqa: BLE001
@@ -899,6 +942,8 @@ class H(BaseHTTPRequestHandler):
                     fp = _builtin_poster_file(wid)
                 if fp and os.path.isfile(fp):
                     ct = {"webp": "image/webp", "png": "image/png"}.get(fp.rsplit(".", 1)[-1].lower(), "image/jpeg")
+                    if (q.get("v") or [""])[0]:
+                        return self._send_file(fp, ct, max_age=31536000, immutable=True)
                     return self._send_file(fp, ct, max_age=86400)
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/notifications":
@@ -1047,7 +1092,7 @@ class H(BaseHTTPRequestHandler):
                 works = _apply_work_filter(works, cfg)
                 light = [_library_light_work(w) for w in works]
                 for _w in light:
-                    _apply_poster_cache(_w)
+                    _apply_poster_cache(_w, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
                 return self._send(200, {"ok": True, "works": light, "scanning": scanning,
                                         "meta_dir": cfg.get("meta_dir")})
             if path == "/api/work/cast":
@@ -1398,7 +1443,18 @@ class H(BaseHTTPRequestHandler):
                 except Exception:
                     pass
                 w.setdefault("poster", w.get("poster_name") or "")
-                _apply_poster_cache(w)
+                _apply_poster_cache(w, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
+                try:
+                    _root = _work_metadata_root(cfg, w)
+                    if _root:
+                        for _s in w.get("seasons") or []:
+                            for _e in (_s.get("episodes") or _s.get("eps") or []):
+                                if isinstance(_e, dict) and _e.get("thumb"):
+                                    _tp = os.path.join(_root, str(_e.get("thumb")))
+                                    if os.path.isfile(_tp):
+                                        _e["thumb_v"] = _file_version(_tp)
+                except Exception:
+                    pass
                 return self._send(200, {"ok": True, "work": w})
             if path == "/api/img":
                 cfg = C.load()
@@ -1417,6 +1473,8 @@ class H(BaseHTTPRequestHandler):
                         continue
                     ctype = {"png": "image/png", "webp": "image/webp",
                              "gif": "image/gif"}.get(rp.rsplit(".", 1)[-1].lower(), "image/jpeg")
+                    if (q.get("v") or [""])[0]:
+                        return self._send_file(rp, ctype, max_age=31536000, immutable=True)
                     return self._send_file(rp, ctype, max_age=86400)
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/acceleration":
@@ -1434,9 +1492,19 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok":True, "items":video_store.tree(C.load(), self.headers, (q.get("path") or ["/"])[0])})
                 except Exception as e:
                     return self._send(200, {"ok":False, "error":str(e)[:120]})
+            if path == "/api/meta/storage":
+                force = (q.get("force") or [""])[0] in ("1", "true", "yes")
+                return self._send(200, meta_storage.analysis(C.load(), force=force))
             if path == "/api/mount/tree":
                 cfg = C.load()
                 mid = (q.get("id") or [""])[0]
+                if mid.startswith("meta:"):
+                    try:
+                        items = meta_storage.list_children(mid[5:], (q.get("path") or [""])[0], cfg)
+                        return self._send(200, {"ok": True, "items": items,
+                                                "path": (q.get("path") or [""])[0] or "/"})
+                    except Exception as e:
+                        return self._send(200, {"ok": False, "error": str(e)[:160]})
                 if mid == "lazycat":
                     try:
                         items = lazy_drive.children(self.headers.get("X-HC-User-ID"), (q.get("path") or ["/"])[0])
@@ -2256,6 +2324,10 @@ class H(BaseHTTPRequestHandler):
                         ms["priority"] = str(ms.get("priority") or "local").lower()
                         if ms["priority"] not in ("local", "official"):
                             return self._send(200, {"ok": False, "error": "同名元数据优先级只能是 local 或 official"})
+                    if "mirror" in ms:
+                        ms["mirror"] = str(ms.get("mirror") or "github").strip().lower()
+                        if ms["mirror"] not in meta_git.MIRROR_IDS:
+                            return self._send(200, {"ok": False, "error": "Git 主站/镜像来源无效"})
                     priority_changed = (ms.get("priority") is not None and
                                         ms.get("priority") != (C.load().get("meta_sync") or {}).get("priority", "local"))
                 if "video_dir" in patch:
@@ -2361,7 +2433,7 @@ class H(BaseHTTPRequestHandler):
                 def _msg():
                     r = meta_git.check_once(C.load(), log=log)
                     log(f"手动元数据 Git 检查：{r}")
-                    if r.get("ok") and r.get("updated"):
+                    if r.get("ok"):
                         _after_meta_git_update(r)
                 threading.Thread(target=_msg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})

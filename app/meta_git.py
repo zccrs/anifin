@@ -34,7 +34,21 @@ DEFAULT_SETTINGS = {
     "token": "",
     "interval_minutes": 360,
     "priority": "local",
+    "mirror": "github",             # 默认主站：github=官方，失败自动回退内置国内镜像
 }
+
+MIRROR_PRESETS = [
+    {"id": "github", "label": "GitHub 官方"},
+    {"id": "ghproxy", "label": "gh-proxy.com 加速"},
+    {"id": "ghfast", "label": "ghfast.top 加速"},
+    {"id": "kkgithub", "label": "kkgithub 镜像"},
+    {"id": "ghproxynet", "label": "ghproxy.net 加速"},
+]
+MIRROR_IDS = {x["id"] for x in MIRROR_PRESETS}
+
+
+def mirror_options():
+    return [dict(x) for x in MIRROR_PRESETS]
 
 BASE_ROOT = os.environ.get("ANIFIN_META_GIT_BASE", "/app/meta_git")
 OFFICIAL_ROOT = os.environ.get("ANIFIN_META_OFFICIAL_ROOT", "/data/meta-official")
@@ -67,6 +81,9 @@ def settings(cfg):
         out["interval_minutes"] = DEFAULT_SETTINGS["interval_minutes"]
     out["enabled"] = bool(out.get("enabled", True))
     out["priority"] = "official" if str(out.get("priority") or "").lower() == "official" else "local"
+    out["mirror"] = str(out.get("mirror") or "github").strip().lower()
+    if out["mirror"] not in MIRROR_IDS:
+        out["mirror"] = "github"
     return out
 
 
@@ -169,21 +186,72 @@ def _blob_reader(root_repo):
         proc.wait(timeout=30)
 
 
-def repo_url(repo, token=""):
+def _repo_raw_url(repo):
     repo = str(repo or "").strip()
     if not repo:
         raise GitError("未配置元数据 Git 仓库")
     if "://" in repo or repo.startswith("git@") or repo.startswith("/"):
-        url = repo
-    elif repo.count("/") == 1:
-        url = f"https://github.com/{repo}.git"
-    else:
-        raise GitError("仓库格式应为 owner/repo 或完整 URL")
+        return repo
+    if repo.count("/") == 1:
+        return f"https://github.com/{repo}.git"
+    raise GitError("仓库格式应为 owner/repo 或完整 URL")
+
+
+def _add_token(url, token=""):
     if token and url.startswith(("https://", "http://")):
         if "@" not in url.split("://", 1)[1].split("/", 1)[0]:
             prefix, rest = url.split("://", 1)
             url = f"{prefix}://x-access-token:{token}@{rest}"
     return url
+
+
+def repo_url(repo, token=""):
+    return _add_token(_repo_raw_url(repo), token)
+
+
+def _mirror_url(raw, preset):
+    if preset == "github":
+        return raw
+    if preset == "ghproxy":
+        return "https://gh-proxy.com/" + raw
+    if preset == "ghfast":
+        return "https://ghfast.top/" + raw
+    if preset == "ghproxynet":
+        return "https://ghproxy.net/" + raw
+    if preset == "kkgithub":
+        if raw.startswith("https://github.com/"):
+            return "https://kkgithub.com/" + raw[len("https://github.com/"):]
+        return raw
+    return raw
+
+
+def repo_urls(repo, token="", primary="github"):
+    """Return ordered (preset_id, label, url) candidates.
+
+    GitHub URLs get built-in domestic acceleration fallbacks. The selected
+    primary preset is first; all other presets follow. Tokens are only sent
+    to github.com (never leaked to third-party mirrors).
+    """
+    raw = _repo_raw_url(repo)
+    primary = str(primary or "github").strip().lower()
+    if primary not in MIRROR_IDS:
+        primary = "github"
+    is_github = raw.startswith(("https://github.com/", "http://github.com/"))
+    if not is_github:
+        return [("custom", "自定义仓库", _add_token(raw, token))]
+    order = [primary] + [x["id"] for x in MIRROR_PRESETS if x["id"] != primary]
+    out = []
+    seen = set()
+    labels = {x["id"]: x["label"] for x in MIRROR_PRESETS}
+    for pid in order:
+        url = _mirror_url(raw, pid)
+        if url in seen:
+            continue
+        seen.add(url)
+        if pid == "github":
+            url = _add_token(url, token)
+        out.append((pid, labels[pid], url))
+    return out
 
 
 def _redact(text):
@@ -345,20 +413,71 @@ def _make_whiteout(path, log):
         return False
 
 
+def _dir_size(path):
+    total = 0
+    try:
+        for root, dirs, files in os.walk(path):
+            for fn in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, fn))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
 def _cleanup_old_versions(official_root, keep):
     versions = Path(official_root) / "versions"
+    out = {"versions_removed": 0, "versions_freed_bytes": 0, "freed_bytes": 0}
     if not versions.is_dir():
-        return
+        return out
     for child in versions.iterdir():
         if child.name.startswith(".tmp-") or child.name == keep:
             continue
         try:
+            size = _dir_size(child) if child.is_dir() and not child.is_symlink() else (child.lstat().st_size if child.exists() else 0)
             if child.is_symlink() or child.is_file():
                 child.unlink()
             else:
                 shutil.rmtree(child)
+            out["versions_removed"] += 1
+            out["versions_freed_bytes"] += size
+            out["freed_bytes"] += size
         except OSError:
             pass
+    return out
+
+
+def _prune_git_objects(root_repo, log):
+    """Drop fetched history/blobs already materialized into versions or covered by image base.
+
+    The embedded base.git only needs its single base commit/tree for future
+    diff calculations. After applying a target version, remove FETCH_HEAD and
+    prune unreachable objects so /data/meta-official/repo.git does not grow
+    forever across incremental metadata releases.
+    """
+    out = {"ok": False, "git_freed_bytes": 0, "freed_bytes": 0}
+    try:
+        before = _dir_size(root_repo)
+        _git(root_repo, ["reflog", "expire", "--expire=now", "--all"], check=False, timeout=120)
+        for name in ("FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD"):
+            p = Path(root_repo) / name
+            try:
+                if p.exists() or p.is_symlink():
+                    p.unlink()
+            except OSError:
+                pass
+        proc = _git(root_repo, ["gc", "--prune=now"], check=False, timeout=300)
+        after = _dir_size(root_repo)
+        out["git_freed_bytes"] = max(0, before - after)
+        out["freed_bytes"] = out["git_freed_bytes"]
+        out["ok"] = proc.returncode == 0
+        if proc.returncode != 0:
+            log("元数据 Git 清理未完成: " + (proc.stderr.decode("utf-8", "replace").strip()[:160]))
+    except Exception as exc:      # noqa: BLE001
+        log("元数据 Git 清理异常: " + str(exc)[:160])
+    return out
 
 
 def _reload_overlay(log, wait=15):
@@ -405,14 +524,42 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
         base = base_commit(base_root)
         state = _refresh_state_for_base(official_root, base, log, base_root=base_root)
         root_repo = official_root / "repo.git"
-        url = repo_url(s["repo"], s.get("token") or "")
-        _set_remote(root_repo, url)
-        target = _fetch_target(root_repo, s["branch"])
+        candidates = repo_urls(s["repo"], s.get("token") or "", s.get("mirror") or "github")
+        target = None
+        used_source = ""
+        used_url = ""
+        fetch_errors = []
+        for _pid, _label, _url in candidates:
+            # 只给 github.com 官方地址注入 token；镜像站不带凭据。
+            _safe_url = _redact(_url)
+            _set_remote(root_repo, _url)
+            try:
+                target = _fetch_target(root_repo, s["branch"])
+                used_source = _label
+                used_url = _safe_url
+                break
+            except GitError as exc:
+                msg = _redact(str(exc))
+                fetch_errors.append(f"{_label}: {msg}")
+                if len(candidates) > 1:
+                    log(f"元数据 Git 拉取失败（{_label}），尝试回退下一个来源：{msg}")
+        if target is None:
+            raise GitError("所有元数据 Git 来源均失败：" + "；".join(fetch_errors))
         result["target"] = target[:12]
+        result["source"] = used_source
         if target == state.get("active_commit"):
-            result.update(ok=True, up_to_date=True, version=target[:12])
-            state.update(last_check=int(time.time()), last_error="", target_commit=target)
+            result.update(ok=True, up_to_date=True, version=target[:12], source=used_source)
+            cleanup = _cleanup_old_versions(official_root, target[:16])
+            prune = _prune_git_objects(root_repo, log)
+            cleaned = dict(cleanup)
+            cleaned["git_freed_bytes"] = prune.get("git_freed_bytes", 0)
+            cleaned["freed_bytes"] = int(cleanup.get("freed_bytes", 0)) + int(prune.get("git_freed_bytes", 0))
+            cleaned["ok"] = bool(prune.get("ok"))
+            state.update(last_check=int(time.time()), last_error="", target_commit=target,
+                         source=used_source, source_url=used_url)
             _write_json(_state_path(official_root), state)
+            if cleaned.get("freed_bytes"):
+                result["cleaned"] = cleaned
             return result
 
         # 以镜像基座 commit 为基准做树差异；不要求自定义仓库与官方有共同祖先。
@@ -488,15 +635,22 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
         state.update(active_commit=target, target_commit=target, version=target[:12],
                      last_check=int(time.time()), last_error="",
                      files=files_written, whiteouts_failed=failed_whiteouts,
-                     updated_at=int(time.time()))
+                     updated_at=int(time.time()), source=used_source, source_url=used_url)
         _write_json(_state_path(official_root), state)
-        _cleanup_old_versions(official_root, name)
+        cleanup = _cleanup_old_versions(official_root, name)
+        prune = _prune_git_objects(root_repo, log)
+        cleaned = dict(cleanup)
+        cleaned["git_freed_bytes"] = prune.get("git_freed_bytes", 0)
+        cleaned["freed_bytes"] = int(cleanup.get("freed_bytes", 0)) + int(prune.get("git_freed_bytes", 0))
+        cleaned["ok"] = bool(prune.get("ok"))
         reloaded = True
         if trigger_reload:
             reloaded = _reload_overlay(log) if wait_reload else _reload_overlay(log, wait=2)
         result.update(ok=True, updated=True, version=target[:12],
                       files=files_written, whiteouts_failed=failed_whiteouts,
-                      reloaded=reloaded, changes=len(changes))
+                      reloaded=reloaded, changes=len(changes), source=used_source)
+        if cleaned.get("freed_bytes"):
+            result["cleaned"] = cleaned
         return result
     except Exception as exc:  # noqa: BLE001
         msg = _redact(exc)
@@ -529,6 +683,10 @@ def status(cfg=None):
         "base_commit": (state.get("base_commit") or "")[:12],
         "active_commit": (state.get("active_commit") or "")[:12],
         "version": state.get("version") or "",
+        "source": state.get("source") or "",
+        "source_url": _redact(state.get("source_url") or ""),
+        "mirror": s.get("mirror") or "github",
+        "mirrors": mirror_options(),
         "last_check": state.get("last_check") or 0,
         "updated_at": state.get("updated_at") or 0,
         "last_error": state.get("last_error") or "",
@@ -549,8 +707,9 @@ def loop(stop_event=None, log=print, on_updated=None):
                 last = int(state.get("last_check") or 0)
                 if not last or time.time() - last >= s["interval_minutes"] * 60:
                     res = check_once(cfg, log)
-                    if res.get("ok") and res.get("updated"):
-                        log(f"元数据已更新到 {res.get('version')}（{res.get('files', 0)} 个文件）")
+                    if res.get("ok"):
+                        if res.get("updated"):
+                            log(f"元数据已更新到 {res.get('version')}（{res.get('files', 0)} 个文件，来源 {res.get('source', '')}）")
                         if on_updated:
                             try:
                                 on_updated(res)

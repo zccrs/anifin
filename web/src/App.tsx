@@ -195,9 +195,10 @@ function qkey(q: string): number {
   return parseInt(m[1], 10) * 100 + (sm[m[2]] || 0)
 }
 function posterUrl(w: Any): string {
-  if (w.poster_cache) return '/api/poster?id=' + encodeURIComponent(w.id)
+  const v = w.poster_v ? ('&v=' + encodeURIComponent(w.poster_v)) : ''
+  if (w.poster_cache) return '/api/poster?id=' + encodeURIComponent(w.id) + v
   if (!w.path) return ''
-  return '/api/img?path=' + encodeURIComponent(w.path + '/' + (w.poster || 'poster.jpg'))
+  return '/api/img?path=' + encodeURIComponent(w.path + '/' + (w.poster || 'poster.jpg')) + v
 }
 function franchiseKey(w: Any): string {
   const t = String((w && w.title) || '').trim()
@@ -277,6 +278,99 @@ function TreeNode({ mid, name, path, tag, autoPath }: Any) {
           })}
         </div>
       )}
+    </div>
+  )
+}
+
+function MetaStoragePanel({ onOpen }: Any) {
+  const [data, setData] = useState<Any>(null)
+  const [err, setErr] = useState('')
+  useEffect(() => {
+    api('/api/meta/storage').then((d) => {
+      if (d && d.ok) setData(d)
+      else setErr((d && d.error) || '加载失败')
+    }).catch((e: Any) => setErr(String(e || '加载失败')))
+  }, [])
+  return (
+    <Panel className="mb-3 p-4">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div>
+          <div className="text-[15px] font-semibold tracking-[-0.01em]">元数据路径</div>
+          <div className="mt-0.5 text-xs text-[color:var(--text-3)]">从上层到底层排列，越底层越在下面</div>
+        </div>
+        <Btn size="sm" material="tinted" className="!h-8 !px-2.5 !text-xs" onClick={onOpen}>存储分析 ›</Btn>
+      </div>
+      {err && <div className="py-1 text-xs text-red-500">{err}</div>}
+      {!data && !err && <div className="py-2 text-xs text-[color:var(--text-3)]">加载中…</div>}
+      {(data?.layers || []).map((l: Any) => (
+        <div key={l.id} className="border-b border-current/10 py-1 last:border-b-0">
+          <TreeNode mid={'meta:' + l.id} name={l.label} path="" tag={(fmtSize(l.bytes) || '0 B') + ' · ' + (l.percent || 0) + '%'} />
+          <div className="flex items-center justify-between gap-2 pl-7 pr-2 pb-1 text-[11px] text-[color:var(--text-3)]">
+            <span className="min-w-0 truncate">{l.path}</span>
+          </div>
+        </div>
+      ))}
+    </Panel>
+  )
+}
+
+function MetaStorageAnalysis({ onBack }: Any) {
+  const [data, setData] = useState<Any>(null)
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const load = (force = false) => {
+    setBusy(true)
+    api('/api/meta/storage' + (force ? '?force=1' : '')).then((d) => {
+      if (d && d.ok) { setData(d); setErr('') }
+      else setErr((d && d.error) || '加载失败')
+    }).catch((e: Any) => setErr(String(e || '加载失败'))).finally(() => setBusy(false))
+  }
+  useEffect(() => { load(false) }, [])
+  const layers = data?.layers || []
+  const colors = ['#0ea5e9', '#8b5cf6', '#f59e0b', '#22c55e', '#ec4899', '#64748b']
+  return (
+    <div>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <button type="button" className="rounded-xl border border-current/15 px-3 py-1.5 text-sm" onClick={onBack}>‹ 返回存储</button>
+        <div className="text-[15px] font-semibold">元数据存储分析</div>
+        <button type="button" disabled={busy} className="rounded-xl border border-current/15 px-3 py-1.5 text-xs disabled:opacity-40" onClick={() => load(true)}>{busy ? '统计中…' : '刷新'}</button>
+      </div>
+      <Panel className="p-4">
+        <div className="mb-3 flex items-baseline justify-between gap-2">
+          <div>
+            <div className="text-xs text-[color:var(--text-3)]">元数据总占用</div>
+            <div className="text-3xl font-bold tracking-tight tabular-nums">{fmtSize(data?.total_bytes) || '0 B'}</div>
+          </div>
+          <div className="text-right text-xs text-[color:var(--text-3)]">仅统计元数据<br />不含网盘与视频</div>
+        </div>
+        {err && <div className="mb-2 text-xs text-red-500">{err}</div>}
+        <div className="mb-4 flex h-4 w-full overflow-hidden rounded-full bg-current/10">
+          {layers.filter((l: Any) => l.bytes > 0).map((l: Any, i: number) => (
+            <div key={l.id} title={l.label + ' ' + l.percent + '%'}
+              style={{ width: Math.max(Number(l.percent) || 0, 0) + '%', background: colors[i % colors.length] }} />
+          ))}
+        </div>
+        {!data && !err && <div className="py-3 text-xs text-[color:var(--text-3)]">统计中…</div>}
+        {layers.map((l: Any, i: number) => (
+          <div key={l.id} className="border-b border-current/10 py-3 last:border-b-0">
+            <div className="flex items-center gap-2">
+              <span className="size-2.5 shrink-0 rounded-full" style={{ background: colors[i % colors.length] }} />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{l.label}</span>
+              <span className="shrink-0 text-sm font-semibold tabular-nums">{fmtSize(l.bytes) || '0 B'}</span>
+              <span className="w-14 shrink-0 text-right text-xs tabular-nums text-[color:var(--text-3)]">{l.percent || 0}%</span>
+            </div>
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-current/10">
+              <div className="h-full rounded-full" style={{ width: Math.max(Number(l.percent) || 0, 0) + '%', background: colors[i % colors.length] }} />
+            </div>
+            <div className="mt-1.5 flex items-start justify-between gap-2 text-[11px] text-[color:var(--text-3)]">
+              <span className="min-w-0 break-all">{l.path}</span>
+              <span className="shrink-0">{Number(l.files || 0).toLocaleString()} 个文件</span>
+            </div>
+            {l.description ? <div className="mt-1 text-[11px] leading-4 text-[color:var(--text-3)]">{l.description}</div> : null}
+          </div>
+        ))}
+        {data?.note ? <div className="mt-3 text-[11px] text-[color:var(--text-3)]">{data.note}</div> : null}
+      </Panel>
     </div>
   )
 }
@@ -647,6 +741,7 @@ export default function App() {
   const [srcPlatform, setSrcPlatform] = useState('')
   const [videoPopup, setVideoPopup] = useState<Any>(null)
   const [storageTarget, setStorageTarget] = useState<Any>(null)
+  const [metaAnalysisOpen, setMetaAnalysisOpen] = useState(false)
 
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
@@ -1750,7 +1845,7 @@ export default function App() {
           <div className="flex flex-col gap-3">
           <div className="relative left-1/2 -mt-[calc(68px+env(safe-area-inset-top,0px))] mb-4 w-screen -translate-x-1/2 overflow-hidden md:mb-6 [--heroH:min(46vh,400px)] md:[--heroH:520px]" style={{ height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px) + ' + pagePull.toFixed(1) + 'px)', transition: pagePull ? 'none' : 'height .5s cubic-bezier(.23,1,.32,1)' }}>
             <div className="absolute inset-0">
-              {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + ep0.thumb)) : ''); return img ? <img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
+              {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + ep0.thumb) + (ep0.thumb_v ? ('&v=' + encodeURIComponent(ep0.thumb_v)) : '')) : ''); return img ? <img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
               <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.45) 58%, rgba(0,0,0,.88) 100%)' }} />
               <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
                 {canSwitchDetailSeason ? (
@@ -1986,7 +2081,7 @@ export default function App() {
                       const segs = skip[key] || []
                       const fmt = (t: number) => Math.floor(t / 60) + ':' + String(Math.round(t % 60)).padStart(2, '0')
                       const open = epOpen === key
-                      const thumbUrl = e.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + e.thumb)) : ''
+                      const thumbUrl = e.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + e.thumb) + (e.thumb_v ? ('&v=' + encodeURIComponent(e.thumb_v)) : '')) : ''
                       const epVideos = (Array.isArray(e.videos) && e.videos.length)
                         ? e.videos
                         : (e.video_path ? [{ path: e.video_path, name: e.video_name || '', size: e.video_size || 0, source_label: e.download_source_label || '' }] : [])
@@ -2177,10 +2272,10 @@ export default function App() {
                     return (
                       <div key={i} className="flex items-start gap-2 py-1 text-xs opacity-75">
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate">{metaLabels[j.kind] || j.kind} {j.title || ''}</span>
+                          <span className="block truncate">{metaLabels[j.kind] || j.kind} {j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
                           {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
                         </span>
-                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : ((j.done || 0) + '/' + (j.total || 0))}</span>
+                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : ((j.done || 0) + '/' + (j.total || 0))}</span>
                         <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
                       </div>
                     )
@@ -2258,20 +2353,28 @@ export default function App() {
         )}
 
         {page === 'storage' && (
-          (typeof window !== 'undefined' && (window.matchMedia('(max-width: 640px)').matches || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''))) ? (
-            <MobileStorageBrowser mounts={mounts} target={storageTarget} />
+          metaAnalysisOpen ? (
+            <MetaStorageAnalysis onBack={() => setMetaAnalysisOpen(false)} />
+          ) : (typeof window !== 'undefined' && (window.matchMedia('(max-width: 640px)').matches || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''))) ? (
+            <>
+              <MetaStoragePanel onOpen={() => setMetaAnalysisOpen(true)} />
+              <MobileStorageBrowser mounts={mounts} target={storageTarget} />
+            </>
           ) : (
-          <Panel className="p-4">
-            <div className="mb-2 text-[15px] font-semibold tracking-[-0.01em]">存储目录</div>
-            <div className="mb-2 text-xs text-[color:var(--text-3)]">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
-            {mounts.map((m: Any) => (
-              <div key={m.id} className="border-b border-current/10 py-1 last:border-b-0">
-                <TreeNode mid={m.id} name={m.name} path="" tag={m.fixed ? "本地" : m.type}
-                  autoPath={storageTarget && String(storageTarget.mid) === String(m.id) ? (storageTarget.segments || []) : undefined} />
-              </div>
-            ))}
-            {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克</div>}
-          </Panel>
+            <>
+              <MetaStoragePanel onOpen={() => setMetaAnalysisOpen(true)} />
+              <Panel className="p-4">
+                <div className="mb-2 text-[15px] font-semibold tracking-[-0.01em]">存储目录</div>
+                <div className="mb-2 text-xs text-[color:var(--text-3)]">点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）</div>
+                {mounts.map((m: Any) => (
+                  <div key={m.id} className="border-b border-current/10 py-1 last:border-b-0">
+                    <TreeNode mid={m.id} name={m.name} path="" tag={m.fixed ? "本地" : m.type}
+                      autoPath={storageTarget && String(storageTarget.mid) === String(m.id) ? (storageTarget.segments || []) : undefined} />
+                  </div>
+                ))}
+                {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克</div>}
+              </Panel>
+            </>
           )
         )}
 
@@ -2968,6 +3071,7 @@ function Settings(p: Any) {
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
     meta_priority: (cfg.meta_sync || {}).priority || 'local',
+    meta_mirror: (cfg.meta_sync || {}).mirror || 'github',
     meta_token: '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: cfg.filter?.filter_kids ?? true,
@@ -3103,6 +3207,7 @@ function Settings(p: Any) {
         branch: String(f.meta_branch || '').trim() || 'master',
         interval_minutes: Number(f.meta_interval) || 360,
         priority: f.meta_priority,
+        mirror: f.meta_mirror || 'github',
         ...(f.meta_token ? { token: f.meta_token } : {}),
       },
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
@@ -3352,10 +3457,10 @@ function Settings(p: Any) {
               return (
                 <div key={i} className="flex items-start gap-2 py-1 text-xs opacity-75">
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">{(p.metaLabels || {})[j.kind] || j.kind} {j.title || ''}</span>
+                    <span className="block truncate">{(p.metaLabels || {})[j.kind] || j.kind} {j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
                     {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
                   </span>
-                  <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : ((j.done || 0) + '/' + (j.total || 0))}</span>
+                  <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : ((j.done || 0) + '/' + (j.total || 0))}</span>
                   <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
                 </div>
               )
@@ -3489,6 +3594,16 @@ function Settings(p: Any) {
                 </Field>
               </div>
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <Field label="默认主站（失败自动回退内置镜像）">
+                  <select aria-label="Git 主站" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                    value={f.meta_mirror} onChange={e => set('meta_mirror', e.target.value)}>
+                    <option value="github">GitHub 官方（默认）</option>
+                    <option value="ghproxy">gh-proxy.com 加速站</option>
+                    <option value="ghfast">ghfast.top 加速站</option>
+                    <option value="kkgithub">kkgithub 镜像</option>
+                    <option value="ghproxynet">ghproxy.net 加速站</option>
+                  </select>
+                </Field>
                 <Field label="Git Token（私有仓库可选）">
                   <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
                 </Field>
@@ -3510,6 +3625,7 @@ function Settings(p: Any) {
           )}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
             <span>当前版本：{metaSt?.version || metaSt?.active_commit || '内置基座'}</span>
+            {metaSt?.source ? <span>· 来源：{metaSt.source}</span> : null}
             <span>· 手动触发同步会立即从配置的 Git 仓库增量拉取</span>
             {metaSt?.last_check ? <span>· 最近检查：{new Date(metaSt.last_check * 1000).toLocaleString()}</span> : null}
             {metaSt?.is_running ? <span>· 正在检查更新…</span> : null}

@@ -7,7 +7,8 @@ _state = {"current": None, "history": []}
 
 KIND_LABEL = {"quarter_add": "新增季度库", "quarter_refresh": "刷新季度元数据",
               "work_refresh": "刷新单部元数据", "batch_refresh": "批量刷新元数据",
-              "meta_git": "Git 元数据更新"}
+              "meta_git": "Git 元数据更新",
+              "meta_git_cleanup": "Git 元数据清理"}
 
 
 def _load():
@@ -132,7 +133,7 @@ def finish(job_id, error=""):
         _save()
 
 
-def record(kind, title, done=0, total=0, ok=0, fail=0, skip=0, error="", started=None, ended=None):
+def record(kind, title, done=0, total=0, ok=0, fail=0, skip=0, error="", started=None, ended=None, **extra):
     """Append a completed background job (e.g. Git metadata update) to history."""
     with _lock:
         now = int(time.time())
@@ -140,6 +141,7 @@ def record(kind, title, done=0, total=0, ok=0, fail=0, skip=0, error="", started
                "total": int(total), "done": int(done), "ok": int(ok), "fail": int(fail), "skip": int(skip),
                "current": "", "started": int(started or now), "ended": int(ended or now),
                "error": error or "", "results": []}
+        job.update(extra)
         _state["history"] = [job] + [x for x in (_state.get("history") or [])
                                      if x.get("id") != job.get("id")][:19]
         _save()
