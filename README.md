@@ -117,6 +117,8 @@ python3 -B -m unittest discover -s tests -v
 
 跨作品分集重复审计：`python3 tools/audit_cross_work_episode_copy.py --meta-root builtin_meta`（`--json`、`--min-shared N`、`--min-ratio R`），列出同一系列（同 TMDB id 或同系列名前缀）两个条目里「剧集名+播出日期」完全相同的分集及其占比（`full_copy` 表示较短一侧整季被复制）。
 
+跨作品分集复制修复：`python3 tools/fix_cross_work_episode_copy.py --root builtin_meta --config <含 tmdb.api_key 的 config> [--apply]`（默认 dry-run，`--json`、`--limit N`、`--min-votes`）。仅在以下条件同时成立时动手：两条作品同一 TMDB id、年份不同、当前分集签名完全相同，且 TMDB 全集池按年份切片后各自集数与自身分集数一致、两侧切片不重叠、当前内容正是对方那一年的切片。`--apply` 会先备份 catalog 与受影响目录，再写 catalog 分集 `name`/`aired`/`plot`/`rating`/`thumb`、分集 NFO 对应标签与 `provenance/cross_work_episode_copy_fixes.json`。
+
 界面测试使用模拟 API，覆盖桌面和移动视口。真实网盘、媒体库与通知需在懒猫上另行验证。
 
 前端源码位于 `web/src`，构建产物位于 `app/static_web`。后端入口为 `app/main.py`，默认监听 8787。开发环境可通过 `CHASEANIME_CFG` 指定配置文件位置。内嵌 Jellyfin 集成需要实际的 Jellyfin 地址和对应卷映射。
