@@ -605,10 +605,12 @@ def follow_from_jellyfin(item_id, user_id):
             copied = ensure_meta_reference(user_root, wid, title=title, follow_existing=follows, work_hint=work)
             if not copied.get("ok"):
                 return copied
-            follows = follows + [{"id": wid, "path": rel, "name": title, "channels": ["mikan"],
-                                  "added": int(time.time()),
-                                  "seasons": _default_follow_seasons(C.load(), work)}]
-            C.patch({"follow": follows})
+            _rec = {"id": wid, "path": rel, "name": title, "channels": ["mikan"],
+                    "added": int(time.time()),
+                    "seasons": _default_follow_seasons(C.load(), work)}
+            ensure_follow_source(cfg, _rec, work)
+            follows = follows + [_rec]
+            C.patch({"follow": follows, "source_prefs": cfg.get("source_prefs") or {}})
             _log(f"Jellyfin 喜爱触发追番 {title}（统一元数据层）")
             queue_favorite_transfer(user_root, rel, title, wid, user_id, item_id)
             return {"ok": True, "copied": bool(copied.get("copied")), "unified": True,
@@ -616,11 +618,15 @@ def follow_from_jellyfin(item_id, user_id):
         result = ensure_meta_reference(user_root, wid, title=title, follow_existing=follows)
         if not result.get("ok"):
             return result
-        follows = follows + [{"id": wid, "name": title, "channels": ["mikan"], "added": int(time.time())}]
+        _rec = {"id": wid, "name": title, "channels": ["mikan"], "added": int(time.time()),
+                "seasons": _default_follow_seasons(cfg, work)}
+        ensure_follow_source(cfg, _rec, work)
+        follows = follows + [_rec]
         pending = cfg.get("jf_follow_pending") or []
         pending = pending + [{"root": user_root, "rel": rel, "title": title, "id": wid,
                               "user": user_id, "original": item_id}]
-        C.patch({"follow": follows, "jf_follow_pending": pending})
+        C.patch({"follow": follows, "jf_follow_pending": pending,
+                 "source_prefs": cfg.get("source_prefs") or {}})
         threading.Thread(target=process_pending, daemon=True).start()
         _log(f"Jellyfin 喜爱触发追番 {title}")
         return result
@@ -684,14 +690,16 @@ def sync_all_jellyfin_favorites(force=False, log=None):
                 if not wid or wid in have:
                     continue
                 title = str(work.get("title") or it.get("Name") or wid)
-                follows.append({"id": wid, "name": title, "channels": ["mikan"],
-                                "added": int(time.time()), "source": "jellyfin_favorite",
-                                "seasons": _default_follow_seasons(cfg, work)})
+                _rec = {"id": wid, "name": title, "channels": ["mikan"],
+                        "added": int(time.time()), "source": "jellyfin_favorite",
+                        "seasons": _default_follow_seasons(cfg, work)}
+                ensure_follow_source(cfg, _rec, work)
+                follows.append(_rec)
                 have.add(wid)
                 added.append(title)
                 transfers.append((user_root, work["path"], title, wid, uid, it.get("Id") or ""))
         if added:
-            C.patch({"follow": follows})
+            C.patch({"follow": follows, "source_prefs": cfg.get("source_prefs") or {}})
             for args in transfers:
                 queue_favorite_transfer(*args)
             if log:

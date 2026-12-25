@@ -2812,7 +2812,8 @@ class H(BaseHTTPRequestHandler):
                     except Exception as _fe:          # noqa: BLE001
                         log(f"下载本季追番初始化异常 {str(_fe)[:120]}")
                     ex = {"id": wid, "name": work.get("title") or "", "channels": ["mikan"],
-                          "added": int(time.time()), "seasons": []}
+                          "added": int(time.time()), "seasons": [season]}
+                    follow_ops.ensure_follow_source(cfg, ex, work, season=season)
                     f.append(ex)
                 ss = []
                 for x in ex.get("seasons") or []:
