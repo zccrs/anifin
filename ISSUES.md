@@ -13,11 +13,13 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-25 第六十八轮核实，口径 `tools/audit_meta_gaps.py`）
+## 当前仍需推进的实际事项（2026-12-25 第七十轮核实，口径 `tools/audit_meta_gaps.py` + `tools/audit_cross_work_episode_copy.py`）
 
+- `untranslated` 标记：第七十轮已把 CI 新并入的 18 个字段（13 集日文剧集名 + 3 集日文简介 + 1 部作品标题/简介）全部补翻，复跑 `translate_untranslated.py --root builtin_meta` 输出 `no untranslated markers`
 - 数据补齐缺口（catalog 1,930 部 / 25,775 集）：分集 `rating` 缺 12,817 集 / 988 部、`plot` 缺 8,389 集 / 583 部、`thumb` 缺 4,571 集 / 384 部、`aired` 缺 4,032 集 / 335 部、`name` 占位 5,052 集 / 456 部；作品级 `rating` 缺 169、`plot` 缺 33、`tmdb` 缺 579、`imdb` 缺 828、`cast` 缺 475、`fanart` 缺 602、`poster` 缺 6（6 部均无 TMDB id 的 2026/2027 未播条目）
 - 上述缺口已逐项复核可用来源（TMDB 评分/简介/剧照/背图/别名、Bangumi、AniList 排期、media-index、本地 NFO 反向核对）：除 imdb 别名通道第六十四轮补 37 部、AniList `airingSchedule` 第六十六轮补 48 集 `aired` 外均无新候选（TMDB 分集评分新番 vote_count 普遍 <5；AniList cast 余 88 部有映射但角色日文声优全为空（国产 2D）；TMDB 背图标题/年份守卫 0 候选；NFO→catalog 反向仅 9 集有 `<plot>` 且作品级简介已有同文）
 - 视频来源覆盖：`.sources.json` 14,503 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
+- 跨作品分集重复（第七十轮新增审计 `tools/audit_cross_work_episode_copy.py`，实测 54 对 / 639 集，其中 40 对整季复制）：同一系列两个条目的「剧集名+播出日期」完全相同，如 胆大党 第一/二季（12/12）、鸭乃桥论的禁忌推理 第一/二季（13/13）、光阴之外 ↔ 光阴之外2（26/26）、牧神记 ↔ 牧神记3（26/26）、百炼飞升录 ↔ 百炼飞升录二季（40）、独步万古 第一/二季（40）、租借女友 第二/三季（12）、异修罗 第一/二季（12）。TMDB 复核（胆大党 `season 1` 实为 24 集合并季、鸭乃桥论为 26 集）证实是拆分季时两个条目都填成了同一段（后半段），第一季自己的前半段集号/日期丢失；修复需按合并季偏移重新切分两侧分集（会动集号/NFO/strm），待处理
 - 播出日期可疑集：`sync_episode_nfo_plots` 实测 `skipped_year`=44（`copy` 0 + `outlier` 44，全是「晚于作品年份」的续季日期，未核实）；第六十八轮已把 1,135 集「比作品年份早 1 年以上」的串季日期从 catalog 清掉（`provenance/suspicious_aired_cleared.json`，可 `--restore` 还原），并以 `backfill_aired_media_index` 补回 350 集正确日期；第六十九轮用来源整季对齐修好 31 集错序/照抄日期（`provenance/aired_out_of_order_fixes.json`，可 `--restore`）
 - 残留日期倒挂 88 集 / 9 部（第六十九轮实测）：其中 37 集 / 6 部（疾风劲射 6、如果历史是一群喵 第八季 8、我是学校唯一的人类 8、胶囊计划 7、关于养猫我一直是新手 7、非人哉 第二季 第二部分 1）与 TMDB / AniList 逐集完全一致 = 上游自身档期（一天多集），不是错值，不动；另 51 集 / 3 部（绝世战魂 第二季 40、坂本日常 第二季 10、更多 1）无任何来源可对齐（无 tmdb、media-index 无条目），只能在拿到来源后再修
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
@@ -817,3 +819,16 @@
 - 残留（本轮实测）：日期倒挂还剩 **88 集 / 9 部** —— 37 集 / 6 部与上游逐集一致（不动），51 集 / 3 部（`绝世战魂 第二季` 40、`坂本日常 第二季` 10、`更多` 1）无来源可对齐。`坂本日常 第二季` 第 2-11 集写着 2025-01-18..03-22（第一季日期），第 1 集 2027-01-18 来自 AniList 排期 → 第二季尚未开播，这批日期必错但无来源可给替代值，留待有来源再清。
 - 单测：新增 `tests/test_fix_aired_out_of_order.py` 43 项（倒挂判定、逐集一致判定、三态跳过、对齐的年份守卫 / 半年上限 / 未来日期 / 非连续集号 / 歧义、兄弟照抄识别与兄弟锚定全部形态、apply 的备份+provenance+幂等、restore 往返与不覆盖后续编辑、NFO 写入/覆盖/缺文件）；主仓全量 **1051** 通过（skipped 2）。
 - 提交：`builtin_meta`（catalog + 31 张 NFO + provenance），主仓（新工具 + 单测 + 本记录 + 子模块指针）。
+
+## 2026-12-25 第七十轮：补翻 18 个 untranslated 字段 + 新增跨作品分集重复审计（54 对 / 639 集）
+
+- 开工核实：主仓 `ef32b57`、`builtin_meta` `898a5a64b`（两边与 origin 同步）；主仓全量单测 1051 通过（skipped 2），`builtin_meta/automation` 123 通过。工作区另有并行任务未提交的 `web/src/App.tsx`、`app/static_web` 构建产物（`index-YPNzNo93.js` 等）、`content/nginx.conf`，以及 15 分钟来源补齐进程写入的 `automation/video-source-state.json` 与未跟踪 `.sources.json` / `.catalog_hash`，本轮未触碰、未提交。
+- 缺口复核（`tools/audit_meta_gaps.py`，与上一轮一致，1,930 部 / 25,775 集）：分集 `rating` 12,817、`plot` 8,389、`thumb` 4,571、`aired` 4,032、`name_placeholder` 5,052；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 828、`cast` 475、`fanart` 602、`poster` 6。
+- 推进 1（补翻）：`tools/translate_untranslated.py --root builtin_meta` 实测仍有 18 个 `untranslated` 标记字段（13 集日文剧集名、3 集日文简介、1 部作品标题/简介，全部来自 CI 新并入条目）。`--apply` 后 `applied fields=18 files=15 pending=0 remaining_marked=0`（15 = catalog + 14 个 NFO：13 个分集 NFO + 1 个 `tvshow.nfo`），备份 `translate-untranslated-backup-20261225-155716/`；catalog 逐叶子 diff = 32（18 个字段改写 + 14 个 `untranslated` 标记移除，其它叶子 0 变化），14 个 NFO 的 diff 只动 `<title>`/`<plot>` 与 XML 声明引号，复跑 dry-run 输出 `no untranslated markers`。翻译文本抽样核对：`マゼンチュ` S01E12「ペアの相性」→「组合的契合度」、`ONE PIECE Anime Lo-Fi...` →「《海贼王》动画 Lo-Fi 音乐，伴你扬帆远航」。
+- 推进 2（新审计工具 `tools/audit_cross_work_episode_copy.py`，只读）：按「同 TMDB id（优先）或同系列名前缀」给作品分组，逐对比较 `(规范化剧集名, 播出日期)` 完全相同的分集，输出 `shared`（重复集数）、`ratio`（相对较短一侧的占比）、`full_copy`（较短一侧整季都是复制）。实测 **54 对 / 639 集，40 对为整季复制，14 对为部分重复**：
+  - 整季复制：胆大党 第一季 ↔ 第二季（12/12，tmdb 240411）、鸭乃桥论的禁忌推理 第一季 ↔ 第二季（13/13，216523）、光阴之外 ↔ 光阴之外2（26/26）、牧神记 ↔ 牧神记3（26/26）、百炼飞升录 ↔ 百炼飞升录二季（40 集）、独步万古 第一/二季（40）、浪客剑心 -明治剑客浪漫谭- ↔ 京都动乱（23）、不死者之王 第四季 ↔ 噗咧噗咧昴宿星团 4（13）、租借女友 第二/三季（12）、异修罗 第一/二季（12）、转生为第七王子 第一/二季（12）、物理魔法使马修 ↔ 神觉者候补选拔试验篇（12）、极速车魂 第一/二季（12）等；
+  - 部分重复：一念永恒 第三季 ↔ 第四季 39 集（0.848）、牧神记 3/4/5 互相重复 15 集（0.577）、彻夜之歌 第一季 ↔ 第二季 9 集（0.75）、龙族 第一季 ↔ 第二季 1 集（0.059）等。
+  - TMDB 复核（`tmdb_http`，key 从 `~/.hermes/state/anifin_credentials.json` 读取，未打印未入库）：胆大党 `tv/240411/season/1` 实为 **24 集合并季**（第 13 集「大蛇传说就是这个」2025-07-04 就是 catalog 两个条目的第 1 集），鸭乃桥论 `tv/216523/season/1` 为 **26 集**（第 14 集 2024-10-07 = catalog 两个条目的第 1 集）→ 拆分季时两个条目都被填成了合并季的后半段，第一季自己的前半段集号/日期丢失。修复要按合并季的偏移重新切分两侧分集（会牵动集号、分集 NFO 与 strm 对应关系），本轮只做审计定位，未改数据。
+  - 与第六十九轮「日期倒挂残留 51 集 / 3 部无来源」的联系：本审计中的 16 集（彻夜之歌 9 + 测不准的阿波连同学 6 + 龙族 1）就是「第二季日期被抄进第一季」，根因是这个整季/部分复制，不只是日期。
+- 单测：新增 `tests/test_audit_cross_work_episode_copy.py` 12 项（`norm`/`franchise_key`、签名缺字段返回 None、tmdb 与标题两种配对、无关作品不配对、整季复制与部分重复判定与样例、缺日期不计入、`min_shared`/`min_ratio` 过滤、按重复集数降序）；主仓全量 **1063** 通过（skipped 2），`builtin_meta/automation` 123 通过。
+- 提交：`builtin_meta`（catalog + 14 NFO + translation_cache.json），主仓（`tools/audit_cross_work_episode_copy.py`、单测、README、本记录 + 子模块指针）。

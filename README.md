@@ -115,6 +115,8 @@ python3 -B -m unittest discover -s tests -v
 
 元数据缺口只读统计：`python3 tools/audit_meta_gaps.py --root builtin_meta`（`--json` 输出快照，`--compare old.json` 打印与上一轮快照的变化），口径固定，用于逐轮核对分集/作品级缺口。
 
+跨作品分集重复审计：`python3 tools/audit_cross_work_episode_copy.py --meta-root builtin_meta`（`--json`、`--min-shared N`、`--min-ratio R`），列出同一系列（同 TMDB id 或同系列名前缀）两个条目里「剧集名+播出日期」完全相同的分集及其占比（`full_copy` 表示较短一侧整季被复制）。
+
 界面测试使用模拟 API，覆盖桌面和移动视口。真实网盘、媒体库与通知需在懒猫上另行验证。
 
 前端源码位于 `web/src`，构建产物位于 `app/static_web`。后端入口为 `app/main.py`，默认监听 8787。开发环境可通过 `CHASEANIME_CFG` 指定配置文件位置。内嵌 Jellyfin 集成需要实际的 Jellyfin 地址和对应卷映射。
