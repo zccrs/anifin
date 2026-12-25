@@ -100,7 +100,15 @@ def acceptable_plot(text) -> bool:
 
 
 def map_missing_plots(cat_eps, tmdb_eps):
-    """把 catalog 缺 plot 的集映射到 TMDB 简介，返回 {ep: overview}。"""
+    """把 catalog 缺 plot 的集映射到 TMDB 简介，返回 {ep: overview}。
+
+    日期对齐口径（宁缺毋滥）：
+    1. 播出日期在 TMDB 只有 1 集 → 直接采用；
+    2. 多集同日（一次放出多集）时，若整季集数相等 → 按集号一一对应；
+    3. 整季集数不等（如 TMDB 季比 catalog 多出未收录集）但**该日期**下
+       catalog 与 TMDB 的集数相等 → 按集号升序一一对应（同日成组对齐）；
+    4. catalog 没有播出日期时，仅在整季集数相等时按集号对应。
+    """
     if not tmdb_eps:
         return {}
     by_date = defaultdict(list)
@@ -110,6 +118,17 @@ def map_missing_plots(cat_eps, tmdb_eps):
         if air:
             by_date[air].append((ep, overview))
     equal_count = len(tmdb_eps) == len(cat_eps)
+    by_cat_date = defaultdict(list)
+    for ep, aired, _missing in cat_eps:
+        if aired:
+            by_cat_date[aired].append(ep)
+    group_map = {}
+    for aired, eps in by_cat_date.items():
+        cands = sorted(by_date.get(aired) or [])
+        if len(cands) < 2 or len(cands) != len(eps):
+            continue
+        for cep, (_tep, overview) in zip(sorted(eps), cands):
+            group_map[(cep, aired)] = overview
     out = {}
     for ep, aired, missing in cat_eps:
         if not missing:
@@ -121,10 +140,31 @@ def map_missing_plots(cat_eps, tmdb_eps):
                 overview = cands[0][1]
             elif equal_count:
                 overview = by_ep.get(ep)
+            else:
+                overview = group_map.get((ep, aired))
         elif not aired and equal_count:
             overview = by_ep.get(ep)
         if overview and acceptable_plot(overview):
             out[ep] = overview.strip()
+    return out
+
+
+def offset_fixed_paths(root):
+    """已被分集偏移修正（provenance/tmdb_season_offset_fixes.json）的作品 path 集。
+
+    这些作品的 catalog 季/集号与 TMDB 季/集号是**有意错开**的（见
+    tools/backfill_episode_tmdb_offset.py），按季号/日期自动对齐的补齐工具
+    会取到另一季的内容，必须跳过。
+    """
+    p = Path(root) / "provenance" / "tmdb_season_offset_fixes.json"
+    try:
+        rows = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    out = set()
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get("path"):
+            out.add(str(row["path"]).strip("/"))
     return out
 
 
@@ -140,12 +180,13 @@ def collect(root, key, catalog=None, limit=0, workers=4, detail_fn=None, season_
         movie_fn = lambda tid: fetch_movie(tid, key)  # noqa: E731
 
     works = []
+    offset_fixed = offset_fixed_paths(root)
     for work in catalog.get("works") or []:
         tmdb = str(work.get("tmdb") or "").strip()
         if not tmdb:
             continue
         rel = str(work.get("path") or "").strip("/")
-        if not rel:
+        if not rel or rel in offset_fixed:
             continue
         seasons = []
         for season in work.get("seasons") or []:

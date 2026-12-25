@@ -53,6 +53,22 @@ class TitleRulesTest(unittest.TestCase):
         tmdb = [(1, "2026-07-04", "一"), (2, "2026-07-11", "二")]
         self.assertEqual(B.map_missing_titles(cat, tmdb), {1: "一", 2: "二"})
 
+    def test_map_missing_titles_same_date_group_when_season_counts_differ(self):
+        cat = [(1, "2024-03-19", True), (2, "2024-03-19", True),
+               (3, "2024-03-25", True), (4, "2024-04-02", True)]
+        tmdb = [(1, "2024-03-19", "首日甲"), (2, "2024-03-19", "首日乙"),
+                (3, "2024-03-25", "三月末"), (4, "2024-04-02", "四月初"),
+                (5, "2024-04-09", "多出来的一集")]
+        self.assertEqual(B.map_missing_titles(cat, tmdb),
+                         {1: "首日甲", 2: "首日乙", 3: "三月末", 4: "四月初"})
+
+    def test_map_missing_titles_same_date_group_size_mismatch_skipped(self):
+        cat = [(1, "2024-03-19", True), (2, "2024-03-19", True), (3, "2024-03-19", True)]
+        tmdb = [(1, "2024-03-19", "甲"), (2, "2024-03-19", "乙"),
+                (3, "2024-03-26", "丙"), (4, "2024-04-02", "丁"),
+                (5, "2024-04-09", "戊")]
+        self.assertEqual(B.map_missing_titles(cat, tmdb), {})
+
     def test_map_missing_titles_rejects_placeholder_or_non_chinese(self):
         cat = [(1, "2026-07-04", True), (2, "2026-07-11", True)]
         tmdb = [(1, "2026-07-04", "第 1 集"), (2, "2026-07-11", "Stray Dog Strut")]
@@ -116,6 +132,19 @@ class TmdbEpisodeTitlesTest(unittest.TestCase):
             {"episode_number": 1, "air_date": "2025-01-01", "name": "甲"}]}}
         res = self._collect(meta, detail, seasons)
         self.assertEqual(res["count"], 0)
+
+    def test_skips_works_fixed_by_tmdb_season_offset(self):
+        meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "name": "第1集"}])
+        prov = meta / "provenance"
+        prov.mkdir(parents=True)
+        (prov / "tmdb_season_offset_fixes.json").write_text(
+            json.dumps([{"path": REL, "tmdb_season": 0, "season": 1}], ensure_ascii=False),
+            encoding="utf-8")
+        detail = {"seasons": [{"season_number": 1, "air_date": "2026-07-04", "episode_count": 1}]}
+        seasons = {1: {"episodes": [{"episode_number": 1, "air_date": "2026-07-04", "name": "错季标题"}]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual(res["count"], 0)
+        self.assertEqual(res["works"], 0)
 
     def test_404_detail_is_not_error(self):
         meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "name": "第1集"}])

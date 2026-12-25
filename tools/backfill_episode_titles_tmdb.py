@@ -105,7 +105,12 @@ def catalog_season_episodes(season):
 
 
 def map_missing_titles(cat_eps, tmdb_eps):
-    """把 catalog 占位/空白标题的集映射到 TMDB 分集名，返回 {ep: name}。"""
+    """把 catalog 占位/空白标题的集映射到 TMDB 分集名，返回 {ep: name}。
+
+    日期对齐口径（宁缺毋滥）：提交日期唯一 → 直接采用；多集同日时整季集数
+    相等 → 按集号对应；整季集数不等但**该日期**下两侧集数相等 → 同日成组
+    按集号升序一一对应；catalog 无播出日期时仅在整季集数相等时按集号对应。
+    """
     if not tmdb_eps:
         return {}
     by_date = defaultdict(list)
@@ -115,6 +120,17 @@ def map_missing_titles(cat_eps, tmdb_eps):
         if air:
             by_date[air].append((ep, name))
     equal_count = len(tmdb_eps) == len(cat_eps)
+    by_cat_date = defaultdict(list)
+    for ep, aired, _missing in cat_eps:
+        if aired:
+            by_cat_date[aired].append(ep)
+    group_map = {}
+    for aired, eps in by_cat_date.items():
+        cands = sorted(by_date.get(aired) or [])
+        if len(cands) < 2 or len(cands) != len(eps):
+            continue
+        for cep, (_tep, name) in zip(sorted(eps), cands):
+            group_map[(cep, aired)] = name
     out = {}
     for ep, aired, missing in cat_eps:
         if not missing:
@@ -126,10 +142,31 @@ def map_missing_titles(cat_eps, tmdb_eps):
                 name = cands[0][1]
             elif equal_count:
                 name = by_ep.get(ep)
+            else:
+                name = group_map.get((ep, aired))
         elif not aired and equal_count:
             name = by_ep.get(ep)
         if name and acceptable_title(name):
             out[ep] = name.strip()
+    return out
+
+
+def offset_fixed_paths(root):
+    """已被分集偏移修正（provenance/tmdb_season_offset_fixes.json）的作品 path 集。
+
+    这些作品的 catalog 季/集号与 TMDB 季/集号是**有意错开**的（见
+    tools/backfill_episode_tmdb_offset.py），按季号/日期自动对齐的补齐工具
+    会取到另一季的内容，必须跳过。
+    """
+    p = Path(root) / "provenance" / "tmdb_season_offset_fixes.json"
+    try:
+        rows = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    out = set()
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict) and row.get("path"):
+            out.add(str(row["path"]).strip("/"))
     return out
 
 
@@ -142,12 +179,13 @@ def collect(root, key, catalog=None, limit=0, workers=4,
     season_fn = season_fn or (lambda tid, sn: fetch_season(tid, sn, key))
 
     works = []
+    offset_fixed = offset_fixed_paths(root)
     for work in catalog.get("works") or []:
         tmdb = str(work.get("tmdb") or "").strip()
         if not tmdb:
             continue
         rel = str(work.get("path") or "").strip("/")
-        if not rel:
+        if not rel or rel in offset_fixed:
             continue
         seasons = []
         for season in work.get("seasons") or []:

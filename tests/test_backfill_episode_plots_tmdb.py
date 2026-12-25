@@ -97,6 +97,63 @@ class TmdbEpisodePlotsTest(unittest.TestCase):
         res = self._collect(meta, detail, seasons)
         self.assertEqual([it["plot"] for it in res["items"]], ["同日第一集", "同日第二集", "同日第三集"])
 
+    def test_same_date_group_maps_when_season_counts_differ(self):
+        """整季集数不等（TMDB 多出未收录集）时，同日成组且组内集数相等仍按集号顺序对齐。"""
+        meta, _ = self._build([
+            {"ep": 1, "aired": "2024-03-19", "plot": ""},
+            {"ep": 2, "aired": "2024-03-19", "plot": ""},
+            {"ep": 3, "aired": "2024-03-25", "plot": ""},
+            {"ep": 4, "aired": "2024-04-02", "plot": ""},
+        ])
+        detail = {"seasons": [{"season_number": 1, "air_date": "2024-03-19", "episode_count": 6}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2024-03-19", "overview": "首日第一集简介"},
+            {"episode_number": 2, "air_date": "2024-03-19", "overview": "首日第二集简介"},
+            {"episode_number": 3, "air_date": "2024-03-25", "overview": "三月二十五简介"},
+            {"episode_number": 4, "air_date": "2024-04-02", "overview": "四月二日简介"},
+            {"episode_number": 5, "air_date": "2024-04-09", "overview": "未收录第一集"},
+            {"episode_number": 6, "air_date": "2024-04-16", "overview": "未收录第二集"},
+        ]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual(
+            [(it["episode"], it["plot"]) for it in res["items"]],
+            [(1, "首日第一集简介"), (2, "首日第二集简介"),
+             (3, "三月二十五简介"), (4, "四月二日简介")])
+
+    def test_same_date_group_size_mismatch_is_skipped(self):
+        """同日组内集数不等时宁可不补，也不能错位套用。"""
+        meta, _ = self._build([
+            {"ep": 1, "aired": "2024-03-19", "plot": ""},
+            {"ep": 2, "aired": "2024-03-19", "plot": ""},
+            {"ep": 3, "aired": "2024-03-19", "plot": ""},
+        ])
+        detail = {"seasons": [{"season_number": 1, "air_date": "2024-03-19", "episode_count": 5}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2024-03-19", "overview": "首日第一集简介"},
+            {"episode_number": 2, "air_date": "2024-03-19", "overview": "首日第二集简介"},
+            {"episode_number": 3, "air_date": "2024-03-26", "overview": "第二周简介"},
+            {"episode_number": 4, "air_date": "2024-04-02", "overview": "第三周简介"},
+            {"episode_number": 5, "air_date": "2024-04-09", "overview": "第四周简介"},
+        ]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual(res["count"], 0)
+
+    def test_same_date_group_requires_air_dates(self):
+        """catalog 无播出日期且整季集数不等时不猜（组对齐必须有日期）。"""
+        meta, _ = self._build([
+            {"ep": 1, "aired": "", "plot": ""},
+            {"ep": 2, "aired": "", "plot": ""},
+        ])
+        detail = {"seasons": [{"season_number": 1, "air_date": "2024-03-19", "episode_count": 4}]}
+        seasons = {1: {"episodes": [
+            {"episode_number": 1, "air_date": "2024-03-19", "overview": "首日第一集简介"},
+            {"episode_number": 2, "air_date": "2024-03-19", "overview": "首日第二集简介"},
+            {"episode_number": 3, "air_date": "2024-03-26", "overview": "第二周简介"},
+            {"episode_number": 4, "air_date": "2024-04-02", "overview": "第三周简介"},
+        ]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual(res["count"], 0)
+
     def test_missing_aired_episode_falls_back_to_episode_number(self):
         meta, _ = self._build([
             {"ep": 1, "aired": "2026-07-04", "plot": "已有简介"},
@@ -144,6 +201,21 @@ class TmdbEpisodePlotsTest(unittest.TestCase):
         rows = json.loads(prov.read_text(encoding="utf-8"))
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[0]["tmdb"], 900)
+
+    def test_skips_works_fixed_by_tmdb_season_offset(self):
+        rel = "动漫/2026年-夏季番/测试作品 (2026)"
+        meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "plot": ""}])
+        prov = meta / "provenance"
+        prov.mkdir(parents=True)
+        (prov / "tmdb_season_offset_fixes.json").write_text(
+            json.dumps([{"path": rel, "tmdb_season": 0, "season": 1}], ensure_ascii=False),
+            encoding="utf-8")
+        detail = {"seasons": [{"season_number": 1, "air_date": "2026-07-04", "episode_count": 1}]}
+        seasons = {1: {"episodes": [{"episode_number": 1, "air_date": "2026-07-04",
+                                     "overview": "错季中文简介"}]}}
+        res = self._collect(meta, detail, seasons)
+        self.assertEqual(res["count"], 0)
+        self.assertEqual(res["works"], 0)
 
     def test_detail_404_ignored_other_errors_reported(self):
         meta, _ = self._build([{"ep": 1, "aired": "2026-07-04", "plot": ""}])
