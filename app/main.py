@@ -133,6 +133,7 @@ def _follow_timeline_payload(cfg):
         except (TypeError, ValueError):
             _added = 0
         _added_q = library.quarter_of_date(time.strftime("%F", time.localtime(_added))) if _added else ""
+        sf = library.series_fields(work)
         entries.append({
             "id": wid, "name": f.get("name") or work.get("title") or wid,
             "channels": f.get("channels") or [], "added": _added,
@@ -140,6 +141,8 @@ def _follow_timeline_payload(cfg):
             "work": {"id": wid, "title": work.get("title") or f.get("name") or wid,
                      "year": work.get("year") or "", "rating": work.get("rating") or "",
                      "path": work.get("path") or "", "library": work.get("library") or "动漫",
+                     "series_id": sf["series_id"], "season_number": sf["season_number"],
+                     "season_label": sf["season_label"],
                      "episodes": ep_total, "season_episode_counts": ep_counts,
                      "has_poster": bool(work.get("has_poster")), "poster": work.get("poster_name") or "",
                      "poster_cache": bool(work.get("poster_cache"))},
@@ -149,51 +152,6 @@ def _follow_timeline_payload(cfg):
 
 
 _ABOUT_CACHE = {"key": None, "data": None}
-
-
-_SEASON_TAIL_RE = re.compile(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|Season\s*\d+)\s*$", re.I)
-
-
-def _season_num_from_title(title):
-    m = re.search(r"第\s*([0-9一二三四五六七八九十]+)\s*[季部期]", str(title or ""))
-    if not m:
-        m = re.search(r"Season\s*(\d+)", str(title or ""), re.I)
-    if not m:
-        return 0
-    v = m.group(1)
-    if v.isdigit():
-        return int(v)
-    return {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
-            "八": 8, "九": 9, "十": 10}.get(v, 0)
-
-
-def _canonical_season_work(cfg, work):
-    """把「XXX 第二季」这类按季拆分的条目归并回多季主条目，返回 (id, work, season)。"""
-    if not isinstance(work, dict):
-        return "", None, 0
-    title = str(work.get("title") or "")
-    base = _SEASON_TAIL_RE.sub("", title).strip()
-    sn = _season_num_from_title(title)
-    if not base or base == title or sn <= 0:
-        return str(work.get("id") or ""), work, 0
-    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-    try:
-        works, _ = library.merged(meta_dir)
-    except Exception:
-        works = []
-    for cand in works:
-        ct = str(cand.get("title") or "").strip()
-        if _SEASON_TAIL_RE.sub("", ct).strip() != base:
-            continue
-        ss = set()
-        for se in cand.get("seasons") or []:
-            try:
-                ss.add(int(se.get("season") or 1))
-            except (TypeError, ValueError, AttributeError):
-                pass
-        if len(ss) >= 2 and sn in ss:
-            return str(cand.get("id") or ""), cand, sn
-    return str(work.get("id") or ""), work, 0
 
 
 def _default_follow_source_group(cfg, work, season):
@@ -480,8 +438,11 @@ def _apply_poster_cache(w, meta_dir=None):
 
 def _library_light_work(w):
     """首页/推荐接口统一的作品轻量字段（不含任何凭据）。"""
+    sf = library.series_fields(w)
     return {"id": w["id"], "title": w["title"], "year": w["year"],
             "rating": w.get("rating", ""), "plot": (w.get("plot") or "")[:200],
+            "series_id": sf["series_id"], "season_number": sf["season_number"],
+            "season_label": sf["season_label"],
             "episodes": w.get("episodes", 0), "library": w.get("library", ""),
             "updated": w.get("updated", 0), "quality": w.get("quality", []),
             "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),
@@ -1224,6 +1185,7 @@ class H(BaseHTTPRequestHandler):
                             w["actors"] = _best_cast[:20]
                     except Exception:
                         pass
+                library.attach_series_fields(w)
                 library.attach_season_meta(w)
                 try:
                     import re as _re
@@ -2647,19 +2609,6 @@ class H(BaseHTTPRequestHandler):
                 chans = body.get("channels") or []
                 if not wid:
                     return self._send(200, {"ok": False, "error": "缺 id"})
-                _season_hint = 0
-                try:
-                    _wreq = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid) or library.catalog_entry(wid)
-                    _cid, _cwork, _sn = _canonical_season_work(cfg, _wreq)
-                    if _cid and _cid != wid and _cwork:
-                        wid = _cid
-                        body = dict(body)
-                        body["id"] = wid
-                        body["name"] = _cwork.get("title") or body.get("name") or ""
-                        _season_hint = _sn
-                        log(f"追番按系列归并：{_wreq.get('title') or ''} → {body['name']} 第{_sn}季")
-                except Exception as _ce:
-                    log(f"追番系列归并失败 {wid}: {str(_ce)[:100]}")
                 # meta 季度元数据 -> 复制到 user meta（不移动），已有同名作品时忽略并给用户发报错通知
                 try:
                     fr = follow_ops.start_follow(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid,
@@ -2686,15 +2635,6 @@ class H(BaseHTTPRequestHandler):
                     _all_sns = [1]
                 if ex:
                     ex["channels"] = list(dict.fromkeys((ex.get("channels") or []) + chans))
-                    if _season_hint:
-                        _ss = list(ex.get("seasons") or [])
-                        if _season_hint not in _ss:
-                            _ss.append(_season_hint)
-                        ex["seasons"] = sorted(set(_ss))
-                        if body.get("include_history"):
-                            _sb = ex.get("season_baselines") if isinstance(ex.get("season_baselines"), dict) else {}
-                            _sb[str(_season_hint)] = 0
-                            ex["season_baselines"] = _sb
                     if body.get("include_history"):
                         ex["baseline_ep"] = 0
                         ex["seasons"] = list(_all_sns)

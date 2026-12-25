@@ -59,7 +59,9 @@ def _parse_nfo(path):
         return {}
     out = {}
     for tag in ("title", "originaltitle", "plot", "outline", "rating", "year",
-                "tmdbid", "imdb_id", "premiered", "aired", "episode", "season", "showtitle"):
+                "tmdbid", "imdb_id", "premiered", "aired", "episode", "season", "showtitle",
+                "series_id", "seriesid", "season_number", "seasonnumber",
+                "season_label", "seasonlabel"):
         el = root.find(tag)
         if el is not None and _x(el.text):
             out[tag] = _x(el.text)
@@ -188,6 +190,53 @@ def season_numbers(work):
                    if isinstance(s, dict) and s.get("episodes") is not None} or [])
 
 
+_SERIES_ID_KEYS = ("series_id", "seriesId", "seriesid")
+_SEASON_NUMBER_KEYS = ("season_number", "seasonNumber", "seasonnumber")
+_SEASON_LABEL_KEYS = ("season_label", "seasonLabel", "seasonlabel")
+
+
+def _first_str_value(work, keys):
+    for k in keys:
+        v = (work or {}).get(k)
+        if isinstance(v, (str, int, float)) and str(v).strip():
+            return str(v).strip()
+    return ""
+
+
+def series_fields(work):
+    """显式季身份字段（series_id / season_number / season_label）。
+
+    只读取元数据显式字段（兼容 nfo 标签别名）；season_number 未显式提供时，
+    仅对单个季目录的作品取结构季号，绝不从标题猜季号/系列。
+    """
+    work = work or {}
+    series_id = _first_str_value(work, _SERIES_ID_KEYS)
+    season_label = _first_str_value(work, _SEASON_LABEL_KEYS)
+    season_number = 0
+    raw_sn = _first_str_value(work, _SEASON_NUMBER_KEYS)
+    if raw_sn:
+        try:
+            n = int(float(raw_sn))
+            if n > 0:
+                season_number = n
+        except (TypeError, ValueError):
+            season_number = 0
+    if season_number <= 0:
+        nums = season_numbers(work)
+        if len(nums) == 1:
+            season_number = int(nums[0])
+        elif not nums and str(work.get("library") or "") != "电影":
+            season_number = 1
+    return {"series_id": series_id, "season_number": season_number,
+            "season_label": season_label}
+
+
+def attach_series_fields(work):
+    if isinstance(work, dict):
+        work.update(series_fields(work))
+    return work
+
+
 def season_title(work, sn):
     """多季合并作品的季度展示标题：冰之城墙 -> 冰之城墙 第二季；标题自带季号时替换为实际季号。"""
     work = work or {}
@@ -294,14 +343,24 @@ def work_quarter_seasons(work):
 
 
 def season_meta(work):
+    if isinstance(work, dict):
+        attach_series_fields(work)
     out = []
-    for sn in season_numbers(work):
+    nums = season_numbers(work)
+    work_sn = int((work or {}).get("season_number") or 0)
+    single_explicit_sn = work_sn if len(nums) == 1 and work_sn > 0 else 0
+    for sn in nums:
         obj = next((s for s in (work.get("seasons") or [])
                     if isinstance(s, dict) and int(s.get("season") or 1) == sn), {})
         eps = obj.get("episodes") or []
+        title = season_title(work, sn)
+        explicit_label = str((work or {}).get("season_label") or "").strip()
         out.append({
             "season": sn,
-            "title": season_title(work, sn),
+            "title": title,
+            "series_id": str((work or {}).get("series_id") or ""),
+            "season_number": single_explicit_sn or sn,
+            "season_label": explicit_label or title,
             "overview": season_overview(work, sn)[:600],
             "episodes": len(eps),
             "quarters": season_quarters(work, sn),
@@ -315,6 +374,7 @@ def season_meta(work):
 
 def attach_season_meta(work):
     if isinstance(work, dict):
+        attach_series_fields(work)
         work["season_meta"] = season_meta(work)
         work["season_by_quarter"] = work_quarter_seasons(work)
     return work
@@ -458,7 +518,7 @@ def _scan_work(root, rel, episode_detail=False):
             break
 
     wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
-    return {
+    rec = {
         "id": wid, "path": rel, "title": disp, "year": year,
         "original_title": nfo.get("originaltitle") or "",
         "tmdb": nfo.get("tmdbid") or tmdb, "imdb": nfo.get("imdb_id", ""),
@@ -471,7 +531,11 @@ def _scan_work(root, rel, episode_detail=False):
         "has_poster": bool(_poster_name(root)), "poster_name": _poster_name(root),
         "has_fanart": os.path.exists(os.path.join(root, "fanart.jpg")),
         "last_ep": last_ep,
+        "series_id": nfo.get("series_id") or nfo.get("seriesid") or "",
+        "season_number": nfo.get("season_number") or nfo.get("seasonnumber") or "",
+        "season_label": nfo.get("season_label") or nfo.get("seasonlabel") or "",
     }
+    return attach_series_fields(rec)
 
 
 def _scan_root(root):
@@ -690,7 +754,8 @@ def work_at_path(rel):
     if not any(os.path.isfile(os.path.join(root, n)) for n in ("tvshow.nfo", "movie.nfo")):
         return None
     by_path, _ = _catalog_index()
-    return dict(by_path[rel]) if rel in by_path else _scan_work(root, rel)
+    w = dict(by_path[rel]) if rel in by_path else _scan_work(root, rel)
+    return attach_series_fields(w) if isinstance(w, dict) else w
 
 
 _CAT_IDX = {"data": None}
@@ -762,7 +827,8 @@ def _enrich_work(w):
             out["id"] = c["id"]
         if c.get("title"):
             out["title"] = c["title"]
-        for k in ("plot", "rating", "tmdb", "imdb", "genres", "actors", "studios", "year", "quarters"):
+        for k in ("plot", "rating", "tmdb", "imdb", "genres", "actors", "studios", "year", "quarters",
+                  "series_id", "season_number", "season_label"):
             if (not out.get(k)) and c.get(k):
                 out[k] = c.get(k)
         if c.get("seasons"):

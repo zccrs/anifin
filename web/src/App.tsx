@@ -200,12 +200,6 @@ function posterUrl(w: Any): string {
   if (!w.path) return ''
   return '/api/img?path=' + encodeURIComponent(w.path + '/' + (w.poster || 'poster.jpg')) + v
 }
-function franchiseKey(w: Any): string {
-  const t = String((w && w.title) || '').trim()
-  let k = t.split(/[\s～：:（(·\-]/)[0] || t
-  k = k.replace(/第[0-9一二三四五六七八九十]+[季期].*$/, '').trim()
-  return k
-}
 
 const Panel = ({ className = '', children, ...rest }: Any) => (
   <div
@@ -285,31 +279,40 @@ function TreeNode({ mid, name, path, tag, autoPath }: Any) {
 function MetaStoragePanel({ onOpen }: Any) {
   const [layers, setLayers] = useState<Any[]>([])
   const [err, setErr] = useState('')
+  const [open, setOpen] = useState(false)
+  const isMobile = typeof window !== 'undefined' && (window.matchMedia('(max-width: 640px)').matches || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''))
   useEffect(() => {
     api('/api/meta/storage/layers').then((d) => {
       if (d && d.ok) setLayers(d.layers || [])
       else setErr((d && d.error) || '加载失败')
     }).catch((e: Any) => setErr(String(e || '加载失败')))
   }, [])
+  const metaMounts = layers.map((l: Any) => ({ id: 'meta:' + l.id, name: l.label, type: '元数据', fixed: false }))
   return (
     <Panel className="mb-3 p-4">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <div>
-          <div className="text-[15px] font-semibold tracking-[-0.01em]">元数据路径</div>
+      <div className="flex items-center justify-between gap-2">
+        <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="min-w-0 flex-1 text-left">
+          <div className="text-[15px] font-semibold tracking-[-0.01em]">元数据 <span className="ml-1 text-xs font-normal text-[color:var(--text-3)]">{open ? '▾' : '▸'}</span></div>
           <div className="mt-0.5 text-xs text-[color:var(--text-3)]">从上层到底层排列，越底层越在下面</div>
-        </div>
+        </button>
         <Btn size="sm" material="tinted" className="!h-8 !px-2.5 !text-xs" onClick={onOpen}>存储分析 ›</Btn>
       </div>
-      {err && <div className="py-1 text-xs text-red-500">{err}</div>}
-      {!layers.length && !err && <div className="py-2 text-xs text-[color:var(--text-3)]">加载中…</div>}
-      {layers.map((l: Any) => (
-        <div key={l.id} className="border-b border-current/10 py-1 last:border-b-0">
-          <TreeNode mid={'meta:' + l.id} name={l.label} path="" />
-          <div className="flex items-center justify-between gap-2 pl-7 pr-2 pb-1 text-[11px] text-[color:var(--text-3)]">
-            <span className="min-w-0 truncate">{l.path}</span>
-          </div>
+      {open && (
+        <div className="mt-2">
+          {err && <div className="py-1 text-xs text-red-500">{err}</div>}
+          {!layers.length && !err && <div className="py-2 text-xs text-[color:var(--text-3)]">加载中…</div>}
+          {isMobile ? (
+            <MobileStorageBrowser bare mounts={metaMounts} target={null} title="" hint="选择元数据层进入" />
+          ) : layers.map((l: Any) => (
+            <div key={l.id} className="border-b border-current/10 py-1 last:border-b-0">
+              <TreeNode mid={'meta:' + l.id} name={l.label} path="" />
+              <div className="flex items-center justify-between gap-2 pl-7 pr-2 pb-1 text-[11px] text-[color:var(--text-3)]">
+                <span className="min-w-0 truncate">{l.path}</span>
+              </div>
+            </div>
+          ))}
         </div>
-      ))}
+      )}
     </Panel>
   )
 }
@@ -375,7 +378,7 @@ function MetaStorageAnalysis({ onBack }: Any) {
   )
 }
 
-function MobileStorageBrowser({mounts, target}: Any) {
+function MobileStorageBrowser({mounts, target, bare = false, title = '存储目录', hint = '选择一个存储挂载进入'}: Any) {
   const [stack, setStack] = useState<Any[]>([])
   const [items, setItems] = useState<Any[] | null>(null)
   const [err, setErr] = useState('')
@@ -422,18 +425,20 @@ function MobileStorageBrowser({mounts, target}: Any) {
   }, [target, mounts])
   const cur = stack[stack.length - 1]
   const goBack = () => setStack((st: Any[]) => st.slice(0, -1))
-  return (
-    <Panel className="p-4">
-      <div className="mb-2 flex items-center gap-2">
-        {stack.length > 0 && <button type="button" className="rounded-xl border border-current/15 px-3 py-1.5 text-sm" onClick={goBack}>‹ 返回</button>}
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[15px] font-semibold">{cur ? cur.name : '存储目录'}</div>
-          {!!stack.length && <div className="mt-0.5 break-all text-[11px] leading-4 text-[color:var(--text-3)]">{stack.map((x: Any) => x.name).join(' / ')}</div>}
+  const content = (
+    <>
+      {(stack.length > 0 || !!title) && (
+        <div className="mb-2 flex items-center gap-2">
+          {stack.length > 0 && <button type="button" className="rounded-xl border border-current/15 px-3 py-1.5 text-sm" onClick={goBack}>‹ 返回</button>}
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[15px] font-semibold">{cur ? cur.name : (title || '存储目录')}</div>
+            {!!stack.length && <div className="mt-0.5 break-all text-[11px] leading-4 text-[color:var(--text-3)]">{stack.map((x: Any) => x.name).join(' / ')}</div>}
+          </div>
         </div>
-      </div>
+      )}
       {!stack.length && (
         <div>
-          <div className="mb-2 text-xs text-[color:var(--text-3)]">选择一个存储挂载进入</div>
+          {!!hint && <div className="mb-2 text-xs text-[color:var(--text-3)]">{hint}</div>}
           {mounts.map((m: Any) => (
             <button key={m.id} type="button" className="flex w-full items-center gap-2 border-b border-current/10 py-3 text-left text-sm last:border-b-0" onClick={() => setStack([{ mid: m.id, name: m.name, path: '' }])}>
               <span className="min-w-0 flex-1 truncate">{m.name}</span>
@@ -462,8 +467,9 @@ function MobileStorageBrowser({mounts, target}: Any) {
           ))}
         </div>
       )}
-    </Panel>
+    </>
   )
+  return bare ? <div>{content}</div> : <Panel className="p-4">{content}</Panel>
 }
 
 const fieldCls =
@@ -599,21 +605,11 @@ const seasonBadgeText = (sn: any) => {
   const n = Number(sn || 0)
   return n > 0 ? '第' + cnSeasonNum(n) + '季' : ''
 }
-const parseSeasonNumber = (title: any): number | null => {
-  const m = /第\s*([0-9一二三四五六七八九十]+)\s*[季部期]/.exec(String(title || ''))
-  if (!m) return null
-  if (/^\d+$/.test(m[1])) return Number(m[1])
-  const cn: Record<string, number> = {一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10}
-  if (m[1] === '十') return 10
-  if (m[1].startsWith('十')) return 10 + (cn[m[1][1]] || 0)
-  if (m[1].includes('十')) { const [a,b] = m[1].split('十'); return (cn[a] || 1) * 10 + (cn[b] || 0) }
-  return cn[m[1]] || null
-}
 const seasonBadgeForWork = (w: any, seasons?: any[]): number | null => {
+  const explicit = Number(w && w.season_number)
+  if (Number.isFinite(explicit) && explicit > 0) return explicit
   const arr = (seasons || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0)
   if (arr.length === 1) return arr[0]
-  const fromTitle = parseSeasonNumber(w && w.title)
-  if (fromTitle) return fromTitle
   const sm = Array.isArray(w && w.season_meta) ? w.season_meta : []
   if (sm.length === 1) return Number(sm[0].season) || null
   const ws = Array.isArray(w && w.seasons) ? w.seasons : []
@@ -864,9 +860,11 @@ export default function App() {
     try {
       const r = await post('/api/meta/backfill_history/start', {})
       if (r && r.ok) {
-        showBanner(r.deduped ? '已有历史季度补全任务在运行' : '已开始补全历史季度元数据（仅写入用户层）')
+        const btotal = Number((r.job && r.job.total) || 0)
+        showBanner(r.deduped ? '已有历史季度补全任务在运行' : (btotal > 0 ? '已开始补全历史季度元数据（仅写入用户层）' : '没有缺失的历史季度元数据'))
         setBfMissing(null)
         await loadBackfill()
+        loadMetaJob()
       } else showBanner('启动失败：' + ((r && r.error) || '请求失败'))
     } finally { setBfBusy(false) }
   }
@@ -1097,8 +1095,23 @@ export default function App() {
   const scanSegments = () => post('/api/jellyfin/segments/scan', {}).then((r) =>
     showBanner(r.ok ? '已触发媒体库片头片尾扫描' : '失败：' + (r.error || '')))
 
+  const retryDownloads = async (items: Any[]) => {
+    const list = (items || []).filter((h: Any) => h && h.work && Number(h.ep || 0) > 0)
+    if (!list.length) { showBanner('没有可重试的失败项'); return }
+    let ok = 0; const errs: string[] = []
+    for (const h of list) {
+      try {
+        const r = await post('/api/work/download_episode', { id: String(h.work), season: Number(h.season || 1) || 1, ep: Number(h.ep) })
+        if (r && r.ok) ok += 1
+        else errs.push((h.title || ('E' + h.ep)) + '：' + ((r && r.error) || '失败'))
+      } catch (e) { errs.push((h.title || ('E' + h.ep)) + '：请求失败') }
+    }
+    showBanner(ok ? ('已重新触发 ' + ok + ' 个失败项' + (errs.length ? ('，' + errs.length + ' 个失败') : '')) : ('重试失败：' + (errs[0] || '请求失败')))
+    try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
+  }
   const openDetail = async (id: string, season?: number | null) => {
     setPage('detail'); setCur(null); loadBackfill()
+    api('/api/downloads').then((d: Any) => { if (d && d.ok) setDl(d) }).catch(() => {})
     setDetailSeason(season == null ? null : Number(season))
     const d = await api('/api/work?id=' + encodeURIComponent(id))
     if (d && d.ok) {
@@ -1116,12 +1129,19 @@ export default function App() {
     const sk = await api('/api/skip?id=' + encodeURIComponent(id))
     if (sk && sk.ok) { const m: Any = {}; (sk.episodes || []).forEach((x: Any) => { m[x.season + '-' + x.ep] = x.segments || [] }); setSkip(m) } else setSkip({})
   }
-  const siblingsOf = (w: Any) => {
+  const seriesSiblingsOf = (w: Any): Any[] => {
     if (!w) return []
-    const k = franchiseKey(w)
-    if (!k) return []
-    return works.filter((x) => String(x.id) !== String(w.id) && franchiseKey(x) === k)
-      .sort((a, b) => parseInt(a.year || '0', 10) - parseInt(b.year || '0', 10))
+    const sid = String(w.series_id || '').trim()
+    if (!sid) return []
+    const seasonNo = (x: Any) => Number(x && x.season_number) || 0
+    return works.filter((x: Any) => String(x.id) !== String(w.id) && String(x.series_id || '').trim() === sid)
+      .sort((a: Any, b: Any) => {
+        const na = seasonNo(a), nb = seasonNo(b)
+        if (na !== nb) return na - nb
+        const ya = parseInt(a.year || '0', 10) || 0, yb = parseInt(b.year || '0', 10) || 0
+        if (ya !== yb) return ya - yb
+        return String(a.season_label || a.title || '').localeCompare(String(b.season_label || b.title || ''), 'zh-Hans-CN')
+      })
   }
   const loadChannelOptions = async (wid?: string) => {
     setChannelLoading(true); setChannelError('')
@@ -1160,20 +1180,12 @@ export default function App() {
   }
   const addHistory = async (w: Any) => {
     showBanner('正在提交补全视频，查找片源中…')
-    const have = new Set(follow.map((f) => String(f.id)))
-    const followed = have.has(String(w.id))
-    const r0 = await post('/api/follow/start', { id: w.id, name: w.title, channels: followed ? [] : ['mikan'], include_history: true })
+    const r0 = await post('/api/follow/start', { id: w.id, name: w.title, channels: ['mikan'], include_history: true })
     if (!r0 || !r0.ok) { showBanner('补全视频失败：' + ((r0 && r0.error) || '请求失败')); return }
-    const sibs = siblingsOf(w).filter((s) => !have.has(String(s.id)))
-    let added = 0
-    for (const s of sibs) {
-      const r = await post('/api/follow/start', { id: s.id, name: s.title, channels: ['mikan'], include_history: true })
-      if (r && r.ok) added += 1
-    }
     await loadFollow()
     try { await post('/api/engine/run', {}) } catch (e) {}
     try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
-    showBanner('已补全所有视频' + (added ? '（含同系列 ' + added + ' 部）' : '') + '，正在检查可下载剧集')
+    showBanner('已补全本季视频，正在检查可下载剧集')
   }
   const downloadSeason = async (id: string, season: number) => {
     showBanner('正在检查第' + season + '季更新…')
@@ -1325,6 +1337,24 @@ export default function App() {
     }
     return idx
   }, [works])
+  const curFailedDownloads = useMemo(() => {
+    const wid = String((cur && cur.id) || '')
+    if (!wid) return []
+    const seen = new Set<string>()
+    const out: Any[] = []
+    const src = [...((dl && dl.tasks) || []), ...((dl && dl.history) || [])]
+    for (const h of src) {
+      if (!h || String(h.work || '') !== wid) continue
+      if (!(h.status === 'failed' || h.error)) continue
+      const ep = Number(h.ep || 0)
+      if (!ep) continue
+      const k = String(Number(h.season || 1)) + ':' + String(ep)
+      if (seen.has(k)) continue
+      seen.add(k)
+      out.push(h)
+    }
+    return out
+  }, [cur, dl])
   const historyGroups = useMemo(() => {
     const map = new Map<string, Any>()
     const workById = new Map<string, Any>()
@@ -1366,7 +1396,16 @@ export default function App() {
       const raw = String(h.work_name || h.title || h.name || '未知作品')
       const baseTitle0 = (w && w.title) || h.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
       const baseTitle = String(baseTitle0).replace(/\s*第\s*[0-9一二三四五六七八九十]+\s*季\s*$/, '').trim()
-      const title = isoMovie ? baseTitle : (baseTitle + ' 第' + cnSeasonNum(msn) + '季')
+      const explicitSn = Number(w && w.season_number) || 0
+      const explicitLabel = String((w && w.season_label) || '').trim()
+      const flatTitle = String(baseTitle0 || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim()
+      const hasSeasonMarker = /第\s*[0-9一二三四五六七八九十]+\s*[季期]|Season\s*\d+|(?:^|[\s._-])S\d+/i.test(flatTitle)
+      let title = isoMovie ? baseTitle : (baseTitle + ' 第' + cnSeasonNum(msn) + '季')
+      if (!isoMovie && w && explicitSn > 0 && (w.series_id || explicitLabel)) {
+        if (explicitLabel && !hasSeasonMarker && !flatTitle.includes(explicitLabel)) title = flatTitle + ' ' + explicitLabel
+        else if (hasSeasonMarker || explicitSn <= 1) title = flatTitle
+        else title = flatTitle + ' ' + seasonBadgeText(explicitSn)
+      }
       const key = (wid || title) + ':S' + (isoMovie ? 0 : msn)
       if (!map.has(key)) map.set(key, { key, title, items: [] as Any[], latest: 0, latestItem: null as Any })
       const g = map.get(key)
@@ -1454,6 +1493,12 @@ export default function App() {
     })).filter((g) => g.items.length)
   }, [homeIsCurrent, list, quarter])
   const displayTitle = (t: Any): string => String(t || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim()
+  const seasonDisplayTitle = (w: Any, base?: Any): string => {
+    const lab = String((w && w.season_label) || '').trim()
+    const baseText = displayTitle(base || (w && w.title) || '')
+    if (lab && baseText && !baseText.includes(lab)) return baseText + ' ' + lab
+    return lab || baseText
+  }
   const cleanEpisodeName = (raw: Any, workTitle: string): string => {
     const t = String(raw || '').trim()
     if (!t) return ''
@@ -1476,55 +1521,24 @@ export default function App() {
     : (curSeasonList.length ? Number(curSeasonList[0].season || 1) : null)
   const detailSeasonObj = curSeasonList.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonList[0] || null
   const detailMeta = seasonMetaOf(cur, detailSn)
-  const detailTitle = displayTitle((detailMeta && detailMeta.title) || (cur && cur.title) || '')
-  const franchiseBase = (t: Any) => String(t || '')
-    .replace(/[～〜~][^～〜~]*[～〜~]/g, ' ')
-    .replace(/第\s*[0-9一二三四五六七八九十百]+\s*部分?/g, ' ')
-    .replace(/第\s*[0-9一二三四五六七八九十百]+\s*[季期]/g, ' ')
-    .replace(/\bSeason\s*\d+/gi, ' ')
-    .replace(/\bPart\s*\d+/gi, ' ')
-    .replace(/\s+/g, '')
-    .toLowerCase()
-  const detailBaseKey = cur ? franchiseBase(cur.title) : ''
-  const detailSibs: Any[] = cur
-    ? works.filter((x: Any) => {
-        if (String(x.id) === String(cur.id) || !detailBaseKey) return false
-        const xt = String(x.title || '')
-        if (franchiseBase(xt) !== detailBaseKey) return false
-        const sm = xt.match(/第\s*([0-9一二三四五六七八九十]+)\s*[季部期]/)
-        const cn = {一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10}
-        const tsn = sm ? (sm[1].match(/^\d+$/) ? Number(sm[1]) : (cn[sm[1]] || 0)) : 0
-        if (tsn && curSeasonList.some((ss: Any) => Number(ss.season) === tsn)) return false
-        return true
-      })
-      .sort((a: Any, b: Any) => {
-        const key = (t: Any) => {
-          const s0 = String(t || '')
-          const m = s0.match(/第\s*([0-9一二三四五六七八九十]+)\s*[季期]/)
-          const cn = {一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10}
-          const sn = m ? (m[1].match(/^\d+$/) ? Number(m[1]) : (cn[m[1]] || 0)) : 0
-          const pm = s0.match(/第\s*(\d+)\s*部分|Part\s*(\d+)/i)
-          const part = pm ? Number(pm[1] || pm[2] || 1) : 1
-          const yr = Number((s0.match(/(20\d{2})/) || [])[1] || 0)
-          return [sn || 9999, part, yr, s0]
-        }
-        const ka = key(a.title), kb = key(b.title)
-        for (let i = 0; i < 4; i++) {
-          if (ka[i] !== kb[i]) return (ka[i] as any) > (kb[i] as any) ? 1 : -1
-        }
-        return 0
+  const detailTitle = seasonDisplayTitle(cur, (detailMeta && detailMeta.title) || (cur && cur.title) || '')
+  const curSeasonNums = new Set(curSeasonList.length > 1 ? curSeasonList.map((s: Any) => Number(s.season) || 1) : [])
+  const detailSeriesSiblings: Any[] = cur
+    ? seriesSiblingsOf(cur).filter((x: Any) => {
+        const sn = Number(x.season_number) || 0
+        return !(sn && curSeasonNums.has(sn))
       })
     : []
-  const canSwitchDetailSeason = !!(cur && (curSeasonList.length > 1 || detailSibs.length > 0))
+  const canSwitchDetailSeason = !!(cur && (curSeasonList.length > 1 || detailSeriesSiblings.length > 0))
   const detailSeasonOptions: Any[] = cur ? [
     ...curSeasonList.map((s: Any) => ({
       value: 'c:' + cur.id + ':' + s.season,
-      label: displayTitle((seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季')),
+      label: seasonDisplayTitle(cur, (seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季')),
     })),
-    ...detailSibs.map((x: Any) => ({ value: 'w:' + x.id, label: displayTitle(x.title) })),
+    ...detailSeriesSiblings.map((x: Any) => ({ value: 'w:' + x.id, label: seasonDisplayTitle(x) })),
   ] : []
   const detailSeasonValue = cur ? ('c:' + cur.id + ':' + (detailSn || 1)) : ''
-  const detailSeasonLabel = ((detailSeasonOptions.find((o: Any) => o.value === detailSeasonValue) || detailSeasonOptions[0] || {}).label) || detailTitle
+  const detailSeasonLabel = seasonDisplayTitle(cur, ((detailSeasonOptions.find((o: Any) => o.value === detailSeasonValue) || detailSeasonOptions[0] || {}).label) || detailTitle)
   const detailPlot = (detailMeta && detailMeta.overview) || (cur && cur.plot) || ''
   const detailEpCount = detailSeasonObj
     ? ((detailSeasonObj.episodes || detailSeasonObj.eps || []) as Any[]).length
@@ -1534,7 +1548,9 @@ export default function App() {
     const sqMeta = seasonMetaOf(w, sqSn)
     const cardTitle = displayTitle(w.title || '')
     const cardEps = workEpisodeCount(w, sqSn ? [sqSn] : undefined)
-    const seasonTag = w.library === '电影' ? '' : (Number(sqSn) > 1 ? seasonBadgeText(sqSn) : '')
+    const badgeSn = Number(w.season_number) > 0 ? Number(w.season_number) : Number(sqSn) || 0
+    const lab = String(w.season_label || '').trim()
+    const seasonTag = w.library === '电影' ? '' : (badgeSn > 1 ? (lab && lab.length <= 10 ? lab : seasonBadgeText(badgeSn)) : '')
     return (
     <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id, sqSn) }}>
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
@@ -1650,6 +1666,12 @@ export default function App() {
               </button>
             )}
             {page === 'detail' && cur && (
+              <>
+                {curFailedDownloads.length > 0 && (
+                  <button type="button"
+                    className="gbtn h-11 shrink-0 rounded-full px-3 text-[12px] font-semibold text-red-500"
+                    onClick={() => retryDownloads(curFailedDownloads)}>重试失败项（{curFailedDownloads.length}）</button>
+                )}
               <div className="relative">
                 <button type="button" aria-expanded={detailMenuOpen}
                   className="gbtn h-11 shrink-0 rounded-full px-4 text-[13px] font-semibold"
@@ -1671,6 +1693,7 @@ export default function App() {
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(async () => { showBanner('正在核对本季视频文件…'); const r = await post('/api/work/complete_season', { id: cur.id, season: dsn0 }); showBanner(r.ok ? ('已检查本季：现有 ' + (r.exist || 0) + ' 集，已排队下载 ' + (r.queued || 0) + ' 集' + (r.errors && r.errors.length ? ('；部分失败：' + r.errors.join(', ')) : '')) : ('补全本季视频失败：' + (r.error || ''))); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} })}>补全本季视频</button>}
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
+                          {curFailedDownloads.length > 0 && <button className={itemCls} onClick={act(() => retryDownloads(curFailedDownloads))}>重试失败项（{curFailedDownloads.length}）</button>}
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品详情' }, communityMode: 'issue' }))}>纠错</button>
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品资料' }, communityMode: 'pr' }))}>贡献元数据</button>
                           <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
@@ -1687,6 +1710,7 @@ export default function App() {
                   </>
                 )}
               </div>
+              </>
             )}
           </div>
           <div className="flex items-center gap-1.5 justify-self-end">
@@ -2183,7 +2207,10 @@ export default function App() {
                         const w = e.work || works.find((x) => String(x.id) === String(e.id)) || { id: e.id, title: e.name || e.id }
                         const label = w.title
                         const sns = (seasons || []).map((x: Any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0)
-                        const snTag = w.library === '电影' || !sns.length || Math.max(...sns) <= 1 ? '' : seasonBadgeText(Math.max(...sns))
+                        const explicitSn = Number(w && w.season_number) || 0
+                        const followSn = explicitSn > 0 ? explicitSn : (sns.length ? Math.max(...sns) : 0)
+                        const seasonLab = String(w.season_label || '').trim()
+                        const snTag = w.library === '电影' || followSn <= 1 ? '' : (seasonLab && seasonLab.length <= 10 ? seasonLab : seasonBadgeText(followSn))
                         return (
                           <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="card-lift relative w-[124px] cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null) }}>
                             <div className="relative aspect-[2/3] overflow-hidden bg-white/5">
@@ -2259,6 +2286,19 @@ export default function App() {
                   ))}
                 </div>
               ) : <div className="text-xs text-[color:var(--text-3)]">暂无元数据任务</div>}
+              {bfStatus && bfJob && (
+                <div className="mt-2 rounded-xl border border-current/10 p-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate font-medium">补全历史季度元数据 · {bfRunning ? (bfJob.current || '运行中') : (bfJob.error ? '失败' : '完成')}</span>
+                    <span className="shrink-0 tabular-nums">{bfJob.filled || 0}/{bfJob.total || 0} 季</span>
+                  </div>
+                  <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10">
+                    <div className={'h-full rounded-full bg-[var(--accent)] transition-all ' + (bfRunning && !bfJob.total ? 'animate-pulse' : '')}
+                      style={{ width: bfJob.total ? Math.min(100, Math.round(((bfJob.done || 0) / bfJob.total) * 100)) + '%' : (bfRunning ? '35%' : '0%') }} />
+                  </div>
+                  {bfJob.error ? <div className="mt-1 text-red-500">{bfJob.error}</div> : null}
+                </div>
+              )}
               {metaHist.length > 0 && (
                 <div className="mt-3 border-t border-current/10 pt-2">
                   <button type="button" aria-expanded={metaHistOpen}
@@ -2275,7 +2315,7 @@ export default function App() {
                           <span className="block truncate">{metaLabels[j.kind] || j.kind} {j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
                           {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
                         </span>
-                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : ((j.done || 0) + '/' + (j.total || 0))}</span>
+                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
                         <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
                       </div>
                     )
@@ -2297,6 +2337,9 @@ export default function App() {
                   {t.status_text ? <div className="text-xs opacity-70">{t.status_text}</div> : null}
                   {t.accel_message && <div>{t.accel_message}</div>}
                   {t.error && <div className="text-red-500">{t.error}</div>}
+                  {(t.status === 'failed' || t.error) && t.work && t.ep ? (
+                    <button type="button" className="mt-1 rounded-full bg-red-500/15 px-2.5 py-1 text-xs font-semibold text-red-500" onClick={() => retryDownloads([t])}>重试</button>
+                  ) : null}
                 </div>
               ))}
               <div className="mb-2 flex items-baseline justify-between gap-2">
@@ -2339,6 +2382,9 @@ export default function App() {
                                 : h.status === 'searching' ? '查找片源中…'
                                 : h.status === 'queued' ? (h.state ? String(h.state) : (h.progress != null ? ('已找到片源 ' + h.progress + '%') : '已找到片源，准备下载'))
                                 : (h.warning || h.accel_message || h.state || h.status || '')}
+                              {(h.status === 'failed' || h.error) && h.work && h.ep ? (
+                                <button type="button" className="ml-1 rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-500" onClick={(e: Any) => { e.stopPropagation(); retryDownloads([h]) }}>重试</button>
+                              ) : null}
                             </span>
                           </div>
                         ))}
@@ -2677,7 +2723,7 @@ export default function App() {
           <GlassDialogTitle>开始追番</GlassDialogTitle>
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
           <div className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1 [&>*]:shrink-0">
-            <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐搜索渠道（单选；字幕组按选源分排序，默认推荐最高分）</div>
+            <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐搜索渠道（单选；优先完整集数，其次按选源分排序）</div>
             {channelLoading && <div role="status" className="text-sm opacity-70">正在查询各来源并计算选源分…</div>}
             {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions()}>重试</button></div>}
             {(() => {
@@ -2710,6 +2756,7 @@ export default function App() {
                           {!!g.bit && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.bit}bit</span>}
                           {g.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
                           {g.codec && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.codec}</span>}
+                          {Number(active.target_eps || active.expected_eps || 0) > 0 && (g.count || 0) < Number(active.target_eps || active.expected_eps) && <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-600 dark:text-amber-400">缺 {Number(active.target_eps || active.expected_eps) - (g.count || 0)} 集</span>}
                         </span>
                         <span className="shrink-0 text-[10px] text-[color:var(--text-3)]">{g.count} 个</span>
                         <span className="shrink-0 rounded-full bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--accent)]">选源分 {g.score}</span>
@@ -2721,7 +2768,7 @@ export default function App() {
                 )}
               </>
             })()}
-            {chTarget && siblingsOf(chTarget).length > 0 && (
+            {chTarget && seriesSiblingsOf(chTarget).length > 0 && (
               <div className="mt-2 rounded-xl border border-current/10 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
                 默认不自动下载历史季度/旧集；追番后可在详情页点「补全所有视频」。
               </div>
@@ -3460,7 +3507,7 @@ function Settings(p: Any) {
                     <span className="block truncate">{(p.metaLabels || {})[j.kind] || j.kind} {j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
                     {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
                   </span>
-                  <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : ((j.done || 0) + '/' + (j.total || 0))}</span>
+                  <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
                   <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
                 </div>
               )
