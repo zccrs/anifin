@@ -27,55 +27,73 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "DELETE"), (iid, "", "DELETE"))
         self.assertIsNone(jfproxy._favorite_event(f"/jellyfin/Items/{iid}", "POST"))
 
-    def test_copy_dereferences_and_preserves_source(self):
+    def test_follow_references_meta_without_copying(self):
         with tempfile.TemporaryDirectory() as d:
             base = Path(d)
             meta, user = base / "meta", base / "user"
             rel = "动漫/2024/作品"
             source = meta / rel
             source.mkdir(parents=True)
-            (base / "shared").mkdir()
-            (base / "shared" / "poster.jpg").write_bytes(b"poster")
-            (source / "art").symlink_to(base / "shared", target_is_directory=True)
-            (source / "cover.jpg").symlink_to(base / "shared" / "poster.jpg")
+            (source / "tvshow.nfo").write_text("<tvshow/>")
+            (source / "cover.jpg").write_bytes(b"poster")
             (source / "video.strm").write_text("url")
             with patch.object(F.ML, "META_ROOT", str(meta)), \
-                 patch.object(F.library, "get", return_value={"path": rel}), \
+                 patch.object(F.library, "get", return_value={"path": rel, "title": "作品"}), \
                  patch.object(F.library, "invalidate"):
                 result = F.copy_meta_to_user(str(user), "id")
-            self.assertTrue(result["copied"])
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["copied"])
+            self.assertTrue(result.get("symlinked"))
             dest = user / rel
-            self.assertFalse((dest / "art").is_symlink())
-            self.assertFalse((dest / "cover.jpg").is_symlink())
-            self.assertEqual((dest / "art" / "poster.jpg").read_bytes(), b"poster")
-            self.assertFalse((dest / "video.strm").exists())
-            self.assertTrue((source / "cover.jpg").is_symlink())
+            self.assertTrue(dest.is_symlink())
+            self.assertEqual(dest.resolve(), source.resolve())
+            self.assertEqual((dest / "cover.jpg").read_bytes(), b"poster")
+            self.assertFalse((dest / "tvshow.nfo").is_symlink())
 
-    def test_failed_copy_leaves_no_partial_work(self):
+    def test_existing_overlay_reference_is_reused(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            meta, user = base / "meta", base / "user"
+            rel = "动漫/2024/作品"
+            (meta / rel).mkdir(parents=True)
+            (user / rel).mkdir(parents=True)
+            with patch.object(F.ML, "META_ROOT", str(meta)), \
+                 patch.object(F.library, "get", return_value={"path": rel, "title": "作品"}), \
+                 patch.object(F.library, "invalidate"):
+                result = F.copy_meta_to_user(str(user), "id")
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["copied"])
+            self.assertTrue(result.get("referenced"))
+
+    def test_follow_reference_does_not_copy_broken_links(self):
         with tempfile.TemporaryDirectory() as d:
             meta, user = Path(d) / "meta", Path(d) / "user"
             rel = "动漫/季度/作品"
             (meta / rel).mkdir(parents=True)
             (meta / rel / "broken").symlink_to(Path(d) / "missing")
             with patch.object(F.ML, "META_ROOT", str(meta)), \
-                 patch.object(F.library, "get", return_value={"path": rel}):
+                 patch.object(F.library, "get", return_value={"path": rel}), \
+                 patch.object(F.library, "invalidate"):
                 result = F.copy_meta_to_user(str(user), "id")
-            self.assertFalse(result["ok"])
-            self.assertFalse((user / rel).exists())
-            self.assertEqual(list((user / rel).parent.iterdir()), [])
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["copied"])
+            self.assertTrue((user / rel).is_symlink())
+            self.assertEqual([p.name for p in (user / rel).iterdir()], ["broken"])
 
-    def test_conflict_notifies_without_overwriting(self):
+    def test_conflict_not_notified_because_no_copy(self):
         with tempfile.TemporaryDirectory() as d:
             meta, user = Path(d) / "meta", Path(d) / "user"
             rel = "电影/2024/作品"
             (meta / rel).mkdir(parents=True)
             (user / rel).mkdir(parents=True)
             with patch.object(F.ML, "META_ROOT", str(meta)), \
-                 patch.object(F.library, "get", return_value={"path": rel}), \
+                 patch.object(F.library, "get", return_value={"path": rel, "title": "作品"}), \
+                 patch.object(F.library, "invalidate"), \
                  patch.object(F.notify, "push") as notify:
                 result = F.copy_meta_to_user(str(user), "id", follow_existing=[])
-            self.assertFalse(result["ok"])
-            notify.assert_called_once()
+            self.assertTrue(result["ok"])
+            self.assertFalse(result["copied"])
+            notify.assert_not_called()
 
     def test_path_matching_avoids_name_collisions(self):
         items = [{"Id": "wrong", "Path": "/other/作品", "Type": "Series"},

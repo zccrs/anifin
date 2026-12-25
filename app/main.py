@@ -128,9 +128,15 @@ def _follow_timeline_payload(cfg):
                 _sn, _cnt = 1, 0
             ep_counts[str(_sn)] = _cnt
             ep_total += _cnt
+        try:
+            _added = int(f.get("added") or 0)
+        except (TypeError, ValueError):
+            _added = 0
+        _added_q = library.quarter_of_date(time.strftime("%F", time.localtime(_added))) if _added else ""
         entries.append({
             "id": wid, "name": f.get("name") or work.get("title") or wid,
-            "channels": f.get("channels") or [], "added": f.get("added") or 0,
+            "channels": f.get("channels") or [], "added": _added,
+            "added_quarter": _added_q,
             "work": {"id": wid, "title": work.get("title") or f.get("name") or wid,
                      "year": work.get("year") or "", "rating": work.get("rating") or "",
                      "path": work.get("path") or "", "library": work.get("library") or "动漫",
@@ -188,6 +194,26 @@ def _canonical_season_work(cfg, work):
         if len(ss) >= 2 and sn in ss:
             return str(cand.get("id") or ""), cand, sn
     return str(work.get("id") or ""), work, 0
+
+
+def _default_follow_source_group(cfg, work, season):
+    """追番时总要有一个已选来源：按现有元数据 sidecar 选默认字幕组（不依赖用户手动选择）。"""
+    try:
+        import download_sources as _DS
+        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        side = _DS.sources_for_work(str(work.get("id") or ""), meta_dir=meta_dir,
+                                    rel_path=work.get("path"))
+        items = engine._items_from_sidecars(side, season_filter=season)
+        items = engine._normalize_season_items(items, work, season)
+        expected = engine._season_expected_eps(work, season)
+        group, info = engine.choose_series_source(items, "", expected_eps=expected)
+        if group:
+            log(f"追番默认来源 {work.get('title') or ''} 第{season}季 -> {group} "
+                f"({info.get('coverage')}/{info.get('total')} 集)")
+        return str(group or "")
+    except Exception as exc:                           # noqa: BLE001
+        log(f"追番默认来源选择失败: {str(exc)[:120]}")
+        return ""
 
 
 def _seed_pending_downloads(cfg, work, wid, seasons=None):
@@ -951,7 +977,34 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/recommendations":
                 return self._send(200, _recommendations_payload())
             if path == "/api/meta/job":
-                return self._send(200, {"ok": True, **metajobs.snapshot()})
+                snap = dict(metajobs.snapshot())
+                labels = dict(snap.get("labels") or {})
+                labels["backfill_history"] = "补全历史季度元数据"
+                hist = list(snap.get("history") or [])
+                try:
+                    bh = backfill_history.status()
+                    bcur = bh.get("current")
+                    snap["backfill_current"] = bcur if isinstance(bcur, dict) else None
+                    for bj in (bh.get("history") or []):
+                        if not isinstance(bj, dict):
+                            continue
+                        total = int(bj.get("total") or 0)
+                        filled = int(bj.get("filled") or 0)
+                        hist.append({
+                            "id": bj.get("id"), "kind": "backfill_history",
+                            "title": (f"补全 {filled}/{total} 季" if total else "无可补全历史季度"),
+                            "running": bj.get("status") in ("queued", "running"),
+                            "total": total, "done": filled + int(bj.get("skipped") or 0) + int(bj.get("unfillable") or 0) + int(bj.get("failed") or 0),
+                            "ok": filled, "fail": int(bj.get("failed") or 0), "skip": int(bj.get("skipped") or 0),
+                            "started": bj.get("started") or 0, "ended": bj.get("ended") or 0,
+                            "error": bj.get("error") or "",
+                        })
+                except Exception as exc:
+                    log(f"合并历史季度补全记录失败: {str(exc)[:120]}")
+                hist.sort(key=lambda j: int((j or {}).get("ended") or (j or {}).get("started") or 0), reverse=True)
+                snap["history"] = hist[:24]
+                snap["labels"] = labels
+                return self._send(200, {"ok": True, **snap})
             if path == "/api/meta/auto":
                 return self._send(200, {"ok": True, **meta_auto.snapshot()})
             if path == "/api/meta/backfill_history/status":
@@ -1746,6 +1799,26 @@ class H(BaseHTTPRequestHandler):
                                                               x.get("domestic") is True), reverse=True)
                         _CHANNEL_CACHE[wid] = (time.time(), ranked)
                     chans = [dict(x) for x in ranked]
+                    try:
+                        _seasons = list(work.get("seasons") or [])
+                        _expected_eps = sum(len(se.get("episodes") or se.get("eps") or []) for se in _seasons)
+                        _today = time.strftime("%F")
+                        _aired_cnt = 0
+                        _has_date = False
+                        for se in _seasons:
+                            for e in (se.get("episodes") or se.get("eps") or []):
+                                if not isinstance(e, dict):
+                                    continue
+                                d = str(e.get("aired") or "").strip()[:10]
+                                if re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+                                    _has_date = True
+                                    if d <= _today:
+                                        _aired_cnt += 1
+                        # 连载中作品：完整集数以「已播出集数」为目标；完结算全部。
+                        _target_eps = _aired_cnt if (_has_date and 0 < _aired_cnt < _expected_eps) else _expected_eps
+                    except Exception:
+                        _expected_eps = 0
+                        _target_eps = 0
                     def _summarize_srcs(srcs):
                         groups = {}
                         for s0 in srcs or []:
@@ -1788,12 +1861,23 @@ class H(BaseHTTPRequestHandler):
                             _eps = r0.pop("eps", set())
                             if _eps:
                                 r0["count"] = len(_eps)
+                            r0["expected_eps"] = int(_expected_eps or 0)
+                            r0["target_eps"] = int(_target_eps or 0)
+                            r0["complete"] = (not _target_eps) or (r0["count"] >= _target_eps)
                             out.append(r0)
-                        out.sort(key=lambda x: (-int(x["score"]), -int(x["count"]), str(x["name"])))
+                        # 完整集数优先；连载中按已播出集数目标。多个残缺项时也先选覆盖最多的，再比选源分。
+                        def _gkey(x):
+                            tgt = int(x.get("target_eps") or _target_eps or _expected_eps or 0)
+                            ratio = (int(x.get("count") or 0) / tgt) if tgt else 1.0
+                            return (0 if x.get("complete") else 1, -round(ratio, 4),
+                                    -int(x["score"]), -int(x["count"]), str(x["name"]))
+                        out.sort(key=_gkey)
                         return out
                     if chans:
                         for c in chans:
                             c["groups"] = _summarize_srcs(_meta_by_source.get(str(c.get("id"))) or [])
+                            c["expected_eps"] = int(_expected_eps or 0)
+                            c["target_eps"] = int(_target_eps or 0)
                             c["recommended"] = False
                         chans[0]["recommended"] = True
                 else:
@@ -2633,7 +2717,38 @@ class H(BaseHTTPRequestHandler):
                     if body.get("include_history"):
                         _new["season_baselines"] = {str(x): 0 for x in _all_sns}
                     f.append(_new)
-                C.patch({"follow": f})
+                # 追番一定带一个已选来源：用户没选时由后端按候选选默认并持久化。
+                _prefs_patch = None
+                try:
+                    _rec = next((x for x in f if str(x.get("id")) == wid), None)
+                    if _rec is not None:
+                        _sns = list(_rec.get("seasons") or [1])
+                        _sseason = int(body.get("season") or (max(_sns) if _sns else 1))
+                        _sg = dict(_rec.get("source_groups") or {}) if isinstance(_rec.get("source_groups"), dict) else {}
+                        _explicit = str(body.get("group") or body.get("source_group") or "").strip()
+                        _chosen = _explicit or str(_sg.get(str(_sseason)) or _rec.get("source_group") or "").strip()
+                        if not _chosen:
+                            _chosen = _default_follow_source_group(C.load(), _w0 or {}, _sseason)
+                        if _chosen:
+                            _sg[str(_sseason)] = _chosen
+                            _rec["source_groups"] = _sg
+                            if len(_sns) <= 1:
+                                _rec["source_group"] = _chosen
+                            _sp = str(body.get("source") or "").strip()
+                            if not _sp:
+                                _sp_now = C.load().get("source_prefs") or {}
+                                _sp = str((((_sp_now.get(wid) or {}).get(str(_sseason)) or {}).get("source")) or "")
+                            _prefs = dict(C.load().get("source_prefs") or {})
+                            _wp = dict(_prefs.get(wid) or {})
+                            _wp[str(_sseason)] = {"source": _sp, "group": _chosen}
+                            _prefs[wid] = _wp
+                            _prefs_patch = _prefs
+                except Exception as _de:
+                    log(f"追番默认来源保存失败: {str(_de)[:120]}")
+                if _prefs_patch is not None:
+                    C.patch({"follow": f, "source_prefs": _prefs_patch})
+                else:
+                    C.patch({"follow": f})
                 if body.get("include_history"):
                     try:
                         _seed_pending_downloads(C.load(), _w0, wid, _all_sns)

@@ -185,15 +185,14 @@ def _get_work_wait(user_root, wid, tries=40):
 
 
 def copy_meta_to_user(user_root, wid, title="", follow_existing=None, work_hint=None):
-    """统一视图复用元数据；独立目录模式复制作品元数据。"""
-    if os.path.realpath(user_root) == os.path.realpath(ML.META_ROOT):
-        # 用户库以软链接引用 meta-view，用户修改单独保存。
-        work = work_hint or _get_work_wait(user_root, str(wid))
-        rel = (work or {}).get("path") or ""
-        if not work or not rel:
-            return {"ok": False, "error": "找不到作品", "copied": False, "unified": True, "work": work, "rel": rel}
-        return {"ok": True, "copied": False, "unified": True, "work": work, "rel": rel}
-    work = _get_work_wait(user_root, str(wid))
+    """追番不复制元数据：统一 Overlay 视图直接引用；独立目录模式用软链接引用。
+
+    用户库里只有下载完成后写入的真实 .strm 文件，不再把 tvshow.nfo/poster/
+    Season 目录/分集 NFO 等元数据整份复制进用户库。
+    """
+    work = work_hint or _get_work_wait(user_root, str(wid))
+    if not work:
+        work = library.catalog_entry(str(wid))
     if not work:
         return {"ok": False, "error": "找不到作品", "copied": False, "work": None}
     rel = work.get("path") or ""
@@ -201,61 +200,21 @@ def copy_meta_to_user(user_root, wid, title="", follow_existing=None, work_hint=
         return {"ok": False, "error": "缺少作品路径", "copied": False, "work": work}
     user_abs = os.path.join(user_root, rel)
     meta_abs = os.path.join(ML.META_ROOT, rel)
-    user_exists = os.path.isdir(user_abs)
-    meta_exists = os.path.isdir(meta_abs)
-    in_follow = bool(follow_existing is not None and
-                     any(str(x.get("id")) == str(wid) for x in (follow_existing or [])))
-    if user_exists and meta_exists and not in_follow:
-        # 用户元数据库已经有同名作品：按要求不覆盖，忽略复制并通知用户
-        msg = f"《{title or work.get('title') or rel}》在用户元数据库(user meta)已存在，未覆盖，已忽略本次复制。"
-        try:
-            notify.push("追番失败：用户库已存在", msg, kind="follow_conflict")
-        except Exception:                           # noqa: BLE001
-            pass
-        return {"ok": False, "error": "用户元数据库已存在该作品，未覆盖", "copied": False, "work": work}
-    if user_exists:
-        return {"ok": True, "copied": False, "work": work, "rel": rel}
-    if not meta_exists:
+    # 合并视图 / 已有引用：元数据已在可见层，无需任何复制。
+    if os.path.isdir(user_abs) or os.path.islink(user_abs):
+        return {"ok": True, "copied": False, "referenced": True, "work": work, "rel": rel}
+    if not os.path.isdir(meta_abs):
         return {"ok": False, "error": "元数据目录不存在", "copied": False, "work": work, "rel": rel}
-    # 先复制到临时目录，确保失败时不会留下不完整的用户元数据。
-    tmp = None
+    # 独立目录兼容：只建符号链接引用元数据，不复制文件。
     try:
         os.makedirs(os.path.dirname(user_abs), exist_ok=True)
-        tmp = tempfile.mkdtemp(prefix=".follow-", dir=os.path.dirname(user_abs))
-        staged = os.path.join(tmp, "work")
-        def _ignore(src, names):
-            out = []
-            try:
-                import placeholder as _PH
-            except Exception:
-                _PH = None
-            for name in names:
-                if name.endswith(("!.qB", ".aria2")):
-                    out.append(name)
-                elif name.lower().endswith(".strm"):
-                    fp = os.path.join(src, name)
-                    try:
-                        with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
-                            content = fh.read(512)
-                    except OSError:
-                        content = ""
-                    if not (_PH and _PH.is_placeholder_url(content)):
-                        out.append(name)
-            return out
-        shutil.copytree(meta_abs, staged, symlinks=False, ignore=_ignore)
-        if os.path.lexists(user_abs):
-            raise FileExistsError("用户元数据目录已存在")
-        os.rename(staged, user_abs)
+        os.symlink(os.path.relpath(meta_abs, os.path.dirname(user_abs)), user_abs)
         library.invalidate()
-        _log(f"追番复制元数据 {rel} -> {user_root}/{rel}")
-        return {"ok": True, "copied": True, "work": work, "rel": rel}
+        _log(f"追番元数据软链引用 {rel} -> {user_root}/{rel}")
+        return {"ok": True, "copied": False, "symlinked": True, "work": work, "rel": rel}
     except Exception as e:                          # noqa: BLE001
-        _log(f"追番复制元数据失败 {rel}: {str(e)[:160]}")
-        return {"ok": False, "error": f"复制元数据失败: {str(e)[:120]}", "copied": False, "work": work}
-    finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
-
+        _log(f"追番元数据软链失败 {rel}: {str(e)[:160]}")
+        return {"ok": False, "error": f"建立元数据引用失败: {str(e)[:120]}", "copied": False, "work": work}
 
 def start_follow(user_root, wid, title="", follow_existing=None, user_id="", original_id=""):
     """追番入口：先按 meta/user 规则处理复制，再返回是否允许继续登记追番。"""

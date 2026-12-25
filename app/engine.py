@@ -1,7 +1,7 @@
 """追番下载引擎：找源（蜜柑 / Nyaa）→ 懒猫下载器或 115 离线下载 → 生成 strm → 刷 Jellyfin"""
 import timing
 import config as C
-import base64, hashlib, json, os, re, threading, time, urllib.parse, urllib.request
+import base64, datetime, email.utils, hashlib, json, os, re, threading, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
@@ -15,6 +15,7 @@ import vbili
 import meta_layout as ML
 import task_state as TS
 import download_history
+import notify
 import video_manager
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.0"
@@ -304,6 +305,100 @@ def choose_series_source(items, preferred="", expected_eps=None):
                "avg": avg, "full": full}
 
 
+def _norm_group_name(value):
+    return re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+
+
+def _match_group_name(items, name):
+    """把保存的字幕组名匹配回当前候选里的实际写法；不存在则原样返回。"""
+    target = _norm_group_name(name)
+    if not target:
+        return ""
+    for it in items or []:
+        g = _item_group(it)
+        if _norm_group_name(g) == target:
+            return g
+    return str(name or "").strip()
+
+
+def _pub_timestamp(value):
+    """解析 RSS/sidecar 里的发布时间（ISO 或 RFC2822），返回 epoch 秒。"""
+    text = str(value or "").strip()
+    if not text:
+        return 0.0
+    try:
+        if re.match(r"^\d{4}-\d{2}-\d{2}[T ]", text):
+            dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        else:
+            dt = email.utils.parsedate_to_datetime(text)
+        if not dt:
+            return 0.0
+        if dt.tzinfo is None:
+            return time.mktime(dt.timetuple())
+        return float(dt.timestamp())
+    except Exception:
+        return 0.0
+
+
+def detect_follow_source_lag(items, chosen_group, expected_eps=None, have=None,
+                             base_ep=0, threshold_days=7, now_ts=None):
+    """已选来源缺少、但其他来源已发布且已满 threshold_days 的新集。
+
+    只统计追番新增集（> base_ep，且本地尚未有）。返回每集最快来源与滞后天数。
+    """
+    if not chosen_group:
+        return []
+    try:
+        base_ep = int(base_ep or 0)
+    except (TypeError, ValueError):
+        base_ep = 0
+    have_set = set()
+    for x in (have or []):
+        try:
+            have_set.add(int(x))
+        except (TypeError, ValueError):
+            pass
+    by_ep = {}
+    required = set()
+    for x in (expected_eps or []):
+        try:
+            required.add(int(x))
+        except (TypeError, ValueError):
+            pass
+    for it in items or []:
+        ep = _item_episode(it)
+        if not ep:
+            continue
+        by_ep.setdefault(int(ep), {}).setdefault(_item_group(it), []).append(it)
+        required.add(int(ep))
+    now = time.time() if now_ts is None else float(now_ts)
+    out = []
+    for ep in sorted(required):
+        if ep <= base_ep or ep in have_set:
+            continue
+        groups = by_ep.get(ep) or {}
+        if not groups:
+            continue
+        if any(_norm_group_name(g) == _norm_group_name(chosen_group) for g in groups):
+            continue
+        fastest = None
+        for g, its in groups.items():
+            if _norm_group_name(g) == _norm_group_name(chosen_group):
+                continue
+            for it in its:
+                ts = _pub_timestamp(it.get("pub") or it.get("published") or it.get("updated"))
+                if ts > 0 and (fastest is None or ts < fastest[0]):
+                    fastest = (ts, g)
+        if not fastest:
+            continue
+        age_days = (now - fastest[0]) / 86400.0
+        if age_days >= float(threshold_days):
+            out.append({"ep": ep, "chosen_group": chosen_group,
+                        "fastest_group": fastest[1], "fastest_pub_ts": fastest[0],
+                        "lag_days": round(age_days, 1)})
+    return out
+
+
 def _normalize_season_items(items, work, season):
     """把绝对集号（多季作品总集编号）换算为本季集号，并丢弃超出本季的条目。"""
     seasons = work.get("seasons") or []
@@ -365,6 +460,7 @@ def _items_from_sidecars(side, season_filter=None):
             "source": src.get("source") or "",
             "quality": src.get("quality"),
             "score": src.get("score"),
+            "pub": src.get("pub") or src.get("published") or src.get("updated") or "",
         })
     return out
 
@@ -1510,16 +1606,66 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     _wp = (cfg.get("source_prefs") or {}).get(wid) or {}
                     _pv = _wp.get(str(season)) or {}
                     pref = str((_pv.get("group") if isinstance(_pv, dict) else "") or "")
-                chosen_group, _ginfo = vm.select_source(items, pref, expected_eps=expected)
-                if chosen_group:
-                    if len(season_nums) == 1:
-                        f["source_group"] = chosen_group
-                    if isinstance(f.get("source_groups"), dict):
-                        f["source_groups"][str(season)] = chosen_group
-                    else:
-                        f["source_groups"] = {str(season): chosen_group}
-                    log(f"追番 {name}: 第{season}季选源 {chosen_group}（覆盖 {_ginfo.get('coverage')}/{_ginfo.get('total')} 集"
-                        f"{'，完整' if _ginfo.get('full') else '，不完整'}）")
+                had_pref = bool(pref)
+                _ginfo = {}
+                if pref:
+                    # 加入追番时已经选过来源：后续新集固定沿用，不再按完整度/评分重新选源。
+                    chosen_group = _match_group_name(items, pref)
+                else:
+                    chosen_group, _ginfo = vm.select_source(items, "", expected_eps=expected)
+                    if chosen_group:
+                        if len(season_nums) == 1:
+                            f["source_group"] = chosen_group
+                        if isinstance(f.get("source_groups"), dict):
+                            f["source_groups"][str(season)] = chosen_group
+                        else:
+                            f["source_groups"] = {str(season): chosen_group}
+                        log(f"追番 {name}: 第{season}季首次选源 {chosen_group}（覆盖 {_ginfo.get('coverage')}/{_ginfo.get('total')} 集"
+                            f"{'，完整' if _ginfo.get('full') else '，不完整'}）")
+                if chosen_group and had_pref:
+                    _exp_set = set(int(x) for x in (expected or []) if str(x).strip())
+                    _ch_eps = set()
+                    for _it in items:
+                        if _norm_group_name(_item_group(_it)) == _norm_group_name(chosen_group):
+                            _e = _item_episode(_it)
+                            if _e:
+                                _ch_eps.add(int(_e))
+                    log(f"追番 {name}: 第{season}季沿用已选来源 {chosen_group}（覆盖 {len(_ch_eps & _exp_set)}/{len(_exp_set)} 集）")
+                    # 已选来源落后最快来源满 7 天 → 通知用户（每集只通知一次）
+                    try:
+                        _lags = detect_follow_source_lag(
+                            items, chosen_group, expected_eps=expected, have=have,
+                            base_ep=base_ep, threshold_days=7)
+                    except Exception:
+                        _lags = []
+                    if _lags:
+                        _ln = f.get("lag_notified")
+                        if not isinstance(_ln, dict):
+                            _ln = {}
+                        _sn_key = str(season)
+                        _seen = _ln.get(_sn_key)
+                        if not isinstance(_seen, dict):
+                            _seen = {}
+                        _fresh = [x for x in _lags if str(x.get("ep")) not in _seen]
+                        if _fresh:
+                            _eps_txt = "、".join("第%d集" % int(x["ep"]) for x in _fresh[:8])
+                            if len(_fresh) > 8:
+                                _eps_txt += " 等 %d 集" % len(_fresh)
+                            _f0 = _fresh[0]
+                            notify.push(
+                                f"追番来源更新偏慢：{name}",
+                                f"《{name}》第{season}季 {_eps_txt} 在已选来源「{chosen_group}」仍未更新；"
+                                f"最快的「{_f0['fastest_group']}」已提前 {_f0['lag_days']} 天（≥7 天）。"
+                                f"可在追番页更换来源，或继续等待。",
+                                kind="source_lag",
+                                extra={"work_id": wid, "season": season,
+                                       "chosen_group": chosen_group,
+                                       "fastest_group": _f0["fastest_group"],
+                                       "episodes": [int(x["ep"]) for x in _fresh]})
+                            for x in _fresh:
+                                _seen[str(int(x["ep"]))] = time.strftime("%F")
+                            _ln[_sn_key] = _seen
+                            f["lag_notified"] = _ln
                 best = {}
                 for it in items:
                     ep = _item_episode(it)
