@@ -751,6 +751,34 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_file(self, fp, ctype, max_age=86400, immutable=False):
+        """Serve a static/image file with ETag revalidation and browser caching."""
+        try:
+            st = os.stat(fp)
+        except OSError:
+            return self._send(404, {"ok": False, "error": "not found"})
+        etag = '"%x-%x"' % (st.st_mtime_ns, st.st_size)
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "public, max-age=%d%s" % (
+                max_age, ", immutable" if immutable else ""))
+            self.end_headers()
+            return
+        try:
+            with open(fp, "rb") as fh:
+                body = fh.read()
+        except OSError:
+            return self._send(404, {"ok": False, "error": "not found"})
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "public, max-age=%d%s" % (
+            max_age, ", immutable" if immutable else ""))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _json_body(self):
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b"{}"
@@ -833,7 +861,7 @@ class H(BaseHTTPRequestHandler):
                 ext = fp.rsplit(".", 1)[-1].lower()
                 ct = {"js": "application/javascript", "css": "text/css", "svg": "image/svg+xml",
                       "png": "image/png", "json": "application/json"}.get(ext, "application/octet-stream")
-                return self._send(200, open(fp, "rb").read(), ct)
+                return self._send_file(fp, ct, max_age=31536000, immutable=True)
             if path in ("/icon.png", "/favicon.ico", "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
                 fp = os.path.join(HERE, "static", "icon.png")
                 if os.path.exists(fp):
@@ -871,7 +899,7 @@ class H(BaseHTTPRequestHandler):
                     fp = _builtin_poster_file(wid)
                 if fp and os.path.isfile(fp):
                     ct = {"webp": "image/webp", "png": "image/png"}.get(fp.rsplit(".", 1)[-1].lower(), "image/jpeg")
-                    return self._send(200, open(fp, "rb").read(), ct)
+                    return self._send_file(fp, ct, max_age=86400)
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/notifications":
                 return self._send(200, {"ok": True, **notify.snapshot()})
@@ -1389,7 +1417,7 @@ class H(BaseHTTPRequestHandler):
                         continue
                     ctype = {"png": "image/png", "webp": "image/webp",
                              "gif": "image/gif"}.get(rp.rsplit(".", 1)[-1].lower(), "image/jpeg")
-                    return self._send(200, open(rp, "rb").read(), ctype)
+                    return self._send_file(rp, ctype, max_age=86400)
                 return self._send(404, {"ok": False, "error": "not found"})
             if path == "/api/acceleration":
                 import acceleration
