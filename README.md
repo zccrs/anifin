@@ -117,6 +117,8 @@ python3 -B -m unittest discover -s tests -v
 
 跨作品分集重复审计：`python3 tools/audit_cross_work_episode_copy.py --meta-root builtin_meta`（`--json`、`--min-shared N`、`--min-ratio R`），列出同一系列（同 TMDB id 或同系列名前缀）两个条目里「剧集名+播出日期」完全相同的分集及其占比（`full_copy` 表示较短一侧整季被复制）。
 
+分集标题补齐（B 站番剧缓存）：`python3 tools/backfill_episode_titles_bili.py --root builtin_meta [--search N] [--apply] [--json]`（默认 dry-run）。用 `builtin_meta/bili_matches.json` 里每集的 `long_title` 补 catalog 中占位/空白的 `name`：只处理单季作品，要求 B 站标题与作品标题（去 `<em>`、去版本后缀后）规范化全等、集数相等、`long_title` 为中文非占位标题，已有真实标题绝不覆盖；`--apply` 写 catalog `name`、分集 NFO `<title>` 与 `provenance/bili_episode_titles.json`。`--search N` 才会联 B 站搜索接口（仅命中项写入缓存）。
+
 跨作品分集复制修复：`python3 tools/fix_cross_work_episode_copy.py --root builtin_meta --config <含 tmdb.api_key 的 config> [--apply]`（默认 dry-run，`--json`、`--limit N`、`--min-votes`）。仅在以下条件同时成立时动手：两条作品同一 TMDB id、年份不同、当前分集签名完全相同，且 TMDB 全集池按年份切片后各自集数与自身分集数一致、两侧切片不重叠、当前内容正是对方那一年的切片。`--apply` 会先备份 catalog 与受影响目录，再写 catalog 分集 `name`/`aired`/`plot`/`rating`/`thumb`、分集 NFO 对应标签与 `provenance/cross_work_episode_copy_fixes.json`。
 
 界面测试使用模拟 API，覆盖桌面和移动视口。真实网盘、媒体库与通知需在懒猫上另行验证。

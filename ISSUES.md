@@ -866,3 +866,15 @@
   - `backfill_bangumi_episodes.py` 跳过 对齐 302 / 无来源 3,379 / 日期守卫 2；`backfill_episode_titles_bangumi.py` 见上。
 - 单测：主仓 **1075** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
 - 提交：`builtin_meta` `a6f2a7c97`（catalog + 5 NFO + 4 provenance + translation_cache；未含 15 分钟进程的 `video-source-state.json` / `.sources.json`）；主仓（本记录 + 子模块指针）。
+
+## 2026-12-25 第七十三轮：B 站番剧缓存补分集标题 47 集（2 部）
+
+- 开工核实：主仓 `479bf24`、`builtin_meta` `5a585460a`（期间另有进程提交 `f54922689` 来源清理，未触碰）；主仓全量单测 **1075** 通过（skipped 2），`builtin_meta/automation` **123** 通过。工作区仍有并行任务未提交的 `web/src/App.tsx`、`app/static_web` 构建产物、`content/nginx.conf`、`fix-wuzhuan-part1-leftover-20261225-203115/`，以及 15 分钟来源补齐进程写入的 `automation/video-source-state.json` 与未跟踪 `.sources.json` / `.catalog_hash`，本轮未触碰、未提交。
+- 缺口复核（`tools/audit_meta_gaps.py`，works=1930 / episodes=25775）：本轮改前分集 `rating` 12,794、`plot` 8,385、`thumb` 4,571、`aired` 4,032、`name_placeholder` 5,050；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 828、`cast` 475、`fanart` 602、`poster` 6 —— 与上一轮持平。
+- 定位：`builtin_meta/bili_matches.json`（B 站番剧搜索结果缓存，此前只被 `tools/bili_fill.py` 用来补剧照）里每集已带 `long_title`（B 站分集长标题），「剑网3·沈剑心的365天」（35 集）与「百妖谱·洛阳篇」（12 集）两个作品的占位标题可直接从此缓存补齐；「旅途危机！圣芙蕾雅号特别事件」的 `long_title` 为空（跳过）。此前标题来源只有 media-index / TMDB / Bangumi，未用过这条。
+- 新增 `tools/backfill_episode_titles_bili.py`（默认 dry-run）：只处理单季且分集号 1..N 连续的作品，要求 B 站缓存条目存在 `epmap`、`norm_title(clean_ver(B站标题))` 与作品标题规范化全等（去 `<em>`、去「中配版/国语版」等后缀）、`eps_total` 与作品集数相等、每集 `long_title` 非空非占位且中文（含汉字、无假名/谚文、≤120 字），只补 catalog 中占位/空白的 `name`、绝不覆盖已有真实标题；`--apply` 写 catalog `name`、分集 NFO `<title>`（NFO 也只在占位/缺失时替换）与 `provenance/bili_episode_titles.json`（按 path/season/episode 去重）。`--search N` 才会联 B 站搜索接口（仅命中项写入缓存，默认不联网）。
+- 落地（备份 `episode-titles-bili-backup-20261225-203509/`，主仓根，含 `catalog.json.gz` 与两个作品 47 张 NFO 原件）：`--apply` 输出 written=47 / nfo_written=47 / provenance_added=47；`剑网3·沈剑心的365天` S01E01「第 1 集」→「滑板穿越成了祥瑞？」…E35，`百妖谱·洛阳篇` S01E01「第1集」→「绛君赠伞」…E12「平生无憾」。catalog 逐叶 diff 恰好 **47 个 `/name` 叶子**（works 1,930 / episodes 25,775 不变）；`builtin_meta` git diff = 49 files（`catalog.json.gz` + `provenance/bili_episode_titles.json` + 47 张 NFO）。
+- 缺口更新：`name_placeholder` 5,050 → **5,003**（-47 集 / -2 部）；其它指标不变。复跑 dry-run 输出「待补 0 集 / 0 部」（幂等）。
+- 本轮只读核实：`tools/backfill_rating_tmdb.py --config ~/.hermes/state/anifin_credentials.json`（key 从该文件 `tmdb.api_key` 读取，未打印未入库）待补 0（`shared_tmdb_rated` 2 / `below_min_votes` 14 / `title_mismatch` 6 / `year_mismatch` 2）；`backfill_rating_bangumi.py` 无评分 169 / 绑定 subject 65 / 候选 0；169 部缺评分的全部是单季作品，media-index 里 45 部有同名同年同集数候选但 `score_anilist` 为 null（AniList 本条本身无评分）、7 部集数不符、5 部年份不符、112 部标题无候选 → 工作级 rating 暂无新来源。`--search 40`（placeholder 最多的 40 部无缓存作品）命中 0，且实测 B 站搜索接口在批量请求后返回 HTTP 412（反爬），搜索路径暂不可依赖。
+- 单测：新增 `tests/test_backfill_episode_titles_bili.py` **17** 项（占位判定、中文/假名/谚文/超长拒绝、`<em>` 与版本后缀清理、标题规范化全等、单季连续集号、命中/未匹配/标题不符/集数不符/无有效长标题、多季跳过、只补占位、apply 写 catalog+NFO+provenance 与幂等、NFO 缺标签插入与 XML 转义、搜索记录门槛、`--search` 仅缓存命中项）；主仓全量 **1092** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 提交：`builtin_meta` `40ca8eded`（catalog + 47 NFO + provenance；未含 `video-source-state.json` / `.sources.json` / `.catalog_hash`）、主仓（新工具 + 单测 + README + 本记录 + 子模块指针）。
