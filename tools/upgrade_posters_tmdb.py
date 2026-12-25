@@ -175,6 +175,29 @@ def page_poster_url(tid, is_movie=False):
     return ""
 
 
+def poster_state(out, min_width, include_missing):
+    """判断作品海报是否需要处理，返回 ``(是否纳入, 当前宽度)``。
+
+    - 海报文件不存在：目录下已有 ``poster.jpg`` / ``poster.png`` 时跳过（本工具只维护
+      ``poster.webp``，不重复造同款海报）；否则仅当 ``include_missing`` 为真时纳入
+      （宽度按 0 记，视为新建）；
+    - 海报文件损坏/无法读取：不纳入；
+    - 已存在：宽度小于 ``min_width`` 才纳入。
+    """
+    if not os.path.exists(out):
+        d = os.path.dirname(out)
+        for other in ("poster.jpg", "poster.png"):
+            if os.path.exists(os.path.join(d, other)):
+                return (False, 0)
+        return (bool(include_missing), 0)
+    try:
+        with _pil().open(out) as im:
+            cw = im.size[0]
+    except Exception:
+        return (False, 0)
+    return (cw < min_width, cw)
+
+
 def work_task(w, tid):
     path = str(w.get("path") or "")
     out = os.path.join(BM, path, "poster.webp")
@@ -203,7 +226,7 @@ def work_task(w, tid):
         rgb.save(tmp, "WEBP", quality=82, method=6)
         os.replace(tmp, out)
         im.close(); rgb.close()
-        return ("ok", title, tid, cur_w, (nw, nh))
+        return ("created" if not cur_w else "ok", title, tid, cur_w, (nw, nh))
     except Exception as exc:
         return ("err", title, tid, str(exc)[:80])
 
@@ -214,6 +237,8 @@ def main():
     ap.add_argument("--min-width", type=int, default=1000)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--include-missing", action="store_true",
+                    help="把完全没有 poster 文件的作品也纳入（默认只升级已有的低分辨率海报）")
     ap.add_argument("--log", default="/home/abc/.hermes/state/poster_upgrade.log")
     ap.add_argument("--config", default="", help="Anifin 配置路径（默认 $ANIFIN_CONFIG 或 /data/config.json）")
     a = ap.parse_args()
@@ -227,15 +252,11 @@ def main():
     todo = []
     for w in ws:
         path = str(w.get("path") or "")
+        if not path:
+            continue
         out = os.path.join(BM, path, "poster.webp")
-        if not path or not os.path.exists(out):
-            continue
-        try:
-            with _pil().open(out) as im:
-                cw = im.size[0]
-        except Exception:
-            continue
-        if cw >= a.min_width:
+        need, _cw = poster_state(out, a.min_width, a.include_missing)
+        if not need:
             continue
         tid = str((ids.get(w.get("id")) or {}).get("tmdb") or w.get("tmdb") or "")
         if not tid.isdigit():
@@ -253,7 +274,7 @@ def main():
             n += 1
             k = r[0]
             stats[k] = stats.get(k, 0) + 1
-            if k in ("ok", "err", "small", "nopage"):
+            if k in ("ok", "created", "err", "small", "nopage"):
                 log(f"{k} {r}")
             if n % 50 == 0:
                 log(f"progress {n}/{len(todo)} {stats}")

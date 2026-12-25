@@ -119,6 +119,168 @@ class FetchBytesTest(unittest.TestCase):
         self.assertEqual(gb.call_count, 2)
 
 
+class PosterStateTest(unittest.TestCase):
+    def test_missing_file_skipped_by_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "poster.webp")
+            self.assertEqual(U.poster_state(out, 1000, False), (False, 0))
+
+    def test_missing_file_included_when_flag(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "poster.webp")
+            self.assertEqual(U.poster_state(out, 1000, True), (True, 0))
+
+    def test_sibling_jpg_skips_missing_webp(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(os.path.join(d, "poster.jpg")).write_bytes(b"x")
+            self.assertEqual(U.poster_state(os.path.join(d, "poster.webp"), 1000, True), (False, 0))
+
+    def test_existing_narrow_poster_needs_upgrade(self):
+        class _Im:
+            size = (800, 1200)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class _Pil:
+            @staticmethod
+            def open(_path):
+                return _Im()
+
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "poster.webp")
+            Path(out).write_bytes(b"x")
+            with mock.patch.object(U, "_pil", return_value=_Pil):
+                self.assertEqual(U.poster_state(out, 1000, False), (True, 800))
+                self.assertEqual(U.poster_state(out, 1000, True), (True, 800))
+
+    def test_existing_wide_poster_skipped(self):
+        class _Im:
+            size = (1400, 2100)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class _Pil:
+            @staticmethod
+            def open(_path):
+                return _Im()
+
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "poster.webp")
+            Path(out).write_bytes(b"x")
+            with mock.patch.object(U, "_pil", return_value=_Pil):
+                self.assertEqual(U.poster_state(out, 1000, True), (False, 1400))
+
+    def test_unreadable_poster_skipped(self):
+        class _Pil:
+            @staticmethod
+            def open(_path):
+                raise OSError("bad image")
+
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "poster.webp")
+            Path(out).write_bytes(b"x")
+            with mock.patch.object(U, "_pil", return_value=_Pil):
+                self.assertEqual(U.poster_state(out, 1000, True), (False, 0))
+
+
+class WorkTaskCreateTest(unittest.TestCase):
+    def test_creates_poster_when_missing(self):
+        written = {}
+
+        class _Rgb:
+            def save(self, path, fmt, **kw):
+                written["fmt"] = fmt
+                Path(path).write_bytes(b"RIFFWEBP")
+
+            def close(self):
+                pass
+
+        class _Im:
+            size = (1200, 1800)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def convert(self, _mode):
+                return _Rgb()
+
+            def close(self):
+                pass
+
+        class _Pil:
+            @staticmethod
+            def open(_src):
+                return _Im()
+
+        with tempfile.TemporaryDirectory() as d:
+            with mock.patch.object(U, "BM", d), \
+                    mock.patch.object(U, "_pil", return_value=_Pil), \
+                    mock.patch.object(U, "api_poster_url", return_value="https://image.tmdb.org/t/p/original/a.jpg"), \
+                    mock.patch.object(U, "fetch_bytes", return_value=b"JPEGDATA"):
+                r = U.work_task({"path": "动漫/作品 (2026)", "title": "作品"}, "123")
+            self.assertEqual(r[0], "created")
+            self.assertEqual(r[3], 0)
+            out = Path(d) / "动漫" / "作品 (2026)" / "poster.webp"
+            self.assertTrue(out.is_file())
+            self.assertEqual(written.get("fmt"), "WEBP")
+
+    def test_upgrade_returns_ok_not_created(self):
+        class _Rgb:
+            def save(self, path, fmt, **kw):
+                Path(path).write_bytes(b"RIFFWEBP")
+
+            def close(self):
+                pass
+
+        class _Im:
+            size = (1400, 2100)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def convert(self, _mode):
+                return _Rgb()
+
+            def close(self):
+                pass
+
+        class _NewIm(_Im):
+            size = (2000, 3000)
+
+        import io as _io
+
+        class _Pil:
+            @staticmethod
+            def open(src):
+                return _NewIm() if isinstance(src, _io.BytesIO) else _Im()
+
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "动漫" / "作品 (2026)" / "poster.webp"
+            out.parent.mkdir(parents=True)
+            out.write_bytes(b"old")
+            with mock.patch.object(U, "BM", d), \
+                    mock.patch.object(U, "_pil", return_value=_Pil), \
+                    mock.patch.object(U, "api_poster_url", return_value="https://image.tmdb.org/t/p/original/a.jpg"), \
+                    mock.patch.object(U, "fetch_bytes", return_value=b"JPEGDATA"):
+                r = U.work_task({"path": "动漫/作品 (2026)", "title": "作品"}, "123")
+            self.assertEqual(r[0], "ok")
+            self.assertEqual(r[3], 1400)
+
+
 class LazyPilTest(unittest.TestCase):
     def test_module_import_does_not_require_pil(self):
         self.assertTrue(callable(U._pil))

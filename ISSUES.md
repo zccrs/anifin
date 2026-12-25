@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-25 第六十六轮核实，口径 `tools/audit_meta_gaps.py`）
+## 当前仍需推进的实际事项（2026-12-25 第六十七轮核实，口径 `tools/audit_meta_gaps.py`）
 
-- 数据补齐缺口（catalog 1,930 部 / 25,775 集）：分集 `rating` 缺 12,817 集 / 988 部、`plot` 缺 8,389 集 / 583 部、`thumb` 缺 4,571 集 / 384 部、`aired` 缺 3,247 集 / 275 部、`name` 占位 5,052 集 / 456 部；作品级 `rating` 缺 169、`plot` 缺 33、`tmdb` 缺 579、`imdb` 缺 828、`cast` 缺 475、`fanart` 缺 602、`poster` 缺 8（均为 2026/2027 未播）
+- 数据补齐缺口（catalog 1,930 部 / 25,775 集）：分集 `rating` 缺 12,817 集 / 988 部、`plot` 缺 8,389 集 / 583 部、`thumb` 缺 4,571 集 / 384 部、`aired` 缺 3,247 集 / 275 部、`name` 占位 5,052 集 / 456 部；作品级 `rating` 缺 169、`plot` 缺 33、`tmdb` 缺 579、`imdb` 缺 828、`cast` 缺 475、`fanart` 缺 602、`poster` 缺 6（6 部均无 TMDB id 的 2026/2027 未播条目）
 - 上述缺口已逐项复核可用来源（TMDB 评分/简介/剧照/背图/别名、Bangumi、AniList 排期、media-index、本地 NFO 反向核对）：除 imdb 别名通道第六十四轮补 37 部、AniList `airingSchedule` 第六十六轮补 48 集 `aired` 外均无新候选（TMDB 分集评分新番 vote_count 普遍 <5；AniList cast 余 88 部有映射但角色日文声优全为空（国产 2D）；TMDB 背图标题/年份守卫 0 候选；NFO→catalog 反向仅 9 集有 `<plot>` 且作品级简介已有同文）
 - 视频来源覆盖：`.sources.json` 14,503 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
 - 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 实测 `skipped_year`=1,193），详见 `audit_episode_aired.md`
@@ -765,3 +765,18 @@
 - 同轮只读核实：AniList `streamingEpisodes` 分集剧照只命中 5 部 / 87 集，且 4 部集数或集号对不上（如 `鬼灭之刃剧场版 无限列车篇` 1 集 vs 26 个节点、`无职转生 第二季` 13 vs 25）→ 仅 1 部（`Obey Me! 第二季` 12=12）勉强匹配，收益太小且无日期类交叉佐证，本轮不做；`aired` 缺口余下 275 部里 252 部仍无 AniList 映射（多数是国产 2D / 无 TMDB 条目）。Bangumi 侧抽验（史上最强男主角 subject 381358）`airdate` 全空，与上轮结论一致。
 - 单测：新增 `tests/test_backfill_aired_anilist.py` 17 项（JST 归日与非法输入、airingSchedule 节点去重/坏值、id-map 置信度过滤、补齐/冲突整部拒绝/无一致拒绝/min-agree 阈值/集数不符/乱序拒绝/未来日期丢弃/年份越界丢弃、tmdb 与 bangumi 两种映射、多季与偏移与歧义跳过、apply 写 catalog+provenance 且幂等、不覆盖已有值、备份目录、批量请求错误隔离）；主仓全量 **987** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
 - 提交：`builtin_meta`（catalog + 48 张 NFO + provenance），主仓（新工具 + 单测 + 本记录 + 子模块指针）。
+
+## 2026-12-25 第六十七轮：缺失海报补齐 2 部 + 海报原图升级 59 部（upgrade_posters_tmdb --include-missing）
+
+- 开工核实：主仓 `31f4cad`（工作区另有并行任务未提交的 `app/engine.py`、`app/main.py`、`web/src/App.tsx`、`app/static_web` 构建产物、`content/nginx.conf`、`tests/test_follow_source_stickiness.py`，本轮未触碰），`builtin_meta` `790f1bdf6`（工作区另有并行 15 分钟来源补齐进程写入的 `automation/video-source-state.json` 与未跟踪 `.sources.json` / `.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **1000** 通过（skipped 2），`builtin_meta/automation` **123** 通过。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json`（`--config` 传入，未打印未入库）。
+- 缺口复核（`tools/audit_meta_gaps.py`，本轮实测，works=1930 / episodes=25775）：分集 `rating` 12,817 集 / 988 部、`plot` 8,389 / 583、`thumb` 4,571 / 384、`aired` 3,247 / 275、`name_placeholder` 5,052 / 456；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 828、`cast` 475、`fanart` 602、`poster` **8**。
+- 问题定位：`tools/upgrade_posters_tmdb.py` 目标筛选里 `if not path or not os.path.exists(out): continue` —— 只升级「已有低分辨率 poster.webp」，**从来没有新建缺失海报**；且低分辨率阈值 `--min-width 1000` 只在已有文件上生效。缺海报的 8 部里 2 部有 TMDB id（Electro Andes 337388 / Vikings Versus Cannibals 1813876，后者 TMDB 是 Movie 条目、`/tv` 404 需回落 `/movie`），TMDB 主海报均可用。
+- 代码改动 `tools/upgrade_posters_tmdb.py`：
+  - 新增 `poster_state(out, min_width, include_missing)`（纯逻辑、可单测）：poster.webp 不存在且目录下无 `poster.jpg`/`poster.png` → 仅 `include_missing` 时纳入（宽度记 0，视为新建）；同目录已有 jpg/png 时跳过（本工具只维护 poster.webp，不重复造同款海报）；文件损坏不纳入；已存在且宽度 < min_width 才纳入；
+  - `work_task` 写盘后返回类型区分新建与升级：原海报不存在 → `created`，否则 `ok`（其余 skip/small/nopage 不变）；
+  - 新增 CLI `--include-missing`（默认关闭，保持旧行为）；main 目标筛选改用 `poster_state`，日志/统计里 `created` 与 `ok` 一起打印。
+- 实测（`/tmp/afvenv/bin/python`，Pillow 13.0.0）：`--include-missing` 首轮 todo 298 部 → 写 **59 张升级**（全部 TMDB 原图，宽度均大于 HEAD 版本）+ **2 张新建**（`Electro Andes (2026)/poster.webp` 1500×2250 / 358,114 B、`Vikings Versus Cannibals (2026)/poster.webp` 1117×1677 / 401,734 B）；61 张全部 `Image.open` 可解、格式 WEBP、无 0 字节或 `.tmp` 残留。复跑 `--include-missing` **201 部全部 skip/small/nopage、0 写入**（幂等：skip 153 已达 TMDB 原图上限、nopage 46、small 2）。
+  - 首批运行中途因超时被打断，第二轮按旧口径新建了 48 张 `poster.webp`（这些作品本来就已有 `poster.jpg`/`poster.png`）→ 已收紧 `poster_state` 口径并**删除这 48 个重复文件**（均为本轮未跟踪新增，HEAD 未受影响），只保留 2 张真正缺失的。
+- 缺口更新（`audit_meta_gaps.py` 复算）：作品 `poster` 缺 8 → **6 部**；其余指标不变。剩余 6 部（凹凸世界·新生 重负赛场篇、Chibiverse_ The Doof That Ruined Christmas、无敌少侠 第五季、Dragon Striker Season 2、Chibiverse Season 5、海绵宝宝 第十八季）**均无 TMDB id 且集数为 0**（2026/2027 未播占位条目），TMDB 搜索通道（需唯一候选且集数年同年同等）对它们天然无解，不再重试。
+- 单测：`tests/test_upgrade_posters_tmdb.py` 13 → **21** 项（新增 `poster_state` 五态：缺文件默认跳过 / `include_missing` 纳入 / 同目录 jpg 跳过 / 窄海报纳入 / 宽海报与损坏文件跳过；`work_task` 新建返回 `created` 且写盘 WEBP、升级返回 `ok` 不误记 created）；主仓全量 **1000** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 提交：`builtin_meta`（2 张新建 poster.webp + 59 张升级 poster.webp），主仓（`tools/upgrade_posters_tmdb.py`、单测、本记录 + 子模块指针）。
