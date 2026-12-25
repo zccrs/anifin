@@ -13,11 +13,11 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-25 第六十四轮核实，口径 `tools/audit_meta_gaps.py`）
+## 当前仍需推进的实际事项（2026-12-25 第六十五轮核实，口径 `tools/audit_meta_gaps.py`）
 
 - 数据补齐缺口（catalog 1,930 部 / 25,775 集）：分集 `rating` 缺 12,817 集 / 988 部、`plot` 缺 8,389 集 / 583 部、`thumb` 缺 4,571 集 / 384 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,052 集 / 456 部；作品级 `rating` 缺 169、`plot` 缺 33、`tmdb` 缺 579、`imdb` 缺 828、`cast` 缺 475、`fanart` 缺 602、`poster` 缺 8（均为 2026/2027 未播）
 - 上述缺口已逐项复核可用来源（TMDB 评分/简介/剧照/背图/别名、Bangumi、AniList、media-index、本地 NFO 反向核对）：除 imdb 别名通道第六十四轮补 37 部外均无新候选（TMDB 分集评分新番 vote_count 普遍 <5；AniList cast 余 88 部有映射但角色日文声优全为空（国产 2D）；TMDB 背图标题/年份守卫 0 候选；NFO→catalog 反向仅 9 集有 `<plot>` 且作品级简介已有同文）
-- 视频来源覆盖：`.sources.json` 14,491 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
+- 视频来源覆盖：`.sources.json` 14,503 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
 - 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 实测 `skipped_year`=1,193），详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
 
@@ -732,3 +732,18 @@
 - 单测：`tests/test_backfill_imdb_tmdb.py` 23 → **31** 项（新增：请求带 `append_to_response=external_ids,alternative_titles` 并读 TV `results` / Movie `titles` 别名、别名命中记 `alt_title`、主名命中记 `name`、别名只前缀命中仍拒绝、无关别名拒绝、别名仍受年份守卫、provenance 仅别名行写 `title_source` 且主名行幂等）；主仓全量 **960** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
 - 提交：`builtin_meta` `7de1815c7`（catalog + 37 NFO + provenance），主仓（`tools/backfill_imdb_tmdb.py`、单测、本记录 + 子模块指针）。
 - 剩余 `imdb` 828 部：266 部有 tmdb 但别名也不中或 TMDB 无 imdb，562 部无 tmdb（需先补 tmdb，四通道本轮前已实测 0 接受）。
+
+
+## 2026-12-25 第六十五轮：非 TMDB 抓取统一走 tmdb_http（Bangumi / AniList / media-index）
+
+- 开工核实：主仓 `d82d76a`、`builtin_meta` `7de1815c7`（工作区仍有并行任务改的 `content/nginx.conf` 与 15 分钟来源补齐进程写入的 `automation/video-source-state.json` + 未跟踪 `.sources.json`（11 个） / `.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **960** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 缺口复核（`tools/audit_meta_gaps.py` 实测，1,930 部 / 25,775 集，与上轮一致）：分集 `rating` 12,817 集 / 988 部、`plot` 8,389 / 583、`thumb` 4,571 / 384、`aired` 3,295 / 277、`name_placeholder` 5,052 / 456；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 828、`cast` 475、`fanart` 602、`poster` 8。`tools/sync_episode_nfo_plots.py --json` 实测 `count=0`、`skipped_year=1193`（early 1,135 + copy 12 + outlier 46），与 `audit_episode_aired.md` 一致。
+- 本轮改动（消除 urllib 直连的半张图/半截响应隐患，非 TMDB 工具全部改走 `tmdb_http` 的 `http.client` 传输 + 截断校验 + 重试）：
+  - `tools/tmdb_http.py`：`get_json` / `get_bytes` / 两个 `_fetch_*` 传输函数新增 `label` 参数（默认 `TMDB`），HTTP 与失败消息用各自前缀（`Bangumi HTTP 404` / `Bangumi request failed: URLError` / `AniList HTTP 500` / `MediaIndex HTTP 503`），默认调用行为与文案不变。
+  - `tools/backfill_fanart.py`：`fetch_bytes` → `tmdb_http.get_bytes(attempts=3, ua=UA, max_bytes=MAX_BYTES, label="AniList")`，`ValueError` 归成 `RuntimeError("image too large")`；删掉 `urllib.request` / `time` 依赖。
+  - `tools/import_media_index.py`：`download_thumb` → `tmdb_http.get_bytes(timeout=30, attempts=3, ua="Anifin-Metadata/1.0", max_bytes=MAX_THUMB_BYTES=15MB, label="MediaIndex")`，删掉 `urllib.request` 依赖。
+  - `tools/backfill_bangumi_episodes.py`：`_get_json` → `tmdb_http.get_json(attempts=1, ua=UA, label="Bangumi")`，外层保留 3 次重试且仅对 `429/5xx` 与网络类失败重试、`404` 立即抛（与改前语义一致）；删掉 `urllib.error` / `urllib.request` 依赖。
+- 实测验证：`B._get_json("https://api.bgm.tv/v0/episodes?subject_id=12&...")` 返回正常（首条名 `ちぃ 目覚める`）；`F.fetch_bytes("https://s4.anilist.co/file/anilistcdn/media/anime/banner/123330-g5hGEeefeioP.jpg")` → **229,348 B、JPEG 魔数 `FF D8 FF` 校验通过**；猜测的错误 URL 返回 `RuntimeError: AniList HTTP 404`（label 生效）。
+- 单测：主仓 960 → **970** 通过（skipped 2）：`tests/test_tmdb_http.py` 21 → 25（label 前缀：HTTPError / 耗尽 / get_bytes / http.client 传输）、`tests/test_backfill_fanart.py` 新增 `FanartBytesTest` 2 项、`tests/test_backfill_bangumi_episodes.py` 新增 `GetJsonTest` 3 项（429 重试、404 不重试、网络失败 3 次重试）、`tests/test_metadata_import.py` 新增 `DownloadThumbTransportTest` 1 项；`builtin_meta/automation` 123 通过。
+- 提交：主仓 `8c6c611`（4 个工具 + 4 个测试文件 + 本记录），未强推。
+- 仍走 urllib 的剩余脚本（均为一次性历史脚本或 LLM/网关调用，非图片补齐链路）：`upgrade_posters.py` / `upgrade_posters2.py`（已被 `upgrade_posters_tmdb.py` 取代）、`enrich_cast.py`、`validate_bangumi_mapping.py`、`import_fribb.py`、`restore_bangumi_works.py`、`sync_platforms.py`、`xiaoya_fill.py`、`repair_cloud_layout.py`、`translate_util.py`。
