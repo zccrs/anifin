@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """按 TMDB 主海报原图升级 builtin_meta 海报（仅低分辨率/缺失时替换）。
 
-- 源：TMDB 条目主页 og:image 中的海报 path -> /t/p/original/<hash>.<ext>
+- 源：TMDB /images 接口（失败回退条目主页 og:image）-> /t/p/original/<hash>.<ext>
 - 目标：builtin_meta/<work path>/poster.webp（保持原始像素，WebP quality 82）
 - 可重复执行：只处理当前宽度 < min-width 的作品；已够高清的不重复下载。
+- API key 解析顺序：环境变量 ``TMDB_API_KEY`` → ``--config`` / ``ANIFIN_CONFIG``
+  / 默认 ``/data/config.json`` 的 ``tmdb.api_key``；key 只用于请求，不进日志。
+- 传输统一走 ``tmdb_http``（http.client keep-alive + gzip + 截断校验），
+  避免 urllib 的 ``Connection: close`` 被 CloudFront 半途切断。
+- PIL 延迟导入：无 Pillow 的环境也能导入本模块做纯逻辑/单测。
 """
 import argparse
 import concurrent.futures as cf
@@ -18,8 +23,9 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
-from PIL import Image
+import tmdb_http
 
 BASE = "/home/abc/.hermes/workspace/chaseanime"
 BM = f"{BASE}/builtin_meta"
@@ -31,27 +37,73 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 UA_IMG = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0 Safari/537.36"
 _LOCK = threading.Lock()
 _LOG = None
-TMDB_KEY = os.environ.get("TMDB_API_KEY", "").strip()
+TMDB_KEY = ""
+DEFAULT_CONFIG = "/data/config.json"
+MAX_IMAGE_BYTES = 40 * 1024 * 1024
 
 
-def api_poster_url(tid, is_movie=False):
-    if not TMDB_KEY:
+def _pil():
+    """延迟导入 PIL：本机（无 Pillow）也能导入本模块做纯逻辑/单测。"""
+    from PIL import Image
+    return Image
+
+
+def tmdb_api_key(config_path=None, config_env=None):
+    """解析 TMDB API key（只返回值，不打印/记录）。"""
+    key = (os.environ.get("TMDB_API_KEY") or "").strip()
+    if key:
+        return key
+    candidates = []
+    if config_path:
+        candidates.append(str(config_path))
+    if config_env:
+        candidates.append(str(config_env))
+    if not candidates:
+        env_cfg = (os.environ.get("ANIFIN_CONFIG") or "").strip()
+        if env_cfg:
+            candidates.append(env_cfg)
+        candidates.append(DEFAULT_CONFIG)
+    for path in candidates:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        val = ((data or {}).get("tmdb") or {}).get("api_key")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def current_tmdb_key():
+    """进程内缓存 key（线程安全），供 api_poster_url 默认使用。"""
+    global TMDB_KEY
+    if TMDB_KEY:
+        return TMDB_KEY
+    with _LOCK:
+        if not TMDB_KEY:
+            TMDB_KEY = tmdb_api_key()
+    return TMDB_KEY
+
+
+def api_poster_url(tid, is_movie=False, key=None):
+    """用 TMDB ``/images`` 取原图 URL；无 key 返回空串。"""
+    key = (key if key is not None else current_tmdb_key()).strip()
+    if not key:
         return ""
     kinds = ["movie", "tv"] if is_movie else ["tv", "movie"]
     for kind in kinds:
-        url = f"https://api.themoviedb.org/3/{kind}/{tid}/images?api_key={TMDB_KEY}"
-        for i in range(3):
-            try:
-                rq = urllib.request.Request(url, headers={"User-Agent": UA})
-                with urllib.request.urlopen(rq, timeout=20) as r:
-                    d = json.loads(r.read())
-                ps = [p for p in (d.get("posters") or []) if (p.get("width") or 0) >= 600]
-                if ps:
-                    ps.sort(key=lambda p: ((p.get("vote_average") or 0), (p.get("width") or 0)), reverse=True)
-                    return "https://image.tmdb.org/t/p/original" + ps[0].get("file_path", "")
-                return ""
-            except Exception:
-                time.sleep(0.8 + i)
+        url = f"https://api.themoviedb.org/3/{kind}/{tid}/images?api_key={key}"
+        try:
+            d = tmdb_http.get_json(url, timeout=20, attempts=2, ua=UA)
+        except RuntimeError as exc:
+            if "404" not in str(exc):
+                log("api_poster_url failed tid=%s kind=%s: %s" % (tid, kind, exc))
+            continue
+        ps = [p for p in (d.get("posters") or []) if (p.get("width") or 0) >= 600]
+        if ps:
+            ps.sort(key=lambda p: ((p.get("vote_average") or 0), (p.get("width") or 0)), reverse=True)
+            return "https://image.tmdb.org/t/p/original" + ps[0].get("file_path", "")
+        return ""
     return ""
 
 
@@ -89,13 +141,13 @@ def curl_get(url, timeout=25, tries=3):
     return ""
 
 
-def fetch_bytes(url, timeout=35, tries=3):
+def fetch_bytes(url, timeout=35, tries=2):
+    """下载原图字节：tmdb_http.get_bytes（http.client + Content-Length 截断校验）。"""
     last = None
-    for i in range(tries):
+    for i in range(max(1, tries)):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA_IMG, "Referer": "https://www.themoviedb.org/"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
+            return tmdb_http.get_bytes(url, timeout=timeout, attempts=1, ua=UA_IMG,
+                                       max_bytes=MAX_IMAGE_BYTES)
         except Exception as exc:
             last = exc
             time.sleep(1.0 + i * 1.5)
@@ -131,7 +183,7 @@ def work_task(w, tid):
     try:
         cur_w = 0
         if os.path.exists(out):
-            with Image.open(out) as im:
+            with _pil().open(out) as im:
                 cur_w = im.size[0]
         pu = api_poster_url(tid, is_movie)
         if not pu:
@@ -139,7 +191,7 @@ def work_task(w, tid):
         if not pu:
             return ("nopage", title, tid, cur_w)
         data = fetch_bytes(pu)
-        im = Image.open(io.BytesIO(data))
+        im = _pil().open(io.BytesIO(data))
         nw, nh = im.size
         if nw < 600 or nh < 600:
             return ("small", title, tid, cur_w, (nw, nh))
@@ -163,10 +215,13 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--log", default="/home/abc/.hermes/state/poster_upgrade.log")
+    ap.add_argument("--config", default="", help="Anifin 配置路径（默认 $ANIFIN_CONFIG 或 /data/config.json）")
     a = ap.parse_args()
     os.makedirs(os.path.dirname(a.log), exist_ok=True)
     _LOG = open(a.log, "a", encoding="utf-8")
-    log(f"START min_width={a.min_width} workers={a.workers}")
+    global TMDB_KEY
+    TMDB_KEY = tmdb_api_key(a.config or None)
+    log(f"START min_width={a.min_width} workers={a.workers} tmdb_key={'yes' if TMDB_KEY else 'no'}")
     ws = json.loads(gzip.open(CAT, "rb").read()).get("works") or []
     ids = json.load(open(IDS, encoding="utf-8"))
     todo = []
@@ -176,7 +231,7 @@ def main():
         if not path or not os.path.exists(out):
             continue
         try:
-            with Image.open(out) as im:
+            with _pil().open(out) as im:
                 cw = im.size[0]
         except Exception:
             continue

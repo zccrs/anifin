@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -231,6 +232,25 @@ class FanartWriteTest(unittest.TestCase):
             rows = json.loads(dest.read_text(encoding="utf-8"))
             self.assertEqual([r["path"] for r in rows], ["a", "old"])
             self.assertEqual(rows[0]["tmdb"], 30)
+
+
+class FanartBytesTest(unittest.TestCase):
+    def test_fetch_bytes_delegates_to_tmdb_http(self):
+        with mock.patch.object(F.tmdb_http, "get_bytes", return_value=JPEG) as gb:
+            self.assertEqual(F.fetch_bytes("https://image.tmdb.org/t/p/original/b.jpg"), JPEG)
+        self.assertEqual(gb.call_args.kwargs.get("max_bytes"), F.MAX_BYTES)
+        self.assertEqual(gb.call_args.kwargs.get("attempts"), 3)
+
+    def test_fetch_bytes_too_large_is_runtime_error(self):
+        with mock.patch.object(F.tmdb_http, "get_bytes", side_effect=ValueError("image too large")):
+            with self.assertRaises(RuntimeError) as cm:
+                F.fetch_bytes("https://image.tmdb.org/x.jpg")
+        self.assertIn("too large", str(cm.exception))
+
+    def test_fetch_bytes_failure_is_runtime_error(self):
+        with mock.patch.object(F.tmdb_http, "get_bytes", side_effect=RuntimeError("image download failed: EOFError")):
+            with self.assertRaises(RuntimeError):
+                F.fetch_bytes("https://image.tmdb.org/x.jpg")
 
 
 if __name__ == "__main__":

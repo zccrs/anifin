@@ -177,5 +177,25 @@ class ProvenanceTest(unittest.TestCase):
             self.assertEqual(B.write_provenance(root, items), 2)
 
 
+class CastAvatarBytesTest(unittest.TestCase):
+    def test_get_bytes_delegates_to_tmdb_http(self):
+        with mock.patch.object(B.tmdb_http, "get_bytes", return_value=b"IMG") as gb:
+            self.assertEqual(B._get_bytes("https://image.tmdb.org/t/p/w185/a.jpg"), b"IMG")
+        self.assertEqual(gb.call_args.args[0], "https://image.tmdb.org/t/p/w185/a.jpg")
+        self.assertEqual(gb.call_args.kwargs.get("max_bytes"), B.IMAGE_MAX_BYTES)
+
+    def test_get_bytes_wraps_failure_as_runtime_error(self):
+        with mock.patch.object(B.tmdb_http, "get_bytes", side_effect=RuntimeError("TMDB HTTP 502")):
+            with self.assertRaises(RuntimeError) as cm:
+                B._get_bytes("https://image.tmdb.org/x.jpg")
+        self.assertIn("image download failed", str(cm.exception))
+
+    def test_get_bytes_too_large_is_runtime_error(self):
+        with mock.patch.object(B.tmdb_http, "get_bytes", side_effect=ValueError("image too large")):
+            with self.assertRaises(RuntimeError) as cm:
+                B._get_bytes("https://image.tmdb.org/x.jpg")
+        self.assertIn("too large", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

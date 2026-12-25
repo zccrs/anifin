@@ -71,13 +71,21 @@ def _get_json(url, timeout=20):
     return tmdb_http.get_json(url, timeout=timeout, ua=UA)
 
 
+IMAGE_MAX_BYTES = 8 * 1024 * 1024
+
+
 def _get_bytes(url, timeout=20):
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "image/*"})
+    """头像图片字节：走 tmdb_http.get_bytes（http.client + Content-Length 截断校验）。
+
+    实测 urllib 抓 image.tmdb.org 会拿到半张图（IncompleteRead），故不再用 urlopen。
+    """
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read(8 * 1024 * 1024 + 1)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise RuntimeError("image download failed: %s" % type(exc).__name__) from None
+        return tmdb_http.get_bytes(url, timeout=timeout, attempts=2, ua=UA,
+                                   max_bytes=IMAGE_MAX_BYTES)
+    except ValueError:
+        raise RuntimeError("image download failed: too large") from None
+    except RuntimeError as exc:
+        raise RuntimeError("image download failed: %s" % str(exc)[:60]) from None
 
 
 def fetch_credits(tmdb_id, key, get_json=_get_json):
