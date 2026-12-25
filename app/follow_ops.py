@@ -216,6 +216,57 @@ def ensure_meta_reference(user_root, wid, title="", follow_existing=None, work_h
         _log(f"追番元数据软链失败 {rel}: {str(e)[:160]}")
         return {"ok": False, "error": f"建立元数据引用失败: {str(e)[:120]}", "copied": False, "work": work}
 
+def select_default_source_group(cfg, work, season):
+    """按元数据 sidecar 为追番自动选一个默认字幕组（保证追番一定有已选来源）。"""
+    try:
+        import download_sources as DS
+        import engine
+        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        side = DS.sources_for_work(str(work.get("id") or ""), meta_dir=meta_dir,
+                                    rel_path=work.get("path"))
+        items = engine._items_from_sidecars(side, season_filter=season)
+        items = engine._normalize_season_items(items, work, season)
+        expected = engine._season_expected_eps(work, season)
+        group, _info = engine.choose_series_source(items, "", expected_eps=expected)
+        return str(group or "")
+    except Exception:
+        return ""
+
+
+def ensure_follow_source(cfg, follow_rec, work, season=None, explicit="", source=""):
+    """给追番条目补上默认/指定来源，写入 source_groups / source_prefs 并落盘。"""
+    if not isinstance(follow_rec, dict):
+        return ""
+    sns = []
+    for x in (follow_rec.get("seasons") or [1]):
+        try:
+            sns.append(int(x))
+        except (TypeError, ValueError):
+            pass
+    if not sns:
+        sns = [1]
+    try:
+        ssn = int(season) if season else max(sns)
+    except (TypeError, ValueError):
+        ssn = max(sns)
+    sg = dict(follow_rec.get("source_groups") or {}) if isinstance(follow_rec.get("source_groups"), dict) else {}
+    group = str(explicit or sg.get(str(ssn)) or follow_rec.get("source_group") or "").strip()
+    if not group:
+        group = select_default_source_group(cfg, work or {}, ssn)
+    if not group:
+        return ""
+    sg[str(ssn)] = group
+    follow_rec["source_groups"] = sg
+    if len(sns) <= 1:
+        follow_rec["source_group"] = group
+    prefs = dict(cfg.get("source_prefs") or {})
+    wp = dict(prefs.get(str(follow_rec.get("id") or "")) or {})
+    wp[str(ssn)] = {"source": str(source or ""), "group": group}
+    prefs[str(follow_rec.get("id") or "")] = wp
+    cfg["source_prefs"] = prefs
+    return group
+
+
 def start_follow(user_root, wid, title="", follow_existing=None, user_id="", original_id=""):
     """追番入口：先按 meta/user 规则处理复制，再返回是否允许继续登记追番。"""
     r = ensure_meta_reference(user_root, wid, title=title, follow_existing=follow_existing)

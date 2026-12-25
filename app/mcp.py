@@ -788,15 +788,25 @@ def t_follow_start(a):
     if isinstance(chans, str):
         chans = [chans]
     ex = next((x for x in f if str(x.get("id")) == wid), None)
+    w = library.get(_meta(), wid) or library.catalog_entry(wid) or {}
     if ex:
         ex["channels"] = list(dict.fromkeys((ex.get("channels") or []) + list(chans)))
     else:
-        name = a.get("name") or ""
-        if not name:
-            w = library.get(_meta(), wid) or library.catalog_entry(wid) or {}
-            name = w.get("title") or wid
-        f.append({"id": wid, "name": name, "channels": list(chans), "added": int(time.time())})
-    C.patch({"follow": f})
+        name = a.get("name") or w.get("title") or wid
+        ex = {"id": wid, "name": name, "channels": list(chans), "added": int(time.time())}
+        f.append(ex)
+    try:
+        follow_ops.ensure_follow_source(cfg, ex, w, season=a.get("season"),
+                                        explicit=str(a.get("group") or ""),
+                                        source=str(a.get("source") or ""))
+    except Exception:
+        pass
+    C.patch({"follow": f, "source_prefs": cfg.get("source_prefs") or {}})
+    try:
+        import threading as _th
+        _th.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), daemon=True).start()
+    except Exception:
+        pass
     warning = video_store.target_error(cfg)
     return {"ok": True, "follow": f, **({"warning": warning + "，配置后才会下载新视频"} if warning else {})}
 
