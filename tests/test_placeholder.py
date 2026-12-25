@@ -81,7 +81,7 @@ class PlaceholderTest(unittest.TestCase):
              patch.object(engine.DS, "sources_for_work", return_value={}), \
              patch.object(engine, "collect_sources", return_value=src), \
              patch.object(engine, "_find_real_url", return_value="", create=True) if hasattr(engine, "_find_real_url") else patch("placeholder._find_real_url", return_value=""), \
-             patch.object(engine.follow_ops, "copy_meta_to_user", return_value={"ok": True}) if hasattr(engine, "follow_ops") else patch("follow_ops.copy_meta_to_user", return_value={"ok": True}), \
+             patch.object(engine.follow_ops, "ensure_meta_reference", return_value={"ok": True}) if hasattr(engine, "follow_ops") else patch("follow_ops.ensure_meta_reference", return_value={"ok": True}), \
              patch.object(engine, "add_video_download", return_value={"ok": True, "task": {"work": "abcdef123456", "ep": 2}}) as add, \
              patch.object(engine.C, "patch") if hasattr(engine, "C") else patch("config.patch"):
             r = engine.enqueue_trial_episode(cfg, "abcdef123456", 1, 2)

@@ -40,7 +40,7 @@ class FollowTests(unittest.TestCase):
             with patch.object(F.ML, "META_ROOT", str(meta)), \
                  patch.object(F.library, "get", return_value={"path": rel, "title": "作品"}), \
                  patch.object(F.library, "invalidate"):
-                result = F.copy_meta_to_user(str(user), "id")
+                result = F.ensure_meta_reference(str(user), "id")
             self.assertTrue(result["ok"])
             self.assertFalse(result["copied"])
             self.assertTrue(result.get("symlinked"))
@@ -60,7 +60,7 @@ class FollowTests(unittest.TestCase):
             with patch.object(F.ML, "META_ROOT", str(meta)), \
                  patch.object(F.library, "get", return_value={"path": rel, "title": "作品"}), \
                  patch.object(F.library, "invalidate"):
-                result = F.copy_meta_to_user(str(user), "id")
+                result = F.ensure_meta_reference(str(user), "id")
             self.assertTrue(result["ok"])
             self.assertFalse(result["copied"])
             self.assertTrue(result.get("referenced"))
@@ -74,7 +74,7 @@ class FollowTests(unittest.TestCase):
             with patch.object(F.ML, "META_ROOT", str(meta)), \
                  patch.object(F.library, "get", return_value={"path": rel}), \
                  patch.object(F.library, "invalidate"):
-                result = F.copy_meta_to_user(str(user), "id")
+                result = F.ensure_meta_reference(str(user), "id")
             self.assertTrue(result["ok"])
             self.assertFalse(result["copied"])
             self.assertTrue((user / rel).is_symlink())
@@ -90,7 +90,7 @@ class FollowTests(unittest.TestCase):
                  patch.object(F.library, "get", return_value={"path": rel, "title": "作品"}), \
                  patch.object(F.library, "invalidate"), \
                  patch.object(F.notify, "push") as notify:
-                result = F.copy_meta_to_user(str(user), "id", follow_existing=[])
+                result = F.ensure_meta_reference(str(user), "id", follow_existing=[])
             self.assertTrue(result["ok"])
             self.assertFalse(result["copied"])
             notify.assert_not_called()
@@ -125,7 +125,7 @@ class FollowTests(unittest.TestCase):
              patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
              patch.object(F.os.path, "isdir", return_value=False), \
              patch.object(F, "_work_has_placeholder", return_value=True), \
-             patch.object(F, "copy_meta_to_user", return_value={"ok": True}) as start, \
+             patch.object(F, "ensure_meta_reference", return_value={"ok": True}) as start, \
              patch.object(F.threading, "Thread") as thread, \
              patch.object(F.C, "patch") as save:
             self.assertTrue(F.follow_from_jellyfin("item", "uid")["ok"])
@@ -140,7 +140,7 @@ class FollowTests(unittest.TestCase):
         with patch.object(F.C, "load", return_value=cfg), \
              patch.object(F.jelly, "_req", return_value=(200, item)), \
              patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
-             patch.object(F, "copy_meta_to_user", return_value={"ok": True, "copied": True}), \
+             patch.object(F, "ensure_meta_reference", return_value={"ok": True, "copied": True}), \
              patch.object(F.threading, "Thread") as thread, \
              patch.object(F.C, "patch") as save, patch("os.path.isdir", return_value=False):
             result = F.follow_from_jellyfin("item", "uid")

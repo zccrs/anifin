@@ -351,9 +351,9 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
         user_abs = os.path.join(meta_dir, rel)
         if not os.path.isdir(user_abs):
             import follow_ops
-            r = follow_ops.copy_meta_to_user(meta_dir, str(wid), title=title)
+            r = follow_ops.ensure_meta_reference(meta_dir, str(wid), title=title)
             if not r.get("ok"):
-                return {"ok": False, "error": r.get("error") or "复制元数据失败"}
+                return {"ok": False, "error": r.get("error") or "元数据引用失败"}
     side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
     if not items:
@@ -436,9 +436,9 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True):
         return {"ok": False, "error": "作品缺少元数据路径"}
     user_abs = os.path.join(meta_dir, rel)
     if not os.path.isdir(user_abs):
-        r = follow_ops.copy_meta_to_user(meta_dir, wid, title=title)
+        r = follow_ops.ensure_meta_reference(meta_dir, wid, title=title)
         if not r.get("ok"):
-            return {"ok": False, "error": r.get("error") or "复制元数据失败"}
+            return {"ok": False, "error": r.get("error") or "元数据引用失败"}
         try:
             c = C.load()
             c.setdefault("meta_dir", meta_dir)

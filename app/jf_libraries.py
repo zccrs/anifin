@@ -39,57 +39,8 @@ def _has_user_work(root):
 
 
 def _ensure_user_metadata(log=print):
-    """用户库采用 OverlayFS（lower=meta-view），无需向用户层拷贝元数据。"""
+    """所有元数据统一走 OverlayFS / 软链引用，任何情况下都不向用户层拷贝封面等元数据。"""
     return 0
-
-
-def _ensure_user_metadata_legacy(log=print):
-    import shutil
-    upper, merged = ML.USER_LAYER_ROOT, ML.META_ROOT
-    copied = 0
-    for cat in USER_CATEGORIES:
-        base = os.path.join(upper, cat)
-        if not os.path.isdir(base):
-            continue
-        for root, dirs, files in os.walk(base):
-            if not (any(d.lower().startswith("season") for d in dirs)
-                    or any(f in files for f in ("tvshow.nfo", "movie.nfo"))):
-                continue
-            rel = os.path.relpath(root, upper)
-            src = os.path.join(merged, rel)
-            if not os.path.isdir(src):
-                continue
-            for fn in ("tvshow.nfo", "movie.nfo", "poster.webp", "poster.jpg", "poster.png",
-                       "fanart.jpg", "cast.json"):
-                sp, dp = os.path.join(src, fn), os.path.join(root, fn)
-                if os.path.isfile(sp) and not os.path.exists(dp):
-                    try:
-                        shutil.copy2(sp, dp)
-                        copied += 1
-                    except OSError:
-                        pass
-            for d in dirs:
-                if not d.lower().startswith("season"):
-                    continue
-                spr, ssrc = os.path.join(root, d), os.path.join(src, d)
-                if not os.path.isdir(spr) or not os.path.isdir(ssrc):
-                    continue
-                try:
-                    names = os.listdir(spr)
-                except OSError:
-                    continue
-                for f in names:
-                    if not f.lower().endswith(".strm"):
-                        continue
-                    nfo = os.path.splitext(f)[0] + ".nfo"
-                    if not os.path.exists(os.path.join(spr, nfo)) and os.path.isfile(os.path.join(ssrc, nfo)):
-                        try:
-                            shutil.copy2(os.path.join(ssrc, nfo), os.path.join(spr, nfo))
-                            copied += 1
-                        except OSError:
-                            pass
-    if copied:
-        log(f"用户层补齐元数据文件 {copied} 个")
 
 
 def _has_real_video_work(root):

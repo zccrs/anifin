@@ -184,7 +184,7 @@ def _get_work_wait(user_root, wid, tries=40):
     return library.get(user_root, str(wid))
 
 
-def copy_meta_to_user(user_root, wid, title="", follow_existing=None, work_hint=None):
+def ensure_meta_reference(user_root, wid, title="", follow_existing=None, work_hint=None):
     """追番不复制元数据：统一 Overlay 视图直接引用；独立目录模式用软链接引用。
 
     用户库里只有下载完成后写入的真实 .strm 文件，不再把 tvshow.nfo/poster/
@@ -218,7 +218,7 @@ def copy_meta_to_user(user_root, wid, title="", follow_existing=None, work_hint=
 
 def start_follow(user_root, wid, title="", follow_existing=None, user_id="", original_id=""):
     """追番入口：先按 meta/user 规则处理复制，再返回是否允许继续登记追番。"""
-    r = copy_meta_to_user(user_root, wid, title=title, follow_existing=follow_existing)
+    r = ensure_meta_reference(user_root, wid, title=title, follow_existing=follow_existing)
     if not r.get("ok"):
         return r
     rel = r.get("rel")
@@ -551,7 +551,7 @@ def follow_from_jellyfin(item_id, user_id):
             return {"ok": True, "ignored": True}
         rel = work["path"]
         if unified:
-            copied = copy_meta_to_user(user_root, wid, title=title, follow_existing=follows, work_hint=work)
+            copied = ensure_meta_reference(user_root, wid, title=title, follow_existing=follows, work_hint=work)
             if not copied.get("ok"):
                 return copied
             follows = follows + [{"id": wid, "path": rel, "name": title, "channels": ["mikan"],
@@ -562,7 +562,7 @@ def follow_from_jellyfin(item_id, user_id):
             queue_favorite_transfer(user_root, rel, title, wid, user_id, item_id)
             return {"ok": True, "copied": bool(copied.get("copied")), "unified": True,
                     "work": work, "rel": rel, "transfer_async": "/meta-view/" in path.replace("\\", "/")}
-        result = copy_meta_to_user(user_root, wid, title=title, follow_existing=follows)
+        result = ensure_meta_reference(user_root, wid, title=title, follow_existing=follows)
         if not result.get("ok"):
             return result
         follows = follows + [{"id": wid, "name": title, "channels": ["mikan"], "added": int(time.time())}]

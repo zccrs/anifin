@@ -2667,7 +2667,7 @@ class H(BaseHTTPRequestHandler):
                     if not fr.get("ok"):
                         return self._send(200, {"ok": False, "error": fr.get("error") or "追番失败"})
                 except Exception as _fe:            # noqa: BLE001
-                    log(f"追番元数据复制异常 {str(_fe)[:160]}")
+                    log(f"追番元数据引用异常 {str(_fe)[:160]}")
                 ex = next((x for x in f if str(x.get("id")) == wid), None)
                 _w0 = None
                 try:
