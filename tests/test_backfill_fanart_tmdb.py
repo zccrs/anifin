@@ -174,6 +174,107 @@ class TmdbFanartTest(unittest.TestCase):
             self.assertEqual(plan["skipped_year"][0]["title"], "年份不符番")
 
 
+    def test_fetch_card_collects_alternative_titles(self):
+        seen = []
+
+        def get_json(url):
+            seen.append(url)
+            return {"name": "主标题", "first_air_date": "2024-07-01",
+                    "backdrop_path": "/b.jpg",
+                    "alternative_titles": {"results": [
+                        {"iso_3166_1": "CN", "title": "别名一"},
+                        {"iso_3166_1": "TW", "title": "  "},
+                        {"iso_3166_1": "JP", "title": "別名二"},
+                    ]}}
+
+        card = F.fetch_card("321", "KEY", get_json=get_json)
+        self.assertEqual(card["alt_names"], ["别名一", "別名二"])
+        self.assertEqual(card["names"], ["主标题"])
+        self.assertEqual(len(seen), 1)
+        self.assertIn("append_to_response=alternative_titles", seen[0])
+        self.assertNotIn("KEY", seen[0].replace("key=KEY", ""))
+
+    def test_fetch_card_reads_movie_alternative_titles(self):
+        seen = []
+
+        def get_json(url):
+            seen.append(url)
+            if "/tv/" in url:
+                raise RuntimeError("TMDB HTTP 404")
+            return {"title": "剧场版", "release_date": "2020-10-16", "backdrop_path": "/m.jpg",
+                    "alternative_titles": {"titles": [{"title": "剧场版 别名"}]}}
+
+        card = F.fetch_card("777", "KEY", get_json=get_json)
+        self.assertEqual(card["alt_names"], ["剧场版 别名"])
+        self.assertEqual(card["names"], ["剧场版"])
+        self.assertTrue(all("append_to_response=alternative_titles" in u for u in seen))
+
+    def test_alt_names_ignores_missing_block(self):
+        self.assertEqual(F.alt_names({}), [])
+        self.assertEqual(F.alt_names({"alternative_titles": None}), [])
+        self.assertEqual(F.alt_names({"alternative_titles": {"results": [None, {"title": ""}]}}), [])
+
+    def test_collect_accepts_alternative_title_match(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "meta"
+            works = [{"id": "1", "title": "别名番", "year": "2024", "tmdb": "60", "path": "动漫/a"},
+                     {"id": "2", "title": "完全无关番", "year": "2024", "tmdb": "70", "path": "动漫/b"}]
+            for w in works:
+                (root / w["path"]).mkdir(parents=True)
+            (root / "catalog.json.gz").write_bytes(
+                __import__("gzip").compress(json.dumps(_catalog(works), ensure_ascii=False).encode("utf-8")))
+
+            def get_json(url):
+                if "/60?" in url:
+                    return {"name": "主标题", "first_air_date": "2024-04-01",
+                            "backdrop_path": "/a.jpg",
+                            "alternative_titles": {"results": [{"title": "别名番"}]}}
+                if "/70?" in url:
+                    return {"name": "另一个作品", "first_air_date": "2024-04-01",
+                            "backdrop_path": "/b.jpg",
+                            "alternative_titles": {"results": [{"title": "别的别名"}]}}
+                raise RuntimeError("TMDB HTTP 404")
+
+            plan = F.collect(root, "KEY", get_json=get_json, workers=1)
+            self.assertEqual([it["path"] for it in plan["items"]], ["动漫/a"])
+            self.assertEqual(plan["items"][0]["title_source"], "alt_title")
+            self.assertEqual(len(plan["skipped_title"]), 1)
+
+    def test_collect_marks_primary_name_match(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "meta"
+            works = [{"id": "1", "title": "目标番", "year": "2024", "tmdb": "30", "path": "动漫/c"}]
+            (root / "动漫/c").mkdir(parents=True)
+            (root / "catalog.json.gz").write_bytes(
+                __import__("gzip").compress(json.dumps(_catalog(works), ensure_ascii=False).encode("utf-8")))
+
+            def get_json(url):
+                if "/30?" in url:
+                    return {"name": "目标番", "first_air_date": "2024-01-01",
+                            "backdrop_path": "/c.jpg",
+                            "alternative_titles": {"results": [{"title": "别番"}]}}
+                raise RuntimeError("TMDB HTTP 404")
+
+            plan = F.collect(root, "KEY", get_json=get_json, workers=1)
+            self.assertEqual(len(plan["items"]), 1)
+            self.assertEqual(plan["items"][0]["title_source"], "name")
+
+    def test_write_provenance_keeps_alt_title_source_only_for_alt(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in ("a", "b"):
+                (root / name).mkdir()
+                (root / name / "fanart.jpg").write_bytes(JPEG)
+            dest = root / "provenance" / "tmdb_fanart.json"
+            F.write_provenance(root, [
+                {"path": "a", "tmdb": "60", "backdrop": "/a.jpg", "title_source": "alt_title"},
+                {"path": "b", "tmdb": "70", "backdrop": "/b.jpg", "title_source": "name"},
+            ])
+            rows = {r["path"]: r for r in json.loads(dest.read_text(encoding="utf-8"))}
+            self.assertEqual(rows["a"].get("title_source"), "alt_title")
+            self.assertNotIn("title_source", rows["b"])
+
+
 class FanartWriteTest(unittest.TestCase):
     def test_save_writes_jpeg_and_skips_existing(self):
         with tempfile.TemporaryDirectory() as d:

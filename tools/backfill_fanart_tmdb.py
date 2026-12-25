@@ -3,8 +3,10 @@
 
 - 只处理已带 ``tmdb`` id 且没有 ``fanart.jpg`` 的作品；
 - 先查 ``/tv/{id}``，404 再查 ``/movie/{id}``；
-- 只有 TMDB 返回的标题（name/title/original_name/original_title，去掉季号后）
-  与作品标题**规范化后完全一致**才采用；年份比较取 TMDB 首播年**或任一分季播出年**
+- 只有 TMDB 返回的标题（name/title/original_name/original_title，或详情接口
+  ``append_to_response=alternative_titles`` 带出的各国别名，去掉季号后）
+  与作品标题**规范化后完全一致**才采用（别名命中时 ``title_source=alt_title``）；
+  年份比较取 TMDB 首播年**或任一分季播出年**年份比较取 TMDB 首播年**或任一分季播出年**
   （分季作品在 TMDB 只有一个总条目，first_air_date 往往是第一季年份），相差超过 1 年跳过；
 - 优先 ``backdrop_path``，下载 ``original`` 原图，校验 JPEG 头后原子写入；
 - 已有 ``fanart.jpg`` 不覆盖。
@@ -94,10 +96,25 @@ def _detail_names(data):
     return out
 
 
+def alt_names(data):
+    """从 detail 响应的 ``alternative_titles`` 里取别名（TV 用 results、Movie 用 titles）。"""
+    out = []
+    alt = data.get("alternative_titles")
+    if isinstance(alt, dict):
+        for key in ("results", "titles"):
+            for row in alt.get(key) or []:
+                if not isinstance(row, dict):
+                    continue
+                val = row.get("title")
+                if isinstance(val, str) and val.strip():
+                    out.append(val.strip())
+    return out
+
+
 def fetch_card(tmdb_id, key, get_json=_get_json):
-    """返回 {backdrop, names, year}；tv 404 时回退 movie，均无则 None。"""
+    """返回 {backdrop, names, alt_names, year, years}；tv 404 时回退 movie，均无则 None。"""
     for kind in ("tv", "movie"):
-        url = "%s/%s/%s?api_key=%s&language=zh-CN" % (
+        url = "%s/%s/%s?api_key=%s&append_to_response=alternative_titles&language=zh-CN" % (
             BASE_URL, kind, urllib.parse.quote(str(tmdb_id), safe=""), key)
         try:
             data = get_json(url)
@@ -122,6 +139,7 @@ def fetch_card(tmdb_id, key, get_json=_get_json):
         return {
             "backdrop": str(data.get("backdrop_path") or "").strip(),
             "names": _detail_names(data),
+            "alt_names": alt_names(data),
             "year": date[:4],
             "years": years,
         }
@@ -213,7 +231,12 @@ def collect(root, key, get_json=_get_json, limit=0, workers=8):
         if not card.get("backdrop"):
             skipped_nobackdrop.append({"title": work.get("title"), "tmdb": tmdb})
             continue
-        if not title_matches(work.get("title") or "", card.get("names") or []):
+        title = work.get("title") or ""
+        if title_matches(title, card.get("names") or []):
+            title_source = "name"
+        elif title_matches(title, card.get("alt_names") or []):
+            title_source = "alt_title"
+        else:
             skipped_title.append({"title": work.get("title"), "tmdb": tmdb,
                                   "names": card.get("names") or []})
             continue
@@ -229,6 +252,7 @@ def collect(root, key, get_json=_get_json, limit=0, workers=8):
             "path": rel,
             "tmdb": tmdb,
             "backdrop": card["backdrop"],
+            "title_source": title_source,
         })
         if limit and len(items) >= limit:
             break
@@ -302,11 +326,14 @@ def write_provenance(root, items, path=None):
         if not (root / item["path"] / "fanart.jpg").exists():
             continue
         tmdb = item.get("tmdb")
-        by_path[item["path"]] = {
+        row = {
             "path": item["path"],
             "tmdb": int(tmdb) if str(tmdb).isdigit() else tmdb,
             "backdrop": item["backdrop"],
         }
+        if item.get("title_source") == "alt_title":
+            row["title_source"] = "alt_title"
+        by_path[item["path"]] = row
     rows = [by_path[k] for k in sorted(by_path)]
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
@@ -338,7 +365,9 @@ def main(argv=None):
         "skipped_year": len(plan.get("skipped_year") or []),
         "skipped_nobackdrop": len(plan["skipped_nobackdrop"]),
         "errors": len(plan["errors"]),
-        "items": [{"title": it["title"], "tmdb": it["tmdb"], "backdrop": it["backdrop"]}
+        "alt_title": sum(1 for it in items if it.get("title_source") == "alt_title"),
+        "items": [{"title": it["title"], "tmdb": it["tmdb"], "backdrop": it["backdrop"],
+                   "title_source": it.get("title_source") or "name"}
                   for it in items[:50]],
     }
     if args.apply and items:
@@ -348,8 +377,8 @@ def main(argv=None):
     if args.json:
         print(json.dumps(out, ensure_ascii=False, indent=2))
     else:
-        print("缺 fanart 且有 TMDB backdrop 待补：%d 部（无倒影/无 backdrop %d，标题不一致跳过 %d，年份不符跳过 %d，错误 %d）%s" % (
-            len(items), len(plan["skipped_nobackdrop"]), len(plan["skipped_title"]),
+        print("缺 fanart 且有 TMDB backdrop 待补：%d 部（其中靠别名命中 %d；无倒影/无 backdrop %d，标题不一致跳过 %d，年份不符跳过 %d，错误 %d）%s" % (
+            len(items), out["alt_title"], len(plan["skipped_nobackdrop"]), len(plan["skipped_title"]),
             len(plan.get("skipped_year") or []),
             len(plan["errors"]), "" if args.apply else "，dry-run 未写入"))
         for it in items[:5]:

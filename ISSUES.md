@@ -13,9 +13,9 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-25 第六十一轮核实，口径 `tools/audit_meta_gaps.py`）
+## 当前仍需推进的实际事项（2026-12-25 第六十三轮核实，口径 `tools/audit_meta_gaps.py`）
 
-- 数据补齐缺口（catalog 1,927 部 / 25,753 集）：分集 `rating` 缺 12,795 集 / 985 部、`plot` 缺 8,370 集 / 578 部、`thumb` 缺 4,549 集 / 378 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,046 集 / 452 部；作品级 `rating` 缺 166、`plot` 缺 33、`tmdb` 缺 576、`imdb` 缺 862、`cast` 缺 472、`fanart` 缺 634、`poster` 缺 8（均为 2026/2027 未播）
+- 数据补齐缺口（catalog 1,930 部 / 25,775 集，含并入 origin 的 3 新作品 / 22 新集）：分集 `rating` 缺 12,817 集 / 988 部、`plot` 缺 8,389 集 / 583 部、`thumb` 缺 4,571 集 / 384 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,052 集 / 456 部；作品级 `rating` 缺 169、`plot` 缺 33、`tmdb` 缺 579、`imdb` 缺 865、`cast` 缺 475、`fanart` 缺 602、`poster` 缺 8（均为 2026/2027 未播）
 - 上述缺口本轮已逐项复核可用来源（TMDB 评分/简介/剧照/背图、Bangumi、AniList、media-index、本地 NFO 反向核对）均无新候选：TMDB 分集评分 80 部 dry-run 0 候选（新番 vote_count 普遍 <5）；AniList cast 余 88 部有映射但角色条目的日文声优全为空（国产 2D）；TMDB 背图 142 部 0 候选（标题/年份守卫）；NFO→catalog 反向仅 9 集有 `<plot>`（作品级简介已有同文）
 - 视频来源覆盖：`.sources.json` 14,491 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
 - 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 实测 `skipped_year`=1,193），详见 `audit_episode_aired.md`
@@ -705,3 +705,17 @@
 - 同轮只读核实（均无新候选）：`backfill_cast_tmdb.py`（缺 cast 且有 tmdb 109 部 → 0）；`translate_untranslated.py` 无未翻译标记；`scan_missing_works.py` `stale_tmdb=11`（其中 3 有同名作品）`dead_state=0 missing_dirs=0`；catalog 分集剧照引用与 `cast.json` 头像文件引用**0 缺失**。
 - 结论：分集 plot/thumb/rating/aired 与作品 rating/cast/fanart 的剩余缺口在本轮所有既有来源（TMDB / Bangumi / AniList / media-index / 本地 NFO 反查 / Fribb 偏移）实测均无新候选 —— 除 TMDB 自身没有内容的情况外，只能等上游补数据或引入新来源。
 - 提交：主仓（`tools/backfill_episode_plots_tmdb.py`、`tools/backfill_episode_titles_tmdb.py`、两个测试文件、本记录）。`builtin_meta` 本轮无改动（工作区改动均为并行进程产出）。
+
+
+## 2026-12-25 第六十三轮：TMDB alternative_titles 补 fanart 35 部
+
+- 开工核实：主仓 `d833d9e`（工作区仅并行任务改的 `content/nginx.conf`，未触碰），`builtin_meta` `1a5615ef4`（工作区另有 15 分钟来源补齐进程写入的 `automation/video-source-state.json`、`provenance/episode_sources.json` 与未跟踪 `.sources.json` / `.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **946** 通过（skipped 2），`builtin_meta/automation` **123** 通过。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key`（`--config` 传入，未打印未入库）。
+- 缺口复核（`tools/audit_meta_gaps.py` 实测）：分集 `rating` 12,795 集 / 985 部、`plot` 8,370 / 578、`thumb` 4,549 / 378、`aired` 3,295 / 277、`name_placeholder` 5,046 / 452；作品 `rating` 166、`plot` 33、`tmdb` 576、`imdb` 862、`cast` 472、`fanart` 634、`poster` 8。
+- 缺口定位（本轮实测）：缺 `fanart.jpg` 且带 `tmdb` 的 142 部全部被标题守卫拦下（上轮 `skipped_title` 100）。逐个拉详情 + `/alternative_titles` 实测：**35 部**有别名命中（22 部规范化全等、13 部去季号后全等），另 34 部 TMDB 无 backdrop、6 部年份差 >1、67 部别名也不符。旧代码只比 `name/title/original_name/original_title`，译名差异（「忍者与极道」↔「忍者和极道」、「雀魂 PONG☆」↔「雀魂」、「足球小将」↔「队长小翼」、「鬼灭之刃剧场版 无限列车篇」↔「鬼灭之刃：无限列车篇」）被误判成「不是本作」。
+- 代码（`tools/backfill_fanart_tmdb.py`）：详情请求改为 `append_to_response=alternative_titles`（1 次请求拿齐，HTTP 数不增加）；新增 `alt_names(data)` 解析（TV 用 `results`、Movie 用 `titles`，空标题忽略）；`fetch_card` 返回 `alt_names`；`collect` 标题判定改为「主名命中 → `title_source=name`，否则别名命中 → `title_source=alt_title`，两者皆不中才 skipped_title」；`write_provenance` 仅对别名命中行追加 `"title_source": "alt_title"`；CLI/JSON 输出新增「靠别名命中」计数与 `title_source`。标题规范化、去季号、年份守卫（首播年或任一分季年 ±1）口径均未放宽。
+- 落地（先备份 `backfill-fanart-alt-title-backup-20261225-100442/` 的 `catalog.json.gz` + `provenance/tmdb_fanart.json`）：dry-run 35 部 → `--apply` 写入 **35 张 `fanart.jpg`**（23,612,452 字节，0 失败，最小 115,179 B / 最大 2,103,384 B），全部 `FF D8 FF` JPEG 魔数校验通过、无 `.part` 残留；`catalog.json.gz` 与备份**逐字节相同**（本工具不改 catalog）；`provenance/tmdb_fanart.json` 464 → **499** 行（35 行带 `title_source=alt_title`）。验收：`find -name fanart.jpg` 1,293 → **1,328**；`audit_meta_gaps.py` fanart 缺 634 → **599 部**，其余指标不变。
+- 单测：新增 6 项（`fetch_card` 收集 TV results 别名且带 `append_to_response`、Movie titles 别名、`alt_names` 忽略缺失块/空标题、`collect` 别名命中记 `alt_title` 且不相关别名仍 rejected、主名命中记 `name`、provenance 仅别名行写 `title_source`）；`tests/test_backfill_fanart_tmdb.py` 24 项通过；主仓全量 **952** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 同轮只读复核（均无新候选）：TMDB id 补写四通道全量 dry-run —— `backfill_tmdb_from_ids`（199 候选）/ `backfill_tmdb_from_bangumi`（91）/ `backfill_tmdb_from_media_index`（79）/ `backfill_tmdb_from_anilist`（95）**全部接受 0**（拒因 season_none / title_mismatch / season_ambiguous）；`backfill_bangumi_episodes` 全量 dry-run 0 候选（对齐 303 / 无来源 3,362 / 日期守卫 2）；缺 `aired` 的 277 部中 250 部无 tmdb、264 部无 Bangumi subject（13 部有 subject 的 65 集 Bangumi 亦无 airdate）；`scan_missing_works` stale_tmdb=11 / dead_state=0 / missing_dirs=0；`audit_duplicate_episodes` 0 组。
+- 提交：`builtin_meta` `71be68c8b`（35 张 fanart.jpg + provenance），主仓 `e32320e`（`tools/backfill_fanart_tmdb.py`、单测、本记录 + 子模块指针）。
+- 收尾推送（本轮）：`git push` 被拒（origin 前进 2 个 CI 提交：`4999e9c5e` sync Bangumi metadata + `42318df0a` refresh airing video sources and danmaku，新增 3 部作品 / 12 部作品 22 集 / 16 个 danmaku.json）。先暂存本地未提交的 `automation/video-source-state.json` / `provenance/episode_sources.json`（并行 15 分钟进程 10:08 写入），`git merge origin/master` 后：`catalog.json.gz` 二进制冲突按叶子并集解决（本地 31 部改动 vs origin 3 新作品+22 集 **零重叠**，逐叶子校验 0 冲突）→ 1,930 部 / 25,775 集；`provenance/episode_sources.json` origin 被 CI 覆盖成 3 条，按 path 并集 = 本地 673 + origin 新增 3 = **676**；`automation/video-source-state.json` 按 work id 并集、同 key 取 `last_attempt` 更新者（1,032 部，639 条取本地更新）；其余自动合并无冲突。合并提交 `284e91b6d` 已推送，`git ls-remote` 核对远端 SHA 一致。
+- 合并后缺口（`audit_meta_gaps.py` 复算，1,930 部 / 25,775 集）：分集 `rating` 12,817 集 / 988 部、`plot` 8,389 / 583、`thumb` 4,571 / 384、`aired` 3,295 / 277、`name_placeholder` 5,052 / 456；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 865、`cast` 475、`fanart` **602**、`poster` 8。fanart 本轮 634 → 599（补 35 瘦），并入的 3 部新作品再 +3 → 602。
