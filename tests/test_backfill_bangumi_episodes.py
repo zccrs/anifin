@@ -282,5 +282,48 @@ class TranslateAndApplyTest(unittest.TestCase):
                          "已有简介")
 
 
+class GetJsonTest(unittest.TestCase):
+    def test_retries_429_then_succeeds(self):
+        from unittest import mock
+        sleeps = []
+        calls = []
+
+        def fake(url, **kw):
+            calls.append(kw)
+            if len(calls) == 1:
+                raise RuntimeError("Bangumi HTTP 429")
+            return {"data": []}
+
+        with mock.patch.object(B.tmdb_http, "get_json", side_effect=fake):
+            out = B._get_json("https://api.bgm.tv/v0/episodes", sleep=sleeps.append)
+        self.assertEqual(out, {"data": []})
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0].get("label"), "Bangumi")
+        self.assertEqual(calls[0].get("ua"), B.UA)
+        self.assertEqual(calls[0].get("attempts"), 1)
+        self.assertEqual(sleeps, [2])
+
+    def test_404_not_retried(self):
+        from unittest import mock
+        sleeps = []
+        with mock.patch.object(B.tmdb_http, "get_json",
+                               side_effect=RuntimeError("Bangumi HTTP 404")) as gj:
+            with self.assertRaises(RuntimeError) as cm:
+                B._get_json("https://api.bgm.tv/v0/episodes", sleep=sleeps.append)
+        self.assertEqual(str(cm.exception), "Bangumi HTTP 404")
+        self.assertEqual(gj.call_count, 1)
+        self.assertEqual(sleeps, [])
+
+    def test_network_failure_retried_then_raised(self):
+        from unittest import mock
+        sleeps = []
+        with mock.patch.object(B.tmdb_http, "get_json",
+                               side_effect=RuntimeError("Bangumi request failed: URLError")) as gj:
+            with self.assertRaises(RuntimeError):
+                B._get_json("https://api.bgm.tv/v0/episodes", sleep=sleeps.append)
+        self.assertEqual(gj.call_count, 3)
+        self.assertEqual(sleeps, [2, 4])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -59,7 +59,7 @@ def _decode_body(raw, encoding):
     return raw
 
 
-def _fetch_http_client(url, headers, timeout):
+def _fetch_http_client(url, headers, timeout, label="TMDB"):
     """默认传输：``http.client``（不发 ``Connection: close``），返回 (body, encoding)。"""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname
@@ -84,11 +84,11 @@ def _fetch_http_client(url, headers, timeout):
         except Exception:
             pass
     if status != 200:
-        raise RuntimeError("TMDB HTTP %s" % status)
+        raise RuntimeError("%s HTTP %s" % (label, status))
     return raw, encoding
 
 
-def _fetch_bytes_http_client(url, headers, timeout, max_bytes=None):
+def _fetch_bytes_http_client(url, headers, timeout, max_bytes=None, label="TMDB"):
     """图片传输：``http.client`` + Content-Length 截断校验，返回 (body, encoding)。
 
     实测（2026-12-25）：``urllib.request.urlopen`` 抓 ``image.tmdb.org`` 的 jpg 经常
@@ -119,7 +119,7 @@ def _fetch_bytes_http_client(url, headers, timeout, max_bytes=None):
         except Exception:
             pass
     if status != 200:
-        raise RuntimeError("TMDB HTTP %s" % status)
+        raise RuntimeError("%s HTTP %s" % (label, status))
     if max_bytes is not None and len(raw) > max_bytes:
         raise ValueError("image too large")
     if (expected.isdigit() and "gzip" not in (encoding or "").lower()
@@ -129,7 +129,7 @@ def _fetch_bytes_http_client(url, headers, timeout, max_bytes=None):
 
 
 def get_bytes(url, timeout=30, attempts=2, delay=DEFAULT_DELAY, ua=DEFAULT_UA,
-              opener=None, sleep=None, max_bytes=None):
+              opener=None, sleep=None, max_bytes=None, label="TMDB"):
     """下载图片原始字节：可重试，截断/超限直接报错而不是交半张图给 PIL。"""
     sleep = sleep or time.sleep
     attempts = max(1, int(attempts or 1))
@@ -147,10 +147,11 @@ def get_bytes(url, timeout=30, attempts=2, delay=DEFAULT_DELAY, ua=DEFAULT_UA,
                     raw = resp.read() if max_bytes is None else resp.read(max_bytes + 1)
                     encoding = str(getattr(resp, "headers", None) and resp.headers.get("Content-Encoding") or "")
             else:
-                raw, encoding = _fetch_bytes_http_client(url, headers, timeout, max_bytes)
+                raw, encoding = _fetch_bytes_http_client(url, headers, timeout, max_bytes,
+                                                         label)
             data = _decode_body(raw, encoding)
         except urllib.error.HTTPError as exc:
-            raise RuntimeError("TMDB HTTP %s" % exc.code) from None
+            raise RuntimeError("%s HTTP %s" % (label, exc.code)) from None
         except RuntimeError:
             raise
         except TRANSIENT as exc:
@@ -165,7 +166,7 @@ def get_bytes(url, timeout=30, attempts=2, delay=DEFAULT_DELAY, ua=DEFAULT_UA,
 
 
 def get_json(url, timeout=20, attempts=DEFAULT_ATTEMPTS, delay=DEFAULT_DELAY,
-             ua=DEFAULT_UA, opener=None, sleep=None):
+             ua=DEFAULT_UA, opener=None, sleep=None, label="TMDB"):
     """拉取 JSON：可重试的网络抖动自动重试，失败统一抛 ``RuntimeError``。"""
     sleep = sleep or time.sleep
     attempts = max(1, int(attempts or 1))
@@ -189,14 +190,14 @@ def get_json(url, timeout=20, attempts=DEFAULT_ATTEMPTS, delay=DEFAULT_DELAY,
                         except AttributeError:
                             encoding = ""
             else:
-                raw, encoding = _fetch_http_client(url, headers, timeout)
+                raw, encoding = _fetch_http_client(url, headers, timeout, label)
             return json.loads(_decode_body(raw, encoding).decode("utf-8", "replace"))
         except urllib.error.HTTPError as exc:
-            raise RuntimeError("TMDB HTTP %s" % exc.code) from None
+            raise RuntimeError("%s HTTP %s" % (label, exc.code)) from None
         except RuntimeError:
             raise
         except TRANSIENT as exc:
             last = exc
             if attempt < attempts - 1:
                 sleep(delay * (attempt + 1))
-    raise RuntimeError("TMDB request failed: %s" % type(last).__name__)
+    raise RuntimeError("%s request failed: %s" % (label, type(last).__name__))

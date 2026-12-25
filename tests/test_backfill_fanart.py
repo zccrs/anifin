@@ -106,5 +106,24 @@ class FanartWriteTest(unittest.TestCase):
             self.assertEqual(len(list(root.glob("*/fanart.jpg"))), 1)
 
 
+class FanartBytesTest(unittest.TestCase):
+    def test_fetch_bytes_delegates_to_tmdb_http(self):
+        from unittest import mock
+        with mock.patch.object(F.tmdb_http, "get_bytes", return_value=JPEG) as gb:
+            self.assertEqual(F.fetch_bytes("https://img/banner.jpg"), JPEG)
+        kwargs = gb.call_args.kwargs
+        self.assertEqual(kwargs.get("label"), "AniList")
+        self.assertEqual(kwargs.get("max_bytes"), F.MAX_BYTES)
+        self.assertEqual(kwargs.get("attempts"), 3)
+        self.assertEqual(kwargs.get("ua"), F.UA)
+
+    def test_fetch_bytes_too_large_is_runtime_error(self):
+        from unittest import mock
+        with mock.patch.object(F.tmdb_http, "get_bytes", side_effect=ValueError("image too large")):
+            with self.assertRaises(RuntimeError) as cm:
+                F.fetch_bytes("https://img/banner.jpg")
+        self.assertIn("too large", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

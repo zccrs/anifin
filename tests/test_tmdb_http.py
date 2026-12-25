@@ -364,5 +364,48 @@ class GetBytesTest(unittest.TestCase):
         self.assertEqual(len(_FakeImageConn.calls), 1)
 
 
+class LabelTest(unittest.TestCase):
+    """非 TMDB 调用方可自定义错误前缀（Bangumi/AniList/MediaIndex）。"""
+
+    def test_get_json_http_error_uses_label(self):
+        def opener(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+        with self.assertRaises(RuntimeError) as cm:
+            T.get_json("https://api.bgm.tv/v0/episodes", opener=opener,
+                       sleep=lambda s: None, label="Bangumi")
+        self.assertEqual(str(cm.exception), "Bangumi HTTP 404")
+
+    def test_get_json_exhausted_uses_label(self):
+        def opener(req, timeout=None):
+            raise urllib.error.URLError("boom")
+
+        with self.assertRaises(RuntimeError) as cm:
+            T.get_json("https://api.bgm.tv/v0/episodes", opener=opener,
+                       attempts=2, sleep=lambda s: None, label="Bangumi")
+        self.assertEqual(str(cm.exception), "Bangumi request failed: URLError")
+
+    def test_get_bytes_http_error_uses_label(self):
+        def opener(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, None)
+
+        with self.assertRaises(RuntimeError) as cm:
+            T.get_bytes("https://img/banner.jpg", opener=opener,
+                        sleep=lambda s: None, label="AniList")
+        self.assertEqual(str(cm.exception), "AniList HTTP 500")
+
+    def test_http_client_transport_label(self):
+        _FakeImageConn.script = [_FakeImageResp(503, b"", {})]
+        orig = T.http.client.HTTPSConnection
+        T.http.client.HTTPSConnection = _FakeImageConn
+        try:
+            with self.assertRaises(RuntimeError) as cm:
+                T.get_bytes("https://img/banner.jpg", attempts=1,
+                            sleep=lambda s: None, label="MediaIndex")
+        finally:
+            T.http.client.HTTPSConnection = orig
+        self.assertEqual(str(cm.exception), "MediaIndex HTTP 503")
+
+
 if __name__ == "__main__":
     unittest.main()

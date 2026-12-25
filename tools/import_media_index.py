@@ -19,10 +19,13 @@ import json
 import re
 import sys
 import unicodedata
-import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+
+import tmdb_http
+
+MAX_THUMB_BYTES = 15 * 1024 * 1024
 
 SEASON_RE = re.compile(r"(?:第\s*([0-9一二三四五六七八九十]+)\s*季|season\s*(\d+)|(\d+)(?:st|nd|rd|th)\s*season)", re.I)
 
@@ -180,9 +183,9 @@ def update_nfo_plot(nfo: Path, plot: str):
 def download_thumb(url: str, dest: Path):
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
-    req = urllib.request.Request(url, headers={"User-Agent": "Anifin-Metadata/1.0"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        data = r.read()
+    data = tmdb_http.get_bytes(url, timeout=30, attempts=3,
+                               ua="Anifin-Metadata/1.0", max_bytes=MAX_THUMB_BYTES,
+                               label="MediaIndex")
     # Pillow is available when run via `uv run --with pillow`
     try:
         from PIL import Image

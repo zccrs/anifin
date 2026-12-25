@@ -22,13 +22,12 @@ import argparse
 import json
 import os
 import sys
-import time
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import import_media_index as M  # noqa: E402
+import tmdb_http  # noqa: E402
 
 DEFAULT_META_ROOT = Path(__file__).resolve().parents[1] / "builtin_meta"
 UA = "Anifin-Metadata/1.0 (https://github.com/zccrs/anifin)"
@@ -109,20 +108,12 @@ def build_plan(meta_root: Path, media_index: Path) -> list[dict]:
 
 
 def fetch_bytes(url: str, timeout: int = 30) -> bytes:
-    last_err = None
-    for attempt in range(3):
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = resp.read(MAX_BYTES + 1)
-            if len(data) > MAX_BYTES:
-                raise ValueError("image too large")
-            return data
-        except Exception as exc:  # noqa: BLE001
-            last_err = exc
-            if attempt < 2:
-                time.sleep(1 + attempt)
-    raise RuntimeError(str(last_err))
+    """背景图字节：走 tmdb_http.get_bytes（http.client + Content-Length 截断校验）。"""
+    try:
+        return tmdb_http.get_bytes(url, timeout=timeout, attempts=3, ua=UA,
+                                   max_bytes=MAX_BYTES, label="AniList")
+    except ValueError:
+        raise RuntimeError("image too large") from None
 
 
 def save_fanart(work_dir: Path, banner_url: str, fetch=fetch_bytes) -> int:

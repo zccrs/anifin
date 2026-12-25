@@ -28,8 +28,6 @@ import re
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -37,6 +35,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 from backfill_episode_thumbs import load_catalog, save_catalog  # noqa: E402
 from cleanup_placeholder_plots import is_placeholder  # noqa: E402
+import tmdb_http  # noqa: E402
 
 DEFAULT_ROOT = HERE.parent / "builtin_meta"
 API_URL = "https://api.bgm.tv/v0/episodes"
@@ -127,21 +126,28 @@ def normalize_desc(text) -> str:
     return " ".join(line.strip() for line in t.split("\n") if line.strip()).strip()
 
 
-def _get_json(url, timeout=25):
-    last = None
+RETRY_STATUS = (429, 500, 502, 503, 504)
+
+
+def _get_json(url, timeout=25, sleep=time.sleep):
+    """Bangumi JSON：走 tmdb_http.get_json（http.client 传输），额外保留 429/5xx 重试。"""
     for attempt in range(3):
-        req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8", "replace"))
-        except urllib.error.HTTPError as exc:
-            if exc.code not in (429, 500, 502, 503, 504) or attempt == 2:
-                raise RuntimeError("Bangumi HTTP %s" % exc.code) from None
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            last = exc
-            if attempt == 2:
-                raise RuntimeError("Bangumi request failed: %s" % type(last).__name__) from None
-        time.sleep(2 * (attempt + 1))
+            return tmdb_http.get_json(url, timeout=timeout, attempts=1, ua=UA,
+                                      label="Bangumi")
+        except RuntimeError as exc:
+            msg = str(exc)
+            code = None
+            prefix = "Bangumi HTTP "
+            if msg.startswith(prefix):
+                try:
+                    code = int(msg[len(prefix):])
+                except ValueError:
+                    code = None
+            retryable = code in RETRY_STATUS or code is None
+            if not retryable or attempt == 2:
+                raise
+        sleep(2 * (attempt + 1))
     raise RuntimeError("Bangumi request failed")
 
 
