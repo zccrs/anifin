@@ -283,11 +283,11 @@ function TreeNode({ mid, name, path, tag, autoPath }: Any) {
 }
 
 function MetaStoragePanel({ onOpen }: Any) {
-  const [data, setData] = useState<Any>(null)
+  const [layers, setLayers] = useState<Any[]>([])
   const [err, setErr] = useState('')
   useEffect(() => {
-    api('/api/meta/storage').then((d) => {
-      if (d && d.ok) setData(d)
+    api('/api/meta/storage/layers').then((d) => {
+      if (d && d.ok) setLayers(d.layers || [])
       else setErr((d && d.error) || '加载失败')
     }).catch((e: Any) => setErr(String(e || '加载失败')))
   }, [])
@@ -301,10 +301,10 @@ function MetaStoragePanel({ onOpen }: Any) {
         <Btn size="sm" material="tinted" className="!h-8 !px-2.5 !text-xs" onClick={onOpen}>存储分析 ›</Btn>
       </div>
       {err && <div className="py-1 text-xs text-red-500">{err}</div>}
-      {!data && !err && <div className="py-2 text-xs text-[color:var(--text-3)]">加载中…</div>}
-      {(data?.layers || []).map((l: Any) => (
+      {!layers.length && !err && <div className="py-2 text-xs text-[color:var(--text-3)]">加载中…</div>}
+      {layers.map((l: Any) => (
         <div key={l.id} className="border-b border-current/10 py-1 last:border-b-0">
-          <TreeNode mid={'meta:' + l.id} name={l.label} path="" tag={(fmtSize(l.bytes) || '0 B') + ' · ' + (l.percent || 0) + '%'} />
+          <TreeNode mid={'meta:' + l.id} name={l.label} path="" />
           <div className="flex items-center justify-between gap-2 pl-7 pr-2 pb-1 text-[11px] text-[color:var(--text-3)]">
             <span className="min-w-0 truncate">{l.path}</span>
           </div>
@@ -325,7 +325,7 @@ function MetaStorageAnalysis({ onBack }: Any) {
       else setErr((d && d.error) || '加载失败')
     }).catch((e: Any) => setErr(String(e || '加载失败'))).finally(() => setBusy(false))
   }
-  useEffect(() => { load(false) }, [])
+  useEffect(() => { load(true) }, [])
   const layers = data?.layers || []
   const colors = ['#0ea5e9', '#8b5cf6', '#f59e0b', '#22c55e', '#ec4899', '#64748b']
   return (

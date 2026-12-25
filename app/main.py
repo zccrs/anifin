@@ -1492,6 +1492,11 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok":True, "items":video_store.tree(C.load(), self.headers, (q.get("path") or ["/"])[0])})
                 except Exception as e:
                     return self._send(200, {"ok":False, "error":str(e)[:120]})
+            if path == "/api/meta/storage/layers":
+                return self._send(200, {"ok": True, "layers": [
+                    {k: x.get(k) for k in ("id", "label", "path", "description")}
+                    for x in meta_storage.layers(C.load())
+                ]})
             if path == "/api/meta/storage":
                 force = (q.get("force") or [""])[0] in ("1", "true", "yes")
                 return self._send(200, meta_storage.analysis(C.load(), force=force))
