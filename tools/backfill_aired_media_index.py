@@ -204,6 +204,17 @@ def valid_candidate(media_index: Path, aid: int, work_year: str, count: int) -> 
         return None
     if str(work_year) not in {d[:4] for d in dates.values()}:
         return None
+    # 2026-12-25 第六十八轮加严：候选条目可能把**别的季**的日期拼进本季
+    # （实测 药屋少女的呢喃 第二季：1-12 集是 2025 年、13-24 集是 2024 年第一季的日期；
+    #   世界尽头的圣骑士 铁锈之山的君王 第 12 集是 2022 年第一季第 1 集的日期）。
+    # 两条守卫：① 全部日期年份都落在作品年份 ±1 年内；② 日期随集号非降序
+    # （同一天放出多集合法，但「后一集反而更早」必是串季）。
+    wy = int(work_year)
+    if any(abs(int(d[:4]) - wy) > 1 for d in dates.values()):
+        return None
+    seq = [dates[n] for n in range(1, count + 1)]
+    if any(seq[i] > seq[i + 1] for i in range(len(seq) - 1)):
+        return None
     return dates
 
 

@@ -120,6 +120,24 @@ class AiredBackfillTest(unittest.TestCase):
             _anime_entry(mi, 9006, 2025, 3, ["2025-07-06", "2025-07-13", ""])
             self.assertIsNone(A.valid_candidate(mi, 9006, "2025", 3))
 
+    def test_valid_candidate_rejects_mixed_season_dates(self):
+        """整季日期里混进另一季：年份越界 / 集号倒序 都要拒（2026-12-25 实测两类）。"""
+        with tempfile.TemporaryDirectory() as d:
+            _meta, mi = _fixture(d)
+            # 药屋少女的呢喃 第二季 型：前 12 集 2025、后 12 集 2024（上一季日期）
+            _anime_entry(mi, 9011, 2025, 4,
+                         ["2025-01-10", "2025-01-17", "2024-01-07", "2024-01-14"])
+            self.assertIsNone(A.valid_candidate(mi, 9011, "2025", 4))
+            # 世界尽头的圣骑士 型：末集倒回 2022 年
+            _anime_entry(mi, 9012, 2023, 3,
+                         ["2023-10-07", "2023-10-14", "2022-01-03"])
+            self.assertIsNone(A.valid_candidate(mi, 9012, "2023", 3))
+            # 合法：同一天放出多集（非降序、同年）仍接受
+            _anime_entry(mi, 9013, 2025, 3,
+                         ["2025-09-04", "2025-09-04", "2025-09-04"])
+            self.assertEqual(A.valid_candidate(mi, 9013, "2025", 3),
+                             {1: "2025-09-04", 2: "2025-09-04", 3: "2025-09-04"})
+
 
 if __name__ == "__main__":
     unittest.main()
