@@ -42,4 +42,9 @@ EOF
     [ ! -e "$dest" ] || { echo "Incomplete Jellyfin runtime exists" >&2; exit 1; }
     mv "$tmp" "$dest"
 fi
+for old in "$base"/*; do
+    [ -e "$old" ] || continue
+    [ "$old" = "$dest" ] && continue
+    rm -rf "$old" 2>/dev/null || true
+done
 while true; do sleep 3600; done

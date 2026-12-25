@@ -23,5 +23,16 @@ if not (dest / ".ready").is_file():
     if dest.exists():
         raise RuntimeError("incomplete runtime directory exists: " + str(dest))
     tmp.rename(dest)
+# 运行代码是历史版本的完整副本（约 146MB）；只保留当前版本，避免每次升级堆积几十 GB。
+for old in base.iterdir():
+    if old.name == key:
+        continue
+    try:
+        if old.is_dir():
+            shutil.rmtree(old)
+        else:
+            old.unlink()
+    except OSError:
+        pass
 while True:
     time.sleep(3600)
