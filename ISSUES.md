@@ -13,10 +13,10 @@
 - 哔哩哔哩登录后仍显示「B 站扫码登录」
 - 115 挂载向导登录端下拉框被对话框遮挡
 
-## 当前仍需推进的实际事项（2026-12-25 第六十三轮核实，口径 `tools/audit_meta_gaps.py`）
+## 当前仍需推进的实际事项（2026-12-25 第六十四轮核实，口径 `tools/audit_meta_gaps.py`）
 
-- 数据补齐缺口（catalog 1,930 部 / 25,775 集，含并入 origin 的 3 新作品 / 22 新集）：分集 `rating` 缺 12,817 集 / 988 部、`plot` 缺 8,389 集 / 583 部、`thumb` 缺 4,571 集 / 384 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,052 集 / 456 部；作品级 `rating` 缺 169、`plot` 缺 33、`tmdb` 缺 579、`imdb` 缺 865、`cast` 缺 475、`fanart` 缺 602、`poster` 缺 8（均为 2026/2027 未播）
-- 上述缺口本轮已逐项复核可用来源（TMDB 评分/简介/剧照/背图、Bangumi、AniList、media-index、本地 NFO 反向核对）均无新候选：TMDB 分集评分 80 部 dry-run 0 候选（新番 vote_count 普遍 <5）；AniList cast 余 88 部有映射但角色条目的日文声优全为空（国产 2D）；TMDB 背图 142 部 0 候选（标题/年份守卫）；NFO→catalog 反向仅 9 集有 `<plot>`（作品级简介已有同文）
+- 数据补齐缺口（catalog 1,930 部 / 25,775 集）：分集 `rating` 缺 12,817 集 / 988 部、`plot` 缺 8,389 集 / 583 部、`thumb` 缺 4,571 集 / 384 部、`aired` 缺 3,295 集 / 277 部、`name` 占位 5,052 集 / 456 部；作品级 `rating` 缺 169、`plot` 缺 33、`tmdb` 缺 579、`imdb` 缺 828、`cast` 缺 475、`fanart` 缺 602、`poster` 缺 8（均为 2026/2027 未播）
+- 上述缺口已逐项复核可用来源（TMDB 评分/简介/剧照/背图/别名、Bangumi、AniList、media-index、本地 NFO 反向核对）：除 imdb 别名通道第六十四轮补 37 部外均无新候选（TMDB 分集评分新番 vote_count 普遍 <5；AniList cast 余 88 部有映射但角色日文声优全为空（国产 2D）；TMDB 背图标题/年份守卫 0 候选；NFO→catalog 反向仅 9 集有 `<plot>` 且作品级简介已有同文）
 - 视频来源覆盖：`.sources.json` 14,491 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
 - 播出日期可疑集：1,193 集（`early` 1,135 + `copy` 12 + `outlier` 46）待核实（`sync_episode_nfo_plots` 实测 `skipped_year`=1,193），详见 `audit_episode_aired.md`
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
@@ -719,3 +719,16 @@
 - 提交：`builtin_meta` `71be68c8b`（35 张 fanart.jpg + provenance），主仓 `e32320e`（`tools/backfill_fanart_tmdb.py`、单测、本记录 + 子模块指针）。
 - 收尾推送（本轮）：`git push` 被拒（origin 前进 2 个 CI 提交：`4999e9c5e` sync Bangumi metadata + `42318df0a` refresh airing video sources and danmaku，新增 3 部作品 / 12 部作品 22 集 / 16 个 danmaku.json）。先暂存本地未提交的 `automation/video-source-state.json` / `provenance/episode_sources.json`（并行 15 分钟进程 10:08 写入），`git merge origin/master` 后：`catalog.json.gz` 二进制冲突按叶子并集解决（本地 31 部改动 vs origin 3 新作品+22 集 **零重叠**，逐叶子校验 0 冲突）→ 1,930 部 / 25,775 集；`provenance/episode_sources.json` origin 被 CI 覆盖成 3 条，按 path 并集 = 本地 673 + origin 新增 3 = **676**；`automation/video-source-state.json` 按 work id 并集、同 key 取 `last_attempt` 更新者（1,032 部，639 条取本地更新）；其余自动合并无冲突。合并提交 `284e91b6d` 已推送，`git ls-remote` 核对远端 SHA 一致。
 - 合并后缺口（`audit_meta_gaps.py` 复算，1,930 部 / 25,775 集）：分集 `rating` 12,817 集 / 988 部、`plot` 8,389 / 583、`thumb` 4,571 / 384、`aired` 3,295 / 277、`name_placeholder` 5,052 / 456；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 865、`cast` 475、`fanart` **602**、`poster` 8。fanart 本轮 634 → 599（补 35 瘦），并入的 3 部新作品再 +3 → 602。
+
+
+## 2026-12-25 第六十四轮：TMDB alternative_titles 别名补 imdb 37 部
+
+- 开工核实：主仓 `8218bf7`、`builtin_meta` `284e91b6d`（两边与 origin 同步）；主仓全量单测 952 通过（skipped 2），`builtin_meta/automation` 123 通过。工作区另有并行任务改的 `content/nginx.conf`，`builtin_meta` 工作区有 15 分钟来源补齐进程写入的 `automation/video-source-state.json` 与未跟踪 `.sources.json` / `.catalog_hash`，本轮未触碰、未提交。
+- 缺口复核（`tools/audit_meta_gaps.py` 实测，1,930 部 / 25,775 集）：分集 `rating` 12,817 集 / 988 部、`plot` 8,389 / 583、`thumb` 4,571 / 384、`aired` 3,295 / 277、`name_placeholder` 5,052 / 456；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 865、`cast` 475、`fanart` 602、`poster` 8。
+- 缺口定位（本轮实测）：`backfill_imdb_tmdb.py` 只比 TMDB 主名（`name`/`original_name`/`title`/`original_title`），译名差异（`蔚蓝档案 动画版`↔`蔚蓝档案 The Animation`、`弱角友崎同学 第二季`↔`弱势角色友崎君`）一律判 `title_mismatch`。对 303 部「缺 imdb 且有 tmdb」实测：主名命中 213（多为 `no_imdb`）、另有 **47 部** 的 `alternative_titles` 别名规范化后与作品标题全等、8 部只有前缀命中（按「宁缺毋滥」不接受）。
+- 代码改动 `tools/backfill_imdb_tmdb.py`：`fetch_card` 请求改为 `append_to_response=external_ids,alternative_titles`（仍 1 次请求，HTTP 数不变），返回 `alt_names`（复用 `backfill_fanart_tmdb.alt_names`）；`classify` 在主名不中时用别名做**规范化全等**（`title_matches`，含去季号）判定，命中记 `title_source=alt_title`，**不放松前缀、不放宽年份守卫**；provenance 仅别名命中行写 `title_source`（主名行格式不变，保持幂等）；dry-run 文本对别名行标 `[别名]`、`--json` 输出 `title_source`。
+- 实测（TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json`，未打印未入库）：dry-run `--workers 4` → **待补 37 部 / 请求错误 0**（跳过 `no_imdb` 198、`title_mismatch` 38、`year_mismatch` 30）；同工具 `--workers 8` 时有 16 条 `SSLEOFError`，并发降到 4 后清零。备份 `backfill-imdb-alt-title-backup-20261225-110430/`（catalog + provenance + 全部 1,930 个 NFO）。`--apply` 写入 37 部：catalog `imdb` 37 条、37 个 NFO 各加 `<uniqueid type="imdb">`+`<imdbid>`（37 files changed, 74 insertions, 0 deletions）、`provenance/tmdb_imdb.json` 316 → **353** 行（其中 37 行 `title_source=alt_title`）。
+- 验收：catalog 逐叶子 diff **仅 37 个 `/imdb` 叶子且原值全空**（works 1,930 / episodes 25,775 不变）；37 个 NFO 用 `xml.etree` 可解析、`<imdbid>` 与 `uniqueid[type=imdb]` 各恰 1 且与写入值一致；`audit_meta_gaps.py` 作品 `imdb` 缺 865 → **828 部**，其它指标不变。
+- 单测：`tests/test_backfill_imdb_tmdb.py` 23 → **31** 项（新增：请求带 `append_to_response=external_ids,alternative_titles` 并读 TV `results` / Movie `titles` 别名、别名命中记 `alt_title`、主名命中记 `name`、别名只前缀命中仍拒绝、无关别名拒绝、别名仍受年份守卫、provenance 仅别名行写 `title_source` 且主名行幂等）；主仓全量 **960** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 提交：`builtin_meta` `7de1815c7`（catalog + 37 NFO + provenance），主仓（`tools/backfill_imdb_tmdb.py`、单测、本记录 + 子模块指针）。
+- 剩余 `imdb` 828 部：266 部有 tmdb 但别名也不中或 TMDB 无 imdb，562 部无 tmdb（需先补 tmdb，四通道本轮前已实测 0 接受）。

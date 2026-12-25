@@ -2,11 +2,13 @@
 """用 TMDB external_ids 补作品缺失的 imdb id（默认只读）。
 
 - 只处理 catalog 里 ``imdb`` 为空且带 ``tmdb`` id 的作品，不覆盖已有值；
-- 每个条目只发 1 次请求：``/{tv|movie}/{id}?append_to_response=external_ids``，
+- 每个条目只发 1 次请求：``/{tv|movie}/{id}?append_to_response=external_ids,alternative_titles``，
   ``/tv/{id}`` 404 时回退 ``/movie/{id}``（与 ``backfill_fanart_tmdb`` 一致）；
 - 标题守卫：TMDB ``name``/``original_name``/``title``/``original_title`` 规范化后
   （或去掉季号后）必须与作品标题完全一致；或规范化后作品标题以 TMDB 标题为前缀
-  （拆季条目 TMDB 只给总条目名，如「石纪元 科学与未来」↔「石纪元」），否则跳过；
+  （拆季条目 TMDB 只给总条目名，如「石纪元 科学与未来」↔「石纪元」）；主名都不中时
+  再用 ``alternative_titles`` 里的别名做同样的规范化全等判定（只认全等，不放宽前缀），
+  命中记 ``title_source=alt_title``；仍不中才跳过（``title_mismatch``）；
 - 年份守卫：movie 用 ``release_date`` 年份、tv 用任一分季（含 ``first_air_date``）
   的 ``air_date`` 年份，与作品 ``year`` 相差 ≤1 年；tv 不比较集数
   （TMDB 常把多季合并成 1 季 / 集数与 catalog 拆季不一致）；
@@ -37,7 +39,13 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 from backfill_episode_thumbs import load_catalog, save_catalog  # noqa: E402
-from backfill_fanart_tmdb import tmdb_api_key, _get_json, _detail_names, title_matches  # noqa: E402
+from backfill_fanart_tmdb import (  # noqa: E402
+    alt_names as tmdb_alt_names,
+    tmdb_api_key,
+    _get_json,
+    _detail_names,
+    title_matches,
+)
 from import_media_index import norm_title  # noqa: E402
 
 DEFAULT_ROOT = HERE.parent / "builtin_meta"
@@ -58,7 +66,7 @@ def fetch_card(tmdb_id, key, get_json=_get_json):
     """返回 {kind, names, imdb, seasons, year}；tv 404 回退 movie，均无则 None。"""
     q = urllib.parse.quote(str(tmdb_id), safe="")
     for kind in ("tv", "movie"):
-        url = "%s/%s/%s?api_key=%s&append_to_response=external_ids&language=zh-CN" % (
+        url = "%s/%s/%s?api_key=%s&append_to_response=external_ids,alternative_titles&language=zh-CN" % (
             BASE_URL, kind, q, key)
         try:
             data = get_json(url)
@@ -90,6 +98,7 @@ def fetch_card(tmdb_id, key, get_json=_get_json):
         return {
             "kind": kind,
             "names": _detail_names(data),
+            "alt_names": tmdb_alt_names(data),
             "imdb": imdb,
             "seasons": seasons,
             "year": _year_int(data.get("first_air_date") or data.get("release_date")),
@@ -131,7 +140,12 @@ def classify(work, card):
     imdb = (card or {}).get("imdb") or ""
     if not card:
         return "no_tmdb_entry", None
-    if not title_ok(work.get("title") or "", card.get("names") or []):
+    title = work.get("title") or ""
+    if title_ok(title, card.get("names") or []):
+        title_source = "name"
+    elif title_matches(title, card.get("alt_names") or []):
+        title_source = "alt_title"
+    else:
         return "title_mismatch", None
     if not year_guard(work.get("year"), card):
         return "year_mismatch", None
@@ -148,6 +162,7 @@ def classify(work, card):
         "tmdb_type": card.get("kind"),
         "imdb": imdb,
         "source": SOURCE,
+        "title_source": title_source,
     }
 
 
@@ -290,6 +305,8 @@ def merge_provenance(path, items):
             "imdb": item["imdb"],
             "source": SOURCE,
         }
+        if (item.get("title_source") or "name") != "name":
+            row["title_source"] = item["title_source"]
         if by_path.get(item["path"]) == row:
             continue
         by_path[item["path"]] = row
@@ -325,7 +342,8 @@ def main(argv=None):
         "skipped": plan["skipped"],
         "errors": len(plan["errors"]),
         "items": [{"title": it["title"], "year": it["year"], "tmdb": it["tmdb"],
-                   "tmdb_type": it["tmdb_type"], "imdb": it["imdb"]} for it in items[:50]],
+                   "tmdb_type": it["tmdb_type"], "imdb": it["imdb"],
+                   "title_source": it.get("title_source") or "name"} for it in items[:50]],
     }
     if args.apply and items:
         stats = apply_items(args.root, items)
@@ -340,8 +358,9 @@ def main(argv=None):
         print("待补 %d 部（缺 imdb 且有 tmdb 共 %d 部；跳过 %s；请求错误 %d）"
               % (out["count"], out["works_missing"], out["skipped"], out["errors"]))
         for it in out["items"]:
-            print("  %s (%s) tmdb=%s %s → %s" % (
-                it["title"], it["year"], it["tmdb"], it["tmdb_type"], it["imdb"]))
+            mark = " [别名]" if it.get("title_source") == "alt_title" else ""
+            print("  %s (%s) tmdb=%s %s → %s%s" % (
+                it["title"], it["year"], it["tmdb"], it["tmdb_type"], it["imdb"], mark))
         if args.apply and items:
             print("已回填 catalog.imdb %d 条、NFO %d 个（跳过 %s）、provenance +%d"
                   % (out["applied"], out["nfo_written"], out["nfo_skipped"], out["provenance_added"]))

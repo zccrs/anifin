@@ -123,6 +123,37 @@ class FetchCardTest(unittest.TestCase):
                     "external_ids": {}, "seasons": []}
         self.assertEqual(B.fetch_card("900", "k", get_json=get_json)["imdb"], "")
 
+    def test_requests_alternative_titles_and_reads_alt_names(self):
+        seen = []
+
+        def get_json(url):
+            seen.append(url)
+            return {"name": "测试作品", "original_name": "テスト作品",
+                    "first_air_date": "2025-07-05",
+                    "external_ids": {"imdb_id": "tt1234567"},
+                    "alternative_titles": {"results": [
+                        {"iso_3166_1": "CN", "title": "别名作品", "type": ""},
+                        {"iso_3166_1": "US", "title": "   ", "type": ""},
+                    ]},
+                    "seasons": [{"season_number": 1, "air_date": "2025-07-05"}]}
+
+        card = B.fetch_card("900", "k", get_json=get_json)
+        self.assertTrue(seen and "append_to_response=external_ids,alternative_titles" in seen[0])
+        self.assertEqual(card["alt_names"], ["别名作品"])
+
+    def test_movie_alt_names_from_titles(self):
+        def get_json(url):
+            if "/tv/" in url:
+                raise RuntimeError("TMDB HTTP 404")
+            return {"title": "测试电影", "release_date": "2024-01-01",
+                    "imdb_id": "tt7654321",
+                    "alternative_titles": {"titles": [
+                        {"iso_3166_1": "CN", "title": "别名电影"}]}}
+
+        card = B.fetch_card("900", "k", get_json=get_json)
+        self.assertEqual(card["kind"], "movie")
+        self.assertEqual(card["alt_names"], ["别名电影"])
+
 
 class ClassifyTest(unittest.TestCase):
     def _work(self, **kw):
@@ -151,6 +182,37 @@ class ClassifyTest(unittest.TestCase):
 
     def test_bad_imdb_id(self):
         self.assertEqual(B.classify(self._work(), card_tv(imdb="nm123"))[0], "bad_imdb_id")
+
+    def test_alias_title_accepted_and_marked(self):
+        card = card_tv()
+        card["alt_names"] = ["别名作品", "测试作品 别名"]
+        reason, item = B.classify(self._work(title="别名作品"), card)
+        self.assertEqual(reason, "ok")
+        self.assertEqual(item["title_source"], "alt_title")
+        self.assertEqual(item["imdb"], "tt1234567")
+
+    def test_primary_name_marks_name_source(self):
+        reason, item = B.classify(self._work(), card_tv())
+        self.assertEqual(reason, "ok")
+        self.assertEqual(item["title_source"], "name")
+
+    def test_alias_prefix_only_still_rejected(self):
+        card = card_tv(names=("原版名称",))
+        card["alt_names"] = ["测试作品"]
+        reason, _ = B.classify(self._work(title="测试作品外传"), card)
+        self.assertEqual(reason, "title_mismatch")
+
+    def test_unrelated_alias_rejected(self):
+        card = card_tv()
+        card["alt_names"] = ["完全无关的别名"]
+        reason, _ = B.classify(self._work(title="别名作品"), card)
+        self.assertEqual(reason, "title_mismatch")
+
+    def test_alias_requires_year_guard(self):
+        card = card_tv(year=2015, seasons=[{"season": 1, "year": 2015, "episodes": 12}])
+        card["alt_names"] = ["别名作品"]
+        reason, _ = B.classify(self._work(title="别名作品", year="2025"), card)
+        self.assertEqual(reason, "year_mismatch")
 
 
 class CollectTest(unittest.TestCase):
@@ -290,6 +352,24 @@ class ApplyTest(unittest.TestCase):
         stats = B.apply_items(meta, [self._item()])
         self.assertEqual(stats["catalog"], 1)
         self.assertEqual(stats["nfo_skipped"].get("no_nfo"), 1)
+
+    def test_provenance_marks_alias_rows_only(self):
+        meta = self._setup()
+        item = self._item()
+        item["title_source"] = "alt_title"
+        stats = B.apply_items(meta, [item])
+        added = B.merge_provenance(meta / B.PROVENANCE, stats["applied"])
+        self.assertEqual(added, 1)
+        rows = json.loads((meta / B.PROVENANCE).read_text(encoding="utf-8"))
+        self.assertEqual(rows[0]["title_source"], "alt_title")
+        # 主名命中的行不带 title_source，且与旧格式一致可幂等
+        name_item = self._item(imdb="tt1234567")
+        name_item["path"] = REL + "-2"
+        self.assertEqual(B.merge_provenance(meta / B.PROVENANCE, [name_item]), 1)
+        rows = json.loads((meta / B.PROVENANCE).read_text(encoding="utf-8"))
+        by_path = {r["path"]: r for r in rows}
+        self.assertNotIn("title_source", by_path[REL + "-2"])
+        self.assertEqual(by_path[REL]["title_source"], "alt_title")
 
     def test_existing_catalog_imdb_not_overwritten(self):
         meta = self._setup()
