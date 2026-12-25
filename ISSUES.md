@@ -846,3 +846,23 @@
 - 推进 2（分集评分补齐 `backfill_episode_ratings_tmdb.py`，本轮 dry-run 抓到 **9 集**新候选）：公主大人“拷问”的时间到了 第一季 S01E01 = 6.2、龙珠超 比鲁斯 S01E11 = 8.6、药屋少女的呢喃 第二季 S02E01-03 = 8.2/7.9/7.6、葬送的芙莉莲 第二季 S02E01-04 = 8.3/8.6/8.4/8.4（TMDB `vote_count` ≥ 5）。`apply_all` 给 9 个 NFO 写入 `<rating>`、`provenance/tmdb_episode_ratings.json` +9；备份 `episode-ratings-backup-20261225-170637/`（放在主仓根，builtin_meta 里不留备份目录）。
 - 单测：新增 `tests/test_fix_cross_work_episode_copy.py` 12 项（按年切片、评分格式与 plot 中文守卫、季筛选、整季复制修复/已同步/非同源/同年/切片不足/重叠跳过、注入传输的 plan、apply 写 catalog+NFO+剧照+provenance+幂等、NFO 转义与 BOM 保留）；主仓全量 **1075** 通过（skipped 2），`builtin_meta/automation` 123 通过。README 增补该工具用法。
 - 仍未做（如实记录）：剩下的 43 对 / 514 集里，`百炼飞升录`（60/40）、`独步万古`（90/40）、`一念永恒`（46/59）、`光阴之外`（26/52）、`牧神记`（26/26）、`浪客剑心 京都动乱`（24/23）等是「两侧集数 ≠ TMDB 年份切片」或 TMDB 未按年切分，需另找拆分依据；日期倒挂 88 集 / 9 部维持上一轮状态（37 集与上游一致不动、51 集 / 3 部无来源）；缺口 12,817 集 `rating` 等仍无来源。
+
+
+## 2026-12-25 第七十二轮：小批分集标题 / 简介补缺（2 集标题 + 4 集简介）
+
+- 开工核实：主仓 `0509a1f`、`builtin_meta` `7659fa449`（两边与 origin 同步）；主仓全量单测 **1075** 通过（skipped 2），`builtin_meta/automation` **123** 通过。工作区另有并行任务未提交的 `web/src/App.tsx`、`app/static_web` 构建产物、`content/nginx.conf`，以及 15 分钟来源补齐进程写入的 `automation/video-source-state.json` 与未跟踪 `.sources.json` / `.catalog_hash`，本轮未触碰、未提交。
+- 缺口复核（`tools/audit_meta_gaps.py`，works=1930 / episodes=25775）：分集 `rating` 12,794 集 / 984 部、`plot` 8,389 / 583、`thumb` 4,571 / 384、`aired` 4,032 / 335、`name_placeholder` 5,052 / 456；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 828、`cast` 475、`fanart` 602、`poster` 6。
+- 推进 1 — 分集标题 **2 集**（两个来源各 1 条候选，均过「单季 + 集数相等 + 非占位」校验，catalog 逐叶 diff 确认）：
+  - `大主宰 年番3` S01E01「第 1 集」→「初入天罗」（Bangumi 726875，`tools/backfill_episode_titles_bangumi.py --apply`，plan 1 / align 141 / no_source 1321）；
+  - `迷你幼女战记2` S01E12「第12集」→「Exit」（media-index / AniList 135865，`tools/backfill_episode_titles_media_index.py --apply`，placeholder_works 456 / title_candidate_works 164 / skipped_invalid 233 / skipped_multi_season 15）。
+- 推进 2 — 分集简介 **4 集**：
+  - `迷你幼女战记2` S01E12（Bangumi 日文简介 → Translator 译文，`tools/backfill_bangumi_episodes.py --apply`，translated_failed 0）；
+  - TMDB 分集简介（`tools/backfill_episode_plots_tmdb.py --apply`，扫 259 部 → 3 条）：`铁旅！meet with 铁道少女` S01E12（tmdb 302020）、`婚后日常` S01E02 / S01E03（tmdb 271248；TMDB 本身对 E01-E03 给的是同一段系列简介，E01 此前已同文）。
+- NFO 同步：`tools/sync_episode_nfo_plots.py --apply` 写 3 张 NFO `<plot>`（Bangumi 工具自身写 1 张），共 5 张 NFO diff。备份 `episode-titles-minor-backup-20261225-185656/`、`episode-plots-backup-20261225-191838/`（主仓根）。
+- 缺口更新：`plot` 8,389 → **8,385**（-4）、`name_placeholder` 5,052 → **5,050**（-2）；其它指标不变。
+- 本轮只读核实（实测）：
+  - `audit_duplicate_episodes.py` 唯一告警 `神印王座 第三季` S03E06/E07 同名「骑士徽章」+ `aired` 空；对照 TMDB 198182 `season 1` 第 6/7 集，TMDB 自身即同名「骑士徽章」→ 上游原样，不是复制错误，不改；
+  - `backfill_episode_titles_tmdb.py` 扫 158 部 **0 候选**；`backfill_episode_thumbs_tmdb.py` 扫 146 部 **0 候选**；`backfill_episode_thumbs.py`（本地媒体库）**0 候选**；`backfill_aired_tmdb.py` 扫 34 部 **0 候选**；`fix_cross_work_episode_copy.py` 复跑 **0 部待修**（跳过 5 对原因不变：slice_size ×3 / slice_incomplete / source_unclear）；
+  - `backfill_bangumi_episodes.py` 跳过 对齐 302 / 无来源 3,379 / 日期守卫 2；`backfill_episode_titles_bangumi.py` 见上。
+- 单测：主仓 **1075** 通过（skipped 2），`builtin_meta/automation` **123** 通过。
+- 提交：`builtin_meta` `a6f2a7c97`（catalog + 5 NFO + 4 provenance + translation_cache；未含 15 分钟进程的 `video-source-state.json` / `.sources.json`）；主仓（本记录 + 子模块指针）。
