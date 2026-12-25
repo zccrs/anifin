@@ -18,8 +18,8 @@
 - 数据补齐缺口（catalog 1,930 部 / 25,775 集）：分集 `rating` 缺 12,817 集 / 988 部、`plot` 缺 8,389 集 / 583 部、`thumb` 缺 4,571 集 / 384 部、`aired` 缺 4,032 集 / 335 部、`name` 占位 5,052 集 / 456 部；作品级 `rating` 缺 169、`plot` 缺 33、`tmdb` 缺 579、`imdb` 缺 828、`cast` 缺 475、`fanart` 缺 602、`poster` 缺 6（6 部均无 TMDB id 的 2026/2027 未播条目）
 - 上述缺口已逐项复核可用来源（TMDB 评分/简介/剧照/背图/别名、Bangumi、AniList 排期、media-index、本地 NFO 反向核对）：除 imdb 别名通道第六十四轮补 37 部、AniList `airingSchedule` 第六十六轮补 48 集 `aired` 外均无新候选（TMDB 分集评分新番 vote_count 普遍 <5；AniList cast 余 88 部有映射但角色日文声优全为空（国产 2D）；TMDB 背图标题/年份守卫 0 候选；NFO→catalog 反向仅 9 集有 `<plot>` 且作品级简介已有同文）
 - 视频来源覆盖：`.sources.json` 14,503 个（由 15 分钟视频来源补齐进程持续写，本轮未提交该目录改动）
-- 播出日期可疑集：`sync_episode_nfo_plots` 实测 `skipped_year`=58（`copy` 12 + `outlier` 46）待核实；第六十八轮已把 1,135 集「比作品年份早 1 年以上」的串季日期从 catalog 清掉（`provenance/suspicious_aired_cleared.json`，可 `--restore` 还原），并以 `backfill_aired_media_index` 补回 350 集正确日期
-- 残留的「年份差 1 年」串季日期：15 部作品的 115 集（如 药屋少女的呢喃 第二季 第 13-24 集仍是第一季的 2024 年日期、世界尽头的圣骑士 铁锈之山的君王 第 12 集是 2022 年、蓝色监狱 VS. U-20 第 13-14 集是 2023 年）→ 表现为整季日期非单调（后一集比前一集早），下一轮按「非单调 + 与兄弟季日期重合」清掉再补
+- 播出日期可疑集：`sync_episode_nfo_plots` 实测 `skipped_year`=44（`copy` 0 + `outlier` 44，全是「晚于作品年份」的续季日期，未核实）；第六十八轮已把 1,135 集「比作品年份早 1 年以上」的串季日期从 catalog 清掉（`provenance/suspicious_aired_cleared.json`，可 `--restore` 还原），并以 `backfill_aired_media_index` 补回 350 集正确日期；第六十九轮用来源整季对齐修好 31 集错序/照抄日期（`provenance/aired_out_of_order_fixes.json`，可 `--restore`）
+- 残留日期倒挂 88 集 / 9 部（第六十九轮实测）：其中 37 集 / 6 部（疾风劲射 6、如果历史是一群喵 第八季 8、我是学校唯一的人类 8、胶囊计划 7、关于养猫我一直是新手 7、非人哉 第二季 第二部分 1）与 TMDB / AniList 逐集完全一致 = 上游自身档期（一天多集），不是错值，不动；另 51 集 / 3 部（绝世战魂 第二季 40、坂本日常 第二季 10、更多 1）无任何来源可对齐（无 tmdb、media-index 无条目），只能在拿到来源后再修
 - 外部项目后续集成：media-index 剧照/简介回填、Fribb 集数偏移在更多链路使用；插件体系暂不做
 
 ## 本轮核实数据（2026-12-23）
@@ -797,3 +797,23 @@
 - 同轮只读核实（均无新候选）：`backfill_aired_tmdb.py --workers 4` 扫描 52 部 **0 候选**（清空后 TMDB 对这些集仍无 air_date）；`backfill_tmdb_from_search.py --limit 60` 60 部 0 接受（reject: no_match 28 / season_none 14 / title_mismatch 16 / year_mismatch 1 / season_ambiguous 1）；缺分集 `plot` 的 260 部有 tmdb 作品抽样 12 部 195 集：TMDB **en-US** overview 也是 0 条（之前只查 zh-CN，这轮把英文补查了，确认是 TMDB 本身没内容）；`backfill_rating_bangumi` 65 部绑定 subject 的缺评分只有 7 部有评分且总票数 ≤7（三体短篇集 7.3/7 票）；按 AniList `averageScore` 补作品评分：26 部有映射的作品里只有 2 部有平均分（百炼飞升录二季 58、兵主奇魂 下 55）且集数/年份对不上，放弃；AniList `streamingEpisodes` 分集剧照：127 部映射作品里仅 `魔法使黎明期` 有 12 条且 catalog 是 20 集，不匹配 → 放弃；`sync_episode_nfo_plots` 待同步 0、`skipped_year` 58。
 - 单测：主仓 **1008** 通过（skipped 2：+7 新 cleanup 测试 +1 media-index 候选守卫测试），`builtin_meta/automation` **123** 通过。
 - 提交：`builtin_meta`（catalog + 350 NFO + provenance/suspicious_aired_cleared.json + provenance/media_index_episode_aired.json），主仓（`tools/cleanup_suspicious_aired.py`、`tools/backfill_aired_media_index.py`、两个测试文件、本记录 + 子模块指针）。
+
+
+## 2026-12-25 第六十九轮：来源整季对齐修复 31 集错序/照抄的 aired（19 集错序 + 12 集照抄兄弟）
+
+- 开工核实：主仓 `a995dfd`（工作区另有并行任务未提交的 `web/src/App.tsx` / `app/static_web` 构建产物 / `content/nginx.conf`，本轮未触碰），`builtin_meta` `ce52b50b4`（工作区另有 15 分钟来源补齐进程写入的 `automation/video-source-state.json` 与未跟踪 `.sources.json` / `.catalog_hash`，本轮未触碰、未提交）；主仓全量单测 **1008** 通过（skipped 2，本轮开工实测），`builtin_meta/automation` 123 通过。TMDB key 取自 `/home/abc/.hermes/state/anifin_credentials.json` 的 `tmdb.api_key`（`--config` 传入，未打印未入库）。
+- 缺口复核（`tools/audit_meta_gaps.py`，开工实测，works=1930 / episodes=25775）：分集 `rating` 12,817 集 / 988 部、`plot` 8,389 / 583、`thumb` 4,571 / 384、`aired` 4,032 / 335、`name_placeholder` 5,052 / 456；作品 `rating` 169、`plot` 33、`tmdb` 579、`imdb` 828、`cast` 475、`fanart` 602、`poster` 6。
+- 本轮问题（第六十八轮遗留的「年份差 1 年」串季日期）：全库扫出 **15 部 / 115 集** 日期倒挂（后一集比前一集早）。逐条比对来源后分成三类：
+  1. **6 部 / 55 集是上游自身数据**（`疾风劲射` 一天放 8 集、`胶囊计划` 同日多集、`我是学校唯一的人类`、`关于养猫我一直是新手`、`如果历史是一群喵 第八季`、`非人哉 第二季 第二部分`）：catalog 与 TMDB / AniList 分集 `air_date` 逐集完全一致 → **不改**；
+  2. **6 部 / 19 集是串了同系列另一季**：`药屋少女的呢喃 第二季` 第 13-24 集（2024 年第一季日期）、`我独自升级` S2 第 13 集（2025-01-04）、`世界尽头的圣骑士 铁锈之山的君王` 第 12 集（2022-01-03）、`我的幸福婚姻 第二季` 第 13 集（2025-01-06）、`蓝色监狱 VS. U-20` 第 13-14 集（2023-01 第一季日期）、`链锯人` 第 1-2 集（2025-09-05 剧场版日期，其余 10 集是 2022 年）；
+  3. 另发现 1 部 **整季照抄兄弟作品**（不在倒挂集合里）：`公主大人“拷问”的时间到了 第一季`（2024）12 集全写着 `第二季`（2026）的 2026-01-12..03-30。
+- 新增 `tools/fix_aired_out_of_order.py`（默认 dry-run，`--apply` 才写，`--restore` 可逆）：
+  - 候选季 = ①日期倒挂（`has_inversion`）②整季与同系列兄弟作品逐集同日期且日期年份与本作年份差 >1（`copy_sibling_of`，同系列按 tmdb id / 去季号标题分组）；
+  - 修复路径 ①**整季对齐**（`align`）：把 TMDB 各季、media-index（AniList）候选条目的分集 `air_date` 序列按偏移 k 对齐到本季（续季常被上游合进同一季：`我独自升级` 25 集一季、`药屋少女的呢喃` 72 集一季、`公主大人` 24 集一季）；接受需同时满足「命中 ≥ max(3, ⌈非空/2⌉)、窗口日期全合法、年份在作品年份 ±1、不写未来日期、窗口非降序、改写集数 ≤ 半季」，多个来源/偏移并列且改写集合不同 → 歧义跳过；
+  - 修复路径 ②**兄弟锚定**（`sibling_window`）：本季无锚点时，若兄弟季与来源某季逐集一致（偏移 k_s）、且「兄弟集数 + 本季集数 == 来源该季集数」、相邻窗口恰有一个通过全部守卫 → 用该窗口（本次只此 1 例：`公主大人 第一季` ↔ TMDB S1 前 12 集 2024-01-09..03-26）；
+  - `--apply` 先备份 `catalog.json.gz` 到 `fix-aired-out-of-order-backup-<ts>/`、写 `provenance/aired_out_of_order_fixes.json`（含 old/new/source/offset/anchor），并**同时改写分集 NFO 的 `<aired>`**（`sync_episode_nfo_plots` 只补空值不覆盖，这里会覆盖错值）；`--restore` 把 catalog 与 NFO 一起写回。
+- 落地（两批备份 `fix-aired-out-of-order-backup-20261225-150757/`、`...-151848/`）：第一批 6 部 **19 集**（来源 `mi:176301` 药屋 24 集、`mi:127230` 链锯人、`mi:163146` 蓝色监狱、`mi:176496` 我独自升级、`tmdb:S2` 圣骑士、`mi:169441` 我的幸福婚姻；同一改写值多数同时被 TMDB 与 AniList 两个来源独立认可）；第二批 `公主大人 第一季` **12 集**（`tmdb:S1 offset=0 anchor=sibling`）。共 **31 集**。
+- 验收：catalog 逐叶子 diff **仅 31 个 `/aired` 叶子**（works 1,930 / episodes 25,775 不变，非空 aired 数不变）；31 张分集 NFO `git diff --stat` = 31 files changed, 31 insertions(+), 17 deletions(-)（14 张原本没有 `<aired>` 行、本轮补写：链锯人 2 + 公主大人 第一季 12；17 张只替换旧值：药屋 12 + 幸福婚姻 1 + 我独自升级 1 + 圣骑士 1 + 蓝色监狱 2）；`sync_episode_nfo_plots --json` 复跑 **count=0**、`skipped_year` 58 → **44**、`skipped_copy` 12 → **0**；`fix_aired_out_of_order.py` 复跑 **0 集**（幂等）；`audit_meta_gaps.py` 缺口数字不变（改的是已有值的正确性，不是填补空缺）。
+- 残留（本轮实测）：日期倒挂还剩 **88 集 / 9 部** —— 37 集 / 6 部与上游逐集一致（不动），51 集 / 3 部（`绝世战魂 第二季` 40、`坂本日常 第二季` 10、`更多` 1）无来源可对齐。`坂本日常 第二季` 第 2-11 集写着 2025-01-18..03-22（第一季日期），第 1 集 2027-01-18 来自 AniList 排期 → 第二季尚未开播，这批日期必错但无来源可给替代值，留待有来源再清。
+- 单测：新增 `tests/test_fix_aired_out_of_order.py` 43 项（倒挂判定、逐集一致判定、三态跳过、对齐的年份守卫 / 半年上限 / 未来日期 / 非连续集号 / 歧义、兄弟照抄识别与兄弟锚定全部形态、apply 的备份+provenance+幂等、restore 往返与不覆盖后续编辑、NFO 写入/覆盖/缺文件）；主仓全量 **1051** 通过（skipped 2）。
+- 提交：`builtin_meta`（catalog + 31 张 NFO + provenance），主仓（新工具 + 单测 + 本记录 + 子模块指针）。
