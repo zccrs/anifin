@@ -2534,6 +2534,19 @@ class H(BaseHTTPRequestHandler):
                 if not r.get("ok"):
                     return self._send(200, r)
                 return self._send(200, {"ok": True, "started": True, **r})
+            if path == "/api/meta/sync/branches":
+                cfg = C.load()
+                ms = meta_git.settings(cfg)
+                repo = str(body.get("repo") or ms.get("repo") or "").strip()
+                branch = str(body.get("branch") or ms.get("branch") or "").strip()
+                token = str(body.get("token") or "").strip() or str(ms.get("token") or "")
+                mirror = str(body.get("mirror") or ms.get("mirror") or "github").strip().lower()
+                mirror_url = str(body.get("mirror_url") or ms.get("mirror_url") or "").strip()
+                try:
+                    return self._send(200, meta_git.list_branches(
+                        repo, branch=branch, token=token, primary=mirror, mirror_url=mirror_url))
+                except meta_git.GitError as exc:
+                    return self._send(200, {"ok": False, "error": str(exc)})
             if path == "/api/meta/sync/check":
                 if meta_git._running.is_set():
                     return self._send(200, {"ok": True, "started": False, "busy": True})

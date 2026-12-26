@@ -3181,6 +3181,7 @@ function Settings(p: Any) {
     meta_mode: (cfg.meta_sync || {}).mode || 'git',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_repo: (cfg.meta_sync || {}).repo || 'zccrs/anifin-meta',
+    meta_repo_custom: ((cfg.meta_sync || {}).repo || 'zccrs/anifin-meta') !== 'zccrs/anifin-meta',
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
     meta_priority: (cfg.meta_sync || {}).priority || 'local',
@@ -3253,6 +3254,36 @@ function Settings(p: Any) {
     const t = setInterval(() => api('/api/meta/sync').then((d) => { if (live && d && d.ok) setMetaSt(d) }), 5000)
     return () => { live = false; clearInterval(t) }
   }, [])
+  const [metaBranches, setMetaBranches] = useState<string[]>([])
+  const [metaBranchBusy, setMetaBranchBusy] = useState(false)
+  const [metaBranchErr, setMetaBranchErr] = useState('')
+  const loadMetaBranches = async () => {
+    const repoRaw = String(f.meta_repo || '').trim()
+    if (f.meta_repo_custom && !/^(https?:\/\/|git@|ssh:\/\/)/i.test(repoRaw)) {
+      setMetaBranches([]); setMetaBranchErr('请填写完整仓库地址后再获取分支'); return
+    }
+    setMetaBranchBusy(true); setMetaBranchErr('')
+    try {
+      const r = await post('/api/meta/sync/branches', {
+        repo: f.meta_repo_custom ? repoRaw : 'zccrs/anifin-meta',
+        branch: f.meta_branch || 'master',
+        token: f.meta_token || '',
+        mirror: f.meta_mirror || 'github',
+        mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '') : '',
+      })
+      if (r && r.ok) {
+        const list: string[] = Array.isArray(r.branches) ? r.branches : []
+        setMetaBranches(list)
+        if (list.length && !list.includes(String(f.meta_branch || ''))) set('meta_branch', list[0])
+      } else setMetaBranchErr(String((r && r.error) || '获取分支失败'))
+    } catch (e) { setMetaBranchErr('获取分支失败') }
+    finally { setMetaBranchBusy(false) }
+  }
+  useEffect(() => {
+    if (f.meta_mode !== 'git') return
+    const t = setTimeout(() => { loadMetaBranches() }, 500)
+    return () => clearTimeout(t)
+  }, [f.meta_mode, f.meta_repo_custom, f.meta_repo, f.meta_mirror, f.meta_mirror_url])
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
@@ -3307,6 +3338,9 @@ function Settings(p: Any) {
     showBanner('已复制连接说明，去小龙猫对话粘贴即可')
   }
   const save = async () => {
+    if (f.meta_mode === 'git' && f.meta_repo_custom && !/^(https?:\/\/|git@|ssh:\/\/)/i.test(String(f.meta_repo || '').trim())) {
+      showBanner('自定义仓库请填写完整 Git 地址，例如 https://github.com/owner/repo.git'); return
+    }
     const patch: Any = {
       timing: Object.fromEntries(TIMING_FIELDS.map(([key]) => [key, Number(f.timing[key])])),
       engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
@@ -3317,7 +3351,7 @@ function Settings(p: Any) {
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       meta_sync: {
         mode: f.meta_mode, enabled: !!f.meta_enabled,
-        repo: String(f.meta_repo || '').trim() || 'zccrs/anifin-meta',
+        repo: f.meta_repo_custom ? String(f.meta_repo || '').trim() : 'zccrs/anifin-meta',
         branch: String(f.meta_branch || '').trim() || 'master',
         interval_minutes: Number(f.meta_interval) || 360,
         priority: f.meta_priority,
@@ -3697,11 +3731,34 @@ function Settings(p: Any) {
           {f.meta_mode === 'git' && (
             <>
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
-                <Field label="Git 仓库（owner/repo 或完整地址）">
-                  <Inp value={f.meta_repo} onValueChange={(v: string) => set('meta_repo', v)} placeholder="zccrs/anifin-meta" clearable={false} />
+                <Field label="元数据仓库">
+                  <select aria-label="元数据仓库" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                    value={f.meta_repo_custom ? 'custom' : 'official'}
+                    onChange={e => {
+                      const custom = e.target.value === 'custom'
+                      set('meta_repo_custom', custom)
+                      if (custom) {
+                        if (!/^(https?:\/\/|git@|ssh:\/\/)/i.test(String(f.meta_repo || '').trim())) set('meta_repo', '')
+                      } else set('meta_repo', 'zccrs/anifin-meta')
+                    }}>
+                    <option value="official">官方仓库（zccrs/anifin-meta）</option>
+                    <option value="custom">自定义仓库（完整地址）</option>
+                  </select>
                 </Field>
+                {f.meta_repo_custom && (
+                  <Field label="完整仓库地址">
+                    <Inp value={f.meta_repo} onValueChange={(v: string) => set('meta_repo', v)} placeholder="https://github.com/owner/repo.git" clearable={false} />
+                  </Field>
+                )}
                 <Field label="分支">
-                  <Inp value={f.meta_branch} onValueChange={(v: string) => set('meta_branch', v)} placeholder="master" clearable={false} />
+                  <select aria-label="元数据分支" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                    value={f.meta_branch || 'master'} onChange={e => set('meta_branch', e.target.value)}>
+                    {(metaBranches.length ? metaBranches : [f.meta_branch || 'master']).map((b: string) => (
+                      <option key={b} value={b}>{b}</option>
+                    ))}
+                  </select>
+                  {metaBranchBusy ? <span className="mt-1 block text-[11px] text-[color:var(--text-3)]">正在获取分支…</span>
+                    : metaBranchErr ? <span className="mt-1 block text-[11px] text-amber-500">{metaBranchErr}</span> : null}
                 </Field>
                 <Field label="定时刷新间隔（分钟）">
                   <input aria-label="元数据刷新间隔（分钟）" type="number" min={1} max={10080} className="rounded-xl border border-current/20 bg-transparent px-3 py-2"

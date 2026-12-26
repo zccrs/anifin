@@ -265,6 +265,42 @@ def repo_urls(repo, token="", primary="github", mirror_url=""):
     return out
 
 
+def list_branches(repo, branch="", token="", primary="github", mirror_url="", timeout=25):
+    """List remote branch names for the configured metadata repository."""
+    raw_repo = _repo_raw_url(repo)
+    candidates = repo_urls(raw_repo, token or "", primary or "github", mirror_url or "")
+    errors = []
+    for _pid, label, url in candidates:
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["LC_ALL"] = "C"
+        try:
+            proc = subprocess.run(
+                ["git", "-c", "http.version=HTTP/1.1", "ls-remote", "--heads", url],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, env=env)
+        except FileNotFoundError:
+            raise GitError("系统缺少 git 命令")
+        except subprocess.TimeoutExpired:
+            errors.append(label + ": 超时")
+            continue
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+            errors.append(label + ": " + _redact(err[-1] if err else f"exit {proc.returncode}"))
+            continue
+        branches = set()
+        for line in proc.stdout.decode("utf-8", "replace").splitlines():
+            if "\trefs/heads/" in line:
+                name = line.split("\trefs/heads/", 1)[1].strip()
+                if name:
+                    branches.add(name)
+        out = sorted(branches)
+        cur = str(branch or "").strip()
+        if cur and cur not in out:
+            out.insert(0, cur)
+        return {"ok": True, "branches": out, "source": label}
+    raise GitError("获取分支列表失败：" + "；".join(errors or ["无可用仓库地址"]))
+
+
 def _redact(text):
     text = str(text or "")
     # Avoid leaking a configured token into status/errors/logs.
