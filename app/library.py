@@ -923,7 +923,7 @@ def _enrich_work(w):
         if c.get("title"):
             out["title"] = c["title"]
         for k in ("plot", "rating", "tmdb", "imdb", "genres", "actors", "studios", "year", "quarters",
-                  "series_id", "season_number", "season_label"):
+                  "series_id", "series_title", "season_number", "season_label"):
             if (not out.get(k)) and c.get(k):
                 out[k] = c.get(k)
         if c.get("seasons"):

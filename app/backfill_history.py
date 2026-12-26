@@ -90,7 +90,8 @@ def _persist(sp, job):
     data["current"] = job_copy
     if job_copy.get("status") not in ("queued", "running"):
         hist = [x for x in (data.get("history") or [])
-                if isinstance(x, dict) and x.get("id") != job_copy.get("id")]
+                if isinstance(x, dict) and x.get("id") != job_copy.get("id")
+                and not _is_legacy_empty_job(x)]
         data["history"] = ([job_copy] + hist)[:_HISTORY_LIMIT]
     _write_state(sp, data)
 
@@ -523,8 +524,13 @@ def _fetch_series_seasons(work):
 def _missing_season_work_path(series_title, sn, info, rep_work):
     """为不在 catalog 的缺失整季生成稳定的单季作品路径与展示标题。"""
     base = str(series_title or (rep_work or {}).get("title") or "").strip()
-    # 若系列名自带季号（少见），去掉尾部季号再拼
-    base = re.sub(r"\s*第\s*[0-9一二三四五六七八九十]+\s*季\s*$", "", base).strip() or base
+    # 去掉标题中的季号和之后的副标题（如“无职转生 第二季 ～到了异世界～” → “无职转生”）
+    base = re.sub(r"\s*第\s*[0-9一二三四五六七八九十]+\s*季.*$", "", base).strip() or base
+    for suffix in (" Season", " season"):
+        idx = base.rfind(suffix)
+        if idx > 0:
+            base = base[:idx].strip() or base
+            break
     label = _season_label_text(sn)
     display = f"{base} {label}".strip() if label and label not in base else base
     info = info or {}
@@ -719,7 +725,7 @@ def _upper_work_dir(rel, upper_root):
 
 
 def scan_missing(cfg=None, *, meta_dir=None, upper_root=None, works=None,
-                 follow=None, log=None):
+                 follow=None, work_ids=None, log=None):
     """扫描用户追番/收藏作品缺失的历史季度（旧季），生成去重后的缺失列表。
 
     历史季 = 作品 metadata ``seasons`` 中季号小于最新季号的季；
@@ -737,6 +743,50 @@ def scan_missing(cfg=None, *, meta_dir=None, upper_root=None, works=None,
     meta_dir = meta_dir or cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     upper = _safe_upper_root(upper_root)
     refs = _follow_refs(cfg, follow=follow)
+    target_infos = []
+    target_ids = []
+    for raw_wid in (work_ids or []):
+        wid = str(raw_wid or "").strip()
+        if wid and wid not in target_ids:
+            target_ids.append(wid)
+    if target_ids:
+        known_ref_ids = {str(ref.get("id") or "") for ref in refs}
+        for wid in target_ids:
+            work = _resolve_work(wid, meta_dir, works=works)
+            if not work:
+                continue
+            rel = _safe_rel(work.get("path") or "")
+            if not rel:
+                continue
+            ref = {"id": wid, "name": str(work.get("title") or work.get("name") or ""), "path": rel}
+            if wid in known_ref_ids:
+                for old_ref in refs:
+                    if str(old_ref.get("id") or "") == wid:
+                        old_ref.setdefault("path", rel)
+                continue
+            refs.append(ref)
+            known_ref_ids.add(wid)
+        for wid in target_ids:
+            work = _resolve_work(wid, meta_dir, works=works)
+            if not work:
+                continue
+            ref = {"id": wid, "name": str(work.get("title") or work.get("name") or ""),
+                   "path": _safe_rel(work.get("path") or "")}
+            _gkey, sid, stitle = _series_identity(work, ref)
+            sn = _series_season_of_work(work)
+            target_infos.append({
+                "work_id": wid,
+                "title": str(work.get("title") or work.get("name") or ""),
+                "display_title": _item_display_title({
+                    "work_id": wid, "title": work.get("title") or work.get("name") or "",
+                    "series_title": stitle, "season": sn,
+                    "season_label": _season_label_text(sn) if sn > 0 else "",
+                }),
+                "season": sn,
+                "season_label": _season_label_text(sn) if sn > 0 else "",
+                "series_id": sid,
+                "series_title": stitle,
+            })
     missing = []
     seen_keys = set()
     seen_works = set()
@@ -833,6 +883,7 @@ def scan_missing(cfg=None, *, meta_dir=None, upper_root=None, works=None,
         "unresolved": unresolved,
         "upper_root": upper,
         "meta_dir": str(meta_dir),
+        "targets": target_infos,
     }
     if log:
         log(f"历史季度缺失扫描：追番/收藏 {len(refs)} 部，缺失 {len(missing)} 季"
@@ -892,11 +943,48 @@ def _catalog_season_rows(work, sn):
     return rows
 
 
+def _tmdb_api_key():
+    key = (os.environ.get("TMDB_API_KEY") or "").strip()
+    if key:
+        return key
+    try:
+        cfg = C.load() if hasattr(C, "load") else {}
+        return str(((cfg or {}).get("tmdb") or {}).get("api_key") or "").strip()
+    except Exception:
+        return ""
+
+
 def _fetch_external_rows(work, sn):
-    """外部元数据兜底：TMDB 中文分集页（可被测试 patch）。无数据返回 []。"""
+    """外部元数据兜底：优先 TMDB API（有 key），再退化到中文分集页（可被测试 patch）。无数据返回 []。"""
     tid = str((work or {}).get("tmdb") or "").strip()
     if not tid.isdigit():
         return []
+    key = _tmdb_api_key()
+    if key:
+        try:
+            import tmdb as _tmdb
+            data = _tmdb._get(f"https://api.themoviedb.org/3/tv/{tid}/season/{int(sn)}?api_key={key}&language=zh-CN")
+            rows = []
+            for e in (data or {}).get("episodes") or []:
+                if not isinstance(e, dict):
+                    continue
+                try:
+                    ep = int(e.get("episode_number") or 0)
+                except (TypeError, ValueError):
+                    ep = 0
+                if ep <= 0:
+                    continue
+                rows.append({
+                    "season": int(sn), "ep": ep,
+                    "name": str(e.get("name") or ""),
+                    "plot": str(e.get("overview") or ""),
+                    "aired": str(e.get("air_date") or ""),
+                    "rating": str(e.get("vote_average") or ""),
+                })
+            if rows:
+                return rows
+        except Exception:
+            pass
     import meta_auto
     url = f"https://www.themoviedb.org/tv/{tid}/season/{int(sn)}?language=zh-CN"
     try:
@@ -1138,11 +1226,32 @@ def _fill_item(item, work, upper_root, log=None):
 # --------------------------------------------------------------------------
 # Job 管理（状态 / 幂等 / 去重 / 重试）
 # --------------------------------------------------------------------------
-def _new_job(items, retry_of=""):
+def _is_legacy_empty_job(job):
+    """历史遗留的 0/0 任务没有触发作品上下文，界面不再展示。"""
+    if not isinstance(job, dict):
+        return False
+    try:
+        total = int(job.get("total") or 0)
+    except (TypeError, ValueError):
+        total = 0
+    if total > 0 or job.get("items"):
+        return False
+    return not (job.get("targets") or job.get("target_work_id") or job.get("target_title") or job.get("target_display"))
+
+
+def _new_job(items, retry_of="", targets=None, scope="follow"):
     now = int(time.time())
+    targets = [x for x in (targets or []) if isinstance(x, dict)]
+    first_target = targets[0] if targets else {}
     return {
         "id": "bh_" + str(int(time.time() * 1000)) + "_" + uuid.uuid4().hex[:6],
         "kind": "backfill_history",
+        "scope": "work" if (scope == "work" or targets) else "follow",
+        "targets": _copy(targets),
+        "target_work_id": str(first_target.get("work_id") or ""),
+        "target_title": str(first_target.get("title") or ""),
+        "target_display": str(first_target.get("display_title") or ""),
+        "target_series_title": str(first_target.get("series_title") or ""),
         "status": "queued",
         "running": False,
         "total": len(items),
@@ -1316,7 +1425,7 @@ def _run_job(job_id, cfg, *, meta_dir=None, upper_root=None, works=None, log=Non
 
 
 def start(cfg=None, *, background=True, retry=False, retry_of=None,
-          meta_dir=None, upper_root=None, works=None, follow=None,
+          work_ids=None, meta_dir=None, upper_root=None, works=None, follow=None,
           log=None, state_path=None, dedupe=True):
     """启动补全任务。
 
@@ -1361,15 +1470,19 @@ def start(cfg=None, *, background=True, retry=False, retry_of=None,
                 return {"ok": False, "error": "没有失败或无法补全的季度可重试"}
             retry_id = str(prev.get("id") or "")
             items = retry_items
+            targets = prev.get("targets") or []
         else:
             scan = scan_missing(cfg, meta_dir=meta_dir, upper_root=upper_root,
-                                works=works, follow=follow, log=log)
+                                works=works, follow=follow, work_ids=work_ids, log=log)
             if not scan.get("ok"):
                 return scan
             items = scan.get("missing") or []
+            targets = scan.get("targets") or []
             retry_id = ""
 
-        job = _new_job([_new_item(it) for it in items], retry_of=retry_id)
+        job = _new_job([_new_item(it) for it in items], retry_of=retry_id,
+                       targets=targets,
+                       scope=("work" if (work_ids or targets) else "follow"))
         _JOBS[job["id"]] = job
         _JOB_STATE[job["id"]] = sp
         _ACTIVE[sp] = job["id"]
@@ -1407,13 +1520,15 @@ def status(job_id=None, state_path=None):
         job = _JOBS.get(active_id) if active_id else None
         if job is None:
             job = data.get("current")
-            if isinstance(job, dict) and job.get("status") in ("queued", "running"):
+            if _is_legacy_empty_job(job):
+                job = None
+            elif isinstance(job, dict) and job.get("status") in ("queued", "running"):
                 job = dict(job)
                 job.update(status="failed", running=False,
                            error=job.get("error") or "任务中断（服务重启）",
                            ended=job.get("ended") or int(time.time()))
                 _write_state(sp, {**data, "current": job})
-        hist = data.get("history") or []
+        hist = [x for x in (data.get("history") or []) if not _is_legacy_empty_job(x)]
         return {
             "ok": True,
             "job": _copy(job) if isinstance(job, dict) else None,

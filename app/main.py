@@ -2528,6 +2528,9 @@ class H(BaseHTTPRequestHandler):
                 is_retry = path.endswith("/retry") or bool(body.get("retry"))
                 retry_of = str(body.get("job_id") or body.get("retry_of") or "") or None
                 kwargs = {"background": True, "log": log}
+                work_id = str(body.get("work_id") or body.get("id") or "").strip()
+                if work_id:
+                    kwargs["work_ids"] = [work_id]
                 if is_retry:
                     kwargs.update(retry=True, retry_of=retry_of)
                 r = backfill_history.start(cfg, **kwargs)

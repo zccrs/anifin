@@ -373,6 +373,49 @@ class BackfillHistoryTests(unittest.TestCase):
         self.assertTrue(item["missing_season"])
         fss.assert_called_once()
 
+    def test_work_id_target_scans_series_even_when_not_followed(self):
+        works = self._real_split_single_season_works()
+        seasons = [
+            {"season": 1, "name": "第一季", "air_date": "2021-01-10", "episode_count": 23},
+            {"season": 2, "name": "第二季", "air_date": "2023-07-03", "episode_count": 13},
+            {"season": 3, "name": "第三季", "air_date": "2026-07-05", "episode_count": 14},
+        ]
+        with patch.object(BH.library, "get", side_effect=lambda meta, wid: next(
+                (dict(w) for w in works if str(w["id"]) == str(wid)), None)), \
+             patch.object(BH.library, "catalog_entry", side_effect=lambda wid: next(
+                (dict(w) for w in works if str(w["id"]) == str(wid)), None)), \
+             patch.object(BH, "_fetch_series_seasons", return_value=seasons) as fss:
+            res = BH.scan_missing(self._cfg([]), meta_dir=str(self.meta),
+                                  work_ids=["c7b03755ca45"])
+        self.assertEqual(res["total"], 1)
+        self.assertEqual(res["missing"][0]["season"], 1)
+        self.assertEqual(res["targets"][0]["work_id"], "c7b03755ca45")
+        self.assertIn("无职转生", res["targets"][0]["display_title"])
+        fss.assert_called_once()
+
+    def test_start_target_records_context_and_hides_legacy_empty_job(self):
+        work = {"id": "w-target", "title": "测试番 第一季", "path": "动漫/2026年-冬季番/测试番 第一季 (2026)",
+                "year": "2026", "series_id": "tmdb:1", "series_title": "测试番",
+                "season_number": 1, "seasons": [{"season": 1, "episodes": [{"ep": 1}]}]}
+        with patch.object(BH.library, "get", return_value=dict(work)), \
+             patch.object(BH.library, "catalog_entry", return_value=dict(work)):
+            r = BH.start(self._cfg([]), background=False, work_ids=["w-target"])
+        self.assertTrue(r["ok"])
+        job = r["job"]
+        self.assertEqual(job["total"], 0)
+        self.assertEqual(job["target_work_id"], "w-target")
+        self.assertIn("测试番", job["target_display"])
+        # 旧版无 target 的 0/0 记录不再出现在 status 中
+        sp = BH._default_state_path()
+        data = BH._read_state(sp)
+        data["current"] = {"id": "old-empty", "kind": "backfill_history", "status": "done",
+                           "total": 0, "items": [], "started": 1, "ended": 2}
+        data["history"] = [dict(data["current"])]
+        BH._write_state(sp, data)
+        st = BH.status(state_path=sp)
+        self.assertIsNone(st.get("job"))
+        self.assertEqual(st.get("history"), [])
+
     def test_real_single_season_season_number_only_fixture_detects_missing_seasons(self):
         # builtin_meta：全职法师 (2026) 只有一季（结构 Season 07），标题不带季号，
         # 真实季号只来自显式 season_number=7。

@@ -895,14 +895,18 @@ export default function App() {
       } else showBanner('扫描失败：' + ((d && d.error) || '请求失败'))
     } finally { setBfBusy(false) }
   }
-  const startBackfill = async () => {
+  const startBackfill = async (workId?: string) => {
     if (bfBusy) return
     setBfBusy(true)
     try {
-      const r = await post('/api/meta/backfill_history/start', {})
+      const body: Any = workId ? { work_id: String(workId) } : {}
+      const r = await post('/api/meta/backfill_history/start', body)
       if (r && r.ok) {
         const btotal = Number((r.job && r.job.total) || 0)
-        showBanner(r.deduped ? '已有历史季度补全任务在运行' : (btotal > 0 ? '已开始补全历史季度元数据（仅写入用户层）' : '没有缺失的历史季度元数据'))
+        const target = String((r.job && (r.job.target_display || r.job.target_title)) || '')
+        showBanner(r.deduped ? '已有历史季度补全任务在运行'
+          : (btotal > 0 ? ((target ? target + '：' : '') + '已开始补全历史季度元数据（仅写入用户层）')
+            : (target ? (target + ' 没有缺失的历史季度元数据') : '没有缺失的历史季度元数据')))
         setBfMissing(null)
         await loadBackfill()
         loadMetaJob()
@@ -1751,7 +1755,7 @@ export default function App() {
                           <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
                           <div className="my-1 border-t border-current/10" />
                           <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>
-                          <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '补全历史季度元数据'}</button>
+                          <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(() => startBackfill(cur.id))}>{bfRunning ? '补全中…' : '补全历史季度元数据'}</button>
                           {bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成的元数据</button>}
                           {bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
                           {bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}{bfCurrentLabel ? (' · ' + bfCurrentLabel) : ''}</div>}
@@ -2340,7 +2344,7 @@ export default function App() {
               {bfStatus && bfJob && (
                 <div className="mt-2 rounded-xl border border-current/10 p-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate font-medium">补全历史季度元数据{bfRunning ? (': ' + (bfCurrentLabel || bfJob.current || '运行中')) : (bfJob.error ? ' · 失败' : (bfJob.total ? (' · ' + (bfCurrentLabel || '完成')) : ' · 无可补全历史季度'))}</span>
+                    <span className="min-w-0 truncate font-medium">补全历史季度元数据{bfJob && (bfJob.target_display || bfJob.target_title) ? (' · ' + (bfJob.target_display || bfJob.target_title)) : ''}{bfRunning ? (': ' + (bfCurrentLabel || bfJob.current || '运行中')) : (bfJob.error ? ' · 失败' : (bfJob.total ? (' · ' + (bfCurrentLabel || '完成')) : ' · 无可补全历史季度'))}</span>
                     {bfRunning || bfJob.total ? <span className="shrink-0 tabular-nums">{bfJob.filled || 0}/{bfJob.total || 0} 季</span> : null}
                   </div>
                   {bfRunning ? (
@@ -2378,7 +2382,7 @@ export default function App() {
                     return (
                       <div key={i} className="flex items-start gap-2 py-1 text-xs opacity-75">
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate">{metaLabels[j.kind] || j.kind} {j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
+                          <span className="block truncate">{metaLabels[j.kind] || j.kind} {j.target_display || j.target_title || j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
                           {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
                         </span>
                         <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
