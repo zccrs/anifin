@@ -2341,34 +2341,6 @@ export default function App() {
                   ))}
                 </div>
               ) : <div className="text-xs text-[color:var(--text-3)]">暂无元数据任务</div>}
-              {bfStatus && bfJob && (
-                <div className="mt-2 rounded-xl border border-current/10 p-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate font-medium">补全历史季度元数据{bfJob && (bfJob.target_display || bfJob.target_title) ? (' · ' + (bfJob.target_display || bfJob.target_title)) : ''}{bfRunning ? (': ' + (bfCurrentLabel || bfJob.current || '运行中')) : (bfJob.error ? ' · 失败' : (bfJob.total ? (' · ' + (bfCurrentLabel || '完成')) : ' · 无可补全历史季度'))}</span>
-                    {bfRunning || bfJob.total ? <span className="shrink-0 tabular-nums">{bfJob.filled || 0}/{bfJob.total || 0} 季</span> : null}
-                  </div>
-                  {bfRunning ? (
-                    <div className="mt-1 truncate text-[color:var(--text-3)]">{'正在处理：' + (bfCurrentLabel || bfJob.current || '…')}</div>
-                  ) : (bfJob.total ? (
-                    <div className="mt-1 truncate text-[color:var(--text-3)]">{'最近：' + (bfCurrentLabel || '—')}</div>
-                  ) : null)}
-                  {(bfRunning || bfJob.total) && (
-                    <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10">
-                      <div className={'h-full rounded-full bg-[var(--accent)] transition-all ' + (bfRunning && !bfJob.total ? 'animate-pulse' : '')}
-                        style={{ width: bfJob.total ? Math.min(100, Math.round(((bfJob.done || 0) / bfJob.total) * 100)) + '%' : (bfRunning ? '35%' : '0%') }} />
-                    </div>
-                  )}
-                  {!bfRunning && (bfJob.items || []).length > 0 && (
-                    <div className="mt-1 space-y-0.5 text-[color:var(--text-3)]">
-                      {(bfJob.items || []).slice(0, 5).map((it: Any, i: number) => (
-                        <div key={i} className="truncate">{bfItemLabel(it)} · {it.status || 'pending'}{it.note ? (' · ' + it.note) : ''}</div>
-                      ))}
-                      {(bfJob.items || []).length > 5 ? <div>{'还有 ' + ((bfJob.items || []).length - 5) + ' 项…'}</div> : null}
-                    </div>
-                  )}
-                  {bfJob.error ? <div className="mt-1 text-red-500">{bfJob.error}</div> : null}
-                </div>
-              )}
               {metaHist.length > 0 && (
                 <div className="mt-3 border-t border-current/10 pt-2">
                   <button type="button" aria-expanded={metaHistOpen}
@@ -2384,6 +2356,11 @@ export default function App() {
                         <span className="min-w-0 flex-1">
                           <span className="block truncate">{metaLabels[j.kind] || j.kind} {j.target_display || j.target_title || j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
                           {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
+                          {j.kind === 'backfill_history' && j.running && (j.total || 0) > 0 ? (
+                            <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                              <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: Math.min(100, Math.round(((j.done || 0) / Math.max(1, j.total || 1)) * 100)) + '%' }} />
+                            </div>
+                          ) : null}
                         </span>
                         <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
                         <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>

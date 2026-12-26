@@ -962,8 +962,15 @@ class H(BaseHTTPRequestHandler):
                     bh = backfill_history.status()
                     bcur = bh.get("current")
                     snap["backfill_current"] = bcur if isinstance(bcur, dict) else None
-                    for bj in (bh.get("history") or []):
-                        if not isinstance(bj, dict):
+                    bh_jobs = [x for x in (bh.get("history") or []) if isinstance(x, dict)]
+                    if isinstance(bcur, dict):
+                        bid = str(bcur.get("id") or "")
+                        bh_jobs = [x for x in bh_jobs if str(x.get("id") or "") != bid]
+                        bh_jobs.insert(0, bcur)
+                    superseded = {str(x.get("retry_of") or "") for x in bh_jobs
+                                  if str(x.get("retry_of") or "")}
+                    for bj in bh_jobs:
+                        if str(bj.get("id") or "") in superseded:
                             continue
                         total = int(bj.get("total") or 0)
                         filled = int(bj.get("filled") or 0)
