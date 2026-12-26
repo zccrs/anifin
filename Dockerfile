@@ -19,6 +19,7 @@ RUN pip install --no-cache-dir p115client==0.0.9.6.5.1 python-concurrenttools==0
 COPY app /app/app
 COPY skills /app/skills
 COPY deploy /app/deploy
+COPY meta_git /app/meta_git
 
 VOLUME ["/data"]
 EXPOSE 8787
@@ -32,7 +33,6 @@ FROM base AS lpk-code
 FROM base AS with-meta
 
 # 单 commit blobless Git 基座（构建前由 CI 生成）
-COPY meta_git /app/meta_git
 
 # 元数据由 tools/prepare_meta_layers.py 拆成三层（最终路径完全合并到 /app/builtin_meta）：
 #   static: catalog/NFO/图片/cast 等（极少变化，层最大但缓存复用）

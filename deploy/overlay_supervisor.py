@@ -371,6 +371,8 @@ def main():
     env["PYTHONHOME"] = str(runtime / "python")
     env["LD_LIBRARY_PATH"] = str(runtime / "python/lib")
     env["PYTHONUNBUFFERED"] = "1"
+    if (runtime / "meta_git" / "base.git").is_dir():
+        env["ANIFIN_META_GIT_BASE"] = str(runtime / "meta_git")
     try:
         children.append(subprocess.Popen(
             [str(runtime / "python/bin/python"), str(runtime / "app/main.py")], env=env))

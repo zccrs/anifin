@@ -19,6 +19,7 @@ if not (dest / ".ready").is_file():
     shutil.copytree("/app/app", tmp / "app", symlinks=True)
     shutil.copytree("/app/skills", tmp / "skills", symlinks=True)
     shutil.copytree("/app/deploy", tmp / "deploy", symlinks=True)
+    shutil.copytree("/app/meta_git", tmp / "meta_git", symlinks=True)
     (tmp / ".ready").touch()
     if dest.exists():
         raise RuntimeError("incomplete runtime directory exists: " + str(dest))

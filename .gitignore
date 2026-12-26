@@ -11,3 +11,5 @@ web/playwright-report/
 *-backup-*/
 
 build_meta/
+meta_git/base.git/
+meta_git/BASE_COMMIT
