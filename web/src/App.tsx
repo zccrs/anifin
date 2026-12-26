@@ -2340,20 +2340,20 @@ export default function App() {
               {bfStatus && bfJob && (
                 <div className="mt-2 rounded-xl border border-current/10 p-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate font-medium">补全历史季度元数据 · {bfRunning ? (bfCurrentLabel || bfJob.current || '运行中') : (bfJob.error ? '失败' : (bfJob.total ? (bfCurrentLabel || '完成') : '无可补全历史季度'))}</span>
-                    <span className="shrink-0 tabular-nums">{bfJob.filled || 0}/{bfJob.total || 0} 季</span>
+                    <span className="min-w-0 truncate font-medium">补全历史季度元数据{bfRunning ? (': ' + (bfCurrentLabel || bfJob.current || '运行中')) : (bfJob.error ? ' · 失败' : (bfJob.total ? (' · ' + (bfCurrentLabel || '完成')) : ' · 无可补全历史季度'))}</span>
+                    {bfRunning || bfJob.total ? <span className="shrink-0 tabular-nums">{bfJob.filled || 0}/{bfJob.total || 0} 季</span> : null}
                   </div>
                   {bfRunning ? (
                     <div className="mt-1 truncate text-[color:var(--text-3)]">{'正在处理：' + (bfCurrentLabel || bfJob.current || '…')}</div>
                   ) : (bfJob.total ? (
                     <div className="mt-1 truncate text-[color:var(--text-3)]">{'最近：' + (bfCurrentLabel || '—')}</div>
-                  ) : (
-                    <div className="mt-1 text-[color:var(--text-3)]">无可补全历史季度</div>
-                  ))}
-                  <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10">
-                    <div className={'h-full rounded-full bg-[var(--accent)] transition-all ' + (bfRunning && !bfJob.total ? 'animate-pulse' : '')}
-                      style={{ width: bfJob.total ? Math.min(100, Math.round(((bfJob.done || 0) / bfJob.total) * 100)) + '%' : (bfRunning ? '35%' : '0%') }} />
-                  </div>
+                  ) : null)}
+                  {(bfRunning || bfJob.total) && (
+                    <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10">
+                      <div className={'h-full rounded-full bg-[var(--accent)] transition-all ' + (bfRunning && !bfJob.total ? 'animate-pulse' : '')}
+                        style={{ width: bfJob.total ? Math.min(100, Math.round(((bfJob.done || 0) / bfJob.total) * 100)) + '%' : (bfRunning ? '35%' : '0%') }} />
+                    </div>
+                  )}
                   {!bfRunning && (bfJob.items || []).length > 0 && (
                     <div className="mt-1 space-y-0.5 text-[color:var(--text-3)]">
                       {(bfJob.items || []).slice(0, 5).map((it: Any, i: number) => (
