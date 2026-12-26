@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
 import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, video_manager, jfproxy, meta_auto, meta_git, backfill_history, meta_storage
+import placeholder
 import quark_offline
 import meta_layout as ML
 import video_store
@@ -159,6 +160,7 @@ def _default_follow_source_group(cfg, work, season):
     try:
         import download_sources as _DS
         meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        season = library.resolve_season_number(work or {}, season)
         side = _DS.sources_for_work(str(work.get("id") or ""), meta_dir=meta_dir,
                                     rel_path=work.get("path"))
         items = engine._items_from_sidecars(side, season_filter=season)
@@ -229,6 +231,7 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None):
                 "status": "searching", "stage": "查找片源中…",
                 "added": now, "at": now, "source": "manual_backfill",
             }
+            entry.update(download_history.identity_fields(work, sn))
             old = existing.get((sn, ep))
             if old is not None:
                 download_history.merge_record(old, entry, now)
@@ -240,6 +243,20 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None):
     if added:
         C.patch({"history": hist[-400:]})
     return added
+
+
+def _download_work_index(cfg):
+    """当前作品索引：用于把旧 work_id 解析到拆分后的单季作品并补齐系列字段。"""
+    import download_history
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    try:
+        works, _scanning = library.merged(meta_dir)
+    except Exception:
+        try:
+            works = library.scan(meta_dir) or []
+        except Exception:
+            works = []
+    return download_history.WorkIndex(works or [])
 
 
 def _app_version():
@@ -828,7 +845,6 @@ class H(BaseHTTPRequestHandler):
             if path.startswith("/v/local/"):
                 return lazy_drive.stream(self, path.split("/")[3])
             if path.startswith("/v/placeholder/"):
-                import placeholder
                 return placeholder.serve(self, path, q)
             if path.startswith("/v/test302/"):
                 import test302
@@ -951,9 +967,43 @@ class H(BaseHTTPRequestHandler):
                             continue
                         total = int(bj.get("total") or 0)
                         filled = int(bj.get("filled") or 0)
+                        targets = []
+                        for it in (bj.get("items") or []):
+                            if not isinstance(it, dict):
+                                continue
+                            try:
+                                sn = int(it.get("season") or 0)
+                            except (TypeError, ValueError):
+                                sn = 0
+                            disp = str(it.get("display_title") or "").strip()
+                            if not disp:
+                                title_it = str(it.get("title") or it.get("work_id") or "").strip()
+                                label_it = str(it.get("season_label") or "").strip()
+                                disp = f"{title_it} {label_it}".strip() if label_it and label_it not in title_it else title_it
+                            targets.append({
+                                "work_id": str(it.get("work_id") or ""),
+                                "title": str(it.get("title") or ""),
+                                "display_title": disp,
+                                "season": sn,
+                                "season_label": str(it.get("season_label") or ""),
+                                "status": str(it.get("status") or ""),
+                            })
+                        last = bj.get("last_item") if isinstance(bj.get("last_item"), dict) else None
+                        focus = last or (targets[-1] if targets else None) or {}
+                        disp = str(focus.get("display_title") or "").strip()
+                        if not disp and focus.get("title"):
+                            disp = str(focus.get("title") or "")
+                            if focus.get("season_label") and focus["season_label"] not in disp:
+                                disp += " " + str(focus["season_label"])
+                        base_title = (f"补全 {filled}/{total} 季" if total else "无可补全历史季度")
                         hist.append({
                             "id": bj.get("id"), "kind": "backfill_history",
-                            "title": (f"补全 {filled}/{total} 季" if total else "无可补全历史季度"),
+                            "title": (f"{base_title} · {disp}" if disp else base_title),
+                            "work_id": str(focus.get("work_id") or ""),
+                            "display_title": disp,
+                            "season": int(focus.get("season") or 0),
+                            "season_label": str(focus.get("season_label") or ""),
+                            "targets": targets,
                             "running": bj.get("status") in ("queued", "running"),
                             "total": total, "done": filled + int(bj.get("skipped") or 0) + int(bj.get("unfillable") or 0) + int(bj.get("failed") or 0),
                             "ok": filled, "fail": int(bj.get("failed") or 0), "skip": int(bj.get("skipped") or 0),
@@ -1561,7 +1611,12 @@ class H(BaseHTTPRequestHandler):
                 hist = list(cfg.get("history") or [])
                 hist.reverse()
                 import download_history
-                hist, tasks_view = download_history.completed_view(hist, cfg.get("tasks") or [])
+                work_index = _download_work_index(cfg)
+                # 拆分后的单季作品：旧 work_id 解析到对应季的新作品，并补齐
+                # series_id / season_number / group_key 供前端按作品或系列归档。
+                hist = download_history.annotate_history(hist, work_index)
+                tasks_raw = download_history.annotate_history(cfg.get("tasks") or [], work_index)
+                hist, tasks_view = download_history.completed_view(hist, tasks_raw)
                 # 老的成功记录若缺文件名，从 .strm 的真实 URL 里还原原始文件名
                 for h in hist[:200]:
                     if not isinstance(h, dict) or h.get("status") != "done" or h.get("name"):
@@ -1571,9 +1626,10 @@ class H(BaseHTTPRequestHandler):
                         if sp and os.path.isfile(sp):
                             with open(sp, encoding="utf-8") as _fh:
                                 _u = _fh.read(2048).strip()
-                            _base = urllib.parse.unquote(urllib.parse.urlsplit(_u).path.rsplit("/", 1)[-1])
-                            if _base:
-                                h["name"] = _base
+                            if _u and not placeholder.is_placeholder_url(_u):
+                                _base = urllib.parse.unquote(urllib.parse.urlsplit(_u).path.rsplit("/", 1)[-1])
+                                if _base:
+                                    h["name"] = _base
                     except (OSError, UnicodeError, ValueError):
                         pass
                 # 老记录补下载类型：从真实 .strm 指向的 /v/<provider>/ 推断
@@ -2635,6 +2691,9 @@ class H(BaseHTTPRequestHandler):
                     _all_sns = [1]
                 if ex:
                     ex["channels"] = list(dict.fromkeys((ex.get("channels") or []) + chans))
+                    _struct_sns = library.structural_season_numbers(_w0 or {})
+                    if len(_struct_sns) == 1:
+                        ex["seasons"] = list(_struct_sns)
                     if body.get("include_history"):
                         ex["baseline_ep"] = 0
                         ex["seasons"] = list(_all_sns)
@@ -2663,24 +2722,36 @@ class H(BaseHTTPRequestHandler):
                     _rec = next((x for x in f if str(x.get("id")) == wid), None)
                     if _rec is not None:
                         _sns = list(_rec.get("seasons") or [1])
-                        _sseason = int(body.get("season") or (max(_sns) if _sns else 1))
+                        try:
+                            _sraw = int(body.get("season") or (max(_sns) if _sns else 1))
+                        except (TypeError, ValueError):
+                            _sraw = max(_sns) if _sns else 1
+                        _sseason = library.resolve_season_number(_w0 or {}, _sraw)
                         _sg = dict(_rec.get("source_groups") or {}) if isinstance(_rec.get("source_groups"), dict) else {}
                         _explicit = str(body.get("group") or body.get("source_group") or "").strip()
-                        _chosen = _explicit or str(_sg.get(str(_sseason)) or _rec.get("source_group") or "").strip()
+                        _chosen = _explicit or str(library.follow_season_value(_sg, _w0 or {}, _sseason)
+                                                  or _rec.get("source_group") or "").strip()
+                        _sp_now = C.load().get("source_prefs") or {}
+                        _wp_old = _sp_now.get(wid) or {}
+                        _old_pref = library.follow_season_value(_wp_old, _w0 or {}, _sseason)
+                        if not _chosen and isinstance(_old_pref, dict):
+                            _chosen = str(_old_pref.get("group") or "").strip()
                         if not _chosen:
                             _chosen = _default_follow_source_group(C.load(), _w0 or {}, _sseason)
                         if _chosen:
-                            _sg[str(_sseason)] = _chosen
+                            _keys = library.follow_season_keys(_w0 or {}, _sseason)
+                            for _k in _keys:
+                                _sg[_k] = _chosen
                             _rec["source_groups"] = _sg
                             if len(_sns) <= 1:
                                 _rec["source_group"] = _chosen
                             _sp = str(body.get("source") or "").strip()
                             if not _sp:
-                                _sp_now = C.load().get("source_prefs") or {}
-                                _sp = str((((_sp_now.get(wid) or {}).get(str(_sseason)) or {}).get("source")) or "")
-                            _prefs = dict(C.load().get("source_prefs") or {})
-                            _wp = dict(_prefs.get(wid) or {})
-                            _wp[str(_sseason)] = {"source": _sp, "group": _chosen}
+                                _sp = str((_old_pref.get("source") if isinstance(_old_pref, dict) else "") or "")
+                            _prefs = dict(_sp_now)
+                            _wp = dict(_wp_old) if isinstance(_wp_old, dict) else {}
+                            for _k in _keys:
+                                _wp[_k] = {"source": _sp, "group": _chosen}
                             _prefs[wid] = _wp
                             _prefs_patch = _prefs
                 except Exception as _de:
@@ -2742,6 +2813,8 @@ class H(BaseHTTPRequestHandler):
                 work = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid) or library.catalog_entry(wid)
                 if not work:
                     return self._send(200, {"ok": False, "error": "找不到作品"})
+                # 拆分后的单季作品：真实季号（如第二季=2）统一落到结构季号 1
+                season = library.resolve_season_number(work, season)
                 ex = next((x for x in f if str(x.get("id")) == wid), None)
                 if not ex:
                     try:
@@ -2761,11 +2834,14 @@ class H(BaseHTTPRequestHandler):
                         ss.append(int(x))
                     except (TypeError, ValueError):
                         pass
-                if season not in ss:
+                if len(library.structural_season_numbers(work)) == 1:
+                    ss = [season]
+                elif season not in ss:
                     ss.append(season)
                 ex["seasons"] = sorted(set(ss))
                 sb = ex.get("season_baselines") if isinstance(ex.get("season_baselines"), dict) else {}
-                sb[str(season)] = 0
+                for _k in library.follow_season_keys(work, season):
+                    sb[_k] = 0
                 ex["season_baselines"] = sb
                 C.patch({"follow": f})
                 try:
@@ -2794,9 +2870,20 @@ class H(BaseHTTPRequestHandler):
                 source = str(body.get("source") or "").strip()
                 if not group:
                     return self._send(200, {"ok": False, "error": "缺少字幕组"})
+                work = None
+                if wid:
+                    try:
+                        work = (library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid)
+                                or library.catalog_entry(wid))
+                    except Exception:
+                        work = None
+                # 拆分后的单季作品：真实季号（如第二季=2）写入结构季号 1，同时同步真实季号 key
+                season = library.resolve_season_number(work or {}, season)
+                keys = library.follow_season_keys(work or {}, season)
                 prefs = dict(cfg.get("source_prefs") or {})
                 wp = dict(prefs.get(wid) or {})
-                wp[str(season)] = {"source": source, "group": group}
+                for key in keys:
+                    wp[key] = {"source": source, "group": group}
                 prefs[wid] = wp
                 if not it:
                     # 未追番也可以先设默认来源，追番后自动应用
@@ -2804,11 +2891,15 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, "pending_follow": True,
                                             "source": source, "group": group, "season": season})
                 sg = dict(it.get("source_groups") or {})
-                sg[str(season)] = group
+                for key in keys:
+                    sg[key] = group
                 it["source_groups"] = sg
                 sp = dict(it.get("source_platforms") or {})
-                sp[str(season)] = source
+                for key in keys:
+                    sp[key] = source
                 it["source_platforms"] = sp
+                if len(library.structural_season_numbers(work or {}) or [1]) <= 1 and len(it.get("seasons") or [1]) <= 1:
+                    it["source_group"] = group
                 C.patch({"follow": f, "source_prefs": prefs})
                 return self._send(200, {"ok": True, "source": source, "group": group, "season": season})
             if path == "/api/follow/update":
@@ -2833,11 +2924,31 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/follow/history":
                 cfg = C.load()
                 f = cfg.get("follow") or []
+                wid = str(body.get("id") or "")
                 it = next((x for x in f if str(x.get("id")) == str(body.get("id"))), None)
                 if not it:
                     return self._send(200, {"ok": False, "error": "请先开始追番，再添加历史记录"})
                 it["baseline_ep"] = 0
                 it["last_check"] = 0
+                # 多季/拆分记录按季存 baseline：全部清零，否则引擎优先读 season_baselines 会忽略 baseline_ep=0
+                work = None
+                if wid:
+                    try:
+                        work = (library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid)
+                                or library.catalog_entry(wid))
+                    except Exception:
+                        work = None
+                sb = it.get("season_baselines") if isinstance(it.get("season_baselines"), dict) else {}
+                _keys = set(sb.keys())
+                for x in (library.structural_season_numbers(work or {}) or []):
+                    _keys.add(str(int(x)))
+                for x in (it.get("seasons") or []):
+                    try:
+                        _keys.add(str(int(x)))
+                    except (TypeError, ValueError):
+                        pass
+                if _keys:
+                    it["season_baselines"] = {k: 0 for k in _keys}
                 C.patch({"follow": f})
                 log(f"手动添加历史记录：{it.get('name') or body.get('id')}")
                 return self._send(200, {"ok": True, "follow": f})
@@ -3227,7 +3338,9 @@ class H(BaseHTTPRequestHandler):
                             log(f"补全本季视频触发引擎失败：{str(exc)[:120]}")
                     threading.Thread(target=_bg_s, daemon=True).start()
                 return self._send(200, {"ok": bool(exist or queued), "exist": exist, "queued": queued,
-                                       "errors": errors[:5], "total": len(eps)})
+                                       "errors": errors[:5], "total": len(eps),
+                                       "error": "" if (exist or queued) else
+                                                ("；".join(errors[:3]) or "未能加入任何集")})
             if path == "/api/meta/refresh_work":
                 wid = str(body.get("id") or "")
                 cfg = C.load()

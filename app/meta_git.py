@@ -34,7 +34,8 @@ DEFAULT_SETTINGS = {
     "token": "",
     "interval_minutes": 360,
     "priority": "local",
-    "mirror": "github",             # 默认主站：github=官方，失败自动回退内置国内镜像
+    "mirror": "github",             # 默认主站：github=官方，custom=自定义镜像，失败自动回退内置国内镜像
+    "mirror_url": "",               # 自定义镜像前缀，如 https://mirror.example.com/
 }
 
 MIRROR_PRESETS = [
@@ -43,6 +44,7 @@ MIRROR_PRESETS = [
     {"id": "ghfast", "label": "ghfast.top 加速"},
     {"id": "kkgithub", "label": "kkgithub 镜像"},
     {"id": "ghproxynet", "label": "ghproxy.net 加速"},
+    {"id": "custom", "label": "自定义镜像地址"},
 ]
 MIRROR_IDS = {x["id"] for x in MIRROR_PRESETS}
 
@@ -82,7 +84,10 @@ def settings(cfg):
     out["enabled"] = bool(out.get("enabled", True))
     out["priority"] = "official" if str(out.get("priority") or "").lower() == "official" else "local"
     out["mirror"] = str(out.get("mirror") or "github").strip().lower()
+    out["mirror_url"] = str(out.get("mirror_url") or "").strip()
     if out["mirror"] not in MIRROR_IDS:
+        out["mirror"] = "github"
+    if out["mirror"] == "custom" and not out["mirror_url"]:
         out["mirror"] = "github"
     return out
 
@@ -209,7 +214,13 @@ def repo_url(repo, token=""):
     return _add_token(_repo_raw_url(repo), token)
 
 
-def _mirror_url(raw, preset):
+def _mirror_url(raw, preset, mirror_url=""):
+    if preset == "custom":
+        if mirror_url:
+            if "{url}" in mirror_url:
+                return mirror_url.replace("{url}", raw)
+            return mirror_url.rstrip("/") + "/" + raw
+        return raw
     if preset == "github":
         return raw
     if preset == "ghproxy":
@@ -225,7 +236,7 @@ def _mirror_url(raw, preset):
     return raw
 
 
-def repo_urls(repo, token="", primary="github"):
+def repo_urls(repo, token="", primary="github", mirror_url=""):
     """Return ordered (preset_id, label, url) candidates.
 
     GitHub URLs get built-in domestic acceleration fallbacks. The selected
@@ -239,12 +250,12 @@ def repo_urls(repo, token="", primary="github"):
     is_github = raw.startswith(("https://github.com/", "http://github.com/"))
     if not is_github:
         return [("custom", "自定义仓库", _add_token(raw, token))]
-    order = [primary] + [x["id"] for x in MIRROR_PRESETS if x["id"] != primary]
+    order = [primary] + [x["id"] for x in MIRROR_PRESETS if x["id"] != primary and x["id"] != "custom"]
     out = []
     seen = set()
     labels = {x["id"]: x["label"] for x in MIRROR_PRESETS}
     for pid in order:
-        url = _mirror_url(raw, pid)
+        url = _mirror_url(raw, pid, mirror_url if pid == "custom" else "")
         if url in seen:
             continue
         seen.add(url)
@@ -524,7 +535,7 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
         base = base_commit(base_root)
         state = _refresh_state_for_base(official_root, base, log, base_root=base_root)
         root_repo = official_root / "repo.git"
-        candidates = repo_urls(s["repo"], s.get("token") or "", s.get("mirror") or "github")
+        candidates = repo_urls(s["repo"], s.get("token") or "", s.get("mirror") or "github", s.get("mirror_url") or "")
         target = None
         used_source = ""
         used_url = ""
@@ -686,6 +697,7 @@ def status(cfg=None):
         "source": state.get("source") or "",
         "source_url": _redact(state.get("source_url") or ""),
         "mirror": s.get("mirror") or "github",
+        "mirror_url": s.get("mirror_url") or "",
         "mirrors": mirror_options(),
         "last_check": state.get("last_check") or 0,
         "updated_at": state.get("updated_at") or 0,

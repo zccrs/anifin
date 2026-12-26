@@ -237,6 +237,93 @@ def attach_series_fields(work):
     return work
 
 
+def structural_season_numbers(work):
+    """作品目录内实际存在的结构季号（拆分后的单季作品只有一个，可能是 1 也可能是 Season 07）。"""
+    nums = []
+    for si, s in enumerate((work or {}).get("seasons") or []):
+        if not isinstance(s, dict):
+            continue
+        raw = s.get("season") if s.get("season") is not None else si + 1
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            n = si + 1
+        if n not in nums:
+            nums.append(n)
+    return nums
+
+
+def resolve_season_number(work, season=None, default=None):
+    """把系列真实季号映射到作品内的结构季号。
+
+    拆分后的单季作品只有一个季目录（结构季号可能是 1，也可能保留为 Season 07），
+    真实季号（season_number，如第二季=2）保存在作品字段里。API/追番记录可能传
+    真实季号；单季作品只有一个可操作季，统一落到该结构季号。
+    """
+    nums = structural_season_numbers(work)
+    sn = 0
+    for raw in (season, default):
+        try:
+            v = int(raw)
+        except (TypeError, ValueError):
+            v = 0
+        if v > 0:
+            sn = v
+            break
+    if sn <= 0:
+        sn = max(nums) if nums else 1
+    if not nums:
+        return sn
+    if sn in nums:
+        return sn
+    if len(nums) == 1:
+        return nums[0]
+    return sn
+
+
+def follow_season_key(work, season):
+    """追番记录按季存储的 key：单季拆分作品用真实季号（如 "2"），否则用结构季号。"""
+    sn = resolve_season_number(work, season)
+    nums = structural_season_numbers(work)
+    if len(nums) == 1 and sn == nums[0]:
+        sf = series_fields(work or {})
+        try:
+            real = int(sf.get("season_number") or 0)
+        except (TypeError, ValueError):
+            real = 0
+        if real > 0 and real != sn:
+            return str(real)
+    return str(sn)
+
+
+def follow_season_keys(work, season):
+    """写追番按季字段时要同步的 key：结构季号 + 真实季号（拆分单季作品二者不同）。"""
+    sn = resolve_season_number(work, season)
+    keys = [str(sn)]
+    rk = follow_season_key(work, sn)
+    if rk not in keys:
+        keys.append(rk)
+    return keys
+
+
+def follow_season_value(mapping, work, season):
+    """从按季存储的追番字段取值：结构季号优先，其次真实季号（兼容迁移后的记录）。"""
+    if not isinstance(mapping, dict):
+        return None
+    keys = []
+    try:
+        keys.append(str(int(season)))
+    except (TypeError, ValueError):
+        pass
+    rk = follow_season_key(work, season)
+    if rk not in keys:
+        keys.append(rk)
+    for k in keys:
+        if k in mapping and mapping[k] not in (None, ""):
+            return mapping[k]
+    return None
+
+
 def season_title(work, sn):
     """多季合并作品的季度展示标题：冰之城墙 -> 冰之城墙 第二季；标题自带季号时替换为实际季号。"""
     work = work or {}

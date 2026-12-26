@@ -616,23 +616,63 @@ const seasonBadgeForWork = (w: any, seasons?: any[]): number | null => {
   if (ws.length === 1) return Number(ws[0].season) || null
   return null
 }
+const seasonNumListOf = (w: any): number[] => {
+  const list = Array.isArray(w && w.seasons) ? w.seasons : []
+  const nums = list.map((sp: any) => Number(sp && sp.season)).filter((n): n is number => Number.isFinite(n) && n > 0)
+  return Array.from(new Set<number>(nums)).sort((a, b) => a - b)
+}
+const currentSeasonOf = (w: any, q?: string | null): number => {
+  const explicit = Number(w && w.season_number)
+  if (Number.isFinite(explicit) && explicit > 0) return explicit
+  if (q) {
+    const sq = seasonForQuarter(w, q)
+    if (sq != null && Number.isFinite(Number(sq)) && Number(sq) > 0) return Number(sq)
+  }
+  const nums = seasonNumListOf(w)
+  if (nums.length) return nums[0]
+  return 1
+}
 const workEpisodeCount = (w: any, seasons?: any[]): number => {
-  const wanted = new Set((seasons || []).map((x) => Number(x)).filter((x) => Number.isFinite(x)))
+  const wanted = new Set((seasons || []).map((x) => Number(x)).filter((x) => Number.isFinite(x) && x > 0))
+  if (!wanted.size) {
+    const explicit = Number(w && w.season_number)
+    if (Number.isFinite(explicit) && explicit > 0) wanted.add(explicit)
+    else {
+      const list0 = Array.isArray(w && w.seasons) ? w.seasons : []
+      if (list0.length) {
+        const sn0 = Number(list0[0] && list0[0].season)
+        if (Number.isFinite(sn0) && sn0 > 0) wanted.add(sn0)
+      }
+    }
+  }
   const counts = w && w.season_episode_counts && typeof w.season_episode_counts === 'object'
     ? w.season_episode_counts : null
+  const list = Array.isArray(w && w.seasons) ? w.seasons : []
+  if (wanted.size) {
+    if (counts) {
+      let sum = 0
+      for (const [k, v] of Object.entries(counts)) {
+        if (!wanted.has(Number(k))) continue
+        sum += Number(v) || 0
+      }
+      if (sum > 0) return sum
+    }
+    let sum = 0
+    for (const sp of list) {
+      const sn = Number(sp && sp.season)
+      if (!wanted.has(sn)) continue
+      const eps = (sp && (sp.episodes || sp.eps)) || []
+      sum += Array.isArray(eps) ? eps.length : 0
+    }
+    return sum
+  }
   if (counts) {
     let sum = 0
-    for (const [k, v] of Object.entries(counts)) {
-      if (wanted.size && !wanted.has(Number(k))) continue
-      sum += Number(v) || 0
-    }
+    for (const [, v] of Object.entries(counts)) sum += Number(v) || 0
     if (sum > 0) return sum
   }
-  const list = Array.isArray(w && w.seasons) ? w.seasons : []
   let sum = 0
   for (const sp of list) {
-    const sn = Number(sp && sp.season)
-    if (wanted.size && !wanted.has(sn)) continue
     const eps = (sp && (sp.episodes || sp.eps)) || []
     sum += Array.isArray(eps) ? eps.length : 0
   }
@@ -686,6 +726,7 @@ export default function App() {
   const [sortBy, setSortBy] = useState<string>(() => localStorage.getItem('anifin_home_sort') || 'updated')
   const [followTimeline, setFollowTimeline] = useState<Any>(null)
   const [detailSeason, setDetailSeason] = useState<number | null>(null)
+  const detailReq = useRef(0)
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
@@ -881,6 +922,28 @@ export default function App() {
   const bfJob = bfStatus && bfStatus.job ? bfStatus.job : null
   const bfRunning = !!(bfStatus && (bfStatus.running || (bfJob && (bfJob.status === 'running' || bfJob.status === 'queued'))))
   const bfLast = !!(bfJob && (bfJob.ended || 0) > 0)
+  const bfItemLabel = (it: Any) => {
+    if (!it) return ''
+    const disp = String(it.display_title || '').trim()
+    if (disp) return disp
+    const title = String(it.title || it.work_title || it.work_id || '').trim()
+    const label = String(it.season_label || '').trim()
+    const sn = Number(it.season || 0)
+    if (label && title && !title.includes(label)) return title + ' ' + label
+    if (title) {
+      if (sn > 0 && !label && !/第\s*[0-9一二三四五六七八九十]+\s*季/.test(title)) return title + ' 第' + sn + '季'
+      return title
+    }
+    return label || (sn > 0 ? ('第' + sn + '季') : '')
+  }
+  const bfCurrentLabel = bfJob
+    ? (bfRunning
+      ? (bfJob.current_display || bfJob.current || bfItemLabel({
+          title: bfJob.current_title, season: bfJob.current_season,
+          season_label: bfJob.current_season_label, work_id: bfJob.current_work_id,
+        }))
+      : (bfItemLabel(bfJob.last_item) || ((bfJob.items || [])[0] ? bfItemLabel((bfJob.items || [])[0]) : '')))
+    : ''
   useEffect(() => {
     if (!bfRunning) return
     const t = setInterval(() => { loadBackfill() }, 1500)
@@ -1110,23 +1173,30 @@ export default function App() {
     try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
   }
   const openDetail = async (id: string, season?: number | null) => {
+    const reqId = ++detailReq.current
     setPage('detail'); setCur(null); loadBackfill()
-    api('/api/downloads').then((d: Any) => { if (d && d.ok) setDl(d) }).catch(() => {})
+    api('/api/downloads').then((d: Any) => { if (d && d.ok && reqId === detailReq.current) setDl(d) }).catch(() => {})
     setDetailSeason(season == null ? null : Number(season))
     const d = await api('/api/work?id=' + encodeURIComponent(id))
+    if (reqId !== detailReq.current) return
     if (d && d.ok) {
-      setCur(d.work)
-      if (season == null) {
-        const nums = ((d.work && d.work.seasons) || [])
-          .map((x: Any) => Number(x && x.season))
-          .filter((n: number) => Number.isFinite(n) && n > 0)
-          .sort((a: number, b: number) => a - b)
-        setDetailSeason(nums.length ? nums[0] : 1)
+      const w = d.work
+      setCur(w)
+      const nums = seasonNumListOf(w)
+      const want = season == null ? null : Number(season)
+      if (want != null && Number.isFinite(want) && want > 0 && (!nums.length || nums.includes(want))) {
+        setDetailSeason(want)
+      } else if (nums.length) {
+        setDetailSeason(nums[0])
+      } else {
+        const explicit = Number(w && w.season_number)
+        setDetailSeason(Number.isFinite(explicit) && explicit > 0 ? explicit : 1)
       }
     }
     setSkip({})
     if (!follow.some(f => String(f.id) === String(id))) return
     const sk = await api('/api/skip?id=' + encodeURIComponent(id))
+    if (reqId !== detailReq.current) return
     if (sk && sk.ok) { const m: Any = {}; (sk.episodes || []).forEach((x: Any) => { m[x.season + '-' + x.ep] = x.segments || [] }); setSkip(m) } else setSkip({})
   }
   const seriesSiblingsOf = (w: Any): Any[] => {
@@ -1171,7 +1241,7 @@ export default function App() {
       return
     }
     if (chGroup && chSel[0]) {
-      try { await post('/api/follow/source_pref', { id: chTarget.id, season: 1, source: chSel[0], group: chGroup }) } catch (e) {}
+      try { await post('/api/follow/source_pref', { id: chTarget.id, season: currentSeasonOf(chTarget, quarter), source: chSel[0], group: chGroup }) } catch (e) {}
     }
     setChOpen(false)
     await loadFollow()
@@ -1337,24 +1407,6 @@ export default function App() {
     }
     return idx
   }, [works])
-  const curFailedDownloads = useMemo(() => {
-    const wid = String((cur && cur.id) || '')
-    if (!wid) return []
-    const seen = new Set<string>()
-    const out: Any[] = []
-    const src = [...((dl && dl.tasks) || []), ...((dl && dl.history) || [])]
-    for (const h of src) {
-      if (!h || String(h.work || '') !== wid) continue
-      if (!(h.status === 'failed' || h.error)) continue
-      const ep = Number(h.ep || 0)
-      if (!ep) continue
-      const k = String(Number(h.season || 1)) + ':' + String(ep)
-      if (seen.has(k)) continue
-      seen.add(k)
-      out.push(h)
-    }
-    return out
-  }, [cur, dl])
   const historyGroups = useMemo(() => {
     const map = new Map<string, Any>()
     const workById = new Map<string, Any>()
@@ -1391,23 +1443,29 @@ export default function App() {
     for (const h of dlRows) {
       const wid = String(h.work || '')
       const w = wid ? workById.get(wid) : null
-      const msn = Number(h.season || (w && w.library === '电影' ? 0 : 1)) || 1
-      const isoMovie = (w && w.library === '电影') || Number(h.season || 0) === 0
+      const libName = String((w && w.library) || h.library || '')
+      const seasonHint = (h.season != null && h.season !== '') ? Number(h.season) : Number(h.season_number || 0)
+      const isoMovie = libName === '电影' || Number(h.season || 0) === 0
+      const msn = Number(seasonHint || (isoMovie ? 0 : 1)) || 1
       const raw = String(h.work_name || h.title || h.name || '未知作品')
-      const baseTitle0 = (w && w.title) || h.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
+      const baseTitle0 = (w && w.title) || h.work_name || h.series_title || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
       const baseTitle = String(baseTitle0).replace(/\s*第\s*[0-9一二三四五六七八九十]+\s*季\s*$/, '').trim()
-      const explicitSn = Number(w && w.season_number) || 0
-      const explicitLabel = String((w && w.season_label) || '').trim()
+      const explicitSn = Number((w && w.season_number) || h.season_number) || 0
+      const explicitLabel = String((w && w.season_label) || h.season_label || '').trim()
       const flatTitle = String(baseTitle0 || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim()
       const hasSeasonMarker = /第\s*[0-9一二三四五六七八九十]+\s*[季期]|Season\s*\d+|(?:^|[\s._-])S\d+/i.test(flatTitle)
-      let title = isoMovie ? baseTitle : (baseTitle + ' 第' + cnSeasonNum(msn) + '季')
-      if (!isoMovie && w && explicitSn > 0 && (w.series_id || explicitLabel)) {
+      const effectiveSn = isoMovie ? 0 : (explicitSn > 0 ? explicitSn : msn)
+      let title = isoMovie ? baseTitle : (baseTitle + ' 第' + cnSeasonNum(effectiveSn) + '季')
+      const hasExplicitSeries = !!(w && (w.series_id || explicitLabel)) || !!(h.series_id || explicitLabel)
+      if (!isoMovie && explicitSn > 0 && hasExplicitSeries) {
         if (explicitLabel && !hasSeasonMarker && !flatTitle.includes(explicitLabel)) title = flatTitle + ' ' + explicitLabel
         else if (hasSeasonMarker || explicitSn <= 1) title = flatTitle
         else title = flatTitle + ' ' + seasonBadgeText(explicitSn)
       }
-      const key = (wid || title) + ':S' + (isoMovie ? 0 : msn)
-      if (!map.has(key)) map.set(key, { key, title, items: [] as Any[], latest: 0, latestItem: null as Any })
+      const sid = String((w && w.series_id) || h.series_id || '').trim()
+      const ownerKey = sid && !isoMovie ? ('series:' + sid) : (wid ? ('work:' + wid) : ('title:' + normSearch(title)))
+      const key = String(h.group_key || (ownerKey + ':S' + effectiveSn))
+      if (!map.has(key)) map.set(key, { key, ownerKey, title, items: [] as Any[], latest: 0, latestItem: null as Any })
       const g = map.get(key)
       g.items.push(h)
       const at = Number(h.at || 0)
@@ -1517,9 +1575,15 @@ export default function App() {
     return displayTitle((sm && sm.title) || (w && w.title) || '')
   }
   const curSeasonList: Any[] = (cur && Array.isArray(cur.seasons)) ? cur.seasons : []
-  const detailSn = detailSeason != null ? Number(detailSeason)
-    : (curSeasonList.length ? Number(curSeasonList[0].season || 1) : null)
-  const detailSeasonObj = curSeasonList.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonList[0] || null
+  const curSeasonSorted: Any[] = [...curSeasonList].sort((a: Any, b: Any) => (Number(a.season) || 0) - (Number(b.season) || 0))
+  const curSeasonNumsSorted = curSeasonSorted.map((s: Any) => Number(s.season)).filter((n: number) => Number.isFinite(n) && n > 0)
+  const wantedDetailSn = detailSeason != null ? Number(detailSeason) : null
+  const detailSn = curSeasonNumsSorted.length
+    ? (wantedDetailSn != null && curSeasonNumsSorted.includes(wantedDetailSn) ? wantedDetailSn : curSeasonNumsSorted[0])
+    : (wantedDetailSn != null && Number.isFinite(wantedDetailSn) && wantedDetailSn > 0
+      ? wantedDetailSn
+      : (Number(cur && cur.season_number) > 0 ? Number(cur.season_number) : 1))
+  const detailSeasonObj = curSeasonSorted.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonSorted[0] || null
   const detailMeta = seasonMetaOf(cur, detailSn)
   const detailTitle = seasonDisplayTitle(cur, (detailMeta && detailMeta.title) || (cur && cur.title) || '')
   const curSeasonNums = new Set(curSeasonList.length > 1 ? curSeasonList.map((s: Any) => Number(s.season) || 1) : [])
@@ -1531,7 +1595,7 @@ export default function App() {
     : []
   const canSwitchDetailSeason = !!(cur && (curSeasonList.length > 1 || detailSeriesSiblings.length > 0))
   const detailSeasonOptions: Any[] = cur ? [
-    ...curSeasonList.map((s: Any) => ({
+    ...curSeasonSorted.map((s: Any) => ({
       value: 'c:' + cur.id + ':' + s.season,
       label: seasonDisplayTitle(cur, (seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季')),
     })),
@@ -1667,11 +1731,6 @@ export default function App() {
             )}
             {page === 'detail' && cur && (
               <>
-                {curFailedDownloads.length > 0 && (
-                  <button type="button"
-                    className="gbtn h-11 shrink-0 rounded-full px-3 text-[12px] font-semibold text-red-500"
-                    onClick={() => retryDownloads(curFailedDownloads)}>重试失败项（{curFailedDownloads.length}）</button>
-                )}
               <div className="relative">
                 <button type="button" aria-expanded={detailMenuOpen}
                   className="gbtn h-11 shrink-0 rounded-full px-4 text-[13px] font-semibold"
@@ -1693,7 +1752,6 @@ export default function App() {
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(async () => { showBanner('正在核对本季视频文件…'); const r = await post('/api/work/complete_season', { id: cur.id, season: dsn0 }); showBanner(r.ok ? ('已检查本季：现有 ' + (r.exist || 0) + ' 集，已排队下载 ' + (r.queued || 0) + ' 集' + (r.errors && r.errors.length ? ('；部分失败：' + r.errors.join(', ')) : '')) : ('补全本季视频失败：' + (r.error || ''))); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} })}>补全本季视频</button>}
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
-                          {curFailedDownloads.length > 0 && <button className={itemCls} onClick={act(() => retryDownloads(curFailedDownloads))}>重试失败项（{curFailedDownloads.length}）</button>}
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品详情' }, communityMode: 'issue' }))}>纠错</button>
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品资料' }, communityMode: 'pr' }))}>贡献元数据</button>
                           <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
@@ -1702,7 +1760,7 @@ export default function App() {
                           <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(startBackfill)}>{bfRunning ? '补全中…' : '补全历史季度元数据'}</button>
                           {bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成的元数据</button>}
                           {bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
-                          {bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}</div>}
+                          {bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}{bfCurrentLabel ? (' · ' + bfCurrentLabel) : ''}</div>}
                           {cur.library !== '电影' && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有季度的视频</button>}
                         </>
                       })()}
@@ -2289,13 +2347,28 @@ export default function App() {
               {bfStatus && bfJob && (
                 <div className="mt-2 rounded-xl border border-current/10 p-2 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate font-medium">补全历史季度元数据 · {bfRunning ? (bfJob.current || '运行中') : (bfJob.error ? '失败' : '完成')}</span>
+                    <span className="min-w-0 truncate font-medium">补全历史季度元数据 · {bfRunning ? (bfCurrentLabel || bfJob.current || '运行中') : (bfJob.error ? '失败' : (bfJob.total ? (bfCurrentLabel || '完成') : '无可补全历史季度'))}</span>
                     <span className="shrink-0 tabular-nums">{bfJob.filled || 0}/{bfJob.total || 0} 季</span>
                   </div>
+                  {bfRunning ? (
+                    <div className="mt-1 truncate text-[color:var(--text-3)]">{'正在处理：' + (bfCurrentLabel || bfJob.current || '…')}</div>
+                  ) : (bfJob.total ? (
+                    <div className="mt-1 truncate text-[color:var(--text-3)]">{'最近：' + (bfCurrentLabel || '—')}</div>
+                  ) : (
+                    <div className="mt-1 text-[color:var(--text-3)]">无可补全历史季度</div>
+                  ))}
                   <div className="mt-1 h-2 overflow-hidden rounded-full bg-white/10">
                     <div className={'h-full rounded-full bg-[var(--accent)] transition-all ' + (bfRunning && !bfJob.total ? 'animate-pulse' : '')}
                       style={{ width: bfJob.total ? Math.min(100, Math.round(((bfJob.done || 0) / bfJob.total) * 100)) + '%' : (bfRunning ? '35%' : '0%') }} />
                   </div>
+                  {!bfRunning && (bfJob.items || []).length > 0 && (
+                    <div className="mt-1 space-y-0.5 text-[color:var(--text-3)]">
+                      {(bfJob.items || []).slice(0, 5).map((it: Any, i: number) => (
+                        <div key={i} className="truncate">{bfItemLabel(it)} · {it.status || 'pending'}{it.note ? (' · ' + it.note) : ''}</div>
+                      ))}
+                      {(bfJob.items || []).length > 5 ? <div>{'还有 ' + ((bfJob.items || []).length - 5) + ' 项…'}</div> : null}
+                    </div>
+                  )}
                   {bfJob.error ? <div className="mt-1 text-red-500">{bfJob.error}</div> : null}
                 </div>
               )}
@@ -2344,7 +2417,7 @@ export default function App() {
               ))}
               <div className="mb-2 flex items-baseline justify-between gap-2">
                 <div className="text-sm font-semibold">下载历史</div>
-                <div className="text-[11px] text-[color:var(--text-3)]">按番剧分组 · {new Set(historyGroups.map((g: Any) => String(g.key).split(':')[0])).size} 部 / {historyGroups.reduce((n: number, g: Any) => n + (g.items || []).length, 0)} 条</div>
+                <div className="text-[11px] text-[color:var(--text-3)]">按作品/系列分组 · {new Set(historyGroups.map((g: Any) => String(g.ownerKey || g.key))).size} 部 / {historyGroups.reduce((n: number, g: Any) => n + (g.items || []).length, 0)} 条</div>
               </div>
               {historyGroups.map((g: Any) => {
                 const open = !!histOpen[g.key]
@@ -3119,6 +3192,7 @@ function Settings(p: Any) {
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
     meta_priority: (cfg.meta_sync || {}).priority || 'local',
     meta_mirror: (cfg.meta_sync || {}).mirror || 'github',
+    meta_mirror_url: (cfg.meta_sync || {}).mirror_url || '',
     meta_token: '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: cfg.filter?.filter_kids ?? true,
@@ -3255,6 +3329,7 @@ function Settings(p: Any) {
         interval_minutes: Number(f.meta_interval) || 360,
         priority: f.meta_priority,
         mirror: f.meta_mirror || 'github',
+        mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '').trim() : '',
         ...(f.meta_token ? { token: f.meta_token } : {}),
       },
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
@@ -3649,13 +3724,19 @@ function Settings(p: Any) {
                     <option value="ghfast">ghfast.top 加速站</option>
                     <option value="kkgithub">kkgithub 镜像</option>
                     <option value="ghproxynet">ghproxy.net 加速站</option>
+                    <option value="custom">自定义镜像地址</option>
                   </select>
                 </Field>
+                {f.meta_mirror === 'custom' && (
+                  <Field label="自定义镜像地址（前缀，或含 {url} 的模板）">
+                    <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://mirror.example.com/" clearable={false} />
+                  </Field>
+                )}
                 <Field label="Git Token（私有仓库可选）">
                   <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
                 </Field>
               </div>
-              <p className="mt-2 text-xs leading-5 opacity-75">默认使用官方仓库 zccrs/anifin-meta；可改成自己的 fork 或镜像地址。只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。</p>
+              <p className="mt-2 text-xs leading-5 opacity-75">默认使用官方仓库 zccrs/anifin-meta；可改成自己的 fork 或镜像地址。只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。<br />如当前网络无法访问 GitHub，请到「默认主站」里切换为国内加速站或自定义镜像，失败时也会自动回退内置国内镜像。</p>
             </>
           )}
           <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">

@@ -1,0 +1,484 @@
+"""追番路由行为：加入/取消、source_pref 真实季号、season_download、history、timeline。"""
+import json
+import re
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+
+def split_work(eps=3):
+    return {
+        "id": "w2",
+        "title": "无职转生 第二季",
+        "path": "动漫/2023年-夏季番/无职转生 第二季 (2023)",
+        "year": "2023",
+        "library": "动漫",
+        "tmdb": "94664",
+        "series_id": "tmdb:94664",
+        "series_title": "无职转生",
+        "season_number": 2,
+        "season_label": "第二季",
+        "seasons": [{"season": 1, "episodes": [
+            {"ep": i, "aired": f"2023-07-{i + 2:02d}"} for i in range(1, eps + 1)]}],
+    }
+
+
+def multi_work():
+    return {
+        "id": "wm",
+        "title": "冰之城墙",
+        "path": "动漫/2024年-冬季番/冰之城墙 (2024)",
+        "library": "动漫",
+        "seasons": [
+            {"season": 1, "episodes": [{"ep": 1, "aired": "2024-01-06"}]},
+            {"season": 2, "episodes": [{"ep": 1, "aired": "2024-04-06"}]},
+        ],
+    }
+
+
+class _InlineThread:
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None, **kw):
+        self._target = target
+        self._args = args
+        self._kwargs = kwargs or {}
+
+    def start(self):
+        if self._target:
+            self._target(*self._args, **self._kwargs)
+
+    def join(self):
+        pass
+
+
+class FollowApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import main as A
+        cls.A = A
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.patch_cfg = patch.object(A.C, "CFG_PATH", cls.tmp.name + "/config.json")
+        cls.patch_cfg.start()
+        cls.ready = A._LAYOUT_READY.is_set()
+        A._LAYOUT_READY.set()
+        cls.server = A.ThreadingHTTPServer(("127.0.0.1", 0), A.H)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = "http://127.0.0.1:%d" % cls.server.server_port
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+        cls.patch_cfg.stop()
+        if not cls.ready:
+            cls.A._LAYOUT_READY.clear()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        Path(self.A.C.CFG_PATH).unlink(missing_ok=True)
+        self.A.C.load()
+
+    def call(self, path, body=None, method=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data, method=method,
+            headers={"Content-Type": "application/json"} if data else {})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.load(r)
+
+    def get(self, path):
+        return self.call(path)
+
+    def post(self, path, body):
+        return self.call(path, body)
+
+    def threads_inline(self):
+        return patch.object(self.A.threading, "Thread", _InlineThread)
+
+    def test_follow_get_and_post_upsert(self):
+        r = self.get("/api/follow")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["follow"], [])
+        self.post("/api/follow", {"id": "w1", "name": "A"})
+        self.post("/api/follow", {"id": "w1", "name": "重复"})
+        self.post("/api/follow", {"item": {"id": "w2", "name": "B"}})
+        r = self.get("/api/follow")
+        self.assertEqual([(x["id"], x["name"]) for x in r["follow"]], [("w1", "A"), ("w2", "B")])
+
+    def test_follow_start_new_split_work_uses_structural_season_and_baseline(self):
+        A = self.A
+        work = split_work()
+        A.C.patch({"engine": {"follow_history_threshold": 20}})
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}) as start, \
+             patch.object(A.engine, "follow_baseline_ep", return_value=7) as fbl, \
+             patch.object(A, "_default_follow_source_group", return_value="GroupA") as dfs, \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             self.threads_inline():
+            r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
+                                                "channels": ["mikan", "bilibili"]})
+        self.assertTrue(r["ok"])
+        rec = r["follow"][0]
+        self.assertEqual(rec["id"], "w2")
+        self.assertEqual(rec["seasons"], [1])
+        self.assertEqual(rec["baseline_ep"], 7)
+        self.assertEqual(rec["channels"], ["mikan", "bilibili"])
+        self.assertEqual(rec["source_groups"], {"1": "GroupA", "2": "GroupA"})
+        self.assertEqual(rec["source_group"], "GroupA")
+        fbl.assert_called_once_with(work, threshold=20)
+        self.assertEqual(dfs.call_args.args[2], 1)
+        saved = A.C.load()
+        self.assertEqual(saved["source_prefs"]["w2"]["1"], {"source": "", "group": "GroupA"})
+        self.assertEqual(saved["source_prefs"]["w2"]["2"], {"source": "", "group": "GroupA"})
+        self.assertEqual(start.call_args.args[1], "w2")
+
+    def test_follow_start_existing_migrated_record_normalizes_season_and_keeps_pref(self):
+        A = self.A
+        work = split_work()
+        A.C.patch({"follow": [{"id": "w2", "name": "无职转生 第二季", "channels": ["mikan"],
+                               "seasons": [2], "baseline_ep": 12,
+                               "source_groups": {"2": "GroupB"}, "season_baselines": {"2": 20}}]})
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+             patch.object(A, "_default_follow_source_group") as dfs, \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             self.threads_inline():
+            r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
+                                                "channels": ["bilibili"]})
+        self.assertTrue(r["ok"])
+        rec = r["follow"][0]
+        self.assertEqual(rec["seasons"], [1])
+        self.assertEqual(rec["channels"], ["mikan", "bilibili"])
+        self.assertEqual(rec["baseline_ep"], 12)
+        self.assertEqual(rec["source_groups"], {"2": "GroupB", "1": "GroupB"})
+        self.assertEqual(rec["source_group"], "GroupB")
+        dfs.assert_not_called()
+
+    def test_follow_start_include_history_resets_baselines_and_seeds_pending(self):
+        A = self.A
+        work = split_work()
+        A.C.patch({"follow": [{"id": "w2", "name": "无职转生 第二季", "channels": ["mikan"],
+                               "seasons": [2], "baseline_ep": 12,
+                               "season_baselines": {"2": 20}}]})
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+             patch.object(A, "_default_follow_source_group", return_value="GroupA"), \
+             patch.object(A, "_seed_pending_downloads", return_value=0) as seed, \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             self.threads_inline():
+            r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
+                                                "channels": ["mikan"], "include_history": True})
+        self.assertTrue(r["ok"])
+        rec = r["follow"][0]
+        self.assertEqual(rec["baseline_ep"], 0)
+        self.assertEqual(rec["seasons"], [1])
+        self.assertEqual(rec["season_baselines"], {"1": 0})
+        seed.assert_called_once()
+        self.assertEqual(seed.call_args.args[2:], ("w2", [1]))
+
+    def test_follow_start_retained_season_seven_work_uses_key_seven(self):
+        A = self.A
+        work = {
+            "id": "w7", "title": "全职法师", "year": "2026", "library": "动漫",
+            "path": "动漫/2026年-春季番/全职法师 (2026)", "tmdb": "70311",
+            "series_id": "tmdb:70311", "series_title": "全职法师",
+            "season_number": 7, "season_label": "第七季",
+            "seasons": [{"season": 7, "episodes": [{"ep": 1, "aired": "2026-05-13"}]}],
+        }
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+             patch.object(A.engine, "follow_baseline_ep", return_value=0), \
+             patch.object(A, "_default_follow_source_group", return_value="Group7") as dfs, \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             self.threads_inline():
+            r = self.post("/api/follow/start", {"id": "w7", "name": "全职法师",
+                                                "channels": ["mikan"]})
+        self.assertTrue(r["ok"])
+        rec = r["follow"][0]
+        self.assertEqual(rec["seasons"], [7])
+        self.assertEqual(rec["source_groups"], {"7": "Group7"})
+        self.assertEqual(rec["source_group"], "Group7")
+        self.assertEqual(dfs.call_args.args[2], 7)
+        self.assertEqual(A.C.load()["source_prefs"]["w7"], {"7": {"source": "", "group": "Group7"}})
+        with patch.object(A.library, "get", return_value=work):
+            r2 = self.post("/api/follow/source_pref", {"id": "w7", "season": 7,
+                                                       "source": "dmhy", "group": "Group7B"})
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["season"], 7)
+        rec2 = A.C.load()["follow"][0]
+        self.assertEqual(rec2["source_groups"], {"7": "Group7B"})
+        self.assertEqual(rec2["source_group"], "Group7B")
+
+    def test_follow_source_pref_real_season_updates_effective_key(self):
+        A = self.A
+        work = split_work()
+        A.C.patch({"follow": [{"id": "w2", "name": "无职转生 第二季", "channels": ["mikan"],
+                               "seasons": [1], "source_groups": {"1": "Old"},
+                               "source_group": "Old"}]})
+        with patch.object(A.library, "get", return_value=work):
+            r = self.post("/api/follow/source_pref", {"id": "w2", "season": 2,
+                                                      "source": "mikan", "group": "New"})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["season"], 1)
+        saved = A.C.load()
+        rec = saved["follow"][0]
+        self.assertEqual(rec["source_groups"], {"1": "New", "2": "New"})
+        self.assertEqual(rec["source_group"], "New")
+        self.assertEqual(rec["source_platforms"], {"1": "mikan", "2": "mikan"})
+        self.assertEqual(saved["source_prefs"]["w2"]["1"], {"source": "mikan", "group": "New"})
+        self.assertEqual(saved["source_prefs"]["w2"]["2"], {"source": "mikan", "group": "New"})
+
+    def test_follow_source_pref_migrated_record_and_multi_season(self):
+        A = self.A
+        work = split_work()
+        A.C.patch({"follow": [{"id": "w2", "name": "无职转生 第二季", "seasons": [2],
+                               "source_groups": {"2": "Old"}, "source_group": "Old"}]})
+        with patch.object(A.library, "get", return_value=work):
+            r = self.post("/api/follow/source_pref", {"id": "w2", "season": 2,
+                                                      "source": "dmhy", "group": "New"})
+        self.assertTrue(r["ok"])
+        rec = A.C.load()["follow"][0]
+        self.assertEqual(rec["source_groups"], {"2": "New", "1": "New"})
+        self.assertEqual(rec["source_group"], "New")
+
+        A.C.patch({"follow": [{"id": "wm", "name": "冰之城墙", "seasons": [1, 2],
+                               "source_groups": {"1": "A"}}]})
+        with patch.object(A.library, "get", return_value=multi_work()):
+            r2 = self.post("/api/follow/source_pref", {"id": "wm", "season": 2,
+                                                       "source": "mikan", "group": "B"})
+        self.assertTrue(r2["ok"])
+        rec2 = A.C.load()["follow"][0]
+        self.assertEqual(rec2["source_groups"], {"1": "A", "2": "B"})
+        self.assertNotIn("source_group", rec2)
+        self.assertEqual(A.C.load()["source_prefs"]["wm"]["2"], {"source": "mikan", "group": "B"})
+
+        r3 = self.post("/api/follow/source_pref", {"id": "w2", "season": 2, "group": ""})
+        self.assertFalse(r3["ok"])
+        self.assertIn("字幕组", r3["error"])
+
+    def test_follow_source_pref_pending_then_applied_on_start(self):
+        A = self.A
+        work = split_work()
+        with patch.object(A.library, "get", return_value=work):
+            r = self.post("/api/follow/source_pref", {"id": "w2", "season": 2,
+                                                      "source": "dmhy", "group": "PendingGroup"})
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["pending_follow"])
+        self.assertEqual(A.C.load()["source_prefs"]["w2"]["1"],
+                         {"source": "dmhy", "group": "PendingGroup"})
+        self.assertEqual(A.C.load()["source_prefs"]["w2"]["2"],
+                         {"source": "dmhy", "group": "PendingGroup"})
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+             patch.object(A.engine, "follow_baseline_ep", return_value=0), \
+             patch.object(A, "_default_follow_source_group") as dfs, \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             self.threads_inline():
+            r2 = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
+                                                 "channels": ["mikan"]})
+        self.assertTrue(r2["ok"])
+        dfs.assert_not_called()
+        rec = r2["follow"][0]
+        self.assertEqual(rec["source_groups"], {"1": "PendingGroup", "2": "PendingGroup"})
+        self.assertEqual(rec["source_group"], "PendingGroup")
+        self.assertEqual(A.C.load()["source_prefs"]["w2"]["1"],
+                         {"source": "dmhy", "group": "PendingGroup"})
+
+    def test_follow_remove_cancels_transfer_and_handles_jf_error(self):
+        A = self.A
+        A.C.patch({"follow": [{"id": "w1", "name": "A"}, {"id": "w2", "name": "B"}]})
+        with patch.object(A.follow_ops, "cancel_favorite_transfer") as cancel, \
+             patch.object(A.follow_ops, "unfavorite_from_jellyfin",
+                          return_value={"ok": True, "removed": 3}) as unfav, \
+             patch.object(A.follow_ops, "refresh_user_library", return_value=True), \
+             self.threads_inline():
+            r = self.post("/api/follow/remove", {"id": "w2"})
+        self.assertTrue(r["ok"])
+        self.assertEqual([x["id"] for x in r["follow"]], ["w1"])
+        self.assertEqual(r["unfavorited"], 3)
+        self.assertEqual(r["unfavorite_error"], "")
+        cancel.assert_called_once_with("w2")
+        self.assertEqual(unfav.call_args.args[0], "w2")
+
+        with patch.object(A.follow_ops, "cancel_favorite_transfer"), \
+             patch.object(A.follow_ops, "unfavorite_from_jellyfin", side_effect=RuntimeError("boom")), \
+             patch.object(A.follow_ops, "refresh_user_library", return_value=True), \
+             self.threads_inline():
+            r2 = self.post("/api/follow/remove", {"id": "w1"})
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["follow"], [])
+        self.assertEqual(r2["unfavorited"], 0)
+        self.assertIn("boom", r2["unfavorite_error"])
+
+    def test_follow_history_clears_baseline_and_season_baselines(self):
+        A = self.A
+        work = split_work()
+        A.C.patch({"follow": [{"id": "w2", "name": "无职转生 第二季", "seasons": [2],
+                               "baseline_ep": 12, "season_baselines": {"2": 20},
+                               "last_check": 99}]})
+        with patch.object(A.library, "get", return_value=work):
+            r = self.post("/api/follow/history", {"id": "w2"})
+        self.assertTrue(r["ok"])
+        rec = r["follow"][0]
+        self.assertEqual(rec["baseline_ep"], 0)
+        self.assertEqual(rec["last_check"], 0)
+        self.assertEqual(rec["season_baselines"], {"2": 0, "1": 0})
+        self.assertEqual(A.library.follow_season_value(rec["season_baselines"], work, 1), 0)
+
+        r2 = self.post("/api/follow/history", {"id": "missing"})
+        self.assertFalse(r2["ok"])
+        self.assertIn("请先开始追番", r2["error"])
+
+    def test_follow_update_and_channel_add(self):
+        A = self.A
+        A.C.patch({"follow": [{"id": "w2", "name": "无职转生 第二季", "channels": ["mikan"]}]})
+        r = self.post("/api/follow/update", {"id": "w2", "interval_minutes": 30,
+                                             "channels": ["bilibili"]})
+        self.assertTrue(r["ok"])
+        rec = r["follow"][0]
+        self.assertEqual(rec["interval_minutes"], 30)
+        self.assertEqual(rec["channels"], ["bilibili"])
+        r = self.post("/api/follow/update", {"id": "w2", "interval_minutes": 0})
+        self.assertTrue(r["ok"])
+        self.assertNotIn("interval_minutes", r["follow"][0])
+        self.assertFalse(self.post("/api/follow/update", {"id": "missing"})["ok"])
+
+        r = self.post("/api/follow/channel/add", {"id": "w2", "channel": "mikan"})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["follow"][0]["channels"], ["bilibili", "mikan"])
+        r = self.post("/api/follow/channel/add", {"id": "w2", "channel": "mikan"})
+        self.assertEqual(r["follow"][0]["channels"], ["bilibili", "mikan"])
+        self.assertFalse(self.post("/api/follow/channel/add", {"id": "w2", "channel": ""})["ok"])
+        self.assertFalse(self.post("/api/follow/channel/add", {"id": "missing", "channel": "x"})["ok"])
+
+    def test_follow_season_download_real_season_runs_structural_and_zeroes_baseline(self):
+        A = self.A
+        work = split_work()
+        A.C.patch({"follow": [{"id": "w2", "name": "无职转生 第二季", "channels": ["mikan"],
+                               "seasons": [2], "season_baselines": {"2": 20}}]})
+        calls = []
+
+        class FakeVM:
+            def __init__(self, cfg):
+                pass
+
+            def run_engine(self, **kw):
+                calls.append(kw)
+
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.video_manager, "VideoManager", FakeVM), \
+             patch.object(A, "_seed_pending_downloads", return_value=0) as seed, \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             self.threads_inline():
+            r = self.post("/api/follow/season_download", {"id": "w2", "season": 2})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["season"], 1)
+        saved = A.C.load()
+        rec = saved["follow"][0]
+        self.assertEqual(rec["seasons"], [1])
+        self.assertEqual(rec["season_baselines"], {"2": 0, "1": 0})
+        self.assertEqual(seed.call_args.args[2:], ("w2", [1]))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["only_work"], "w2")
+        self.assertEqual(calls[0]["only_season"], 1)
+        self.assertTrue(calls[0]["force"])
+
+    def test_follow_season_download_creates_follow_with_structural_season(self):
+        A = self.A
+        work = split_work()
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+             patch.object(A.follow_ops, "ensure_follow_source", return_value="GroupA") as efs, \
+             patch.object(A.video_manager, "VideoManager") as vm, \
+             patch.object(A, "_seed_pending_downloads", return_value=0) as seed, \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             self.threads_inline():
+            vm.return_value.run_engine = lambda **kw: None
+            r = self.post("/api/follow/season_download", {"id": "w2", "season": 2})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["season"], 1)
+        rec = A.C.load()["follow"][0]
+        self.assertEqual(rec["seasons"], [1])
+        self.assertEqual(efs.call_args.kwargs["season"], 1)
+        self.assertEqual(seed.call_args.args[2:], ("w2", [1]))
+
+    def test_follow_season_download_invalid_params(self):
+        A = self.A
+        self.assertFalse(self.post("/api/follow/season_download", {"id": "", "season": 1})["ok"])
+        self.assertFalse(self.post("/api/follow/season_download", {"id": "w2", "season": 0})["ok"])
+        with patch.object(A.library, "get", return_value=None), \
+             patch.object(A.library, "catalog_entry", return_value=None):
+            r = self.post("/api/follow/season_download", {"id": "missing", "season": 1})
+        self.assertFalse(r["ok"])
+        self.assertIn("找不到作品", r["error"])
+
+    def test_follow_timeline_split_work_fields_quarters_and_weekday_tiebreak(self):
+        A = self.A
+        work = {
+            "id": "w2", "title": "无职转生 第二季",
+            "path": "动漫/2023年-夏季番/无职转生 第二季 (2023)", "year": "2023",
+            "library": "动漫", "series_id": "tmdb:94664", "season_number": 2,
+            "season_label": "第二季",
+            "seasons": [{"season": 1, "episodes": [
+                {"ep": 1, "aired": "2023-07-03"},   # 周一
+                {"ep": 2, "aired": "2023-07-05"},   # 周三（与周一各 1 集 → 取更早的周一）
+                {"ep": 3, "aired": "2023-10-02"},   # 下一季度
+                {"ep": 4, "aired": ""},
+            ]}],
+        }
+        added = int(time.mktime((2023, 7, 1, 12, 0, 0, 0, 0, -1)))
+        A.C.patch({"follow": [{"id": "w2", "name": "无职转生 第二季",
+                               "channels": ["mikan"], "added": added}]})
+        with patch.object(A.library, "get", return_value=work):
+            r = self.get("/api/follow/timeline")
+        self.assertTrue(r["ok"])
+        self.assertRegex(r["current_quarter"], r"^\d{4}年-(冬季番|春季番|夏季番|秋季番)$")
+        self.assertEqual(len(r["entries"]), 1)
+        e = r["entries"][0]
+        self.assertEqual(e["id"], "w2")
+        self.assertEqual(e["added_quarter"], "2023年-夏季番")
+        self.assertEqual(e["work"]["series_id"], "tmdb:94664")
+        self.assertEqual(e["work"]["season_number"], 2)
+        self.assertEqual(e["work"]["season_label"], "第二季")
+        self.assertEqual(e["work"]["episodes"], 4)
+        self.assertEqual(e["work"]["season_episode_counts"], {"1": 4})
+        qs = {q["quarter"]: q for q in e["quarters"]}
+        self.assertEqual(set(qs), {"2023年-夏季番", "2023年-秋季番"})
+        summer = qs["2023年-夏季番"]
+        self.assertEqual(summer["weekday"], 0)
+        self.assertEqual(summer["air_start"], "2023-07-03")
+        self.assertEqual(summer["air_end"], "2023-07-05")
+        self.assertEqual(summer["seasons"], [1])
+        autumn = qs["2023年-秋季番"]
+        self.assertEqual(autumn["weekday"], 0)
+        self.assertEqual(autumn["air_start"], "2023-10-02")
+        self.assertEqual(autumn["air_end"], "2023-10-02")
+
+    def test_follow_timeline_missing_work_and_empty_id(self):
+        A = self.A
+        A.C.patch({"follow": [{"id": "", "name": "无 id"},
+                              {"id": "ghost", "name": "找不到的作品", "added": 0}]})
+        with patch.object(A.library, "get", return_value=None), \
+             patch.object(A.library, "catalog_entry", return_value=None):
+            r = self.get("/api/follow/timeline")
+        self.assertTrue(r["ok"])
+        self.assertEqual(len(r["entries"]), 1)
+        e = r["entries"][0]
+        self.assertEqual(e["id"], "ghost")
+        self.assertEqual(e["name"], "找不到的作品")
+        self.assertEqual(e["quarters"], [])
+        self.assertEqual(e["added_quarter"], "")
+        self.assertEqual(e["work"]["episodes"], 0)
+        self.assertEqual(e["work"]["season_episode_counts"], {})
+
+
+if __name__ == "__main__":
+    unittest.main()

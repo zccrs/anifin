@@ -355,3 +355,202 @@ test('settings input keeps focus and value across status polling', async ({ page
   await expect(input).toBeFocused()
   await expect(input).toHaveValue('240')
 })
+
+const multiWork = {
+  ...work, episodes: 5, season_number: 2, season_label: '第二季',
+  seasons: [
+    { season: 2, episodes: [{ ep: 1, name: '第二季第一集' }, { ep: 2, name: '第二季第二集' }, { ep: 3, name: '第二季第三集' }] },
+    { season: 1, episodes: [{ ep: 1, name: '第一季第一集' }, { ep: 2, name: '第一季第二集' }] },
+  ],
+  season_episode_counts: { '1': 2, '2': 3 },
+}
+
+test('follow card counts only the current season and sorts detail season options', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
+  await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: multiWork } }))
+  await page.route('**/api/follow', route => route.fulfill({ json: { ok: true, follow: [{ id: 'demo1', name: '测试作品', channels: ['mikan_cn'], work: multiWork }] } }))
+  await page.route('**/api/follow/timeline', route => route.fulfill({ json: { ok: true, current_quarter: '2024年-冬季番', entries: [
+    { id: 'demo1', name: '测试作品', added: 1, work: multiWork, quarters: [{ quarter: '2024年-冬季番', weekday: null, air_start: '', seasons: [2] }] },
+  ] } }))
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '追番', exact: true }).click()
+  await expect(page.getByText('3 集', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('5 集', { exact: true })).toHaveCount(0)
+  const quarterSection = page.locator('section', { hasText: '24年一月' })
+  await quarterSection.getByText('测试作品', { exact: true }).click()
+  const select = page.getByLabel('季度切换')
+  await expect(select).toHaveValue('c:demo1:2')
+  const values = await select.locator('option').evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value))
+  expect(values).toEqual(['c:demo1:1', 'c:demo1:2'])
+  await expect(page.getByRole('button', { name: /第二季第一集/ })).toBeVisible()
+})
+
+test('detail falls back to the first season when the requested season is missing', async ({ page }) => {
+  await mockApi(page)
+  let seasonDownload: any
+  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
+  await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: multiWork } }))
+  await page.route('**/api/follow', route => route.fulfill({ json: { ok: true, follow: [{ id: 'demo1', name: '测试作品', channels: ['mikan_cn'], work: multiWork }] } }))
+  await page.route('**/api/follow/timeline', route => route.fulfill({ json: { ok: true, current_quarter: '2024年-冬季番', entries: [
+    { id: 'demo1', name: '测试作品', added: 1, work: multiWork, quarters: [{ quarter: '2024年-冬季番', weekday: null, air_start: '', seasons: [9] }] },
+  ] } }))
+  await page.route('**/api/follow/season_download', route => { seasonDownload = route.request().postDataJSON(); return route.fulfill({ json: { ok: true } }) })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '追番', exact: true }).click()
+  const quarterSection = page.locator('section', { hasText: '24年一月' })
+  await quarterSection.getByText('测试作品', { exact: true }).click()
+  await expect(page.getByLabel('季度切换')).toHaveValue('c:demo1:1')
+  await expect(page.getByRole('button', { name: /第一季第一集/ })).toBeVisible()
+  await page.getByRole('button', { name: /管理/ }).click()
+  await page.getByRole('button', { name: '检查更新', exact: true }).click()
+  await expect.poll(() => seasonDownload?.season).toBe(1)
+})
+
+test('follow source preference uses the work actual season', async ({ page }) => {
+  await mockApi(page)
+  let pref: any
+  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
+  await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: multiWork } }))
+  await page.route('**/api/channels*', route => route.fulfill({ json: { ok: true, channels: [
+    { id: 'mikan_cn', name: '蜜柑计划（国内）', available: true, recommended: true, groups: [{ name: '测试字幕组', count: 3, score: 90 }] },
+  ] } }))
+  await page.route('**/api/follow/start', route => route.fulfill({ json: { ok: true } }))
+  await page.route('**/api/follow/source_pref', route => { pref = route.request().postDataJSON(); return route.fulfill({ json: { ok: true } }) })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品', { exact: true }).first().click()
+  await page.getByRole('button', { name: /管理/ }).click()
+  await page.getByRole('button', { name: '开始追番', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: /开始追番/ }).click()
+  await expect.poll(() => pref?.season).toBe(2)
+  expect(pref?.group).toBe('测试字幕组')
+})
+
+test('download history group key and title use the same effective season', async ({ page }) => {
+  await mockApi(page)
+  const seriesWork = { ...multiWork, series_id: 'series-demo' }
+  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [seriesWork] } }))
+  await page.route('**/api/downloads', route => route.fulfill({ json: { ok: true, tasks: [], history: [
+    { status: 'done', work: 'demo1', work_name: '测试作品', season: 1, ep: 1, at: 1700000100 },
+    { status: 'done', work: 'demo1', work_name: '测试作品', season: 1, ep: 2, at: 1700000200 },
+  ] } }))
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  const group = page.getByRole('button', { name: /测试作品 第二季/ })
+  await expect(group).toBeVisible()
+  await expect(page.getByRole('button', { name: /测试作品 第1季/ })).toHaveCount(0)
+  await group.click()
+  await expect(page.getByText(/第2集/)).toBeVisible()
+})
+
+test('follow card shows current season episodes for 相反的你和我 instead of total 50', async ({ page }) => {
+  await mockApi(page)
+  const s2 = {
+    id: 'seihantai-s2', title: '相反的你和我 第二季', series_id: 'series-seihantai',
+    season_number: 2, season_label: '第二季', episodes: 50,
+    seasons: [{ season: 1, episodes: Array.from({ length: 13 }, (_, i) => ({ ep: i + 1, name: '第' + (i + 1) + '集' })) }],
+    season_episode_counts: { '1': 12, '2': 13 },
+  }
+  const s1 = {
+    id: 'seihantai-s1', title: '相反的你和我 第一季', series_id: 'series-seihantai',
+    season_number: 1, season_label: '第一季', episodes: 50,
+    seasons: [{ season: 1, episodes: Array.from({ length: 12 }, (_, i) => ({ ep: i + 1, name: '第' + (i + 1) + '集' })) }],
+    season_episode_counts: { '1': 12, '2': 13 },
+  }
+  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [s1, s2] } }))
+  await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: s2 } }))
+  await page.route('**/api/follow', route => route.fulfill({ json: { ok: true, follow: [
+    { id: s2.id, name: s2.title, channels: ['mikan_cn'], work: s2 },
+  ] } }))
+  await page.route('**/api/follow/timeline', route => route.fulfill({ json: { ok: true, current_quarter: '2026年-夏季番', entries: [
+    { id: s2.id, name: s2.title, added: 1, work: s2, quarters: [{ quarter: '2026年-夏季番', weekday: null, air_start: '', seasons: [2] }] },
+  ] } }))
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '追番', exact: true }).click()
+  await expect(page.getByText('13 集', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('50 集', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('25 集', { exact: true })).toHaveCount(0)
+})
+
+test('rapid detail season switching keeps the last selected season and sibling work', async ({ page }) => {
+  await mockApi(page)
+  const s2 = {
+    id: 's2', title: '测试作品 第二季', series_id: 'sid-demo',
+    season_number: 2, season_label: '第二季', episodes: 3,
+    seasons: [
+      { season: 2, episodes: [{ ep: 1, name: '第二季第一集' }, { ep: 2, name: '第二季第二集' }, { ep: 3, name: '第二季第三集' }] },
+      { season: 1, episodes: [{ ep: 1, name: '第一季第一集' }, { ep: 2, name: '第一季第二集' }] },
+    ],
+    season_episode_counts: { '1': 2, '2': 3 },
+  }
+  const s3 = {
+    id: 's3', title: '测试作品 第三季', series_id: 'sid-demo',
+    season_number: 3, season_label: '第三季', episodes: 1,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '单季第三季第一集' }] }],
+    season_episode_counts: { '1': 1 },
+  }
+  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [s3, s2] } }))
+  await page.route('**/api/work?*', route => {
+    const id = new URL(route.request().url()).searchParams.get('id')
+    return route.fulfill({ json: { ok: true, work: id === 's3' ? s3 : s2 } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品 第二季', { exact: true }).first().click()
+  const select = page.getByLabel('季度切换')
+  await expect(select).toHaveValue('c:s2:1')
+  await select.selectOption('c:s2:2')
+  await select.selectOption('c:s2:1')
+  await select.selectOption('c:s2:2')
+  await expect(select).toHaveValue('c:s2:2')
+  await expect(page.getByRole('button', { name: /第二季第一集/ })).toBeVisible()
+  await select.selectOption('w:s3')
+  await expect(page.getByRole('button', { name: /单季第三季第一集/ })).toBeVisible()
+  await expect(page.getByLabel('季度切换')).toHaveValue('c:s3:1')
+  const back = await page.getByLabel('季度切换').locator('option').evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value))
+  expect(back).toEqual(['c:s3:1', 'w:s2'])
+  await page.getByLabel('季度切换').selectOption('w:s2')
+  await expect(page.getByLabel('季度切换')).toHaveValue('c:s2:1')
+  await expect(page.getByRole('button', { name: /第一季第一集/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /单季第三季第一集/ })).toHaveCount(0)
+})
+
+test('failed download retry button only appears on the downloads page', async ({ page }) => {
+  await mockApi(page)
+  const retried: any[] = []
+  await page.route('**/api/downloads', route => route.fulfill({ json: { ok: true,
+    tasks: [{ status: 'failed', error: '超时', work: 'demo1', ep: 1, season: 1, title: '失败任务' }],
+    history: [
+      { status: 'failed', error: '下载失败', work: 'demo1', work_name: '测试作品', season: 1, ep: 2, at: 1700000100 },
+    ],
+  } }))
+  await page.route('**/api/work/download_episode', route => {
+    retried.push(route.request().postDataJSON())
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品', { exact: true }).first().click()
+  await expect(page.getByRole('heading', { name: '测试作品' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /重试失败项/ })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  const retry = page.getByRole('button', { name: '重试', exact: true }).first()
+  await expect(retry).toBeVisible()
+  await retry.click()
+  await expect.poll(() => retried.length).toBe(1)
+  expect(retried[0]).toMatchObject({ id: 'demo1', season: 1, ep: 1 })
+})

@@ -1,0 +1,880 @@
+"""占位点播、视频事件与下载/点播 API 单测。"""
+import io
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import download_history as DH
+import placeholder
+import video_events
+import video_manager
+import videolayout as VL
+
+WORK = {
+    "id": "abcdef123456", "title": "Test", "library": "动漫", "year": "2026",
+    "path": "动漫/2026年-春季番/Test (2026) {tmdb-1}",
+    "seasons": [{"season": 1, "episodes": [{"ep": 1, "name": "第一集"}]}],
+}
+MOVIE = {"id": "abc123456789", "title": "电影", "library": "电影", "year": "2024",
+         "path": "电影/电影 (2024)", "seasons": []}
+
+
+class FakeHandler:
+    def __init__(self, command="GET", headers=None, path="/", body_size=0):
+        self.command = command
+        self.headers = headers or {}
+        self.path = path
+        self.wfile = io.BytesIO()
+        self.responses = []
+        self.sent_headers = []
+        self.errors = []
+        self.ended = False
+        self._length = 0
+
+    def send_response(self, code):
+        self.responses.append(code)
+        self._length = 0
+
+    def send_header(self, key, value):
+        self.sent_headers.append((key, str(value)))
+        if key.lower() == "content-length":
+            try:
+                self._length = int(value)
+            except (TypeError, ValueError):
+                pass
+
+    def end_headers(self):
+        self.ended = True
+
+    def send_error(self, code):
+        self.errors.append(code)
+
+    def header(self, key):
+        for k, v in self.sent_headers:
+            if k.lower() == key.lower():
+                return v
+        return None
+
+
+class PlaceholderHelpersTest(unittest.TestCase):
+    def setUp(self):
+        placeholder._ACTIVE_CLIPS.clear()
+        self.addCleanup(placeholder._ACTIVE_CLIPS.clear)
+
+    def test_make_url_and_parse_path_edge_cases(self):
+        cfg = {"public_base": "http://example.test"}
+        self.assertEqual(placeholder.make_url(cfg, "ABCDEF123456", 0, -3),
+                         "http://example.test/v/placeholder/ABCDEF123456/S01E01")
+        self.assertEqual(placeholder.parse_path(
+            "http://x/v/placeholder/ABCDEF123456/S02E03"),
+            {"work_id": "abcdef123456", "movie": False, "season": 2, "episode": 3})
+        self.assertEqual(placeholder.parse_path(
+            "/v/placeholder/abcdef123456/movie.mp4/?x=1"),
+            {"work_id": "abcdef123456", "movie": True, "season": 1, "episode": 1})
+        for bad in ("/v/placeholder/xyz/S01E01", "/v/placeholder/abcdef123456/S01",
+                    "/v/placeholder/abcdef123456/S01E01.mkv", "/v/placeholder/",
+                    "", None):
+            self.assertIsNone(placeholder.parse_path(bad), bad)
+        self.assertTrue(placeholder.is_placeholder_url(
+            "http://x/v/placeholder/abcdef123456/S01E01.mp4/"))
+        self.assertFalse(placeholder.is_placeholder_url(
+            "http://x/v/placeholder/abcdef123456/S01E01.mkv"))
+        self.assertFalse(placeholder.is_placeholder_url("http://x/v/115/a/b.mkv"))
+
+    def test_episode_from_name_patterns(self):
+        self.assertEqual(placeholder.episode_from_name("Show - S02E03.mkv"), 3)
+        self.assertEqual(placeholder.episode_from_name("Show - S02E03.mkv", 2), 3)
+        self.assertIsNone(placeholder.episode_from_name("Show - S02E03.mkv", 1))
+        self.assertEqual(placeholder.episode_from_name("番名 第12集.mkv"), 12)
+        self.assertEqual(placeholder.episode_from_name("番名 第 3 话.mp4"), 3)
+        self.assertEqual(placeholder.episode_from_name("Show EP04.mkv"), 4)
+        self.assertEqual(placeholder.episode_from_name("Show - E4 [1080p].mkv"), 4)
+        self.assertEqual(placeholder.episode_from_name("Show - 05 [1080p].mkv"), 5)
+        self.assertEqual(placeholder.episode_from_name("Show - 05.mkv"), 5)
+        self.assertIsNone(placeholder.episode_from_name("Show [1080p].mkv"))
+        self.assertIsNone(placeholder.episode_from_name(""))
+
+    def test_status_for_not_found_and_real_url(self):
+        with patch.object(placeholder.library, "catalog_entry", return_value=None), \
+             patch.object(placeholder.library, "get", return_value=None):
+            st = placeholder.status_for({}, "missing")
+        self.assertFalse(st["ok"])
+        self.assertEqual(st["error"], "找不到作品")
+        cfg = {"meta_dir": "/tmp/meta", "tasks": [], "follow": []}
+        with patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value="http://x/real"):
+            st = placeholder.status_for(cfg, WORK["id"], 1, 1)
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["real_url"], "http://x/real")
+        self.assertEqual(st["title"], "Test")
+
+    def test_status_for_task_progress_variants(self):
+        cfg = {"meta_dir": "/tmp/meta", "tasks": [], "follow": []}
+        tasks = [
+            ({"progress": 45, "cloud_destination": {"mount_id": "m"}}, "115 离线下载 45%"),
+            ({"progress": 30, "quark_destination": {"mount_id": "m"}}, "夸克离线下载 30%"),
+            ({"progress": 60, "downloader_id": "d" * 32}, "懒猫下载器下载 60%"),
+            ({}, "等待开始下载（0%）"),
+            ({"progress_text": "正在整理视频目录和文件名"}, "正在整理视频目录和文件名"),
+        ]
+        for task, needle in tasks:
+            with self.subTest(needle=needle):
+                cfg["tasks"] = [dict(task, work=WORK["id"], season=1, ep=1)]
+                with patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+                     patch.object(placeholder, "_find_real_url", return_value=""):
+                    st = placeholder.status_for(cfg, WORK["id"], 1, 1)
+                self.assertTrue(st["ok"])
+                self.assertIn(needle, st["text"])
+                self.assertIn("正在为你试看下载这一集", st["text"])
+                self.assertFalse(st["followed"])
+
+    def test_status_for_followed_error_started_and_movie_trial(self):
+        cfg = {"meta_dir": "/tmp/meta", "tasks": [], "follow": [
+            {"id": WORK["id"]}], "playback_errors": {}, "playback_trials": {}}
+        with patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""):
+            st = placeholder.status_for(cfg, WORK["id"], 1, 1)
+            self.assertIn("正在准备下载第 1 季整季", st["text"])
+            self.assertTrue(st["followed"])
+            cfg["tasks"] = [{"work": WORK["id"], "season": 1, "ep": 2, "progress": 10,
+                             "cloud_destination": {"mount_id": "m"}}]
+            st = placeholder.status_for(cfg, WORK["id"], 1, 1)
+            self.assertIn("本季下载任务 1 个", st["text"])
+            cfg["tasks"] = [{"work": WORK["id"], "season": 1, "ep": 1, "progress": 10,
+                             "cloud_destination": {"mount_id": "m"}}]
+            st = placeholder.status_for(cfg, WORK["id"], 1, 1)
+            self.assertIn("115 离线下载 10%", st["text"])
+            self.assertIn("可在 Anifin 查看整季下载进度", st["text"])
+
+        cfg2 = {"meta_dir": "/tmp/meta", "tasks": [], "follow": [],
+                "playback_errors": {"abcdef123456:1:1": {"error": "没有片源"}},
+                "playback_trials": {}}
+        with patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""):
+            st = placeholder.status_for(cfg2, WORK["id"], 1, 1)
+        self.assertIn("试看下载未能开始：没有片源", st["text"])
+        self.assertEqual(st["error"], "没有片源")
+
+        cfg3 = {"meta_dir": "/tmp/meta", "tasks": [], "follow": [],
+                "playback_errors": {}, "playback_trials": {"abcdef123456:1:1": 123}}
+        with patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""):
+            st = placeholder.status_for(cfg3, WORK["id"], 1, 1)
+        self.assertIn("已提交单集试看下载，正在等待开始", st["text"])
+
+        # 电影试看任务也必须显示任务进度，而不是被忽略。
+        movie_cfg = {"meta_dir": "/tmp/meta", "follow": [],
+                     "tasks": [{"work": MOVIE["id"], "season": 1, "ep": 1, "trial": True,
+                                "progress": 22, "cloud_destination": {"mount_id": "m"}}]}
+        with patch.object(placeholder.library, "catalog_entry", return_value=MOVIE), \
+             patch.object(placeholder, "_find_real_url", return_value=""):
+            st = placeholder.status_for(movie_cfg, MOVIE["id"], 1, 1, movie=True)
+        self.assertIn("115 离线下载 22%", st["text"])
+        self.assertEqual(st["task"]["progress"], 22)
+
+    def test_status_for_uses_fallback_task_when_season_differs(self):
+        cfg = {"meta_dir": "/tmp/meta", "follow": [],
+               "tasks": [{"work": WORK["id"], "season": 2, "ep": 1, "progress": 33,
+                          "cloud_destination": {"mount_id": "m"}}]}
+        with patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""):
+            st = placeholder.status_for(cfg, WORK["id"], 1, 1)
+        self.assertIn("115 离线下载 33%", st["text"])
+
+    def test_queue_playback_followed_adds_season_and_triggers_engine(self):
+        state = {"follow": [{"id": WORK["id"], "seasons": [1]}], "tasks": []}
+        patched = []
+        def load():
+            return json.loads(json.dumps(state))
+        def patch_cfg(d):
+            patched.append(d)
+            if "follow" in d:
+                state["follow"] = d["follow"]
+        with patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(video_events, "request_playback") as request, \
+             patch.object(placeholder.C, "load", side_effect=load), \
+             patch.object(placeholder.C, "patch", side_effect=patch_cfg), \
+             patch.object(placeholder, "_trigger_engine") as trigger:
+            r = placeholder._queue_playback(WORK, 2, 1, False)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["followed"])
+        self.assertTrue(r["whole_season"])
+        request.assert_called_once_with(WORK["id"], 2, 1)
+        follow = patched[-1]["follow"][0]
+        self.assertEqual(follow["seasons"], [1, 2])
+        self.assertEqual(follow["season_baselines"], {"2": 0})
+        trigger.assert_called_once()
+
+    def test_queue_playback_trial_success_throttle_and_failure(self):
+        state = {"tasks": [], "follow": [], "playback_trials": {},
+                 "playback_errors": {}}
+        patched = []
+        def load():
+            return json.loads(json.dumps(state))
+        def patch_cfg(d):
+            patched.append(d)
+            state.update(d)
+        with patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(video_events, "request_playback"), \
+             patch.object(placeholder.C, "load", side_effect=load), \
+             patch.object(placeholder.C, "patch", side_effect=patch_cfg), \
+             patch.object(placeholder, "_trigger_engine") as trigger, \
+             patch.object(video_events, "notify") as notify, \
+             patch.object(placeholder, "_record_trial_failure") as record_fail, \
+             patch.object(video_manager.VideoManager, "enqueue_trial_episode",
+                          return_value={"ok": True, "task": {"ep": 1}}) as enq:
+            r = placeholder._queue_playback(WORK, 1, 1, False)
+            self.assertTrue(r["ok"])
+            self.assertIn("abcdef123456:1:1", state["playback_trials"])
+            trigger.assert_called_once()
+            trigger.reset_mock()
+            # 60 秒内重复触发被节流
+            r2 = placeholder._queue_playback(WORK, 1, 1, False)
+            self.assertTrue(r2["throttled"])
+            trigger.assert_not_called()
+            enq.assert_called_once()
+
+            # 失败时写 playback_errors、移除 trial、记录失败历史并通知
+            state["playback_trials"] = {}
+            enq.return_value = {"ok": False, "error": "没有片源"}
+            r3 = placeholder._queue_playback(WORK, 1, 1, False)
+            self.assertFalse(r3["ok"])
+            self.assertIn("abcdef123456:1:1", state["playback_errors"])
+            self.assertNotIn("abcdef123456:1:1", state["playback_trials"])
+            record_fail.assert_called_once()
+            notify.assert_called_once()
+
+    def test_queue_playback_exception_records_failure(self):
+        state = {"tasks": [], "follow": [], "playback_trials": {},
+                 "playback_errors": {}}
+        def load():
+            return json.loads(json.dumps(state))
+        def patch_cfg(d):
+            state.update(d)
+        with patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(video_events, "request_playback"), \
+             patch.object(placeholder.C, "load", side_effect=load), \
+             patch.object(placeholder.C, "patch", side_effect=patch_cfg), \
+             patch.object(video_manager.VideoManager, "enqueue_trial_episode",
+                          side_effect=RuntimeError("boom")), \
+             patch.object(placeholder, "_record_trial_failure") as record_fail, \
+             patch.object(video_events, "notify") as notify:
+            r = placeholder._queue_playback(WORK, 1, 1, False)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "boom")
+        self.assertIn("abcdef123456:1:1", state["playback_errors"])
+        self.assertNotIn("abcdef123456:1:1", state["playback_trials"])
+        record_fail.assert_called_once()
+        notify.assert_called_once()
+
+    def test_record_trial_failure_dedupes_within_ttl(self):
+        state = {"history": []}
+        def load():
+            return json.loads(json.dumps(state))
+        def patch_cfg(d):
+            state.update(d)
+        with patch.object(placeholder.C, "load", side_effect=load), \
+             patch.object(placeholder.C, "patch", side_effect=patch_cfg), \
+             patch.object(placeholder.time, "time", return_value=1000):
+            placeholder._record_trial_failure("w", 1, 1, "boom", "Title")
+            placeholder._record_trial_failure("w", 1, 1, "boom", "Title")
+        self.assertEqual(len(state["history"]), 1)
+        with patch.object(placeholder.C, "load", side_effect=load), \
+             patch.object(placeholder.C, "patch", side_effect=patch_cfg), \
+             patch.object(placeholder.time, "time", return_value=1700):
+            placeholder._record_trial_failure("w", 1, 1, "boom", "Title")
+        self.assertEqual(len(state["history"]), 2)
+
+    def test_on_placeholder_playback_and_on_playback(self):
+        self.assertFalse(placeholder.on_placeholder_playback("bad")["ok"])
+        with patch.object(placeholder.library, "catalog_entry", return_value=None):
+            self.assertFalse(placeholder.on_placeholder_playback(
+                "/v/placeholder/abcdef123456/S01E01")["ok"])
+        with patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_queue_playback",
+                          return_value={"ok": True}) as queue:
+            placeholder.on_placeholder_playback("/v/placeholder/abcdef123456/S02E03")
+        queue.assert_called_once_with(WORK, 2, 3, False)
+
+        cfg = {"jellyfin": {"url": "http://jf", "api_key": "key"}}
+        with patch.object(placeholder.C, "load", return_value={}):
+            self.assertFalse(placeholder.on_playback("i1")["ok"])
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("jelly.item_with_path",
+                          return_value={"Path": "/other/path.mkv"}) as item:
+            self.assertEqual(placeholder.on_playback("i1"), {"ok": True, "ignored": True})
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("jelly.item_with_path",
+                          return_value={"Path": "/media/anif/meta-view/" + WORK["path"]
+                                                + "/Season 01/Test - S02E03.strm",
+                                        "ParentIndexNumber": 2, "IndexNumber": 3}), \
+             patch.object(placeholder, "_work_by_rel", return_value=WORK), \
+             patch.object(placeholder, "_queue_playback",
+                          return_value={"ok": True}) as queue:
+            placeholder.on_playback("i1")
+        queue.assert_called_once_with(WORK, 2, 3, False)
+
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("jelly.item_with_path",
+                          return_value={"Path": "/media/anif/meta-view/" + WORK["path"]
+                                                + "/Season 01/Test - S02E03.strm",
+                                        "ParentIndexNumber": 0, "IndexNumber": 0}), \
+             patch.object(placeholder, "_work_by_rel", return_value=WORK), \
+             patch.object(placeholder, "_queue_playback",
+                          return_value={"ok": True}) as queue:
+            placeholder.on_playback("i1")
+        queue.assert_called_once_with(WORK, 2, 3, False)
+
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("jelly.item_with_path",
+                          return_value={"Path": "/media/anif/meta-view/" + MOVIE["path"]
+                                                + "/电影.strm"}), \
+             patch.object(placeholder, "_work_by_rel", return_value=MOVIE), \
+             patch.object(placeholder, "_queue_playback",
+                          return_value={"ok": True}) as queue:
+            placeholder.on_playback("i1")
+        queue.assert_called_once_with(MOVIE, 1, 1, True)
+
+    def test_wrap_long_clip_seconds_and_clip_cache(self):
+        self.assertEqual(placeholder._wrap("1234567890", 4), "1234\n5678\n90")
+        self.assertEqual(placeholder._wrap("a\n\nb", 10), "a\nb")
+        self.assertEqual(len(placeholder._wrap("\n".join(str(i) for i in range(20)), 5).splitlines()), 8)
+        with patch.dict(os.environ, {"ANIFIN_PLACEHOLDER_SECONDS": "10"}):
+            self.assertEqual(placeholder._long_clip_seconds(), 600)
+        with patch.dict(os.environ, {"ANIFIN_PLACEHOLDER_SECONDS": "999999"}):
+            self.assertEqual(placeholder._long_clip_seconds(), 86400)
+        with patch.dict(os.environ, {"ANIFIN_PLACEHOLDER_SECONDS": "bad"}):
+            self.assertEqual(placeholder._long_clip_seconds(), 4 * 3600)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(placeholder, "_find_ffmpeg", return_value=""):
+                self.assertEqual(placeholder.make_clip("no ffmpeg", cache_dir=tmp), "")
+            text = placeholder._wrap("cached")
+            key = placeholder.hashlib.sha1(text.encode("utf-8")).hexdigest()
+            cached = Path(tmp) / (key + ".mp4")
+            cached.write_bytes(b"x" * 2000)
+            with patch.object(placeholder, "_find_ffmpeg", return_value=""):
+                self.assertEqual(placeholder.make_clip("cached", cache_dir=tmp), str(cached))
+            long_key = placeholder.hashlib.sha1(
+                (text + "\n" + str(placeholder._long_clip_seconds())).encode("utf-8")).hexdigest()
+            long_out = Path(tmp) / ("long-" + long_key + "-%d.mp4" % placeholder._long_clip_seconds())
+            long_out.write_bytes(b"x" * 2000)
+            with patch.object(placeholder, "_find_ffmpeg", return_value=""):
+                self.assertEqual(placeholder.make_long_clip("cached", cache_dir=tmp), str(long_out))
+
+
+class PlaceholderServeTest(unittest.TestCase):
+    def setUp(self):
+        placeholder._ACTIVE_CLIPS.clear()
+        self.addCleanup(placeholder._ACTIVE_CLIPS.clear)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_serve_invalid_path_status_error_and_real_redirect(self):
+        h = FakeHandler()
+        placeholder.serve(h, "/bad/path")
+        self.assertEqual(h.errors, [404])
+        h2 = FakeHandler(command="HEAD")
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for", side_effect=RuntimeError("boom")):
+            placeholder.serve(h2, "/v/placeholder/abcdef123456/S01E01")
+        self.assertEqual(h2.responses, [500])
+        self.assertEqual(h2.wfile.getvalue(), b"")
+        h3 = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "real_url": "http://x/real"}):
+            placeholder.serve(h3, "/v/placeholder/abcdef123456/S01E01",
+                              redirect_url=lambda u: "signed:" + u)
+        self.assertEqual(h3.responses, [302])
+        self.assertEqual(h3.header("Location"), "signed:http://x/real")
+
+    def test_serve_no_real_triggers_queue_and_serves_clip(self):
+        clip = self.root / "clip.mp4"
+        clip.write_bytes(b"x" * 100)
+        h = FakeHandler()
+        queued = threading.Event()
+        seen = []
+        def queue(*args):
+            seen.append(args)
+            queued.set()
+            return {"ok": True}
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting", "task": None,
+                                        "followed": False}), \
+             patch.object(placeholder, "parse_path",
+                          return_value={"work_id": WORK["id"], "season": 1,
+                                        "episode": 1, "movie": False}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_queue_playback", side_effect=queue), \
+             patch("timing.seconds", return_value=0), \
+             patch("video_events.request_playback") as request, \
+             patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
+             patch.object(placeholder, "_serve_file") as serve_file:
+            placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
+        self.assertTrue(queued.wait(2))
+        self.assertEqual(seen[0][:3], (WORK, 1, 1))
+        request.assert_called_once_with(WORK["id"], 1, 1)
+        serve_file.assert_called_once()
+        self.assertEqual(serve_file.call_args.args[1], str(clip))
+        self.assertIn("/v/placeholder/abcdef123456/S01E01", placeholder._ACTIVE_CLIPS)
+
+    def test_serve_wait_loop_redirects_when_real_appears(self):
+        h = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting",
+                                        "task": {"progress": 1}, "followed": False}), \
+             patch.object(placeholder, "parse_path",
+                          return_value={"work_id": WORK["id"], "season": 1,
+                                        "episode": 1, "movie": False}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url",
+                          side_effect=["", "http://x/real"]), \
+             patch("video_events.request_playback"), \
+             patch("video_events.version", return_value=0), \
+             patch("video_events.wait", return_value=1), \
+             patch("timing.seconds", return_value=10):
+            placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
+        self.assertEqual(h.responses, [302])
+        self.assertEqual(h.header("Location"), "http://x/real")
+
+    def test_serve_wait_loop_stops_on_playback_error_and_serves_clip(self):
+        clip = self.root / "clip.mp4"
+        clip.write_bytes(b"x" * 100)
+        h = FakeHandler()
+        cfg_now = {"playback_errors": {"abcdef123456:1:1": {"error": "no source"}}}
+        with patch.object(placeholder.C, "load", return_value=cfg_now), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting",
+                                        "task": {"progress": 1}, "followed": False}), \
+             patch.object(placeholder, "parse_path",
+                          return_value={"work_id": WORK["id"], "season": 1,
+                                        "episode": 1, "movie": False}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch("video_events.request_playback"), \
+             patch("video_events.version", return_value=0), \
+             patch("video_events.wait", return_value=1), \
+             patch("timing.seconds", return_value=10), \
+             patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
+             patch.object(placeholder, "_serve_file") as serve_file:
+            placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
+        serve_file.assert_called_once()
+        self.assertNotIn(302, h.responses)
+
+    def test_serve_range_continuation_reuses_active_clip(self):
+        clip = self.root / "clip.mp4"
+        clip.write_bytes(b"x" * 100)
+        path = "/v/placeholder/abcdef123456/S01E01"
+        placeholder._ACTIVE_CLIPS[path] = (str(clip), time.time())
+        h = FakeHandler(headers={"Range": "bytes=50-"})
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting",
+                                        "task": {"progress": 1}, "followed": False}), \
+             patch.object(placeholder, "parse_path",
+                          return_value={"work_id": WORK["id"], "season": 1,
+                                        "episode": 1, "movie": False}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch("video_events.request_playback"), \
+             patch.object(placeholder, "_serve_file") as serve_file:
+            placeholder.serve(h, path)
+        serve_file.assert_called_once()
+        self.assertEqual(serve_file.call_args.args[1], str(clip))
+        self.assertIsNotNone(serve_file.call_args.kwargs.get("wait_real"))
+
+    def test_serve_file_range_headers_and_redirect(self):
+        f = self.root / "video.mp4"
+        f.write_bytes(bytes(range(256)) * 4)  # 1024 bytes
+        size = f.stat().st_size
+
+        def run(headers=None, command="GET", **kwargs):
+            h = FakeHandler(command=command, headers=headers or {})
+            placeholder._serve_file(h, str(f), **kwargs)
+            return h
+
+        h = run()
+        self.assertEqual(h.responses, [200])
+        self.assertEqual(h.header("Content-Length"), str(size))
+        self.assertEqual(len(h.wfile.getvalue()), size)
+
+        h = run({"Range": "bytes=10-19"})
+        self.assertEqual(h.responses, [206])
+        self.assertEqual(h.header("Content-Range"), "bytes 10-19/%d" % size)
+        self.assertEqual(h.wfile.getvalue(), bytes(range(10, 20)))
+
+        h = run({"Range": "bytes=-20"})
+        self.assertEqual(h.responses, [206])
+        self.assertEqual(h.header("Content-Range"), "bytes 1004-1023/%d" % size)
+        self.assertEqual(len(h.wfile.getvalue()), 20)
+
+        h = run({"Range": "bytes=1000-"})
+        self.assertEqual(h.header("Content-Range"), "bytes 1000-1023/%d" % size)
+
+        h = run({"Range": "bytes=0-500"}, chunk_cap=100)
+        self.assertEqual(h.header("Content-Range"), "bytes 0-99/%d" % size)
+        self.assertEqual(len(h.wfile.getvalue()), 100)
+
+        h = run({"Range": "bytes=x-y"})
+        self.assertEqual(h.responses, [416])
+        self.assertEqual(h.header("Content-Range"), "bytes */%d" % size)
+        self.assertEqual(h.wfile.getvalue(), b"")
+
+        h = run({"Range": "bytes=2000-"})
+        self.assertEqual(h.responses, [416])
+
+        h = run({"Range": "bytes=100-"}, command="HEAD")
+        self.assertEqual(h.responses, [206])
+        self.assertEqual(h.wfile.getvalue(), b"")
+
+        h = run({"Range": "bytes=100-"}, wait_real=lambda: "http://x/real",
+                redirect_url=lambda u: "signed:" + u)
+        self.assertEqual(h.responses, [302])
+        self.assertEqual(h.header("Location"), "signed:http://x/real")
+
+
+class VideoEventsTest(unittest.TestCase):
+    def setUp(self):
+        with video_events._COND:
+            video_events._REQUESTS.clear()
+            video_events._WAKE.clear()
+        self.addCleanup(video_events.playback_ready, "w", 2, 3)
+        self.addCleanup(video_events.playback_ready, "w", 1, 1)
+
+    def test_request_requested_and_ready(self):
+        video_events.request_playback("w", 2, 3)
+        self.assertTrue(video_events.requested({"work": "w", "season": 2, "ep": 3}))
+        self.assertFalse(video_events.requested({"work": "w", "season": 1, "ep": 3}))
+        video_events.request_playback("", 1, 1)
+        self.assertFalse(video_events.requested({"work": "", "season": 1, "ep": 1}))
+        video_events.playback_ready("w", 2, 3)
+        self.assertFalse(video_events.requested({"work": "w", "season": 2, "ep": 3}))
+        video_events.request_playback("w", None, None)
+        self.assertTrue(video_events.requested({"work": "w", "season": 1, "ep": 1}))
+
+    def test_request_ttl_expiry(self):
+        with patch.object(video_events.time, "monotonic", return_value=1000):
+            video_events.request_playback("w", 2, 3)
+        with patch.object(video_events.time, "monotonic", return_value=1000 + 1801):
+            self.assertFalse(video_events.requested({"work": "w", "season": 2, "ep": 3}))
+        self.assertNotIn(("w", "2", "3"), video_events._REQUESTS)
+
+    def test_version_notify_and_wait(self):
+        with video_events._COND:
+            video_events._VERSION = 0
+        self.assertEqual(video_events.version(), 0)
+        video_events.notify()
+        self.assertEqual(video_events.version(), 1)
+        self.assertEqual(video_events.wait(0, 0.01), 1)
+        self.assertEqual(video_events.wait(1, 0.01), 1)
+
+        def later():
+            time.sleep(0.05)
+            video_events.notify()
+        t = threading.Thread(target=later)
+        t.start()
+        start = time.time()
+        v = video_events.wait(video_events.version(), 1.0)
+        t.join()
+        self.assertGreater(v, 1)
+        self.assertLess(time.time() - start, 0.8)
+
+    def test_wake_and_wait_for_request(self):
+        video_events.request_playback("w", 2, 3)
+        start = time.time()
+        video_events.wait_for_request(0.5)
+        self.assertLess(time.time() - start, 0.3)
+        start = time.time()
+        video_events.wait_for_request(0.05)
+        self.assertGreaterEqual(time.time() - start, 0.04)
+        video_events.wake()
+        start = time.time()
+        video_events.wait_for_request(0.5)
+        self.assertLess(time.time() - start, 0.3)
+
+
+class ApiEndpointsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import main as A
+        cls.A = A
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.patch_cfg = patch.object(A.C, "CFG_PATH", cls.tmp.name + "/config.json")
+        cls.patch_cfg.start()
+        cls.ready = A._LAYOUT_READY.is_set()
+        A._LAYOUT_READY.set()
+        cls.server = A.ThreadingHTTPServer(("127.0.0.1", 0), A.H)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = "http://127.0.0.1:%d" % cls.server.server_port
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+        cls.patch_cfg.stop()
+        if not cls.ready:
+            cls.A._LAYOUT_READY.clear()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        Path(self.A.C.CFG_PATH).unlink(missing_ok=True)
+        self.A.C.load()
+
+    def call(self, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(
+            self.url + path, data=data,
+            headers={"Content-Type": "application/json"} if data else {})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw or b"{}")
+            except ValueError:
+                return e.code, {}
+
+    def test_api_download_source_calls_manager_and_triggers_engine(self):
+        done = threading.Event()
+        calls = []
+        def run_engine(self_vm, **kwargs):
+            calls.append(kwargs)
+            done.set()
+            return {"ok": True}
+        with patch.object(video_manager.VideoManager, "download_source_season",
+                          return_value={"ok": True, "added": 2, "episodes": [1, 2]}) as dl, \
+             patch.object(video_manager.VideoManager, "run_engine", autospec=True,
+                          side_effect=run_engine):
+            status, r = self.call("/api/work/download_source",
+                                  {"id": "w1", "season": "2", "source": "mikan",
+                                   "group": "G1"})
+            self.assertEqual(status, 200)
+            self.assertTrue(r["ok"])
+            self.assertTrue(done.wait(2))
+        dl.assert_called_once()
+        self.assertEqual(dl.call_args.args[0], "w1")
+        self.assertEqual(dl.call_args.kwargs["season"], 2)
+        self.assertEqual(dl.call_args.kwargs["source"], "mikan")
+        self.assertEqual(dl.call_args.kwargs["group"], "G1")
+        self.assertEqual(calls[0]["only_work"], "w1")
+        self.assertEqual(calls[0]["only_season"], 2)
+        self.assertTrue(calls[0]["force"])
+
+        with patch.object(video_manager.VideoManager, "download_source_season",
+                          return_value={"ok": False, "error": "x"}) as dl2, \
+             patch.object(video_manager.VideoManager, "run_engine",
+                          return_value={"ok": True}) as run:
+            status, _ = self.call("/api/work/download_source", {"id": "w2", "season": "bad"})
+        self.assertEqual(status, 200)
+        self.assertEqual(dl2.call_args.kwargs["season"], 1)
+        run.assert_not_called()
+
+        with patch.object(video_manager.VideoManager, "download_source_season",
+                          return_value={"ok": False, "error": "该来源没有可用片源"}), \
+             patch.object(video_manager.VideoManager, "run_engine") as run2:
+            status, r2 = self.call("/api/work/download_source", {"id": "w3"})
+        self.assertFalse(r2["ok"])
+        run2.assert_not_called()
+
+    def test_api_download_episode_valid_invalid_and_trigger(self):
+        done = threading.Event()
+        calls = []
+        def run_engine(self_vm, **kwargs):
+            calls.append(kwargs)
+            done.set()
+            return {"ok": True}
+        with patch.object(video_manager.VideoManager, "enqueue_trial_episode",
+                          return_value={"ok": True, "task": {"ep": 3}}) as enq, \
+             patch.object(video_manager.VideoManager, "run_engine", autospec=True,
+                          side_effect=run_engine):
+            status, r = self.call("/api/work/download_episode",
+                                  {"id": "w1", "season": 2, "ep": 3})
+            self.assertEqual(status, 200)
+            self.assertTrue(r["ok"])
+            self.assertTrue(done.wait(2))
+        enq.assert_called_once()
+        self.assertEqual(enq.call_args.args[0], "w1")
+        self.assertEqual(enq.call_args.kwargs["season"], 2)
+        self.assertEqual(enq.call_args.kwargs["episode"], 3)
+        self.assertFalse(enq.call_args.kwargs["trial"])
+        self.assertEqual(calls[0]["only_work"], "w1")
+        self.assertEqual(calls[0]["only_season"], 2)
+
+        with patch.object(video_manager.VideoManager, "enqueue_trial_episode") as enq2:
+            status, r2 = self.call("/api/work/download_episode",
+                                   {"id": "w1", "season": 1, "ep": "abc"})
+        self.assertEqual(status, 400)
+        self.assertFalse(r2["ok"])
+        enq2.assert_not_called()
+
+        with patch.object(video_manager.VideoManager, "enqueue_trial_episode",
+                          return_value={"ok": False, "error": "未找到这一集的片源"}), \
+             patch.object(video_manager.VideoManager, "run_engine") as run2:
+            status, r3 = self.call("/api/work/download_episode",
+                                   {"id": "w1", "season": 1, "ep": 2})
+        self.assertEqual(status, 200)
+        self.assertFalse(r3["ok"])
+        run2.assert_not_called()
+
+    def test_api_complete_season_counts_and_errors(self):
+        work = {"id": "w1", "title": "Test", "library": "动漫",
+                "seasons": [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}, {"ep": 3}]}]}
+        results = {
+            1: {"ok": True, "already": True},
+            2: {"ok": True},
+            3: {"ok": False, "error": "no source"},
+        }
+        def enqueue(self_vm, wid, season=1, episode=1, log=None, trial=True):
+            return results[episode]
+        done = threading.Event()
+        with patch.object(self.A.library, "get", return_value=work), \
+             patch.object(self.A.library, "catalog_entry", return_value=None), \
+             patch.object(video_manager.VideoManager, "enqueue_trial_episode",
+                          autospec=True, side_effect=enqueue) as enq, \
+             patch.object(video_manager.VideoManager, "run_engine", autospec=True,
+                          side_effect=lambda self_vm, **kw: done.set() or {"ok": True}):
+            status, r = self.call("/api/work/complete_season", {"id": "w1", "season": 1})
+            self.assertEqual(status, 200)
+            self.assertTrue(done.wait(2))
+        self.assertTrue(r["ok"])
+        self.assertEqual((r["exist"], r["queued"], r["total"]), (1, 1, 3))
+        self.assertEqual(r["errors"], ["E3:no source"])
+        self.assertEqual(enq.call_count, 3)
+        for c in enq.call_args_list:
+            self.assertFalse(c.kwargs["trial"])
+
+        with patch.object(self.A.library, "get", return_value=None), \
+             patch.object(self.A.library, "catalog_entry", return_value=None):
+            status, r = self.call("/api/work/complete_season", {"id": "missing"})
+        self.assertEqual(status, 200)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "找不到作品")
+
+        work_no_eps = {"id": "w2", "title": "Test", "library": "动漫", "seasons": []}
+        with patch.object(self.A.library, "get", return_value=work_no_eps), \
+             patch.object(self.A.library, "catalog_entry", return_value=None), \
+             patch.object(video_manager.VideoManager, "enqueue_trial_episode",
+                          return_value={"ok": False, "error": "no source"}), \
+             patch.object(video_manager.VideoManager, "run_engine") as run:
+            status, r = self.call("/api/work/complete_season", {"id": "w2", "season": 1})
+        self.assertEqual(status, 200)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["total"], 1)
+        self.assertIn("E1:no source", r["error"])
+        run.assert_not_called()
+
+    def test_api_downloads_name_and_type_inference_skips_placeholder(self):
+        tmp = Path(self.tmp.name)
+        real = tmp / "real.strm"
+        real.write_text("http://x/v/quark/mq~f/Ep%20Name.mkv", encoding="utf-8")
+        ph = tmp / "ph.strm"
+        ph.write_text("http://x/v/placeholder/abcdef123456/S01E01", encoding="utf-8")
+        real115 = tmp / "real115.strm"
+        real115.write_text("http://x/v/115/m~f/Name.mkv", encoding="utf-8")
+        self.A.C.patch({"history": [
+            {"work": "w1", "season": 1, "ep": 1, "status": "done",
+             "strm": str(real), "at": 50},
+            {"work": "w2", "season": 1, "ep": 1, "status": "done",
+             "strm": str(ph), "at": 40},
+            {"work": "w3", "season": 1, "ep": 1, "status": "done",
+             "strm": str(real115), "at": 30},
+            {"work": "w4", "season": 1, "ep": 1, "status": "done", "name": "keep.mkv",
+             "download_type": "local", "strm": str(real), "at": 20},
+        ], "tasks": []})
+        with patch.object(self.A, "_download_work_index",
+                          return_value=DH.WorkIndex([])):
+            status, payload = self.call("/api/downloads")
+        self.assertEqual(status, 200)
+        rows = {h["work"]: h for h in payload["history"]}
+        self.assertEqual(rows["w1"]["name"], "Ep Name.mkv")
+        self.assertEqual(rows["w1"]["download_type"], "quark")
+        self.assertNotIn("name", rows["w2"])
+        self.assertNotIn("download_type", rows["w2"])
+        self.assertEqual(rows["w3"]["name"], "Name.mkv")
+        self.assertEqual(rows["w3"]["download_type"], "115")
+        self.assertEqual(rows["w4"]["name"], "keep.mkv")
+        self.assertEqual(rows["w4"]["download_type"], "local")
+
+    def test_api_downloads_marks_stale_queued_and_filters_done_tasks(self):
+        self.A.C.patch({
+            "history": [
+                {"work": "w1", "season": 1, "ep": 1, "status": "queued",
+                 "title": "stale", "at": 100},
+                {"work": "w2", "season": 1, "ep": 1, "status": "done",
+                 "hash": "h2", "at": 90},
+            ],
+            "tasks": [
+                {"work": "w2", "season": 1, "ep": 1, "hash": "h2"},
+                {"work": "w3", "season": 1, "ep": 2, "hash": "h3"},
+            ],
+        })
+        with patch.object(self.A, "_download_work_index",
+                          return_value=DH.WorkIndex([])):
+            status, payload = self.call("/api/downloads")
+        self.assertEqual(status, 200)
+        rows = {h["work"]: h for h in payload["history"]}
+        self.assertEqual(rows["w1"]["status"], "failed")
+        self.assertIn("中断", rows["w1"]["error"])
+        self.assertEqual([t["work"] for t in payload["tasks"]], ["w3"])
+
+    def test_retry_downloads_backend_flow(self):
+        # 前端 retryDownloads 读取失败历史后用 work/season/ep 调用下载单集接口。
+        self.A.C.patch({
+            "history": [{"work": "w1", "season": 2, "ep": 3, "status": "failed",
+                         "error": "boom", "title": "release", "at": 10}],
+            "tasks": [],
+        })
+        with patch.object(self.A, "_download_work_index",
+                          return_value=DH.WorkIndex([])):
+            status, payload = self.call("/api/downloads")
+        row = payload["history"][0]
+        self.assertEqual((row["work"], row["season"], row["ep"]), ("w1", 2, 3))
+        done = threading.Event()
+        with patch.object(video_manager.VideoManager, "enqueue_trial_episode",
+                          return_value={"ok": True, "task": {"ep": 3}}) as enq, \
+             patch.object(video_manager.VideoManager, "run_engine", autospec=True,
+                          side_effect=lambda self_vm, **kw: done.set() or {"ok": True}):
+            status, r = self.call("/api/work/download_episode",
+                                  {"id": row["work"], "season": row["season"], "ep": row["ep"]})
+            self.assertTrue(done.wait(2))
+        self.assertTrue(r["ok"])
+        self.assertEqual(enq.call_args.kwargs["season"], 2)
+        self.assertEqual(enq.call_args.kwargs["episode"], 3)
+        self.assertFalse(enq.call_args.kwargs["trial"])
+
+
+class SeasonDirectoryTest(unittest.TestCase):
+    def test_video_layout_keeps_seasons_in_separate_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {"video_dir": tmp}
+            VL.ensure_video_layout(cfg)
+            work = {"title": "Test", "library": "动漫", "year": "2026", "tmdb": "1"}
+            p1 = VL.target_path(cfg, work, season=1, episode=1)
+            p2 = VL.target_path(cfg, work, season=2, episode=1)
+            self.assertNotEqual(Path(p1).parent, Path(p2).parent)
+            self.assertEqual(Path(p1).parent.name, "Season 01")
+            self.assertEqual(Path(p2).parent.name, "Season 02")
+            d2 = VL.ensure_work_dir(cfg, work, 2)
+            self.assertTrue((Path(d2) / "Season 02").is_dir())
+            self.assertFalse((Path(d2) / "Season 01").exists())
+            d1 = VL.ensure_work_dir(cfg, work, 1)
+            self.assertTrue((Path(d1) / "Season 01").is_dir())
+            self.assertTrue((Path(d2) / "Season 02").is_dir())
+
+
+if __name__ == "__main__":
+    unittest.main()

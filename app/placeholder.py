@@ -164,6 +164,8 @@ def status_for(cfg, wid, season=1, ep=1, movie=False):
             if not t.get("trial"):
                 task = t
                 break
+            if task is None:
+                task = t
             continue
         if str(t.get("ep")) != str(ep):
             continue

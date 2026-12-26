@@ -222,6 +222,7 @@ def select_default_source_group(cfg, work, season):
         import download_sources as DS
         import engine
         meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        season = library.resolve_season_number(work or {}, season)
         side = DS.sources_for_work(str(work.get("id") or ""), meta_dir=meta_dir,
                                     rel_path=work.get("path"))
         items = engine._items_from_sidecars(side, season_filter=season)
@@ -246,23 +247,33 @@ def ensure_follow_source(cfg, follow_rec, work, season=None, explicit="", source
     if not sns:
         sns = [1]
     try:
-        ssn = int(season) if season else max(sns)
+        raw_season = int(season) if season else max(sns)
     except (TypeError, ValueError):
-        ssn = max(sns)
+        raw_season = max(sns)
+    ssn = library.resolve_season_number(work or {}, raw_season)
     sg = dict(follow_rec.get("source_groups") or {}) if isinstance(follow_rec.get("source_groups"), dict) else {}
-    group = str(explicit or sg.get(str(ssn)) or follow_rec.get("source_group") or "").strip()
+    group = str(explicit or library.follow_season_value(sg, work or {}, ssn)
+                or follow_rec.get("source_group") or "").strip()
+    prefs = dict(cfg.get("source_prefs") or {}) if isinstance(cfg.get("source_prefs"), dict) else {}
+    wid = str(follow_rec.get("id") or "")
+    wp = dict(prefs.get(wid) or {}) if isinstance(prefs.get(wid), dict) else {}
+    existing_pref = library.follow_season_value(wp, work or {}, ssn)
+    if not group and isinstance(existing_pref, dict):
+        group = str(existing_pref.get("group") or "").strip()
     if not group:
         group = select_default_source_group(cfg, work or {}, ssn)
     if not group:
         return ""
-    sg[str(ssn)] = group
+    keys = library.follow_season_keys(work or {}, ssn)
+    for key in keys:
+        sg[key] = group
     follow_rec["source_groups"] = sg
     if len(sns) <= 1:
         follow_rec["source_group"] = group
-    prefs = dict(cfg.get("source_prefs") or {})
-    wp = dict(prefs.get(str(follow_rec.get("id") or "")) or {})
-    wp[str(ssn)] = {"source": str(source or ""), "group": group}
-    prefs[str(follow_rec.get("id") or "")] = wp
+    src_val = str(source or (existing_pref.get("source") if isinstance(existing_pref, dict) else "") or "")
+    for key in keys:
+        wp[key] = {"source": src_val, "group": group}
+    prefs[wid] = wp
     cfg["source_prefs"] = prefs
     return group
 

@@ -1,6 +1,11 @@
+import json
 import sys
+import tempfile
+import threading
 import unittest
+import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import download_history as dh
 import engine
@@ -68,3 +73,141 @@ class HistoryStateTests(unittest.TestCase):
         self.assertEqual(cur["name"], "video.mkv")
         self.assertEqual(cur["size_bytes"], 42)
         self.assertNotIn("error", cur)
+
+
+def _split_works():
+    return [
+        {"id": "s1", "title": "测试作品 第一季", "path": "动漫/2026年-春季番/测试作品 (2026)",
+         "library": "动漫", "series_id": "sid-1", "season_number": 1,
+         "season_label": "第一季", "series_title": "测试作品",
+         "seasons": [{"season": 1, "episodes": [{"ep": 1}]}]},
+        {"id": "s2", "title": "测试作品 第二季", "path": "动漫/2026年-秋季番/测试作品 第二季 (2026)",
+         "library": "动漫", "series_id": "sid-1", "season_number": 2,
+         "season_label": "第二季", "series_title": "测试作品",
+         "seasons": [{"season": 2, "episodes": [{"ep": 1}]}]},
+        {"id": "movie1", "title": "测试电影", "path": "电影/测试电影 (2026)",
+         "library": "电影", "seasons": [{"season": 1, "episodes": []}]},
+    ]
+
+
+class WorkIdentityTests(unittest.TestCase):
+    def test_resolve_maps_old_work_id_to_split_sibling_by_season(self):
+        index = dh.WorkIndex(_split_works())
+        # 旧 id 保留了第一季，但记录是第二季 → 映射到第二季单季作品
+        rec = {"work": "s1", "work_name": "测试作品", "season": 2, "ep": 1}
+        out = dh.annotate_record(rec, index)
+        self.assertEqual(out["work"], "s2")
+        self.assertEqual(out["work_name"], "测试作品 第二季")
+        self.assertEqual(out["series_id"], "sid-1")
+        self.assertEqual(out["season_number"], 2)
+        self.assertEqual(out["series_title"], "测试作品")
+        self.assertEqual(out["group_key"], "series:sid-1:S2")
+        # 不改调用方原记录
+        self.assertEqual(rec, {"work": "s1", "work_name": "测试作品", "season": 2, "ep": 1})
+
+    def test_resolve_missing_work_id_by_work_name_and_season(self):
+        index = dh.WorkIndex(_split_works())
+        out = dh.annotate_record({"work": "dead-id", "work_name": "测试作品",
+                                  "season": 2, "ep": 3, "status": "failed"}, index)
+        self.assertEqual(out["work"], "s2")
+        self.assertEqual(out["group_key"], "series:sid-1:S2")
+
+    def test_group_key_falls_back_to_work_and_movie_season_zero(self):
+        index = dh.WorkIndex(_split_works())
+        self.assertEqual(dh.group_key({"work": "w1", "season": 1}), "work:w1:S1")
+        self.assertEqual(dh.group_key({"work": "movie1", "season": 1}, index.by_id["movie1"]),
+                         "work:movie1:S0")
+        self.assertEqual(dh.group_key({"series_id": "sid-1", "season": 2}),
+                         "series:sid-1:S2")
+
+    def test_group_history_archives_by_series_and_season_newest_first(self):
+        index = dh.WorkIndex(_split_works())
+        history = [
+            {"work": "s1", "season": 1, "ep": 2, "status": "done", "at": 10},
+            {"work": "s1", "season": 2, "ep": 1, "status": "done", "at": 30},
+            {"work": "s1", "season": 2, "ep": 2, "status": "done", "at": 20},
+        ]
+        groups = dh.group_history(history, index)
+        self.assertEqual([g["key"] for g in groups], ["series:sid-1:S2", "series:sid-1:S1"])
+        self.assertEqual([x["work"] for x in groups[0]["items"]], ["s2", "s2"])
+        self.assertEqual(groups[0]["latest_item"]["ep"], 1)
+
+
+class DownloadHistoryApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import main as A
+        cls.A = A
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.patch_cfg = patch.object(A.C, "CFG_PATH", cls.tmp.name + "/config.json")
+        cls.patch_cfg.start()
+        cls.ready = A._LAYOUT_READY.is_set()
+        A._LAYOUT_READY.set()
+        cls.server = A.ThreadingHTTPServer(("127.0.0.1", 0), A.H)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = "http://127.0.0.1:%d" % cls.server.server_port
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+        cls.patch_cfg.stop()
+        if not cls.ready:
+            cls.A._LAYOUT_READY.clear()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        Path(self.A.C.CFG_PATH).unlink(missing_ok=True)
+        self.A.C.load()
+
+    def call(self, path):
+        with urllib.request.urlopen(self.url + path, timeout=10) as resp:
+            return json.load(resp)
+
+    def test_downloads_api_annotates_legacy_history_and_tasks(self):
+        A = self.A
+        A.C.patch({
+            "history": [
+                {"work": "s1", "work_name": "测试作品", "season": 2, "ep": 1,
+                 "status": "done", "at": 20},
+                {"work": "s1", "work_name": "测试作品", "season": 1, "ep": 1,
+                 "status": "done", "at": 10},
+            ],
+            "tasks": [
+                {"work": "s1", "season": 2, "ep": 2, "hash": "h1", "title": "release"},
+            ],
+        })
+        with patch.object(A, "_download_work_index",
+                          return_value=dh.WorkIndex(_split_works())):
+            payload = self.call("/api/downloads")
+        self.assertTrue(payload["ok"])
+        rows = {(h["work"], h["season"], h["ep"]): h for h in payload["history"]}
+        self.assertIn(("s2", 2, 1), rows)
+        self.assertEqual(rows[("s2", 2, 1)]["series_id"], "sid-1")
+        self.assertEqual(rows[("s2", 2, 1)]["group_key"], "series:sid-1:S2")
+        self.assertIn(("s1", 1, 1), rows)
+        task = payload["tasks"][0]
+        self.assertEqual(task["work"], "s2")
+        self.assertEqual(task["series_id"], "sid-1")
+        self.assertEqual(task["season_number"], 2)
+        self.assertEqual(task["group_key"], "series:sid-1:S2")
+
+
+class FrontendHistoryGroupingTests(unittest.TestCase):
+    def test_frontend_groups_history_by_series_season_and_bundle_is_built(self):
+        root = Path(__file__).resolve().parents[1]
+        src = (root / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
+        self.assertIn("h.group_key", src)
+        self.assertIn("ownerKey", src)
+        self.assertIn("按作品/系列分组", src)
+        self.assertIn("h.season_number", src)
+        assets = root / "app" / "static_web"
+        html = (assets / "index.html").read_text(encoding="utf-8")
+        import re
+        refs = re.findall(r'(?:src|href)="(\./assets/[^"]+)"', html)
+        blob = "".join((assets / ref[2:]).read_text(encoding="utf-8", errors="ignore")
+                       for ref in refs if (assets / ref[2:]).is_file())
+        self.assertIn("按作品/系列分组", blob)
+        self.assertIn("group_key", blob)

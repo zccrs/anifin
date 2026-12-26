@@ -1,0 +1,1254 @@
+"""视频下载编排（预检/选源/下单/完成收尾/失败重试）单测。"""
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import download_manager as DM
+import download_sources as DS
+import engine
+import lazy_drive
+import library
+import placeholder
+import video_manager
+import video_store
+import videolayout as VL
+
+MAGNET = "magnet:?xt=urn:btih:" + "a" * 40
+MAGNET_B = "magnet:?xt=urn:btih:" + "b" * 40
+
+
+def make_work(**extra):
+    work = {
+        "id": "abcdef123456", "title": "Test", "library": "动漫", "year": "2026",
+        "tmdb": "1", "path": "动漫/2026年-春季番/Test (2026) {tmdb-1}",
+        "seasons": [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}]}],
+    }
+    work.update(extra)
+    return work
+
+
+def item(ep, group="G1", source="mikan", score=100, ih="b" * 40, season=1, **extra):
+    data = {
+        "title": f"[{group}] Test - {ep:02d}",
+        "release_title": f"[{group}] Test - {ep:02d}",
+        "magnet": "magnet:?xt=urn:btih:" + ih,
+        "infohash": ih,
+        "score": score,
+        "season": season,
+        "episode": ep,
+        "source": source,
+        "quality": {"group": group},
+    }
+    data.update(extra)
+    return data
+
+
+class ValidationAndCreationTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.meta = self.root / "meta"
+        self.cfg = {
+            "meta_dir": str(self.meta), "public_base": "http://example.test",
+            "tasks": [], "history": [], "follow": [],
+            "storage": {"115": {"cookies": "ck"}},
+        }
+
+    def _call(self, args, **cfg_extra):
+        cfg = dict(self.cfg, **cfg_extra)
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "offline_add_url", return_value=True), \
+             patch.object(DM.C, "load", return_value={"history": []}), \
+             patch.object(DM.C, "patch"):
+            return DM.add_video_download(cfg, args, log=lambda *a: None), cfg
+
+    def test_add_video_download_rejects_invalid_inputs(self):
+        cases = [
+            ({"title": "", "url": MAGNET}, "需要 title"),
+            ({"title": "Test", "url": ""}, "需要 title"),
+            ({"title": "Test", "url": "ftp://example.org/a"}, "下载链接无效"),
+            ({"title": "Test", "url": "https://"}, "下载链接无效"),
+            ({"title": "Test", "url": "https://x/" + "a" * 16390}, "下载链接无效"),
+            ({"title": "Test", "url": "https://x/a\nb"}, "下载链接无效"),
+            ({"title": ".", "url": MAGNET}, "标题或年份无效"),
+            ({"title": "..", "url": MAGNET}, "标题或年份无效"),
+            ({"title": "a/b", "url": MAGNET}, "标题或年份无效"),
+            ({"title": "a\\b", "url": MAGNET}, "标题或年份无效"),
+            ({"title": "Test", "url": MAGNET, "year": "20x4"}, "标题或年份无效"),
+            ({"title": "Test", "url": MAGNET, "library": "音乐"}, "library 只支持"),
+            ({"title": "Test", "url": MAGNET, "season": 0}, "季数或集数无效"),
+            ({"title": "Test", "url": MAGNET, "season": 1000}, "季数或集数无效"),
+            ({"title": "Test", "url": MAGNET, "episode": 0}, "季数或集数无效"),
+            ({"title": "Test", "url": MAGNET, "episode": 10000}, "季数或集数无效"),
+        ]
+        for args, needle in cases:
+            with self.subTest(args=args):
+                r, cfg = self._call(args)
+                self.assertFalse(r["ok"], r)
+                self.assertIn(needle, r["error"])
+                self.assertEqual(cfg["tasks"], [])
+
+    def test_add_video_download_reports_target_problem_before_writes(self):
+        cfg = dict(self.cfg)
+        with patch.object(video_store, "target_error", return_value="请先选择视频目录"), \
+             patch.object(library, "scan") as scan:
+            r = DM.add_video_download(cfg, {"title": "Test", "url": MAGNET})
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "请先选择视频目录")
+        scan.assert_not_called()
+        self.assertFalse(self.meta.exists())
+
+    def test_add_video_download_creates_season_separated_dirs_and_nfo(self):
+        args = {
+            "title": "New <Show>", "url": MAGNET, "library": "动漫", "year": "2026",
+            "tmdb": "99", "plot": "A & B", "season": 2, "episode": 3,
+        }
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir") as ensure, \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "offline_add_url", return_value=True):
+            r = DM.add_video_download(self.cfg, args, log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        rel = "动漫/2026年-春季番/New <Show> (2026)"
+        self.assertEqual(r["rel"], rel)
+        self.assertEqual(r["work"], hashlib.sha1(rel.encode()).hexdigest()[:12])
+        root = self.meta / rel
+        self.assertTrue((root / "Season 02").is_dir())
+        self.assertFalse((root / "Season 01").exists())
+        nfo = (root / "tvshow.nfo").read_text(encoding="utf-8")
+        self.assertIn("New &lt;Show&gt;", nfo)
+        self.assertIn("A &amp; B", nfo)
+        self.assertIn('uniqueid type="tmdb"', nfo)
+        self.assertIn(">99<", nfo)
+        ensure.assert_called_once()
+        self.assertEqual(ensure.call_args.args[2], 2)
+        task = self.cfg["tasks"][0]
+        self.assertEqual((task["season"], task["ep"]), (2, 3))
+        self.assertEqual(task["library"], "动漫")
+        self.assertEqual(task["layout"]["title"], "New <Show>")
+        self.assertEqual(task["source_url"], MAGNET)
+        self.assertEqual(task["task_state"], "queued")
+        self.assertEqual(task["hash"], "a" * 40)
+
+    def test_add_video_download_creates_movie_nfo_without_season_dir(self):
+        args = {"title": "Demo", "url": MAGNET, "library": "电影", "year": "2024"}
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir") as ensure, \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "offline_add_url", return_value=True):
+            r = DM.add_video_download(self.cfg, args, log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        root = self.meta / r["rel"]
+        self.assertTrue((root / "movie.nfo").is_file())
+        self.assertFalse((root / "Season 01").exists())
+        self.assertIsNone(ensure.call_args.args[2])
+
+    def test_add_video_download_reuses_scanned_work_and_normalizes_title(self):
+        work = make_work(title="Test Show", path="动漫/2026年-春季番/Test Show (2026) {tmdb-1}")
+        args = {"title": " test-show ", "url": MAGNET, "library": "动漫", "year": "2026",
+                "season": 1, "episode": 2}
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[work]), \
+             patch.object(DM.VL, "ensure_work_dir") as ensure, \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "offline_add_url", return_value=True):
+            r = DM.add_video_download(self.cfg, args, log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["work"], work["id"])
+        self.assertEqual(r["rel"], work["path"])
+        self.assertFalse((self.meta / "动漫/2026年-春季番/test-show (2026)").exists())
+        ensure.assert_not_called()
+
+    def test_add_video_download_dedupes_active_tasks_only(self):
+        args = {"title": "Demo", "url": MAGNET, "library": "电影", "year": "2024"}
+        cfg = dict(self.cfg, tasks=[{"hash": "a" * 40, "source_url": MAGNET, "title": "old"}])
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "_video_targets", return_value=[]), \
+             patch.object(engine, "offline_add_url") as offline:
+            r = DM.add_video_download(cfg, args, log=lambda *a: None)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["duplicate"])
+        self.assertEqual(r["task"]["title"], "old")
+        offline.assert_not_called()
+        # 历史记录不参与拦截（由现有 test_download_manager 覆盖），这里验证 URL 去重。
+        cfg2 = dict(self.cfg, tasks=[{"hash": "", "source_url": "https://x/a", "title": "old"}])
+        args2 = {"title": "Demo", "url": "https://x/a", "library": "电影", "year": "2024"}
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "_video_targets", return_value=[]), \
+             patch.object(engine, "offline_add_url", return_value=True):
+            r2 = DM.add_video_download(cfg2, args2, log=lambda *a: None)
+        self.assertTrue(r2["ok"])
+        self.assertTrue(r2["duplicate"])
+
+    def test_add_video_download_requires_target_or_115_cookie(self):
+        cfg = dict(self.cfg, storage={})
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]):
+            r = DM.add_video_download(cfg, {"title": "Demo", "url": MAGNET, "library": "电影"})
+        self.assertFalse(r["ok"])
+        self.assertIn("请配置懒猫网盘视频目录或登录 115", r["error"])
+        self.assertEqual(cfg["tasks"], [])
+
+    def test_add_video_download_local_target_records_submission(self):
+        target = {"uid": "u", "path": "/videos", "source": "/下载"}
+        local = {"downloader_id": "d" * 32, "destination": target, "storage_role": "primary"}
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "_video_targets", return_value=[("primary", target)]), \
+             patch.object(engine, "_submit_video_target", return_value=local) as submit:
+            r = DM.add_video_download(self.cfg, {"title": "Demo", "url": MAGNET,
+                                                 "library": "电影"}, log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        submit.assert_called_once()
+        task = self.cfg["tasks"][0]
+        self.assertEqual(task["downloader_id"], "d" * 32)
+        self.assertEqual(task["storage_role"], "primary")
+        self.assertEqual(task["task_state"], "queued")
+
+    def test_add_video_download_115_only_submission_and_failure(self):
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "_video_targets", return_value=[]), \
+             patch.object(engine, "offline_add_url", return_value=True) as offline:
+            r = DM.add_video_download(self.cfg, {"title": "Demo", "url": "https://x/a.mp4",
+                                                 "library": "电影"}, log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        offline.assert_called_once()
+        task = self.cfg["tasks"][0]
+        self.assertEqual(task["hash"], "")
+        self.assertEqual(task["match_name"], "Demo")
+        cfg2 = dict(self.cfg, tasks=[])
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "_video_targets", return_value=[]), \
+             patch.object(engine, "offline_add_url", return_value=False):
+            r2 = DM.add_video_download(cfg2, {"title": "Demo", "url": MAGNET, "library": "电影"})
+        self.assertFalse(r2["ok"])
+        self.assertIn("115 离线添加失败", r2["error"])
+
+    def test_add_video_download_allow_multi_version_skips_precheck(self):
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "_video_targets", return_value=[]), \
+             patch.object(engine, "offline_add_url", return_value=True), \
+             patch.object(video_manager.VideoManager, "check_existing_video") as check:
+            r = DM.add_video_download(
+                self.cfg, {"title": "Demo", "url": MAGNET, "library": "电影",
+                           "allow_multi_version": True}, log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        check.assert_not_called()
+        self.assertEqual(len(self.cfg["tasks"]), 1)
+
+    def test_add_video_download_precheck_existing_video_repairs_placeholder_strm(self):
+        work = make_work()
+        season = self.meta / work["path"] / "Season 01"
+        season.mkdir(parents=True)
+        strm = season / "Test - S01E01.strm"
+        strm.write_text("http://example.test/v/placeholder/abcdef123456/S01E01", encoding="utf-8")
+        cfg = dict(self.cfg, video_target={"mount_id": "m1", "type": "115", "cid": "root",
+                                           "virtual": "/115网盘/视频"},
+                   mounts=[{"id": "m1", "type": "115", "name": "115网盘", "cookies": "ck"}])
+        linked = {"name": "Test - S01E01.mkv", "fid": "f1", "pc": "p1", "size": 321,
+                  "mount_id": "m1", "provider": "115"}
+        patched = []
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[work]), \
+             patch.object(library, "invalidate"), \
+             patch.object(video_manager.VideoManager, "check_existing_video",
+                          return_value=(True, linked)), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch("videolayout.ensure_work_dir"), \
+             patch("played_guard.clear_local_path"), \
+             patch("video_events.notify"), \
+             patch.object(DM.C, "load", return_value={"history": []}), \
+             patch.object(DM.C, "patch", side_effect=lambda d: patched.append(d)):
+            r = DM.add_video_download(cfg, {"title": "Test", "url": MAGNET, "library": "动漫",
+                                            "year": "2026", "season": 1, "episode": 1},
+                                      log=lambda *a: None)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["duplicate"])
+        self.assertEqual(Path(r["strm"]), strm)
+        self.assertIn("/v/115/m1~p1/Test%20-%20S01E01.mkv", strm.read_text(encoding="utf-8"))
+        self.assertEqual(cfg["tasks"], [])
+        self.assertTrue(patched)
+        rec = patched[-1]["history"][-1]
+        self.assertTrue(rec["preexisting"])
+        self.assertEqual(rec["status"], "done")
+        self.assertEqual(rec["name"], "Test - S01E01.mkv")
+        self.assertEqual(rec["size_bytes"], 321)
+        self.assertEqual(rec["download_type"], "115")
+        self.assertEqual(rec["strm"], str(r["strm"]))
+
+    def test_add_video_download_precheck_existing_quark_video_repairs_quark_strm(self):
+        work = make_work()
+        season = self.meta / work["path"] / "Season 01"
+        season.mkdir(parents=True)
+        strm = season / "Test - S01E01.strm"
+        strm.write_text("http://example.test/v/placeholder/abcdef123456/S01E01", encoding="utf-8")
+        cfg = dict(self.cfg, video_target={"mount_id": "mq", "type": "quark", "cid": "root",
+                                           "virtual": "/夸克/视频"},
+                   mounts=[{"id": "mq", "type": "quark", "name": "夸克", "cookies": "qk"}])
+        linked = {"name": "Test - S01E01.mkv", "fid": "qf1", "pc": "qp1", "size": 88,
+                  "mount_id": "mq", "provider": "quark"}
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[work]), \
+             patch.object(library, "invalidate"), \
+             patch.object(video_manager.VideoManager, "check_existing_video",
+                          return_value=(True, linked)), \
+             patch("videolayout.ensure_work_dir"), \
+             patch("played_guard.clear_local_path"), \
+             patch("video_events.notify"), \
+             patch.object(DM.C, "load", return_value={"history": []}), \
+             patch.object(DM.C, "patch"):
+            r = DM.add_video_download(cfg, {"title": "Test", "url": MAGNET, "library": "动漫",
+                                            "year": "2026", "season": 1, "episode": 1},
+                                      log=lambda *a: None)
+        self.assertTrue(r["duplicate"])
+        self.assertIn("/v/quark/mq~qp1/", strm.read_text(encoding="utf-8"))
+
+    def test_add_video_download_precheck_error_and_missing_metadata_path(self):
+        cfg = dict(self.cfg, video_target={"mount_id": "m1", "type": "115", "cid": "root"})
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(video_manager.VideoManager, "check_existing_video",
+                          side_effect=ValueError("boom")):
+            r = DM.add_video_download(cfg, {"title": "Demo", "url": MAGNET,
+                                            "library": "电影", "year": "2024"})
+        self.assertFalse(r["ok"])
+        self.assertIn("检查视频目录失败：boom", r["error"])
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(video_manager.VideoManager, "check_existing_video",
+                          return_value=(True, {"fid": "f1", "provider": "115"})), \
+             patch.object(DM.C, "load", return_value={"history": []}), \
+             patch.object(DM.C, "patch"):
+            r2 = DM.add_video_download(cfg, {"title": "Demo", "url": MAGNET,
+                                             "library": "电影", "year": "2024"})
+        self.assertTrue(r2["duplicate"])
+        self.assertEqual(r2["strm"], "")
+
+
+class SourceSeasonAndTrialTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.meta = self.root / "meta"
+        self.work = make_work(seasons=[
+            {"season": 1, "episodes": [{"ep": 1}, {"ep": 2}]},
+            {"season": 2, "episodes": [{"ep": 1}, {"ep": 2}]},
+        ])
+        (self.meta / self.work["path"] / "Season 01").mkdir(parents=True)
+        (self.meta / self.work["path"] / "Season 02").mkdir(parents=True)
+        self.cfg = {"meta_dir": str(self.meta), "tasks": [], "history": [], "follow": []}
+
+    def test_download_source_season_filters_source_group_and_best_score(self):
+        side = [
+            item(1, group="G1", source="mikan", score=100, ih="1" * 40),
+            item(1, group="G1", source="mikan", score=500, ih="2" * 40),
+            item(2, group="G1", source="mikan", score=200, ih="3" * 40),
+            item(2, group="G2", source="mikan", score=900, ih="4" * 40),
+            item(1, group="G1", source="dmhy", score=999, ih="5" * 40),
+        ]
+        added = []
+        def fake_add(cfg, args, log=None):
+            added.append(args)
+            return {"ok": True, "task": {"ep": args["episode"]}}
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(engine, "add_video_download", side_effect=fake_add), \
+             patch.object(DM.C, "save") as save:
+            r = DM.download_source_season(self.cfg, self.work["id"], season=1,
+                                          source="mikan", group="G1", log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["added"], 2)
+        self.assertEqual(r["episodes"], [1, 2])
+        self.assertEqual(r["errors"], [])
+        self.assertEqual([a["episode"] for a in added], [1, 2])
+        self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "2" * 40))
+        self.assertTrue(added[1]["url"].startswith("magnet:?xt=urn:btih:" + "3" * 40))
+        for a in added:
+            self.assertEqual(a["season"], 1)
+            self.assertEqual(a["work_id"], self.work["id"])
+            self.assertEqual(a["rel"], self.work["path"])
+            self.assertTrue(a["allow_multi_version"])
+        save.assert_called_once()
+
+    def test_download_source_season_falls_back_to_runtime_collect(self):
+        side = []
+        collected = [
+            {"title": "[G1] Test - S01E01", "ep": 1, "season": 1, "source": "mikan",
+             "magnet": "magnet:?xt=urn:btih:" + "c" * 40, "score": 10,
+             "quality": {"group": "G1"}},
+        ]
+        added = []
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(engine, "collect_sources", return_value=collected) as collect, \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
+             patch.object(DM.C, "save"):
+            r = DM.download_source_season(self.cfg, self.work["id"], season=1,
+                                          group="G1", log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        collect.assert_called_once()
+        self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "c" * 40))
+
+    def test_download_source_season_sidecar_season_is_preserved(self):
+        # sidecar 只在顶层写 season/episode，源条目自身没有；不能把第二季混进第一季。
+        rel = self.work["path"]
+        for sn, score, ih in ((1, 900, "d" * 40), (2, 100, "e" * 40)):
+            folder = self.meta / rel / f"Season {sn:02d}"
+            folder.mkdir(parents=True, exist_ok=True)
+            obj = {
+                "schema": 1, "work_id": self.work["id"], "season": sn, "episode": 1,
+                "default_index": 0,
+                "sources": [{"source": "mikan", "release_title": f"[G1] Test - S{sn:02d}E01",
+                             "magnet": "magnet:?xt=urn:btih:" + ih, "score": score}],
+            }
+            (folder / f"Test - S{sn:02d}E01.sources.json").write_text(
+                json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+        added = []
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
+             patch.object(DM.C, "save"):
+            r = DM.download_source_season(self.cfg, self.work["id"], season=2,
+                                          group="G1", log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(added), 1)
+        self.assertEqual(added[0]["season"], 2)
+        self.assertEqual(added[0]["episode"], 1)
+        self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "e" * 40))
+
+    def test_download_source_season_maps_absolute_episode_numbers(self):
+        side = [item(3, season=2, group="G1", source="mikan", score=50, ih="f" * 40)]
+        added = []
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
+             patch.object(DM.C, "save"):
+            r = DM.download_source_season(self.cfg, self.work["id"], season=2,
+                                          group="G1", log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(added[0]["episode"], 1)
+
+    def test_download_source_season_error_branches(self):
+        with patch.object(library, "get", return_value=self.work):
+            r = DM.download_source_season(self.cfg, self.work["id"], season="x")
+            self.assertFalse(r["ok"])
+            self.assertIn("无效的季号", r["error"])
+        with patch.object(library, "get", return_value=None), \
+             patch.object(library, "catalog_entry", return_value=None):
+            r = DM.download_source_season(self.cfg, "missing", season=1)
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["error"], "找不到作品")
+        with patch.object(library, "get", return_value=dict(self.work, path="")):
+            r = DM.download_source_season(self.cfg, self.work["id"], season=1)
+            self.assertFalse(r["ok"])
+            self.assertIn("作品缺少元数据路径", r["error"])
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=[]), \
+             patch.object(engine, "collect_sources", return_value=[]):
+            r = DM.download_source_season(self.cfg, self.work["id"], season=1)
+            self.assertFalse(r["ok"])
+            self.assertIn("该来源没有可用片源", r["error"])
+        side = [item(1, group="G1", source="mikan", score=1, ih="1" * 40)]
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(engine, "add_video_download",
+                          return_value={"ok": False, "error": "bad"}):
+            r = DM.download_source_season(self.cfg, self.work["id"], season=1,
+                                          group="G1", log=lambda *a: None)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["errors"], ["E1:bad"])
+        self.assertEqual(r["error"], "未能加入任何集")
+
+    def test_download_source_season_ensures_meta_reference_when_dir_missing(self):
+        work = make_work(path="动漫/缺失目录/Test (2026)")
+        side = [item(1, group="G1", source="mikan", score=1, ih="1" * 40)]
+        with patch.object(library, "get", return_value=work), \
+             patch.object(library, "catalog_entry", return_value=None), \
+             patch("follow_ops.ensure_meta_reference",
+                   return_value={"ok": False, "error": "引用失败"}) as ensure, \
+             patch.object(DM.DS, "sources_for_work", return_value=side):
+            r = DM.download_source_season(self.cfg, work["id"], season=1,
+                                          group="G1", log=lambda *a: None)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["error"], "引用失败")
+        ensure.assert_called_once()
+
+    def _trial_side(self):
+        return [
+            item(1, group="G1", source="mikan", score=100, ih="1" * 40),
+            item(1, group="G2", source="mikan", score=900, ih="2" * 40),
+            item(2, group="G1", source="mikan", score=300, ih="3" * 40),
+        ]
+
+    def test_enqueue_trial_episode_queues_best_episode_and_saves_task(self):
+        task = {"work": self.work["id"], "season": 1, "ep": 1, "hash": "3" * 40}
+        added = []
+        patched = []
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=self._trial_side()), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": task}), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM.C, "patch", side_effect=lambda d: patched.append(d)), \
+             patch("video_events.wake") as wake:
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1,
+                                         log=lambda *a: None, trial=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(added), 1)
+        args = added[0]
+        self.assertTrue(args["url"].startswith("magnet:?xt=urn:btih:" + "1" * 40))
+        self.assertEqual(args["season"], 1)
+        self.assertEqual(args["episode"], 1)
+        self.assertTrue(args["trial"])
+        self.assertEqual(args["work_id"], self.work["id"])
+        self.assertEqual(patched[-1]["tasks"], [task])
+        wake.assert_called_once()
+
+    def test_enqueue_trial_episode_falls_back_to_other_group_and_skips_duplicate_task(self):
+        side = [
+            item(1, group="G1", source="mikan", score=100, ih="1" * 40),
+            item(2, group="G1", source="mikan", score=100, ih="2" * 40),
+            item(1, group="G2", source="mikan", score=50, ih="3" * 40),
+        ]
+        task = {"work": self.work["id"], "season": 1, "ep": 1, "hash": "3" * 40}
+        added = []
+        patched = []
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": task}), \
+             patch.object(DM.C, "load", return_value={"tasks": [task]}), \
+             patch.object(DM.C, "patch", side_effect=lambda d: patched.append(d)), \
+             patch("video_events.wake"):
+            # select_source 选 G1（覆盖 2 集），但请求第 1 集在 G1 也存在；为了验证回退，
+            # 让 G1 只有第 2 集，这里改为手工构造。
+            side = [
+                item(2, group="G1", source="mikan", score=100, ih="2" * 40),
+                item(1, group="G2", source="mikan", score=50, ih="3" * 40),
+            ]
+            with patch.object(DM.DS, "sources_for_work", return_value=side):
+                r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1,
+                                             log=lambda *a: None, trial=False)
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "3" * 40))
+        self.assertFalse(added[0]["trial"])
+        # 已有相同任务不重复追加
+        self.assertEqual(patched[-1]["tasks"], [task])
+
+    def test_enqueue_trial_episode_returns_already_for_existing_real_video(self):
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value="http://x/real"), \
+             patch.object(video_manager.VideoManager, "real_video_present", return_value=True), \
+             patch.object(engine, "add_video_download") as add:
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["already"])
+        add.assert_not_called()
+
+    def test_enqueue_trial_episode_precheck_duplicate_returns_already(self):
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=self._trial_side()), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(engine, "add_video_download",
+                          return_value={"ok": True, "duplicate": True,
+                                        "message": "目标目录已有视频，已跳过下载",
+                                        "strm": "/tmp/a.strm"}):
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["already"])
+        self.assertEqual(r["strm"], "/tmp/a.strm")
+
+    def test_enqueue_trial_episode_invalid_inputs_and_no_source(self):
+        with patch.object(library, "catalog_entry", return_value=self.work):
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], "x", 1)
+            self.assertFalse(r["ok"])
+            self.assertIn("无效的集号", r["error"])
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], -1, 1)
+            self.assertFalse(r["ok"])
+        with patch.object(library, "catalog_entry", return_value=None), \
+             patch.object(library, "get", return_value=None):
+            r = DM.enqueue_trial_episode(self.cfg, "missing", 1, 1)
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["error"], "找不到作品")
+        with patch.object(library, "catalog_entry", return_value=dict(self.work, path="")), \
+             patch.object(library, "get", return_value=dict(self.work, path="")), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""):
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1)
+            self.assertFalse(r["ok"])
+            self.assertIn("作品缺少元数据路径", r["error"])
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=[]), \
+             patch.object(engine, "collect_sources", return_value=[]), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""):
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1)
+            self.assertFalse(r["ok"])
+            self.assertIn("未找到这一集的片源", r["error"])
+
+    def test_enqueue_trial_episode_movie(self):
+        movie = {"id": "mov123456789", "title": "Movie", "library": "电影",
+                 "year": "2024", "tmdb": "9", "path": "电影/Movie (2024)", "seasons": []}
+        folder = self.meta / movie["path"]
+        folder.mkdir(parents=True)
+        side = [item(1, season=1, group="G1", source="mikan", score=10, ih="7" * 40)]
+        added = []
+        with patch.object(library, "catalog_entry", return_value=movie), \
+             patch.object(library, "get", return_value=movie), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": {"work": movie["id"], "ep": 1}}), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM.C, "patch"), \
+             patch("video_events.wake"):
+            r = DM.enqueue_trial_episode(self.cfg, movie["id"], 1, 1, trial=False)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(added[0]["library"], "电影")
+        self.assertFalse(added[0]["trial"])
+
+
+class HistoryAndNotifyTest(unittest.TestCase):
+    def test_record_history_merges_episode_in_place(self):
+        hist = [{"work": "w", "season": 1, "ep": 1, "status": "queued",
+                 "title": "release", "added": 10}]
+        with patch.object(DM.time, "time", return_value=100):
+            DM.record_history(hist, {"work": "w", "season": 1, "ep": 1, "status": "done",
+                                     "name": "a.mkv", "strm": "/x.strm", "size_bytes": 5})
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["status"], "done")
+        self.assertEqual(hist[0]["task_state"], "done")
+        self.assertEqual(hist[0]["added"], 10)
+        self.assertEqual(hist[0]["name"], "a.mkv")
+        with patch.object(DM.time, "time", return_value=200):
+            DM.record_history(hist, {"work": "w", "season": 1, "ep": 1,
+                                     "status": "failed", "error": "boom"})
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["status"], "failed")
+        self.assertEqual(hist[0]["error"], "boom")
+        self.assertEqual(hist[0]["task_state"], "failed")
+
+    def test_record_history_skips_same_unkeyed_repeat_within_ttl(self):
+        hist = []
+        with patch.object(DM.time, "time", return_value=1000):
+            DM.record_history(hist, {"status": "failed", "error": "boom"})
+            DM.record_history(hist, {"status": "failed", "error": "boom"})
+        self.assertEqual(len(hist), 1)
+        with patch.object(DM.time, "time", return_value=2000):
+            DM.record_history(hist, {"status": "failed", "error": "boom"})
+        self.assertEqual(len(hist), 1)
+        with patch.object(DM.time, "time", return_value=3000):
+            DM.record_history(hist, {"status": "failed", "error": "boom"})
+        self.assertEqual(len(hist), 2)
+
+    def test_record_history_caps_length(self):
+        hist = [{"work": f"w{i}", "season": 1, "ep": 1, "status": "done"}
+                for i in range(305)]
+        with patch.object(DM.time, "time", return_value=100):
+            DM.record_history(hist, {"work": "new", "season": 1, "ep": 1,
+                                     "status": "done"})
+        self.assertEqual(len(hist), 300)
+
+    def test_failure_error_merges_primary_and_fallback(self):
+        self.assertEqual(DM._failure_error({"primary_error": "p", "fallback_error": "f"}, "e"),
+                         "e（主用失败：p；备用目录失败：f）")
+        self.assertEqual(DM._failure_error({"primary_error": "p"}, "p"), "p")
+        self.assertEqual(DM._failure_error({}, "e"), "e")
+
+    def test_done_notify_title_and_notify_done(self):
+        self.assertEqual(DM.done_notify_title({"title": "Demo", "library": "电影"}, {"ep": 1}),
+                         "《Demo》下载完成")
+        self.assertEqual(DM.done_notify_title({"title": "Demo", "library": "电影"},
+                                              {"trial": True}), "《Demo》下载完成（单集点播）")
+        self.assertEqual(DM.done_notify_title({"title": "番", "library": "动漫"},
+                                              {"season": "x", "ep": 2}),
+                         "《番》第1季 第2集 下载完成")
+        with patch.object(DM.notify, "push") as push:
+            title = DM.notify_done({"id": "w", "title": "番"}, {"season": 2, "ep": 3,
+                                                              "title": "rel"})
+        self.assertEqual(title, "《番》第2季 第3集 下载完成")
+        push.assert_called_once()
+        self.assertEqual(push.call_args.args[0], title)
+        self.assertEqual(push.call_args.kwargs["kind"], "download")
+        self.assertEqual(push.call_args.kwargs["extra"], {"work": "w", "season": 2, "ep": 3})
+
+    def test_task_dedupe_match_and_select_source_delegate(self):
+        cfg = {"tasks": [{"hash": "h", "source_url": "u"}], "history": []}
+        self.assertIsNotNone(DM.task_dedupe_match(cfg, "h", "", "w", 1, 1))
+        self.assertIsNotNone(DM.task_dedupe_match(cfg, "", "u", "w", 1, 1))
+        self.assertIsNone(DM.task_dedupe_match(cfg, "x", "y", "w", 1, 1))
+        with patch.object(engine, "choose_series_source", return_value=("G", {})) as choose:
+            self.assertEqual(DM.select_source([], "pref", expected_eps={1}), ("G", {}))
+        choose.assert_called_once_with([], "pref", expected_eps={1})
+
+
+class CompletionProcessingTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.meta = Path(self.tmp.name) / "meta"
+        self.work = make_work()
+
+    def test_process_cloud_tasks_completes_and_cleans(self):
+        task = {"cloud_destination": {"type": "115", "mount_id": "m", "cid": "root"},
+                "title": "Demo S01E01", "work": self.work["id"], "season": 1, "ep": 1,
+                "rel": self.work["path"], "error": "old"}
+        cfg = {"meta_dir": str(self.meta)}
+        result = {"done": 0, "failed": 0}
+        records = []
+        with patch.object(video_store, "completed",
+                          return_value=[{"fid": "1", "pc": "p", "n": "ep.mkv", "s": 42}]), \
+             patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store, "ensure_115_ready", return_value=True) as ready, \
+             patch.object(video_store, "cleanup_cloud_temp") as cleanup, \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "normalize_cloud",
+                          return_value=[{"fid": "1", "pc": "p", "n": "S01E01.mkv",
+                                         "season": 1, "ep": 1, "s": 42}]), \
+             patch.object(engine, "_write_strm",
+                          return_value="/tmp/a.strm") as write, \
+             patch.object(DM, "notify_done") as notify:
+            pending, requeued = DM.process_cloud_tasks(cfg, [task], str(self.meta),
+                                                       result, records.append,
+                                                       log=lambda *a: None)
+        self.assertEqual((pending, requeued), ([], []))
+        self.assertEqual(result["done"], 1)
+        self.assertNotIn("error", task)
+        ready.assert_called_once_with(task, "ck", ["p"])
+        cleanup.assert_called_once_with(cfg, task)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[3], "m~p")
+        self.assertEqual(records[-1]["status"], "done")
+        self.assertEqual(records[-1]["strm"], "/tmp/a.strm")
+        self.assertEqual(records[-1]["size_bytes"], 42)
+        self.assertEqual(records[-1]["name"], "S01E01.mkv")
+        self.assertEqual(records[-1]["download_type"], "115")
+        notify.assert_called_once()
+
+    def test_process_cloud_tasks_quark_provider(self):
+        task = {"cloud_destination": {"type": "quark", "mount_id": "mq", "cid": "root"},
+                "title": "Demo", "work": self.work["id"], "season": 1, "ep": 1,
+                "rel": self.work["path"]}
+        cfg = {"meta_dir": str(self.meta)}
+        result = {"done": 0, "failed": 0}
+        records = []
+        with patch.object(video_store, "completed",
+                          return_value=[{"fid": "1", "n": "ep.mkv", "s": 5}]), \
+             patch.object(video_store, "ensure_quark_ready", return_value=True) as ready, \
+             patch.object(video_store, "cleanup_cloud_temp"), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "normalize_cloud",
+                          return_value=[{"fid": "1", "n": "S01E01.mkv", "season": 1,
+                                         "ep": 1, "s": 5}]), \
+             patch.object(engine, "_write_strm",
+                          return_value="/tmp/q.strm") as write, \
+             patch.object(DM, "notify_done"):
+            pending, _ = DM.process_cloud_tasks(cfg, [task], str(self.meta),
+                                                result, records.append, log=lambda *a: None)
+        self.assertEqual(pending, [])
+        ready.assert_called_once_with(task, cfg, "mq", ["1"])
+        self.assertEqual(write.call_args.args[5], "quark")
+        self.assertEqual(records[-1]["download_type"], "quark")
+
+    def test_process_cloud_tasks_not_ready_keeps_pending(self):
+        task = {"cloud_destination": {"type": "115", "mount_id": "m", "cid": "root"},
+                "work": self.work["id"], "season": 1, "ep": 1}
+        cfg = {"meta_dir": str(self.meta)}
+        result = {"done": 0, "failed": 0}
+        with patch.object(video_store, "completed", return_value=[{"fid": "1", "pc": "p"}]), \
+             patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store, "ensure_115_ready", return_value=False), \
+             patch.object(library, "get", return_value=self.work):
+            pending, _ = DM.process_cloud_tasks(cfg, [task], str(self.meta), result,
+                                                lambda e: None, log=lambda *a: None)
+        self.assertEqual(pending, [task])
+        self.assertEqual(result["done"], 0)
+
+    def test_process_cloud_tasks_normalize_failure_retries_from_staged(self):
+        task = {"cloud_destination": {"type": "115", "mount_id": "m", "cid": "root"},
+                "title": "Demo", "work": self.work["id"], "season": 1, "ep": 1,
+                "rel": self.work["path"]}
+        cfg = {"meta_dir": str(self.meta)}
+        result = {"done": 0, "failed": 0}
+        records = []
+        items = [{"fid": "1", "pc": "p", "n": "ep.mkv", "s": 3}]
+        def completed(_cfg, t):
+            return t.get("_staged_items") or items
+        with patch.object(video_store, "completed", side_effect=completed), \
+             patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store, "ensure_115_ready", return_value=True), \
+             patch.object(video_store, "cleanup_cloud_temp"), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "normalize_cloud",
+                          side_effect=[ValueError("move failed"),
+                                       [{"fid": "1", "pc": "p", "n": "S01E01.mkv",
+                                         "season": 1, "ep": 1, "s": 3}]]), \
+             patch.object(video_manager.VideoManager, "write_strm",
+                          return_value="/tmp/a.strm"), \
+             patch.object(DM, "notify_done"):
+            pending, _ = DM.process_cloud_tasks(cfg, [task], str(self.meta), result,
+                                                records.append, log=lambda *a: None)
+            self.assertEqual(pending, [task])
+            self.assertIn("_staged_items", task)
+            self.assertIn("视频整理失败", task["progress_text"])
+            self.assertEqual(result["done"], 0)
+            pending2, _ = DM.process_cloud_tasks(cfg, [task], str(self.meta), result,
+                                                 records.append, log=lambda *a: None)
+        self.assertEqual(pending2, [])
+        self.assertEqual(result["done"], 1)
+        self.assertNotIn("_staged_items", task)
+
+    def test_process_cloud_tasks_failure_falls_back_cloud_local_or_failed(self):
+        cfg = {"meta_dir": str(self.meta)}
+        result = {"done": 0, "failed": 0}
+        records = []
+        task = {"cloud_destination": {"type": "115", "mount_id": "m", "cid": "root"},
+                "title": "Demo", "work": self.work["id"], "season": 1, "ep": 1,
+                "source_url": MAGNET}
+        with patch.object(video_store, "completed",
+                          side_effect=video_store.CloudTaskFailed("primary boom")), \
+             patch.object(engine, "_submit_video_fallback", return_value="cloud") as fb:
+            pending, requeued = DM.process_cloud_tasks(cfg, [task], str(self.meta),
+                                                       result, records.append,
+                                                       log=lambda *a: None)
+        self.assertEqual(pending, [task])
+        self.assertEqual(requeued, [])
+        self.assertEqual(task["primary_error"], "primary boom")
+        fb.assert_called_once()
+
+        task2 = dict(task)
+        task2.pop("primary_error", None)
+        with patch.object(video_store, "completed",
+                          side_effect=video_store.CloudTaskFailed("primary boom")), \
+             patch.object(engine, "_submit_video_fallback", return_value="local"):
+            pending, requeued = DM.process_cloud_tasks(cfg, [task2], str(self.meta),
+                                                       result, records.append,
+                                                       log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(requeued, [task2])
+
+        task3 = {"cloud_destination": {"type": "115", "mount_id": "m", "cid": "root"},
+                 "title": "Demo", "work": self.work["id"], "season": 1, "ep": 1}
+        def fail_fallback(_cfg, t, log=None, primary_error=""):
+            t["fallback_error"] = "backup boom"
+            return ""
+        with patch.object(video_store, "completed",
+                          side_effect=video_store.CloudTaskFailed("primary boom")), \
+             patch.object(engine, "_submit_video_fallback", side_effect=fail_fallback):
+            pending, requeued = DM.process_cloud_tasks(cfg, [task3], str(self.meta),
+                                                       result, records.append,
+                                                       log=lambda *a: None)
+        self.assertEqual((pending, requeued), ([], []))
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(records[-1]["status"], "failed")
+        self.assertEqual(records[-1]["error"], "primary boom（备用目录失败：backup boom）")
+
+    def test_process_cloud_tasks_missing_items_or_work_stays_pending(self):
+        cfg = {"meta_dir": str(self.meta)}
+        result = {"done": 0, "failed": 0}
+        task = {"cloud_destination": {"type": "115", "mount_id": "m", "cid": "root"},
+                "work": self.work["id"], "season": 1, "ep": 1, "rel": self.work["path"]}
+        with patch.object(video_store, "completed", return_value=None), \
+             patch.object(library, "get", return_value=self.work):
+            pending, _ = DM.process_cloud_tasks(cfg, [task], str(self.meta), result,
+                                                lambda e: None, log=lambda *a: None)
+        self.assertEqual(pending, [task])
+        with patch.object(video_store, "completed", return_value=[{"fid": "1", "pc": "p"}]), \
+             patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store, "ensure_115_ready", return_value=True), \
+             patch.object(library, "get", return_value=None), \
+             patch.object(library, "_scan_work", return_value=None):
+            pending, _ = DM.process_cloud_tasks(cfg, [task], str(self.meta), result,
+                                                lambda e: None, log=lambda *a: None)
+        self.assertEqual(pending, [task])
+
+    def test_process_local_tasks_complete_writes_strm_and_finishes(self):
+        task = {"downloader_id": "d" * 32, "work": self.work["id"], "season": 2, "ep": 1,
+                "title": "Demo", "rel": self.work["path"], "library": "动漫",
+                "destination": {"uid": "u", "path": "/videos", "source": "/下载"},
+                "size": 77}
+        local = [task]
+        result = {"done": 0, "failed": 0}
+        records = []
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(lazy_drive, "completed",
+                          return_value=[("Demo - S02E01.mkv", "k" * 48)]), \
+             patch.object(lazy_drive, "finish_transfer") as finish, \
+             patch.object(engine, "_write_strm",
+                          return_value="/tmp/s2.strm") as write, \
+             patch.object(DM, "notify_done") as notify:
+            remaining, cloud = DM.process_local_tasks({}, local, str(self.meta), result,
+                                                      records.append, log=lambda *a: None)
+        self.assertEqual((remaining, cloud), ([], []))
+        self.assertEqual(result["done"], 1)
+        finish.assert_called_once_with(task)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[5], "local")
+        self.assertEqual(write.call_args.args[6:], (2, 1))
+        self.assertEqual(records[-1]["download_type"], "local")
+        self.assertEqual(records[-1]["size_bytes"], 77)
+        self.assertEqual(records[-1]["name"], "Demo - S02E01.mkv")
+        notify.assert_called_once()
+
+    def test_process_local_tasks_error_fallback_cloud_and_failed(self):
+        base = {"downloader_id": "d" * 32, "work": self.work["id"], "season": 1, "ep": 1,
+                "title": "Demo", "rel": self.work["path"], "library": "动漫",
+                "destination": {"uid": "u", "path": "/videos", "source": "/下载"},
+                "status": "error", "error": "primary boom"}
+        cfg = {}
+        result = {"done": 0, "failed": 0}
+        records = []
+        task = dict(base)
+        local = [task]
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(lazy_drive, "completed", return_value=[]), \
+             patch.object(engine, "_submit_video_fallback", return_value="cloud"):
+            remaining, cloud = DM.process_local_tasks(cfg, local, str(self.meta), result,
+                                                      records.append, log=lambda *a: None)
+        self.assertEqual(remaining, [])
+        self.assertEqual(cloud, [task])
+
+        task2 = dict(base)
+        local2 = [task2]
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(lazy_drive, "completed", return_value=[]), \
+             patch.object(engine, "_submit_video_fallback", return_value="local"):
+            remaining, cloud = DM.process_local_tasks(cfg, local2, str(self.meta), result,
+                                                      records.append, log=lambda *a: None)
+        self.assertEqual(remaining, [task2])
+        self.assertEqual(cloud, [])
+
+        task3 = dict(base)
+        local3 = [task3]
+        def fail_fallback(_cfg, t, log=None, primary_error=""):
+            t["fallback_error"] = "backup boom"
+            return ""
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(lazy_drive, "completed", return_value=[]), \
+             patch.object(engine, "_submit_video_fallback", side_effect=fail_fallback):
+            remaining, cloud = DM.process_local_tasks(cfg, local3, str(self.meta), result,
+                                                      records.append, log=lambda *a: None)
+        self.assertEqual((remaining, cloud), ([], []))
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("备用目录失败：backup boom", records[-1]["error"])
+
+    def test_process_local_tasks_normalization_failure_retries_and_resets_flag(self):
+        task = {"downloader_id": "d" * 32, "work": self.work["id"], "season": 1, "ep": 1,
+                "title": "Demo", "rel": self.work["path"], "library": "动漫",
+                "destination": {"uid": "u", "path": "/videos", "source": "/下载"}}
+        cfg = {}
+        result = {"done": 0, "failed": 0}
+        local = [task]
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(lazy_drive, "completed",
+                          return_value=[("Demo - S01E01.mkv", "k" * 48)]), \
+             patch.object(DM.VL, "episode_plan", side_effect=ValueError("plan failed")), \
+             patch.object(engine, "_submit_video_fallback") as fb:
+            remaining, cloud = DM.process_local_tasks(cfg, local, str(self.meta), result,
+                                                      lambda e: None, log=lambda *a: None)
+        self.assertEqual(remaining, [task])
+        self.assertIn("plan failed", task["error"])
+        fb.assert_not_called()
+        # 上一轮残留 _normalizing 时，下载器错误仍应触发备用目录回退。
+        task2 = dict(task, _normalizing=True)
+        local2 = [task2]
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(lazy_drive, "completed", side_effect=RuntimeError("downloader down")), \
+             patch.object(engine, "_submit_video_fallback", return_value="cloud") as fb2:
+            remaining, cloud = DM.process_local_tasks(cfg, local2, str(self.meta), result,
+                                                      lambda e: None, log=lambda *a: None)
+        self.assertEqual(remaining, [])
+        self.assertEqual(cloud, [task2])
+        fb2.assert_called_once()
+
+    def test_process_local_tasks_no_video_waits(self):
+        task = {"downloader_id": "d" * 32, "work": self.work["id"], "season": 1, "ep": 1,
+                "title": "Demo", "rel": self.work["path"], "library": "动漫",
+                "destination": {"uid": "u", "path": "/videos", "source": "/下载"}}
+        result = {"done": 0, "failed": 0}
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(lazy_drive, "completed", return_value=[]):
+            remaining, cloud = DM.process_local_tasks({}, [task], str(self.meta), result,
+                                                      lambda e: None, log=lambda *a: None)
+        self.assertEqual(remaining, [task])
+        self.assertEqual(cloud, [])
+        self.assertEqual(result["done"], 0)
+
+    def test_process_direct_tasks_running_restart_and_failure(self):
+        cfg = {"sources": {"bilibili": {"cookies": "bk"}}}
+        result = {"done": 0, "failed": 0}
+        records = []
+        tk = {"bili": True, "bili_job": "j1", "bili_kind": "local",
+              "bili_ep": {"bvid": "BV1"}, "bili_dest": "/tmp/dest.mp4",
+              "title": "Demo", "work": self.work["id"]}
+        with patch.object(DM.vbili, "job_state", return_value={"state": "running", "progress": 42}):
+            pending = DM.process_direct_tasks(cfg, [tk], str(self.meta), result,
+                                              records.append, log=lambda *a: None)
+        self.assertEqual(pending, [tk])
+        self.assertEqual(tk["progress"], 42)
+        self.assertIn("B站直下 42%", tk["progress_text"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "a.mp4"
+            dest.write_bytes(b"x")
+            tk2 = dict(tk, bili_job="j2", bili_kind="115", bili_dest=str(dest))
+            with patch.object(DM.vbili, "job_state", return_value={"state": "not_found"}), \
+                 patch.object(engine, "_bili_start_job") as start:
+                pending = DM.process_direct_tasks(cfg, [tk2], str(self.meta), result,
+                                                  records.append, log=lambda *a: None)
+            self.assertEqual(pending, [tk2])
+            self.assertFalse(dest.exists())
+            start.assert_called_once()
+
+        tk3 = dict(tk, bili_job="j3", bili_ep=None, bili_dest="")
+        with patch.object(DM.vbili, "job_state", return_value={"state": "not_found"}):
+            pending = DM.process_direct_tasks(cfg, [tk3], str(self.meta), result,
+                                              records.append, log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(records[-1]["status"], "failed")
+        self.assertIn("B站直下任务丢失", records[-1]["error"])
+
+    def test_process_direct_tasks_local_done_writes_strm_and_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "下载" / "Demo.mp4"
+            dest.parent.mkdir(parents=True)
+            dest.write_bytes(b"video")
+            tk = {"bili": True, "bili_job": "j1", "bili_kind": "local",
+                  "bili_uid": "u", "bili_dest": str(dest),
+                  "bili_dest_rel": "下载/Demo.mp4", "title": "Demo",
+                  "work": self.work["id"], "season": 1, "ep": 1, "rel": self.work["path"]}
+            result = {"done": 0, "failed": 0}
+            records = []
+            with patch.object(DM.vbili, "job_state", return_value={"state": "done", "size": 5}), \
+                 patch.object(library, "get", return_value=self.work), \
+                 patch.object(lazy_drive, "resolve", return_value=dest), \
+                 patch.object(lazy_drive, "save_private") as save, \
+                 patch.object(engine, "_write_strm",
+                              return_value="/tmp/local.strm") as write, \
+                 patch.object(DM, "notify_done") as notify:
+                pending = DM.process_direct_tasks({}, [tk], str(self.meta), result,
+                                                  records.append, log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(result["done"], 1)
+        save.assert_called_once()
+        key = save.call_args.args[0]
+        self.assertRegex(key, r"^[0-9a-f]{48}$")
+        self.assertEqual(save.call_args.args[1], ["u", "下载/Demo.mp4"])
+        self.assertEqual(write.call_args.args[3], key)
+        self.assertEqual(write.call_args.args[5], "local")
+        self.assertEqual(records[-1]["download_type"], "bili_local")
+        self.assertEqual(records[-1]["size_bytes"], 5)
+        notify.assert_called_once()
+
+    def test_process_direct_tasks_115_done_requires_ready_and_checks_identity(self):
+        tk = {"bili": True, "bili_job": "j1", "bili_kind": "115",
+              "bili_mount_id": "m", "bili_cid": "root", "bili_fid": "f1",
+              "bili_filename": "Demo.mp4", "bili_dest": "/tmp/demo.mp4",
+              "title": "Demo", "work": self.work["id"], "season": 1, "ep": 1,
+              "rel": self.work["path"]}
+        result = {"done": 0, "failed": 0}
+        records = []
+        adapter = type("A", (), {"cookie": "ck"})()
+        with patch.object(DM.vbili, "job_state", return_value={"state": "done", "fid": "f1"}), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "cloud_adapter", return_value=adapter), \
+             patch.object(video_manager.VideoManager, "normalize",
+                          return_value=[{"fid": "f1", "n": "Demo - S01E01.mp4",
+                                         "season": 1, "ep": 1}]), \
+             patch.object(video_store, "ensure_115_ready", return_value=False), \
+             patch.object(engine, "_write_strm") as write:
+            pending = DM.process_direct_tasks({}, [dict(tk)], str(self.meta), result,
+                                              records.append, log=lambda *a: None)
+        self.assertEqual(pending, [dict(tk)])
+        write.assert_not_called()
+        with patch.object(DM.vbili, "job_state", return_value={"state": "done", "fid": "f1"}), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "cloud_adapter", return_value=adapter), \
+             patch.object(video_manager.VideoManager, "normalize",
+                          return_value=[{"fid": "f1", "n": "Demo - S01E01.mp4",
+                                         "season": 1, "ep": 1}]), \
+             patch.object(video_store, "ensure_115_ready", return_value=True), \
+             patch.object(engine, "_write_strm",
+                          return_value="/tmp/bili.strm") as write, \
+             patch.object(DM, "notify_done"):
+            pending = DM.process_direct_tasks({}, [dict(tk)], str(self.meta), result,
+                                              records.append, log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(write.call_args.args[3], "m~f1")
+        self.assertEqual(write.call_args.args[5], "115")
+        self.assertEqual(records[-1]["download_type"], "bili_115")
+
+    def test_process_direct_tasks_done_failure_keeps_pending(self):
+        tk = {"bili": True, "bili_job": "j1", "bili_kind": "local",
+              "bili_uid": "u", "bili_dest": "/missing.mp4",
+              "bili_dest_rel": "下载/missing.mp4", "title": "Demo",
+              "work": self.work["id"]}
+        result = {"done": 0, "failed": 0}
+        with patch.object(DM.vbili, "job_state", return_value={"state": "done"}), \
+             patch.object(library, "get", return_value=self.work):
+            pending = DM.process_direct_tasks({}, [tk], str(self.meta), result,
+                                              lambda e: None, log=lambda *a: None)
+        self.assertEqual(pending, [tk])
+        self.assertIn("B站视频尚未保存完成", tk["error"])
+
+    def test_process_legacy_tasks_completion_and_verification_task(self):
+        tk = {"hash": "a" * 40, "title": "Demo", "work": self.work["id"],
+              "season": 1, "ep": 1, "rel": self.work["path"]}
+        cfg = {"assistant": {"post_verify": True}, "assistant_tasks": []}
+        result = {"done": 0, "failed": 0}
+        records = []
+        adapter = type("A", (), {"cookie": "", "client": None})()
+        with patch.object(engine, "offline_tasks",
+                          return_value=[{"info_hash": "a" * 40, "percentDone": 100,
+                                         "status": "2", "file_id": "10"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"), \
+             patch.object(engine, "locate_downloaded",
+                          return_value={"fid": "f1", "pc": "p1", "name": "ep.mkv", "size": 9}), \
+             patch.object(video_store, "ensure_115_ready", return_value=True), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "cloud_adapter", return_value=adapter), \
+             patch.object(video_manager.VideoManager, "normalize",
+                          return_value=[{"fid": "f1", "pc": "p1", "n": "S01E01.mkv"}]), \
+             patch.object(engine, "_write_strm", return_value="/tmp/legacy.strm") as write, \
+             patch.object(DM, "notify_done") as notify, \
+             patch("v115.client", return_value=object()):
+            pending = DM.process_legacy_tasks(cfg, [tk], "ck", str(self.meta),
+                                              result, records.append, log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(result["done"], 1)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[3], "p1")
+        self.assertEqual(write.call_args.args[4], "S01E01.mkv")
+        self.assertEqual(records[-1]["status"], "done")
+        self.assertEqual(records[-1]["size_bytes"], 9)
+        self.assertEqual(records[-1]["download_type"], "115")
+        self.assertEqual(len(cfg["assistant_tasks"]), 1)
+        self.assertEqual(cfg["assistant_tasks"][0]["type"], "verify_download")
+        notify.assert_called_once()
+
+    def test_process_legacy_tasks_wait_failed_and_timeout(self):
+        result = {"done": 0, "failed": 0}
+        records = []
+        tk = {"hash": "a" * 40, "title": "Demo", "work": self.work["id"],
+              "season": 1, "ep": 1, "rel": self.work["path"]}
+        with patch.object(engine, "offline_tasks",
+                          return_value=[{"info_hash": "a" * 40, "percentDone": 45,
+                                         "status": "1"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"):
+            pending = DM.process_legacy_tasks({}, [tk], "ck", str(self.meta),
+                                              result, records.append, log=lambda *a: None)
+        self.assertEqual(pending, [tk])
+        self.assertEqual(tk["progress"], 45)
+        self.assertIn("45%", tk["progress_text"])
+
+        with patch.object(engine, "offline_tasks",
+                          return_value=[{"info_hash": "a" * 40, "percentDone": 100,
+                                         "status": "2", "file_id": "10"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"), \
+             patch.object(engine, "locate_downloaded", return_value=None), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "check_existing_video",
+                          return_value=(False, None)), \
+             patch.object(DM.time, "time", return_value=1000):
+            pending = DM.process_legacy_tasks({}, [dict(tk)], "ck", str(self.meta),
+                                              result, records.append, log=lambda *a: None)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["progress"], 99)
+        waiting = dict(pending[0])
+        with patch.object(engine, "offline_tasks",
+                          return_value=[{"info_hash": "a" * 40, "percentDone": 100,
+                                         "status": "2", "file_id": "10"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"), \
+             patch.object(engine, "locate_downloaded", return_value=None), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "check_existing_video",
+                          return_value=(False, None)), \
+             patch.object(DM.time, "time", return_value=3000):
+            pending = DM.process_legacy_tasks({}, [waiting], "ck", str(self.meta),
+                                              result, records.append, log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("30 分钟内未在下载目录找到匹配视频", records[-1]["error"])
+
+        with patch.object(engine, "offline_tasks",
+                          return_value=[{"info_hash": "a" * 40, "status": "-1",
+                                         "status_text": "链接失效"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"):
+            pending = DM.process_legacy_tasks({}, [dict(tk)], "ck", str(self.meta),
+                                              result, records.append, log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(records[-1]["status"], "failed")
+        self.assertIn("链接失效", records[-1]["error"])
+
+    def test_process_legacy_tasks_ready_failure_marks_failed(self):
+        result = {"done": 0, "failed": 0}
+        records = []
+        tk = {"hash": "a" * 40, "title": "Demo", "work": self.work["id"],
+              "season": 1, "ep": 1, "rel": self.work["path"]}
+        with patch.object(engine, "offline_tasks",
+                          return_value=[{"info_hash": "a" * 40, "percentDone": 100,
+                                         "status": "2", "file_id": "10"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"), \
+             patch.object(engine, "locate_downloaded",
+                          return_value={"fid": "f1", "pc": "p1", "name": "ep.mkv", "size": 9}), \
+             patch.object(video_store, "ensure_115_ready",
+                          side_effect=video_store.CloudTaskFailed("视频无法读取")):
+            pending = DM.process_legacy_tasks({}, [tk], "ck", str(self.meta),
+                                              result, records.append, log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(records[-1]["status"], "failed")
+        self.assertIn("视频无法读取", records[-1]["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -121,8 +121,22 @@ def sources_for_work(wid, meta_dir=None, rel_path=None):
     for wd in _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
         for fp in glob.glob(os.path.join(wd, "**", "*.sources.json"), recursive=True):
             try:
-                obj = json.load(open(fp, encoding="utf-8"))
-                out.extend(obj.get("sources") or [])
+                with open(fp, encoding="utf-8") as f:
+                    obj = json.load(f)
+                season = obj.get("season")
+                episode = obj.get("episode")
+                if episode in (None, ""):
+                    episode = obj.get("ep")
+                for src in (obj.get("sources") or []):
+                    if not isinstance(src, dict):
+                        continue
+                    item = dict(src)
+                    if item.get("season") in (None, "") and season not in (None, ""):
+                        item["season"] = season
+                    if (item.get("episode") in (None, "") and
+                            item.get("ep") in (None, "") and episode not in (None, "")):
+                        item["episode"] = episode
+                    out.append(item)
             except Exception:
                 continue
         if out:

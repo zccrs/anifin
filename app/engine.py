@@ -237,6 +237,7 @@ def _item_score(it) -> float:
 
 def _season_expected_eps(work, season):
     """已播出集号集合：已完结番=整季；连载中=只算已经播出的集，未播的不扣分。"""
+    season = library.resolve_season_number(work or {}, season)
     all_eps = []
     released = []
     undated = []
@@ -401,6 +402,7 @@ def detect_follow_source_lag(items, chosen_group, expected_eps=None, have=None,
 
 def _normalize_season_items(items, work, season):
     """把绝对集号（多季作品总集编号）换算为本季集号，并丢弃超出本季的条目。"""
+    season = library.resolve_season_number(work or {}, season)
     seasons = work.get("seasons") or []
     before = 0
     total = 0
@@ -984,6 +986,27 @@ def follow_baseline_seasons(work, now=None, threshold=30):
     return out
 
 
+def _follow_base_ep(follow, work, season, baselines=None):
+    """追番本季基线：season_baselines（结构/真实季号）优先，其次单季 baseline_ep，最后自动基线。"""
+    follow = follow if isinstance(follow, dict) else {}
+    try:
+        val = library.follow_season_value(follow.get("season_baselines") or {}, work, season)
+        if val is not None:
+            return int(val or 0)
+    except (TypeError, ValueError):
+        pass
+    try:
+        nums = library.structural_season_numbers(work or {})
+        if len(nums) == 1 and "baseline_ep" in follow:
+            return int(follow.get("baseline_ep") or 0)
+    except (TypeError, ValueError):
+        pass
+    try:
+        return int((baselines or {}).get(season, 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _stream_base(cfg):
     return C.stream_base(cfg)
 
@@ -1491,11 +1514,6 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
             except Exception as _be:
                 log(f"追番 {name}: 计算历史基线失败：{str(_be)[:100]}")
                 baselines = {sn: 0 for sn in season_nums}
-            if len(season_nums) == 1 and "baseline_ep" in f:
-                try:
-                    baselines[season_nums[0]] = int(f.get("baseline_ep") or 0)
-                except (TypeError, ValueError):
-                    pass
             side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=work.get("path"))
             _mode = str((cfg.get("engine") or {}).get("favorite_download_mode") or "latest").lower()
             _fseasons = f.get("seasons")
@@ -1520,16 +1538,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     active_seasons = [x for x in active_seasons if int(x) == _only_sn] or [_only_sn]
                 except (TypeError, ValueError):
                     pass
-            _season_baselines = f.get("season_baselines") or {}
             for season in active_seasons:
                 have = have_map.get(season, set())
-                try:
-                    if str(season) in _season_baselines:
-                        base_ep = int(_season_baselines.get(str(season)) or 0)
-                    else:
-                        base_ep = int(baselines.get(season, 0) or 0)
-                except (TypeError, ValueError):
-                    base_ep = 0
+                base_ep = _follow_base_ep(f, work, season, baselines)
                 items = _items_from_sidecars(side_all, season_filter=season)
                 # 元数据 sidecar 缺失/不完整时不能只依赖它，运行时也自行搜索补齐
                 _side_eps = set()
@@ -1599,12 +1610,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                 expected = _season_expected_eps(work, season)
                 pref = ""
                 if isinstance(f.get("source_groups"), dict):
-                    pref = str(f["source_groups"].get(str(season)) or "")
+                    pref = str(library.follow_season_value(f["source_groups"], work, season) or "")
                 if not pref and len(season_nums) == 1:
                     pref = str(f.get("source_group") or "")
                 if not pref:
                     _wp = (cfg.get("source_prefs") or {}).get(wid) or {}
-                    _pv = _wp.get(str(season)) or {}
+                    _pv = library.follow_season_value(_wp, work, season)
                     pref = str((_pv.get("group") if isinstance(_pv, dict) else "") or "")
                 had_pref = bool(pref)
                 _ginfo = {}
@@ -1616,10 +1627,11 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     if chosen_group:
                         if len(season_nums) == 1:
                             f["source_group"] = chosen_group
-                        if isinstance(f.get("source_groups"), dict):
-                            f["source_groups"][str(season)] = chosen_group
-                        else:
-                            f["source_groups"] = {str(season): chosen_group}
+                        _sg_keys = library.follow_season_keys(work, season)
+                        _sg_map = f.get("source_groups") if isinstance(f.get("source_groups"), dict) else {}
+                        for _sgk in _sg_keys:
+                            _sg_map[_sgk] = chosen_group
+                        f["source_groups"] = _sg_map
                         log(f"追番 {name}: 第{season}季首次选源 {chosen_group}（覆盖 {_ginfo.get('coverage')}/{_ginfo.get('total')} 集"
                             f"{'，完整' if _ginfo.get('full') else '，不完整'}）")
                 if chosen_group and had_pref:
@@ -1696,9 +1708,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                             if _exists:
                                 log(f"追番 {name} S{season}E{ep}：目标目录已有视频，跳过下载")
                                 if linked:
-                                    fid = linked["mount_id"] + "~" + (linked.get("pc") or linked.get("fid") or "")
+                                    provider = str(linked.get("provider") or "115")
+                                    fid = ((str(linked.get("mount_id") or "") + "~"
+                                            if linked.get("mount_id") else "")
+                                           + str(linked.get("pc") or linked.get("fid") or ""))
                                     dst = _write_strm(cfg, work, work.get("title") or name, fid,
-                                                      linked["name"], "115", season, ep)
+                                                      linked["name"], provider, season, ep)
                                     if dst:
                                         log(f"追番 {name} S{season}E{ep}：已把现有视频写入播放地址 {linked['name']}")
                                         # 总是把本集最新状态落成 done（同一集仅保留一条记录）；

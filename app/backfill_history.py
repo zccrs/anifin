@@ -310,6 +310,356 @@ def _season_quarters(work, sn, season_obj):
     return sorted(qs, key=key)
 
 
+_SERIES_ID_KEYS = ("series_id", "seriesId", "seriesid")
+_SERIES_TITLE_KEYS = ("series_title", "seriesTitle", "seriestitle")
+_SEASON_MARK_RE = re.compile(r"第\s*([0-9一二三四五六七八九十]+)\s*季")
+_SEASON_EN_RE = re.compile(r"(?:season|\bS)\s*(\d+)", re.I)
+_TMDB_SERIES_ID_RE = re.compile(r"^tmdb:(\d+)$", re.I)
+_QUARTER_PATH_RE = re.compile(r"(\d{4})年-(冬季番|春季番|夏季番|秋季番)")
+
+
+def _cn_to_int(value):
+    text = str(value or "").strip()
+    if text.isdigit():
+        return int(text)
+    digits = {c: i for i, c in enumerate("零一二三四五六七八九")}
+    if text == "十":
+        return 10
+    if text.startswith("十"):
+        return 10 + digits.get(text[1:], 0)
+    if "十" in text:
+        a, b = text.split("十", 1)
+        return digits.get(a, 0) * 10 + (digits.get(b, 0) if b else 0)
+    return digits.get(text, 0)
+
+
+def _cn_num(n):
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return str(n)
+    if n < 0:
+        return str(n)
+    if n < 10:
+        return "零一二三四五六七八九"[n]
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return ("" if tens == 1 else "零一二三四五六七八九"[tens]) + "十" + ("" if ones == 0 else "零一二三四五六七八九"[ones])
+    return str(n)
+
+
+def _season_label_text(sn):
+    try:
+        sn = int(sn)
+    except (TypeError, ValueError):
+        return ""
+    return f"第{_cn_num(sn)}季" if sn > 0 else ""
+
+
+def _season_from_title_strict(text):
+    """只从标题/季标签提取明确的季号（第N季 / Season N / Sxx），不把“第2部分”当季号。"""
+    text = str(text or "")
+    m = _SEASON_MARK_RE.search(text)
+    if m:
+        return _cn_to_int(m.group(1))
+    m = _SEASON_EN_RE.search(text)
+    if m:
+        try:
+            return int(m.group(1))
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def _series_identity(work, ref=None):
+    """返回 (group_key, series_id, series_title)；没有显式系列字段时返回空。"""
+    work = work or {}
+    ref = ref or {}
+    sid = ""
+    for k in _SERIES_ID_KEYS:
+        v = work.get(k) if work.get(k) not in (None, "") else ref.get(k)
+        if v is not None and str(v).strip():
+            sid = str(v).strip()
+            break
+    stitle = ""
+    for k in _SERIES_TITLE_KEYS:
+        v = work.get(k) if work.get(k) not in (None, "") else ref.get(k)
+        if v is not None and str(v).strip():
+            stitle = str(v).strip()
+            break
+    if sid:
+        return f"id:{sid}", sid, stitle or str(work.get("title") or ref.get("name") or "")
+    if stitle:
+        return f"title:{stitle}", "", stitle
+    return "", "", ""
+
+
+def _series_season_of_work(work, nums=None):
+    """单季拆分作品的“系列季号”：标题季号优先（拆分后结构季号恒为 1），其次显式 season_number。"""
+    work = work or {}
+    nums = sorted(_season_map(work)) if nums is None else list(nums or [])
+    if len(nums) > 1:
+        return 0
+    for text in (work.get("title"), work.get("name"), work.get("season_label")):
+        sn = _season_from_title_strict(text)
+        if sn > 0:
+            return sn
+    for k in ("season_number", "seasonNumber", "seasonnumber"):
+        v = work.get(k)
+        if v in (None, ""):
+            continue
+        try:
+            sn = int(float(v))
+        except (TypeError, ValueError):
+            sn = 0
+        if sn > 0:
+            return sn
+    if len(nums) == 1:
+        try:
+            return int(nums[0])
+        except (TypeError, ValueError):
+            return 0
+    return 1 if (work.get("title") or work.get("name")) else 0
+
+
+def _tmdb_id_for_work(work):
+    work = work or {}
+    tid = str(work.get("tmdb") or "").strip()
+    if tid.isdigit():
+        return tid
+    for k in _SERIES_ID_KEYS:
+        m = _TMDB_SERIES_ID_RE.match(str(work.get(k) or "").strip())
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _item_display_title(item):
+    item = item or {}
+    disp = str(item.get("display_title") or "").strip()
+    if disp:
+        return disp
+    title = str(item.get("title") or item.get("work_title") or item.get("work_id") or "").strip()
+    label = str(item.get("season_label") or "").strip()
+    try:
+        sn = int(item.get("season") or 0)
+    except (TypeError, ValueError):
+        sn = 0
+    if label and title and label not in title:
+        return f"{title} {label}"
+    if title:
+        if sn > 0 and not _season_from_title_strict(title) and not label:
+            return f"{title} {_season_label_text(sn)}"
+        return title
+    return label or (f"S{sn:02d}" if sn > 0 else "")
+
+
+def _parse_tmdb_series_seasons(html_text, tid):
+    """从 TMDB 剧集页解析季列表（HTML 兜底）。"""
+    out = {}
+    tid = str(tid or "")
+    if not tid:
+        return []
+    pat = re.compile(r"/tv/%s/season/(\d+)" % re.escape(tid))
+    for m in pat.finditer(html_text or ""):
+        try:
+            sn = int(m.group(1))
+        except (TypeError, ValueError):
+            continue
+        if sn <= 0:
+            continue
+        out.setdefault(sn, {"season": sn, "name": _season_label_text(sn),
+                            "air_date": "", "episode_count": 0})
+    return [out[k] for k in sorted(out)]
+
+
+def _fetch_series_seasons(work):
+    """查询 TMDB 系列的季列表；失败返回 []（可被测试 patch）。"""
+    tid = _tmdb_id_for_work(work)
+    if not tid:
+        return []
+    key = (os.environ.get("TMDB_API_KEY") or "").strip()
+    if not key:
+        try:
+            cfg = C.load() if hasattr(C, "load") else {}
+            key = str(((cfg or {}).get("tmdb") or {}).get("api_key") or "").strip()
+        except Exception:
+            key = ""
+    if key:
+        try:
+            import tmdb as _tmdb
+            url = f"https://api.themoviedb.org/3/tv/{tid}?api_key={key}&language=zh-CN"
+            data = _tmdb._get(url)
+            rows = []
+            for s in (data or {}).get("seasons") or []:
+                if not isinstance(s, dict):
+                    continue
+                try:
+                    sn = int(s.get("season_number"))
+                except (TypeError, ValueError):
+                    continue
+                if sn <= 0:
+                    continue
+                try:
+                    cnt = int(s.get("episode_count") or 0)
+                except (TypeError, ValueError):
+                    cnt = 0
+                rows.append({"season": sn, "name": str(s.get("name") or _season_label_text(sn)),
+                             "air_date": str(s.get("air_date") or ""),
+                             "episode_count": cnt})
+            if rows:
+                return sorted(rows, key=lambda x: x["season"])
+        except Exception:
+            pass
+    try:
+        import meta_auto
+        page = meta_auto._http_text(
+            f"https://www.themoviedb.org/tv/{tid}?language=zh-CN", timeout=8)
+    except Exception:
+        return []
+    return _parse_tmdb_series_seasons(page, tid)
+
+
+def _missing_season_work_path(series_title, sn, info, rep_work):
+    """为不在 catalog 的缺失整季生成稳定的单季作品路径与展示标题。"""
+    base = str(series_title or (rep_work or {}).get("title") or "").strip()
+    # 若系列名自带季号（少见），去掉尾部季号再拼
+    base = re.sub(r"\s*第\s*[0-9一二三四五六七八九十]+\s*季\s*$", "", base).strip() or base
+    label = _season_label_text(sn)
+    display = f"{base} {label}".strip() if label and label not in base else base
+    info = info or {}
+    air = str(info.get("air_date") or info.get("aired") or "").strip()
+    year = air[:4] if re.match(r"^\d{4}", air) else ""
+    quarter = ""
+    if air:
+        try:
+            quarter = library.quarter_of_date(air) or ""
+        except Exception:
+            quarter = ""
+    if not quarter:
+        m = _QUARTER_PATH_RE.search(str((rep_work or {}).get("path") or ""))
+        if m:
+            quarter = m.group(0)
+            if not year:
+                year = m.group(1)
+    if not year:
+        year = str((rep_work or {}).get("year") or "").strip()
+    if not quarter:
+        quarter = f"{year}年-冬季番" if year else "未定档"
+    rel = f"动漫/{quarter}/{display} ({year})" if year else f"动漫/{quarter}/{display}"
+    return _safe_rel(rel), display, year, quarter
+
+
+def _missing_season_item(group, sn, info, upper):
+    works = [x for x in group if isinstance(x, dict)]
+    rep = next((x for x in works if _tmdb_id_for_work(x)), works[0] if works else {})
+    series_title = ""
+    series_id = ""
+    for w in works:
+        _key, sid, st = _series_identity(w)
+        if not series_id and sid:
+            series_id = sid
+        if not series_title and st:
+            series_title = st
+    if not series_title:
+        series_title = str(rep.get("title") or rep.get("name") or "").strip()
+    rel, display, year, quarter = _missing_season_work_path(series_title, sn, info, rep)
+    if not rel:
+        return None
+    upper_work = _upper_work_dir(rel, upper)
+    if _is_whiteout(upper_work):
+        return None
+    expected = 0
+    try:
+        expected = int((info or {}).get("episode_count") or 0)
+    except (TypeError, ValueError):
+        expected = 0
+    target_sn = 1  # 拆分后的单季作品目录结构恒为 Season 01
+    complete, _why = _season_complete_in_upper(upper_work, target_sn, expected)
+    if complete:
+        return None
+    tmdb_id = _tmdb_id_for_work(rep) or _tmdb_id_for_work({"series_id": series_id})
+    rep_id = str(rep.get("id") or "")
+    label = _season_label_text(sn)
+    return {
+        "key": f"{rep_id}:S{int(sn)}",
+        "work_id": rep_id,
+        "title": series_title,
+        "work_title": str(rep.get("title") or rep.get("name") or series_title),
+        "display_title": display,
+        "path": rel,
+        "year": str(year or ""),
+        "season": int(sn),
+        "season_label": label,
+        "season_dir": _season_dir_name(target_sn),
+        "target_season": target_sn,
+        "tmdb_season": int(sn),
+        "quarters": [quarter] if quarter else [],
+        "expected_episodes": expected,
+        "status": "pending",
+        "source": "",
+        "note": "缺失整季（不在 catalog）",
+        "missing_season": True,
+        "series_id": series_id,
+        "series_title": series_title,
+        "tmdb": tmdb_id,
+        "attempts": 0,
+        "updated": 0,
+    }
+
+
+def _scan_work_history_items(ref, work, rel, upper, seen_keys, missing):
+    """原有逻辑：多季合并作品检查早于最新季的季在 upper 是否完整。"""
+    wid = str((work or {}).get("id") or ref.get("id") or "")
+    smap = _season_map(work)
+    nums = sorted(smap)
+    if len(nums) <= 1:
+        return
+    max_sn = max(nums)
+    upper_work = _upper_work_dir(rel, upper)
+    if _is_whiteout(upper_work):
+        return
+    title = str(work.get("title") or ref.get("name") or wid)
+    for sn in nums:
+        if sn >= max_sn:
+            continue
+        expected = len(_season_eps(smap.get(sn)))
+        complete, _why = _season_complete_in_upper(upper_work, sn, expected)
+        if complete:
+            continue
+        key = f"{wid}:S{int(sn)}"
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        label = _season_label_text(sn)
+        try:
+            display = library.season_title(work, sn) or f"{title} {label}".strip()
+        except Exception:
+            display = f"{title} {label}".strip()
+        item = {
+            "key": key,
+            "work_id": wid,
+            "title": title,
+            "work_title": title,
+            "display_title": display,
+            "path": rel,
+            "year": str(work.get("year") or ""),
+            "season": int(sn),
+            "season_label": label,
+            "season_dir": f"Season {int(sn):02d}",
+            "target_season": int(sn),
+            "tmdb_season": int(sn),
+            "quarters": _season_quarters(work, sn, smap.get(sn)),
+            "expected_episodes": expected,
+            "status": "pending",
+            "source": "",
+            "note": "",
+            "attempts": 0,
+            "updated": 0,
+        }
+        missing.append(item)
+
+
 def _follow_refs(cfg, follow=None):
     """收集追番/收藏条目，去重并保留顺序。follow 可显式传入用于测试/API。"""
     refs = []
@@ -372,7 +722,9 @@ def scan_missing(cfg=None, *, meta_dir=None, upper_root=None, works=None,
                  follow=None, log=None):
     """扫描用户追番/收藏作品缺失的历史季度（旧季），生成去重后的缺失列表。
 
-    历史季 = 作品 metadata ``seasons`` 中季号小于最新季号的季。
+    历史季 = 作品 metadata ``seasons`` 中季号小于最新季号的季；
+    拆分后的单季作品按 series_id / series_title 聚合为同一系列，
+    补齐系列中早于最新已知季、但 catalog 里缺失的整季（按 TMDB 系列季信息生成可补全项）。
     “缺失” = 用户可写层 upper 中没有该季完整的元数据（nfo 数量不足/目录不存在）。
     返回 {"ok": True, "missing": [...], "total": N, ...}。
     """
@@ -389,6 +741,9 @@ def scan_missing(cfg=None, *, meta_dir=None, upper_root=None, works=None,
     seen_keys = set()
     seen_works = set()
     unresolved = []
+    # 先解析全部作品，再按显式系列字段聚合；无系列字段的保持原有按作品扫描。
+    resolved = []          # [(ref, work, rel)]
+    series_groups = {}     # group_key -> {"works": [work...], "series_id": "", "series_title": ""}
     for ref in refs:
         wid = str(ref.get("id") or "")
         if wid in seen_works:
@@ -402,42 +757,73 @@ def scan_missing(cfg=None, *, meta_dir=None, upper_root=None, works=None,
         if not rel:
             unresolved.append(wid)
             continue
-        smap = _season_map(work)
-        nums = sorted(smap)
-        if len(nums) <= 1:
+        resolved.append((ref, work, rel))
+        gkey, sid, stitle = _series_identity(work, ref)
+        if gkey:
+            grp = series_groups.setdefault(gkey, {"works": [], "series_id": "", "series_title": ""})
+            grp["works"].append(work)
+            if not grp["series_id"] and sid:
+                grp["series_id"] = sid
+            if not grp["series_title"] and stitle:
+                grp["series_title"] = stitle
+
+    # 1) 原有按作品的历史季检查（多季合并作品）
+    for ref, work, rel in resolved:
+        _scan_work_history_items(ref, work, rel, upper, seen_keys, missing)
+
+    # 2) 拆分后的单季作品：按系列聚合，找出缺失的历史整季
+    for gkey, grp in series_groups.items():
+        works_in_group = [w for w in grp["works"] if isinstance(w, dict)]
+        if not works_in_group:
             continue
-        max_sn = max(nums)
-        upper_work = _upper_work_dir(rel, upper)
-        if _is_whiteout(upper_work):
+        known = set()
+        for work in works_in_group:
+            nums = sorted(_season_map(work))
+            if len(nums) > 1:
+                known.update(int(x) for x in nums if int(x) > 0)
+            else:
+                sn = _series_season_of_work(work, nums)
+                if sn > 0:
+                    known.add(int(sn))
+        if not known:
             continue
-        for sn in nums:
-            if sn >= max_sn:
+        max_known = max(known)
+        if max_known <= 1:
+            continue
+        missing_sns = [sn for sn in range(1, max_known) if sn not in known]
+        if not missing_sns:
+            continue
+        # 缺失整季不在 catalog 时，按 TMDB 系列查季信息（失败不影响识别）
+        rep = next((w for w in works_in_group if _tmdb_id_for_work(w)), works_in_group[0])
+        season_infos = {}
+        try:
+            for info in _fetch_series_seasons(rep) or []:
+                if not isinstance(info, dict):
+                    continue
+                try:
+                    sn = int(info.get("season"))
+                except (TypeError, ValueError):
+                    continue
+                if sn > 0:
+                    season_infos.setdefault(sn, info)
+        except Exception:
+            season_infos = {}
+        for sn in missing_sns:
+            item = _missing_season_item(works_in_group, sn, season_infos.get(sn) or {}, upper)
+            if not item:
                 continue
-            expected = len(_season_eps(smap.get(sn)))
-            complete, _why = _season_complete_in_upper(upper_work, sn, expected)
-            if complete:
-                continue
-            key = f"{wid}:S{int(sn)}"
+            key = item.get("key") or ""
             if key in seen_keys:
                 continue
             seen_keys.add(key)
-            item = {
-                "key": key,
-                "work_id": wid,
-                "title": str(work.get("title") or ref.get("name") or wid),
-                "path": rel,
-                "year": str(work.get("year") or ""),
-                "season": int(sn),
-                "season_dir": f"Season {int(sn):02d}",
-                "quarters": _season_quarters(work, sn, smap.get(sn)),
-                "expected_episodes": expected,
-                "status": "pending",
-                "source": "",
-                "note": "",
-                "attempts": 0,
-                "updated": 0,
-            }
             missing.append(item)
+
+    # 结果按系列/季稳定排序，便于 UI 展示与测试
+    missing.sort(key=lambda x: (
+        str(x.get("series_id") or x.get("series_title") or x.get("work_id") or ""),
+        int(x.get("season") or 0),
+        str(x.get("work_id") or ""),
+    ))
     result = {
         "ok": True,
         "missing": missing,
@@ -595,75 +981,152 @@ def _write_rows_metadata(work, rel, sn, rows, dst_season_dir, upper_root):
     return created
 
 
+def _tvshow_nfo(work, item):
+    """缺失整季生成的最小 tvshow.nfo，便于合并视图识别作品与系列信息。"""
+    title = work.get("title") or item.get("display_title") or item.get("title") or ""
+    lines = [
+        '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
+        "<tv>",
+        f"  <title>{escape(str(title))}</title>",
+        f"  <year>{escape(str(work.get('year') or item.get('year') or ''))}</year>",
+    ]
+    tmdb_id = str(work.get("tmdb") or item.get("tmdb") or "").strip()
+    if tmdb_id:
+        lines.append(f"  <tmdbid>{escape(tmdb_id)}</tmdbid>")
+    series_id = str(item.get("series_id") or work.get("series_id") or "").strip()
+    if series_id:
+        lines.append(f"  <series_id>{escape(series_id)}</series_id>")
+    label = str(item.get("season_label") or "").strip()
+    if label:
+        lines.append(f"  <season_label>{escape(label)}</season_label>")
+    try:
+        sn = int(item.get("season") or 0)
+    except (TypeError, ValueError):
+        sn = 0
+    if sn > 0:
+        lines.append(f"  <season_number>{sn}</season_number>")
+    lines.append("</tv>")
+    return "\n".join(lines) + "\n"
+
+
+def _synthetic_missing_work(item, base_work):
+    """缺失整季复用单季作品结构：用系列/季信息覆盖临时 work 供外部抓取与写入。"""
+    work = dict(base_work or {})
+    series_title = str(item.get("series_title") or item.get("title") or "").strip()
+    display = str(item.get("display_title") or "").strip()
+    if not display:
+        display = _item_display_title(item)
+    if not display:
+        display = series_title or str(work.get("title") or "")
+    tmdb_id = str(item.get("tmdb") or "").strip() or _tmdb_id_for_work(work)
+    if not tmdb_id:
+        tmdb_id = _tmdb_id_for_work({"series_id": item.get("series_id") or ""})
+    work.update({
+        "id": str(item.get("work_id") or work.get("id") or ""),
+        "title": display,
+        "name": display,
+        "year": str(item.get("year") or work.get("year") or ""),
+        "tmdb": tmdb_id,
+        "path": str(item.get("path") or work.get("path") or ""),
+        "series_id": str(item.get("series_id") or work.get("series_id") or ""),
+        "series_title": series_title,
+        "seasons": [],
+    })
+    return work
+
+
 def _fill_item(item, work, upper_root, log=None):
     """处理一个缺失季。返回 (status, source, note, created_files)。"""
     rel = _safe_rel(item.get("path") or (work or {}).get("path") or "")
     sn = int(item.get("season") or 0)
+    target_sn = int(item.get("target_season") or sn)
+    tmdb_sn = int(item.get("tmdb_season") or sn)
+    missing_season = bool(item.get("missing_season"))
     wid = str(item.get("work_id") or "")
-    if not rel or sn <= 0:
+    if not rel or sn <= 0 or target_sn <= 0:
         return "unfillable", "", "作品路径或季号无效", 0
     if not work:
         work = {"id": wid, "title": item.get("title") or wid, "path": rel}
+    if missing_season:
+        work = _synthetic_missing_work(item, work)
     upper_root = _safe_upper_root(upper_root)
     upper_work = os.path.join(upper_root, *rel.split("/"))
-    dst_season = os.path.join(upper_work, _season_dir_name(sn))
+    dst_season = os.path.join(upper_work, _season_dir_name(target_sn))
     if _is_whiteout(upper_work) or _is_whiteout(dst_season):
         return "skipped", "upper", "用户层已隐藏该季度", 0
     if not _ensure_inside(upper_root, dst_season):
         return "unfillable", "", "目标路径越出用户可写层", 0
 
-    expected = len(_season_eps(_season_map(work).get(sn)))
-    complete, why = _season_complete_in_upper(upper_work, sn, expected)
+    try:
+        expected = int(item.get("expected_episodes") or 0)
+    except (TypeError, ValueError):
+        expected = 0
+    if expected <= 0:
+        expected = len(_season_eps(_season_map(work).get(target_sn)))
+    complete, why = _season_complete_in_upper(upper_work, target_sn, expected)
     if complete:
         return "skipped", "upper", "用户层已存在" if why != "whiteout" else "用户层已隐藏", 0
 
     created_total = 0
     sources = []
 
+    def _finish_missing():
+        if missing_season and created_total:
+            try:
+                _write_file_no_clobber(
+                    os.path.join(upper_work, "tvshow.nfo"),
+                    _tvshow_nfo(work, item).encode("utf-8"))
+            except Exception:
+                pass
+
     # 1) 现有 lower 层（local / official / builtin）直接复制元数据文件
-    layer, src_work, src_season = _local_source_season(rel, sn)
-    if src_season:
-        os.makedirs(dst_season, exist_ok=True)
-        created = _copy_season_metadata(src_season, dst_season, upper_root)
-        created += _copy_work_level_metadata(src_work, upper_work, upper_root)
-        if created:
-            created_total += created
-            sources.append(layer)
-            complete, _ = _season_complete_in_upper(upper_work, sn, expected)
-            if complete:
-                return "filled", "+".join(sources), f"已从 {layer} 层补齐 {created_total} 个文件", created_total
-        nfos = _nfo_count(dst_season)
-        if nfos and (not expected or nfos >= expected):
-            return "skipped", layer, "用户层已存在", 0
+    if not missing_season:
+        layer, src_work, src_season = _local_source_season(rel, target_sn)
+        if src_season:
+            os.makedirs(dst_season, exist_ok=True)
+            created = _copy_season_metadata(src_season, dst_season, upper_root)
+            created += _copy_work_level_metadata(src_work, upper_work, upper_root)
+            if created:
+                created_total += created
+                sources.append(layer)
+                complete, _ = _season_complete_in_upper(upper_work, target_sn, expected)
+                if complete:
+                    return "filled", "+".join(sources), f"已从 {layer} 层补齐 {created_total} 个文件", created_total
+            nfos = _nfo_count(dst_season)
+            if nfos and (not expected or nfos >= expected):
+                return "skipped", layer, "用户层已存在", 0
 
     # 2) catalog / 内置作品 metadata 的分集信息（补齐 lower 层缺少的剩余分集）
-    rows = _catalog_season_rows(work, sn)
+    rows = _catalog_season_rows(work, target_sn)
     if rows:
         os.makedirs(dst_season, exist_ok=True)
-        created = _write_rows_metadata(work, rel, sn, rows, dst_season, upper_root)
+        created = _write_rows_metadata(work, rel, target_sn, rows, dst_season, upper_root)
         if created:
             created_total += created
             sources.append("catalog")
-        complete, _ = _season_complete_in_upper(upper_work, sn, expected)
+        complete, _ = _season_complete_in_upper(upper_work, target_sn, expected)
         if created_total and complete:
+            _finish_missing()
             return "filled", "+".join(sources), f"已补齐 {created_total} 个文件（{'/'.join(sources)}）", created_total
 
     # 3) 外部元数据（TMDB）；异常向上抛以记录 failed 并可重试
     try:
-        rows = _fetch_external_rows(work, sn)
+        rows = _fetch_external_rows(work, tmdb_sn)
     except Exception as exc:                       # noqa: BLE001
         if created_total:
+            _finish_missing()
             return "filled", "+".join(sources), (
                 f"已部分补齐 {created_total} 个文件，外部来源失败: {str(exc)[:100]}"), created_total
         return "failed", "external", f"外部元数据获取失败: {str(exc)[:120]}", 0
     if rows:
         os.makedirs(dst_season, exist_ok=True)
-        created = _write_rows_metadata(work, rel, sn, rows, dst_season, upper_root)
+        created = _write_rows_metadata(work, rel, target_sn, rows, dst_season, upper_root)
         if created:
             created_total += created
             sources.append("external")
     if created_total:
-        complete, _ = _season_complete_in_upper(upper_work, sn, expected)
+        _finish_missing()
+        complete, _ = _season_complete_in_upper(upper_work, target_sn, expected)
         note = (f"已补齐 {created_total} 个文件（{'/'.join(sources)}）" if complete
                 else f"已部分补齐 {created_total} 个文件（{'/'.join(sources)}）")
         return "filled", "+".join(sources), note, created_total
@@ -690,6 +1153,12 @@ def _new_job(items, retry_of=""):
         "failed": 0,
         "percent": 0,
         "current": "",
+        "current_work_id": "",
+        "current_title": "",
+        "current_season": 0,
+        "current_season_label": "",
+        "current_display": "",
+        "last_item": None,
         "started": now,
         "updated": now,
         "ended": 0,
@@ -706,7 +1175,35 @@ def _new_item(item):
     out.setdefault("source", "")
     out.setdefault("note", "")
     out.setdefault("updated", 0)
+    if not out.get("display_title"):
+        out["display_title"] = _item_display_title(out)
+    if not out.get("season_label"):
+        try:
+            sn = int(out.get("season") or 0)
+        except (TypeError, ValueError):
+            sn = 0
+        if sn > 0:
+            out["season_label"] = _season_label_text(sn)
     return out
+
+
+def _item_record(item):
+    """任务记录中保留的最小项信息：work_id / 标题 / 季，供 UI 展示。"""
+    item = item or {}
+    try:
+        sn = int(item.get("season") or 0)
+    except (TypeError, ValueError):
+        sn = 0
+    return {
+        "work_id": str(item.get("work_id") or ""),
+        "title": str(item.get("title") or ""),
+        "display_title": _item_display_title(item),
+        "season": sn,
+        "season_label": str(item.get("season_label") or _season_label_text(sn)),
+        "status": str(item.get("status") or ""),
+        "note": str(item.get("note") or ""),
+        "source": str(item.get("source") or ""),
+    }
 
 
 def _recount(job):
@@ -752,7 +1249,13 @@ def _run_job(job_id, cfg, *, meta_dir=None, upper_root=None, works=None, log=Non
                 if job.get("status") not in ("running", "queued"):
                     break
                 item["attempts"] = int(item.get("attempts") or 0) + 1
-                job["current"] = f"{item.get('title') or item.get('work_id')} S{int(item.get('season') or 0):02d}"
+                disp = _item_display_title(item)
+                job["current"] = f"{disp or item.get('title') or item.get('work_id')} S{int(item.get('season') or 0):02d}"
+                job["current_work_id"] = str(item.get("work_id") or "")
+                job["current_title"] = str(item.get("title") or "")
+                job["current_season"] = int(item.get("season") or 0)
+                job["current_season_label"] = str(item.get("season_label") or _season_label_text(item.get("season") or 0))
+                job["current_display"] = disp
                 _persist(sp, job)
             try:
                 work = _resolve_work(str(item.get("work_id") or ""), meta_dir or (cfg or {}).get("meta_dir"), works=works)
@@ -764,6 +1267,7 @@ def _run_job(job_id, cfg, *, meta_dir=None, upper_root=None, works=None, log=Non
             with _LOCK:
                 item.update(status=status, source=source, note=note,
                             updated=int(time.time()))
+                job["last_item"] = _item_record(item)
                 _recount(job)
                 job["updated"] = int(time.time())
                 _persist(sp, job)
@@ -780,6 +1284,7 @@ def _run_job(job_id, cfg, *, meta_dir=None, upper_root=None, works=None, log=Non
             job["ended"] = int(time.time())
             job["updated"] = job["ended"]
             job["current"] = ""
+            job["current_display"] = ""
             if job.get("failed") and not job.get("error"):
                 job["error"] = f"{job['failed']} 个季度补全失败，可重试"
             _recount(job)

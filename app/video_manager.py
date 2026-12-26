@@ -590,21 +590,23 @@ class VideoManager:
         return self._target_has_video(target, work, season, episode)
 
     def find_existing_video(self, target, work, season=None, episode=None):
-        """已存在目标目录的视频时返回 115 文件信息以便补写真实 .strm。"""
+        """已存在目标目录的视频时返回文件信息以便补写真实 .strm。"""
         target = self.resolve_target(target)
         if not isinstance(target, dict) or not target.get("mount_id"):
             return None
         typ = target.get("type") or self.mount_type(target["mount_id"])
-        if typ != "115":
+        if typ not in ("115", "quark"):
             return None
         sn, ep = int(season or 1), int(episode or 1)
         movie = layout._category(work) == "电影"
-        for rec in self._iter_115_records(target, work):
+        records = (self._iter_115_records(target, work) if typ == "115"
+                   else self._iter_quark_records(target, work))
+        for rec in records:
             if movie or (int(rec["season"]) == sn and int(rec["episode"]) == ep):
                 return {"name": rec["name"], "fid": rec["fid"], "pc": rec["pc"],
                         "size": rec["size"],
                         "mount_id": str(target.get("mount_id") or ""),
-                        "provider": "115"}
+                        "provider": typ}
         return None
 
     def real_video_present(self, work, season=None, episode=None):
@@ -690,7 +692,8 @@ class VideoManager:
                     zero = False
             if not zero:
                 continue
-            fid = str(x.get("cid") if is_dir else x.get("fid") or "")
+            fid = str((x.get("cid") or x.get("fid") or "") if is_dir
+                      else (x.get("fid") or ""))
             if not fid:
                 continue
             try:
@@ -1191,7 +1194,11 @@ class VideoManager:
                 pass
         try:
             import video_events
-            video_events.playback_ready(wid, season_number, episode)
+            if movie:
+                ready_season, ready_episode = 1, 1
+            else:
+                ready_season, ready_episode = sn_num, int(ep_num or 1)
+            video_events.playback_ready(wid, ready_season, ready_episode)
             video_events.notify()
         except Exception:
             pass
@@ -1221,7 +1228,10 @@ class VideoManager:
         """真实 .strm 指向的视频无效时回退成占位地址，让下载继续。"""
         import placeholder as PH
         movie = (work or {}).get("library") == "电影"
-        ph_url = PH.make_url(self.cfg, wid, season, episode, movie=movie)
+        try:
+            ph_url = PH.make_url(self.cfg, wid, season, episode, movie=movie)
+        except Exception:
+            ph_url = ""
         if not ph_url:
             return 0
         count = 0

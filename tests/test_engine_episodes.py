@@ -1,0 +1,302 @@
+"""分集季过滤、绝对集号归一化、追番基线与按季身份 helper（单季拆分路径）。"""
+import sys
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+import engine
+import library
+
+
+def split_work(eps=3, season_number=2, dates=None):
+    episodes = []
+    for i in range(1, eps + 1):
+        e = {"ep": i}
+        if dates is not None:
+            e["aired"] = dates[i - 1] if i - 1 < len(dates) else ""
+        episodes.append(e)
+    return {
+        "id": "w2",
+        "title": "无职转生 第二季",
+        "path": "动漫/2023年-夏季番/无职转生 第二季 (2023)",
+        "library": "动漫",
+        "series_id": "tmdb:94664",
+        "series_title": "无职转生",
+        "season_number": season_number,
+        "season_label": "第二季",
+        "seasons": [{"season": 1, "episodes": episodes}],
+    }
+
+
+def multi_work(s1_eps=2, s2_eps=3, s1_dates=None, s2_dates=None):
+    def mk(n, dates):
+        out = []
+        for i in range(1, n + 1):
+            e = {"ep": i}
+            if dates is not None:
+                e["aired"] = dates[i - 1] if i - 1 < len(dates) else ""
+            out.append(e)
+        return out
+    return {
+        "id": "wm",
+        "title": "冰之城墙",
+        "path": "动漫/2024年-冬季番/冰之城墙 (2024)",
+        "library": "动漫",
+        "seasons": [
+            {"season": 1, "episodes": mk(s1_eps, s1_dates)},
+            {"season": 2, "episodes": mk(s2_eps, s2_dates)},
+        ],
+    }
+
+
+def item(ep, group="GroupA", pub="", score=800, title=None):
+    t = title or f"[{group}] 作品 - {int(ep):02d} 1080p"
+    return {"title": t, "ep": ep, "pub": pub, "quality": {"group": group}, "score": score}
+
+
+class SeasonExpectedEpsTests(unittest.TestCase):
+    def test_filters_by_season_and_accepts_real_season_for_split_work(self):
+        work = multi_work()
+        self.assertEqual(engine._season_expected_eps(work, 1), {1, 2})
+        self.assertEqual(engine._season_expected_eps(work, 2), {1, 2, 3})
+        split = split_work(3)
+        self.assertEqual(engine._season_expected_eps(split, 1), {1, 2, 3})
+        # 真实季号 2 映射到结构季号 1，不会返回空集
+        self.assertEqual(engine._season_expected_eps(split, 2), {1, 2, 3})
+
+    def test_ongoing_excludes_future_and_undated_when_any_future(self):
+        work = split_work(3, dates=["2026-12-01", "2026-12-29", ""])
+        self.assertEqual(engine._season_expected_eps(work, 1), {1})
+        all_past = split_work(3, dates=["2026-12-01", "2026-12-08", ""])
+        self.assertEqual(engine._season_expected_eps(all_past, 1), {1, 2, 3})
+
+    def test_no_dates_returns_all_episodes(self):
+        work = split_work(4)
+        self.assertEqual(engine._season_expected_eps(work, 1), {1, 2, 3, 4})
+        self.assertEqual(engine._season_expected_eps({}, 1), set())
+
+    def test_invalid_episode_rows_are_ignored(self):
+        work = {"seasons": [{"season": 1, "episodes": [
+            {"ep": 1}, {"ep": 0}, {"ep": "bad"}, "not-a-dict", {"ep": 2}]}]}
+        self.assertEqual(engine._season_expected_eps(work, 1), {1, 2})
+
+
+class SidecarFilterTests(unittest.TestCase):
+    def test_filters_by_season_and_parses_fields(self):
+        side = [
+            {"season": 1, "episode": 1, "release_title": "[GroupA] 作品 - 01 1080p",
+             "magnet": "magnet:?xt=urn:btih:" + "a" * 40, "published": "2026-12-01T00:00:00",
+             "quality": {"group": "GroupA"}, "score": 900, "size": 123, "source": "mikan"},
+            {"season": 2, "episode": 1, "release_title": "[GroupB] 作品 - 01 1080p"},
+            {"title": "[GroupA] 作品 - 第3话 720p", "episode": None},
+            {"release_title": "[GroupA] 作品 第4话", "episode": None},
+            {"season": 1, "release_title": "无集号标题"},
+        ]
+        items = engine._items_from_sidecars(side, season_filter=1)
+        self.assertEqual([x["ep"] for x in items], [1, 3, 4])
+        first = items[0]
+        self.assertEqual(first["title"], "[GroupA] 作品 - 01 1080p")
+        self.assertEqual(first["magnet"], "magnet:?xt=urn:btih:" + "a" * 40)
+        self.assertEqual(first["pub"], "2026-12-01T00:00:00")
+        self.assertEqual(first["size"], 123)
+        self.assertEqual(first["quality"], {"group": "GroupA"})
+        self.assertEqual(items[1]["ep"], 3)
+        self.assertEqual(items[2]["ep"], 4)
+
+    def test_missing_season_passes_filter_and_unknown_season_skips_episode(self):
+        side = [
+            {"episode": 2, "release_title": "[GroupA] 作品 - 02"},
+            {"season": "bad", "episode": 3, "release_title": "[GroupA] 作品 - 03"},
+            {"season": 1, "episode": None, "release_title": "无集号"},
+        ]
+        items = engine._items_from_sidecars(side, season_filter=1)
+        self.assertEqual([(x["ep"], x["season"]) for x in items], [(2, None), (3, "bad")])
+
+
+class NormalizeSeasonItemsTests(unittest.TestCase):
+    def test_s2_absolute_episodes_become_relative(self):
+        work = multi_work(12, 12)
+        raw = [item(ep) for ep in (1, 12, 13, 14, 24, 25)]
+        out = engine._normalize_season_items(raw, work, 2)
+        self.assertEqual([x["ep"] for x in out], [1, 12, 1, 2, 12])
+        # 原条目不被修改
+        self.assertEqual([x["ep"] for x in raw], [1, 12, 13, 14, 24, 25])
+        # 超出一季范围的绝对集号被丢弃
+        self.assertEqual([x["ep"] for x in out if x["ep"] == 12], [12, 12])
+
+    def test_split_single_season_maps_real_season_and_drops_overflow(self):
+        work = split_work(3)
+        raw = [item(1), item(2), item(3), item(4), item(99)]
+        out1 = engine._normalize_season_items(raw, work, 1)
+        out2 = engine._normalize_season_items(raw, work, 2)
+        self.assertEqual([x["ep"] for x in out1], [1, 2, 3])
+        self.assertEqual([x["ep"] for x in out2], [1, 2, 3])
+
+    def test_no_episode_metadata_keeps_items_unchanged(self):
+        work = {"seasons": [{"season": 1, "episodes": []}]}
+        raw = [item(5), item(6)]
+        out = engine._normalize_season_items(raw, work, 1)
+        self.assertEqual([x["ep"] for x in out], [5, 6])
+        self.assertEqual([x["ep"] for x in engine._normalize_season_items(
+            [{"title": "无集号"}], work, 1)], [])
+
+
+class FollowBaselineTests(unittest.TestCase):
+    def setUp(self):
+        self.now = time.mktime((2026, 12, 26, 12, 0, 0, 0, 0, -1))
+
+    def test_short_series_returns_zero(self):
+        work = split_work(12, dates=["2026-12-01"] * 12)
+        self.assertEqual(engine.follow_baseline_ep(work, now=self.now), 0)
+        self.assertEqual(engine.follow_baseline_seasons(work, now=self.now), {1: 0})
+        self.assertEqual(engine.follow_baseline_ep(work, now=self.now, threshold=10), 12)
+        self.assertEqual(engine.follow_baseline_ep(None, now=self.now), 0)
+
+    def test_ongoing_long_series_uses_max_aired_before_today(self):
+        dates = ["2026-12-01"] * 30 + ["2026-12-29", "", "2027-01-05"]
+        work = split_work(33, dates=dates)
+        self.assertEqual(engine.follow_baseline_ep(work, now=self.now), 30)
+        self.assertEqual(engine.follow_baseline_seasons(work, now=self.now), {1: 30})
+
+    def test_ongoing_with_undated_episodes_returns_last_aired(self):
+        dates = ["2026-12-01"] * 31 + ["", "2027-01-01"]
+        work = split_work(33, dates=dates)
+        self.assertEqual(engine.follow_baseline_ep(work, now=self.now), 31)
+
+    def test_long_series_without_dates_uses_last_known_episode(self):
+        work = split_work(35)
+        self.assertEqual(engine.follow_baseline_ep(work, now=self.now), 35)
+        self.assertEqual(engine.follow_baseline_seasons(work, now=self.now), {1: 35})
+
+    def test_all_future_dates_baseline_is_zero(self):
+        work = split_work(31, dates=["2027-01-01"] * 31)
+        self.assertEqual(engine.follow_baseline_ep(work, now=self.now), 0)
+        self.assertEqual(engine.follow_baseline_seasons(work, now=self.now), {1: 0})
+
+    def test_multi_season_baselines_are_per_season(self):
+        work = multi_work(
+            20, 15,
+            s1_dates=["2025-01-01"] * 20,
+            s2_dates=["2026-12-01"] * 5 + ["2026-12-29"] * 10,
+        )
+        self.assertEqual(engine.follow_baseline_seasons(work, now=self.now), {1: 20, 2: 5})
+        short = multi_work(10, 10, s1_dates=["2025-01-01"] * 10, s2_dates=["2025-01-01"] * 10)
+        self.assertEqual(engine.follow_baseline_seasons(short, now=self.now), {1: 0, 2: 0})
+        self.assertEqual(engine.follow_baseline_seasons(work, now=self.now, threshold=10), {1: 20, 2: 5})
+
+    def test_threshold_and_airdate_aliases(self):
+        eps = [{"ep": i, "airdate": "2026-12-01"} for i in range(1, 31)]
+        work = {"seasons": [{"season": 1, "episodes": eps}]}
+        self.assertEqual(engine.follow_baseline_ep(work, now=self.now), 30)
+        self.assertEqual(engine.follow_baseline_ep(work, now=self.now, threshold=0), 30)
+
+    def test_follow_base_ep_prefers_season_baselines_and_real_season_keys(self):
+        split = split_work(3)
+        self.assertEqual(engine._follow_base_ep({}, split, 1, {1: 0}), 0)
+        self.assertEqual(engine._follow_base_ep({"baseline_ep": 12}, split, 1, {1: 0}), 12)
+        # 迁移后的追番记录按真实季号 2 存 season_baselines
+        self.assertEqual(engine._follow_base_ep({"season_baselines": {"2": 20}}, split, 1, {1: 0}), 20)
+        # 结构季号 key 优先于真实季号 key
+        self.assertEqual(engine._follow_base_ep(
+            {"season_baselines": {"1": 0, "2": 20}}, split, 1, {1: 5}), 0)
+        self.assertEqual(engine._follow_base_ep(
+            {"season_baselines": {"1": "", "2": 20}}, split, 1, {1: 5}), 20)
+        self.assertEqual(engine._follow_base_ep({"season_baselines": {"2": "bad"}}, split, 1, {1: 5}), 5)
+        self.assertEqual(engine._follow_base_ep({"season_baselines": {"2": "bad"}}, split, 1, None), 0)
+        # 多季作品：单季 baseline_ep 不生效，按季 season_baselines / 自动基线
+        multi = multi_work()
+        self.assertEqual(engine._follow_base_ep({"baseline_ep": 99}, multi, 2, {1: 0, 2: 7}), 7)
+        self.assertEqual(engine._follow_base_ep({"season_baselines": {"2": 3}}, multi, 2, {2: 7}), 3)
+
+
+class ChooseSeriesSourceTests(unittest.TestCase):
+    def test_prefers_complete_group_over_incomplete_preferred(self):
+        items = [item(1, "G1"), item(2, "G1"), item(1, "G2")]
+        group, info = engine.choose_series_source(items, "G2", expected_eps=[1, 2])
+        self.assertEqual(group, "G1")
+        self.assertEqual(info["coverage"], 2)
+        self.assertEqual(info["total"], 2)
+        self.assertTrue(info["full"])
+
+    def test_preferred_full_group_beats_other_full_group(self):
+        items = [item(1, "G1", score=900), item(2, "G1", score=900),
+                 item(1, "G2", score=500), item(2, "G2", score=500)]
+        group, info = engine.choose_series_source(items, "G2", expected_eps=[1, 2])
+        self.assertEqual(group, "G2")
+        self.assertTrue(info["full"])
+
+    def test_missing_expected_episode_means_not_full(self):
+        items = [item(1, "G1"), item(2, "G1"), item(3, "G1"),
+                 item(1, "G2", score=900), item(2, "G2", score=900), item(3, "G2", score=900)]
+        group, info = engine.choose_series_source(items, "G1", expected_eps=[1, 2, 3, 4])
+        self.assertEqual(group, "G2")
+        self.assertEqual(info["total"], 4)
+        self.assertEqual(info["coverage"], 3)
+        self.assertFalse(info["full"])
+
+    def test_empty_items_returns_empty(self):
+        group, info = engine.choose_series_source([], "", expected_eps=[1])
+        self.assertEqual(group, "")
+        self.assertEqual(info["groups"], 0)
+
+
+class FollowSeasonHelperTests(unittest.TestCase):
+    def test_resolve_season_maps_real_to_structural_for_split_work(self):
+        work = split_work()
+        self.assertEqual(library.structural_season_numbers(work), [1])
+        self.assertEqual(library.resolve_season_number(work, 2), 1)
+        self.assertEqual(library.resolve_season_number(work, 1), 1)
+        self.assertEqual(library.resolve_season_number(work, None), 1)
+        self.assertEqual(library.resolve_season_number(multi_work(), 2), 2)
+        self.assertEqual(library.resolve_season_number({}, 2), 2)
+        self.assertEqual(library.resolve_season_number(None, None), 1)
+
+    def test_follow_season_keys_and_value_compat(self):
+        work = split_work()
+        self.assertEqual(library.follow_season_key(work, 1), "2")
+        self.assertEqual(library.follow_season_keys(work, 1), ["1", "2"])
+        self.assertEqual(library.follow_season_keys(work, 2), ["1", "2"])
+        self.assertEqual(library.follow_season_value({"2": "GroupB"}, work, 1), "GroupB")
+        self.assertEqual(library.follow_season_value({"1": "New", "2": "Old"}, work, 1), "New")
+        self.assertEqual(library.follow_season_value({"1": "", "2": "Old"}, work, 1), "Old")
+        self.assertEqual(library.follow_season_value({"1": 0}, work, 1), 0)
+        self.assertIsNone(library.follow_season_value({}, work, 1))
+
+        multi = multi_work()
+        self.assertEqual(library.follow_season_key(multi, 2), "2")
+        self.assertEqual(library.follow_season_keys(multi, 2), ["2"])
+        self.assertEqual(library.follow_season_value({"2": 20}, multi, 2), 20)
+        plain = {"seasons": [{"season": 1, "episodes": []}]}
+        self.assertEqual(library.follow_season_key(plain, 1), "1")
+        self.assertEqual(library.follow_season_keys(plain, 1), ["1"])
+
+    def test_follow_helpers_without_work(self):
+        self.assertEqual(library.follow_season_keys(None, 2), ["2"])
+        self.assertEqual(library.follow_season_value({"2": 20}, None, 2), 20)
+        self.assertIsNone(library.follow_season_value(None, None, 2))
+
+    def test_single_season_work_with_retained_season_seven(self):
+        # builtin_meta 真实单季 fixture：全职法师 (2026) 结构季号保留为 7
+        work = {
+            "id": "2471d88021fb", "title": "全职法师",
+            "path": "动漫/2026年-春季番/全职法师 (2026)",
+            "series_id": "tmdb:70311", "season_number": 7, "season_label": "第七季",
+            "seasons": [{"season": 7, "episodes": [{"ep": 1}, {"ep": 2}]}],
+        }
+        self.assertEqual(library.structural_season_numbers(work), [7])
+        self.assertEqual(library.resolve_season_number(work, 7), 7)
+        self.assertEqual(library.resolve_season_number(work, 2), 7)
+        self.assertEqual(library.follow_season_key(work, 7), "7")
+        self.assertEqual(library.follow_season_keys(work, 7), ["7"])
+        self.assertEqual(library.follow_season_value({"7": "G"}, work, 7), "G")
+        self.assertEqual(engine._season_expected_eps(work, 7), {1, 2})
+        self.assertEqual(engine._normalize_season_items([item(1), item(3)], work, 7)[0]["ep"], 1)
+        self.assertEqual(len(engine._normalize_season_items([item(1), item(3)], work, 7)), 1)
+        self.assertEqual(engine.follow_baseline_seasons(work, threshold=30), {7: 0})
+        self.assertEqual(engine._follow_base_ep({"season_baselines": {"7": 4}}, work, 7), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -240,12 +240,32 @@ def add_video_download(cfg, args, log=None):
     if (cfg.get("video_target") or cfg.get("video_fallback_target")) and not bool((args or {}).get("allow_multi_version")):
         layout_work = found or VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
         try:
-            if video_manager.VideoManager(cfg, log=log).check_existing_video(
-                    layout_work, season, episode)[0]:
+            exists, linked = video_manager.VideoManager(cfg, log=log).check_existing_video(
+                layout_work, season, episode)
+            if exists:
+                repaired = ""
+                provider = "115"
+                if linked and layout_work.get("path"):
+                    provider = str(linked.get("provider") or "115")
+                    fid = ((str(linked.get("mount_id") or "") + "~"
+                            if linked.get("mount_id") else "")
+                           + str(linked.get("pc") or linked.get("fid") or ""))
+                    try:
+                        repaired = video_manager.VideoManager(cfg, log=log).write_strm(
+                            layout_work, title, fid, linked.get("name") or "",
+                            provider, season, episode) or ""
+                    except Exception:
+                        repaired = ""
                 try:
                     rec = {"work": str((found or {}).get("id") or want_wid), "season": season,
                            "ep": episode, "title": title, "status": "done", "preexisting": True,
                            "stage": "目标目录已有视频", "added": int(time.time())}
+                    if linked:
+                        rec.update({"name": linked.get("name") or "",
+                                    "size_bytes": _byte_count(linked.get("size")),
+                                    "download_type": provider})
+                    if repaired:
+                        rec["strm"] = repaired
                     cur = C.load()
                     hist = list(cur.get("history") or [])
                     if not any(str(h.get("work") or "") == rec["work"] and
@@ -256,7 +276,8 @@ def add_video_download(cfg, args, log=None):
                         C.patch({"history": hist[-300:]})
                 except Exception:
                     pass
-                return {"ok": True, "duplicate": True, "message": "目标目录已有视频，已跳过下载"}
+                return {"ok": True, "duplicate": True, "message": "目标目录已有视频，已跳过下载",
+                        "linked": linked, "strm": repaired}
         except (ValueError, OSError, RuntimeError) as exc:
             return {"ok": False, "error": "检查视频目录失败：" + str(exc)}
     if found:
@@ -475,6 +496,11 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True):
     result = E.add_video_download(cfg, args, log=log)
     if not result.get("ok"):
         return result
+    if result.get("duplicate") and not result.get("task"):
+        # 预检发现目标目录已有真实视频：不重复下单，按已存在处理。
+        return {"ok": True, "already": True,
+                "message": result.get("message") or "目标目录已有视频",
+                "strm": result.get("strm") or "", "linked": result.get("linked")}
     try:
         cur = C.load()
         cur_tasks = list(cur.get("tasks") or [])
@@ -693,6 +719,8 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
     cloud_requeued = []
     for task in list(local_tasks):
         try:
+            # 上一轮失败残留的标记不能影响本轮异常分类（否则后续下载器错误永远不会触发备用目录）。
+            task.pop("_normalizing", None)
             work = library.get(meta_dir, task.get("work"))
             if work:
                 task["layout"] = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
