@@ -3708,23 +3708,39 @@ function Settings(p: Any) {
                     value={f.meta_interval} onChange={e => set('meta_interval', e.target.value)} />
                 </Field>
               </div>
+              {(() => {
+                const repoRaw = String(f.meta_repo || '').trim()
+                const explicitUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(repoRaw) || repoRaw.startsWith('git@') || repoRaw.startsWith('/')
+                const isGithubRepo = !explicitUrl || /^https?:\/\/(?:www\.)?github\.com\//i.test(repoRaw)
+                if (!isGithubRepo) {
+                  return (
+                    <div className="mt-3 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
+                      当前是自定义 Git 仓库完整地址，会直接连接该地址拉取，不使用 GitHub 加速通道。
+                    </div>
+                  )
+                }
+                return (
+                  <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <Field label="GitHub 加速通道（可选）">
+                      <select aria-label="Git 加速通道" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                        value={f.meta_mirror} onChange={e => set('meta_mirror', e.target.value)}>
+                        <option value="github">GitHub 官方（默认）</option>
+                        <option value="ghproxy">gh-proxy.com 加速站</option>
+                        <option value="ghfast">ghfast.top 加速站</option>
+                        <option value="kkgithub">kkgithub 镜像</option>
+                        <option value="ghproxynet">ghproxy.net 加速站</option>
+                        <option value="custom">自定义加速前缀</option>
+                      </select>
+                    </Field>
+                    {f.meta_mirror === 'custom' && (
+                      <Field label="加速前缀（不是仓库地址）">
+                        <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://ghproxy.example.com/" clearable={false} />
+                      </Field>
+                    )}
+                  </div>
+                )
+              })()}
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                <Field label="GitHub 加速通道（可选）">
-                  <select aria-label="Git 加速通道" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                    value={f.meta_mirror} onChange={e => set('meta_mirror', e.target.value)}>
-                    <option value="github">GitHub 官方（默认）</option>
-                    <option value="ghproxy">gh-proxy.com 加速站</option>
-                    <option value="ghfast">ghfast.top 加速站</option>
-                    <option value="kkgithub">kkgithub 镜像</option>
-                    <option value="ghproxynet">ghproxy.net 加速站</option>
-                    <option value="custom">自定义加速前缀</option>
-                  </select>
-                </Field>
-                {f.meta_mirror === 'custom' && (
-                  <Field label="加速前缀（不是仓库地址）">
-                    <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://ghproxy.example.com/" clearable={false} />
-                  </Field>
-                )}
                 <Field label="Git Token（私有仓库可选）">
                   <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
                 </Field>
