@@ -45,6 +45,8 @@ def main():
     state.setdefault("subjects", {})
     tmdb_path = root / "tmdb_ids.json"
     tmdb = json.loads(tmdb_path.read_text()) if tmdb_path.exists() else {}
+    bg_path = root / "bangumi_tmdb.json"
+    bgmap = json.loads(bg_path.read_text()) if bg_path.exists() else {}
     for sid in [x.strip() for x in a.subjects.split(",") if x.strip()]:
         subj = get("https://api.bgm.tv/v0/subjects/" + sid)
         date = str(subj.get("date") or "")
@@ -86,11 +88,38 @@ def main():
         eps.sort(key=lambda e: e["ep"])
         tags = [t.get("name") for t in (subj.get("tags") or [])[:6] if t.get("name")]
         plot = str(subj.get("summary") or "").strip()
+        mapped = bgmap.get(str(sid)) or {}
+        mt = None
+        for t in (mapped.get("targets") or []):
+            if str(t.get("type") or "tv") == "tv" and t.get("id"):
+                mt = t
+                break
+        tmdb_id = str((mt or {}).get("id") or "")
+        sn = int((mt or {}).get("season") or 1) or 1
+        series_base = re.sub(r"\s*第\s*[0-9一二三四五六七八九十]+\s*[季期].*$", "", title).strip() or title
+        for known in works:
+            if str(known.get("tmdb") or "") == tmdb_id and known.get("series_title"):
+                series_base = str(known.get("series_title") or series_base)
+                break
+        if tmdb_id == "85937" and series_base.startswith("鬼灭之刃"):
+            series_base = "鬼灭之刃"
+        elif " " in series_base and not re.search(r"[\u3400-\u9fff]$", series_base.split(" ")[0]):
+            pass
+        series_title = series_base
+        cn = {1: "第一季", 2: "第二季", 3: "第三季", 4: "第四季", 5: "第五季",
+              6: "第六季", 7: "第七季", 8: "第八季", 9: "第九季", 10: "第十季"}
+        season_label = cn.get(sn, "第%d季" % sn) if sn > 1 else ""
         work = {"id": wid, "title": title, "year": year,
                 "rating": str(((subj.get("rating") or {}).get("score") if isinstance(subj.get("rating"), dict) else "") or ""),
-                "plot": plot, "tmdb": "94664", "imdb": "", "episodes": max([e["ep"] for e in eps] or [0]),
+                "plot": plot, "tmdb": tmdb_id, "imdb": "", "episodes": max([e["ep"] for e in eps] or [0]),
                 "library": "动漫", "groups": [], "quality": [], "genres": tags,
-                "seasons": [{"season": 1, "episodes": eps}], "path": path, "quarters": [q]}
+                "seasons": [{"season": 1, "episodes": eps}], "path": path, "quarters": [q],
+                "series_title": series_title}
+        if tmdb_id:
+            work["series_id"] = "tmdb:" + tmdb_id
+        if sn > 1:
+            work["season_number"] = sn
+            work["season_label"] = season_label
         bad = []
         if plot and not chinese(plot): bad.append("plot")
         if bad: work["untranslated"] = bad
@@ -102,7 +131,11 @@ def main():
         # tvshow.nfo
         nfo_fields = [("title", title), ("originaltitle", subj.get("name") or ""),
                       ("year", year), ("plot", plot), ("rating", work["rating"]),
-                      ("bangumiid", sid)]
+                      ("bangumiid", sid), ("tmdbid", work.get("tmdb") or ""),
+                      ("series_id", work.get("series_id") or ""),
+                      ("season_number", work.get("season_number") or ""),
+                      ("season_label", work.get("season_label") or ""),
+                      ("series_title", work.get("series_title") or "")]
         nfo_fields += [("genre", g) for g in tags]
         body = ["<?xml version=\"1.0\" encoding=\"utf-8\"?>", "<tv>"]
         for k, v in nfo_fields:
@@ -133,7 +166,7 @@ def main():
             (sdir / (stem + ".strm")).write_text("http://anifin-placeholder.invalid:8787/v/placeholder/%s/S01E%02d\n" % (wid, ep["ep"]), encoding="utf-8")
         works.append(work); byid[wid] = work
         state["subjects"][sid] = {"work_id": wid}
-        tmdb[wid] = {"tmdb": "94664", "title": title, "year": year, "source": "restore"}
+        tmdb[wid] = {"tmdb": work.get("tmdb") or "", "title": title, "year": year, "source": "restore"}
     if a.apply:
         cat["count"] = len(works)
         payload = gzip.compress(json.dumps(cat, ensure_ascii=False, separators=(",", ":")).encode(), mtime=0)
