@@ -927,20 +927,18 @@ export default function App() {
     const disp = String(it.display_title || '').trim()
     if (disp) return disp
     const title = String(it.title || it.work_title || it.work_id || '').trim()
-    const label = String(it.season_label || '').trim()
-    const sn = Number(it.season || 0)
-    if (label && title && !title.includes(label)) return title + ' ' + label
+    const sn = Number(it.season || it.season_number || 0)
     if (title) {
-      if (sn > 0 && !label && !/第\s*[0-9一二三四五六七八九十]+\s*季/.test(title)) return title + ' 第' + sn + '季'
+      if (sn > 0 && !/第\s*[0-9一二三四五六七八九十]+\s*季/.test(title)) return title + ' ' + seasonBadgeText(sn)
       return title
     }
-    return label || (sn > 0 ? ('第' + sn + '季') : '')
+    return seasonBadgeText(sn)
   }
   const bfCurrentLabel = bfJob
     ? (bfRunning
       ? (bfJob.current_display || bfJob.current || bfItemLabel({
           title: bfJob.current_title, season: bfJob.current_season,
-          season_label: bfJob.current_season_label, work_id: bfJob.current_work_id,
+          work_id: bfJob.current_work_id,
         }))
       : (bfItemLabel(bfJob.last_item) || ((bfJob.items || [])[0] ? bfItemLabel((bfJob.items || [])[0]) : '')))
     : ''
@@ -1210,7 +1208,7 @@ export default function App() {
         if (na !== nb) return na - nb
         const ya = parseInt(a.year || '0', 10) || 0, yb = parseInt(b.year || '0', 10) || 0
         if (ya !== yb) return ya - yb
-        return String(a.season_label || a.title || '').localeCompare(String(b.season_label || b.title || ''), 'zh-Hans-CN')
+        return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN')
       })
   }
   const loadChannelOptions = async (wid?: string) => {
@@ -1451,15 +1449,13 @@ export default function App() {
       const baseTitle0 = (w && w.title) || h.work_name || h.series_title || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s+S\d+E\d+.*$/i, '')
       const baseTitle = String(baseTitle0).replace(/\s*第\s*[0-9一二三四五六七八九十]+\s*季\s*$/, '').trim()
       const explicitSn = Number((w && w.season_number) || h.season_number) || 0
-      const explicitLabel = String((w && w.season_label) || h.season_label || '').trim()
       const flatTitle = String(baseTitle0 || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim()
       const hasSeasonMarker = /第\s*[0-9一二三四五六七八九十]+\s*[季期]|Season\s*\d+|(?:^|[\s._-])S\d+/i.test(flatTitle)
       const effectiveSn = isoMovie ? 0 : (explicitSn > 0 ? explicitSn : msn)
-      let title = isoMovie ? baseTitle : (baseTitle + ' 第' + cnSeasonNum(effectiveSn) + '季')
-      const hasExplicitSeries = !!(w && (w.series_id || explicitLabel)) || !!(h.series_id || explicitLabel)
+      let title = isoMovie ? baseTitle : (baseTitle + ' ' + seasonBadgeText(effectiveSn))
+      const hasExplicitSeries = !!(w && w.series_id) || !!(h.series_id) || explicitSn > 0
       if (!isoMovie && explicitSn > 0 && hasExplicitSeries) {
-        if (explicitLabel && !hasSeasonMarker && !flatTitle.includes(explicitLabel)) title = flatTitle + ' ' + explicitLabel
-        else if (hasSeasonMarker || explicitSn <= 1) title = flatTitle
+        if (hasSeasonMarker || explicitSn <= 1) title = flatTitle
         else title = flatTitle + ' ' + seasonBadgeText(explicitSn)
       }
       const sid = String((w && w.series_id) || h.series_id || '').trim()
@@ -1552,14 +1548,9 @@ export default function App() {
   }, [homeIsCurrent, list, quarter])
   const displayTitle = (t: Any): string => String(t || '').replace(/\s*[（(]\d{4}[)）]\s*$/, '').trim()
   const seasonDisplayTitle = (w: Any, base?: Any): string => {
-    const lab = String((w && w.season_label) || '').trim()
     const baseText = displayTitle(base || (w && w.title) || '')
-    if (!lab) return baseText
-    if (!baseText) return lab
-    if (baseText.includes(lab)) return lab
-    if (/^第\s*[一二三四五六七八九十\d]+\s*季$/.test(baseText)) return lab
-    if (/第\s*[一二三四五六七八九十\d]+\s*[季部期]|season\s*\d+|\bS\d{1,2}\b/i.test(baseText)) return baseText
-    return baseText + ' ' + lab
+    if (baseText) return baseText
+    return seasonBadgeText(Number((w && w.season_number) || 0))
   }
   const cleanEpisodeName = (raw: Any, workTitle: string): string => {
     const t = String(raw || '').trim()
@@ -1617,8 +1608,7 @@ export default function App() {
     const cardTitle = displayTitle(w.title || '')
     const cardEps = workEpisodeCount(w, sqSn ? [sqSn] : undefined)
     const badgeSn = Number(w.season_number) > 0 ? Number(w.season_number) : Number(sqSn) || 0
-    const lab = String(w.season_label || '').trim()
-    const seasonTag = w.library === '电影' ? '' : (badgeSn > 1 ? (lab && lab.length <= 10 ? lab : seasonBadgeText(badgeSn)) : '')
+    const seasonTag = w.library === '电影' ? '' : (badgeSn > 1 ? seasonBadgeText(badgeSn) : '')
     return (
     <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id, sqSn) }}>
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
@@ -2271,8 +2261,7 @@ export default function App() {
                         const sns = (seasons || []).map((x: Any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0)
                         const explicitSn = Number(w && w.season_number) || 0
                         const followSn = explicitSn > 0 ? explicitSn : (sns.length ? Math.max(...sns) : 0)
-                        const seasonLab = String(w.season_label || '').trim()
-                        const snTag = w.library === '电影' || followSn <= 1 ? '' : (seasonLab && seasonLab.length <= 10 ? seasonLab : seasonBadgeText(followSn))
+                        const snTag = w.library === '电影' || followSn <= 1 ? '' : seasonBadgeText(followSn)
                         return (
                           <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="card-lift relative w-[124px] cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null) }}>
                             <div className="relative aspect-[2/3] overflow-hidden bg-white/5">
@@ -3195,7 +3184,7 @@ function Settings(p: Any) {
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
     meta_priority: (cfg.meta_sync || {}).priority || 'local',
-    meta_mirror: (cfg.meta_sync || {}).mirror || 'github',
+    meta_mirror: ((cfg.meta_sync || {}).mirror === 'custom' && !String((cfg.meta_sync || {}).mirror_url || '').trim()) ? 'github' : ((cfg.meta_sync || {}).mirror || 'github'),
     meta_mirror_url: (cfg.meta_sync || {}).mirror_url || '',
     meta_token: '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
@@ -3720,27 +3709,27 @@ function Settings(p: Any) {
                 </Field>
               </div>
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                <Field label="默认主站（失败自动回退内置镜像）">
-                  <select aria-label="Git 主站" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                <Field label="GitHub 加速通道（可选）">
+                  <select aria-label="Git 加速通道" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
                     value={f.meta_mirror} onChange={e => set('meta_mirror', e.target.value)}>
                     <option value="github">GitHub 官方（默认）</option>
                     <option value="ghproxy">gh-proxy.com 加速站</option>
                     <option value="ghfast">ghfast.top 加速站</option>
                     <option value="kkgithub">kkgithub 镜像</option>
                     <option value="ghproxynet">ghproxy.net 加速站</option>
-                    <option value="custom">自定义镜像地址</option>
+                    <option value="custom">自定义加速前缀</option>
                   </select>
                 </Field>
                 {f.meta_mirror === 'custom' && (
-                  <Field label="自定义镜像地址（前缀，或含 {url} 的模板）">
-                    <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://mirror.example.com/" clearable={false} />
+                  <Field label="加速前缀（不是仓库地址）">
+                    <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://ghproxy.example.com/" clearable={false} />
                   </Field>
                 )}
                 <Field label="Git Token（私有仓库可选）">
                   <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
                 </Field>
               </div>
-              <p className="mt-2 text-xs leading-5 opacity-75">默认使用官方仓库 zccrs/anifin-meta；可改成自己的 fork 或镜像地址。只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。<br />如当前网络无法访问 GitHub，请到「默认主站」里切换为国内加速站或自定义镜像，失败时也会自动回退内置国内镜像。</p>
+              <p className="mt-2 text-xs leading-5 opacity-75">默认使用官方仓库 zccrs/anifin-meta；可改成自己的 fork 或镜像地址。只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。<br />如当前网络无法访问 GitHub，请到「GitHub 加速通道」里切换为国内加速站或自定义加速前缀，失败时也会自动回退内置国内镜像。</p>
             </>
           )}
           <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">

@@ -24,6 +24,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Prepare metadata layers
+        run: python3 tools/prepare_meta_layers.py --src builtin_meta --out build_meta
+
       - name: Build Docker image
         run: docker build --network host -t lzcapp-chaseanime:latest .
 

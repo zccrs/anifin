@@ -927,7 +927,15 @@ def _enrich_work(w):
             if (not out.get(k)) and c.get(k):
                 out[k] = c.get(k)
         if c.get("seasons"):
-            out["seasons"] = _merge_episodes(out.get("seasons"), c.get("seasons"))
+            local_seasons = out.get("seasons")
+            if c.get("series_id") and int(c.get("season_number") or 0) > 0:
+                # 拆分后的单季作品：只合并目录里声明的季。旧版追番往作品目录里
+                # 写过其他季的 strm（例如第一季目录残留 Season 02），不能把它
+                # 当成额外季拼回来，否则详情页会混入上一季的分集与文件。
+                allowed = {int(s.get("season") or 1) for s in (c.get("seasons") or [])}
+                local_seasons = [s for s in (local_seasons or [])
+                                 if int(s.get("season") or 1) in allowed]
+            out["seasons"] = _merge_episodes(local_seasons, c.get("seasons"))
             out["episodes"] = sum(len(s.get("episodes") or []) for s in out["seasons"])
     out["quarters"] = work_quarters(out)
     attach_season_meta(out)

@@ -192,6 +192,45 @@ class FollowStartSingleSeasonApiTests(unittest.TestCase):
         self.assertEqual(rec["source_groups"]["2"], "Group")
 
 
+class ExtraSeasonRegressionTests(unittest.TestCase):
+    def test_split_work_ignores_legacy_extra_season_from_user_layer(self):
+        catalog = {
+            "id": "w-season1", "title": "冰之城墙 第一季",
+            "path": "动漫/2026年-春季番/冰之城墙 第一季 (2026)",
+            "series_id": "tmdb:283428", "season_number": 1, "season_label": "第一季",
+            "seasons": [{"season": 1, "episodes": [{"ep": 1, "name": "界线与高墙"},
+                                                 {"ep": 2, "name": "锁匠"}]}],
+        }
+        local = {
+            "id": "w-season1", "path": catalog["path"],
+            "seasons": [
+                {"season": 1, "episodes": [{"ep": 1, "file": "Season 01/冰之城墙 - S01E01.strm"}]},
+                {"season": 2, "episodes": [{"ep": 1, "name": "冰之城墙 - S02E01 - SweetSub&LoliHouse 10bit"}]},
+            ],
+        }
+        with patch.object(library, "_catalog_index", return_value=({}, {"w-season1": catalog})), \
+             patch.object(library, "work_quarters", return_value=[]):
+            out = library._enrich_work(local)
+        self.assertEqual([s["season"] for s in out["seasons"]], [1])
+        self.assertEqual(out["seasons"][0]["episodes"][0]["name"], "界线与高墙")
+        self.assertEqual(out["seasons"][0]["episodes"][0]["file"], "Season 01/冰之城墙 - S01E01.strm")
+        self.assertEqual(out["episodes"], 2)
+
+    def test_normal_work_still_keeps_extra_local_episodes(self):
+        catalog = {
+            "id": "w-normal", "title": "普通作品",
+            "path": "动漫/2025年-冬季番/普通作品 (2025)",
+            "seasons": [{"season": 1, "episodes": [{"ep": 1, "name": "一"}]}],
+        }
+        local = {"id": "w-normal", "path": catalog["path"], "seasons": [
+            {"season": 1, "episodes": [{"ep": 2, "name": "本地二"}]},
+        ]}
+        with patch.object(library, "_catalog_index", return_value=({}, {"w-normal": catalog})), \
+             patch.object(library, "work_quarters", return_value=[]):
+            out = library._enrich_work(local)
+        self.assertEqual([e["name"] for e in out["seasons"][0]["episodes"]], ["一", "本地二"])
+
+
 class FrontendSeriesIdentityTests(unittest.TestCase):
     def test_app_uses_explicit_fields_without_title_guessing_helpers(self):
         src = (ROOT / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
@@ -201,8 +240,9 @@ class FrontendSeriesIdentityTests(unittest.TestCase):
         self.assertNotIn("detailSibs", src)
         self.assertNotIn("parseSeasonNumber", src)
         self.assertIn("seriesSiblingsOf", src)
-        for key in ("series_id", "season_number", "season_label"):
+        for key in ("series_id", "season_number"):
             self.assertIn(key, src)
+        self.assertNotIn("season_label", src)
         # 追加历史季只追当前单季作品，不再循环追同系列其他季
         self.assertIn("补全本季视频", src)
         self.assertNotIn("含同系列", src)
@@ -216,8 +256,9 @@ class FrontendSeriesIdentityTests(unittest.TestCase):
             fp = root / ref[2:]
             if fp.is_file():
                 blob += fp.read_text(encoding="utf-8", errors="ignore")
-        for key in ("series_id", "season_number", "season_label"):
+        for key in ("series_id", "season_number"):
             self.assertIn(key, blob)
+        self.assertNotIn("season_label", blob)
 
 
 if __name__ == "__main__":
