@@ -823,6 +823,22 @@ def _walk_files(cookie, fid, prefix, out, visited, depth=0):
 def resolve_files(cookie, dest, task_data=None):
     """从 submit 返回的目录信息递归收集任务暂存文件（不只依赖 offdl_result.list）。"""
     dest = dest or {}
+    direct = []
+    for x in _result_entries(task_data):
+        fid = str(x.get("fid") or "").strip()
+        if not fid:
+            continue
+        name = str(x.get("file_name") or x.get("name") or "")
+        try:
+            size = int(x.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        direct.append({"fid": fid, "name": name, "size": size,
+                       "path": name, "is_dir": False})
+    if direct:
+        # 夸克完成后 offdl_result.list 已给出最终文件（文件和提交时的临时目录
+        # 可能不在同一层级，甚至临时目录已为空）；直接采用，不要再猜目录。
+        return direct
     cfg_cid = str(dest.get("task_pdir_fid") or dest.get("cid") or dest.get("pdir_fid") or "").strip()
     submit_fid = str(dest.get("submit_fid") or dest.get("fid") or "").strip()
     submit_dir = str(dest.get("submit_dir_fid") or dest.get("dir_fid") or "").strip()
@@ -837,7 +853,14 @@ def resolve_files(cookie, dest, task_data=None):
         parent = cfg_cid or submit_dir
         root_id = _discover_root(cookie, parent, task_data) if parent else ""
     if not root_id:
-        return []
+        # 完成后 task_status 可能不再返回 result 文件列表；此时直接遍历任务目录
+        # （task_pdir_fid 就是提交时创建的专用 Anifin-xxx 目录），避免文件存在却永远定位不到。
+        if parent:
+            entries = _safe_list(cookie, parent)
+            if entries:
+                root_id = parent
+        if not root_id:
+            return []
     root_entry = None
     if parent:
         for entry in _safe_list(cookie, parent):

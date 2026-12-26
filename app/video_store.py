@@ -693,7 +693,7 @@ def _ensure_cloud_ready(task, label, key, file_ids, open_stream):
             task["error"] = quark_offline.AUTH_EXPIRED_ERROR
             task["progress_text"] = "夸克网页登录已过期，等待重新扫码"
             raise CloudTaskFailed(quark_offline.AUTH_EXPIRED_ERROR) from exc
-        task["error"] = label + " 视频暂不可播放：" + type(exc).__name__
+        task["error"] = label + " 视频暂不可播放：" + (str(exc)[:160] or type(exc).__name__)
         if now - float(task[ready_since]) >= 1800:
             raise CloudTaskFailed(label + " 离线完成后 30 分钟仍无法读取视频")
         return False

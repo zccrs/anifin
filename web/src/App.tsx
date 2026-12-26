@@ -2400,7 +2400,7 @@ export default function App() {
                   {t.downloader_id ? <span> · 懒猫下载器 {t.progress ?? 0}%</span> : null}
                   {t.cloud_destination ? <span> · 115 离线下载 {t.progress ?? 0}%</span> : null}
                   {t.quark_destination ? <span> · 夸克离线下载 {t.progress ?? 0}%</span> : null}
-                  {t.status_text ? <div className="text-xs opacity-70">{t.status_text}</div> : null}
+                  {t.error ? null : ((t.progress_text || t.status_text) ? <div className="text-xs opacity-70">{t.progress_text || t.status_text}</div> : null)}
                   {t.accel_message && <div>{t.accel_message}</div>}
                   {t.error && <div className="text-red-500">{t.error}</div>}
                   {(t.status === 'failed' || t.error) && t.work && t.ep ? (

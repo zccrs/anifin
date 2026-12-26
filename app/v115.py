@@ -208,8 +208,15 @@ def _account_key(cookies: str) -> str:
 
 
 def _is_rate_limit(exc) -> bool:
-    msg = str(exc).lower()
-    return any(x in msg for x in ("405", "429", "190044", "限流", "频繁", "too many", "rate limit"))
+    text = str(exc)
+    low = text.lower()
+    # 115 的报错里会带 sha1/fid/文件名，不能直接在整个字符串里找 405/429：
+    # 例如 sha1 "3AE42988..." 会误命中 429，把「文件过大」误判成限流冷却。
+    if "filetoobig" in low or "50028" in low or "文件大小超出限制" in text:
+        return False
+    if any(x in low for x in ("190044", "限流", "频繁", "too many", "rate limit")):
+        return True
+    return bool(re.search(r"(?<![0-9a-f])(?:405|429)(?![0-9a-f])", low))
 
 
 def clear_download_cache(cookies: str = "", fid: str = "") -> None:
@@ -285,7 +292,7 @@ def download_link(cookies: str, fid: str, ua: str = DL_UA, force: bool = False):
             raise RuntimeError("115 账号并发已达上限，请稍后重试")
         try:
             last_err = None
-            for app in ("web", "open", "android"):
+            for app in ("open", "web", "android"):
                 for attempt in range(2):
                     try:
                         c = client(cookies)

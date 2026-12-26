@@ -73,6 +73,27 @@ class V115LinkCacheTest(unittest.TestCase):
                 v115.download_link("UID=2", "fid2", "ua")
             self.assertIn("冷却", str(cm2.exception))
 
+    def test_file_too_big_error_with_429_in_sha1_is_not_rate_limit(self):
+        exc = RuntimeError("[Errno 27] {'state': False, 'msg': '文件大小超出限制，请使用115电脑端下载', "
+                           "'msg_code': 50028, 'sha1': '3AE42988BB1D25698CD119BA7672C16D4BBC320F'}")
+        self.assertFalse(v115._is_rate_limit(exc))
+        self.assertTrue(v115._is_rate_limit(RuntimeError("HTTP 429 Too Many Requests")))
+
+    def test_download_link_uses_open_variant_for_large_file(self):
+        calls = []
+        class C:
+            def download_url_open(self, fid, user_agent=""):
+                calls.append("open")
+                return {"url": "https://cdn.example/large", "headers": {"user-agent": user_agent}}
+            def download_url(self, fid, app="web", user_agent=""):
+                calls.append("web")
+                raise RuntimeError("file too big 50028 文件大小超出限制")
+
+        with patch.object(v115, "client", return_value=C()):
+            url, headers = v115.download_link("UID=3", "fid3", "curl/8.5.0")
+        self.assertEqual(url, "https://cdn.example/large")
+        self.assertEqual(calls, ["open"])
+
 
 if __name__ == "__main__":
     unittest.main()
