@@ -92,7 +92,7 @@ class V115LinkCacheTest(unittest.TestCase):
         with patch.object(v115, "client", return_value=C()):
             url, headers = v115.download_link("UID=3", "fid3", "curl/8.5.0")
         self.assertEqual(url, "https://cdn.example/large")
-        self.assertEqual(calls, ["open"])
+        self.assertEqual(calls, ["web", "open"])
 
 
 if __name__ == "__main__":

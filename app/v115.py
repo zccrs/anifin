@@ -292,7 +292,7 @@ def download_link(cookies: str, fid: str, ua: str = DL_UA, force: bool = False):
             raise RuntimeError("115 账号并发已达上限，请稍后重试")
         try:
             last_err = None
-            for app in ("open", "web", "android"):
+            for app in ("web", "open", "android"):
                 for attempt in range(2):
                     try:
                         c = client(cookies)

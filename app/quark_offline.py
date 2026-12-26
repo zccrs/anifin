@@ -835,10 +835,6 @@ def resolve_files(cookie, dest, task_data=None):
             size = 0
         direct.append({"fid": fid, "name": name, "size": size,
                        "path": name, "is_dir": False})
-    if direct:
-        # 夸克完成后 offdl_result.list 已给出最终文件（文件和提交时的临时目录
-        # 可能不在同一层级，甚至临时目录已为空）；直接采用，不要再猜目录。
-        return direct
     cfg_cid = str(dest.get("task_pdir_fid") or dest.get("cid") or dest.get("pdir_fid") or "").strip()
     submit_fid = str(dest.get("submit_fid") or dest.get("fid") or "").strip()
     submit_dir = str(dest.get("submit_dir_fid") or dest.get("dir_fid") or "").strip()
@@ -860,7 +856,7 @@ def resolve_files(cookie, dest, task_data=None):
             if entries:
                 root_id = parent
         if not root_id:
-            return []
+            return direct or []
     root_entry = None
     if parent:
         for entry in _safe_list(cookie, parent):
@@ -871,7 +867,7 @@ def resolve_files(cookie, dest, task_data=None):
         # 列表可能暂时不可见：若 root_id 本身能作为目录列出，则按目录遍历。
         children = _safe_list(cookie, root_id)
         if not children:
-            return []
+            return direct or []
         root_entry = {"fid": root_id, "name": "", "is_dir": True, "size": 0}
     if root_entry.get("is_dir"):
         out = []
