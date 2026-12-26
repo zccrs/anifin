@@ -436,18 +436,26 @@ def season_meta(work):
     nums = season_numbers(work)
     work_sn = int((work or {}).get("season_number") or 0)
     single_explicit_sn = work_sn if len(nums) == 1 and work_sn > 0 else 0
+    multi_season = len(nums) > 1
+    work_label = str((work or {}).get("season_label") or "").strip()
     for sn in nums:
         obj = next((s for s in (work.get("seasons") or [])
                     if isinstance(s, dict) and int(s.get("season") or 1) == sn), {})
         eps = obj.get("episodes") or []
         title = season_title(work, sn)
-        explicit_label = str((work or {}).get("season_label") or "").strip()
+        obj_label = str(obj.get("season_label") or "").strip()
+        if multi_season:
+            # 多季合并作品的季标签必须跟着每个 season 走，不能把作品级的
+            # season_label（例如拆季后残留的"第一季"）套到第二季上。
+            season_label = obj_label or f"第{_cn_num(sn)}季"
+        else:
+            season_label = work_label or obj_label or title
         out.append({
             "season": sn,
             "title": title,
             "series_id": str((work or {}).get("series_id") or ""),
             "season_number": single_explicit_sn or sn,
-            "season_label": explicit_label or title,
+            "season_label": season_label,
             "overview": season_overview(work, sn)[:600],
             "episodes": len(eps),
             "quarters": season_quarters(work, sn),

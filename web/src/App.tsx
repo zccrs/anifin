@@ -1554,8 +1554,12 @@ export default function App() {
   const seasonDisplayTitle = (w: Any, base?: Any): string => {
     const lab = String((w && w.season_label) || '').trim()
     const baseText = displayTitle(base || (w && w.title) || '')
-    if (lab && baseText && !baseText.includes(lab)) return baseText + ' ' + lab
-    return lab || baseText
+    if (!lab) return baseText
+    if (!baseText) return lab
+    if (baseText.includes(lab)) return lab
+    if (/^第\s*[一二三四五六七八九十\d]+\s*季$/.test(baseText)) return lab
+    if (/第\s*[一二三四五六七八九十\d]+\s*[季部期]|season\s*\d+|\bS\d{1,2}\b/i.test(baseText)) return baseText
+    return baseText + ' ' + lab
   }
   const cleanEpisodeName = (raw: Any, workTitle: string): string => {
     const t = String(raw || '').trim()
