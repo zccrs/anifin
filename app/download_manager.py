@@ -351,6 +351,37 @@ def add_video_download(cfg, args, log=None):
     return {"ok": True, "task": tk, "work": wid, "rel": rel, "library": lib, "infohash": ih}
 
 
+def _merge_source_items(*groups):
+    out, seen = [], set()
+    for items in groups:
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            key = (str(it.get("title") or it.get("release_title") or ""),
+                   str(it.get("infohash") or it.get("magnet") or it.get("torrent") or ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(it)
+    return out
+
+
+def _live_source_items(cfg, title, fchs, season, log=None):
+    import sys
+    if os.environ.get("ANIFIN_DISABLE_LIVE_SOURCES") == "1" or "unittest" in sys.modules:
+        return []
+    try:
+        import engine as E
+        live = E.collect_sources(cfg, title, fchs, log=log) or []
+    except Exception as exc:
+        if log:
+            log("实时搜索片源失败：" + str(exc)[:80])
+        return []
+    for it in live:
+        it.setdefault("season", season)
+    return live
+
+
 def download_source_season(cfg, wid, season=1, source="", group="", log=None):
     """按指定来源/字幕组把一季可用集加入下载队列（允许与现有版本并存）。"""
     E = _engine()
@@ -377,12 +408,15 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
                 return {"ok": False, "error": r.get("error") or "元数据引用失败"}
     side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
+    fchs = next((f.get("channels") for f in (cfg.get("follow") or [])
+                 if str(f.get("id")) == str(wid)), None) or []
+    # 点播/按来源下载也要实时查一次，避免只用旧 .sources.json 里缺失或不完整的候选。
     if not items:
-        fchs = next((f.get("channels") for f in (cfg.get("follow") or [])
-                     if str(f.get("id")) == str(wid)), None) or []
         items = E.collect_sources(cfg, title, fchs, log=log) or []
         for it in items:
             it.setdefault("season", season)
+    else:
+        items = _merge_source_items(items, _live_source_items(cfg, title, fchs, season, log=log))
     items = E._normalize_season_items(items, work, season)
     pool = [it for it in items
             if (not source or str(it.get("source") or "") == str(source))
@@ -467,11 +501,14 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True):
             pass
     side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
+    fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
+    # 点播单集也要实时查来源，避免旧 sidecar 没有该集或字幕组缺失时误判“无片源”。
     if not items:
-        fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
-        items = E.collect_sources(cfg, title, fchs, log=log)
+        items = E.collect_sources(cfg, title, fchs, log=log) or []
         for it in items:
             it.setdefault("season", season)
+    else:
+        items = _merge_source_items(items, _live_source_items(cfg, title, fchs, season, log=log))
     items = E._normalize_season_items(items, work, season)
     expected = E._season_expected_eps(work, season)
     chosen_group, _ginfo = select_source(items, expected_eps=expected)

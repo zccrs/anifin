@@ -1425,7 +1425,7 @@ export default function App() {
       let row = h
       if (tk && !['done', 'failed'].includes(String(h.status || ''))) {
         const prog = tk.progress != null ? (tk.progress + '%') : ''
-        const stateText = tk.error ? ('失败：' + String(tk.error)) : (tk.status_text || ((tk.cloud_destination || tk.quark_destination ? '下载中 ' : (tk.downloader_id ? '懒猫下载器 ' : '已找到片源，准备下载 ')) + prog))
+        const stateText = tk.error ? ('失败：' + String(tk.error)) : (tk.progress_text || tk.status_text || ((tk.cloud_destination || tk.quark_destination ? '下载中 ' : (tk.downloader_id ? '懒猫下载器 ' : '已找到片源，准备下载 ')) + prog))
         row = { ...h, ...tk, work: h.work, season: h.season, ep: h.ep, status: h.status, _task: ['queued', 'searching'].includes(String(h.status || '')) ? 'queued' : h.status,
           state: stateText, warning: tk.warning || '', accel_message: tk.accel_message || '', error: tk.error || '', at: h.at || tk.at || tk.added || 0 }
       }
@@ -1437,7 +1437,7 @@ export default function App() {
       if (key && seen.has(key)) continue
       const at = Number(t.at || t.started_at || t.added || 0)
       const prog = t.progress != null ? (t.progress + '%') : ''
-      const stateText = t.error ? ('失败：' + String(t.error)) : (t.status_text || ((t.cloud_destination || t.quark_destination ? '下载中 ' : t.downloader_id ? '懒猫下载器 ' : '排队中 ') + prog))
+      const stateText = t.error ? ('失败：' + String(t.error)) : (t.progress_text || t.status_text || ((t.cloud_destination || t.quark_destination ? '下载中 ' : t.downloader_id ? '懒猫下载器 ' : '排队中 ') + prog))
       dlRows.push({ ...t, _task: true, status: t.error ? 'failed' : '',
         at, state: stateText, warning: '', accel_message: t.accel_message || '', error: t.error || '' })
     }
@@ -1590,14 +1590,23 @@ export default function App() {
     ? seriesSiblingsOf(cur).filter((x: Any) => {
         const sn = Number(x.season_number) || 0
         return !(sn && curSeasonNums.has(sn))
+      }).sort((a: Any, b: Any) => {
+        const sa = Number(a.season_number) || 0, sb = Number(b.season_number) || 0
+        if (sa !== sb) return sa - sb
+        const ya = Number(a.year) || 0, yb = Number(b.year) || 0
+        if (ya !== yb) return ya - yb
+        return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN')
       })
     : []
   const canSwitchDetailSeason = !!(cur && (curSeasonList.length > 1 || detailSeriesSiblings.length > 0))
   const detailSeasonOptions: Any[] = cur ? [
-    ...curSeasonSorted.map((s: Any) => ({
-      value: 'c:' + cur.id + ':' + s.season,
-      label: seasonDisplayTitle(cur, (seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季')),
-    })),
+    ...curSeasonSorted.map((s: Any) => {
+      const singleExplicit = curSeasonSorted.length === 1 && Number(cur.season_number) > 0
+      return {
+        value: 'c:' + cur.id + ':' + s.season,
+        label: singleExplicit ? seasonDisplayTitle(cur) : seasonDisplayTitle(cur, (seasonMetaOf(cur, Number(s.season))?.title) || ('第' + s.season + '季')),
+      }
+    }),
     ...detailSeriesSiblings.map((x: Any) => ({ value: 'w:' + x.id, label: seasonDisplayTitle(x) })),
   ] : []
   const detailSeasonValue = cur ? ('c:' + cur.id + ':' + (detailSn || 1)) : ''
@@ -1672,7 +1681,7 @@ export default function App() {
               发现新版本，点此刷新 ↻
             </Btn>
           ) : (
-            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={() => setBanner('')}>
+            <Btn size="sm" material="tinted" className="h-auto min-h-9 max-w-[calc(100vw-2rem)] !whitespace-normal break-words py-2 text-center leading-5 bg-[var(--accent)] text-white shadow-lg" onClick={() => setBanner('')}>
               {banner}
             </Btn>
           )}
@@ -2243,6 +2252,7 @@ export default function App() {
                         <Panel key={'added-' + e.id} className="card-lift relative w-[124px] shrink-0 cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(e.id) }}>
                           <div className="relative aspect-[2/3] overflow-hidden bg-white/5">
                             {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                            {(() => { const sn = Number(w && w.season_number) || 0; return sn > 1 && w.library !== '电影' ? <span className="absolute left-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{seasonBadgeText(sn)}</span> : null })()}
                             {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
                             {workEpisodeCount(w) > 0 && <span className="absolute bottom-1.5 right-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{workEpisodeCount(w)} 集</span>}
                           </div>
@@ -2371,24 +2381,6 @@ export default function App() {
               )}
             </Panel>
             <Panel className="p-4">
-              {(dl.tasks || []).map((t: Any, i: number) => (
-                <div key={(t.downloader_id || t.cloud_destination?.task_cid || t.quark_destination?.task_cid || t.hash || i) + ''} className="mb-3 break-all text-sm">
-                  {(t.ep ? ('第' + t.ep + '集') : (() => {
-                    const tw = t.work ? works.find((w: Any) => String(w.id) === String(t.work)) : null
-                    const raw = String(t.title || '')
-                    return (tw && tw.title) || t.work_name || raw.replace(/^\[[^\]]+\]\s*/, '').replace(/\s+-\s*S\d+E\d+.*$/i, '')
-                  })())}
-                  {t.downloader_id ? <span> · 懒猫下载器 {t.progress ?? 0}%</span> : null}
-                  {t.cloud_destination ? <span> · 115 离线下载 {t.progress ?? 0}%</span> : null}
-                  {t.quark_destination ? <span> · 夸克离线下载 {t.progress ?? 0}%</span> : null}
-                  {t.error ? null : ((t.progress_text || t.status_text) ? <div className="text-xs opacity-70">{t.progress_text || t.status_text}</div> : null)}
-                  {t.accel_message && <div>{t.accel_message}</div>}
-                  {t.error && <div className="text-red-500">{t.error}</div>}
-                  {(t.status === 'failed' || t.error) && t.work && t.ep ? (
-                    <button type="button" className="mt-1 rounded-full bg-red-500/15 px-2.5 py-1 text-xs font-semibold text-red-500" onClick={() => retryDownloads([t])}>重试</button>
-                  ) : null}
-                </div>
-              ))}
               <div className="mb-2 flex items-baseline justify-between gap-2">
                 <div className="text-sm font-semibold">下载历史</div>
                 <div className="text-[11px] text-[color:var(--text-3)]">按作品/系列分组 · {new Set(historyGroups.map((g: Any) => String(g.ownerKey || g.key))).size} 部 / {historyGroups.reduce((n: number, g: Any) => n + (g.items || []).length, 0)} 条</div>

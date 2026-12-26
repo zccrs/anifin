@@ -110,6 +110,9 @@ def fetch_pool(tmdb_id, key, get_json=None, years=None, use_cache=False):
             no = int(season.get("season_number"))
         except (TypeError, ValueError):
             continue
+        if no == 0:
+            # 特别篇/番外不进主线分集池，否则按年份切片会把它们算进集数
+            continue
         if int(season.get("episode_count") or 0) <= 0:
             continue
         if years and not season_relevant(season, years):
@@ -274,14 +277,13 @@ def plan(catalog, key, get_json=None, limit=0, workers=8):
     by_tmdb = {}
     for wa, wb in pairs:
         tid = str(wa["tmdb"])
-        if tid not in by_tmdb:
-            by_tmdb[tid] = (wa, wb)
+        by_tmdb.setdefault(tid, []).append((wa, wb))
     ids = list(by_tmdb)
     pools, skipped = {}, []
 
     def _fetch(tid):
-        wa, wb = by_tmdb[tid]
-        years = [wa.get("year"), wb.get("year")]
+        pairs_for = by_tmdb[tid]
+        years = sorted({str(y) for wa, wb in pairs_for for y in (wa.get("year"), wb.get("year")) if y})
         try:
             return fetch_pool(tid, key, get_json=get_json, years=years, use_cache=True), None
         except Exception as exc:  # noqa: BLE001
@@ -300,16 +302,23 @@ def plan(catalog, key, get_json=None, limit=0, workers=8):
             pools[tid] = pool_data
 
     items = []
+    seen_works = set()
     for tid in ids:
         if tid not in pools:
             continue
-        work_a, work_b = by_tmdb[tid]
-        res = plan_pair(work_a, work_b, pools[tid])
-        if res.get("status") == "fix":
-            items.append(res)
-        elif res.get("status") not in ("in_sync", "not_identical", "same_year"):
-            skipped.append({"tmdb": tid, "a": work_a.get("title"),
-                            "b": work_b.get("title"), "status": res.get("status")})
+        for work_a, work_b in by_tmdb[tid]:
+            res = plan_pair(work_a, work_b, pools[tid])
+            if res.get("status") == "fix":
+                wid = res.get("work_id")
+                if wid in seen_works:
+                    continue
+                seen_works.add(wid)
+                items.append(res)
+            elif res.get("status") not in ("in_sync", "not_identical", "same_year"):
+                skipped.append({"tmdb": tid, "a": work_a.get("title"),
+                                "b": work_b.get("title"), "status": res.get("status")})
+            if limit and len(items) >= limit:
+                break
         if limit and len(items) >= limit:
             break
     return {"items": items, "count": len(items), "skipped": skipped,

@@ -563,9 +563,36 @@ def source_enabled(cfg, key, default=True):
 
 def mikan_search(name, log=_log, base_url="https://mikanime.tv", timeout=None, retries=3):
     base = (base_url or "https://mikanime.tv").rstrip("/")
-    url = base + "/RSS/Search?searchstr=" + urllib.parse.quote(name)
+    q = urllib.parse.quote(name)
+    url = base + "/RSS/Search?searchstr=" + q
     try:
-        return _rss_items(_get(url, timeout=timeout or timing.seconds("search_seconds"), retries=retries))
+        items = _rss_items(_get(url, timeout=timeout or timing.seconds("search_seconds"), retries=retries))
+        # Mikan RSS 搜索最多只返回最近 100 条；当番剧集数/字幕组较多时，
+        # 更早的集会被挤出列表，导致“缺集”。通过搜索结果页找到 bangumiId，
+        # 再取该条目完整的 RSS，把被截断的条目补回来。
+        if len(items) >= 80:
+            try:
+                html = _get(base + "/Home/Search?searchstr=" + q,
+                            timeout=timeout or timing.seconds("search_seconds"), retries=retries).decode("utf-8", "ignore")
+                ids = []
+                for bid in re.findall(r"/Home/Bangumi/(\d+)", html):
+                    if bid not in ids:
+                        ids.append(bid)
+                seen = {(str(x.get("title") or ""), str(x.get("link") or ""), str(x.get("torrent") or "")) for x in items}
+                for bid in ids[:3]:
+                    try:
+                        extra = _rss_items(_get(base + "/RSS/Bangumi?bangumiId=" + bid,
+                                                timeout=timeout or timing.seconds("search_seconds"), retries=retries))
+                    except Exception:
+                        continue
+                    for it in extra:
+                        key = (str(it.get("title") or ""), str(it.get("link") or ""), str(it.get("torrent") or ""))
+                        if key not in seen:
+                            seen.add(key)
+                            items.append(it)
+            except Exception:
+                pass
+        return items
     except Exception as e:                          # noqa: BLE001
         log(f"蜜柑搜索失败 {name}: {str(e)[:60]}")
         return []
