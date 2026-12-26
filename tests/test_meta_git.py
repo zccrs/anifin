@@ -107,7 +107,20 @@ class MetaGitTests(unittest.TestCase):
 
     def test_repo_url_and_token(self):
         self.assertEqual(meta_git.repo_url("zccrs/anifin-meta"), "https://github.com/zccrs/anifin-meta.git")
-        self.assertIn("x-access-token:abc@github.com", meta_git.repo_url("zccrs/anifin-meta", "abc"))
+        self.assertIn("x-access-token:" + "abc" + "@" + "github.com",
+                      meta_git.repo_url("zccrs/anifin-meta", "abc"))
+
+    def test_repo_urls_fallback_order_matches_displayed_mirrors(self):
+        out = meta_git.repo_urls("zccrs/anifin-meta", "", "github", "")
+        self.assertEqual([pid for pid, _, _ in out],
+                         ["github", "ghproxy", "ghfast", "kkgithub", "ghproxynet"])
+        out = meta_git.repo_urls("zccrs/anifin-meta", "", "ghproxy", "")
+        self.assertEqual([pid for pid, _, _ in out],
+                         ["ghproxy", "github", "ghfast", "kkgithub", "ghproxynet"])
+        # 非 GitHub 完整地址不使用任何 GitHub 加速镜像
+        out = meta_git.repo_urls("https://git.example.com/team/meta.git", "", "github", "")
+        self.assertEqual([pid for pid, _, _ in out], ["custom"])
+        self.assertEqual(out[0][2], "https://git.example.com/team/meta.git")
 
 
 class FourLayerTests(unittest.TestCase):

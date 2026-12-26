@@ -3746,9 +3746,14 @@ function Settings(p: Any) {
                   </select>
                 </Field>
                 {f.meta_repo_custom && (
-                  <Field label="完整仓库地址">
-                    <Inp value={f.meta_repo} onValueChange={(v: string) => set('meta_repo', v)} placeholder="https://github.com/owner/repo.git" clearable={false} />
-                  </Field>
+                  <>
+                    <Field label="完整仓库地址">
+                      <Inp value={f.meta_repo} onValueChange={(v: string) => set('meta_repo', v)} placeholder="https://github.com/owner/repo.git" clearable={false} />
+                    </Field>
+                    <Field label="Git Token（私有仓库可选）">
+                      <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
+                    </Field>
+                  </>
                 )}
                 <Field label="分支">
                   <select aria-label="元数据分支" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
@@ -3797,11 +3802,6 @@ function Settings(p: Any) {
                   </div>
                 )
               })()}
-              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                <Field label="Git Token（私有仓库可选）">
-                  <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
-                </Field>
-              </div>
               <p className="mt-2 text-xs leading-5 opacity-75">默认使用官方仓库 zccrs/anifin-meta；可改成自己的 fork 或镜像地址。只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。<br />如当前网络无法访问 GitHub，请到「GitHub 加速通道」里切换为国内加速站或自定义加速前缀，失败时也会自动回退内置国内镜像。</p>
             </>
           )}
