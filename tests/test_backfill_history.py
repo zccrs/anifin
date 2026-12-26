@@ -603,9 +603,9 @@ class BackfillHistoryUiBuildTests(unittest.TestCase):
                    "/api/meta/backfill_history/start",
                    "/api/meta/backfill_history/retry"):
             self.assertIn(ep, blob)
-        self.assertIn("历史季度元数据补全", blob)
+        self.assertIn("补全历史季度元数据", blob)
         for text in ("正在处理：", "最近：", "无可补全历史季度"):
-            self.assertIn(text, blob)
+            self.assertNotIn(text, blob)
 
 
 if __name__ == "__main__":
