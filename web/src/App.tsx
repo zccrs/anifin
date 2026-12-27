@@ -2002,13 +2002,43 @@ export default function App() {
                 const so0 = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn0) || detailSeasonObj || null
                 const eps0 = so0 ? ((so0.episodes || so0.eps || []) as Any[]).map((x: Any) => Array.isArray(x) ? ({ ep: x[0], name: x[1] }) : x) : []
                 const rowMap: Record<string, any> = {}
+                const sourceIsBatch = (src: unknown): boolean => {
+                  if (!src || typeof src !== 'object') return false
+                  if ('batch' in src) {
+                    if (src.batch === true) return true
+                    if (src.batch === false) return false
+                  }
+                  return (!('episode' in src) || src.episode === undefined || src.episode === null) &&
+                    'episode_range' in src
+                }
                 for (const e of eps0) for (const src of (e.sources || [])) {
+                  const isBatch = sourceIsBatch(src)
                   const group = (src.quality && src.quality.group) || src.group || ''
                   const sourceName = src.source || '未知来源'
-                  const key = sourceName + '|' + group
-                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false }
+                  let batchKey = 'single'
+                  let batchLabel = ''
+                  if (isBatch) {
+                    const rawRange = src.episode_range
+                    if (Array.isArray(rawRange) && rawRange.length >= 2 &&
+                        Number.isFinite(Number(rawRange[0])) && Number.isFinite(Number(rawRange[1]))) {
+                      const a = Number(rawRange[0]), b = Number(rawRange[1])
+                      batchKey = 'range:' + a + '-' + b
+                      batchLabel = '合集 ' + a + '-' + b
+                    } else {
+                      batchKey = 'whole'
+                      batchLabel = '整季合集'
+                    }
+                  }
+                  const key = sourceName + '|' + group + '|' + batchKey
+                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, batch: isBatch, batchLabel, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false }
                   const row = rowMap[key]
-                  row.eps.add(Number(e.ep) || 0)
+                  if (isBatch) {
+                    row.batch = true
+                    row.batchLabel = batchLabel || '整季合集'
+                    row.count = 1
+                  } else {
+                    row.eps.add(Number(e.ep) || 0)
+                  }
                   const q = (src.quality && typeof src.quality === 'object') ? src.quality : {}
                   const title = String(src.release_title || src.title || '')
                   const low = title.toLowerCase()
@@ -2032,8 +2062,10 @@ export default function App() {
                   if (bit > row.bit) row.bit = bit
                   if (/hdr10|hdr|dolby|杜比|dovi|\bdv\b/.test(low)) row.hdr = true
                 }
-                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.eps.size }))
-                  .sort((a: any, b: any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
+                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.batch ? 1 : r.eps.size }))
+                  .sort((a: any, b: any) => ((a.batch ? 1 : 0) - (b.batch ? 1 : 0)) ||
+                    (b.count - a.count) || String(a.source).localeCompare(String(b.source)) ||
+                    String(a.batchLabel || '').localeCompare(String(b.batchLabel || '')))
                 const fl = follow.find((x: Any) => String(x.id) === String(cur.id))
                 const _pref = (cur.source_prefs && cur.source_prefs[String(dsn0)]) || null
                 let currentGroup = fl ? ((fl.source_groups && fl.source_groups[String(dsn0)]) || fl.source_group || '') : ''
@@ -2052,7 +2084,7 @@ export default function App() {
                   ? ((flSource && rows.find((r: any) => r.group === currentGroup && r.source === flSource)) || rows.find((r: any) => r.group === currentGroup))
                   : null
                 const currentLabel = currentRow
-                  ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : ''))
+                  ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : '') + (currentRow.batch ? ' · ' + (currentRow.batchLabel || '整季合集') : ''))
                   : (currentGroup ? ((usingDefault ? '默认来源：' : '当前来源：') + currentGroup)
                     : (rows.length ? ('可下载 ' + rows.length + ' 个来源') : '暂无来源记录'))
                 const platformMap: Record<string, any[]> = {}
@@ -2126,13 +2158,14 @@ export default function App() {
                                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                                   <span className="flex min-w-0 flex-wrap items-center gap-1">
                                     {sourceWebUrl(row.source)
-                                      ? <a href={sourceWebUrl(row.source)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="min-w-0 truncate font-medium text-[var(--accent)] underline underline-offset-2" title={row.group || ''}>{row.group || '未命名字幕组'}</a>
-                                      : <span className="min-w-0 truncate font-medium" title={row.group || ''}>{row.group || '未命名字幕组'}</span>}
+                                      ? <a href={sourceWebUrl(row.source)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="min-w-0 truncate font-medium text-[var(--accent)] underline underline-offset-2" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</a>
+                                      : <span className="min-w-0 truncate font-medium" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</span>}
+                                    {row.batch && row.group && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">{row.batchLabel || '整季合集'}</span>}
                                     {row.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.res}</span>}
                                     {row.bit > 0 && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.bit}bit</span>}
                                     {row.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
                                   </span>
-                                  <span className="text-[10px] opacity-60">{row.count} 个视频</span>
+                                  <span className="text-[10px] opacity-60">{row.batch ? '合集来源 · 一次下载' : (row.count + ' 个视频')}</span>
                                 </span>
                                 {!active && <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>}
                                 <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>

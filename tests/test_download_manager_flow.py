@@ -564,6 +564,28 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         self.assertEqual(r["error"], "引用失败")
         ensure.assert_called_once()
 
+    def test_download_source_season_keeps_single_priority_over_whole_batch(self):
+        side = [
+            item(1, group="G1", source="mikan", score=100, ih="1" * 40),
+            item(2, group="G1", source="mikan", score=100, ih="2" * 40),
+            {"title": "[G1] Test 整季合集", "release_title": "[G1] Test 整季合集",
+             "magnet": "magnet:?xt=urn:btih:" + "b" * 40, "infohash": "b" * 40,
+             "score": 900, "season": 1, "source": "mikan", "batch": True,
+             "episode_range": None, "quality": {"group": "G1"}},
+        ]
+        added = []
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
+             patch.object(DM.C, "save"):
+            r = DM.download_source_season(self.cfg, self.work["id"], season=1,
+                                          group="G1", log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual([a["episode"] for a in added], [1, 2])
+        self.assertTrue(all(not a.get("batch") for a in added))
+        self.assertEqual(r["batch_tasks"], 0)
+
     def test_download_source_season_falls_back_to_batch_once(self):
         self.work["seasons"] = [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}, {"ep": 3}]}]
         side = [

@@ -228,7 +228,8 @@ def select_default_source_group(cfg, work, season):
         items = engine._items_from_sidecars(side, season_filter=season)
         items = engine._normalize_season_items(items, work, season)
         expected = engine._season_expected_eps(work, season)
-        group, _info = engine.choose_series_source(items, "", expected_eps=expected)
+        group, _info = engine.choose_follow_source_group(
+            items, "", expected_eps=expected, work=work, season=season)
         return str(group or "")
     except Exception:
         return ""

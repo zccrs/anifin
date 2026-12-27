@@ -168,7 +168,8 @@ def _default_follow_source_group(cfg, work, season):
         items = engine._items_from_sidecars(side, season_filter=season)
         items = engine._normalize_season_items(items, work, season)
         expected = engine._season_expected_eps(work, season)
-        group, info = engine.choose_series_source(items, "", expected_eps=expected)
+        group, info = engine.choose_follow_source_group(
+            items, "", expected_eps=expected, work=work, season=season)
         if group:
             log(f"追番默认来源 {work.get('title') or ''} 第{season}季 -> {group} "
                 f"({info.get('coverage')}/{info.get('total')} 集)")

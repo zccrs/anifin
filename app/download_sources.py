@@ -210,11 +210,13 @@ def episode_sources(root):
                 sources = obj.get("sources") or []
                 if not isinstance(sources, list):
                     continue
-                out[key] = {"sources": [{k: s.get(k) for k in
-                            ("source", "release_title", "title", "score", "size", "quality",
-                             "page_url", "batch", "episode_range", "episode")
-                            if s.get(k) is not None} for s in sources if isinstance(s, dict)],
-                            "default_index": obj.get("default_index", 0)}
+                out[key] = {"sources": [{
+                    k: s.get(k) for k in
+                    ("source", "release_title", "title", "score", "size", "quality",
+                     "page_url", "batch", "episode_range", "episode")
+                    if k in s and (s.get(k) is not None or k in ("batch", "episode_range"))
+                } for s in sources if isinstance(s, dict)],
+                    "default_index": obj.get("default_index", 0)}
             except (OSError, ValueError, TypeError, KeyError):
                 continue
     return out

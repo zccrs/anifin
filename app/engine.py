@@ -566,6 +566,88 @@ def item_covers_episode(it, ep, work=None, season=None):
     return rng[0] <= ep <= rng[1]
 
 
+FOLLOW_BATCH_MIN_SCORE = 300
+
+
+def batch_covers_whole_season(it, work=None, season=None, expected_eps=None):
+    """True when a batch candidate covers the entire season (null range = whole season)."""
+    info = _batch_info(it)
+    if not info:
+        return False
+    rng = info[1]
+    if rng is None:
+        return True
+    eps = set()
+    for x in expected_eps or []:
+        try:
+            if int(x) > 0:
+                eps.add(int(x))
+        except (TypeError, ValueError):
+            pass
+    if not eps and work is not None and season is not None:
+        eps = set(_season_episode_numbers(work, season))
+    if not eps:
+        return False
+    return all(rng[0] <= ep <= rng[1] for ep in eps)
+
+
+def batch_quality_ok(it):
+    """Quality gate for follow-mode whole-season batch recommendations."""
+    q = it.get("quality")
+    q = q if isinstance(q, dict) else {}
+    res = str(q.get("resolution") or "").strip().lower()
+    title = str(it.get("release_title") or it.get("title") or "")
+    low = title.lower()
+    explicit_hi = "2160p" in low or "4k" in low or "1080p" in low or res in ("2160p", "4k", "1080p")
+    explicit_lo = (not explicit_hi) and ("720p" in low or "480p" in low or res in ("720p", "480p"))
+    if explicit_lo:
+        return False
+    if explicit_hi:
+        return True
+    return _item_score(it) >= FOLLOW_BATCH_MIN_SCORE
+
+
+def pick_follow_batch(items, work=None, season=None, expected_eps=None, group=""):
+    """Pick a quality-approved whole-season batch for follow-mode downloading."""
+    pref = _norm_group_name(group)
+    cands = []
+    for it in items or []:
+        if not is_batch_item(it):
+            continue
+        if pref and _norm_group_name(_item_group(it)) != pref:
+            continue
+        if not batch_covers_whole_season(it, work=work, season=season,
+                                         expected_eps=expected_eps):
+            continue
+        if not batch_quality_ok(it):
+            continue
+        cands.append(_as_batch_item(it))
+    if not cands:
+        return None
+    return max(cands, key=lambda x: (_item_score(x), _byte_count(x.get("size"))))
+
+
+def choose_follow_source_group(items, preferred="", expected_eps=None, work=None, season=None):
+    """Follow source selection: recommend a qualifying whole-season batch first."""
+    batch = pick_follow_batch(items, work=work, season=season,
+                              expected_eps=expected_eps, group=preferred)
+    if batch:
+        eps = set()
+        for x in expected_eps or []:
+            try:
+                if int(x) > 0:
+                    eps.add(int(x))
+            except (TypeError, ValueError):
+                pass
+        if not eps and work is not None and season is not None:
+            eps = set(_season_episode_numbers(work, season))
+        total = len(eps)
+        return _item_group(batch), {"groups": 1, "total": total, "coverage": total,
+                                    "avg": _item_score(batch), "full": total > 0,
+                                    "batch": True}
+    return choose_series_source(items, preferred, expected_eps=expected_eps)
+
+
 def pick_batch_item(items, episode=None, work=None, season=None, preferred_group=""):
     """Pick the highest-scored batch candidate covering episode."""
     cands = []
@@ -1830,11 +1912,24 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     pref = str((_pv.get("group") if isinstance(_pv, dict) else "") or "")
                 had_pref = bool(pref)
                 _ginfo = {}
+                _follow_batch = None
                 if pref:
                     # 加入追番时已经选过来源：后续新集固定沿用，不再按完整度/评分重新选源。
                     chosen_group = _match_group_name(items, pref)
+                    _follow_batch = pick_follow_batch(
+                        items, work=work, season=season, expected_eps=expected,
+                        group=chosen_group)
                 else:
-                    chosen_group, _ginfo = vm.select_source(items, "", expected_eps=expected)
+                    _follow_batch = pick_follow_batch(
+                        items, work=work, season=season, expected_eps=expected)
+                    if _follow_batch:
+                        chosen_group = _item_group(_follow_batch)
+                        _eps_n = len(expected or _season_episode_numbers(work, season) or [])
+                        _ginfo = {"groups": 1, "total": _eps_n, "coverage": _eps_n,
+                                  "avg": _item_score(_follow_batch), "full": _eps_n > 0,
+                                  "batch": True}
+                    else:
+                        chosen_group, _ginfo = vm.select_source(items, "", expected_eps=expected)
                     if chosen_group:
                         if len(season_nums) == 1:
                             f["source_group"] = chosen_group
@@ -1844,7 +1939,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                             _sg_map[_sgk] = chosen_group
                         f["source_groups"] = _sg_map
                         log(f"追番 {name}: 第{season}季首次选源 {chosen_group}（覆盖 {_ginfo.get('coverage')}/{_ginfo.get('total')} 集"
-                            f"{'，完整' if _ginfo.get('full') else '，不完整'}）")
+                            f"{'，完整' if _ginfo.get('full') else '，不完整'}"
+                            f"{'，整季合集优先' if _follow_batch else ''}）")
                 if chosen_group and had_pref:
                     _exp_set = set(int(x) for x in (expected or []) if str(x).strip())
                     _ch_eps = set()
@@ -1900,11 +1996,16 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     if ep not in best or sc > best[ep][1]:
                         best[ep] = (it, sc)
                 batch_queue = []
-                if items:
-                    _need_pool = expected or set(_season_episode_numbers(work, season))
-                    _uncovered = sorted(
-                        ep for ep in _need_pool
-                        if ep not in have and ep > base_ep and ep not in best)
+                _need_pool = expected or set(_season_episode_numbers(work, season))
+                _new_eps = sorted(
+                    ep for ep in _need_pool if ep not in have and ep > base_ep)
+                if _follow_batch and _new_eps:
+                    batch_queue = [(_new_eps[0], _follow_batch)]
+                    best = {}
+                    log(f"追番 {name}: 第{season}季优先整季合集 {chosen_group or _item_group(_follow_batch)}"
+                        f"（{_follow_batch.get('episode_range') or '整季'}）")
+                elif items:
+                    _uncovered = sorted(ep for ep in _new_eps if ep not in best)
                     _picked_batch = set()
                     for _ep in _uncovered:
                         _bc = pick_batch_item(items, episode=_ep, work=work, season=season,
