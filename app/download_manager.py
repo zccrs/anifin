@@ -400,10 +400,21 @@ def _source_refresh_key(wid, season):
 
 def _persist_live_sources(meta_dir, rel, season, items):
     """Atomically persist refreshed candidates as per-episode sidecars in the writable view."""
+    import engine as E
     grouped = {}
     for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        ep = item.get("episode")
+        if ep in (None, ""):
+            ep = item.get("ep")
+        if ep in (None, ""):
+            try:
+                ep = E._item_episode(item)
+            except Exception:
+                ep = 0
         try:
-            ep = int(item.get("episode") or item.get("ep") or 0)
+            ep = int(ep or 0)
         except (TypeError, ValueError):
             continue
         if ep < 1:

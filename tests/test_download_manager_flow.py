@@ -378,6 +378,44 @@ class ValidationAndCreationTest(unittest.TestCase):
 
 
 class DetachedSourceRefreshTest(unittest.TestCase):
+    def test_refresh_persists_title_parsed_episode_with_fallback(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ready = threading.Event()
+        work = make_work()
+        candidate = {"title": "[G1] Test - 01 [1080p]", "magnet": "magnet:?xt=urn:btih:" + "d" * 40,
+                     "infohash": "d" * 40, "season": 1, "source": "mikan"}
+
+        class FakeEngine:
+            @staticmethod
+            def collect_sources(*args, **kwargs):
+                time.sleep(0.03)
+                return [candidate]
+
+            @staticmethod
+            def _normalize_season_items(items, _work, _season):
+                return items
+
+        def fallback(*args, **kwargs):
+            ready.set()
+            return {"ok": True}
+
+        cfg = {"meta_dir": tmp.name, "follow": []}
+        with patch.dict(DM._SOURCE_REFRESH_COOLDOWN, {}, clear=True), \
+             patch.object(DM, "_SOURCE_REFRESH_ACTIVE", set()), \
+             patch.object(DM, "_engine", return_value=FakeEngine), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM, "enqueue_trial_episode", side_effect=fallback) as retry:
+            self.assertTrue(DM._refresh_sources_detached(
+                cfg, work["id"], work, 1, 1, fallback=True))
+            self.assertTrue(ready.wait(2), "detached refresh did not finish")
+            sidecar = Path(tmp.name) / work["path"] / "Season 01" / "S01E01.sources.json"
+            self.assertTrue(sidecar.is_file())
+            saved = json.loads(sidecar.read_text(encoding="utf-8"))
+            self.assertEqual(saved["episode"], 1)
+            self.assertEqual(saved["sources"][0]["infohash"], "d" * 40)
+            retry.assert_called_once()
+
     def test_refresh_is_detached_persists_and_retries_with_fresh_sidecar(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
