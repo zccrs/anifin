@@ -59,7 +59,7 @@
 | 随机种子矩阵 | 通过 | `test_today_feature_scatter` 默认 seed `20261227`、以及 `17`、`89433`、`20251209` 各运行一次，4/4 通过。 |
 | 全量 Python unittest | 失败 1 项 | 1356 项运行，2 项跳过。唯一失败 `test_placeholder.PlaceholderTest.test_dynamic_clip_renders_if_ffmpeg_available`：环境无 ffmpeg，但 `app/placeholder.py::_find_ffmpeg()` 将不存在的 `/usr/bin/ffmpeg` 当作可用路径返回，渲染结果为空。此项与本次改动无关；未改动该功能。 |
 | 前端生产构建/类型检查 | 通过 | Node v24.24.0；直接调用本地 Vite 与 TypeScript CLI。Vite 构建成功（有既存大 chunk 提示）。 |
-| 前端 Playwright E2E | 阻塞 | 用临时 npm shim 成功启动测试服务器，但 48 项桌面/移动用例均在启动阶段失败：Playwright 所需 Chromium headless shell 未安装（`~/.cache/ms-playwright/chromium_headless_shell-1260/...` 不存在）。未进入断言阶段。 |
+| 前端 Playwright E2E | 部分通过（15 项为 master 既有失败） | 环境：Node `/opt/alma-server/runtime/node`；Chromium 已安装于 `~/.cache/ms-playwright/chromium_headless_shell-1260`，动态库解压在 `/tmp/chromelibs`（`LD_LIBRARY_PATH=/tmp/chromelibs/usr/lib/x86_64-linux-gnu:/tmp/chromelibs/lib/x86_64-linux-gnu`）；`npm` 使用 `/tmp/pwshim/npm`（仅 shim `run dev`）。命令：`cd ~/workspace/anifin/web && PATH=/tmp/pwshim:/opt/alma-server/runtime/node:$PATH LD_LIBRARY_PATH=/tmp/chromelibs/usr/lib/x86_64-linux-gnu:/tmp/chromelibs/lib/x86_64-linux-gnu /opt/alma-server/runtime/node node_modules/@playwright/test/cli.js test --reporter=line`。本分支结果：48 项（桌面/移动各 24）33 通过、15 失败。基线对比：master（`b4bb13c`，临时 worktree `/tmp/anifin-master-base`）用同一命令运行，结果同样为 33 通过、15 失败，且失败用例 ID 与本分支完全一致（`test-results/.last-run.json` 的 15 个失败 ID 逐一相同）。结论：15 项失败均为 master 既有问题，非本分支改动引入；按计划不改代码或测试，仅记录为既有问题。 |
 | 测试包 manifest/包 ID 断言 | 通过（单测）/阻塞（部署） | `tests.test_build_lpk` 中测试根路径开关和 owner 解析通过。在线 `cloud.lazycat.app.anifin-fusetest` 现有版本为 `1.2.12-test`，其配置有 `/`；无法证明它运行本次 HEAD，且此环境无 LPK/应用更新命令。正式应用 `cloud.lazycat.app.anifin` 当前 `1.7.1`，manifest 未公开根路径 `/`。 |
 | fusetest FUSE/容器实机 | 阻塞 | fusetest 正在运行，manifest 显示独立 `/lzcapp/var/anifin-fusetest`、Jellyfin config/cache 路径；但其运行镜像仍为旧版本，当前会话没有实例终端或容器内命令通道，无法核实本分支的 FUSE 挂载、通知、迁移和图片下载行为。 |
 | fusetest 页面浏览器 | 部分通过（旧版） | 登录态浏览器可打开 `https://anifin-fusetest.zccrs.heiyu.space/`，首页正常显示；由于线上测试包版本不是本分支，设置/About/弹幕的本次改动验收不计通过。 |
@@ -69,6 +69,17 @@
 ### 执行环境注意事项
 
 - `python3` 不在默认 PATH，执行时使用 `/home/alma/.local/bin/python3.12`。
-- 环境提供 Node 二进制但没有 npm；生产构建和 tsc 通过本地 node_modules CLI 执行。Playwright 缺浏览器二进制。
+- 环境提供 Node 二进制但没有 npm；生产构建和 tsc 通过本地 node_modules CLI 执行。Playwright Chromium 已安装于 `~/.cache/ms-playwright`，运行 E2E 需设置 `LD_LIBRARY_PATH=/tmp/chromelibs/usr/lib/x86_64-linux-gnu:/tmp/chromelibs/lib/x86_64-linux-gnu`；`npm` 使用 `/tmp/pwshim/npm`（仅 shim `run dev`）。
 - 本轮 Vite 构建重写了 `app/static_web` 产物。尝试恢复构建前产物时，自动审查以“可能丢弃用户未提交内容”为由拒绝了该操作；遵照拦截未绕过恢复。当前工作树的这些静态产物因此仍需人工/获准恢复，再决定是否提交它们。本计划提交不包含这些产物。
 - 本轮期间工作区另有并发编辑（包括 `app/meta_fuse.py`、`tests/test_meta_fuse.py` 和元数据审计文件）；这些均未暂存进本计划提交。
+
+### Playwright E2E 既有失败基线记录
+
+基线：`git worktree` 临时检出 master `b4bb13c` 到 `/tmp/anifin-master-base`，使用与上面相同的命令运行，结果 `15 failed, 33 passed (3.5m)`；本分支测试结果为 `15 failed, 33 passed`，`test-results/.last-run.json` 中 15 个失败用例 ID 与基线完全一致。以下失败均为 master 上已存在的问题，未在本分支修复：
+
+- `first visit guide, navigation, persistence and help replay`、`help page shows project info and stats`（桌面/移动）：用例查找 `getByRole('button', { name: '帮助', exact: true })`，UI 设置页入口已改为「关于」（`web/src/App.tsx` 中 `goPage('help')` 按钮文案为「关于」）。
+- `follow dialog uses configured source channels`、`follow dialog reports errors and supports retry`（桌面/移动）：用例在详情页直接查找「开始追番」按钮，UI 已将该按钮放入「管理」下拉菜单，需先点击「管理 ▾」展开（同文件后续用例即按此操作并通过）。
+- `official platforms have attributed links`（桌面/移动）：正版观看平台列表位于默认折叠的 `<details>` 内，未展开时链接不可见/不可定位。
+- `failed download retry button only appears on the downloads page`（桌面/移动）：下载历史按作品分组且默认折叠，失败项的「重试」按钮位于展开后的分组内容中。
+- `detail shows cast, source candidates and episode rating`（桌面/移动）：剧集行已拆分为缩略图按钮（`aria-label="查看第 N 集视频信息"`，内含 `span.relative` 评分角标）与标题按钮，`getByRole('button', { name: /第一集/ }).locator('span.relative')` 不再匹配评分角标。
+- `skip guide and inspect navigation, search, theme and notifications`（仅桌面）：点击「切换主题」后页面残留 `data-sweep` 动画层拦截「取消搜索」点击，导致 30 秒超时；移动端通过（基线同样如此）。
