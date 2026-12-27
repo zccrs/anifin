@@ -105,6 +105,9 @@ def define_work(work, meta_root=None, repair_keys=None, only_empty=False, mikan_
         return {"title": work.get("title"), "slots": 0, "written": 0, "missing": 0}
     _, rec = C.collect_work(work, mikan_base_url=mikan_base_url, timeout=search_timeout,
                             retries=search_retries, skip_sources=skip_sources)
+    ep_count = sum(len((season or {}).get("episodes") or [])
+                   for season in (rec.get("seasons") or {}).values())
+    stats = rec.get("stats") or {}
     written = 0
     for slot in slots:
         sn, ep = slot[0], slot[1]
@@ -113,7 +116,9 @@ def define_work(work, meta_root=None, repair_keys=None, only_empty=False, mikan_
         if write_sidecar(work, slot, srcs, meta_root):
             written += 1
     return {"title": work.get("title"), "slots": len(slots), "written": written,
-            "missing": len(slots) - written}
+            "missing": len(slots) - written, "episode_candidates": ep_count,
+            "batch_candidates": len(rec.get("batches") or []),
+            "source_counts": stats.get("sources") or {}, "errors": stats.get("errors") or []}
 
 
 def write_report(path, report):
@@ -210,6 +215,10 @@ def main():
                                           "slots": int(r.get("slots") or n),
                                           "written": int(r.get("written") or 0),
                                           "missing": int(r.get("missing") if r.get("missing") is not None else n),
+                                          "episode_candidates": int(r.get("episode_candidates") or 0),
+                                          "batch_candidates": int(r.get("batch_candidates") or 0),
+                                          "source_counts": r.get("source_counts") or {},
+                                          "errors": r.get("errors") or [],
                                           "error": r.get("error", "")})
                 write_report(a.report, report)
                 if done % 10 == 0 or n >= 20:
