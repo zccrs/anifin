@@ -1,6 +1,7 @@
 # 2026 年秋季番空 `.sources.json` 报告
 
-日期：2026-12-28  
+日期：2026-12-28
+
 范围：`anifin-meta-2026` `main`（`e73d14332390086df6f5cddf7ec8b6d3ca6bb4fc`）中 `动漫/2026年-秋季番/` 下所有空 `.sources.json`
 
 ## 结论

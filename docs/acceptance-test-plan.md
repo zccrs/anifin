@@ -1,6 +1,7 @@
 # 大改版验收测试计划与执行矩阵
 
-更新时间：2026-12-27  
+更新时间：2026-12-28
+
 适用范围：两层元数据 FUSE、缓存与失效通知、公开根路径、设置页、弹幕、点播异步刷新、`.anifin-stat` 前缀及 owner 环境变量。本文作为合并/发布前的执行清单；未取得目标 LPK/Jellyfin/网盘运行环境的项目明确标为待执行，不将单测通过当作端到端验收。
 
 ## 验收目标与约束
@@ -28,23 +29,25 @@
 
 ## 执行矩阵
 
-状态定义：`待执行`、`通过`、`失败`、`阻塞`。初始状态全部为待执行；执行人应把状态、日期、构建/commit 和证据位置填回本表。
+状态定义：`待执行`、`通过`、`失败`、`阻塞`。本轮按截至 2026-12-28 的验收记录回填；未覆盖完整通过标准或缺少目标环境证据的项目记为阻塞。
 
 | ID | 层级 / 覆盖 | 自动化入口 / 手动步骤 | 通过标准 | 状态 / 证据 |
 |---|---|---|---|---|
-| FUSE-01 | 两层 FUSE 合并 | `python -m unittest discover -s tests -p 'test_meta_fuse.py'` 与 `python -m unittest discover -s tests -p 'test_overlay_fuse.py'`；LPK 上挂载后检查 lower、upper 同名冲突、upper 新文件、whiteout、copy-up、重启持久性 | upper 覆盖 lower；whiteout 隐藏下层；copy-up 后 lower 不变；重启后 upper 内容仍在；挂载失败回退行为符合日志 | 待执行 / — |
-| FUSE-02 | user-library 投影 | `python -m unittest discover -s tests -p 'test_meta_stat.py'`、`python -m unittest discover -s tests -p 'test_meta_fuse.py'`；在 LPK 追/取消测试作品并观察挂载目录 | 只投影追番路径、不复制文件/建软链接；取消追番后投影更新；共享 upper 写入可见 | 待执行 / — |
-| INV-01 | FUSE 缓存失效（所称 inotify） | `python -m unittest discover -s tests -p 'test_meta_fuse.py'`（notifier 捕获、mountpoint 路径、写/截断/树操作 hook）；运行时先读目录，再改 upper 文件/目录，再从同一客户端立即读 | 产生 inode/entry invalidation；下一次读取见新状态；通知符号不可用时降级一次且不破坏文件操作 | 待执行 / — |
-| CACHE-01 | 图片 TTL/过期 | 分别执行 `python -m unittest discover -s tests -p 'test_meta_fuse.py'` 和 `python -m unittest discover -s tests -p 'test_today_feature_scatter.py'`；目标实例设 1 天并准备过期/新鲜缓存；再设 0 | 仅过期项清理，新鲜项保留；0 表示永不清理；清理不删除元数据或用户文件 | 待执行 / — |
-| PUB-01 | 公开根路径 | `python -m unittest discover -s tests -p 'test_build_lpk.py'`；构建默认与测试 public switch 两种 LPK，核对生成配置及入口 URL | 默认不意外暴露测试路径；显式开关才注入测试公开路径；反代子路径请求的静态资源/API 均不丢前缀 | 待执行 / — |
-| UI-01 | 设置页 | `cd web && npm run build && npm run test:e2e`；启动测试实例，修改 `public_base`/缓存 TTL/弹幕开关，保存并重载；确认非敏感和敏感字段显示策略 | 保存字段、校验提示及重载值一致；实际接口请求沿公开根路径；敏感字段不回显，不覆盖已有凭据 | 待执行 / — |
-| DM-01 | 弹幕设置与 Jellyfin | `python -m unittest discover -s tests -p 'test_danmu_plugin.py'`；应用设置页启用插件/配置有效 API，检查 Jellyfin plugin XML 与一次字幕拉取；再关闭 | 默认 HTTPS API 正确；URL 校验有效；启用写入预期配置并可拉取弹幕；禁用不下载插件且使 scraper 关闭 | 待执行 / — |
-| PLAY-01 | 点播异步源刷新 | 分别执行 `python -m unittest discover -s tests -p 'test_download_manager_flow.py'`、`python -m unittest discover -s tests -p 'test_download_manager.py'`；用阻塞假刷新器请求点播，验证 HTTP/任务立即返回，然后释放刷新器并检查持久化与重试 | 请求不等待慢刷新；任务先持久化；后台刷新完成后使用新 sidecar/源；失败按既定重试策略处理，无重复任务 | 待执行 / — |
-| PLAY-02 | 正式版网盘只读链路 | 仅按“网盘只读验证”约束，用现存正式 token 读取已授权测试视频：应用查找文件 → 取流/读字节 → 校验状态码、长度/哈希；记录每一跳状态，不复制 token | 整条链路读成功且内容完整；远端目录/任务/文件状态无变化；没有凭据出现在日志/证据中。需写操作的链路视为阻塞，不使用正式 token 绕过 | 待执行 / — |
-| STAT-01 | stat 前缀与虚拟图片 | 分别执行 `python -m unittest discover -s tests -p 'test_meta_stat.py'`、`python -m unittest discover -s tests -p 'test_meta_manifest.py'`、`python -m unittest discover -s tests -p 'test_meta_fuse.py'`；准备带 `anifin-media-YYYY/` 前缀和旧式相对路径 sidecar | repo 前缀剥离正确；路径中的季/作品仍匹配正确年度；sidecar 不对用户显示，虚拟图名称/size/mode/sha 校验正确 | 待执行 / — |
-| OWNER-01 | owner 环境变量 | 分别执行 `python -m unittest discover -s tests -p 'test_build_lpk.py'`、`python -m unittest discover -s tests -p 'test_meta_manifest.py'`、`python -m unittest discover -s tests -p 'test_meta_fuse.py'`；构建/运行时设 `ANIFIN_GITHUB_OWNER=acme`，再测试 manifest owner、显式 repo、无 owner fallback | owner 环境变量决定默认仓库/镜像；明确 repo/manifest 优先级符合约定；未设置时兼容默认；raw URL 指向预期 owner | 待执行 / — |
-| SCAT-01 | 打散组合回归 | `python -m unittest discover -s tests -p 'test_today_feature_scatter.py'`，随后运行本计划中各分组（顺序按上节） | 跨缓存、目录、sidecar、设置变更序列均稳定；记录随机 seed；同一 seed 重跑结果一致 | 待执行 / — |
-| FULL-01 | 完整回归 | `python -m unittest discover -s tests` | 全部用例通过；失败分清本次回归、环境依赖和既存失败，未解释失败不准记验收通过 | 待执行 / — |
+| FUSE-01 | 两层 FUSE 合并 | `python -m unittest discover -s tests -p 'test_meta_fuse.py'` 与 `python -m unittest discover -s tests -p 'test_overlay_fuse.py'`；LPK 上挂载后检查 lower、upper 同名冲突、upper 新文件、whiteout、copy-up、重启持久性 | upper 覆盖 lower；whiteout 隐藏下层；copy-up 后 lower 不变；重启后 upper 内容仍在；挂载失败回退行为符合日志 | 阻塞 / 相关单测通过，fusetest 容器已挂载；验收记录未逐项证明 whiteout、copy-up 和重启持久性（`docs/meta-layout-fuse-acceptance.md`，截至 `2c1df87`） |
+| FUSE-02 | user-library 投影 | `python -m unittest discover -s tests -p 'test_meta_stat.py'`、`python -m unittest discover -s tests -p 'test_meta_fuse.py'`；在 LPK 追/取消测试作品并观察挂载目录 | 只投影追番路径、不复制文件/建软链接；取消追番后投影更新；共享 upper 写入可见 | 阻塞 / 相关单测通过；无 LPK 追番/取消后投影变化的实测记录（同上） |
+| INV-01 | FUSE 缓存失效（所称 inotify） | `python -m unittest discover -s tests -p 'test_meta_fuse.py'`（notifier 捕获、mountpoint 路径、写/截断/树操作 hook）；运行时先读目录，再改 upper 文件/目录，再从同一客户端立即读 | 产生 inode/entry invalidation；下一次读取见新状态；通知符号不可用时降级一次且不破坏文件操作 | 阻塞 / fake notifier 单测通过；未记录同一客户端缓存失效的实机验证（同上） |
+| CACHE-01 | 图片 TTL/过期 | 分别执行 `python -m unittest discover -s tests -p 'test_meta_fuse.py'` 和 `python -m unittest discover -s tests -p 'test_today_feature_scatter.py'`；目标实例设 1 天并准备过期/新鲜缓存；再设 0 | 仅过期项清理，新鲜项保留；0 表示永不清理；清理不删除元数据或用户文件 | 阻塞 / TTL 与随机组合单测通过；未记录目标实例 1 天/0 配置的过期实测（同上） |
+| PUB-01 | 公开根路径 | `python -m unittest discover -s tests -p 'test_build_lpk.py'`；构建默认与测试 public switch 两种 LPK，核对生成配置及入口 URL | 默认不意外暴露测试路径；显式开关才注入测试公开路径；反代子路径请求的静态资源/API 均不丢前缀 | 阻塞 / `test_build_lpk` 通过；fusetest manifest 确认测试包根路径 `/`，浏览器首页和 `/api/about` HTTP 200；未记录反代子路径实测（截至 `2c1df87`） |
+| UI-01 | 设置页 | `cd web && npm run build && npm run test:e2e`；启动测试实例，修改 `public_base`/缓存 TTL/弹幕开关，保存并重载；确认非敏感和敏感字段显示策略 | 保存字段、校验提示及重载值一致；实际接口请求沿公开根路径；敏感字段不回显，不覆盖已有凭据 | 阻塞 / 构建与 48 项 Playwright E2E 通过；记录中的浏览器实测未覆盖设置保存/重载及敏感字段行为（同上） |
+| DM-01 | 弹幕设置与 Jellyfin | `python -m unittest discover -s tests -p 'test_danmu_plugin.py'`；应用设置页启用插件/配置有效 API，检查 Jellyfin plugin XML 与一次字幕拉取；再关闭 | 默认 HTTPS API 正确；URL 校验有效；启用写入预期配置并可拉取弹幕；禁用不下载插件且使 scraper 关闭 | 阻塞 / `test_danmu_plugin` 与前端 E2E 通过；没有 Jellyfin plugin XML 更新及字幕拉取/关闭的实测记录（同上） |
+| PLAY-01 | 点播异步源刷新 | 分别执行 `python -m unittest discover -s tests -p 'test_download_manager_flow.py'`、`python -m unittest discover -s tests -p 'test_download_manager.py'`；用阻塞假刷新器请求点播，验证 HTTP/任务立即返回，然后释放刷新器并检查持久化与重试 | 请求不等待慢刷新；任务先持久化；后台刷新完成后使用新 sidecar/源；失败按既定重试策略处理，无重复任务 | 通过 / `test_download_manager_flow`、`test_download_manager` 相关用例通过；1.2.19-test 实机异步刷新写出 `S02E01.sources.json`，请求未阻塞且无重复任务；详见验收 G（截至 `2c1df87`） |
+| PLAY-02 | 正式版网盘只读链路 | 仅按“网盘只读验证”约束，用现存正式 token 读取已授权测试视频：应用查找文件 → 取流/读字节 → 校验状态码、长度/哈希；记录每一跳状态，不复制 token | 整条链路读成功且内容完整；远端目录/任务/文件状态无变化；没有凭据出现在日志/证据中。需写操作的链路视为阻塞，不使用正式 token 绕过 | 阻塞 / 已有真实 E2E 在 fusetest 创建并清理测试下载任务/文件，不符合本行“远端只读”条件；正式包未改动，但无满足该只读标准的链路证据（验收 J，截至 `2c1df87`） |
+| STAT-01 | stat 前缀与虚拟图片 | 分别执行 `python -m unittest discover -s tests -p 'test_meta_stat.py'`、`python -m unittest discover -s tests -p 'test_meta_manifest.py'`、`python -m unittest discover -s tests -p 'test_meta_fuse.py'`；准备带 `anifin-media-YYYY/` 前缀和旧式相对路径 sidecar | repo 前缀剥离正确；路径中的季/作品仍匹配正确年度；sidecar 不对用户显示，虚拟图名称/size/mode/sha 校验正确 | 阻塞 / `test_meta_stat`、`test_meta_manifest` 与 FUSE 相关单测通过，镜像统计可读；未记录虚拟图片完整下载/缓存路径的目标运行时验证（截至 `2c1df87`） |
+| OWNER-01 | owner 环境变量 | 分别执行 `python -m unittest discover -s tests -p 'test_build_lpk.py'`、`python -m unittest discover -s tests -p 'test_meta_manifest.py'`、`python -m unittest discover -s tests -p 'test_meta_fuse.py'`；构建/运行时设 `ANIFIN_GITHUB_OWNER=acme`，再测试 manifest owner、显式 repo、无 owner fallback | owner 环境变量决定默认仓库/镜像；明确 repo/manifest 优先级符合约定；未设置时兼容默认；raw URL 指向预期 owner | 通过 / `test_build_lpk` 与 manifest owner 相关单测通过；执行记录确认公开路径和仓库 owner 解析（截至 `2c1df87`） |
+| SCAT-01 | 打散组合回归 | `python -m unittest discover -s tests -p 'test_today_feature_scatter.py'`，随后运行本计划中各分组（顺序按上节） | 跨缓存、目录、sidecar、设置变更序列均稳定；记录随机 seed；同一 seed 重跑结果一致 | 通过 / 默认 seed `20261227`、附加 seeds `17`、`89433`、`20251209` 共 4/4 通过（截至 `2c1df87`） |
+| FULL-01 | 完整回归 | `python -m unittest discover -s tests` | 全部用例通过；失败分清本次回归、环境依赖和既存失败，未解释失败不准记验收通过 | 阻塞 / 1356 项运行、2 项跳过、1 项失败：`test_dynamic_clip_renders_if_ffmpeg_available`；验收记录归因为环境缺少 ffmpeg，但完整套件未全绿（截至 `2c1df87`） |
+| PKG-01 | fusetest 包与容器运行 | 安装测试包后检查包 ID、独立挂载目录、容器健康、FUSE 与元数据统计；不操作正式包 | fusetest 独立运行健康；FUSE/元数据视图可访问；正式包未更新或重启 | 通过 / `cloud.lazycat.app.anifin-fusetest` 1.2.18-test 容器健康，`/api/about` 与 `/api/builtin/stats` 正常；正式包未被部署或重启（截至 `2c1df87`） |
+| BROWSER-01 | fusetest 浏览器冒烟 | Chromium 访问测试包首页、About 与作品详情；记录浏览器错误 | 页面、API 与作品详情可用，关键交互正常且无 JS/page error | 通过 / 首页与 About HTTP 200；搜索取消真实点击及作品详情展示正常，console/pageerror 为 0（截至 `2c1df87`） |
 
 ## 缺陷与验收记录
 
