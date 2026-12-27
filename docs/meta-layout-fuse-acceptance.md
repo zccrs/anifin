@@ -1,0 +1,74 @@
+# `feat/meta-layout-fuse` 验收与测试计划
+
+## 目的与边界
+
+本计划覆盖 `feat/meta-layout-fuse` 从 `origin/feat/meta-layout-fuse` 到当前 HEAD 的全部已提交变更：双层 FUSE 视图、缓存通知、构建包测试公开根路径、缓存过期、点播来源异步刷新、设置页/about、弹幕 API 默认值，以及随后的分散乱序回归用例。验收对象是测试包 `cloud.lazycat.app.anifin-fusetest`。**禁止安装、升级、重启、改配置或写数据到正式包 `cloud.lazycat.app.anifin`**；正式包只允许读取 `config.json` 中运行网盘集成所需的凭据，并将凭据临时注入测试包配置，不写回正式包。日志、报告和提交不得包含 token、Cookie、密码或完整凭据。
+
+测试包与正式包使用独立数据目录、Jellyfin 配置/缓存目录。若未能确认当前运行包的 ID、绑定目录和可写目标均指向 fusetest，停止所有需要写入的操作。网盘链路先使用只读查询；只在测试账号/测试包允许的目标目录内创建测试任务及文件，不删除或覆盖用户已有文件。
+
+## 验收分级与通过标准
+
+| 层级 | 范围 | 通过标准 | 环境/限制 |
+|---|---|---|---|
+| 单元/回归 | Python unittest，FUSE 逻辑 fake filesystem，构建器，异步来源 fake engine | 全部相关用例通过；异常、冲突、失败回退和时序断言均通过；随机种子可复现 | Python 项目依赖；不需要 `/dev/fuse`；命令见执行记录 |
+| 前端构建/E2E | `web` 构建、TypeScript、Playwright 页面测试 | 构建和类型检查成功；桌面/移动页面关键交互通过，无 console/page error | Node/npm；Playwright Chromium；mock API |
+| 包/容器 | LPK manifest、测试包安装态、容器和 FUSE 运行时 | 只更新 fusetest；`/dev/fuse`、权限、服务健康正常；正式包版本、运行态和数据无变化 | `cloud.lazycat.app.anifin-fusetest`、Lazycat sysbox-runc/FUSE |
+| 页面浏览器 | fusetest 页面设置/About、详情弹幕、播放/下载 | 页面可访问；设置无元数据增删入口且 About 正常；弹幕区块正常；操作后页面无错误 | 登录态浏览器、fusetest URL |
+| 真机网盘 E2E | 115 或夸克现有挂载：点播→下载→播放 | 真实凭据只用于 fusetest；新来源后台刷新不阻塞首次点播；测试任务完成、下载内容可播放；测试文件及配置范围明确 | 正式包配置只读获取凭据；网盘可用性与媒体服务在线 |
+
+**总通过门槛：**单元、构建/E2E 与包/页面关键验收全部通过；至少一条真实网盘 E2E 跑通。若硬件或授权环境不可用，按“阻塞”报告，不能将模拟结果记为通过。
+
+## 覆盖矩阵
+
+| ID | 改动/验收点 | 主要测试层级 | 通过标准及负向场景 |
+|---|---|---|---|
+| FUSE-01 | 只读下层由 Git 元数据与 base 镜像组成；upper 是唯一可写层 | 单元、容器真机 | 下层文件可读，写/截断/重命名只落 upper；下层不可被改写；同名优先级符合约定；upper 白化下层文件正确 |
+| FUSE-02 | `/data/meta-view` 与 `/data/user-library` 都由 FUSE 提供并共享两层数据 | 单元、容器真机、页面浏览器 | 两路径挂载/访问成功；用户库只投影符合条件作品；对 upper 的变化可见；重启后挂载恢复；挂载失败时应用报告错误且不静默写入底层 |
+| FUSE-03 | 旧 `/data/meta-local` 与 `/data/user-library-upper` 一次性导入 upper | 单元、容器真机 | 新文件导入且原目录保留；冲突不覆盖现存 upper；重复启动幂等；断电/半迁移后重试安全 |
+| FUSE-04 | FUSE 内核缓存失效通知（inode/entry/delete） | 单元、容器真机 | 写入、创建、删除、重命名后外部观察立即一致；notify 不在 FUSE callback 同步调用；缺少 libfuse 符号/返回错误时安全降级并只记录一次 |
+| IMG-01 | `.anifin-stat` 图片虚拟 stat/readdir 与按需下载、缓存 | 单元、页面/容器 | getattr/readdir 不触发下载；首次 read 下载一次、二次读取命中缓存；下载失败可重试且不暴露半文件；manifest/repository 前缀和有/无文件场景正确 |
+| IMG-02 | 图片缓存过期设置：默认 90 天、0 永不清理、正数按天清理；访问续期 | 单元、设置页 | 默认值及配置持久化正确；90 天边界两侧正确；0 不删除；访问后 mtime/到期重新起算；非法值回退 90；清理不误删临时/非缓存文件 |
+| BUILD-01 | `ANIFIN_TEST_PUBLIC=1` 只给测试包公开根路径 `/` | 单元、包 | fusetest manifest 含根路径；未设置时正式 manifest 不得有 `/`；构建包 ID 精确为 `cloud.lazycat.app.anifin-fusetest`；自动化断言阻止误把测试变量带进正式包 |
+| BUILD-02 | owner 环境变量化、镜像/仓库 owner 解析 | 单元、构建包 | `ANIFIN_GITHUB_OWNER`、GitHub Actions 环境、镜像/manifest 回退顺序准确；空值、URL、owner/repo 与异常输入有覆盖；构建出的镜像仓库一致 |
+| UI-01 | 设置页移除元数据自动刷新/增删入口，About props 修复且设置可打开 | 单元、Playwright、页面浏览器 | 设置页可加载/保存其他设置；元数据增删控件/请求消失；About 版本和链接可见；刷新、窄屏和后端失败状态无 JS 错误 |
+| UI-02 | 弹幕区块与插件同步 | 单元、Playwright、页面浏览器 | 详情弹幕组件显示且插件配置生效；默认 `danmu_api` 为 `https://danmu-api.zccrs.heiyu.space`；非法 URL 被拒，已有用户设置保留 |
+| PLAY-01 | 点播触发即后台查找新来源；先用既有来源 | 单元、真机 E2E | 既有来源可立即排队/返回，实时搜索在 daemon 后台执行；重复触发受并发/冷却限制；在线候选原子写入 sidecar；不阻塞播放器请求 |
+| PLAY-02 | 异步来源搜索失败时兜底 | 单元、真机 E2E | 既有来源可用时后台失败不影响当前播放；既有来源缺失时在线刷新成功后只补入一个任务；刷新失败有明确记录、无重复任务/死锁 |
+| PLAY-03 | `stat` sidecar path 仓库前缀解析 | 单元、容器 | 仓库相对路径、带 Git 前缀路径、manifest owner 与配置 owner 组合产生正确 URL；空/越界/不匹配前缀拒绝或回退，不把路径拼错到错误仓库 |
+| DAN-01 | 同步弹幕 API 与插件服务默认 URL | 单元、页面 | 默认地址在后端默认配置、插件 manifest 和前端读取一致；升级保留用户自定义地址 |
+| RAND-01 | 随机组合及乱序执行（非 happy path） | 单元/回归 | `tests/test_today_feature_scatter.py` 使用固定可复现种子；至少运行默认种子和 3 个不同种子；操作顺序打乱；覆盖层冲突、只读白化、缓存命中/过期、截断/重命名混合次序及回退 |
+| REAL-01 | 115/夸克真实网盘点播→下载→播放 | fusetest 真机 E2E | 至少选一个已有挂载；凭据来源仅为正式包 config 的只读读取；测试配置仅写入 fusetest；验证点播返回、后台查源、下载落地、播放器成功打开并有实际数据；凭据不打印、不入 Git、不写回正式包 |
+
+## 执行顺序与隔离规则
+
+1. 记录分支、HEAD、工作树原状和两应用 package/version/status；先检查正式包与测试包绑定目录。未确认隔离前不做部署或文件写入。
+2. 运行直接相关 Python 单测，再运行全量 Python unittest；将随机测试以默认 seed 和额外 seed 运行，失败可直接复现。
+3. 运行前端类型检查、生产构建和 Playwright E2E；保存摘要，不保存敏感页面数据。
+4. 本地构建只用 `ANIFIN_PACKAGE=cloud.lazycat.app.anifin-fusetest ANIFIN_TEST_PUBLIC=1`；检查生成 manifest 的包名/public_path。另以正式包默认变量做只读构建检查，断言 public_path 中不存在 `/`。安装/更新只允许目标 `cloud.lazycat.app.anifin-fusetest`。
+5. fusetest 容器内检查 FUSE 挂载、容器日志、启动健康、元数据读写、旧目录导入和 cache notify。页面浏览器验证设置/About/弹幕交互。
+6. 读取正式包 `/data/config.json` 只用于提取现有 115/夸克挂载凭据；不得复制正式包整个配置。对敏感值在内存中筛选后，通过受控方式加入 fusetest 的专用配置。验证凭据确属现有挂载，然后执行 REAL-01。不得在日志、终端回显、截图、测试产物、文档或 Git 中记录凭据。
+7. 结束时复查正式包 version/status/config 文件 mtime（可读取元信息/哈希，不输出内容）未变；确认 fusetest 任务和文件范围，清除临时凭据副本；填执行矩阵与风险。
+
+## 执行记录
+
+下表由本轮执行者逐项填写。`通过`必须附命令或可复核观察；未能运行写明阻塞依赖，不以推测替代结果。
+
+| 项目 | 状态 | 证据/原因 |
+|---|---|---|
+| 本地相关单元/回归 | 通过 | Python 3.12；`python -B -m unittest tests.test_meta_fuse tests.test_today_feature_scatter tests.test_build_lpk tests.test_danmu_plugin tests.test_download_manager tests.test_download_manager_flow -v`：89 项通过。覆盖双层、缓存过期/续期、通知 fake libfuse、owner/public path、弹幕默认值和异步来源。 |
+| 随机种子矩阵 | 通过 | `test_today_feature_scatter` 默认 seed `20261227`、以及 `17`、`89433`、`20251209` 各运行一次，4/4 通过。 |
+| 全量 Python unittest | 失败 1 项 | 1356 项运行，2 项跳过。唯一失败 `test_placeholder.PlaceholderTest.test_dynamic_clip_renders_if_ffmpeg_available`：环境无 ffmpeg，但 `app/placeholder.py::_find_ffmpeg()` 将不存在的 `/usr/bin/ffmpeg` 当作可用路径返回，渲染结果为空。此项与本次改动无关；未改动该功能。 |
+| 前端生产构建/类型检查 | 通过 | Node v24.24.0；直接调用本地 Vite 与 TypeScript CLI。Vite 构建成功（有既存大 chunk 提示）。 |
+| 前端 Playwright E2E | 阻塞 | 用临时 npm shim 成功启动测试服务器，但 48 项桌面/移动用例均在启动阶段失败：Playwright 所需 Chromium headless shell 未安装（`~/.cache/ms-playwright/chromium_headless_shell-1260/...` 不存在）。未进入断言阶段。 |
+| 测试包 manifest/包 ID 断言 | 通过（单测）/阻塞（部署） | `tests.test_build_lpk` 中测试根路径开关和 owner 解析通过。在线 `cloud.lazycat.app.anifin-fusetest` 现有版本为 `1.2.12-test`，其配置有 `/`；无法证明它运行本次 HEAD，且此环境无 LPK/应用更新命令。正式应用 `cloud.lazycat.app.anifin` 当前 `1.7.1`，manifest 未公开根路径 `/`。 |
+| fusetest FUSE/容器实机 | 阻塞 | fusetest 正在运行，manifest 显示独立 `/lzcapp/var/anifin-fusetest`、Jellyfin config/cache 路径；但其运行镜像仍为旧版本，当前会话没有实例终端或容器内命令通道，无法核实本分支的 FUSE 挂载、通知、迁移和图片下载行为。 |
+| fusetest 页面浏览器 | 部分通过（旧版） | 登录态浏览器可打开 `https://anifin-fusetest.zccrs.heiyu.space/`，首页正常显示；由于线上测试包版本不是本分支，设置/About/弹幕的本次改动验收不计通过。 |
+| 真实 115/夸克 E2E | 阻塞 | 未从正式包 `config.json` 读取或复制凭据。当前可用工具只有应用 manifest/运行状态与浏览器访问，没有正式包数据卷只读文件访问/实例终端；因此不能安全获取现有挂载凭据，也未创建测试任务。 |
+| 正式包未改动复核 | 通过（应用态） | 只读查看 manifest：正式包仍为 `1.7.1`、运行状态正常、公开路径没有 `/`；未调用正式包写入/升级操作。未读取配置文件内容，因此无法给出 config 文件哈希复核。 |
+
+### 执行环境注意事项
+
+- `python3` 不在默认 PATH，执行时使用 `/home/alma/.local/bin/python3.12`。
+- 环境提供 Node 二进制但没有 npm；生产构建和 tsc 通过本地 node_modules CLI 执行。Playwright 缺浏览器二进制。
+- 本轮 Vite 构建重写了 `app/static_web` 产物。尝试恢复构建前产物时，自动审查以“可能丢弃用户未提交内容”为由拒绝了该操作；遵照拦截未绕过恢复。当前工作树的这些静态产物因此仍需人工/获准恢复，再决定是否提交它们。本计划提交不包含这些产物。
+- 本轮期间工作区另有并发编辑（包括 `app/meta_fuse.py`、`tests/test_meta_fuse.py` 和元数据审计文件）；这些均未暂存进本计划提交。
