@@ -29,8 +29,7 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
 
     def tearDown(self):
         import build_lpk
-        with patch.dict(os.environ, clean_env()):
-            importlib.reload(build_lpk)
+        importlib.reload(build_lpk)
 
     def test_owner_env_drives_images_and_manifest_env(self):
         mod = self.load_with_env({
