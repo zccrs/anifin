@@ -30,6 +30,15 @@ def stat_doc(rel, data, mtime=1700000000, mode=0o644):
 
 
 class MetaStatTest(unittest.TestCase):
+    def test_repo_prefixed_path_and_legacy_path(self):
+        prefixed = "anifin-media-2026/动漫/2024年-秋季番/乱马1／2 (2026)/Season 03/36df3ad18af4-S03E01-tmdb.webp"
+        doc = MS.parse_stat_bytes(json.dumps(stat_doc(prefixed, b"x"), ensure_ascii=False).encode())
+        self.assertEqual(doc["media_repo"], "anifin-media-2026")
+        self.assertEqual(doc["media_path"], prefixed.split("/", 1)[1])
+        legacy = MS.parse_stat_bytes(json.dumps(stat_doc("动漫/2024年-冬季番/a/poster.webp", b"x"), ensure_ascii=False).encode())
+        self.assertEqual(legacy["media_repo"], "")
+        self.assertEqual(legacy["media_path"], legacy["path"])
+
     def test_parse_and_helpers(self):
         data = b"RIFFxxxxWEBP"
         rel = "动漫/2024年-冬季番/作品 (2024)/poster.webp"

@@ -8,6 +8,16 @@ import re
 STAT_SUFFIX = ".anifin-stat"
 DEFAULT_MODE = 0o644
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_MEDIA_REPO_RE = re.compile(r"^anifin-media-(?:\d{4}|common)$")
+
+
+def split_repo_path(path):
+    """Return (media repo prefix or empty, repository relative path)."""
+    text = normalize_rel(path)
+    repo, sep, rel = text.partition("/")
+    if sep and _MEDIA_REPO_RE.fullmatch(repo):
+        return repo, rel
+    return "", text
 
 
 def is_stat_name(name):
@@ -91,6 +101,7 @@ def parse_stat_bytes(raw):
         path = normalize_rel(data.get("path"))
     except ValueError:
         return None
+    media_repo, media_path = split_repo_path(path)
     size = _int_value(data.get("size"), minimum=0)
     mtime = _mtime_value(data.get("mtime"))
     mode = _int_value(data.get("mode"), minimum=0)
@@ -107,6 +118,8 @@ def parse_stat_bytes(raw):
         "kind": str(data.get("kind") or "stat"),
         "schema": data.get("schema") or 1,
         "path": path,
+        "media_repo": media_repo,
+        "media_path": media_path,
         "size": size,
         "mtime": mtime,
         "mode": mode,

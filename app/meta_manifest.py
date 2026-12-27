@@ -257,7 +257,7 @@ def _git_show_manifest(git_dir, commit):
 
 
 def resolve_media_entry(path_for_entry, manifest, state=None, git_dirs=(),
-                        catalog_roots=()):
+                        catalog_roots=(), media_repo=""):
     """Pick the media repo/commit paired with the locally synced meta commit.
 
     The manifest may already describe a newer metadata release than the text
@@ -267,8 +267,14 @@ def resolve_media_entry(path_for_entry, manifest, state=None, git_dirs=(),
     ``catalog_roots`` supplies metadata roots whose catalog.json.gz maps a
     work path to its real year (directory names can carry a different year).
     """
-    key, manifest_entry = entry_for_path(path_for_entry, manifest,
-                                         catalog_roots=catalog_roots)
+    media_repo = str(media_repo or "").strip()
+    repo_key = media_repo.removeprefix("anifin-media-") if media_repo.startswith("anifin-media-") else ""
+    if repo_key and (repo_key == "common" or repo_key.isdigit()):
+        key = repo_key
+        manifest_entry = _entry_from_manifest(manifest, key)
+    else:
+        key, manifest_entry = entry_for_path(path_for_entry, manifest,
+                                             catalog_roots=catalog_roots)
     synced = ((state or {}).get("years") or {}).get(key) if key else None
     local_meta = str((synced or {}).get("meta_commit") or "").strip() if isinstance(synced, dict) else ""
     if not local_meta:
@@ -505,6 +511,12 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
     if not data:
         return []
     path_for_entry = stat_path or rel
+    path_repo = ""
+    try:
+        import meta_stat as MS
+        path_repo, path_for_entry = MS.split_repo_path(path_for_entry)
+    except ValueError:
+        return []
     try:
         media_rel = _media_rel(path_for_entry, data)
     except ValueError:
@@ -513,12 +525,14 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
         state = load_state(state_path, official_root)
     if state is not None:
         entry = resolve_media_entry(path_for_entry, data, state, git_dirs=git_dirs,
-                                    catalog_roots=catalog_roots)
+                                    catalog_roots=catalog_roots, media_repo=path_repo)
     else:
-        _year, entry = entry_for_path(path_for_entry, data, catalog_roots=catalog_roots)
+        _year, entry = (_entry_from_manifest(data, path_repo.removeprefix("anifin-media-") or "common"), None) if path_repo else entry_for_path(path_for_entry, data, catalog_roots=catalog_roots)
+        if path_repo:
+            entry = _year
     if not entry:
         return []
-    repo = str(entry.get("media_repo") or "").strip()
+    repo = path_repo or str(entry.get("media_repo") or "").strip()
     commit = str(entry.get("media_commit") or "").strip()
     if not repo or not commit:
         return []
