@@ -304,7 +304,7 @@ application:
   subdomain: __SUBDOMAIN__
   multi_instance: false
   gpu_accel: true
-  public_path:
+  public_path:__TEST_PUBLIC_PATH__
     - /jellyfin
     - /v/signed
   routes:
@@ -372,8 +372,13 @@ COMPOSE_OVERRIDE_TPL = """services:
       - "/dev/fuse:/dev/fuse"
 """
 
+def _test_public_path():
+    return "\n    - /" if os.environ.get("ANIFIN_TEST_PUBLIC") == "1" else ""
+
+
 def step_write_manifest(temp_dir, result):
     text = (MANIFEST_TPL.replace("__IMG__", result["image_id"])
+            .replace("__TEST_PUBLIC_PATH__", _test_public_path())
             .replace("__META_IMAGE__", META_IMAGE)
             .replace("__VERSION__", VERSION)
             .replace("__CODE_KEY__", hashlib.sha256(result["image_id"].encode()).hexdigest())
@@ -388,9 +393,10 @@ def step_write_manifest(temp_dir, result):
             .replace("__DATA_BIND__", DATA_BIND)
             .replace("__JF_CONFIG_BIND__", JF_CONFIG_BIND)
             .replace("__JF_CACHE_BIND__", JF_CACHE_BIND))
-    for _ph in ("__META_IMAGE__", "__VERSION__", "__SUBDOMAIN__", "__DATA_BIND__",
-                "__JF_CONFIG_BIND__", "__JF_CACHE_BIND__", "__GITHUB_OWNER__",
-                "__GITHUB_REPO__", "__META_REPO__"):
+    for _ph in ("__TEST_PUBLIC_PATH__", "__META_IMAGE__", "__VERSION__",
+                "__SUBDOMAIN__", "__DATA_BIND__", "__JF_CONFIG_BIND__",
+                "__JF_CACHE_BIND__", "__GITHUB_OWNER__", "__GITHUB_REPO__",
+                "__META_REPO__"):
         if _ph in text:
             raise RuntimeError("manifest template not fully replaced: " + _ph)
     (temp_dir / "manifest.yml").write_text(text)
@@ -481,6 +487,7 @@ def step_write_manifest_remote(temp_dir):
     """写远程镜像 manifest.yml：不包含 images/embed，LPK 体积只有配置与 skill。"""
     print("\n[5] Writing manifest.yml (remote image, no embedded data)...")
     text = (MANIFEST_TPL
+            .replace("__TEST_PUBLIC_PATH__", _test_public_path())
             .replace("images:\n  anifin: '__IMG__'\n", "")
             .replace("    image: embed:anifin@__IMG__", "    image: __REMOTE_IMAGE__"))
     text = (text.replace("__REMOTE_IMAGE__", REMOTE_IMAGE)
@@ -498,9 +505,10 @@ def step_write_manifest_remote(temp_dir):
                 .replace("__DATA_BIND__", DATA_BIND)
                 .replace("__JF_CONFIG_BIND__", JF_CONFIG_BIND)
                 .replace("__JF_CACHE_BIND__", JF_CACHE_BIND))
-    for _ph in ("__IMG__", "__REMOTE_IMAGE__", "__META_IMAGE__", "__VERSION__",
-                "__SUBDOMAIN__", "__DATA_BIND__", "__JF_CONFIG_BIND__", "__JF_CACHE_BIND__",
-                "__GITHUB_OWNER__", "__GITHUB_REPO__", "__META_REPO__"):
+    for _ph in ("__IMG__", "__REMOTE_IMAGE__", "__META_IMAGE__", "__TEST_PUBLIC_PATH__",
+                "__VERSION__", "__SUBDOMAIN__", "__DATA_BIND__", "__JF_CONFIG_BIND__",
+                "__JF_CACHE_BIND__", "__GITHUB_OWNER__", "__GITHUB_REPO__",
+                "__META_REPO__"):
         if _ph in text:
             raise RuntimeError("remote manifest template not fully replaced: " + _ph)
     (temp_dir / "manifest.yml").write_text(text)

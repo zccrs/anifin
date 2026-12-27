@@ -1,5 +1,6 @@
 import importlib
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ if str(ROOT) not in sys.path:
 ENV_KEYS = (
     "ANIFIN_GITHUB_OWNER", "ANIFIN_GITHUB_REPO", "ANIFIN_META_REPO",
     "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY",
-    "ANIFIN_IMAGE", "ANIFIN_META_IMAGE",
+    "ANIFIN_IMAGE", "ANIFIN_META_IMAGE", "ANIFIN_TEST_PUBLIC",
 )
 
 
@@ -26,6 +27,13 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
         import build_lpk
         with patch.dict(os.environ, clean_env(**env)):
             return importlib.reload(build_lpk)
+
+    @staticmethod
+    def public_path_lines(text):
+        match = re.search(r"(?m)^  public_path:\n((?:    - .*\n?)*)", text)
+        if not match:
+            return []
+        return [line.strip() for line in match.group(1).splitlines() if line.strip()]
 
     def tearDown(self):
         import build_lpk
@@ -80,6 +88,32 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
         self.assertEqual(mod.META_IMAGE, "ghcr.io/ghowner/anifin:meta-20261225")
         self.assertEqual(mod.RUNTIME_CODE_REPO, "ghowner/anifin")
         self.assertEqual(mod.RUNTIME_META_REPO, "ghowner/anifin-meta")
+
+    def test_public_path_root_only_with_test_public_switch(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, clean_env()):
+            mod = self.load_with_env({})
+            mod.step_write_manifest(Path(td), {"image_id": "sha256:test"})
+            embedded = (Path(td) / "manifest.yml").read_text(encoding="utf-8")
+            mod.step_write_manifest_remote(Path(td))
+            remote = (Path(td) / "manifest.yml").read_text(encoding="utf-8")
+        for text in (embedded, remote):
+            lines = self.public_path_lines(text)
+            self.assertIn("- /jellyfin", lines)
+            self.assertIn("- /v/signed", lines)
+            self.assertNotIn("- /", lines)
+
+        with tempfile.TemporaryDirectory() as td, patch.dict(
+                os.environ, clean_env(ANIFIN_TEST_PUBLIC="1")):
+            mod = self.load_with_env({"ANIFIN_TEST_PUBLIC": "1"})
+            mod.step_write_manifest(Path(td), {"image_id": "sha256:test"})
+            embedded = (Path(td) / "manifest.yml").read_text(encoding="utf-8")
+            mod.step_write_manifest_remote(Path(td))
+            remote = (Path(td) / "manifest.yml").read_text(encoding="utf-8")
+        for text in (embedded, remote):
+            lines = self.public_path_lines(text)
+            self.assertIn("- /", lines)
+            self.assertIn("- /jellyfin", lines)
+            self.assertIn("- /v/signed", lines)
 
 
 if __name__ == "__main__":

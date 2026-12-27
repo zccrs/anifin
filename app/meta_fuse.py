@@ -22,10 +22,12 @@ import shutil
 import stat
 import sys
 import tempfile
+import queue
 import threading
 import time
 import urllib.request
 import uuid
+import ctypes
 
 try:  # fusepy is optional for unit tests and non-FUSE environments.
     from fuse import FuseOSError as _FuseOSError
@@ -43,17 +45,305 @@ DEFAULT_CACHE_DIR = "/data/.anifin-image-cache"
 DEFAULT_TIMEOUT = 30.0
 
 
+class FuseNotifier:
+    """Best-effort FUSE cache invalidations via fusepy's loaded libfuse.
+
+    libfuse's notify calls must not run synchronously inside a filesystem
+    callback. Callers enqueue work here; a small daemon worker performs the
+    actual libfuse calls after the callback has returned. When fusepy or a
+    required libfuse symbol is unavailable the notifier degrades to a no-op and
+    logs once, never raising into the FUSE operation.
+    """
+    _REQUIRED = (
+        "fuse_get_context",
+        "fuse_get_session",
+        "fuse_session_next_chan",
+        "fuse_lowlevel_notify_inval_inode",
+        "fuse_lowlevel_notify_inval_entry",
+        "fuse_lowlevel_notify_delete",
+    )
+
+    def __init__(self, log=None, mountpoint=None, delay=0.02):
+        self._log_fn = log or (lambda _msg: None)
+        self.mountpoint = os.path.abspath(str(mountpoint)) if mountpoint else ""
+        self.delay = max(0.0, float(delay or 0))
+        self.lib = None
+        self.session = None
+        self.channel = None
+        self.disabled = False
+        self._logged = False
+        self._closed = False
+        self._queue = queue.Queue()
+        self._worker = None
+        self._worker_lock = threading.Lock()
+        self._ino_lock = threading.Lock()
+        self._ino_cache = {}
+
+    def _log_once(self, message):
+        if self._logged:
+            return
+        self._logged = True
+        try:
+            self._log_fn(message)
+        except Exception:
+            pass
+
+    def _disable(self, message):
+        if not self.disabled:
+            self._log_once(message)
+        self.disabled = True
+        self.channel = None
+        self.session = None
+
+    @staticmethod
+    def _ptr_int(value):
+        if isinstance(value, ctypes.c_void_p):
+            return value.value or 0
+        if hasattr(value, "value") and not isinstance(value, int):
+            value = value.value
+        try:
+            return int(value or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    @staticmethod
+    def _fuse_ptr(ctx):
+        if ctx is None:
+            return None
+        contents = getattr(ctx, "contents", None)
+        value = (getattr(contents, "fuse", None) if contents is not None
+                 else getattr(ctx, "fuse", None))
+        if value is None:
+            value = ctx
+        if isinstance(value, ctypes.c_void_p):
+            value = value.value
+        elif hasattr(value, "value") and not isinstance(value, int):
+            value = value.value
+        try:
+            value = int(value)
+        except (TypeError, ValueError):
+            return None
+        return value or None
+
+    def _configure(self):
+        import fuse  # local import: fuse is optional for unit tests
+        lib = getattr(fuse, "_libfuse", None)
+        if lib is None:
+            raise RuntimeError("fuse._libfuse unavailable")
+        missing = [name for name in self._REQUIRED if not hasattr(lib, name)]
+        if missing:
+            raise RuntimeError("libfuse missing: " + ", ".join(missing))
+        ctx_fn = lib.fuse_get_context
+        if hasattr(ctx_fn, "argtypes"):
+            ctx_fn.argtypes = []
+        if hasattr(ctx_fn, "restype") and not ctx_fn.restype:
+            ctx_fn.restype = ctypes.c_void_p
+        lib.fuse_get_session.argtypes = [ctypes.c_void_p]
+        lib.fuse_get_session.restype = ctypes.c_void_p
+        lib.fuse_session_next_chan.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        lib.fuse_session_next_chan.restype = ctypes.c_void_p
+        lib.fuse_lowlevel_notify_inval_inode.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long, ctypes.c_long]
+        lib.fuse_lowlevel_notify_inval_inode.restype = ctypes.c_int
+        lib.fuse_lowlevel_notify_inval_entry.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_char_p, ctypes.c_size_t]
+        lib.fuse_lowlevel_notify_inval_entry.restype = ctypes.c_int
+        lib.fuse_lowlevel_notify_delete.argtypes = [
+            ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong,
+            ctypes.c_char_p, ctypes.c_size_t]
+        lib.fuse_lowlevel_notify_delete.restype = ctypes.c_int
+        return lib
+
+    def capture(self):
+        """Capture the live libfuse channel; call only from an FUSE callback."""
+        if self._closed or self.disabled:
+            return False
+        if self.channel is not None:
+            return True
+        try:
+            lib = self._configure()
+            ctx = lib.fuse_get_context()
+            fuse_ptr = self._fuse_ptr(ctx)
+            if not fuse_ptr:
+                raise RuntimeError("fuse_get_context returned empty context")
+            session = lib.fuse_get_session(ctypes.c_void_p(fuse_ptr))
+            if not session:
+                raise RuntimeError("fuse_get_session returned NULL")
+            channel = lib.fuse_session_next_chan(ctypes.c_void_p(session), None)
+            if not channel:
+                raise RuntimeError("fuse_session_next_chan returned NULL")
+            self.lib = lib
+            self.session = self._ptr_int(session)
+            self.channel = self._ptr_int(channel)
+            if not self.session or not self.channel:
+                raise RuntimeError("libfuse returned empty session/channel")
+            self._ensure_worker()
+            return True
+        except Exception as exc:
+            self._disable("FUSE notify unavailable: " + str(exc)[:160])
+            return False
+
+    def _ensure_worker(self):
+        if self._worker is not None and self._worker.is_alive():
+            return
+        with self._worker_lock:
+            if self._worker is not None and self._worker.is_alive():
+                return
+            self._worker = threading.Thread(
+                target=self._loop, name="fuse-notifier", daemon=True)
+            self._worker.start()
+
+    def _submit(self, kind, *args):
+        if self.disabled or self._closed or self.channel is None:
+            return False
+        self._ensure_worker()
+        self._queue.put((kind, args))
+        return True
+
+    def inval_inode(self, ino, off=0, length=0):
+        """Invalidate an inode (numeric or path resolved after callback returns)."""
+        return self._submit("inode", ino, off, length)
+
+    def inval_entry(self, parent, name):
+        """Invalidate parent attrs and dentry (parent may be path or inode)."""
+        return self._submit("entry", parent, name)
+
+    def inval_delete(self, parent, child, name):
+        """Delete dentry when child matches (path or inode arguments)."""
+        return self._submit("delete", parent, child, name)
+
+    # Preserve names/helpers from the initial skeleton.
+    delete = inval_delete
+
+    def _get_channel(self):
+        return self.channel if self.capture() else None
+
+    def _resolve_ino(self, value):
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            return value or None
+        if isinstance(value, ctypes.c_void_p):
+            return value.value or None
+        text = str(value or "").lstrip("/")
+        with self._ino_lock:
+            cached = self._ino_cache.get(text)
+        if not self.mountpoint:
+            return cached
+        target = (self.mountpoint if not text else
+                  os.path.join(self.mountpoint, *text.split("/")))
+        try:
+            st = os.lstat(target)
+        except OSError:
+            return cached
+        ino = int(st.st_ino)
+        if ino:
+            with self._ino_lock:
+                if len(self._ino_cache) > 4000:
+                    self._ino_cache.clear()
+                self._ino_cache[text] = ino
+        return ino or None
+
+    @staticmethod
+    def _name_bytes(name):
+        if isinstance(name, bytes):
+            return name
+        return os.fsencode(str(name))
+
+    def _call(self, fn_name, *args):
+        if self.disabled or self.channel is None or self.lib is None:
+            return None
+        try:
+            rc = getattr(self.lib, fn_name)(ctypes.c_void_p(self.channel), *args)
+            if isinstance(rc, int) and rc < 0 and rc not in (
+                    -errno.ENOENT, -errno.ENOSYS, -errno.ENODEV, -errno.EBADF):
+                self._log_once(f"FUSE {fn_name} failed: {rc}")
+            return rc
+        except Exception as exc:
+            self._disable("FUSE notify error: " + str(exc)[:160])
+            return None
+
+    def _dispatch(self, kind, args):
+        if self.disabled or self.channel is None:
+            return
+        if kind == "inode":
+            target, off, length = args
+            ino = self._resolve_ino(target)
+            if ino:
+                self._call("fuse_lowlevel_notify_inval_inode",
+                           ctypes.c_ulong(ino), ctypes.c_long(int(off)),
+                           ctypes.c_long(int(length)))
+        elif kind == "entry":
+            parent, name = args
+            parent_ino = self._resolve_ino(parent)
+            if parent_ino:
+                raw = self._name_bytes(name)
+                self._call("fuse_lowlevel_notify_inval_entry",
+                           ctypes.c_ulong(parent_ino), ctypes.c_char_p(raw),
+                           ctypes.c_size_t(len(raw)))
+        elif kind == "delete":
+            parent, child, name = args
+            parent_ino = self._resolve_ino(parent)
+            if not parent_ino:
+                return
+            child_ino = self._resolve_ino(child) or 0
+            raw = self._name_bytes(name)
+            self._call("fuse_lowlevel_notify_delete",
+                       ctypes.c_ulong(parent_ino), ctypes.c_ulong(child_ino),
+                       ctypes.c_char_p(raw), ctypes.c_size_t(len(raw)))
+
+    def _loop(self):
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                if self.delay:
+                    time.sleep(self.delay)
+                if self.disabled or self._closed or self.channel is None:
+                    continue
+                kind, args = item
+                try:
+                    self._dispatch(kind, args)
+                except Exception as exc:
+                    self._disable("FUSE notify error: " + str(exc)[:160])
+            finally:
+                self._queue.task_done()
+
+    def flush(self, timeout=1.0):
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while time.monotonic() < deadline:
+            if self._queue.unfinished_tasks == 0:
+                return True
+            time.sleep(0.005)
+        return self._queue.unfinished_tasks == 0
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        self.channel = None
+        self.session = None
+        worker = self._worker
+        if worker is not None and worker.is_alive():
+            self._queue.put(None)
+        self._worker = None
+
+
 class ImageFilesystem:
     """Minimal FUSE operations backed by a metadata directory."""
 
     def __init__(self, root, manifest_path=None, owner=None, cache_dir=None,
                  mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT,
                  fetch=None, log=None, config_path=None, state_path=None,
-                 lower_roots=None, upper=None, visible_manifest=None):
+                 lower_roots=None, upper=None, visible_manifest=None,
+                 mountpoint="", notifier=None):
         self.root = os.path.abspath(str(root))
         self.lower_roots = [os.path.abspath(str(p)) for p in (lower_roots or [root])]
         self.upper = os.path.abspath(str(upper)) if upper else ""
         self.visible_manifest = str(visible_manifest or "")
+        self.mountpoint = os.path.abspath(str(mountpoint)) if mountpoint else ""
+        self._notify_logged = False
         self._visible_cache_key = object()
         self._visible_paths = None
         if self.upper:
@@ -81,6 +371,8 @@ class ImageFilesystem:
         self._fh_lock = threading.Lock()
         self._validated = set()
         self._validated_lock = threading.Lock()
+        self.notifier = (notifier if notifier is not None else
+                         FuseNotifier(log=self._log, mountpoint=self.mountpoint))
 
     # -- path resolution ---------------------------------------------------
     def _rel(self, path):
@@ -206,6 +498,85 @@ class ImageFilesystem:
         if doc:
             return {"kind": "virtual", "rel": rel, "abs": abs_path, "doc": doc}
         return None
+
+    def _notify_log_once(self, message):
+        if self._notify_logged:
+            return
+        self._notify_logged = True
+        try:
+            self._log(message)
+        except Exception:
+            pass
+
+    def _notify(self, method, *args):
+        notifier = getattr(self, "notifier", None)
+        if notifier is None:
+            return
+        try:
+            fn = getattr(notifier, method, None)
+            if fn is not None:
+                fn(*args)
+        except Exception as exc:
+            self._notify_log_once(f"FUSE notify hook {method} skipped: {str(exc)[:120]}")
+
+    def _notify_inode(self, rel):
+        try:
+            rel = self._rel("/" + str(rel or ""))
+        except Exception:
+            return
+        if rel:
+            self._notify("inval_inode", rel)
+
+    def _notify_parent_name(self, rel):
+        try:
+            rel = self._rel("/" + str(rel or ""))
+        except Exception:
+            return None, None, ""
+        if not rel:
+            return None, None, ""
+        if "/" in rel:
+            parent, name = rel.rsplit("/", 1)
+        else:
+            parent, name = "", rel
+        return parent, rel, name
+
+    def _notify_entry(self, rel):
+        parent, _full, name = self._notify_parent_name(rel)
+        if parent is not None:
+            self._notify("inval_entry", parent, name)
+
+    def _notify_delete(self, rel):
+        parent, full, name = self._notify_parent_name(rel)
+        if parent is None:
+            return
+        notifier = getattr(self, "notifier", None)
+        if notifier is None:
+            return
+        method = getattr(notifier, "inval_delete", None)
+        if method is None:
+            method = getattr(notifier, "delete", None)
+        if method is None:
+            return
+        try:
+            method(parent, full, name)
+        except Exception as exc:
+            self._notify_log_once(f"FUSE notify hook delete skipped: {str(exc)[:120]}")
+
+    def _capture_notifier(self):
+        try:
+            fn = getattr(getattr(self, "notifier", None), "capture", None)
+            if fn is not None:
+                fn()
+        except Exception as exc:
+            self._notify_log_once(f"FUSE notify capture skipped: {str(exc)[:120]}")
+
+    def _close_notifier(self):
+        try:
+            fn = getattr(getattr(self, "notifier", None), "close", None)
+            if fn is not None:
+                fn()
+        except Exception as exc:
+            self._notify_log_once(f"FUSE notify close skipped: {str(exc)[:120]}")
 
     def _is_visible(self, rel):
         """Optionally expose only selected work paths and their ancestors."""
@@ -417,8 +788,11 @@ class ImageFilesystem:
         if not self.upper: raise FuseOSError(errno.EROFS)
         fd = self._fhs.get(fh)
         if fd is None: raise FuseOSError(errno.EBADF)
-        os.makedirs(os.path.dirname(self._upper_abs(self._rel(path))), exist_ok=True)
-        return os.pwrite(fd, data, offset)
+        rel = self._rel(path)
+        os.makedirs(os.path.dirname(self._upper_abs(rel)), exist_ok=True)
+        written = os.pwrite(fd, data, offset)
+        self._notify_inode(rel)
+        return written
 
     def create(self, path, mode, fi=None):
         if not self._is_visible(self._rel(path)): raise FuseOSError(errno.ENOENT)
@@ -429,6 +803,7 @@ class ImageFilesystem:
         except FileNotFoundError: pass
         fd=os.open(dest,os.O_CREAT|os.O_TRUNC|os.O_RDWR,mode)
         with self._fh_lock: fh=self._fh_next; self._fh_next+=1; self._fhs[fh]=fd
+        self._notify_entry(rel)
         return fh
 
     def unlink(self, path):
@@ -439,6 +814,7 @@ class ImageFilesystem:
         if (any(os.path.lexists(os.path.join(r,*rel.split("/"))) for r in self.lower_roots)
                 or self._read_stat(rel)):
             open(self._whiteout(rel),"ab").close()
+        self._notify_delete(rel)
         return 0
 
     def mkdir(self, path, mode):
@@ -448,13 +824,16 @@ class ImageFilesystem:
         os.makedirs(dest,mode=mode,exist_ok=True)
         try: os.unlink(self._whiteout(rel))
         except FileNotFoundError: pass
+        self._notify_entry(rel)
         return 0
 
     def rmdir(self, path):
         rel=self._rel(path); up=self._upper_abs(rel)
         if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
         if os.path.isdir(up): shutil.rmtree(up)
-        os.makedirs(os.path.dirname(up),exist_ok=True); open(self._whiteout(rel),"ab").close(); return 0
+        os.makedirs(os.path.dirname(up),exist_ok=True); open(self._whiteout(rel),"ab").close()
+        self._notify_delete(rel)
+        return 0
 
     def rename(self, old, new):
         a,b=self._rel(old),self._rel(new); src=self._upper_abs(a); dst=self._upper_abs(b)
@@ -467,7 +846,10 @@ class ImageFilesystem:
             elif res["kind"]=="dir": shutil.copytree(res["abs"],src,dirs_exist_ok=True)
             else: shutil.copy2(res["abs"],src,follow_symlinks=False)
         os.makedirs(os.path.dirname(dst),exist_ok=True); os.replace(src,dst)
-        os.makedirs(os.path.dirname(self._whiteout(a)),exist_ok=True); open(self._whiteout(a),"ab").close(); return 0
+        os.makedirs(os.path.dirname(self._whiteout(a)),exist_ok=True); open(self._whiteout(a),"ab").close()
+        self._notify_delete(a)
+        self._notify_entry(b)
+        return 0
 
     def truncate(self, path, length, fh=None):
         rel=self._rel(path); dest=self._upper_abs(rel)
@@ -478,7 +860,9 @@ class ImageFilesystem:
             os.makedirs(os.path.dirname(dest),exist_ok=True)
             if res["kind"]=="virtual": shutil.copyfile(self.ensure_cached(rel,res["doc"]),dest)
             else: shutil.copy2(res["abs"],dest,follow_symlinks=False)
-        os.truncate(dest,length); return 0
+        os.truncate(dest,length)
+        self._notify_inode(rel)
+        return 0
 
     # -- download cache ----------------------------------------------------
     def _catalog_roots(self):
@@ -561,7 +945,7 @@ class ImageFilesystem:
                 self._locks[path] = lock
             return lock
 
-    def _download_cached(self, dest, doc, urls):
+    def _download_cached(self, dest, doc, urls, rel=""):
         parent = os.path.dirname(dest)
         os.makedirs(parent, exist_ok=True)
         errors = []
@@ -579,6 +963,7 @@ class ImageFilesystem:
                 os.replace(tmp, dest)
                 with self._validated_lock:
                     self._validated.add(self._validated_key(dest, doc))
+                self._notify_inode(rel or doc.get("path") or "")
                 return
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{url}: {str(exc)[:100]}")
@@ -618,10 +1003,11 @@ class ImageFilesystem:
         with lock:
             if self._cache_ok(dest, doc):
                 return dest
-            self._download_cached(dest, doc, urls)
+            self._download_cached(dest, doc, urls, rel=rel)
         return dest
 
     def close_all(self):
+        self._close_notifier()
         with self._fh_lock:
             fds = list(self._fhs.values())
             self._fhs.clear()
@@ -643,9 +1029,18 @@ def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
                          cache_dir=cache_dir, mirror=mirror, mirror_url=mirror_url,
                          timeout=timeout, log=log, state_path=state_path,
                          lower_roots=lower_roots, upper=upper,
-                         visible_manifest=visible_manifest)
+                         visible_manifest=visible_manifest,
+                         mountpoint=mountpoint)
 
     class Ops(Operations):
+        def init(self, path):
+            fs._capture_notifier()
+            return 0
+
+        def destroy(self, path):
+            fs._close_notifier()
+            return 0
+
         def getattr(self, path, fh=None):
             return fs.getattr(path, fh)
 
