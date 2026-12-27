@@ -66,6 +66,13 @@
 | 点播来源异步逻辑（验收G） | 通过（1.2.19-test） | 1.2.18-test 首轮只读观察发现后台刷新未写回 sidecar；修复提交 `9d38e5db04`（`fix: persist live source refresh episodes without explicit ep fields`）后，证据来源 hc:t1j 在 1.2.19-test 实机复测：后台刷新成功写出 `S02E01.sources.json`（`episode=1`、`sources=6`、`with_magnet=2`），84 项单测通过。首轮 1.2.18-test 观察证据与根因保留在下节「验收 G」。 |
 | 2026 秋季番空 sources 补源（验收K） | 通过（新增 14，剩余 85 无可用源） | 在 99 个空 sidecar（26 部作品）上逐部复核 mikan/DMHY/Nyaa/AnimeGarden/AniBT 及 Bangumi 中/日/英文/罗马音别名；新增 14 个真实 Nyaa 来源并校验 JSON/磁力/infohash/集号映射，剩余 85 个经复核确无对应来源、未硬造数据。详见下节「验收 K」。 |
 | 真实 115/夸克 E2E | 通过（1.2.19-test，验收J） | fusetest 以 115 主挂载 `m314fc44788` 完成真实点播→下载→播放，夸克备用挂载 `ma8c0b2d953` 仅配置未使用；首轮 1.2.18-test 跑通真实链路并发现后台刷新 sidecar 落盘缺陷，修复部署 1.2.19-test 后复测后台刷新、Jellyfin PlaybackInfo 与签名流通过。详见下节「验收 J」。 |
+| FUSE-01 实机补证 | 通过（1.2.19-test） | `lzc-docker exec ...jellyfin-1` 运行时 Python：lower `README.md` 只读不变；view 写入 copy-up、truncate、rename+whiteout、unlink whiteout 后验证；upper 探针经 `lzc-docker restart ...jellyfin-1` 后仍可读。详见下节「实机验收补证」。 |
+| FUSE-02 实机补证 | 通过（1.2.19-test） | 追番 `7514d5c3b423` 后 user-library 仅投影追番路径（目录、非软链；非追番路径 ENOENT）；共享 upper 写入跨视图可见；取消追番后投影消失、lower 作品保留。详见下节。 |
+| INV-01 实机补证 | 通过（1.2.19-test） | 同客户端预热 stat/read/readdir/negative dentry，peer 经 FUSE 写/创建/rename/unlink 后立即读到新大小、内容、mtime 与新目录项；libfuse 符号齐全、日志无 notify 错误。详见下节。 |
+| CACHE-01 实机补证 | 通过（1.2.19-test） | TTL=1 天于 FUSE reload 后触发：2 天旧缓存删除、新鲜缓存与旧 mtime 元数据探针保留；TTL=0 旧/新缓存均保留；清理后恢复默认 90。详见下节。 |
+| STAT-01 实机补证 | 通过（1.2.19-test） | 旧相对 sidecar 映射 `anifin-media-2010`、`anifin-media-2026/` 前缀剥离映射 `anifin-media-2026`；`cast/100114.webp` sidecar 隐藏、虚拟 stat 字段匹配且无预下载、首次读下载并缓存、二次读命中且刷新 mtime。详见下节。 |
+| UI-01 实机补证 | 通过（1.2.19-test） | `/api/config` 保存 `public_base`/TTL/danmu 开关并经 `/api/state` 重载一致；非法 URL 被拒；既有敏感字段仅回显 `***已配置***`、原值不出现且不覆盖；fusetest 内部 nginx 根路径 API HTTP 200。详见下节。 |
+| DM-01 实机补证 | 通过（1.2.19-test） | 默认 HTTPS API、非法 URL 拒绝；禁用/启用同步更新 Jellyfin XML（scraper/auto-download false→true）、插件目录保留、Jellyfin 重启就绪、Danmu 2.8.0.0 Active；1.2.19-test 日志含真实 `[弹幕API]弹幕下载成功`。详见下节。 |
 | 正式包未改动复核 | 通过（应用态） | 只读查看 manifest：正式包仍为 `1.7.1`、运行状态正常、公开路径没有 `/`；未调用正式包写入/升级操作。未读取配置文件内容，因此无法给出 config 文件哈希复核。 |
 
 ### 执行环境注意事项
@@ -136,6 +143,59 @@
 - 清理与正式包：测试 115 文件已删除、测试元数据 upper 真实 strm 已移除且视图恢复占位 strm；fusetest 配置恢复为 115/夸克 disabled、无云盘凭据、无 tasks/history；正式包未改动（配置大小 `387248`、SHA-256 前缀 `aa088a10c18d8895` 清理前后一致）。
 
 **结论**：验收 J **通过（1.2.19-test，验收J）**。
+
+### 实机验收补证：FUSE/缓存/设置/弹幕（1.2.19-test）
+
+**环境与边界**：仅操作 `cloud.lazycat.app.anifin-fusetest`（`1.2.19-test`），使用 `lzc-docker` 在 `cloudlazycatappanifin-fusetest-jellyfin-1` 内向 `/data/meta-view`、`/data/user-library`（均为 `anifin-meta` FUSE 挂载）及 fusetest 应用根路径 API 取证。FUSE lower=`/app/builtin_meta`，upper=`/data/.anifin-overlay/upper`；Jellyfin 配置在 `/config`。未操作正式包；临时探针脚本、配置改动和测试缓存文件已清理，fusetest 配置恢复到原始字节（2833B、mode `0644`、sha 前缀 `fe0189e4a4bffea7`，115/夸克 disabled 且无敏感凭据、follow/tasks/history=0）。以下敏感字段只说明掩码状态，不记录原值。
+
+#### FUSE-01：两层合并、copy-up、whiteout、重启持久性（通过）
+
+- **条件**：`/data/meta-view` 挂载成功（`/proc/self/mountinfo` 显示 `fuse anifin-meta`），lower `/app/builtin_meta/README.md` 存在且 upper 无同名文件；使用可丢弃探针路径，测试后恢复。
+- **命令**：`lzc-docker exec cloudlazycatappanifin-fusetest-jellyfin-1 <runtime-python> /data/.accj_fuse01_pre.py` 对 view 执行 read/write/truncate/rename/unlink/stat/readdir；随后执行 `lzc-docker restart cloudlazycatappanifin-fusetest-jellyfin-1`，再用 `.accj_fuse01_post.py` 读取探针并清理。
+- **观察**：lower/view 初始 `README.md` 均为 3445B、sha `c7266b8ccca2f6f9`。经 view 写入后 upper 出现同名文件（25B、sha `b442458f408ad5da`），view 内容为新值，lower sha/大小不变；truncate 到 10B 后 view/upper 均为 10B（`acceptance`），lower 不变；rename 到 `.accj-probe/README-renamed.md` 后 upper 存在新文件与 `.wh.README.md`（0B），旧路径 ENOENT，lower 不变；清理白化后 view 恢复 lower 原 sha；对 lower-only 文件 unlink 产生 0B `.wh.README.md`、view ENOENT、无 upper 实体、lower 不变，清理白化恢复原内容。永久探针 `.accj-probe/persist.txt`（24B、sha `c3efefec58b81eda`、mode `0644`）在容器重启后 `/data/meta-view`、`/data/user-library` 均仍为挂载且文件仍可读、upper 同 sha，随后清理。
+- **结论**：FUSE-01 **通过（1.2.19-test）**：lower 只读保持不变，写入/截断/重命名只落 upper，同名 upper 优先；白化隐藏与恢复正确；重启后 upper 内容持久。
+
+#### FUSE-02：user-library 追番投影（通过）
+
+- **条件**：fusetest 1.2.19-test 初始 follow=0、`user-mounts.json=[]`，user-library 根为空；lower 中测试作品 `7514d5c3b423`「我想吃掉你的胰脏」存在。
+- **命令**：容器内向 `http://127.0.0.1:8787` 发 `POST /api/follow/start`（`{"id":"7514d5c3b423","name":"我想吃掉你的胰脏"}`），读取 `/data/.anifin-overlay/user-mounts.json` 及 `/data/user-library`，经 user-library 写入/经 meta-view 删除探针，再发 `POST /api/follow/remove`（`{"id":"7514d5c3b423"}`）。
+- **观察**：追番返回 HTTP 200、`ok=true`、follow=1；manifest 发布 `动漫/2018年-夏季番/我想吃掉你的胰脏 (2018)`；user-library 根仅见 `动漫`，作品目录存在、`isdir=true`、`islink=false`；非追番「孤独摇滚」`stat` 为 ENOENT（errno 2）；meta-view 中 lower 作品仍存在。经 user-library 写入 `.accj-fuse02.txt` 后 meta-view 与 upper 立即可见且 sha 一致，经 meta-view unlink 后三处均消失。取消追番返回 HTTP 200、`ok=true`、follow=0；manifest 恢复 `[]`、user-library 根为空、作品投影消失，meta-view 中作品仍存在。
+- **结论**：FUSE-02 **通过（1.2.19-test）**：user-library 只投影追番路径、不复制文件/不建软链接，取消追番即时更新，且共享 upper 写入跨视图可见。
+
+#### INV-01：FUSE 缓存失效（通过）
+
+- **条件**：同一 fusetest 容器（同一 FUSE 客户端）内预热 `stat`/`read`/`listdir`/negative dentry 缓存；运行时 `import fuse` 检测 `_libfuse` 的 6 个 notify/context 符号均存在；另起同一容器内 peer 进程经 FUSE 修改 upper 视图。
+- **命令**：`lzc-docker exec ...jellyfin-1 <runtime-python> /data/.accj_inv.py` 与 `.accj_inv2.py`：先读文件/目录并对不存在路径 `lstat`，再由 peer 子进程经 FUSE `write`/`create`/`rename`/`unlink`，父进程立即 `stat`/`read`/`readdir`/`lstat`；随后 `lzc-docker logs --since ...jellyfin-1 | grep -i 'notify|libfuse|meta_fuse|失败'`。
+- **观察**：`libfuse_symbols_present=true`。预热值 `st_size=16`、内容 `old-content-1234`、negative `new.txt=ENOENT`；peer 写入后立即读到 `new-content-5678`（read_fresh=true）；peer 创建后 negative dentry 立即变为可见（size 15、`dir_has_new=true`）；rename 后旧名 ENOENT、新名可见；unlink 后目录立即不含新名。inode 属性用例：peer 将 16B 改为 3B 后立即 `stat` 得 3B、内容 `xyz`、mtime_ns 变化（均 fresh）。日志无 FUSE notify/libfuse/meta_fuse 错误。
+- **结论**：INV-01 **通过（1.2.19-test）**：inode/entry/delete 失效后同一客户端下一次读取立即见新状态；本机符号齐全未触发降级，缺符号降级路径由 `test_meta_fuse` 既有单测覆盖。
+
+#### CACHE-01：图片 TTL 1 天清理与 0 永不清理（通过）
+
+- **条件**：fusetest 缓存目录 `/data/.anifin-image-cache` 存在；因 FUSE 进程有 6h sweep 间隔，先写 `/data/.anifin-overlay/reload` 触发 FUSE 重挂载以重置计时；使用丢弃 dummy 文件，不触碰真实用户文件。
+- **命令**：`POST /api/config {"image_cache_ttl_days":1}`；在 cache 创建 2 天前 `old.bin` 与当前 `fresh.bin`，经 FUSE 创建旧 mtime `.accj-cache-probe/meta.txt`；写 reload marker 并等待 FUSE PID 变化（`938/943→970/975`），读取 `/data/meta-view/cast/1.webp` 触发 sweep。再 `POST /api/config {"image_cache_ttl_days":0}`，创建 `old2.bin`/`fresh2.bin`，reload（`71/82→938/943`）并再次触发 sweep；最后 `POST /api/config {"image_cache_ttl_days":90}`。
+- **观察**：TTL=1 触发后 `old_deleted=true`、`fresh_kept=true`、`meta_probe_kept=true`，已有近期缓存文件保留；TTL=0 触发后 `old2_kept=true`、`fresh2_kept=true`、`meta_probe_kept=true`；随后 dummy、探针、reload marker 清理完成，配置 TTL 恢复 90。
+- **结论**：CACHE-01 **通过（1.2.19-test）**：1 天仅清理过期项、保留新鲜项；0 表示永不清理；清理未删除元数据探针/用户文件，默认 90 已恢复。
+
+#### STAT-01：`.anifin-stat` 前缀与虚拟图片（通过）
+
+- **条件**：fusetest 运行时 `manifest.json` 与 `state.json` 可读；准备临时旧式相对 sidecar 与 `anifin-media-2026/` 前缀 sidecar；`/app/builtin_meta/cast/100114.webp.anifin-stat` 存在且 `100114.webp` 未缓存。
+- **命令**：在容器内以运行时 `meta_stat` 解析两份 sidecar，并以 `meta_manifest.raw_urls(..., catalog_roots=(/app/builtin_meta,), owner=zccrs)` 解析；对 `/data/meta-view/cast/100114.webp` 执行 `readdir`/`stat`/两次 `open+read`。
+- **观察**：旧相对路径 `media_repo=""` 且 `media_path` 保持原相对路径；前缀路径剥离后 `media_repo=anifin-media-2026`、`media_path` 为去前缀路径。实际解析：2010 年作品相对路径 → repo `anifin-media-2010`、commit `95a6f304`；前缀路径 → repo `anifin-media-2026`、commit `8aad578f`。FUSE readdir 包含虚拟 `100114.webp`、不列出 `.anifin-stat`（4894 项）；`stat` 为普通文件、size 4404、mode `0644`、mtime 匹配 sidecar，缓存文件尚不存在；首次 read 返回 4404B 且 sha 匹配，缓存文件出现且 sha 相同；等待后第二次 read 返回同字节、缓存 mtime 被刷新（`cache_touched=true`）；测试缓存与临时 sidecar 已清理。
+- **结论**：STAT-01 **通过（1.2.19-test）**：仓库前缀剥离与年度/作品匹配正确；sidecar 对用户隐藏；虚拟图名称/size/mode/mtime/sha 校验、首次下载缓存与二次命中均实测通过。
+
+#### UI-01：设置保存/重载与敏感字段（通过）
+
+- **条件**：fusetest 1.2.19-test 应用根路径 API 可用；配置已有敏感字段（Jellyfin API Key/管理员密码）但不在响应中回显；`public_base`、`image_cache_ttl_days`、`danmu` 可修改。
+- **命令**：经 `http://127.0.0.1:8787/api/state` 读取；`POST /api/config` 提交非法弹幕 URL、掩码哨兵敏感字段及设置 patch（`public_base=https://anifin-fusetest.zccrs.heiyu.space/accj-ui-probe`、`image_cache_ttl_days=30`、`danmu.enabled=false`）；再读 `/api/state`；另经 fusetest 内部 nginx `http://172.28.5.133/api/version|about|state` 请求根路径。
+- **观察**：状态/响应 JSON 中均不含既有敏感原值，字段仅显示 `***已配置***` 且 `has_key/has_admin_password=true`。非法 URL `ftp://bad.example` 返回 `ok=false` 及格式错误提示，状态仍为原值；提交敏感字段掩码哨兵返回 `ok=true` 且原始敏感值哈希不变、响应无原值。设置保存返回 HTTP 200、`ok=true`、`resp_danmu_sync={ok:true,installed:false,changed:true,embedded:true}`；`/api/state` 重载 `public_base`/TTL/danmu 与保存值一致。fusetest 内部 nginx 根路径 `/api/version`、`/api/about`、`/api/state` 均 HTTP 200。配置已从备份恢复原始字节（`fe0189e4a4bffea7`）。
+- **结论**：UI-01 **通过（1.2.19-test）**：设置字段保存/重载一致、URL 校验生效、敏感字段不回显且不覆盖已有值；根路径 API 返回正常；测试配置恢复原样。
+
+#### DM-01：Jellyfin Danmu 插件 XML、字幕拉取与开关（通过）
+
+- **条件**：fusetest 1.2.19-test `danmu.enabled=true`、默认服务为 `https://danmu-api.zccrs.heiyu.space`；Jellyfin 插件目录 `/config/plugins/Danmu_2.8.0.0` 与 XML `/config/plugins/configurations/Jellyfin.Plugin.Danmu.xml` 存在；可读取 Jellyfin 运行日志。
+- **命令**：`POST /api/config` 提交非法 URL；提交 `danmu.enabled=false` 后检查 XML、marker/重启与应用 sync 响应；再提交 `danmu.enabled=true` + 默认 URL，检查 XML、内部 Jellyfin `/Plugins`、`/System/Info/Public`，并读取 `/config/log/log_20261228.log` 的 `[弹幕API]` 记录。
+- **观察**：非法 URL HTTP 200 `ok=false`、提示地址需为有效 http(s) URL。禁用同步返回 `{ok:true,installed:false,changed:true,embedded:true}`；XML `ServerUrl=https://danmu-api.zccrs.heiyu.space`、`Scraper/Enable=false`、`EnableAutoDownload=false`，插件 DLL 仍在、无新下载；marker mtime 变化，Jellyfin 重启后 `/System/Info/Public` HTTP 200。重新启用同步 `changed:true/installed:false`，XML 两项回 `true`，Jellyfin 就绪；直接 `GET /Plugins` HTTP 200、Danmu `2.8.0.0` `Active`；1.2.19-test 日志记录真实字幕拉取 `01:46:55.550 [弹幕API]成功匹配 ... Tokyo Blade -> epId 10256 cid 10256` 与 `01:46:56.207 [弹幕API]弹幕下载成功 ... commentId=10256`。最终 XML 恢复 enabled 默认配置。
+- **结论**：DM-01 **通过（1.2.19-test）**：默认 HTTPS API 与 URL 校验正确；禁用使 scraper/auto-download 关闭且不重新下载插件；启用恢复 XML、Jellyfin 加载插件并有真实字幕下载证据。
 
 ### 验收 K：2026 秋季番空 sources 补源（2026-12-28，通过：新增 14，剩余 85）
 
