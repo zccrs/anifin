@@ -3156,6 +3156,8 @@ function Settings(p: Any) {
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
     meta_priority: (cfg.meta_sync || {}).priority || 'local',
+    meta_mirror: (cfg.meta_sync || {}).mirror || 'github',
+    meta_mirror_url: (cfg.meta_sync || {}).mirror_url || '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: cfg.filter?.filter_kids ?? true,
     f_r18: cfg.filter?.filter_r18 ?? true,
@@ -3230,6 +3232,8 @@ function Settings(p: Any) {
     try {
       const r = await post('/api/meta/sync/branches', {
         branch: f.meta_branch || 'master',
+        mirror: f.meta_mirror || 'github',
+        mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '').trim() : '',
       })
       if (r && r.ok) {
         const list: string[] = Array.isArray(r.branches) ? r.branches : []
@@ -3243,7 +3247,7 @@ function Settings(p: Any) {
     if (f.meta_mode !== 'git') return
     const t = setTimeout(() => { loadMetaBranches() }, 500)
     return () => clearTimeout(t)
-  }, [f.meta_mode])
+  }, [f.meta_mode, f.meta_mirror, f.meta_mirror_url])
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
@@ -3311,6 +3315,8 @@ function Settings(p: Any) {
         branch: String(f.meta_branch || '').trim() || 'master',
         interval_minutes: Number(f.meta_interval) || 360,
         priority: f.meta_priority,
+        mirror: f.meta_mirror || 'github',
+        mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '').trim() : '',
       },
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
       sources: {
@@ -3701,6 +3707,24 @@ function Settings(p: Any) {
                   <input aria-label="元数据刷新间隔（分钟）" type="number" min={1} max={10080} className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
                     value={f.meta_interval} onChange={e => set('meta_interval', e.target.value)} />
                 </Field>
+                <Field label="GitHub 加速通道（可选）">
+                  <select aria-label="GitHub 加速通道" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                    value={f.meta_mirror || 'github'} onChange={e => set('meta_mirror', e.target.value)}>
+                    {(Array.isArray(metaSt?.mirrors) && metaSt.mirrors.length ? metaSt.mirrors : [
+                      { id: 'github', label: 'GitHub 官方' },
+                      { id: 'ghproxy', label: 'gh-proxy.com 加速' },
+                      { id: 'ghfast', label: 'ghfast.top 加速' },
+                      { id: 'kkgithub', label: 'kkgithub 镜像' },
+                      { id: 'ghproxynet', label: 'ghproxy.net 加速' },
+                      { id: 'custom', label: '自定义镜像地址' },
+                    ]).map((x: Any) => <option key={x.id} value={x.id}>{x.label}</option>)}
+                  </select>
+                </Field>
+                {f.meta_mirror === 'custom' && (
+                  <Field label="自定义镜像前缀">
+                    <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://ghproxy.example.com/" clearable={false} />
+                  </Field>
+                )}
               </div>
               <p className="mt-2 text-xs leading-5 opacity-75">Git 同步固定使用官方仓库 zccrs/anifin-meta 及其年度元数据、媒体仓库；只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。</p>
             </>

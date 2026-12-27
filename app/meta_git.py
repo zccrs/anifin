@@ -37,6 +37,8 @@ DEFAULT_SETTINGS = {
     "branch": "master",
     "interval_minutes": 360,
     "priority": "local",
+    "mirror": "github",
+    "mirror_url": "",
 }
 
 MIRROR_PRESETS = [
@@ -84,6 +86,12 @@ def settings(cfg):
         out["interval_minutes"] = DEFAULT_SETTINGS["interval_minutes"]
     out["enabled"] = bool(out.get("enabled", True))
     out["priority"] = "official" if str(out.get("priority") or "").lower() == "official" else "local"
+    out["mirror"] = str(out.get("mirror") or "github").strip().lower()
+    if out["mirror"] not in MIRROR_IDS:
+        out["mirror"] = "github"
+    out["mirror_url"] = str(out.get("mirror_url") or "").strip()
+    if out["mirror"] == "custom" and not out["mirror_url"]:
+        out["mirror"] = "github"
     return out
 
 
@@ -1241,7 +1249,8 @@ def status(cfg=None):
     repo_ok = (Path(BASE_ROOT) / "base.git").is_dir()
     return {
         "ok": True,
-        "settings": {k: s.get(k) for k in ("mode", "enabled", "branch", "interval_minutes", "priority")},
+        "settings": {k: s.get(k) for k in ("mode", "enabled", "branch", "interval_minutes", "priority",
+                                            "mirror", "mirror_url")},
         "has_token": False,
         "is_running": _running.is_set(),
         "has_git_base": repo_ok,
@@ -1250,6 +1259,9 @@ def status(cfg=None):
         "version": state.get("version") or "",
         "source": state.get("source") or "",
         "source_url": _redact(state.get("source_url") or ""),
+        "mirror": s.get("mirror") or "github",
+        "mirror_url": s.get("mirror_url") or "",
+        "mirrors": mirror_options(),
         "last_check": state.get("last_check") or 0,
         "updated_at": state.get("updated_at") or 0,
         "last_error": state.get("last_error") or "",

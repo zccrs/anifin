@@ -34,8 +34,10 @@ class MetaGitTests(unittest.TestCase):
                                 '"mirror_url":"https://mirror.example/"}}', encoding="utf-8")
             with patch.object(C, "CFG_PATH", str(cfg_path)):
                 ms = C.load()["meta_sync"]
-            for key in ("repo", "token", "mirror", "mirror_url"):
+            for key in ("repo", "token"):
                 self.assertNotIn(key, ms)
+            self.assertEqual(ms["mirror"], "custom")
+            self.assertEqual(ms["mirror_url"], "https://mirror.example/")
 
     def test_settings_ignore_legacy_repository_and_mirror_options(self):
         s = meta_git.settings({"meta_sync": {
@@ -45,16 +47,18 @@ class MetaGitTests(unittest.TestCase):
         }})
         self.assertEqual(s["repo"], "zccrs/anifin-meta")
         self.assertNotIn("token", s)
-        self.assertNotIn("mirror", s)
-        self.assertNotIn("mirror_url", s)
+        self.assertEqual(s["mirror"], "custom")
+        self.assertEqual(s["mirror_url"], "https://mirror.example/{url}")
         self.assertFalse(s["enabled"])
         self.assertEqual(s["interval_minutes"], 45)
         self.assertEqual(s["priority"], "official")
         status = meta_git.status({"meta_sync": {"repo": "https://custom.example/meta.git",
                                                   "mirror_url": "https://mirror.example/"}})
         self.assertNotIn("repo", status["settings"])
-        self.assertNotIn("mirror_url", status)
-        self.assertNotIn("mirrors", status)
+        self.assertEqual(status["settings"]["mirror"], "github")
+        self.assertEqual(status["mirror_url"], "https://mirror.example/")
+        self.assertEqual([x["id"] for x in status["mirrors"]],
+                         ["github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom"])
 
     def test_large_delta_uses_filtered_pack(self):
         with tempfile.TemporaryDirectory() as td:

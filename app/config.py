@@ -18,6 +18,8 @@ DEFAULTS = {
         "branch": "master",
         "interval_minutes": 360,
         "priority": "local",         # 同名元数据优先级：local=本地自更新层；official=官方Git层
+        "mirror": "github",
+        "mirror_url": "",
     },
     "video_dir": "",                   # 视频存储目录：无默认值，必须由用户设置（取决于用户加的网盘挂载）
     "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},
@@ -179,7 +181,7 @@ def load():
             cur = {}
         cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
         # 丢弃旧版可自定义 Git 仓库/镜像配置，防止继续从设置 API 暴露。
-        for key in ("repo", "token", "mirror", "mirror_url"):
+        for key in ("repo", "token"):
             (cfg.get("meta_sync") or {}).pop(key, None)
         cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
         # 元数据不再分 user_meta / meta：统一落到 OverlayFS 合并视图。
