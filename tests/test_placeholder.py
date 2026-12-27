@@ -65,7 +65,8 @@ class PlaceholderTest(unittest.TestCase):
                 self.assertIn("115 离线下载", st3["text"])
 
     def test_dynamic_clip_renders_if_ffmpeg_available(self):
-        if not placeholder._find_ffmpeg():
+        ff = placeholder._find_ffmpeg()
+        if not ff or not os.path.isfile(ff) or not os.access(ff, os.X_OK):
             self.skipTest("ffmpeg unavailable")
         with tempfile.TemporaryDirectory() as tmp:
             p = placeholder.make_clip("测试：正在下载 45%\n请稍候", cache_dir=tmp)
