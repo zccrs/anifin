@@ -1,4 +1,5 @@
 import errno
+import gzip
 import hashlib
 import json
 import os
@@ -96,6 +97,82 @@ class MetaFuseTest(unittest.TestCase):
         return meta_fuse.ImageFilesystem(
             self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
             cache_dir=str(self.cache), fetch=fetch or self.fetch)
+
+    def test_root_and_directory_getattr_are_directories(self):
+        st = self.fs.getattr("/")
+        self.assertTrue(stat.S_ISDIR(st["st_mode"]))
+        root_st = os.stat(self.root)
+        self.assertEqual(st["st_mode"] & 0o7777, root_st.st_mode & 0o7777)
+        self.assertEqual(st["st_nlink"], root_st.st_nlink)
+        names = self.fs.readdir("/")
+        self.assertIn("动漫", names)
+        self.assertIn("manifest.json", names)
+        work_st = self.fs.getattr("/动漫/2024年-冬季番/作品 (2024)")
+        self.assertTrue(stat.S_ISDIR(work_st["st_mode"]))
+        self.assertEqual(self.fetched, [])
+
+    def test_catalog_path_year_and_state_pair_use_work_year(self):
+        work_rel = "动漫/2024年-秋季番/乱马1／2 (2026)"
+        rel = work_rel + "/Season 03/poster.webp"
+        write_sidecar(self.root, rel, IMAGE)
+        (self.root / "catalog.json.gz").write_bytes(gzip.compress(json.dumps({
+            "count": 1,
+            "works": [{"path": work_rel, "year": "2026"}],
+        }, ensure_ascii=False).encode("utf-8"), mtime=0))
+        manifest = json.loads(json.dumps(MANIFEST))
+        manifest["years"]["2026"] = {
+            "meta_repo": "anifin-meta-2026",
+            "meta_commit": "mnew2026",
+            "media_repo": "anifin-media-2026",
+            "media_commit": "manifest2026",
+        }
+        (self.root / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2024": {"meta_commit": "m2024", "media_repo": "anifin-media-2024",
+                         "media_commit": "media2024"},
+                "2026": {"meta_commit": "mold2026", "media_repo": "anifin-media-2026",
+                         "media_commit": "synced2026"},
+            },
+        }), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fetch, state_path=str(state_path))
+        fh = fs.open("/" + rel, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + rel, len(IMAGE), 0, fh), IMAGE)
+        fs.release("/" + rel, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2026/synced2026/"
+             + quote(rel, safe="/")])
+
+    def test_fuse_scans_meta_year_catalog(self):
+        work_rel = "动漫/2024年-秋季番/乱马1／2 (2026)"
+        rel = work_rel + "/Season 03/poster.webp"
+        write_sidecar(self.root, rel, IMAGE)
+        manifest = json.loads(json.dumps(MANIFEST))
+        manifest["years"]["2026"] = {
+            "meta_repo": "anifin-meta-2026",
+            "meta_commit": "m2026",
+            "media_repo": "anifin-media-2026",
+            "media_commit": "media2026",
+        }
+        (self.root / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        (self.root / "meta/2026").mkdir(parents=True)
+        (self.root / "meta/2026/catalog.json.gz").write_bytes(gzip.compress(json.dumps({
+            "count": 1,
+            "works": [{"path": work_rel, "year": "2026"}],
+        }, ensure_ascii=False).encode("utf-8"), mtime=0))
+        fh = self.fs.open("/" + rel, os.O_RDONLY)
+        self.assertEqual(self.fs.read("/" + rel, len(IMAGE), 0, fh), IMAGE)
+        self.fs.release("/" + rel, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2026/media2026/"
+             + quote(rel, safe="/")])
 
     def test_getattr_and_readdir_do_not_download(self):
         st = self.fs.getattr("/" + REL)

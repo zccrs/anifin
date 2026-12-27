@@ -126,7 +126,11 @@ class ImageFilesystem:
     def _resolve(self, path):
         rel = self._rel(path)
         if not rel:
-            return {"kind": "dir", "rel": "", "abs": self.root}
+            try:
+                st = os.stat(self.root)
+            except OSError as exc:
+                raise FuseOSError(exc.errno or errno.EIO)
+            return {"kind": "dir", "rel": "", "abs": self.root, "stat": st}
         name = rel.rsplit("/", 1)[-1]
         if MS.is_stat_name(name):
             return None
@@ -157,6 +161,11 @@ class ImageFilesystem:
         if not res:
             raise FuseOSError(errno.ENOENT)
         st = res.get("stat")
+        if res["kind"] == "dir" and st is None:
+            try:
+                st = os.stat(res["abs"])
+            except OSError as exc:
+                raise FuseOSError(exc.errno or errno.EIO)
         if res["kind"] == "virtual":
             doc = res["doc"]
             mode = doc["mode"]
@@ -328,13 +337,26 @@ class ImageFilesystem:
         raise FuseOSError(errno.EROFS)
 
     # -- download cache ----------------------------------------------------
-    def _cache_key(self, rel, doc, manifest, state=None):
+    def _catalog_roots(self):
+        roots = [self.root]
+        if self.manifest_path:
+            root = os.path.dirname(os.path.abspath(self.manifest_path))
+            if root and root not in roots:
+                roots.append(root)
+        return tuple(roots)
+
+    def _cache_key(self, rel, doc, manifest, state=None, catalog_roots=None):
         sha = str(doc.get("sha256") or "").strip().lower()
         if MS.is_sha256(sha):
             return os.path.join(self.cache_dir, sha[:2], sha)
+        if catalog_roots is None:
+            catalog_roots = self._catalog_roots()
         lookup = doc.get("path") or rel
-        entry = (MM.resolve_media_entry(lookup, manifest, state) if state is not None
-                 else MM.entry_for_path(lookup, manifest)[1])
+        entry = (MM.resolve_media_entry(lookup, manifest, state,
+                                         catalog_roots=catalog_roots)
+                 if state is not None
+                 else MM.entry_for_path(lookup, manifest,
+                                        catalog_roots=catalog_roots)[1])
         repo = str((entry or {}).get("media_repo") or "unknown")
         commit = str((entry or {}).get("media_commit") or "unknown")
         digest = hashlib.sha256(f"{repo}@{commit}/{rel}".encode("utf-8", "surrogateescape")).hexdigest()
@@ -434,13 +456,15 @@ class ImageFilesystem:
         if self.state_path:
             root = os.path.dirname(os.path.abspath(self.state_path))
             dirs = [os.path.join(root, "repo.git"), os.path.join(root, "base.git")]
+        catalog_roots = self._catalog_roots()
         urls = MM.raw_urls(rel, manifest=manifest, owner=self.owner,
                            mirror=self.mirror, mirror_url=self.mirror_url,
-                           stat_path=stat_path, state=state, git_dirs=dirs)
+                           stat_path=stat_path, state=state, git_dirs=dirs,
+                           catalog_roots=catalog_roots)
         if not urls:
             self._log(f"manifest/state 中无匹配媒体仓库映射: {rel}")
             raise FuseOSError(errno.EIO)
-        dest = self._cache_key(rel, doc, manifest, state)
+        dest = self._cache_key(rel, doc, manifest, state, catalog_roots=catalog_roots)
         if self._cache_ok(dest, doc):
             return dest
         lock = self._lock_for(dest)

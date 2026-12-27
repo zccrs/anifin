@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import subprocess
@@ -105,6 +106,58 @@ class MetaManifestTest(unittest.TestCase):
                              mirror="custom", mirror_url="https://mirror.test/{url}")
         self.assertEqual(custom[0], "https://mirror.test/" + raw)
         self.assertEqual(MM.raw_urls(rel, manifest=manifest, owner="zccrs", mirror="custom"), [raw])
+
+    def test_catalog_path_year_longest_prefix_overrides_directory_year(self):
+        rel = "动漫/2024年-秋季番/乱马1／2 (2026)/Season 03/poster.webp"
+        work = "动漫/2024年-秋季番/乱马1／2 (2026)"
+        (self.root / "catalog.json.gz").write_bytes(gzip.compress(json.dumps({
+            "count": 2,
+            "works": [
+                {"path": "动漫/2024年-秋季番", "year": "2024"},
+                {"path": work, "year": "2026"},
+                {"path": "动漫/2024年-秋季番/bad-year", "year": ""},
+            ],
+        }, ensure_ascii=False).encode("utf-8"), mtime=0))
+        data = MM.load_manifest(str(self.root), refresh=True)
+        self.assertEqual(MM.year_for_path(rel), "2024")
+        self.assertEqual(MM.year_for_path(rel, catalog_roots=[self.root]), "2026")
+        self.assertEqual(
+            MM.year_for_path("meta/2024/" + rel, catalog_roots=[self.root]), "2026")
+        self.assertEqual(MM.year_for_path("meta/2024/" + rel), "2024")
+        year, entry = MM.entry_for_path(rel, data, catalog_roots=[self.root])
+        self.assertEqual(year, "2026")
+        self.assertEqual(entry["media_repo"], "anifin-media-2026")
+        self.assertEqual(
+            MM.raw_url(rel, manifest=data, owner="zccrs", catalog_roots=[self.root]),
+            "https://raw.githubusercontent.com/zccrs/anifin-media-2026/img2026commit/"
+            + quote(rel, safe="/"))
+        # A path inside a work whose catalog year is absent falls back to path year.
+        fallback = "动漫/2024年-秋季番/bad-year/poster.webp"
+        self.assertEqual(MM.year_for_path(fallback, catalog_roots=[self.root]), "2024")
+        # State pairing must use the catalog year key 2026, not directory year 2024.
+        state = {
+            "years": {
+                "2024": {"meta_commit": "m2024commit", "media_repo": "anifin-media-2024",
+                         "media_commit": "media2024"},
+                "2026": {"meta_commit": "mold2026", "media_repo": "anifin-media-2026",
+                         "media_commit": "state2026"},
+            },
+        }
+        resolved = MM.resolve_media_entry(rel, data, state, catalog_roots=[self.root])
+        self.assertEqual(resolved["media_commit"], "state2026")
+        self.assertEqual(resolved["media_repo"], "anifin-media-2026")
+
+    def test_catalog_meta_year_directory_is_scanned(self):
+        layered = self.root / "layered"
+        (layered / "meta/2026").mkdir(parents=True)
+        work = "动漫/2024年-秋季番/作品 (2026)"
+        rel = work + "/poster.webp"
+        (layered / "meta/2026/catalog.json.gz").write_bytes(gzip.compress(json.dumps({
+            "count": 1,
+            "works": [{"path": work, "year": "2026"}],
+        }, ensure_ascii=False).encode("utf-8"), mtime=0))
+        self.assertEqual(MM.year_for_path(rel), "2024")
+        self.assertEqual(MM.year_for_path(rel, catalog_roots=[layered]), "2026")
 
     def test_missing_or_invalid_manifest(self):
         empty = self.root / "empty"

@@ -8,6 +8,7 @@ repository owner (fork-friendly).
 """
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
@@ -22,8 +23,10 @@ MIRROR_IDS = ("github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom")
 
 _CACHE = {"key": None, "data": None}
 _STATE_CACHE = {"key": None, "data": None}
+_CATALOG_CACHE = {"key": None, "data": None}
 _LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
+_CATALOG_LOCK = threading.Lock()
 
 
 def _norm_rel(rel):
@@ -253,16 +256,19 @@ def _git_show_manifest(git_dir, commit):
         return None
 
 
-def resolve_media_entry(path_for_entry, manifest, state=None, git_dirs=()):
+def resolve_media_entry(path_for_entry, manifest, state=None, git_dirs=(),
+                        catalog_roots=()):
     """Pick the media repo/commit paired with the locally synced meta commit.
 
     The manifest may already describe a newer metadata release than the text
     that is actually synced. For a year/common entry the local commit comes
     from state.json; the matching media_commit is looked up in the current
     manifest, then manifest history/state pair, then local Git history.
+    ``catalog_roots`` supplies metadata roots whose catalog.json.gz maps a
+    work path to its real year (directory names can carry a different year).
     """
-    _year, manifest_entry = entry_for_path(path_for_entry, manifest)
-    key = year_for_path(path_for_entry)
+    key, manifest_entry = entry_for_path(path_for_entry, manifest,
+                                         catalog_roots=catalog_roots)
     synced = ((state or {}).get("years") or {}).get(key) if key else None
     local_meta = str((synced or {}).get("meta_commit") or "").strip() if isinstance(synced, dict) else ""
     if not local_meta:
@@ -310,8 +316,93 @@ def stat_suffix(manifest=None):
     return suffix if isinstance(suffix, str) and suffix.startswith(".") and len(suffix) > 1 else DEFAULT_STAT_SUFFIX
 
 
-def year_for_path(rel):
-    """Map a repository-relative metadata path to its manifest year or 'common'."""
+def _catalog_files_for_roots(catalog_roots):
+    files = []
+    seen = set()
+    for root in catalog_roots or ():
+        if not root:
+            continue
+        path = os.path.abspath(os.path.expanduser(str(root)))
+        if os.path.isfile(path):
+            candidates = [path]
+        else:
+            candidates = [os.path.join(path, "catalog.json.gz")]
+            meta_dir = os.path.join(path, "meta")
+            try:
+                meta_names = sorted(os.listdir(meta_dir))
+            except OSError:
+                meta_names = []
+            for name in meta_names:
+                candidates.append(os.path.join(meta_dir, name, "catalog.json.gz"))
+        for cand in candidates:
+            if cand in seen or not os.path.isfile(cand):
+                continue
+            seen.add(cand)
+            files.append(cand)
+    return files
+
+
+def _catalog_prefix_map(catalog_roots):
+    """Load work.path -> work.year mappings from layer catalogs, cached by mtime."""
+    files = _catalog_files_for_roots(catalog_roots)
+    if not files:
+        return {}
+    signature = []
+    for path in files:
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        signature.append((path, st.st_mtime_ns, st.st_size))
+    key = tuple(signature)
+    with _CATALOG_LOCK:
+        if _CATALOG_CACHE.get("key") == key and _CATALOG_CACHE.get("data") is not None:
+            return _CATALOG_CACHE["data"]
+    prefixes = {}
+    for path in files:
+        try:
+            with open(path, "rb") as fh:
+                data = json.loads(gzip.decompress(fh.read()).decode("utf-8"))
+        except (OSError, ValueError, UnicodeError, EOFError):
+            continue
+        works = data.get("works") if isinstance(data, dict) else None
+        if not isinstance(works, list):
+            continue
+        for work in works:
+            if not isinstance(work, dict):
+                continue
+            work_path = work.get("path")
+            year = str(work.get("year") or "").strip()
+            if not work_path or not (year.isdigit() or year == "common"):
+                continue
+            try:
+                rel_path = _norm_rel(work_path)
+            except ValueError:
+                continue
+            if rel_path:
+                prefixes.setdefault(rel_path, year)
+    with _CATALOG_LOCK:
+        _CATALOG_CACHE.update(key=key, data=prefixes)
+    return prefixes
+
+
+def _catalog_year_for_path(text, prefixes):
+    if not text or not prefixes:
+        return ""
+    parts = text.split("/")
+    for count in range(len(parts), 0, -1):
+        year = prefixes.get("/".join(parts[:count]))
+        if year:
+            return year
+    return ""
+
+
+def year_for_path(rel, catalog_roots=()):
+    """Map a repository-relative metadata path to its manifest year or 'common'.
+
+    Catalog work.path -> work.year wins over directory-name years, because a
+    few works live in a season directory named after an earlier year.
+    """
     try:
         text = _norm_rel(rel)
     except ValueError:
@@ -319,10 +410,17 @@ def year_for_path(rel):
     if not text:
         return ""
     m = re.match(r"^meta/([^/]+)/(.+)$", text)
-    if m:
-        return m.group(1)
-    if text == "cast" or text.startswith("cast/"):
+    meta_key = m.group(1) if m else ""
+    catalog_text = m.group(2) if m else text
+    if not m and (text == "cast" or text.startswith("cast/")):
         return "common"
+    if catalog_roots:
+        year = _catalog_year_for_path(catalog_text, _catalog_prefix_map(catalog_roots))
+        if year:
+            return year
+    if meta_key:
+        # Fall back to the explicit meta/<year>/ path when catalog has no match.
+        return meta_key
     m = re.match(r"^(?:动漫|电视剧|电影)/(\d{4})年-", text)
     if m:
         return m.group(1)
@@ -330,12 +428,12 @@ def year_for_path(rel):
     return m.group(1) if m else ""
 
 
-def entry_for_path(rel, manifest=None):
+def entry_for_path(rel, manifest=None, catalog_roots=()):
     """Return (year_key, entry) for a media path, or (None, None)."""
     data = manifest if isinstance(manifest, dict) else load_manifest()
     if not data:
         return None, None
-    year = year_for_path(rel)
+    year = year_for_path(rel, catalog_roots=catalog_roots)
     if year == "common":
         entry = data.get("common")
         return ("common", entry) if isinstance(entry, dict) else (None, None)
@@ -400,7 +498,8 @@ def _media_rel(rel, manifest):
 
 
 def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None,
-             state=None, state_path=None, official_root=None, git_dirs=()):
+             state=None, state_path=None, official_root=None, git_dirs=(),
+             catalog_roots=()):
     """Return ordered raw URL candidates for a media file path."""
     data = manifest if isinstance(manifest, dict) else load_manifest()
     if not data:
@@ -413,9 +512,10 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
     if state is None and (state_path or official_root):
         state = load_state(state_path, official_root)
     if state is not None:
-        entry = resolve_media_entry(path_for_entry, data, state, git_dirs=git_dirs)
+        entry = resolve_media_entry(path_for_entry, data, state, git_dirs=git_dirs,
+                                    catalog_roots=catalog_roots)
     else:
-        _year, entry = entry_for_path(path_for_entry, data)
+        _year, entry = entry_for_path(path_for_entry, data, catalog_roots=catalog_roots)
     if not entry:
         return []
     repo = str(entry.get("media_repo") or "").strip()
@@ -461,8 +561,9 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
 
 
 def raw_url(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None,
-            state=None, state_path=None, official_root=None):
+            state=None, state_path=None, official_root=None, catalog_roots=()):
     urls = raw_urls(rel, manifest=manifest, owner=owner, mirror=mirror,
                     mirror_url=mirror_url, stat_path=stat_path, state=state,
-                    state_path=state_path, official_root=official_root)
+                    state_path=state_path, official_root=official_root,
+                    catalog_roots=catalog_roots)
     return urls[0] if urls else ""
