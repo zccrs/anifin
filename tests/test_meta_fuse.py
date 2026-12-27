@@ -312,6 +312,32 @@ class MetaFuseTest(unittest.TestCase):
         self.assertEqual(ctx.exception.errno, errno.ENOENT)
         self.assertEqual(self.fetched, [])
 
+    def test_metadata_ops_copy_up_lower_files(self):
+        upper = self.base / "meta-upper"
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"),
+            owner="zccrs", cache_dir=str(self.cache), fetch=self.fetch, upper=upper)
+        work_rel = "动漫/2024年-冬季番/作品 (2024)"
+        target = "/" + work_rel + "/tvshow.nfo"
+        lower_path = self.root / work_rel / "tvshow.nfo"
+        lower_mode = lower_path.stat().st_mode & 0o7777
+        fs.chmod(target, 0o600)
+        upper_path = upper / work_rel / "tvshow.nfo"
+        self.assertEqual(upper_path.stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(lower_path.stat().st_mode & 0o7777, lower_mode)
+        self.assertEqual(fs.getattr(target)["st_mode"] & 0o7777, 0o600)
+        fs.utimens(target, (1234567890, 1234567890))
+        self.assertEqual(int(upper_path.stat().st_mtime), 1234567890)
+        fs.chown(target, os.getuid(), os.getgid())
+
+        name = "/" + work_rel + "/danmu.xml"
+        fh = fs.create(name, 0o644)
+        fs.write(name, b"<i><d>hi</d></i>", 0, fh)
+        fs.release(name, fh)
+        fs.chmod(name, 0o600)
+        self.assertEqual((upper / work_rel / "danmu.xml").read_bytes(), b"<i><d>hi</d></i>")
+        self.assertEqual((upper / work_rel / "danmu.xml").stat().st_mode & 0o7777, 0o600)
+
     def test_open_read_downloads_and_caches(self):
         fh = self.fs.open("/" + REL, os.O_RDONLY)
         self.assertEqual(

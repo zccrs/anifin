@@ -407,6 +407,29 @@ class ImageFilesystem:
         """Read marker files written by the first FUSE prototype."""
         return self._upper_abs(".wh." + rel)
 
+    def _copy_up(self, rel, res, deep_dir=False):
+        """Materialize an upper copy before writing content or metadata."""
+        dest = self._upper_abs(rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if not os.path.lexists(dest):
+            kind = res.get("kind") if res else None
+            if kind == "virtual":
+                shutil.copyfile(self.ensure_cached(rel, res["doc"]), dest)
+            elif kind == "dir":
+                if deep_dir:
+                    shutil.copytree(res["abs"], dest, dirs_exist_ok=True)
+                else:
+                    os.makedirs(dest, exist_ok=True)
+            elif kind == "link":
+                os.symlink(os.readlink(res["abs"]), dest)
+            else:
+                shutil.copy2(res["abs"], dest, follow_symlinks=False)
+        try:
+            os.unlink(self._whiteout(rel))
+        except FileNotFoundError:
+            pass
+        return dest
+
     @staticmethod
     def _is_whiteout_device(path):
         try:
@@ -701,13 +724,9 @@ class ImageFilesystem:
         if res["kind"] == "dir":
             raise FuseOSError(errno.EISDIR)
         if writing:
-            rel=self._rel(path); dest=self._upper_abs(rel); os.makedirs(os.path.dirname(dest),exist_ok=True)
-            if not os.path.exists(dest):
-                if res["kind"]=="virtual": shutil.copyfile(self.ensure_cached(rel,res["doc"]),dest)
-                else: shutil.copy2(res["abs"],dest,follow_symlinks=False)
-            try: os.unlink(self._whiteout(rel))
-            except FileNotFoundError: pass
-            fd=os.open(dest,flags)
+            rel = self._rel(path)
+            dest = self._copy_up(rel, res)
+            fd = os.open(dest, flags)
         elif res["kind"] == "virtual":
             cached = self.ensure_cached(res["rel"], res["doc"])
             fd = os.open(cached, os.O_RDONLY)
@@ -841,31 +860,58 @@ class ImageFilesystem:
         return 0
 
     def rename(self, old, new):
-        a,b=self._rel(old),self._rel(new); src=self._upper_abs(a); dst=self._upper_abs(b)
+        a,b=self._rel(old),self._rel(new); dst=self._upper_abs(b)
         if not self._is_visible(a) or not self._is_visible(b): raise FuseOSError(errno.ENOENT)
-        if not os.path.lexists(src):
-            res=self._resolve("/"+a)
-            if not res: raise FuseOSError(errno.ENOENT)
-            os.makedirs(os.path.dirname(src),exist_ok=True)
-            if res["kind"]=="virtual": shutil.copyfile(self.ensure_cached(a,res["doc"]),src)
-            elif res["kind"]=="dir": shutil.copytree(res["abs"],src,dirs_exist_ok=True)
-            else: shutil.copy2(res["abs"],src,follow_symlinks=False)
-        os.makedirs(os.path.dirname(dst),exist_ok=True); os.replace(src,dst)
+        if not self.upper: raise FuseOSError(errno.EROFS)
+        res=self._resolve("/"+a)
+        if not res: raise FuseOSError(errno.ENOENT)
+        src=self._copy_up(a, res, deep_dir=True)
+        os.makedirs(os.path.dirname(dst),exist_ok=True)
+        try: os.replace(src,dst)
+        except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
         os.makedirs(os.path.dirname(self._whiteout(a)),exist_ok=True); open(self._whiteout(a),"ab").close()
         self._notify_delete(a)
         self._notify_entry(b)
         return 0
 
     def truncate(self, path, length, fh=None):
-        rel=self._rel(path); dest=self._upper_abs(rel)
+        rel = self._rel(path)
         if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
-        if not os.path.lexists(dest):
-            res=self._resolve("/"+rel)
-            if not res: raise FuseOSError(errno.ENOENT)
-            os.makedirs(os.path.dirname(dest),exist_ok=True)
-            if res["kind"]=="virtual": shutil.copyfile(self.ensure_cached(rel,res["doc"]),dest)
-            else: shutil.copy2(res["abs"],dest,follow_symlinks=False)
-        os.truncate(dest,length)
+        if not self.upper: raise FuseOSError(errno.EROFS)
+        res=self._resolve("/"+rel)
+        if not res: raise FuseOSError(errno.ENOENT)
+        dest=self._copy_up(rel, res)
+        try: os.truncate(dest,length)
+        except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
+        self._notify_inode(rel)
+        return 0
+
+    def _metadata_target(self, path):
+        rel = self._rel(path)
+        if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
+        if not self.upper: raise FuseOSError(errno.EROFS)
+        res = self._resolve("/" + rel)
+        if not res: raise FuseOSError(errno.ENOENT)
+        return rel, self._copy_up(rel, res)
+
+    def chmod(self, path, mode):
+        rel, dest = self._metadata_target(path)
+        try: os.chmod(dest, stat.S_IMODE(mode))
+        except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
+        self._notify_inode(rel)
+        return 0
+
+    def chown(self, path, uid, gid):
+        rel, dest = self._metadata_target(path)
+        try: os.chown(dest, uid, gid)
+        except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
+        self._notify_inode(rel)
+        return 0
+
+    def utimens(self, path, times=None):
+        rel, dest = self._metadata_target(path)
+        try: os.utime(dest, times)
+        except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
         self._notify_inode(rel)
         return 0
 
@@ -1147,6 +1193,15 @@ def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
 
         def truncate(self, path, length, fh=None):
             return fs.truncate(path, length, fh)
+
+        def chmod(self, path, mode):
+            return fs.chmod(path, mode)
+
+        def chown(self, path, uid, gid):
+            return fs.chown(path, uid, gid)
+
+        def utimens(self, path, times=None):
+            return fs.utimens(path, times)
 
     try:
         os.makedirs(mountpoint, exist_ok=True)
