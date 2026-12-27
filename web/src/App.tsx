@@ -3373,7 +3373,7 @@ function Settings(p: Any) {
               <select aria-label="本地图片缓存保留时间" value={f.image_cache_ttl_days === 0 ? 'never' : String(f.image_cache_ttl_days)}
                 onChange={e => set('image_cache_ttl_days', e.target.value === 'never' ? 'never' : Number(e.target.value))}
                 className="rounded-xl border border-current/20 bg-transparent px-3 py-2">
-                {[30, 60, 90, 180, 365].map(n => <option key={n} value={n}>{n} 天</option>)}
+                {[1, 30, 60, 90, 180, 365].map(n => <option key={n} value={n}>{n} 天</option>)}
                 <option value="never">永不清理</option>
               </select>
               <span className="text-xs leading-5 opacity-70">缓存图片连续指定天数未访问后自动删除；默认 90 天。</span>
