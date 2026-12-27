@@ -60,9 +60,9 @@
 | 全量 Python unittest | 失败 1 项 | 1356 项运行，2 项跳过。唯一失败 `test_placeholder.PlaceholderTest.test_dynamic_clip_renders_if_ffmpeg_available`：环境无 ffmpeg，但 `app/placeholder.py::_find_ffmpeg()` 将不存在的 `/usr/bin/ffmpeg` 当作可用路径返回，渲染结果为空。此项与本次改动无关；未改动该功能。 |
 | 前端生产构建/类型检查 | 通过 | Node v24.24.0；直接调用本地 Vite 与 TypeScript CLI。Vite 构建成功（有既存大 chunk 提示）。 |
 | 前端 Playwright E2E | 通过 | 环境：Node `/opt/alma-server/runtime/node`；Chromium 已安装于 `~/.cache/ms-playwright/chromium_headless_shell-1260`，动态库解压在 `/tmp/chromelibs`（`LD_LIBRARY_PATH=/tmp/chromelibs/usr/lib/x86_64-linux-gnu:/tmp/chromelibs/lib/x86_64-linux-gnu`）；`npm` 使用 `/tmp/pwshim/npm`（仅 shim `run dev`）。命令：`cd ~/workspace/anifin/web && PATH=/tmp/pwshim:/opt/alma-server/runtime/node:$PATH LD_LIBRARY_PATH=/tmp/chromelibs/usr/lib/x86_64-linux-gnu:/tmp/chromelibs/lib/x86_64-linux-gnu /opt/alma-server/runtime/node node_modules/@playwright/test/cli.js test --reporter=line`。修复后结果：48 项（桌面/移动各 24）全部通过（1.3m）。基线对比：master（`b4bb13c`，临时 worktree `/tmp/anifin-master-base`）用同一命令运行结果为 33 通过、15 失败；15 项均为 master 既有过时用例，非本分支业务代码问题。本轮修复 `web/e2e/app.spec.ts` 中的过时选择器与交互步骤，并修复验证中发现的真实 UI bug：`.gbtn:active` 对容器 `div.gbtn` 也缩放，导致搜索栏内「取消搜索」等子控件按下时移出指针（`web/src/styles.css` 收窄为 `button.gbtn:active`）；「取消搜索」已改回真实点击，重跑 48 项全部通过。 |
-| 测试包 manifest/包 ID 断言 | 通过（单测）/阻塞（部署） | `tests.test_build_lpk` 中测试根路径开关和 owner 解析通过。在线 `cloud.lazycat.app.anifin-fusetest` 现有版本为 `1.2.12-test`，其配置有 `/`；无法证明它运行本次 HEAD，且此环境无 LPK/应用更新命令。正式应用 `cloud.lazycat.app.anifin` 当前 `1.7.1`，manifest 未公开根路径 `/`。 |
-| fusetest FUSE/容器实机 | 阻塞 | fusetest 正在运行，manifest 显示独立 `/lzcapp/var/anifin-fusetest`、Jellyfin config/cache 路径；但其运行镜像仍为旧版本，当前会话没有实例终端或容器内命令通道，无法核实本分支的 FUSE 挂载、通知、迁移和图片下载行为。 |
-| fusetest 页面浏览器 | 部分通过（旧版） | 登录态浏览器可打开 `https://anifin-fusetest.zccrs.heiyu.space/`，首页正常显示；由于线上测试包版本不是本分支，设置/About/弹幕的本次改动验收不计通过。 |
+| 测试包 manifest/包 ID 断言 | 通过 | `tests.test_build_lpk` 中测试根路径开关和 owner 解析通过。已构建并安装 `cloud.lazycat.app.anifin-fusetest` `1.2.18-test`（基于 `fd5d09d`，元数据镜像来自 `anifin-meta` `572a50d`）：LPK `package.yml` 为 `package: cloud.lazycat.app.anifin-fusetest` / `version: 1.2.18-test`，`manifest.yml` 含 `subdomain: anifin-fusetest`、公开根路径 `/`、独立 bind 路径 `/lzcapp/var/anifin-fusetest`、`/lzcapp/var/jellyfin-config-fusetest`、`/lzcapp/var/jellyfin-cache-fusetest`；`/api/about` HTTP 200 返回 `version: 1.2.18-test`。正式应用 `cloud.lazycat.app.anifin` 未部署或修改。 |
+| fusetest FUSE/容器实机 | 通过（1.2.18-test） | 通过 LightOS `lzc-docker` 安装并核对：fusetest 5 个容器均正常 Up，`cloudlazycatappanifin-fusetest-app-1` 为 healthy，`anifin-1` 运行新代码镜像（`a886bab179a8`），`jellyfin-1` / `jellyfin-runtime-1` / `nginx-1` 正常；`/api/about` HTTP 200 返回 `1.2.18-test`；`/api/builtin/stats` 返回 `in_image=true`、`work_files=70506`、`catalog_size=3712377`、`builtin_total=1951`，元数据镜像含 2022–2026 新 commit 与 2025 中文前缀文件名。正式包容器仍为 5 小时前启动，未被重启或替换。 |
+| fusetest 页面浏览器 | 通过（Chromium 抽查） | 本地 Chromium（Playwright headless）访问 `https://anifin-fusetest.zccrs.heiyu.space`（`/api/about`=1.2.18-test）：首页 `/` 与 `/api/about` 均 HTTP 200；搜索栏输入「一杆青空」后真实鼠标点击「取消搜索」，搜索框与结果面板关闭、顶部导航恢复；点击结果进入详情页，标题、评分 5.9、12 集、简介、演员配音及 E01–E12 分集与播出日期均正常渲染；控制台 `console error=0`、`pageerror=0`（仅页面关闭时 `/api/events` SSE `ERR_ABORTED`，非控制台报错）。页面加载新 bundle `assets/index-o1Ne65PK.css`，其中含 `button.gbtn:active` 修复。 |
 | 真实 115/夸克 E2E | 阻塞 | 未从正式包 `config.json` 读取或复制凭据。当前可用工具只有应用 manifest/运行状态与浏览器访问，没有正式包数据卷只读文件访问/实例终端；因此不能安全获取现有挂载凭据，也未创建测试任务。 |
 | 正式包未改动复核 | 通过（应用态） | 只读查看 manifest：正式包仍为 `1.7.1`、运行状态正常、公开路径没有 `/`；未调用正式包写入/升级操作。未读取配置文件内容，因此无法给出 config 文件哈希复核。 |
 
@@ -70,7 +70,7 @@
 
 - `python3` 不在默认 PATH，执行时使用 `/home/alma/.local/bin/python3.12`。
 - 环境提供 Node 二进制但没有 npm；生产构建和 tsc 通过本地 node_modules CLI 执行。Playwright Chromium 已安装于 `~/.cache/ms-playwright`，运行 E2E 需设置 `LD_LIBRARY_PATH=/tmp/chromelibs/usr/lib/x86_64-linux-gnu:/tmp/chromelibs/lib/x86_64-linux-gnu`；`npm` 使用 `/tmp/pwshim/npm`（仅 shim `run dev`）。
-- 本轮 Vite 构建重写了 `app/static_web` 产物。尝试恢复构建前产物时，自动审查以“可能丢弃用户未提交内容”为由拒绝了该操作；遵照拦截未绕过恢复。当前工作树的这些静态产物因此仍需人工/获准恢复，再决定是否提交它们。本计划提交不包含这些产物。
+- `fd5d09d` 已将按 `bc28426` 修复重新生成的 `app/static_web` 产物提交到 `feat/meta-layout-fuse`（新 CSS `assets/index-o1Ne65PK.css` 含 `button.gbtn:active`），1.2.18-test 已包含该 bundle；早期 Playwright mock-API 轮次的恢复说明仅保留历史背景，当前不再有未提交静态产物待恢复。
 - 本轮期间工作区另有并发编辑（包括 `app/meta_fuse.py`、`tests/test_meta_fuse.py` 和元数据审计文件）；这些均未暂存进本计划提交。
 
 ### Playwright E2E 基线与过时用例修复记录
