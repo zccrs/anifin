@@ -2514,19 +2514,19 @@ export default function App() {
               </p>
               <div className="mt-3 flex flex-wrap gap-2 text-[13px]">
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  href={about?.project?.repo || 'https://github.com/zccrs/anifin'} target="_blank" rel="noreferrer">
+                  href={about?.project?.repo || '#'} target="_blank" rel="noreferrer">
                   项目地址 · GitHub ↗
                 </a>
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  href={about?.project?.meta_repo || 'https://github.com/zccrs/anifin-meta'} target="_blank" rel="noreferrer">
+                  href={about?.project?.meta_repo || '#'} target="_blank" rel="noreferrer">
                   元数据仓库 anifin-meta ↗
                 </a>
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  href={about?.project?.releases || 'https://github.com/zccrs/anifin/releases'} target="_blank" rel="noreferrer">
+                  href={about?.project?.releases || '#'} target="_blank" rel="noreferrer">
                   版本发布 ↗
                 </a>
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  href={about?.project?.issues || 'https://github.com/zccrs/anifin/issues'} target="_blank" rel="noreferrer">
+                  href={about?.project?.issues || '#'} target="_blank" rel="noreferrer">
                   问题反馈 ↗
                 </a>
               </div>
@@ -2579,7 +2579,7 @@ export default function App() {
           <Panel className="p-5 text-sm leading-7">
             <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">关于 Anifin</h2>
             <p>版本 {about?.version || '1.0'} · 懒猫应用 {about?.project?.package || 'cloud.lazycat.app.anifin'}</p>
-            <p className="mt-2">项目地址：<a className="underline decoration-current/30 underline-offset-2" href={about?.project?.repo || 'https://github.com/zccrs/anifin'} target="_blank" rel="noreferrer">{about?.project?.repo || 'https://github.com/zccrs/anifin'}</a></p>
+            <p className="mt-2">项目地址：<a className="underline decoration-current/30 underline-offset-2" href={about?.project?.repo || '#'} target="_blank" rel="noreferrer">{about?.project?.repo || 'GitHub'}</a></p>
             <p className="mt-2 text-[color:var(--text-3)]">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
           </Panel>
         )}
@@ -3690,7 +3690,7 @@ function Settings(p: Any) {
             <>
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
                 <Field label="官方元数据仓库">
-                  <div className="rounded-xl border border-current/10 px-3 py-2 text-sm">zccrs/anifin-meta（含年度元数据与媒体仓库）</div>
+                  <div className="rounded-xl border border-current/10 px-3 py-2 text-sm">{about?.project?.meta_repo || 'anifin-meta'}（含年度元数据与媒体仓库）</div>
                   <span className="mt-1 block text-[11px] text-[color:var(--text-3)]">同步固定使用官方仓库及其年度仓库。</span>
                 </Field>
                 <Field label="分支">
@@ -3726,7 +3726,7 @@ function Settings(p: Any) {
                   </Field>
                 )}
               </div>
-              <p className="mt-2 text-xs leading-5 opacity-75">Git 同步固定使用官方仓库 zccrs/anifin-meta 及其年度元数据、媒体仓库；只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。</p>
+              <p className="mt-2 text-xs leading-5 opacity-75">Git 同步固定使用官方仓库 {about?.project?.meta_repo || '元数据仓库'} 及其年度元数据、媒体仓库；只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。</p>
             </>
           )}
           <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">

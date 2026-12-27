@@ -18,7 +18,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 DEFAULT_STAT_SUFFIX = ".anifin-stat"
-DEFAULT_OWNER = "zccrs"
+DEFAULT_OWNER = "anifin"
+DEFAULT_CODE_REPO_NAME = "anifin"
+DEFAULT_META_REPO_NAME = "anifin-meta"
+DEFAULT_MEDIA_REPO_PREFIX = "anifin-media"
+OWNER_ENV = "ANIFIN_GITHUB_OWNER"
+CODE_REPO_ENV = "ANIFIN_GITHUB_REPO"
+META_REPO_ENV = "ANIFIN_META_REPO"
 MIRROR_IDS = ("github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom")
 
 _CACHE = {"key": None, "data": None}
@@ -54,7 +60,7 @@ def normalize_manifest(data):
     if not isinstance(years_raw, dict) or not years_raw:
         return None
 
-    def _entry(raw):
+    def _entry(raw, repo_key=""):
         if not isinstance(raw, dict):
             return None
         out = {}
@@ -62,15 +68,28 @@ def normalize_manifest(data):
             value = raw.get(key)
             out[key] = str(value or "").strip()
         if not (out["media_repo"] or out["meta_repo"]):
-            return None
+            if repo_key:
+                out["meta_repo"] = f"{DEFAULT_META_REPO_NAME}-{repo_key}"
+                out["media_repo"] = f"{DEFAULT_MEDIA_REPO_PREFIX}-{repo_key}"
+            else:
+                return None
+        if not out["media_repo"]:
+            if out["meta_repo"].startswith(DEFAULT_META_REPO_NAME + "-"):
+                suffix_repo = out["meta_repo"][len(DEFAULT_META_REPO_NAME + "-"):]
+                out["media_repo"] = DEFAULT_MEDIA_REPO_PREFIX + "-" + suffix_repo
+            elif repo_key:
+                out["media_repo"] = f"{DEFAULT_MEDIA_REPO_PREFIX}-{repo_key}"
+        if not out["meta_repo"] and out["media_repo"].startswith(DEFAULT_MEDIA_REPO_PREFIX + "-"):
+            suffix_repo = out["media_repo"][len(DEFAULT_MEDIA_REPO_PREFIX + "-"):]
+            out["meta_repo"] = DEFAULT_META_REPO_NAME + "-" + suffix_repo
         return out
 
     years = {}
     for year in sorted(str(y) for y in years_raw):
-        entry = _entry(years_raw.get(year))
+        entry = _entry(years_raw.get(year), str(year))
         if entry:
             years[year] = entry
-    common = _entry(data.get("common"))
+    common = _entry(data.get("common"), "common")
     suffix = data.get("stat_suffix")
     suffix = suffix if isinstance(suffix, str) and suffix.startswith(".") and len(suffix) > 1 else DEFAULT_STAT_SUFFIX
     media_root = data.get("media_path_root") or ""
@@ -80,6 +99,7 @@ def normalize_manifest(data):
         media_root = ""
     return {
         "schema": data.get("schema") or 1,
+        "owner": str(data.get("owner") or data.get("github_owner") or "").strip(),
         "stat_suffix": suffix,
         "meta_layout": str(data.get("meta_layout") or "meta/<year>"),
         "media_path_root": media_root,
@@ -461,8 +481,59 @@ def owner_from_repo(repo, default=""):
     return default
 
 
-def configured_owner(cfg=None, config_path=None, default=DEFAULT_OWNER):
-    """Owner used for raw URLs: configured meta_sync repo, else env/default."""
+def _owner_from_env_value(value):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "/" not in text and "://" not in text and not text.startswith("git@"):
+        return text
+    return owner_from_repo(text, "")
+
+
+def _env_github_owner():
+    for key in (OWNER_ENV, "ANIFIN_META_OWNER"):
+        owner = _owner_from_env_value(os.environ.get(key, ""))
+        if owner:
+            return owner
+    owner_env = os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip()
+    if owner_env:
+        return owner_env
+    for key in (CODE_REPO_ENV, META_REPO_ENV, "GITHUB_REPOSITORY"):
+        owner = owner_from_repo(os.environ.get(key, ""), "")
+        if owner:
+            return owner
+    return ""
+
+
+def github_repo_slug(repo):
+    """Normalize an owner/repo or GitHub URL into a GitHub owner/repo slug."""
+    raw = str(repo or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    m = re.match(
+        r"^(?:https?://|ssh://)?(?:[^@/]+@)?github\.com[:/]+([^/]+)/([^/]+?)(?:\.git)?$",
+        raw, re.I)
+    if m:
+        return f"{m.group(1)}/{m.group(2)}"
+    if "://" in raw or raw.startswith(("git@", "/")):
+        return raw
+    return raw[:-4] if raw.endswith(".git") else raw
+
+
+def github_html_url(repo):
+    slug = github_repo_slug(repo)
+    if not slug:
+        return ""
+    if "://" in slug or slug.startswith(("git@", "/")):
+        return slug
+    return "https://github.com/" + slug
+
+
+def configured_owner(cfg=None, config_path=None, default=None):
+    """Owner used for GitHub URLs/API: env wins, then config, manifest, fallback."""
+    env_owner = _env_github_owner()
+    if env_owner:
+        return env_owner
     if cfg is None:
         path = config_path or os.environ.get("CHASEANIME_CFG", "/data/config.json")
         try:
@@ -474,8 +545,40 @@ def configured_owner(cfg=None, config_path=None, default=DEFAULT_OWNER):
     owner = owner_from_repo(repo)
     if owner:
         return owner
-    env_owner = os.environ.get("ANIFIN_META_OWNER", "").strip()
-    return env_owner or default
+    try:
+        manifest_owner = (load_manifest() or {}).get("owner") or ""
+    except Exception:  # noqa: BLE001
+        manifest_owner = ""
+    manifest_owner = str(manifest_owner).strip()
+    if manifest_owner:
+        return manifest_owner
+    return DEFAULT_OWNER if default is None else default
+
+
+def configured_meta_repo(cfg=None, config_path=None):
+    """Configured metadata repository spec; default name stays anifin-meta."""
+    raw = os.environ.get(META_REPO_ENV, "").strip()
+    owner = configured_owner(cfg=cfg, config_path=config_path)
+    if raw:
+        if "/" in raw or "://" in raw or raw.startswith("git@"):
+            return raw
+        return f"{owner}/{raw}" if owner else raw
+    return f"{owner}/{DEFAULT_META_REPO_NAME}" if owner else DEFAULT_META_REPO_NAME
+
+
+def configured_code_repo(cfg=None, config_path=None):
+    """Configured code repository spec; default name stays anifin."""
+    raw = os.environ.get(CODE_REPO_ENV, "").strip()
+    owner = configured_owner(cfg=cfg, config_path=config_path)
+    if raw:
+        if "/" in raw or "://" in raw or raw.startswith("git@"):
+            return raw
+        return f"{owner}/{raw}" if owner else raw
+    if not os.environ.get(OWNER_ENV, "").strip():
+        github_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+        if "/" in github_repo:
+            return github_repo
+    return f"{owner}/{DEFAULT_CODE_REPO_NAME}" if owner else DEFAULT_CODE_REPO_NAME
 
 
 def configured_network(cfg=None, config_path=None):

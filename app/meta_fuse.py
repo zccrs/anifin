@@ -52,7 +52,7 @@ class ImageFilesystem:
         self.manifest_path = str(manifest_path or "")
         self.state_path = str(state_path or "")
         self.config_path = config_path or os.environ.get("CHASEANIME_CFG", "/data/config.json")
-        self.owner = str(owner or MM.configured_owner(config_path=self.config_path) or MM.DEFAULT_OWNER)
+        self.owner = str(owner or "").strip()
         if not mirror or mirror == "github":
             cfg_mirror, cfg_url = MM.configured_network(config_path=self.config_path)
             mirror = mirror or cfg_mirror
@@ -457,7 +457,10 @@ class ImageFilesystem:
             root = os.path.dirname(os.path.abspath(self.state_path))
             dirs = [os.path.join(root, "repo.git"), os.path.join(root, "base.git")]
         catalog_roots = self._catalog_roots()
-        urls = MM.raw_urls(rel, manifest=manifest, owner=self.owner,
+        owner = self.owner
+        if not owner and not manifest.get("owner"):
+            owner = MM.configured_owner(config_path=self.config_path)
+        urls = MM.raw_urls(rel, manifest=manifest, owner=owner,
                            mirror=self.mirror, mirror_url=self.mirror_url,
                            stat_path=stat_path, state=state, git_dirs=dirs,
                            catalog_roots=catalog_roots)
@@ -567,7 +570,7 @@ def main(argv=None):
     ap.add_argument("--config", default="")
     ap.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
     args = ap.parse_args(argv)
-    owner = args.owner or MM.configured_owner(config_path=args.config or None) or MM.DEFAULT_OWNER
+    owner = args.owner or MM.configured_owner(config_path=args.config or None, default="") or ""
     mirror, mirror_url = args.mirror, args.mirror_url
     if mirror == "github" and not mirror_url:
         cfg_mirror, cfg_url = MM.configured_network(config_path=args.config or None)

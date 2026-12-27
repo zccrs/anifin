@@ -13,6 +13,7 @@ import placeholder
 import quark_offline
 import meta_layout as ML
 import meta_stat as MS
+import meta_manifest as MM
 import video_store
 import follow_ops
 import assistant as AST
@@ -286,7 +287,11 @@ def _about_payload():
             stamp = (0, 0)
     except OSError:
         stamp = (0, 0)
-    key = (bd, stamp)
+    code_repo = MM.configured_code_repo()
+    meta_repo = MM.configured_meta_repo()
+    code_url = MM.github_html_url(code_repo)
+    meta_url = MM.github_html_url(meta_repo)
+    key = (bd, stamp, code_repo, meta_repo)
     if _ABOUT_CACHE["key"] == key and _ABOUT_CACHE["data"]:
         return _ABOUT_CACHE["data"]
     libs = {}
@@ -336,10 +341,10 @@ def _about_payload():
             "package": "cloud.lazycat.app.anifin",
             "description": "运行在懒猫微服上的媒体追番管理工具：内置季度番剧元数据与媒体库浏览，支持 115 离线下载、夸克挂载、本地下载与自动追番入库，并集成内置媒体服务与小龙猫联动。连接小龙猫并登录 GitHub 后，可让小龙猫代为提交问题反馈、数据纠错与代码 PR。",
             "license": "MIT",
-            "repo": "https://github.com/zccrs/anifin",
-            "meta_repo": "https://github.com/zccrs/anifin-meta",
-            "releases": "https://github.com/zccrs/anifin/releases",
-            "issues": "https://github.com/zccrs/anifin/issues",
+            "repo": code_url,
+            "meta_repo": meta_url,
+            "releases": f"{code_url}/releases" if code_url else "",
+            "issues": f"{code_url}/issues" if code_url else "",
         },
         "stats": {
             "works": len(works),
@@ -2558,7 +2563,7 @@ class H(BaseHTTPRequestHandler):
                 mirror_url = str(body.get("mirror_url") or ms.get("mirror_url") or "").strip()
                 try:
                     return self._send(200, meta_git.list_branches(
-                        "zccrs/anifin-meta", branch=branch, primary=mirror, mirror_url=mirror_url))
+                        ms.get("repo") or "", branch=branch, primary=mirror, mirror_url=mirror_url))
                 except meta_git.GitError as exc:
                     return self._send(200, {"ok": False, "error": str(exc)})
             if path == "/api/meta/sync/check":

@@ -40,12 +40,17 @@ class MetaGitTests(unittest.TestCase):
             self.assertEqual(ms["mirror_url"], "https://mirror.example/")
 
     def test_settings_ignore_legacy_repository_and_mirror_options(self):
-        s = meta_git.settings({"meta_sync": {
-            "repo": "https://custom.example/meta.git", "token": "secret",
-            "mirror": "custom", "mirror_url": "https://mirror.example/{url}",
-            "enabled": False, "interval_minutes": 45, "priority": "official",
-        }})
-        self.assertEqual(s["repo"], "zccrs/anifin-meta")
+        env = {key: "" for key in ("ANIFIN_GITHUB_OWNER", "ANIFIN_GITHUB_REPO",
+                                   "ANIFIN_META_REPO", "ANIFIN_META_OWNER",
+                                   "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY")}
+        env["ANIFIN_GITHUB_OWNER"] = "acme"
+        with patch.dict(os.environ, env):
+            s = meta_git.settings({"meta_sync": {
+                "repo": "https://custom.example/meta.git", "token": "secret",
+                "mirror": "custom", "mirror_url": "https://mirror.example/{url}",
+                "enabled": False, "interval_minutes": 45, "priority": "official",
+            }})
+        self.assertEqual(s["repo"], "acme/anifin-meta")
         self.assertNotIn("token", s)
         self.assertEqual(s["mirror"], "custom")
         self.assertEqual(s["mirror_url"], "https://mirror.example/{url}")
@@ -59,6 +64,27 @@ class MetaGitTests(unittest.TestCase):
         self.assertEqual(status["mirror_url"], "https://mirror.example/")
         self.assertEqual([x["id"] for x in status["mirrors"]],
                          ["github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom"])
+
+    def test_settings_repo_env_owner_and_custom_meta_repo(self):
+        clean = {key: "" for key in ("ANIFIN_GITHUB_OWNER", "ANIFIN_GITHUB_REPO",
+                                     "ANIFIN_META_REPO", "ANIFIN_META_OWNER",
+                                     "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY")}
+        with patch.dict(os.environ, clean | {"ANIFIN_GITHUB_OWNER": "acme"}):
+            self.assertEqual(meta_git.settings({})["repo"], "acme/anifin-meta")
+            self.assertEqual(
+                meta_git._year_repo_spec(meta_git.settings({})["repo"], "anifin-meta-2024"),
+                "acme/anifin-meta-2024")
+            self.assertEqual(
+                meta_git._year_repo_spec(meta_git.settings({})["repo"], "anifin-meta-common"),
+                "acme/anifin-meta-common")
+        with patch.dict(os.environ, clean | {"ANIFIN_META_REPO": "team/custom-meta"}):
+            self.assertEqual(meta_git.settings({})["repo"], "team/custom-meta")
+        with patch.dict(os.environ, clean | {"ANIFIN_META_REPO": "renamed-meta",
+                                             "ANIFIN_GITHUB_OWNER": "team"}):
+            self.assertEqual(meta_git.settings({})["repo"], "team/renamed-meta")
+            self.assertEqual(
+                meta_git._year_repo_spec(meta_git.settings({})["repo"], "anifin-meta-2024"),
+                "team/anifin-meta-2024")
 
     def test_large_delta_uses_filtered_pack(self):
         with tempfile.TemporaryDirectory() as td:

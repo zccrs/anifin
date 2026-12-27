@@ -13,6 +13,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 import meta_manifest as MM
 
+OWNER_ENV_KEYS = (
+    "ANIFIN_GITHUB_OWNER", "ANIFIN_GITHUB_REPO", "ANIFIN_META_REPO",
+    "ANIFIN_META_OWNER", "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY",
+    "ANIFIN_MANIFEST_PATH",
+)
+
+
+def clean_owner_env(**extra):
+    return {key: "" for key in OWNER_ENV_KEYS} | extra
+
 
 MANIFEST = {
     "schema": 1,
@@ -92,7 +102,7 @@ class MetaManifestTest(unittest.TestCase):
         cfg = self.root / "config.json"
         cfg.write_text(json.dumps({"meta_sync": {"repo": "fork/anifin-meta",
                                                 "mirror": "ghproxy"}}), encoding="utf-8")
-        with patch.dict(os.environ, {"CHASEANIME_CFG": str(cfg)}):
+        with patch.dict(os.environ, clean_owner_env(CHASEANIME_CFG=str(cfg))):
             self.assertEqual(MM.configured_owner(), "fork")
             mirror, mirror_url = MM.configured_network()
         self.assertEqual((mirror, mirror_url), ("ghproxy", ""))
@@ -106,6 +116,65 @@ class MetaManifestTest(unittest.TestCase):
                              mirror="custom", mirror_url="https://mirror.test/{url}")
         self.assertEqual(custom[0], "https://mirror.test/" + raw)
         self.assertEqual(MM.raw_urls(rel, manifest=manifest, owner="zccrs", mirror="custom"), [raw])
+
+    def test_owner_and_repo_env_overrides(self):
+        self.assertNotEqual(MM.DEFAULT_OWNER, "zccrs")
+        manifest = MM.load_manifest(str(self.root), refresh=True)
+        rel = "动漫/2024年-夏季番/作品 (2024)/poster.webp"
+        with patch.dict(os.environ, clean_owner_env(
+                ANIFIN_GITHUB_OWNER="acme",
+                ANIFIN_GITHUB_REPO="acme/anifin-fork",
+                ANIFIN_META_REPO="acme/custom-meta")):
+            self.assertEqual(MM.configured_owner(), "acme")
+            self.assertEqual(MM.configured_code_repo(), "acme/anifin-fork")
+            self.assertEqual(MM.configured_meta_repo(), "acme/custom-meta")
+            self.assertEqual(
+                MM.raw_url(rel, manifest=manifest),
+                "https://raw.githubusercontent.com/acme/anifin-media-2024/img2024commit/"
+                + quote(rel, safe="/"))
+        with patch.dict(os.environ, clean_owner_env(ANIFIN_GITHUB_OWNER="acme")):
+            self.assertEqual(MM.configured_meta_repo(), "acme/anifin-meta")
+            self.assertEqual(MM.configured_code_repo(), "acme/anifin")
+        with patch.dict(os.environ, clean_owner_env(ANIFIN_META_REPO="fork/custom-meta")):
+            self.assertEqual(MM.configured_owner(), "fork")
+            self.assertEqual(MM.configured_meta_repo(), "fork/custom-meta")
+        with patch.dict(os.environ, clean_owner_env(ANIFIN_GITHUB_REPO="org/AnifinFork")):
+            self.assertEqual(MM.configured_owner(), "org")
+            self.assertEqual(MM.configured_code_repo(), "org/AnifinFork")
+            self.assertEqual(
+                MM.github_html_url(MM.configured_code_repo()),
+                "https://github.com/org/AnifinFork")
+        with patch.dict(os.environ, clean_owner_env(GITHUB_REPOSITORY_OWNER="ghorg",
+                                                    GITHUB_REPOSITORY="ghorg/repo")):
+            self.assertEqual(MM.configured_owner(), "ghorg")
+            self.assertEqual(MM.configured_meta_repo(), "ghorg/anifin-meta")
+        with patch.dict(os.environ, clean_owner_env()):
+            self.assertEqual(MM.configured_owner(), MM.DEFAULT_OWNER)
+            self.assertEqual(MM.configured_meta_repo(), MM.DEFAULT_OWNER + "/anifin-meta")
+            self.assertEqual(MM.configured_code_repo(), MM.DEFAULT_OWNER + "/anifin")
+
+    def test_manifest_owner_and_derived_year_repos(self):
+        owned = json.loads(json.dumps(MANIFEST))
+        owned["owner"] = "manifestorg"
+        owned["years"]["2024"].pop("media_repo")
+        owned["years"]["2026"] = {"meta_commit": "m2026commit", "media_commit": "img2026commit"}
+        owned["common"].pop("meta_repo")
+        (self.root / "manifest.json").write_text(
+            json.dumps(owned, ensure_ascii=False), encoding="utf-8")
+        data = MM.load_manifest(str(self.root), refresh=True)
+        self.assertEqual(data["owner"], "manifestorg")
+        self.assertEqual(data["years"]["2024"]["media_repo"], "anifin-media-2024")
+        self.assertEqual(data["years"]["2026"]["meta_repo"], "anifin-meta-2026")
+        self.assertEqual(data["years"]["2026"]["media_repo"], "anifin-media-2026")
+        self.assertEqual(data["common"]["meta_repo"], "anifin-meta-common")
+        rel = "动漫/2024年-夏季番/作品 (2024)/poster.webp"
+        with patch.dict(os.environ, clean_owner_env(
+                ANIFIN_MANIFEST_PATH=str(self.root / "manifest.json"))):
+            self.assertEqual(MM.configured_owner(), "manifestorg")
+            self.assertEqual(
+                MM.raw_url(rel, manifest=data),
+                "https://raw.githubusercontent.com/manifestorg/anifin-media-2024/img2024commit/"
+                + quote(rel, safe="/"))
 
     def test_catalog_path_year_longest_prefix_overrides_directory_year(self):
         rel = "动漫/2024年-秋季番/乱马1／2 (2026)/Season 03/poster.webp"

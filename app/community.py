@@ -16,8 +16,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 import meta_layout as ML
 import meta_stat as MS
+import meta_manifest as MM
 
-REPO = "zccrs/anifin-meta"
 DEFAULT_CLIENT_ID = "Ov23ligiHWoSmFLOEnuh"
 LOCK = threading.RLock()
 FLOWS = {}
@@ -25,6 +25,17 @@ DRAFTS = {}
 MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 5 * 1024 * 1024
 CATEGORIES = ("动漫", "电视剧", "电影")
+
+
+def _repo():
+    """Metadata repository slug for GitHub API calls (owner from environment)."""
+    return MM.github_repo_slug(MM.configured_meta_repo())
+
+
+def __getattr__(name):
+    if name == "REPO":
+        return _repo()
+    raise AttributeError(name)
 
 
 class TemporaryGitHubError(ValueError):
@@ -212,7 +223,8 @@ def disconnect(uid):
 def star_project(uid):
     """Star Anifin only after the signed-in user explicitly requests it."""
     account = _account(uid)
-    api("/user/starred/zccrs/anifin", account["token"], method="PUT")
+    code_repo = MM.github_repo_slug(MM.configured_code_repo())
+    api("/user/starred/" + code_repo, account["token"], method="PUT")
     dismiss_star_prompt(uid)
     return {"ok": True}
 
@@ -328,7 +340,7 @@ def list_work_files(uid, path, wid=None, meta_dir=None):
             pass
     def remote_dir(p):
         try:
-            result = api("/repos/" + REPO + "/contents/" + _quoted(p) + "?ref=" + head, token)
+            result = api("/repos/" + _repo() + "/contents/" + _quoted(p) + "?ref=" + head, token)
         except ValueError as e:
             if "HTTP 404" in str(e):
                 return []
@@ -365,9 +377,9 @@ def list_work_files(uid, path, wid=None, meta_dir=None):
 
 
 def _head(token):
-    repo = api("/repos/" + REPO, token)
+    repo = api("/repos/" + _repo(), token)
     branch = repo["default_branch"]
-    ref = api("/repos/" + REPO + "/git/ref/heads/" + _quoted(branch), token)
+    ref = api("/repos/" + _repo() + "/git/ref/heads/" + _quoted(branch), token)
     return branch, ref["object"]["sha"]
 
 
@@ -376,7 +388,7 @@ def read_file(uid, path, hashed=False):
     path = valid_path(path)
     branch, head = _head(a["token"])
     try:
-        obj = api("/repos/" + REPO + "/contents/" + _quoted(path) + "?ref=" + head, a["token"])
+        obj = api("/repos/" + _repo() + "/contents/" + _quoted(path) + "?ref=" + head, a["token"])
     except ValueError as e:
         if "HTTP 404" in str(e):
             return {"ok": True, "path": path, "sha": None, "content": "", "head": head}
@@ -385,7 +397,7 @@ def read_file(uid, path, hashed=False):
         raise ValueError("文件类型或大小不支持")
     try:
         if obj.get("encoding") != "base64":
-            obj = api("/repos/" + REPO + "/git/blobs/" + obj["sha"], a["token"])
+            obj = api("/repos/" + _repo() + "/git/blobs/" + obj["sha"], a["token"])
         raw = base64.b64decode(obj["content"])
         image = path.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
         content = base64.b64encode(raw).decode() if image else raw.decode("utf-8")
@@ -552,7 +564,7 @@ def draft_pr(uid, title, description, files, hashed=False, report=None, as_draft
     diffs = []
     for f in files:
         try:
-            obj = api("/repos/" + REPO + "/contents/" + _quoted(f["path"]) + "?ref=" + head, a["token"])
+            obj = api("/repos/" + _repo() + "/contents/" + _quoted(f["path"]) + "?ref=" + head, a["token"])
             current = obj.get("sha")
         except ValueError as e:
             if "HTTP 404" not in str(e):
@@ -563,7 +575,7 @@ def draft_pr(uid, title, description, files, hashed=False, report=None, as_draft
         if f["encoding"] == "utf-8":
             old = ""
             if current:
-                blob = api("/repos/" + REPO + "/git/blobs/" + current, a["token"])
+                blob = api("/repos/" + _repo() + "/git/blobs/" + current, a["token"])
                 old = base64.b64decode(blob["content"]).decode("utf-8")
             diff = "".join(difflib.unified_diff(old.splitlines(keepends=True),
                                                 f["raw"].decode().splitlines(keepends=True),
@@ -783,13 +795,13 @@ def auto_draft_pr(uid, wid, meta_dir=None):
     for arc, raw in local_files:
         remote_sha, remote_raw = None, b""
         try:
-            obj = api("/repos/" + REPO + "/contents/" + _quoted(arc) + "?ref=" + head, token)
+            obj = api("/repos/" + _repo() + "/contents/" + _quoted(arc) + "?ref=" + head, token)
             if obj.get("type") == "file":
                 remote_sha = obj.get("sha")
                 if obj.get("encoding") == "base64" and obj.get("content"):
                     remote_raw = base64.b64decode(obj.get("content") or "")
                 elif remote_sha:
-                    blob = api("/repos/" + REPO + "/git/blobs/" + remote_sha, token)
+                    blob = api("/repos/" + _repo() + "/git/blobs/" + remote_sha, token)
                     remote_raw = base64.b64decode(blob.get("content") or "") if blob.get("encoding") == "base64" else b""
         except ValueError as e:
             if "HTTP 404" not in str(e):
@@ -814,13 +826,14 @@ def auto_draft_pr(uid, wid, meta_dir=None):
 
 
 def _ensure_fork(login, token):
-    fork = login + "/anifin-meta"
+    repo = _repo()
+    fork = login + "/" + repo.rsplit("/", 1)[-1]
     try:
         fr = api("/repos/" + fork, token)
     except ValueError as e:
         if "HTTP 404" not in str(e):
             raise
-        api("/repos/" + REPO + "/forks", token, "POST", {})
+        api("/repos/" + _repo() + "/forks", token, "POST", {})
         for _ in range(12):
             time.sleep(2)
             try:
@@ -831,7 +844,7 @@ def _ensure_fork(login, token):
                     raise
         else:
             raise ValueError("派生仓库正在创建，请稍后重试")
-    if fork.lower() != REPO.lower() and (fr.get("parent") or {}).get("full_name", "").lower() != REPO.lower():
+    if fork.lower() != _repo().lower() and (fr.get("parent") or {}).get("full_name", "").lower() != _repo().lower():
         raise ValueError("同名仓库不是目标仓库的派生仓库")
     return fork
 
@@ -841,7 +854,7 @@ def _upload_evidence(report, login, token):
         return {}
     fork = _ensure_fork(login, token)
     _, head = _head(token)
-    base = api("/repos/" + REPO + "/git/commits/" + head, token)["tree"]["sha"]
+    base = api("/repos/" + _repo() + "/git/commits/" + head, token)["tree"]["sha"]
     ref = "anifin-evidence/" + secrets.token_hex(12)
     entries, paths = [], {}
     for i, f in enumerate(report["evidence"]):
@@ -896,7 +909,7 @@ def submit(uid, did, confirm=False, hashed=False):
             if shots:
                 body = body + "\n\n## 当前本地文件截图\n" + "\n\n".join(shots)
         if d["kind"] == "issue":
-            result = api("/repos/" + REPO + "/issues", token, "POST",
+            result = api("/repos/" + _repo() + "/issues", token, "POST",
                          {"title": d["title"], "body": body})
         else:
             branch, head = _head(token)
@@ -904,7 +917,7 @@ def submit(uid, did, confirm=False, hashed=False):
                 raise ValueError("上游已有更新，请重新生成草稿")
             login = a["login"]
             fork = _ensure_fork(login, token)
-            tree_base = api("/repos/" + REPO + "/git/commits/" + head, token)["tree"]["sha"]
+            tree_base = api("/repos/" + _repo() + "/git/commits/" + head, token)["tree"]["sha"]
             entries = []
             for f in d["files"]:
                 blob = api("/repos/" + fork + "/git/blobs", token, "POST",
@@ -915,7 +928,7 @@ def submit(uid, did, confirm=False, hashed=False):
                          {"message": d["title"], "tree": tree["sha"], "parents": [head]})
             ref = "anifin/" + secrets.token_hex(8)
             api("/repos/" + fork + "/git/refs", token, "POST", {"ref": "refs/heads/" + ref, "sha": commit["sha"]})
-            result = api("/repos/" + REPO + "/pulls", token, "POST",
+            result = api("/repos/" + _repo() + "/pulls", token, "POST",
                          {"title": d["title"], "body": body, "head": login + ":" + ref, "base": branch,
                           "draft": d.get("as_draft", False)})
         with LOCK:

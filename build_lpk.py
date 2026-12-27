@@ -29,8 +29,68 @@ LPK_NAME = f"{PACKAGE}-v{VERSION}.lpk"
 CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
 # 可选：--remote / ANIFIN_IMAGE 使用远程代码镜像（调试用）。
-REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "registry.lazycat.cloud/zccrs/zccrs/anifin:c61f4b3ea063ee33")
-META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "ghcr.io/zccrs/anifin:meta-20261225")
+LEGACY_REMOTE_IMAGE = "registry.lazycat.cloud/zccrs/zccrs/anifin:c61f4b3ea063ee33"
+LEGACY_META_IMAGE = "ghcr.io/zccrs/anifin:meta-20261225"
+
+
+def _owner_from_spec(value):
+    text = str(value or "").strip().strip("/")
+    if not text:
+        return ""
+    if text.startswith("git@"):
+        rest = text.split(":", 1)[-1]
+        return rest.split("/", 1)[0] if "/" in rest else ""
+    if "://" in text:
+        rest = text.split("://", 1)[1].split("@", 1)[-1]
+        parts = rest.split("/")
+        return parts[1] if len(parts) > 1 else ""
+    return text.split("/", 1)[0] if "/" in text else ""
+
+
+def _owner_from_image(ref):
+    text = str(ref or "").strip()
+    if not text:
+        return ""
+    text = text.split("@", 1)[0]
+    last = text.rsplit("/", 1)[-1]
+    if ":" in last:
+        text = text[:len(text) - len(last)] + last.split(":", 1)[0]
+    parts = text.split("/")
+    return parts[1] if len(parts) > 2 else ""
+
+
+def resolve_github_owner():
+    explicit = os.environ.get("ANIFIN_GITHUB_OWNER", "").strip()
+    if explicit:
+        return explicit
+    owner = os.environ.get("GITHUB_REPOSITORY_OWNER", "").strip()
+    if owner:
+        return owner
+    for key in ("ANIFIN_GITHUB_REPO", "ANIFIN_META_REPO", "GITHUB_REPOSITORY"):
+        owner = _owner_from_spec(os.environ.get(key, ""))
+        if owner:
+            return owner
+    return ""
+
+
+GITHUB_OWNER = resolve_github_owner()
+REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "").strip() or (
+    f"registry.lazycat.cloud/{GITHUB_OWNER}/{GITHUB_OWNER}/anifin:c61f4b3ea063ee33"
+    if GITHUB_OWNER else LEGACY_REMOTE_IMAGE)
+META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "").strip() or (
+    f"ghcr.io/{GITHUB_OWNER}/anifin:meta-20261225"
+    if GITHUB_OWNER else LEGACY_META_IMAGE)
+RUNTIME_OWNER = GITHUB_OWNER or _owner_from_image(META_IMAGE) or _owner_from_image(REMOTE_IMAGE) or "anifin"
+RUNTIME_CODE_REPO = os.environ.get("ANIFIN_GITHUB_REPO", "").strip()
+if RUNTIME_CODE_REPO and "/" not in RUNTIME_CODE_REPO and "://" not in RUNTIME_CODE_REPO:
+    RUNTIME_CODE_REPO = f"{RUNTIME_OWNER}/{RUNTIME_CODE_REPO}"
+if not RUNTIME_CODE_REPO:
+    RUNTIME_CODE_REPO = os.environ.get("GITHUB_REPOSITORY", "").strip() or f"{RUNTIME_OWNER}/anifin"
+RUNTIME_META_REPO = os.environ.get("ANIFIN_META_REPO", "").strip()
+if RUNTIME_META_REPO and "/" not in RUNTIME_META_REPO and "://" not in RUNTIME_META_REPO:
+    RUNTIME_META_REPO = f"{RUNTIME_OWNER}/{RUNTIME_META_REPO}"
+if not RUNTIME_META_REPO:
+    RUNTIME_META_REPO = f"{RUNTIME_OWNER}/anifin-meta"
 
 JELLYFIN_IMAGE = "registry.lazycat.cloud/zccrs/jellyfin/jellyfin:9893f6f7957cddc2"
 JF_KEY = hashlib.sha256(JELLYFIN_IMAGE.encode()).hexdigest()
@@ -294,6 +354,9 @@ services:
       - ANIFIN_VERSION=__VERSION__
       - ANIFIN_JF_KEY=__JF_KEY__
       - ANIFIN_CODE_KEY=__CODE_KEY__
+      - ANIFIN_GITHUB_OWNER=__GITHUB_OWNER__
+      - ANIFIN_GITHUB_REPO=__GITHUB_REPO__
+      - ANIFIN_META_REPO=__META_REPO__
     binds:
       - __JF_CONFIG_BIND__:/config
       - __JF_CACHE_BIND__:/cache
@@ -318,13 +381,17 @@ def step_write_manifest(temp_dir, result):
             .replace("__META_KEY__", hashlib.sha256(META_IMAGE.encode()).hexdigest())
             .replace("__JF_KEY__", JF_KEY)
             .replace("__JF_IMAGE__", JELLYFIN_IMAGE)
+            .replace("__GITHUB_OWNER__", RUNTIME_OWNER)
+            .replace("__GITHUB_REPO__", RUNTIME_CODE_REPO)
+            .replace("__META_REPO__", RUNTIME_META_REPO)
             .replace("__PKG__", PACKAGE)
             .replace("__SUBDOMAIN__", SUBDOMAIN)
             .replace("__DATA_BIND__", DATA_BIND)
             .replace("__JF_CONFIG_BIND__", JF_CONFIG_BIND)
             .replace("__JF_CACHE_BIND__", JF_CACHE_BIND))
     for _ph in ("__META_IMAGE__", "__VERSION__", "__SUBDOMAIN__", "__DATA_BIND__",
-                "__JF_CONFIG_BIND__", "__JF_CACHE_BIND__"):
+                "__JF_CONFIG_BIND__", "__JF_CACHE_BIND__", "__GITHUB_OWNER__",
+                "__GITHUB_REPO__", "__META_REPO__"):
         if _ph in text:
             raise RuntimeError("manifest template not fully replaced: " + _ph)
     (temp_dir / "manifest.yml").write_text(text)
@@ -418,12 +485,16 @@ def step_write_manifest_remote(temp_dir):
                 .replace("__META_KEY__", hashlib.sha256(META_IMAGE.encode()).hexdigest())
                 .replace("__JF_KEY__", JF_KEY)
                 .replace("__JF_IMAGE__", JELLYFIN_IMAGE)
+                .replace("__GITHUB_OWNER__", RUNTIME_OWNER)
+                .replace("__GITHUB_REPO__", RUNTIME_CODE_REPO)
+                .replace("__META_REPO__", RUNTIME_META_REPO)
                 .replace("__SUBDOMAIN__", SUBDOMAIN)
                 .replace("__DATA_BIND__", DATA_BIND)
                 .replace("__JF_CONFIG_BIND__", JF_CONFIG_BIND)
                 .replace("__JF_CACHE_BIND__", JF_CACHE_BIND))
     for _ph in ("__IMG__", "__REMOTE_IMAGE__", "__META_IMAGE__", "__VERSION__",
-                "__SUBDOMAIN__", "__DATA_BIND__", "__JF_CONFIG_BIND__", "__JF_CACHE_BIND__"):
+                "__SUBDOMAIN__", "__DATA_BIND__", "__JF_CONFIG_BIND__", "__JF_CACHE_BIND__",
+                "__GITHUB_OWNER__", "__GITHUB_REPO__", "__META_REPO__"):
         if _ph in text:
             raise RuntimeError("remote manifest template not fully replaced: " + _ph)
     (temp_dir / "manifest.yml").write_text(text)

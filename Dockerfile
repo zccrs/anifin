@@ -1,11 +1,18 @@
-ARG META_IMAGE=ghcr.io/zccrs/anifin:meta-20261225
+ARG META_IMAGE=ghcr.io/anifin/anifin:meta-20261225
 
 FROM python:3.12-slim AS base
+
+ARG GITHUB_REPOSITORY_OWNER=anifin
+ARG GITHUB_REPOSITORY=anifin/anifin
+ARG GITHUB_META_REPO=anifin-meta
 
 ENV PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai \
     CHASEANIME_PORT=8787 \
     CHASEANIME_CFG=/data/config.json \
+    ANIFIN_GITHUB_OWNER=${GITHUB_REPOSITORY_OWNER} \
+    ANIFIN_GITHUB_REPO=${GITHUB_REPOSITORY} \
+    ANIFIN_META_REPO=${GITHUB_META_REPO} \
     ANIFIN_META_LOCAL_ROOT=/data/meta-local \
     ANIFIN_OFFICIAL_META_ROOT=/data/meta-official/current
 

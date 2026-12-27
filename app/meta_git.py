@@ -33,7 +33,7 @@ import meta_manifest as MM
 DEFAULT_SETTINGS = {
     "mode": "git",                   # git=默认从配置仓库增量拉取；local=本机自检自刷新
     "enabled": True,
-    "repo": "zccrs/anifin-meta",     # 固定官方仓库；配置中的旧值会忽略
+    "repo": "anifin-meta",           # 仓库名默认不变；owner 由环境/配置决定
     "branch": "master",
     "interval_minutes": 360,
     "priority": "local",
@@ -78,7 +78,7 @@ def settings(cfg):
         if key in raw and raw[key] is not None:
             out[key] = raw[key]
     out["mode"] = "local" if str(out.get("mode") or "").lower() == "local" else "git"
-    out["repo"] = DEFAULT_SETTINGS["repo"]
+    out["repo"] = MM.configured_meta_repo()
     out["branch"] = str(out.get("branch") or DEFAULT_SETTINGS["branch"]).strip()
     try:
         out["interval_minutes"] = max(1, int(out.get("interval_minutes") or DEFAULT_SETTINGS["interval_minutes"]))

@@ -16,8 +16,13 @@ import mcp
 class CommunityTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.env = patch.dict(os.environ, {"ANIFIN_GITHUB_STORE": self.tmp.name + "/accounts.json",
-                                          "ANIFIN_GITHUB_CLIENT_ID": "testclient123"})
+        self.env = patch.dict(os.environ, {
+            "ANIFIN_GITHUB_STORE": self.tmp.name + "/accounts.json",
+            "ANIFIN_GITHUB_CLIENT_ID": "testclient123",
+            "ANIFIN_GITHUB_OWNER": "acme",
+            "ANIFIN_GITHUB_REPO": "acme/anifin",
+            "ANIFIN_META_REPO": "acme/anifin-meta",
+        })
         self.env.start()
         G.FLOWS.clear()
         G.DRAFTS.clear()
@@ -123,7 +128,7 @@ class CommunityTest(unittest.TestCase):
                 G.star_project("unknown")
             api.assert_not_called()
             self.assertTrue(G.star_project("alice")["ok"])
-            api.assert_called_once_with("/user/starred/zccrs/anifin", "secret-alice", method="PUT")
+            api.assert_called_once_with("/user/starred/acme/anifin", "secret-alice", method="PUT")
         self.assertFalse(G.status("alice")["star_prompt"])
         self.assertTrue(G.status("bob")["star_prompt"])
         G.dismiss_star_prompt("bob")
@@ -149,7 +154,7 @@ class CommunityTest(unittest.TestCase):
                 G.submit("bob", d["draft_id"], True)
             api.assert_not_called()
             self.assertEqual(G.submit("alice", d["draft_id"], True)["number"], 1)
-            self.assertEqual(api.call_args.args[0], "/repos/zccrs/anifin-meta/issues")
+            self.assertEqual(api.call_args.args[0], "/repos/acme/anifin-meta/issues")
             with self.assertRaises(ValueError):
                 G.submit("alice", d["draft_id"], True)
 
@@ -160,7 +165,7 @@ class CommunityTest(unittest.TestCase):
         calls = []
         def api(url, token=None, method="GET", data=None):
             calls.append((url, method, data))
-            if url == "/repos/zccrs/anifin-meta":
+            if url == "/repos/acme/anifin-meta":
                 return {"default_branch": "master"}
             if "/git/ref/heads/" in url:
                 return {"object": {"sha": head}}
@@ -170,7 +175,7 @@ class CommunityTest(unittest.TestCase):
             if "/git/blobs/" in url:
                 return {"content": base64.b64encode(b"<tvshow/>").decode()}
             if url == "/repos/alice/anifin-meta":
-                return {"parent": {"full_name": G.REPO}}
+                return {"parent": {"full_name": G._repo()}}
             if "/git/commits/" in url:
                 return {"tree": {"sha": "c" * 40}}
             if url.endswith("/git/blobs"):
@@ -191,7 +196,7 @@ class CommunityTest(unittest.TestCase):
             result = G.submit("alice", d["draft_id"], True)
             self.assertEqual(result["number"], 2)
             self.assertTrue(any(url.endswith("/pulls") for url, _, _ in calls))
-            self.assertFalse(any(url.endswith("/git/refs") and "zccrs" in url for url, _, _ in calls))
+            self.assertFalse(any(url.endswith("/git/refs") and "/repos/acme/" in url for url, _, _ in calls))
 
     def test_stale_file_rejected(self):
         with patch.object(G, "_head", return_value=("master", "b" * 40)), patch.object(G, "api", return_value={"sha": "a" * 40}):

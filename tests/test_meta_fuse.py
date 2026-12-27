@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -225,6 +226,23 @@ class MetaFuseTest(unittest.TestCase):
         fh3 = fs2.open("/" + REL, os.O_RDONLY)
         self.assertEqual(fs2.read("/" + REL, len(IMAGE), 0, fh3), IMAGE)
         fs2.release("/" + REL, fh3)
+
+    def test_default_owner_uses_environment(self):
+        with patch.dict(os.environ, {
+            "ANIFIN_GITHUB_OWNER": "acme",
+            "ANIFIN_GITHUB_REPO": "acme/anifin",
+            "ANIFIN_META_REPO": "acme/anifin-meta",
+        }):
+            fs = meta_fuse.ImageFilesystem(
+                self.root, manifest_path=str(self.root / "manifest.json"),
+                cache_dir=str(self.cache), fetch=self.fetch)
+            fh = fs.open("/" + REL, os.O_RDONLY)
+            self.assertEqual(fs.read("/" + REL, len(IMAGE), 0, fh), IMAGE)
+            fs.release("/" + REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/acme/anifin-media-2024/media2024/"
+             + quote(REL, safe="/")])
 
     def test_common_cast_uses_common_media_repo(self):
         fh = self.fs.open("/" + CAST_REL, os.O_RDONLY)
