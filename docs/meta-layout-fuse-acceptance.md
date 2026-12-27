@@ -63,6 +63,7 @@
 | 测试包 manifest/包 ID 断言 | 通过 | `tests.test_build_lpk` 中测试根路径开关和 owner 解析通过。已构建并安装 `cloud.lazycat.app.anifin-fusetest` `1.2.18-test`（基于 `fd5d09d`，元数据镜像来自 `anifin-meta` `572a50d`）：LPK `package.yml` 为 `package: cloud.lazycat.app.anifin-fusetest` / `version: 1.2.18-test`，`manifest.yml` 含 `subdomain: anifin-fusetest`、公开根路径 `/`、独立 bind 路径 `/lzcapp/var/anifin-fusetest`、`/lzcapp/var/jellyfin-config-fusetest`、`/lzcapp/var/jellyfin-cache-fusetest`；`/api/about` HTTP 200 返回 `version: 1.2.18-test`。正式应用 `cloud.lazycat.app.anifin` 未部署或修改。 |
 | fusetest FUSE/容器实机 | 通过（1.2.18-test） | 通过 LightOS `lzc-docker` 安装并核对：fusetest 5 个容器均正常 Up，`cloudlazycatappanifin-fusetest-app-1` 为 healthy，`anifin-1` 运行新代码镜像（`a886bab179a8`），`jellyfin-1` / `jellyfin-runtime-1` / `nginx-1` 正常；`/api/about` HTTP 200 返回 `1.2.18-test`；`/api/builtin/stats` 返回 `in_image=true`、`work_files=70506`、`catalog_size=3712377`、`builtin_total=1951`，元数据镜像含 2022–2026 新 commit 与 2025 中文前缀文件名。正式包容器仍为 5 小时前启动，未被重启或替换。 |
 | fusetest 页面浏览器 | 通过（Chromium 抽查） | 本地 Chromium（Playwright headless）访问 `https://anifin-fusetest.zccrs.heiyu.space`（`/api/about`=1.2.18-test）：首页 `/` 与 `/api/about` 均 HTTP 200；搜索栏输入「一杆青空」后真实鼠标点击「取消搜索」，搜索框与结果面板关闭、顶部导航恢复；点击结果进入详情页，标题、评分 5.9、12 集、简介、演员配音及 E01–E12 分集与播出日期均正常渲染；控制台 `console error=0`、`pageerror=0`（仅页面关闭时 `/api/events` SSE `ERR_ABORTED`，非控制台报错）。页面加载新 bundle `assets/index-o1Ne65PK.css`，其中含 `button.gbtn:active` 修复。 |
+| 点播来源异步逻辑（验收G） | 阻塞（真实环境未写回 sidecar） | 单测通过：`python -B -m unittest tests.test_download_manager_flow tests.test_download_manager -v` 58 项 OK，含 `test_refresh_is_detached_persists_and_retries_with_fresh_sidecar`。fusetest `1.2.18-test` 只读观察（未改配置/凭据、未触发写请求，使用并发验收J留下的现有触发记录）：01:26:11 先用既有 sidecar 排队 `【我推的孩子】 第二季 S02E01`，01:26:14 后台来源搜索返回 21/41/21 条，01:26:30 任务完成，无重复任务；但刷新未生成新的 `S02E01.sources.json`（meta-view/upper 仅有 00:25:58 的旧 sidecar）。详见下节「验收 G」。 |
 | 真实 115/夸克 E2E | 阻塞 | 未从正式包 `config.json` 读取或复制凭据。当前可用工具只有应用 manifest/运行状态与浏览器访问，没有正式包数据卷只读文件访问/实例终端；因此不能安全获取现有挂载凭据，也未创建测试任务。 |
 | 正式包未改动复核 | 通过（应用态） | 只读查看 manifest：正式包仍为 `1.7.1`、运行状态正常、公开路径没有 `/`；未调用正式包写入/升级操作。未读取配置文件内容，因此无法给出 config 文件哈希复核。 |
 
@@ -83,3 +84,33 @@
 - `failed download retry button only appears on the downloads page`（桌面/移动）：先点击「测试作品 第一季」分组展开下载历史，并在「失败任务」行定位「重试」按钮（避免误点同组另一条历史失败项）。
 - `detail shows cast, source candidates and episode rating`（桌面/移动）：改用 `aria-label="查看第1集视频信息"` 的缩略图按钮定位评分角标；纠错按钮位置类断言更新为 `bottom-2`；来源候选已移至「视频来源」折叠面板，改为展开该面板并给 mock 来源补充 `group: '测试片源'` 后断言。
 - `skip guide and inspect navigation, search, theme and notifications`（仅桌面）：点击「切换主题」后等待 `data-sweep` 动画层结束；「取消搜索」恢复真实鼠标点击（同时修复 `web/src/styles.css` 的 `.gbtn:active` 容器缩放问题，见上）。
+
+### 验收 G：点播来源异步逻辑（fusetest 1.2.18-test 只读观察）
+
+**单测**：`/home/alma/.local/bin/python3.12 -B -m unittest tests.test_download_manager_flow tests.test_download_manager -v` → `Ran 58 tests ... OK`；含 `tests.test_download_manager_flow.DetachedSourceRefreshTest.test_refresh_is_detached_persists_and_retries_with_fresh_sidecar`（ok）。
+
+**触发入口（代码核对）**：
+- `POST /api/work/download_episode`（`app/main.py`）→ `enqueue_trial_episode(..., trial=False)` → `app/download_manager.py::_refresh_sources_detached(..., fallback=True)`。
+- 播放占位流 `/v/placeholder/<wid>/SxxEyy`（`app/placeholder.py::on_placeholder_playback`）→ `enqueue_trial_episode(..., trial=True)`，同样触发后台刷新。
+- 本轮遵守只读边界，未发送写请求、未改 fusetest 配置/凭据、未装包/重启；使用并发验收J在 fusetest 上留下的现有日志与任务记录观察。
+
+**只读观察证据**：
+- 容器：`lzc-docker ps | grep -i anifin` 显示 fusetest 容器已运行约 52 分钟（`cloudlazycatappanifin-fusetest-anifin-1` 镜像 `a886bab179a8`，`cloudlazycatappanifin-fusetest-jellyfin-1` 内运行 `overlay_supervisor.py` 与 `app/main.py`），正式包容器为 6 小时前启动；`/api/about` 返回 `version: 1.2.18-test`。
+- 日志（`lzc-docker logs --since 2026-12-28T01:25:00 --until 2026-12-28T01:27:30 cloudlazycatappanifin-fusetest-jellyfin-1`，过滤 Jellyfin 行）：
+  - `01:26:11 通用视频下载已加入：【我推的孩子】 第二季 → 动漫`
+  - `01:26:11 试看任务已保存，当前任务数 1`
+  - `01:26:11 单集试看已排队：【我推的孩子】 第二季 S02E01`
+  - `01:26:12 Nyaa 搜索失败 【我推的孩子】 第二季: HTTP Error 403: Forbidden`
+  - `01:26:14 来源 蜜柑计划（国内）: 21 条` / `来源 动漫花园 DMHY: 41 条` / `来源 蜜柑计划（国际）: 21 条`
+  - `01:26:24`/`01:26:30 引擎一轮结束 ...`（01:26:30 `done: 1`）；`01:26:35 下载后刷新媒体库 → {'ok': True, 'code': 204}`；`01:26:47 触发媒体分段扫描`
+- `/api/downloads` 只读：仅 1 条 history（work `7473100b68db`，`【我推的孩子】 第二季`，S2E1，`trial: true`，`status: done`，`added: 1798392371` = 01:26:11，`at: 1798392390` = 01:26:30）；当前 `tasks: []`，无重复任务；未见 `在线来源兜底已加入下载` 日志（既有任务处于活跃队列，符合 `already_queued` 不重试逻辑）。
+- `/api/work?id=7473100b68db` 只读：S2E1 有 4 个来源（来自既有 sidecar）。
+- FUSE/sidecar 只读检查：`/data/meta-view/动漫/2024年-夏季番/【我推的孩子】 (2024)/Season 02/` 下仍只有 13 个旧 sidecar（`【我推的孩子】 第二季 - S02E01.sources.json` … `S02E13.sources.json`），mtime epoch `1798388758`（2026-12-28 00:25:58，早于应用 00:40:13 启动）；`/data/meta-view`、`/data/meta-local` 与 `/data/.anifin-overlay/upper` 均未出现本次刷新应写的 `S02E01.sources.json` 等新文件；upper 中 01:25 之后仅新增下载完成产生的 `.strm` 与 `.wh.…tmp-writing`。即：01:26 触发的后台刷新没有把在线候选写回 sidecar。
+
+**根因（对应 1.2.18-test 部署代码 / `fd5d09d`）**：
+- `app/engine.py::_rss_items()` 返回的原始 RSS 条目只有 `title/torrent/infohash/pub/size`，没有 `ep`/`episode`。
+- `app/download_manager.py::_refresh_sources_detached()` 只给条目补 `season`，随后调用 `app/engine.py::_normalize_season_items()`；后者只用 `_item_episode(it)` 解析标题做过滤，只有绝对集号需要减去前季集数时才写入 `it["ep"] = mapped`，普通本季集号（1..13）保持原样，仍无 `ep`/`episode` 字段。
+- `app/download_manager.py::_persist_live_sources()` 按 `item.get("episode") or item.get("ep") or 0` 分组，全部条目得到 0 被跳过，`grouped` 为空，因此不写任何文件且不报错。
+- 由于刷新结果未落盘，`fallback` 分支中的 `enqueue_trial_episode(..., _refresh=False)` 仍从磁盘 sidecar 取源，新来源重试兜底在真实数据下拿不到新候选；本轮因已有活跃任务（`already_queued`）未走到重试。单测 `test_refresh_is_detached_persists_and_retries_with_fresh_sidecar` 的 fake `item()` 自带 `"episode"` 字段，因此未覆盖真实 RSS schema。
+
+**结论**：验收G **阻塞（未通过）**。可确认「先用既有来源立即排队、后台刷新不阻塞、活跃任务存在时不重复建任务」；但「在线候选原子写回 sidecar」在 1.2.18-test 真实数据上未成立，导致「无活跃下载时用新来源重试」无法在真实来源下成立。本轮未修改业务代码；观察期间工作区出现并发未提交修改（`app/download_manager.py`、`tests/test_download_manager_flow.py`），未纳入本提交。
