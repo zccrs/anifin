@@ -353,7 +353,7 @@ def sync_user_mounts():
 
 def _file_mtime(path):
     try:
-        return Path(path).stat().st_mtime
+        return Path(path).stat().st_mtime_ns
     except OSError:
         return None
 
@@ -515,6 +515,18 @@ def main():
         do_mount()
         # Jellyfin runs in this namespace and reads the same mounted view.
         preserve_server_id("/config", data)
+        # The plugin files live in Jellyfin's persistent data volume, not in the
+        # staged executable runtime under /data/.anifin-jellyfin-runtime.
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+        danmu_restart_file = data / ".anifin-overlay" / "danmu-restart"
+        try:
+            import danmu_plugin
+            result = danmu_plugin.sync_from_config(os.environ.get("CHASEANIME_CFG", "/data/config.json"), "/config")
+            if result.get("installed") or result.get("changed"):
+                print("Danmu 插件已同步到 Jellyfin 数据目录", flush=True)
+        except Exception as exc:
+            print("Danmu 插件同步失败：%s" % str(exc)[:160], file=sys.stderr, flush=True)
+        last_danmu_restart = _file_mtime(danmu_restart_file)
         jf_env = os.environ.copy()
         jf_env.pop("PYTHONHOME", None)
         jf_env.update(
@@ -527,8 +539,24 @@ def main():
             JELLYFIN_WEB_DIR=str(jf_runtime / "jellyfin/jellyfin-web"),
             JELLYFIN_FFMPEG=str(jf_runtime / "ffmpeg/ffmpeg"),
         )
-        children.append(subprocess.Popen([str(jf_runtime / "jellyfin/jellyfin")], env=jf_env))
-        while not stopping and all(p.poll() is None for p in children):
+        jellyfin_cmd = [str(jf_runtime / "jellyfin/jellyfin")]
+        jellyfin_child = subprocess.Popen(jellyfin_cmd, env=jf_env)
+        while not stopping and children[0].poll() is None:
+            if jellyfin_child.poll() is not None:
+                return 1
+            dm = _file_mtime(danmu_restart_file)
+            if dm is not None and dm != last_danmu_restart:
+                last_danmu_restart = dm
+                jellyfin_child.terminate()
+                try:
+                    jellyfin_child.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    jellyfin_child.kill()
+                    jellyfin_child.wait()
+                if stopping:
+                    break
+                jellyfin_child = subprocess.Popen(jellyfin_cmd, env=jf_env)
+                print("Jellyfin 已重启以加载 Danmu 插件配置", flush=True)
             # Restore requests are handled only while the overlay is detached.
             for request in sorted(storage.glob("restore-*.request")):
                 result = request.with_suffix(".result")
@@ -560,6 +588,14 @@ def main():
             time.sleep(1)
         return 0 if stopping else 1
     finally:
+        jellyfin_child = locals().get("jellyfin_child")
+        if jellyfin_child is not None and jellyfin_child.poll() is None:
+            jellyfin_child.terminate()
+            try:
+                jellyfin_child.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                jellyfin_child.kill()
+                jellyfin_child.wait()
         for child in children:
             if child.poll() is None:
                 child.terminate()

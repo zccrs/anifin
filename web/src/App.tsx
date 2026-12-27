@@ -78,6 +78,7 @@ const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
   { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试 追番历史 阈值 集数' },
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
+  { id: 'set-danmu', label: '弹幕', keys: '弹幕 danmu_api Jellyfin 实时弹幕 平台限制' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
@@ -3173,6 +3174,9 @@ function Settings(p: Any) {
     asst_endpoint: (cfg.assistant || {}).endpoint || '',
     asst_allow_github: (cfg.assistant || {}).allow_github !== false,
     asst_share_history: (cfg.assistant || {}).share_watch_history !== false,
+    danmu_enabled: (cfg.danmu || {}).enabled ?? false,
+    danmu_server_url: (cfg.danmu || {}).server_url || 'http://danmu.cloud.lazycat.app.danmu-api.lzcapp:9321',
+    danmu_allowed_platforms: (cfg.danmu || {}).allowed_platforms || '',
   }))
   const set = (k: string, v: Any) => setF((o: Any) => ({ ...o, [k]: v }))
   const [srcName, setSrcName] = useState('')
@@ -3326,6 +3330,11 @@ function Settings(p: Any) {
         })),
         custom: (f.custom_sources || []).map((x: Any) => ({ id: String(x.id || ''), name: String(x.name || '自定义来源').trim(), url: String(x.url || '').trim(), enabled: x.enabled !== false })).filter((x: Any) => x.url),
       },
+      danmu: {
+        enabled: !!f.danmu_enabled,
+        server_url: String(f.danmu_server_url || '').trim(),
+        allowed_platforms: String(f.danmu_allowed_platforms || '').trim(),
+      },
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '', allow_github: !!f.asst_allow_github, share_watch_history: !!f.asst_share_history },
     }
 
@@ -3340,6 +3349,10 @@ function Settings(p: Any) {
       p.setSettingsDirty && p.setSettingsDirty(false)
       if (typeof r.user_meta_host_updated === 'number') {
         showBanner(r.user_meta_host_updated >= 0 ? `设置已保存，已更新 ${r.user_meta_host_updated} 个用户元数据地址` : '设置已保存，但更新用户元数据地址失败，请查看日志')
+      } else if (r.danmu && r.danmu.error) {
+        showBanner('设置已保存，但 Jellyfin 弹幕插件同步失败：' + r.danmu.error)
+      } else if (r.danmu && r.danmu.embedded && r.danmu.changed) {
+        showBanner('弹幕设置已保存，Jellyfin 正在重启以加载插件')
       } else {
         showBanner('设置已保存')
       }
@@ -3390,6 +3403,28 @@ function Settings(p: Any) {
           </div>
         </div>
         <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在四层 OverlayFS 视图中：底层镜像内置数据、Git 自动更新层、本地自动刷新层、最上层可编辑层（用户/小龙猫手动修改所在层）；用户库与元数据分离。本地视频目录在「存储与下载」中选择。</div>
+      </Panel>
+
+      <Panel id="set-danmu" className="p-4">
+        <div className="mb-1 text-[17px] font-semibold">弹幕</div>
+        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">通过 Jellyfin Danmu 插件连接 danmu_api，SenPlayer 等客户端可在播放时读取 XML 弹幕。首次启用会安装插件并重启内置 Jellyfin。</div>
+        <Toggle label="启用 danmu_api 弹幕" checked={!!f.danmu_enabled} onChange={(v: boolean) => set('danmu_enabled', v)} />
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Field label="danmu_api 地址">
+            <input aria-label="danmu_api 地址" value={f.danmu_server_url}
+              placeholder="http://danmu.cloud.lazycat.app.danmu-api.lzcapp:9321"
+              onChange={e => set('danmu_server_url', e.target.value)}
+              className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+            <span className="text-xs leading-5 opacity-70">填写 danmu_api 的基础地址；如果服务启用了 TOKEN，把 token 路径一并填入。</span>
+          </Field>
+          <Field label="允许的平台（可选）">
+            <input aria-label="允许的平台（可选）" value={f.danmu_allowed_platforms}
+              placeholder="留空不限制，例如 bilibili1,qq"
+              onChange={e => set('danmu_allowed_platforms', e.target.value)}
+              className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+            <span className="text-xs leading-5 opacity-70">多个平台 ID 用英文逗号分隔，具体 ID 取决于 danmu_api 配置。</span>
+          </Field>
+        </div>
       </Panel>
 
       <Panel id="set-timing" className="p-4">

@@ -2404,6 +2404,12 @@ class H(BaseHTTPRequestHandler):
                         patch["engine"].pop("last_daily", None)
                 except ValueError as exc:
                     return self._send(200, {"ok": False, "error": str(exc)})
+                if "danmu" in patch:
+                    try:
+                        import danmu_plugin
+                        patch["danmu"] = danmu_plugin.validate_settings(patch["danmu"])
+                    except ValueError as exc:
+                        return self._send(200, {"ok": False, "error": str(exc)})
                 if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
                     return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
                 old_cfg_for_host = C.load()
@@ -2524,6 +2530,17 @@ class H(BaseHTTPRequestHandler):
                                           "enabled": cs.get("enabled") is not False})
                         src["custom"] = clean
                 cfg = C.patch(patch)
+                danmu_result = None
+                if "danmu" in patch:
+                    try:
+                        import danmu_plugin
+                        danmu_result = danmu_plugin.sync_embedded(cfg.get("danmu") or {})
+                        if danmu_result.get("embedded") and danmu_result.get("changed"):
+                            log("Danmu 插件配置已写入，已请求 Jellyfin 重启加载")
+                    except Exception as exc:
+                        danmu_result = {"ok": False, "embedded": bool(os.environ.get("CHASEANIME_JELLYFIN_HINT")),
+                                        "error": str(exc)[:160]}
+                        log("Danmu 插件设置已保存，但同步 Jellyfin 插件失败：" + str(exc)[:120])
                 meta_host_updated = None
                 if C.user_meta_host(cfg) != old_meta_host:
                     try:
@@ -2540,6 +2557,8 @@ class H(BaseHTTPRequestHandler):
                 resp = {"ok": True, "config": mask(cfg)}
                 if meta_host_updated is not None:
                     resp["user_meta_host_updated"] = meta_host_updated
+                if danmu_result is not None:
+                    resp["danmu"] = danmu_result
                 return self._send(200, resp)
             if path in ("/api/meta/backfill_history/start", "/api/meta/backfill_history/retry"):
                 cfg = C.load()
