@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -115,6 +116,28 @@ def define_work(work, meta_root=None, repair_keys=None, only_empty=False, mikan_
             "missing": len(slots) - written}
 
 
+def write_report(path, report):
+    """Atomically replace a progress report so interrupted runs stay resumable."""
+    if not path:
+        return
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, dest)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--workers", type=int, default=4)
@@ -132,6 +155,7 @@ def main():
     ap.add_argument("--search-retries", type=int, default=3)
     ap.add_argument("--skip-source", action="append", default=[],
                     help="skip a confirmed unavailable source id; may be repeated")
+    ap.add_argument("--report", help="atomically update a JSON progress report after each work")
     a = ap.parse_args()
     meta = Path(a.meta)
     cat = json.load(gzip.open(meta / "catalog.json.gz", "rt", encoding="utf-8"))
@@ -155,9 +179,18 @@ def main():
     todo.sort(key=lambda x: -x[0])
     if a.limit:
         todo = todo[:a.limit]
+    total_missing = sum(n for n, _w, _keys in todo)
     print(f"works={len(todo)} missing_episodes={total_missing}", flush=True)
     lock = threading.Lock(); done = 0; written = 0
     t0 = time.time()
+    report = {"started_at": datetime.now(timezone.utc).isoformat(), "meta_root": str(meta.resolve()),
+              "path_contains": list(a.path_contains), "only_empty": bool(a.only_empty),
+              "workers": max(1, a.workers), "search_timeout": a.search_timeout,
+              "search_retries": a.search_retries, "skip_sources": list(a.skip_source),
+              "planned_works": len(todo), "planned_episodes": total_missing,
+              "completed_works": 0, "written": 0, "remaining": total_missing,
+              "results": []}
+    write_report(a.report, report)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.workers)) as ex:
         futs = {ex.submit(define_work, w, meta, keys, a.only_empty, a.mikan_base_url,
                           a.search_timeout, a.search_retries, tuple(a.skip_source)): (n, w)
@@ -170,9 +203,23 @@ def main():
                 r = {"title": w.get("title"), "slots": n, "written": 0, "error": str(e)[:80]}
             with lock:
                 done += 1; written += int(r.get("written") or 0)
+                report["completed_works"] = done
+                report["written"] = written
+                report["remaining"] = max(0, total_missing - written)
+                report["results"].append({"title": r.get("title") or w.get("title"),
+                                          "slots": int(r.get("slots") or n),
+                                          "written": int(r.get("written") or 0),
+                                          "missing": int(r.get("missing") if r.get("missing") is not None else n),
+                                          "error": r.get("error", "")})
+                write_report(a.report, report)
                 if done % 10 == 0 or n >= 20:
                     print(f"[{done}/{len(todo)}] wrote={written} {r.get('title','')[:40]} slots={n} ok={r.get('written',0)} missing={r.get('missing',0)} err={r.get('error','')}", flush=True)
-    print(f"DONE works={done} written={written} sec={round(time.time()-t0)}", flush=True)
+    report["finished_at"] = datetime.now(timezone.utc).isoformat()
+    report["elapsed_seconds"] = round(time.time() - t0, 1)
+    report["complete"] = True
+    write_report(a.report, report)
+    print(f"DONE works={done} written={written} remaining={report['remaining']} "
+          f"sec={round(time.time()-t0)}", flush=True)
 
 
 if __name__ == "__main__":

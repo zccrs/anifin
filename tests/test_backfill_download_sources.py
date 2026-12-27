@@ -11,6 +11,13 @@ import collect_download_sources as C
 
 
 class BackfillSourcesTest(unittest.TestCase):
+    def test_progress_report_is_written_as_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "progress.json"
+            B.write_report(path, {"completed_works": 1, "written": 3})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                             {"completed_works": 1, "written": 3})
+
     def test_mikan_mirror_is_opt_in_and_passed_to_existing_adapter(self):
         with patch.object(C.engine, "mikan_search", return_value=[]) as search:
             C.search_one({"id": "mikan_cn", "url": "https://mikanime.tv"},
