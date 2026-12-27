@@ -301,19 +301,24 @@ def candidate_from_item(source, item, ep, batch=False, ep_range=None, season=1):
     return out
 
 
-def search_one(source, title):
+def search_one(source, title, mikan_base_url="", timeout=None, retries=3):
     if source["id"] == "mikan_cn":
-        return engine.mikan_search(title, log=lambda m: None, base_url=source["url"])
+        return engine.mikan_search(title, log=lambda m: None,
+                                   base_url=mikan_base_url or source["url"],
+                                   timeout=timeout, retries=retries)
     if source["id"] == "dmhy":
-        return engine.dmhy_search(title, log=lambda m: None, base_url=source["url"])
+        return engine.dmhy_search(title, log=lambda m: None, base_url=source["url"],
+                                  timeout=timeout, retries=retries)
     if source["id"] == "acg_rip":
-        return engine.acg_rip_search(title, log=lambda m: None, base_url=source["url"])
+        return engine.acg_rip_search(title, log=lambda m: None, base_url=source["url"],
+                                     timeout=timeout, retries=retries)
     if source["id"] == "nyaa":
-        return engine.nyaa_search(title, log=lambda m: None, base_url=source["url"])
+        return engine.nyaa_search(title, log=lambda m: None, base_url=source["url"],
+                                  timeout=timeout, retries=retries)
     return []
 
 
-def collect_work(work):
+def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=()):
     wid = str(work.get("id") or "")
     title = str(work.get("title") or "")
     episodes = {}
@@ -328,8 +333,11 @@ def collect_work(work):
             pass
 
     def query_src(src):
+        if src["id"] in skip_sources:
+            return src, [], ""
         try:
-            return src, search_one(src, title), ""
+            return src, search_one(src, title, mikan_base_url=mikan_base_url,
+                                   timeout=timeout, retries=retries), ""
         except Exception as e:                      # noqa: BLE001
             return src, [], f"{src['id']}: {str(e)[:80]}"
 
