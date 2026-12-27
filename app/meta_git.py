@@ -29,13 +29,10 @@ import meta_layout as ML
 DEFAULT_SETTINGS = {
     "mode": "git",                   # git=默认从配置仓库增量拉取；local=本机自检自刷新
     "enabled": True,
-    "repo": "zccrs/anifin-meta",     # owner/repo、完整 URL 或 file:// / 本地路径
+    "repo": "zccrs/anifin-meta",     # 固定官方仓库；配置中的旧值会忽略
     "branch": "master",
-    "token": "",
     "interval_minutes": 360,
     "priority": "local",
-    "mirror": "github",             # 默认主站：github=官方，custom=自定义镜像，失败自动回退内置国内镜像
-    "mirror_url": "",               # 自定义镜像前缀，如 https://mirror.example.com/
 }
 
 MIRROR_PRESETS = [
@@ -74,21 +71,14 @@ def settings(cfg):
         if key in raw and raw[key] is not None:
             out[key] = raw[key]
     out["mode"] = "local" if str(out.get("mode") or "").lower() == "local" else "git"
-    out["repo"] = str(out.get("repo") or DEFAULT_SETTINGS["repo"]).strip()
+    out["repo"] = DEFAULT_SETTINGS["repo"]
     out["branch"] = str(out.get("branch") or DEFAULT_SETTINGS["branch"]).strip()
-    out["token"] = str(out.get("token") or "")
     try:
         out["interval_minutes"] = max(1, int(out.get("interval_minutes") or DEFAULT_SETTINGS["interval_minutes"]))
     except (TypeError, ValueError):
         out["interval_minutes"] = DEFAULT_SETTINGS["interval_minutes"]
     out["enabled"] = bool(out.get("enabled", True))
     out["priority"] = "official" if str(out.get("priority") or "").lower() == "official" else "local"
-    out["mirror"] = str(out.get("mirror") or "github").strip().lower()
-    out["mirror_url"] = str(out.get("mirror_url") or "").strip()
-    if out["mirror"] not in MIRROR_IDS:
-        out["mirror"] = "github"
-    if out["mirror"] == "custom" and not out["mirror_url"]:
-        out["mirror"] = "github"
     return out
 
 
@@ -723,8 +713,8 @@ def status(cfg=None):
     repo_ok = (Path(BASE_ROOT) / "base.git").is_dir()
     return {
         "ok": True,
-        "settings": {k: ("" if k == "token" and s.get(k) else s.get(k)) for k in s},
-        "has_token": bool(s.get("token")),
+        "settings": {k: s.get(k) for k in ("mode", "enabled", "branch", "interval_minutes", "priority")},
+        "has_token": False,
         "is_running": _running.is_set(),
         "has_git_base": repo_ok,
         "base_commit": (state.get("base_commit") or "")[:12],
@@ -732,9 +722,6 @@ def status(cfg=None):
         "version": state.get("version") or "",
         "source": state.get("source") or "",
         "source_url": _redact(state.get("source_url") or ""),
-        "mirror": s.get("mirror") or "github",
-        "mirror_url": s.get("mirror_url") or "",
-        "mirrors": mirror_options(),
         "last_check": state.get("last_check") or 0,
         "updated_at": state.get("updated_at") or 0,
         "last_error": state.get("last_error") or "",

@@ -15,12 +15,9 @@ DEFAULTS = {
     "meta_sync": {
         "mode": "git",               # git=默认从 GitHub 仓库增量拉取；local=本机自检自刷新
         "enabled": True,
-        "repo": "zccrs/anifin-meta",
         "branch": "master",
-        "token": "",
         "interval_minutes": 360,
         "priority": "local",         # 同名元数据优先级：local=本地自更新层；official=官方Git层
-        "mirror": "github",          # Git 默认主站：github/ghproxy/ghfast/kkgithub/ghproxynet，失败自动回退
     },
     "video_dir": "",                   # 视频存储目录：无默认值，必须由用户设置（取决于用户加的网盘挂载）
     "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},
@@ -181,6 +178,9 @@ def load():
         except Exception:
             cur = {}
         cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
+        # 丢弃旧版可自定义 Git 仓库/镜像配置，防止继续从设置 API 暴露。
+        for key in ("repo", "token", "mirror", "mirror_url"):
+            (cfg.get("meta_sync") or {}).pop(key, None)
         cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
         # 元数据不再分 user_meta / meta：统一落到 OverlayFS 合并视图。
         # 历史默认路径直接归一到 ANIFIN_META_ROOT 指向的合并视图。

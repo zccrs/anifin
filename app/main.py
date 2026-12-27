@@ -2422,12 +2422,13 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": False, "error": "无效的元数据同步设置"})
                     if str(ms.get("token", "")).strip() in ("", "***已配置***"):
                         ms.pop("token", None)
+                    # 固定使用官方元数据仓库和内置镜像顺序；忽略并移除旧客户端字段。
+                    for key in ("repo", "token", "mirror", "mirror_url"):
+                        ms.pop(key, None)
                     if "mode" in ms:
                         ms["mode"] = str(ms.get("mode") or "local").lower()
                         if ms["mode"] not in ("local", "git"):
                             return self._send(200, {"ok": False, "error": "元数据更新方式只能是 local 或 git"})
-                    if "repo" in ms:
-                        ms["repo"] = str(ms.get("repo") or "").strip() or "zccrs/anifin-meta"
                     if "branch" in ms:
                         ms["branch"] = str(ms.get("branch") or "").strip() or "master"
                     if "interval_minutes" in ms:
@@ -2441,10 +2442,6 @@ class H(BaseHTTPRequestHandler):
                         ms["priority"] = str(ms.get("priority") or "local").lower()
                         if ms["priority"] not in ("local", "official"):
                             return self._send(200, {"ok": False, "error": "同名元数据优先级只能是 local 或 official"})
-                    if "mirror" in ms:
-                        ms["mirror"] = str(ms.get("mirror") or "github").strip().lower()
-                        if ms["mirror"] not in meta_git.MIRROR_IDS:
-                            return self._send(200, {"ok": False, "error": "Git 主站/镜像来源无效"})
                     priority_changed = (ms.get("priority") is not None and
                                         ms.get("priority") != (C.load().get("meta_sync") or {}).get("priority", "local"))
                 if "video_dir" in patch:
@@ -2550,14 +2547,10 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/meta/sync/branches":
                 cfg = C.load()
                 ms = meta_git.settings(cfg)
-                repo = str(body.get("repo") or ms.get("repo") or "").strip()
                 branch = str(body.get("branch") or ms.get("branch") or "").strip()
-                token = str(body.get("token") or "").strip() or str(ms.get("token") or "")
-                mirror = str(body.get("mirror") or ms.get("mirror") or "github").strip().lower()
-                mirror_url = str(body.get("mirror_url") or ms.get("mirror_url") or "").strip()
                 try:
                     return self._send(200, meta_git.list_branches(
-                        repo, branch=branch, token=token, primary=mirror, mirror_url=mirror_url))
+                        "zccrs/anifin-meta", branch=branch, primary="github"))
                 except meta_git.GitError as exc:
                     return self._send(200, {"ok": False, "error": str(exc)})
             if path == "/api/meta/sync/check":

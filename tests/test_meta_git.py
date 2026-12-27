@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "deploy"))
 
 import community
+import config as C
 import meta_git
 import meta_layout as ML
 import overlay_supervisor as supervisor
@@ -22,6 +23,36 @@ def git(cwd, *args):
 
 
 class MetaGitTests(unittest.TestCase):
+    def test_config_load_drops_legacy_repository_and_mirror_options(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            cfg_path.write_text('{"meta_sync":{"repo":"https://custom.example/meta.git",'
+                                '"token":"secret","mirror":"custom",'
+                                '"mirror_url":"https://mirror.example/"}}', encoding="utf-8")
+            with patch.object(C, "CFG_PATH", str(cfg_path)):
+                ms = C.load()["meta_sync"]
+            for key in ("repo", "token", "mirror", "mirror_url"):
+                self.assertNotIn(key, ms)
+
+    def test_settings_ignore_legacy_repository_and_mirror_options(self):
+        s = meta_git.settings({"meta_sync": {
+            "repo": "https://custom.example/meta.git", "token": "secret",
+            "mirror": "custom", "mirror_url": "https://mirror.example/{url}",
+            "enabled": False, "interval_minutes": 45, "priority": "official",
+        }})
+        self.assertEqual(s["repo"], "zccrs/anifin-meta")
+        self.assertNotIn("token", s)
+        self.assertNotIn("mirror", s)
+        self.assertNotIn("mirror_url", s)
+        self.assertFalse(s["enabled"])
+        self.assertEqual(s["interval_minutes"], 45)
+        self.assertEqual(s["priority"], "official")
+        status = meta_git.status({"meta_sync": {"repo": "https://custom.example/meta.git",
+                                                  "mirror_url": "https://mirror.example/"}})
+        self.assertNotIn("repo", status["settings"])
+        self.assertNotIn("mirror_url", status)
+        self.assertNotIn("mirrors", status)
+
     def test_large_delta_uses_filtered_pack(self):
         with tempfile.TemporaryDirectory() as td:
             remote = self._remote(td)
@@ -76,8 +107,11 @@ class MetaGitTests(unittest.TestCase):
             cfg = {"meta_sync": {"mode": "git", "repo": f"file://{remote}", "branch": "master",
                                  "priority": "local"}}
             # 首次：基座 commit 即目标 -> up_to_date
-            r = meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
-                                    official_root=str(official), trigger_reload=False)
+            real_settings = meta_git.settings
+            with patch.object(meta_git, "settings", side_effect=lambda c: {
+                    **real_settings(c), "repo": f"file://{remote}"}):
+                r = meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
+                                        official_root=str(official), trigger_reload=False)
             self.assertTrue(r.get("ok"), r)
             self.assertTrue(r.get("up_to_date"), r)
 
@@ -91,8 +125,11 @@ class MetaGitTests(unittest.TestCase):
             target = git(remote, "rev-parse", "HEAD").strip()
 
             with patch.object(meta_git, "_make_whiteout", return_value=True) as wo:
-                r = meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
-                                        official_root=str(official), trigger_reload=False)
+                real_settings = meta_git.settings
+                with patch.object(meta_git, "settings", side_effect=lambda c: {
+                        **real_settings(c), "repo": f"file://{remote}"}):
+                    r = meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
+                                            official_root=str(official), trigger_reload=False)
             self.assertTrue(r.get("ok"), r)
             self.assertTrue(r.get("updated"), r)
             self.assertEqual(r.get("version"), target[:12])

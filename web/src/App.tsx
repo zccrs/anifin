@@ -3153,14 +3153,9 @@ function Settings(p: Any) {
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'proxy',
     meta_mode: (cfg.meta_sync || {}).mode || 'git',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
-    meta_repo: (cfg.meta_sync || {}).repo || 'zccrs/anifin-meta',
-    meta_repo_custom: ((cfg.meta_sync || {}).repo || 'zccrs/anifin-meta') !== 'zccrs/anifin-meta',
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
     meta_priority: (cfg.meta_sync || {}).priority || 'local',
-    meta_mirror: ((cfg.meta_sync || {}).mirror === 'custom' && !String((cfg.meta_sync || {}).mirror_url || '').trim()) ? 'github' : ((cfg.meta_sync || {}).mirror || 'github'),
-    meta_mirror_url: (cfg.meta_sync || {}).mirror_url || '',
-    meta_token: '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: cfg.filter?.filter_kids ?? true,
     f_r18: cfg.filter?.filter_r18 ?? true,
@@ -3231,18 +3226,10 @@ function Settings(p: Any) {
   const [metaBranchBusy, setMetaBranchBusy] = useState(false)
   const [metaBranchErr, setMetaBranchErr] = useState('')
   const loadMetaBranches = async () => {
-    const repoRaw = String(f.meta_repo || '').trim()
-    if (f.meta_repo_custom && !/^(https?:\/\/|git@|ssh:\/\/)/i.test(repoRaw)) {
-      setMetaBranches([]); setMetaBranchErr('请填写完整仓库地址后再获取分支'); return
-    }
     setMetaBranchBusy(true); setMetaBranchErr('')
     try {
       const r = await post('/api/meta/sync/branches', {
-        repo: f.meta_repo_custom ? repoRaw : 'zccrs/anifin-meta',
         branch: f.meta_branch || 'master',
-        token: f.meta_token || '',
-        mirror: f.meta_mirror || 'github',
-        mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '') : '',
       })
       if (r && r.ok) {
         const list: string[] = Array.isArray(r.branches) ? r.branches : []
@@ -3256,7 +3243,7 @@ function Settings(p: Any) {
     if (f.meta_mode !== 'git') return
     const t = setTimeout(() => { loadMetaBranches() }, 500)
     return () => clearTimeout(t)
-  }, [f.meta_mode, f.meta_repo_custom, f.meta_repo, f.meta_mirror, f.meta_mirror_url])
+  }, [f.meta_mode])
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
@@ -3311,9 +3298,6 @@ function Settings(p: Any) {
     showBanner('已复制连接说明，去小龙猫对话粘贴即可')
   }
   const save = async () => {
-    if (f.meta_mode === 'git' && f.meta_repo_custom && !/^(https?:\/\/|git@|ssh:\/\/)/i.test(String(f.meta_repo || '').trim())) {
-      showBanner('自定义仓库请填写完整 Git 地址，例如 https://github.com/owner/repo.git'); return
-    }
     const patch: Any = {
       timing: Object.fromEntries(TIMING_FIELDS.map(([key]) => [key, Number(f.timing[key])])),
       engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
@@ -3324,13 +3308,9 @@ function Settings(p: Any) {
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       meta_sync: {
         mode: f.meta_mode, enabled: !!f.meta_enabled,
-        repo: f.meta_repo_custom ? String(f.meta_repo || '').trim() : 'zccrs/anifin-meta',
         branch: String(f.meta_branch || '').trim() || 'master',
         interval_minutes: Number(f.meta_interval) || 360,
         priority: f.meta_priority,
-        mirror: f.meta_mirror || 'github',
-        mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '').trim() : '',
-        ...(f.meta_token ? { token: f.meta_token } : {}),
       },
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
       sources: {
@@ -3349,8 +3329,7 @@ function Settings(p: Any) {
     const r = await post('/api/config', patch)
     if (r.ok) {
       setCfg(r.config)
-      setF((o: Any) => ({ ...o, meta_token: '' }))
-      initRef.current = JSON.stringify({ ...f, meta_token: '' })
+      initRef.current = JSON.stringify(f)
       setDirty(false)
       p.setSettingsDirty && p.setSettingsDirty(false)
       if (typeof r.user_meta_host_updated === 'number') {
@@ -3703,31 +3682,11 @@ function Settings(p: Any) {
           </div>
           {f.meta_mode === 'git' && (
             <>
-              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
-                <Field label="元数据仓库">
-                  <select aria-label="元数据仓库" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                    value={f.meta_repo_custom ? 'custom' : 'official'}
-                    onChange={e => {
-                      const custom = e.target.value === 'custom'
-                      set('meta_repo_custom', custom)
-                      if (custom) {
-                        if (!/^(https?:\/\/|git@|ssh:\/\/)/i.test(String(f.meta_repo || '').trim())) set('meta_repo', '')
-                      } else set('meta_repo', 'zccrs/anifin-meta')
-                    }}>
-                    <option value="official">官方仓库（zccrs/anifin-meta）</option>
-                    <option value="custom">自定义仓库（完整地址）</option>
-                  </select>
+              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+                <Field label="官方元数据仓库">
+                  <div className="rounded-xl border border-current/10 px-3 py-2 text-sm">zccrs/anifin-meta（含年度元数据与媒体仓库）</div>
+                  <span className="mt-1 block text-[11px] text-[color:var(--text-3)]">同步固定使用官方仓库及其年度仓库。</span>
                 </Field>
-                {f.meta_repo_custom && (
-                  <>
-                    <Field label="完整仓库地址">
-                      <Inp value={f.meta_repo} onValueChange={(v: string) => set('meta_repo', v)} placeholder="https://github.com/owner/repo.git" clearable={false} />
-                    </Field>
-                    <Field label="Git Token（私有仓库可选）">
-                      <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
-                    </Field>
-                  </>
-                )}
                 <Field label="分支">
                   <select aria-label="元数据分支" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
                     value={f.meta_branch || 'master'} onChange={e => set('meta_branch', e.target.value)}>
@@ -3743,39 +3702,7 @@ function Settings(p: Any) {
                     value={f.meta_interval} onChange={e => set('meta_interval', e.target.value)} />
                 </Field>
               </div>
-              {(() => {
-                const repoRaw = String(f.meta_repo || '').trim()
-                const explicitUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(repoRaw) || repoRaw.startsWith('git@') || repoRaw.startsWith('/')
-                const isGithubRepo = !explicitUrl || /^https?:\/\/(?:www\.)?github\.com\//i.test(repoRaw)
-                if (!isGithubRepo) {
-                  return (
-                    <div className="mt-3 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
-                      当前是自定义 Git 仓库完整地址，会直接连接该地址拉取，不使用 GitHub 加速通道。
-                    </div>
-                  )
-                }
-                return (
-                  <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <Field label="GitHub 加速通道（可选）">
-                      <select aria-label="Git 加速通道" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                        value={f.meta_mirror} onChange={e => set('meta_mirror', e.target.value)}>
-                        <option value="github">GitHub 官方（默认）</option>
-                        <option value="ghproxy">gh-proxy.com 加速站</option>
-                        <option value="ghfast">ghfast.top 加速站</option>
-                        <option value="kkgithub">kkgithub 镜像</option>
-                        <option value="ghproxynet">ghproxy.net 加速站</option>
-                        <option value="custom">自定义加速前缀</option>
-                      </select>
-                    </Field>
-                    {f.meta_mirror === 'custom' && (
-                      <Field label="加速前缀（不是仓库地址）">
-                        <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://ghproxy.example.com/" clearable={false} />
-                      </Field>
-                    )}
-                  </div>
-                )
-              })()}
-              <p className="mt-2 text-xs leading-5 opacity-75">默认使用官方仓库 zccrs/anifin-meta；可改成自己的 fork 或镜像地址。只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。<br />如当前网络无法访问 GitHub，请到「GitHub 加速通道」里切换为国内加速站或自定义加速前缀，失败时也会自动回退内置国内镜像。</p>
+              <p className="mt-2 text-xs leading-5 opacity-75">Git 同步固定使用官方仓库 zccrs/anifin-meta 及其年度元数据、媒体仓库；只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。</p>
             </>
           )}
           <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -3793,7 +3720,7 @@ function Settings(p: Any) {
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
             <span>当前版本：{metaSt?.version || metaSt?.active_commit || '内置基座'}</span>
             {metaSt?.source ? <span>· 来源：{metaSt.source}</span> : null}
-            <span>· 手动触发同步会立即从配置的 Git 仓库增量拉取</span>
+            <span>· 手动触发同步会立即从官方 Git 仓库增量拉取</span>
             {metaSt?.last_check ? <span>· 最近检查：{new Date(metaSt.last_check * 1000).toLocaleString()}</span> : null}
             {metaSt?.is_running ? <span>· 正在检查更新…</span> : null}
             {metaSt?.last_error ? <span className="text-red-500">· 上次失败：{metaSt.last_error}</span> : null}
