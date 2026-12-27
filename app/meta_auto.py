@@ -1,8 +1,8 @@
-"""自动检查连载中番剧的在线元数据，把新播出集同步到本地元数据目录。
+"""Legacy local metadata updater helpers.
 
-- 覆盖所有能识别的连载作品（不只当前季度，也不要求用户追番）：最近播出过、或位于近几个季度的作品。
-- 优先用 TMDB 网页（有中文简介/分集标题/剧照），失败或无 TMDB id 时回退 Bangumi API。
-- 新集写成 nfo + 占位 strm，写入 meta-view（OverlayFS 上层）和已存在的 user_meta 副本；不覆盖已有集。
+The background updater and local-refresh workflow are retired. Kept helpers
+serve existing read/notification integrations; any direct write helper uses
+the shared persistent upper.
 """
 import html
 import importlib
@@ -446,12 +446,12 @@ def _write_episode(root, work, sn, ep, item, cfg, save_thumb=True):
 
 
 def _local_episode_provenance(entries, source, license):
-    """Record locally fetched episode metadata under ``LOCAL_ROOT/provenance``."""
+    """Record episode provenance in the writable metadata upper."""
     if not entries:
         return
     with _WORK_LOCK:
         try:
-            root = str(ML.LOCAL_ROOT or "")
+            root = str(ML.USER_LAYER_ROOT or "")
             if not root:
                 return
             rel = os.path.join("provenance", "local_episodes.json")
@@ -527,8 +527,7 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
     new_rows.sort(key=lambda x: (x["season"], x["ep"]))
     roots = []
     rel = str(work.get("path") or "")
-    # 自动补集属于“本地自更新层”，直接写 backing 目录（绕开合并视图，
-    # 不进入用户追番层，也不会覆盖用户下载写入的 strm/NFO）。
+    # Legacy direct caller writes through the same persistent writable upper.
     view_root = os.path.join(ML.META_ROOT, rel) if rel else ""
     if view_root and os.path.isdir(view_root):
         try:
@@ -579,7 +578,7 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
             if nfo_made:
                 try:
                     prov_rows.append({
-                        "path": os.path.relpath(nfo_made, ML.LOCAL_ROOT),
+                        "path": os.path.relpath(nfo_made, ML.USER_LAYER_ROOT),
                         "work_id": str(work.get("id") or ""),
                         "title": str(work.get("title") or ""),
                         "season": int(sn), "episode": int(ep),
@@ -603,8 +602,7 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
             if log:
                 log(f"元数据自动更新：{work.get('title')} S{sn:02d}E{ep:02d}（{x.get('aired')}）")
     if added:
-        # 单部测试/直接 caller：写入本地层 backing 后标记库缓存失效；
-        # 批量 run_once 会在全部写完后统一重挂载一次视图。
+        # Direct caller: files are already visible through the shared upper.
         try:
             library.invalidate()
         except Exception:
@@ -669,61 +667,13 @@ def airing_ids():
 
 
 def local_extras_enabled(cfg):
-    raw = os.environ.get("ANIFIN_LOCAL_EXTRAS", "").strip().lower()
-    if raw in ("0", "false", "no", "off"):
-        return False
-    am = (cfg or {}).get("auto_meta") if isinstance(cfg, dict) else None
-    if isinstance(am, dict):
-        extra = am.get("extras")
-        if isinstance(extra, dict):
-            return bool(extra.get("enabled", True))
-        if extra is False:
-            return False
-    return True
+    """Deprecated local metadata refresh path is disabled."""
+    return False
 
 
 def refresh_local_extras(works, all_works, cfg, today=None, log=None):
-    """Refresh sources/danmaku/cast/platforms into the local layer only."""
-    mod = automation_module("local_refresh")
-    core = automation_module("meta_core")
-    if mod is None or core is None:
-        return {"ok": False, "skipped": "automation-unavailable", "files": 0}
-    am = (cfg or {}).get("auto_meta") if isinstance(cfg, dict) else {}
-    if not isinstance(am, dict):
-        am = {}
-    extra_cfg = am.get("extras") if isinstance(am.get("extras"), dict) else {}
-    limits = {
-        "sources": extra_cfg.get("sources_limit", 4),
-        "cast": extra_cfg.get("cast_limit", 4),
-        "danmaku": extra_cfg.get("danmaku_limit", 2),
-    }
-    try:
-        os.makedirs(ML.LOCAL_ROOT, exist_ok=True)
-    except OSError as exc:
-        return {"ok": False, "error": f"local-root:{str(exc)[:60]}", "files": 0}
-    try:
-        writes, stats = mod.refresh_local(
-            ML.LOCAL_ROOT, ML.META_ROOT, works or [], all_works=all_works,
-            builtin_root=ML.BUILTIN_ROOT, now=int(time.time()), limits=limits)
-    except Exception as exc:                            # noqa: BLE001
-        if log:
-            log(f"本地元数据增量刷新失败：{type(exc).__name__}: {str(exc)[:120]}")
-        return {"ok": False, "error": type(exc).__name__, "files": 0}
-    files = 0
-    if writes:
-        try:
-            core.apply_writes(ML.LOCAL_ROOT, writes)
-        except Exception as exc:                        # noqa: BLE001
-            if log:
-                log(f"写入本地元数据层失败：{type(exc).__name__}: {str(exc)[:120]}")
-            return {"ok": False, "error": type(exc).__name__, "files": 0}
-        files = len([p for p in writes
-                     if not str(p).startswith(("automation/", "provenance/"))])
-        try:
-            library.invalidate()
-        except Exception:
-            pass
-    return {"ok": True, "files": files, "stats": stats}
+    """Compatibility API: local_refresh is no longer run or written."""
+    return {"ok": True, "files": 0, "skipped": "local-refresh-disabled"}
 
 
 def airing_notify_enabled(cfg):
@@ -837,124 +787,13 @@ def notify_airing_premieres(works, cfg=None, today=None, log=None):
 
 
 def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
-    cfg = cfg or C.load()
-    if not (cfg.get("auto_meta") or {}).get("enabled", True):
-        return {"ok": True, "skipped": True, "added": 0}
-    today = time.strftime("%Y-%m-%d")
-    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-    try:
-        works, _ = library.merged(meta_dir)
-    except Exception:
-        works = library.catalog()
-    # 本地刷新与在线协作任务保持同一份“在播/未完结”清单，不再按近4季度猜测。
-    ids = airing_ids()
-    if ids is not None:
-        cand = [w for w in works if str(w.get("id")) in ids]
-    else:
-        cand = [w for w in works if is_candidate(w, today, recent_days)]
-    added_total = 0
-    errors = []
-    checked = 0
-
-    def task(w):
-        try:
-            return w, sync_work(w, cfg, today=today, log=log, save_thumb=save_thumb), ""
-        except Exception as exc:                 # noqa: BLE001
-            return w, 0, str(exc)[:120]
-
-    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as ex:
-        for w, n, err in ex.map(task, cand):
-            checked += 1
-            added_total += n or 0
-            if err:
-                errors.append((w.get("title"), err))
-    airing_notified = []
-    if cand:
-        try:
-            airing_notified = notify_airing_premieres(cand, cfg, today=today, log=log)
-        except Exception as exc:                 # noqa: BLE001
-            if log:
-                log(f"新番开播通知异常：{str(exc)[:120]}")
-    extras = {"ok": True, "files": 0, "skipped": "disabled"}
-    if local_extras_enabled(cfg) and cand:
-        extras = refresh_local_extras(cand, works, cfg, today=today, log=log)
-    if added_total or extras.get("files"):
-        # 写入本地自更新层 backing 后重挂载 OverlayFS，让合并视图立即看到新集。
-        ML.request_view_reload(wait=True, log=log)
-        try:
-            library.invalidate()
-        except Exception:
-            pass
-    if added_total or extras.get("files"):
-        _write_meta_marker()
-        trigger_follow_refresh("episodes_added" if added_total else "local_extras",
-                               log=log, added=added_total,
-                               files=extras.get("files") or 0)
-    with _STATE_LOCK:
-        st = _state_load()
-        st.update(last_run=int(time.time()), last_day=today, checked=checked,
-                  added=added_total, candidates=len(cand),
-                  airing_notified=len(airing_notified),
-                  extras={k: v for k, v in extras.items() if k != "stats"},
-                  errors=errors[:20], updated_at=time.strftime("%F %T"))
-        _state_save(st)
-    if log:
-        log(f"元数据自动检查完成：候选 {len(cand)} 部，新增 {added_total} 集" +
-            (f"，增量文件 {extras.get('files')} 个" if extras.get("files") else "") +
-            (f"，开播通知 {len(airing_notified)} 条" if airing_notified else "") +
-            (f"，失败 {len(errors)} 部" if errors else ""))
-    return {"ok": True, "checked": checked, "candidates": len(cand), "added": added_total,
-            "airing_notified": airing_notified,
-            "extras": extras, "errors": errors[:20], "last_day": today}
+    """Deprecated automatic local metadata updater; retained as a no-op API."""
+    return {"ok": True, "skipped": True,
+            "reason": "local-metadata-refresh-disabled", "added": 0}
 
 
 def loop(log=None, stop_event=None):
-    """后台循环：定期检查；元数据新增集/视频就绪事件会立即唤醒。"""
-    initial = float(os.environ.get("CHASEANIME_AUTO_META_INITIAL_DELAY") or 45)
-    if wait_for_event(initial, stop_event):
-        pass
-    last_run = 0.0
-    last_video = _video_version()
-    while True:
-        if stop_event is not None and stop_event.is_set():
-            break
-        try:
-            cfg = C.load()
-            ms = cfg.get("meta_sync") or {}
-            auto = cfg.get("auto_meta") or {}
-            mode_ok = (str(ms.get("mode") or "local") != "git"
-                       and bool(auto.get("enabled", True)))
-            iv = max(300, int(auto.get("interval_minutes") or 180) * 60)
-            now = time.time()
-            video_now = _video_version()
-            if last_video is not None and video_now is not None and video_now != last_video:
-                last_video = video_now
-                notify_event("video_ready", internal=True, version=video_now)
-                trigger_follow_refresh("video_ready", log=log)
-            external = _consume_external_event()
-            due = last_run == 0.0 or (now - last_run >= iv)
-            if mode_ok and (due or external):
-                r = run_once(cfg, log=log, workers=4)
-                last_run = time.time()
-                if r.get("added") or (r.get("extras") or {}).get("files"):
-                    jf = cfg.get("jellyfin") or {}
-                    if jf.get("url") and jf.get("api_key"):
-                        try:
-                            import jelly
-                            jelly.refresh_all(jf["url"], jf["api_key"])
-                        except Exception:
-                            pass
-            elif not mode_ok:
-                last_run = last_run or time.time()
-            if mode_ok:
-                target = (last_run or time.time()) + iv
-                wait_s = max(1.0, min(iv, target - time.time()))
-            else:
-                wait_s = 30.0
-            # 分片等待以便及时感知 video_events 版本变化。
-            if wait_for_event(min(wait_s, 15.0), stop_event):
-                last_run = 0.0
-        except Exception as exc:                 # noqa: BLE001
-            if log:
-                log(f"元数据自动检查异常：{str(exc)[:160]}")
-            last_run = time.time()
+    """Compatibility entry point; local metadata auto-refresh is retired."""
+    if log:
+        log("本地元数据自动刷新已停用；请通过官方 Git 同步更新元数据")
+    return

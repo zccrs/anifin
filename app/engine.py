@@ -1058,11 +1058,6 @@ def user_meta_roots(cfg):
             roots.append(rp)
 
     add(getattr(ML, "USER_LAYER_ROOT", ""))
-    try:
-        import jf_libraries
-        add(getattr(jf_libraries, "USER_LIBRARY_UPPER", ""))
-    except Exception:
-        pass
     # 独立部署（无 OverlayFS）或非 mount 模式：真实已下载 .strm 就在 meta_dir 里
     if os.environ.get("ANIFIN_STANDALONE") == "1" or not os.path.ismount(ML.META_ROOT):
         add(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)

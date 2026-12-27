@@ -365,8 +365,8 @@ def list_work_files(uid, path, wid=None, meta_dir=None):
         import meta_layout as _ML
         work = library.get(meta_dir, str(wid))
         if work and work.get("path") == path:
-            # 贡献只读取本地自更新层（不含用户追番/下载写入的视频地址层）。
-            local_root = os.path.join(_ML.local_root(), path)
+            # 贡献只读取用户编辑的 upper 元数据；下载地址受文件类型白名单限制。
+            local_root = os.path.join(_ML.USER_LAYER_ROOT, path)
             if os.path.isdir(local_root):
                 for parent, dirs, names in os.walk(local_root, followlinks=False):
                     rel = Path(parent).relative_to(local_root)
@@ -757,10 +757,10 @@ def auto_draft_pr(uid, wid, meta_dir=None):
     if not path:
         raise ValueError("作品缺少元数据路径")
     valid_path(path + "/tvshow.nfo")
-    # 贡献源固定为本地自更新层；用户层可能含下载视频的 strm/本地地址，绝不参与。
-    local_root = _os.path.join(_ML.local_root(), path)
+    # upper 也存放真实视频 STRM；下面的文件类型白名单只纳入元数据内容。
+    local_root = _os.path.join(_ML.USER_LAYER_ROOT, path)
     if not _os.path.isdir(local_root):
-        raise ValueError("本地自更新层没有可贡献的元数据")
+        raise ValueError("用户可写层没有可贡献的元数据")
     branch, head = _head(token)
     allowed = (".nfo", ".jpg", ".jpeg", ".png", ".webp", ".json")
     local_files = []
@@ -951,17 +951,17 @@ def local_file(uid, wid, path, meta_dir):
     rel = w.get("path") or ""
     if not path.startswith(rel + "/"):
         raise ValueError("文件不属于此作品")
-    # 贡献预览只读取本地自更新层，不读取用户追番层。
-    root = os.path.join(_ML.local_root(), str(rel).strip("/"))
+    # 贡献预览只读取 upper 中指定的元数据文件。
+    root = os.path.join(_ML.USER_LAYER_ROOT, str(rel).strip("/"))
     if not os.path.isdir(root):
-        raise ValueError("本地自更新层没有该作品元数据")
+        raise ValueError("用户可写层没有该作品元数据")
     file = Path(root) / path[len(rel) + 1:]
     try:
         file.resolve().relative_to(Path(root).resolve())
     except ValueError:
         raise ValueError("文件路径无效") from None
     if not file.is_file() or file.stat().st_size > MAX_FILE:
-        raise ValueError("本地文件不存在或过大")
+        raise ValueError("用户可写层文件不存在或过大")
     raw = file.read_bytes()
     if path.lower().endswith((".nfo", ".sources.json")):
         return {"ok": True, "content": raw.decode("utf-8"), "encoding": "utf-8"}

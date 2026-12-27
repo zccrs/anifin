@@ -26,6 +26,16 @@ def git(cwd, *args):
 
 
 class MetaGitTests(unittest.TestCase):
+    def test_legacy_local_mode_is_normalized_to_official_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            cfg_path.write_text(json.dumps({"meta_sync": {"mode": "local", "priority": "local"}}),
+                                encoding="utf-8")
+            with patch.object(C, "CFG_PATH", str(cfg_path)):
+                settings = C.load()["meta_sync"]
+            self.assertEqual(settings["mode"], "git")
+            self.assertEqual(settings["priority"], "official")
+
     def test_config_load_drops_legacy_repository_and_mirror_options(self):
         with tempfile.TemporaryDirectory() as td:
             cfg_path = Path(td) / "config.json"
@@ -193,18 +203,18 @@ class MetaGitTests(unittest.TestCase):
         self.assertEqual(out[0][2], "https://git.example.com/team/meta.git")
 
 
-class FourLayerTests(unittest.TestCase):
-    def test_layer_priority_order(self):
+class TwoLayerTests(unittest.TestCase):
+    def test_layer_sources_ignore_retired_local_root(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td) / "base"; base.mkdir()
             local = Path(td) / "local"; local.mkdir()
             official = Path(td) / "official"; official.mkdir()
             src = supervisor._layer_sources(base, local, official, "local")
-            self.assertEqual([n for n, _ in src], ["local", "official", "base"])
+            self.assertEqual([n for n, _ in src], ["official", "base"])
             src = supervisor._layer_sources(base, local, official, "official")
-            self.assertEqual([n for n, _ in src], ["official", "local", "base"])
+            self.assertEqual([n for n, _ in src], ["official", "base"])
 
-    def test_contribution_only_reads_local_update_layer(self):
+    def test_contribution_reads_upper_metadata_but_excludes_strm(self):
         with tempfile.TemporaryDirectory() as td:
             view = Path(td) / "view"; local = Path(td) / "local"
             rel = "动漫/2026年-秋季番/测试番 (2026)"
@@ -219,7 +229,7 @@ class FourLayerTests(unittest.TestCase):
             def fake_draft(uid, title, description, files, **kw):
                 captured["files"] = files
                 return {"ok": True, "draft_id": "d1"}
-            with patch.object(ML, "LOCAL_ROOT", str(local)), \
+            with patch.object(ML, "USER_LAYER_ROOT", str(local)), \
                  patch.object(community, "_account", return_value={"token": "t"}), \
                  patch.object(community, "_head", return_value=("master", "head")), \
                  patch.object(community, "api", side_effect=ValueError("HTTP 404")), \
@@ -232,10 +242,10 @@ class FourLayerTests(unittest.TestCase):
             self.assertIn(rel + "/Season 01/测试番 - S01E01.nfo", paths)
             self.assertFalse(any(p.endswith(".strm") for p in paths))
 
-    def test_translations_store_in_local_layer(self):
+    def test_translations_store_in_writable_upper(self):
         import translations
         with tempfile.TemporaryDirectory() as td:
-            with patch.object(ML, "LOCAL_ROOT", td), patch.dict(os.environ, {"CHASEANIME_TRANSLATIONS": ""}):
+            with patch.object(ML, "USER_LAYER_ROOT", td), patch.dict(os.environ, {"CHASEANIME_TRANSLATIONS": ""}):
                 self.assertEqual(translations.store_path(), os.path.join(td, ".anifin", "translations.json"))
 
 

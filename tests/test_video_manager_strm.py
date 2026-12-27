@@ -150,10 +150,10 @@ class StrmWriteTest(unittest.TestCase):
         self.assertEqual(Path(dst).name, "Test - S01E03.strm")
         ready.assert_called_once_with(WORK["id"], 1, 3)
 
-    def test_write_strm_followed_work_uses_user_library_upper(self):
+    def test_write_strm_followed_work_uses_shared_writable_upper(self):
         upper = self.root / "upper"
         cfg = dict(self.cfg, follow=[{"id": WORK["id"]}])
-        with patch("jf_libraries.USER_LIBRARY_UPPER", str(upper)), \
+        with patch.object(ML, "USER_LAYER_ROOT", str(upper)), \
              patch("jf_libraries.sync_user_work") as sync, \
              patch("videolayout.ensure_work_dir"), \
              patch.object(library, "invalidate"), \

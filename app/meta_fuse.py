@@ -7,8 +7,9 @@ the virtual image file described by it:
 - ``getattr``/``readdir`` use the sidecar's size/mtime/mode without downloading
 - ``open``/``read`` resolve the manifest media raw URL, download and cache
 
-The FUSE mount is intended as an OverlayFS lower layer; user writes still go to
-the normal OverlayFS upper layer.
+The FUSE mount can merge read-only lower roots with a persistent writable
+upper. The same backing upper is shared by the metadata view and user-library
+path projection.
 """
 from __future__ import annotations
 
@@ -48,10 +49,13 @@ class ImageFilesystem:
     def __init__(self, root, manifest_path=None, owner=None, cache_dir=None,
                  mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT,
                  fetch=None, log=None, config_path=None, state_path=None,
-                 lower_roots=None, upper=None):
+                 lower_roots=None, upper=None, visible_manifest=None):
         self.root = os.path.abspath(str(root))
         self.lower_roots = [os.path.abspath(str(p)) for p in (lower_roots or [root])]
         self.upper = os.path.abspath(str(upper)) if upper else ""
+        self.visible_manifest = str(visible_manifest or "")
+        self._visible_cache_key = object()
+        self._visible_paths = None
         if self.upper:
             os.makedirs(self.upper, exist_ok=True)
         self.manifest_path = str(manifest_path or "")
@@ -99,7 +103,20 @@ class ImageFilesystem:
         return os.path.join(self.upper, *rel.split("/")) if rel else self.upper
 
     def _whiteout(self, rel):
+        parent, name = rel.rsplit("/", 1) if "/" in rel else ("", rel)
+        return os.path.join(self._upper_abs(parent), ".wh." + name)
+
+    def _legacy_whiteout(self, rel):
+        """Read marker files written by the first FUSE prototype."""
         return self._upper_abs(".wh." + rel)
+
+    @staticmethod
+    def _is_whiteout_device(path):
+        try:
+            st = os.lstat(path)
+            return stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) == 0 and os.minor(st.st_rdev) == 0
+        except OSError:
+            return False
 
     def _read_stat(self, rel):
         try:
@@ -141,6 +158,8 @@ class ImageFilesystem:
 
     def _resolve(self, path):
         rel = self._rel(path)
+        if not self._is_visible(rel):
+            return None
         if not rel:
             try:
                 st = os.stat(self.root)
@@ -152,9 +171,11 @@ class ImageFilesystem:
             return None
         if self.upper:
             up = self._upper_abs(rel)
-            if os.path.lexists(self._whiteout(rel)):
+            if os.path.lexists(self._whiteout(rel)) or os.path.lexists(self._legacy_whiteout(rel)):
                 return None
             if os.path.lexists(up):
+                if self._is_whiteout_device(up):
+                    return None
                 st = os.lstat(up)
                 kind = "dir" if stat.S_ISDIR(st.st_mode) else "link" if stat.S_ISLNK(st.st_mode) else "real"
                 return {"kind": kind, "rel": rel, "abs": up, "stat": st}
@@ -185,6 +206,27 @@ class ImageFilesystem:
         if doc:
             return {"kind": "virtual", "rel": rel, "abs": abs_path, "doc": doc}
         return None
+
+    def _is_visible(self, rel):
+        """Optionally expose only selected work paths and their ancestors."""
+        if not self.visible_manifest:
+            return True
+        try:
+            st = os.stat(self.visible_manifest)
+            key = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            key = None
+        if key != self._visible_cache_key:
+            try:
+                with open(self.visible_manifest, encoding="utf-8") as fh:
+                    rows = json.load(fh)
+                paths = rows if isinstance(rows, list) else []
+                self._visible_paths = tuple(sorted({self._rel(p) for p in paths if self._rel(p)}))
+            except Exception:
+                self._visible_paths = ()
+            self._visible_cache_key = key
+        return not rel or any(p == rel or p.startswith(rel + "/") or rel.startswith(p + "/")
+                              for p in (self._visible_paths or ()))
 
     # -- FUSE operations ---------------------------------------------------
     def getattr(self, path, fh=None):
@@ -247,6 +289,9 @@ class ImageFilesystem:
         for name in names:
             if name.startswith(".wh."):
                 hidden.add(name[4:]); continue
+            if self.upper and self._is_whiteout_device(self._upper_abs((base_rel + "/" + name).strip("/"))):
+                hidden.add(name)
+                continue
             if MS.is_stat_name(name):
                 vname = MS.virtual_name(name)
                 if not vname or vname in names:
@@ -260,8 +305,15 @@ class ImageFilesystem:
         real.difference_update(hidden)
         out = sorted(real)
         for name in sorted(virtual):
-            if name not in real:
+            if name not in real and name not in hidden:
                 out.append(name)
+        if self.visible_manifest:
+            prefix = base_rel + "/" if base_rel else ""
+            out = sorted({p[len(prefix):].split("/", 1)[0]
+                          for p in (self._visible_paths or ())
+                          if p.startswith(prefix) and p[len(prefix):]}) if not any(
+                              base_rel == p or base_rel.startswith(p + "/")
+                              for p in (self._visible_paths or ())) else out
         return [".", ".."] + out
 
     def open(self, path, flags):
@@ -361,6 +413,7 @@ class ImageFilesystem:
         return []
 
     def write(self, path, data, offset, fh):
+        if not self._is_visible(self._rel(path)): raise FuseOSError(errno.ENOENT)
         if not self.upper: raise FuseOSError(errno.EROFS)
         fd = self._fhs.get(fh)
         if fd is None: raise FuseOSError(errno.EBADF)
@@ -368,8 +421,10 @@ class ImageFilesystem:
         return os.pwrite(fd, data, offset)
 
     def create(self, path, mode, fi=None):
+        if not self._is_visible(self._rel(path)): raise FuseOSError(errno.ENOENT)
         if not self.upper: raise FuseOSError(errno.EROFS)
         rel=self._rel(path); dest=self._upper_abs(rel); os.makedirs(os.path.dirname(dest),exist_ok=True)
+        if self._is_whiteout_device(dest): os.unlink(dest)
         try: os.unlink(self._whiteout(rel))
         except FileNotFoundError: pass
         fd=os.open(dest,os.O_CREAT|os.O_TRUNC|os.O_RDWR,mode)
@@ -378,25 +433,32 @@ class ImageFilesystem:
 
     def unlink(self, path):
         rel=self._rel(path); up=self._upper_abs(rel)
+        if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
         if os.path.lexists(up): os.unlink(up)
         os.makedirs(os.path.dirname(up),exist_ok=True)
-        if any(os.path.lexists(os.path.join(r,*rel.split("/"))) for r in self.lower_roots):
+        if (any(os.path.lexists(os.path.join(r,*rel.split("/"))) for r in self.lower_roots)
+                or self._read_stat(rel)):
             open(self._whiteout(rel),"ab").close()
         return 0
 
     def mkdir(self, path, mode):
-        rel=self._rel(path); dest=self._upper_abs(rel); os.makedirs(dest,mode=mode,exist_ok=True)
+        if not self._is_visible(self._rel(path)): raise FuseOSError(errno.ENOENT)
+        rel=self._rel(path); dest=self._upper_abs(rel)
+        if self._is_whiteout_device(dest): os.unlink(dest)
+        os.makedirs(dest,mode=mode,exist_ok=True)
         try: os.unlink(self._whiteout(rel))
         except FileNotFoundError: pass
         return 0
 
     def rmdir(self, path):
         rel=self._rel(path); up=self._upper_abs(rel)
+        if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
         if os.path.isdir(up): shutil.rmtree(up)
         os.makedirs(os.path.dirname(up),exist_ok=True); open(self._whiteout(rel),"ab").close(); return 0
 
     def rename(self, old, new):
         a,b=self._rel(old),self._rel(new); src=self._upper_abs(a); dst=self._upper_abs(b)
+        if not self._is_visible(a) or not self._is_visible(b): raise FuseOSError(errno.ENOENT)
         if not os.path.lexists(src):
             res=self._resolve("/"+a)
             if not res: raise FuseOSError(errno.ENOENT)
@@ -409,6 +471,7 @@ class ImageFilesystem:
 
     def truncate(self, path, length, fh=None):
         rel=self._rel(path); dest=self._upper_abs(rel)
+        if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
         if not os.path.lexists(dest):
             res=self._resolve("/"+rel)
             if not res: raise FuseOSError(errno.ENOENT)
@@ -571,7 +634,7 @@ class ImageFilesystem:
 
 def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
           mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT, log=None,
-          state_path=None, lower_roots=None, upper=None):
+          state_path=None, lower_roots=None, upper=None, visible_manifest=None):
     try:
         from fuse import FUSE, Operations
     except Exception as exc:  # pragma: no cover - runtime dependency
@@ -579,7 +642,8 @@ def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
     fs = ImageFilesystem(root, manifest_path=manifest_path, owner=owner,
                          cache_dir=cache_dir, mirror=mirror, mirror_url=mirror_url,
                          timeout=timeout, log=log, state_path=state_path,
-                         lower_roots=lower_roots, upper=upper)
+                         lower_roots=lower_roots, upper=upper,
+                         visible_manifest=visible_manifest)
 
     class Ops(Operations):
         def getattr(self, path, fh=None):
@@ -646,6 +710,7 @@ def main(argv=None):
     ap.add_argument("--src", required=True)
     ap.add_argument("--lower", action="append", default=[])
     ap.add_argument("--upper", default="")
+    ap.add_argument("--visible-manifest", default="")
     ap.add_argument("--mount", required=True)
     ap.add_argument("--manifest", default="")
     ap.add_argument("--state", default="")
@@ -666,7 +731,8 @@ def main(argv=None):
     serve(args.mount, args.src, manifest_path=args.manifest or None, owner=owner,
           cache_dir=args.cache or None, mirror=mirror, mirror_url=mirror_url,
           timeout=args.timeout, log=log, state_path=args.state or None,
-          lower_roots=args.lower or None, upper=args.upper or None)
+          lower_roots=args.lower or None, upper=args.upper or None,
+          visible_manifest=args.visible_manifest or None)
     return 0
 
 

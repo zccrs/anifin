@@ -840,7 +840,7 @@ class VideoManager:
         import library
         import placeholder as PH
         meta_dir = self.cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-        roots = [meta_dir, "/data/user-library", "/data/user-library-upper",
+        roots = [meta_dir, "/data/user-library",
                  ML.META_ROOT, library.builtin_dir()]
         for root in roots:
             if not root:
@@ -873,7 +873,7 @@ class VideoManager:
         import library
         import placeholder as PH
         meta_dir = self.cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-        for root in (meta_dir, "/data/user-library", "/data/user-library-upper",
+        for root in (meta_dir, "/data/user-library",
                      ML.META_ROOT, library.builtin_dir()):
             if not root:
                 continue
@@ -1072,12 +1072,8 @@ class VideoManager:
                                      for f in (cfg.get("follow") or []))
         _user_view = False
         if followed:
-            try:
-                import jf_libraries
-                root = os.path.join(jf_libraries.USER_LIBRARY_UPPER, work["path"])
-                _user_view = True
-            except Exception:
-                root = os.path.join(meta_dir, work["path"])
+            root = os.path.join(ML.USER_LAYER_ROOT, work["path"])
+            _user_view = True
         else:
             root = os.path.join(meta_dir, work["path"])
         movie = str(work.get("library") or "") == "电影"
@@ -1236,7 +1232,7 @@ class VideoManager:
             return 0
         count = 0
         for root in (self.cfg.get("meta_dir") or "", "/data/user-library",
-                     "/data/user-library-upper", ML.META_ROOT, library_builtin_dir()):
+                     ML.META_ROOT, library_builtin_dir()):
             if not root:
                 continue
             wd = os.path.join(str(root), str(work.get("path") or ""))
@@ -1272,11 +1268,10 @@ class VideoManager:
         except Exception:
             ML2 = None
         candidates = [self.cfg.get("meta_dir") if isinstance(self.cfg, dict) else "",
-                      "/data/user-library", "/data/user-library-upper"]
+                      "/data/user-library"]
         if ML2 is not None:
             candidates += [getattr(ML2, "USER_LAYER_ROOT", ""),
                            getattr(ML2, "META_ROOT", ""),
-                           getattr(ML2, "LOCAL_ROOT", ""),
                            getattr(ML2, "OFFICIAL_ROOT", "")]
         roots, seen = [], set()
         for raw in candidates:

@@ -29,11 +29,10 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       CHASEANIME_PORT: "8787"
       CHASEANIME_CFG: /data/config.json
-      # 独立模式：不依赖懒猫 OverlayFS，内置元数据直接使用 /data 可写目录
+      # 独立模式：保留内置元数据兼容目录
       ANIFIN_STANDALONE: "1"
       ANIFIN_META_ROOT: /data/builtin_meta
       ANIFIN_BUILTIN_ROOT: /data/builtin_meta
-      ANIFIN_META_LOCAL_ROOT: /data/builtin_meta
       # 播放器 / 媒体服务访问本应用的地址（务必修改，不能用 localhost）
       ANIFIN_PUBLIC_BASE: "${ANIFIN_PUBLIC_BASE:-http://localhost:8787}"
       # 同 compose 内的 jellyfin 服务；如使用外部 jellyfin 可改成 http://宿主机:8096

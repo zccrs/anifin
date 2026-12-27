@@ -138,7 +138,7 @@ class MetaStatTest(unittest.TestCase):
             self.assertFalse(rec["has_fanart"])
             self.assertIn(rec["seasons"][0]["episodes"][0].get("thumb"), ("", None))
 
-    def test_user_library_sync_ignores_sidecars(self):
+    def test_user_library_sync_publishes_paths_without_copying_files(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             meta = tmp / "meta"
@@ -146,16 +146,15 @@ class MetaStatTest(unittest.TestCase):
             work = meta / rel
             work.mkdir(parents=True)
             (work / "tvshow.nfo").write_text("<tvshow/>", encoding="utf-8")
-            (work / "poster.webp.anifin-stat").write_text("{}", encoding="utf-8")
             lib = tmp / "user-library"
-            upper = tmp / "user-library-upper"
+            manifest = tmp / "user-mounts.json"
             with patch.object(jf_libraries, "ML") as ml, \
                  patch.object(jf_libraries, "USER_LIBRARY_ROOT", str(lib)), \
-                 patch.object(jf_libraries, "USER_LIBRARY_UPPER", str(upper)):
+                 patch.object(jf_libraries, "USER_LIB_MANIFEST", str(manifest)):
                 ml.META_ROOT = str(meta)
-                jf_libraries.sync_user_work(rel)
-            self.assertTrue((lib / rel / "tvshow.nfo").is_symlink())
-            self.assertFalse((lib / rel / "poster.webp.anifin-stat").exists())
+                jf_libraries._prepare_user_library([rel])
+            self.assertEqual(json.loads(manifest.read_text()), [rel])
+            self.assertEqual(list(lib.iterdir()), [])
 
 
 if __name__ == "__main__":

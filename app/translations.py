@@ -13,17 +13,21 @@ import config as C
 import meta_layout as ML
 
 _LOCK = threading.Lock()
-_CACHE = {"path": "", "mtime": 0, "seed_mtime": 0, "data": None}
+_CACHE = {"path": "", "mtime": 0, "legacy_mtime": 0, "seed_mtime": 0, "data": None}
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = os.path.join(HERE, "data", "translations_seed.json")
 
 
 def store_path():
-    """翻译覆盖层也属于“本地自更新层”，落在 local 层的 backing 目录。"""
+    """Translations remain in their app-owned JSON store."""
     p = os.environ.get("CHASEANIME_TRANSLATIONS", "").strip()
     if p:
         return p
-    return os.path.join(ML.local_root(), ".anifin", "translations.json")
+    return os.path.join(ML.USER_LAYER_ROOT, ".anifin", "translations.json")
+
+
+def _legacy_store_path():
+    return os.path.join(ML.LOCAL_ROOT, ".anifin", "translations.json")
 
 
 def _load_file(p):
@@ -52,12 +56,16 @@ def load():
     try:
         sm = os.path.getmtime(SEED) if os.path.isfile(SEED) else 0
         um = os.path.getmtime(p) if os.path.isfile(p) else 0
-        if _CACHE["data"] is not None and _CACHE["path"] == p and _CACHE["mtime"] == um and _CACHE["seed_mtime"] == sm:
+        legacy_path = _legacy_store_path()
+        lm = os.path.getmtime(legacy_path) if os.path.isfile(legacy_path) else 0
+        if (_CACHE["data"] is not None and _CACHE["path"] == p and _CACHE["mtime"] == um
+                and _CACHE["legacy_mtime"] == lm and _CACHE["seed_mtime"] == sm):
             return _CACHE["data"]
         seed = _load_file(SEED).get("works") or {}
+        legacy = _load_file(legacy_path).get("works") or {}
         user = _load_file(p).get("works") or {}
-        data = {"works": _merge(seed, user)}
-        _CACHE.update(path=p, mtime=um, seed_mtime=sm, data=data)
+        data = {"works": _merge(_merge(seed, legacy), user)}
+        _CACHE.update(path=p, mtime=um, legacy_mtime=lm, seed_mtime=sm, data=data)
         return data
     except Exception:
         return _CACHE.get("data") or {"works": {}}
@@ -128,9 +136,9 @@ def _replace_tag(xml, tag, value, cdata=False):
 
 
 def _materialize_local_nfo(wid, tw):
-    """把小龙猫/人工翻译同步写成本地自更新层的 NFO 文件，供贡献功能读取。
+    """把小龙猫/人工翻译同步写入可写 upper 的 NFO 文件，供贡献功能读取。
 
-    翻译覆盖层 JSON 本身仍供界面读取；这里把 title/plot 写进 local 层
+    翻译覆盖层 JSON 本身仍供界面读取；这里把 title/plot 写进 upper
     backing 的作品/分集 NFO，避免贡献源读取用户追番层（含视频地址）。
     """
     try:

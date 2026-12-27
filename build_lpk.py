@@ -347,7 +347,6 @@ services:
       - CHASEANIME_JELLYFIN_HINT=http://127.0.0.1:8096
       - ANIFIN_OVERLAY_REQUIRED=1
       - ANIFIN_META_ROOT=/data/meta-view
-      - ANIFIN_META_LOCAL_ROOT=/data/meta-local
       - ANIFIN_OFFICIAL_META_ROOT=/data/meta-official/current
       - ANIFIN_BUILTIN_ROOT=/app/builtin_meta
       - ANIFIN_BUILTIN_VERSION=__META_KEY__

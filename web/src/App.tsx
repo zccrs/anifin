@@ -3143,11 +3143,9 @@ function Settings(p: Any) {
     schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
     schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'proxy',
-    meta_mode: (cfg.meta_sync || {}).mode || 'git',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
-    meta_priority: (cfg.meta_sync || {}).priority || 'local',
     meta_mirror: (cfg.meta_sync || {}).mirror || 'github',
     meta_mirror_url: (cfg.meta_sync || {}).mirror_url || '',
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
@@ -3239,10 +3237,9 @@ function Settings(p: Any) {
     finally { setMetaBranchBusy(false) }
   }
   useEffect(() => {
-    if (f.meta_mode !== 'git') return
     const t = setTimeout(() => { loadMetaBranches() }, 500)
     return () => clearTimeout(t)
-  }, [f.meta_mode, f.meta_mirror, f.meta_mirror_url])
+  }, [f.meta_mirror, f.meta_mirror_url])
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
@@ -3306,10 +3303,10 @@ function Settings(p: Any) {
       meta_dir: f.meta_dir, public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       meta_sync: {
-        mode: f.meta_mode, enabled: !!f.meta_enabled,
+        mode: 'git', enabled: !!f.meta_enabled,
         branch: String(f.meta_branch || '').trim() || 'master',
         interval_minutes: Number(f.meta_interval) || 360,
-        priority: f.meta_priority,
+        priority: 'official',
         mirror: f.meta_mirror || 'github',
         mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '').trim() : '',
       },
@@ -3690,22 +3687,13 @@ function Settings(p: Any) {
       <Panel id="set-meta" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据更新与评分源</div>
         <div className="mb-4 rounded-xl border border-current/10 p-3">
-          <div className="mb-2 text-sm font-semibold">元数据更新方式</div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <Field label="更新方式">
-              <select aria-label="元数据更新方式" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                value={f.meta_mode} onChange={e => set('meta_mode', e.target.value)}>
-                <option value="local">本地自下载 / 自刷新</option>
-                <option value="git">从 Git 仓库增量拉取</option>
-              </select>
-            </Field>
-            <div className="flex items-end">
-              <Toggle label="启用元数据自动检查" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
-            </div>
+          <div className="mb-2 text-sm font-semibold">元数据同步</div>
+          <div className="text-xs leading-5 opacity-75">元数据只读下层固定来自官方 Git 同步与镜像基座；用户修改保存在可写层。</div>
+          <div className="mt-3">
+            <Toggle label="启用官方 Git 定时同步" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
           </div>
-          {f.meta_mode === 'git' && (
-            <>
-              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <div className="mt-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <Field label="官方元数据仓库">
                   <div className="rounded-xl border border-current/10 px-3 py-2 text-sm">{about?.project?.meta_repo || 'anifin-meta'}（含年度元数据与媒体仓库）</div>
                   <span className="mt-1 block text-[11px] text-[color:var(--text-3)]">同步固定使用官方仓库及其年度仓库。</span>
@@ -3742,22 +3730,9 @@ function Settings(p: Any) {
                     <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://ghproxy.example.com/" clearable={false} />
                   </Field>
                 )}
-              </div>
-              <p className="mt-2 text-xs leading-5 opacity-75">Git 同步固定使用官方仓库 {about?.project?.meta_repo || '元数据仓库'} 及其年度元数据、媒体仓库；只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。</p>
-            </>
-          )}
-          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-            <Field label="同名元数据优先级（本地层 vs 官方Git层；用户层永远最高）">
-              <select aria-label="同名元数据优先级" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                value={f.meta_priority} onChange={e => set('meta_priority', e.target.value)}>
-                <option value="local">本地自更新层优先</option>
-                <option value="official">官方 Git 仓库层优先</option>
-              </select>
-            </Field>
+            </div>
+            <p className="mt-2 text-xs leading-5 opacity-75">Git 同步固定使用官方仓库 {about?.project?.meta_repo || '元数据仓库'} 及其年度元数据、媒体仓库；只拉取新版本变更写入只读下层，不会覆盖用户层修改。</p>
           </div>
-          {f.meta_mode === 'local' && (
-            <p className="mt-2 text-xs leading-5 opacity-75">使用内置元数据，并由本机在线检查新集元数据写入本地自更新层（位于官方层之上、用户追番层之下）。</p>
-          )}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
             <span>当前版本：{metaSt?.version || metaSt?.active_commit || '内置基座'}</span>
             {metaSt?.source ? <span>· 来源：{metaSt.source}</span> : null}

@@ -11,6 +11,32 @@ import overlay_supervisor as supervisor
 
 
 class OverlayFuseTest(unittest.TestCase):
+    def test_old_local_and_user_library_files_import_once_without_clobbering_upper(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            local, old_user, upper, storage = (root / n for n in ("local", "old-user", "upper", "storage"))
+            for p in (local, old_user, upper, storage):
+                p.mkdir()
+            rel = Path("动漫/2024年-冬季番/作品/tvshow.nfo")
+            (local / rel).parent.mkdir(parents=True)
+            (local / rel).write_text("legacy local")
+            (old_user / rel).parent.mkdir(parents=True)
+            (old_user / rel).write_text("legacy user")
+            current = upper / rel
+            current.parent.mkdir(parents=True)
+            current.write_text("current upper")
+            with patch.dict(os.environ, {
+                "ANIFIN_META_LOCAL_ROOT": str(local),
+                "ANIFIN_USER_LIBRARY_UPPER_ROOT": str(old_user),
+            }):
+                supervisor.import_legacy_writable_data(upper, storage)
+                self.assertEqual(current.read_text(), "current upper")
+                extra = Path("动漫/2024年-冬季番/作品/legacy.txt")
+                (local / extra).write_text("legacy")
+                supervisor.import_legacy_writable_data(upper, storage)
+                self.assertFalse((upper / extra).exists())
+            self.assertTrue((storage / ".legacy-metadata-imported").is_file())
+
     def test_fuse_requested_auto_detect_and_env_override(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -32,19 +58,19 @@ class OverlayFuseTest(unittest.TestCase):
                          "/var/lib/meta-official/state.json")
         self.assertEqual(supervisor._state_for_official(""), "")
 
-    def test_manifest_for_sources_prefers_highest_layer(self):
+    def test_manifest_for_sources_prefers_official_before_base(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            local, base = root / "local", root / "base"
-            local.mkdir(); base.mkdir()
+            official, base = root / "official", root / "base"
+            official.mkdir(); base.mkdir()
             (base / "manifest.json").write_text("base", encoding="utf-8")
-            (local / "manifest.json").write_text("local", encoding="utf-8")
+            (official / "manifest.json").write_text("official", encoding="utf-8")
             self.assertEqual(
-                supervisor._manifest_for_sources([("local", local), ("base", base)]),
-                str(local / "manifest.json"))
-            (local / "manifest.json").unlink()
+                supervisor._manifest_for_sources([("official", official), ("base", base)]),
+                str(official / "manifest.json"))
+            (official / "manifest.json").unlink()
             self.assertEqual(
-                supervisor._manifest_for_sources([("local", local), ("base", base)]),
+                supervisor._manifest_for_sources([("official", official), ("base", base)]),
                 str(base / "manifest.json"))
 
     def test_mount_overlay_fuses_merged_view_without_kernel_overlay(self):
@@ -62,7 +88,7 @@ class OverlayFuseTest(unittest.TestCase):
             self.assertEqual(mount_fuse.call_count, 1)
             self.assertEqual(mounts, [])
             self.assertEqual(mount_fuse.call_args.args[0], str(lower))
-            self.assertEqual(mount_fuse.call_args.args[5], [str(local), str(lower)])
+            self.assertEqual(mount_fuse.call_args.args[5], [str(lower)])
             self.assertEqual(mount_fuse.call_args.args[6], str(upper))
 
     def test_fuse_mount_failure_falls_back_to_raw_lowers(self):

@@ -45,7 +45,7 @@ class MetaAutoTests(unittest.TestCase):
             cfg = {"meta_dir": os.path.join(td, "user"), "auto_meta": {"enabled": True}}
             os.makedirs(cfg["meta_dir"], exist_ok=True)
             with patch.object(meta_auto.ML, "META_ROOT", td), \
-                    patch.object(meta_auto.ML, "LOCAL_ROOT", td), \
+                    patch.object(meta_auto.ML, "USER_LAYER_ROOT", td), \
                     patch.object(meta_auto, "_tmdb_fetch", return_value=src), \
                     patch.object(meta_auto, "_http_bytes", return_value=b""):
                 added = meta_auto.sync_work(work, cfg, today="2026-12-10", log=lambda *_: None)
@@ -127,69 +127,19 @@ class SharedAutomationTests(unittest.TestCase):
                 self.assertEqual(meta_auto.airing_ids(), {"w1", "w2"})
                 self.assertEqual(len(meta_auto.airing_works()), 2)
 
-    def test_run_once_selects_airing_works_and_calls_extras(self):
-        works = [
-            {"id": "w1", "title": "一", "path": "动漫/x/一 (2026)",
-             "seasons": [{"season": 1, "episodes": [{"ep": 1, "aired": "2026-12-20"}]}]},
-            {"id": "w2", "title": "二", "path": "动漫/x/二 (2026)",
-             "seasons": [{"season": 1, "episodes": [{"ep": 1, "aired": "2026-12-20"}]}]},
-        ]
-        calls = []
-        with tempfile.TemporaryDirectory() as td:
-            cfg = {"meta_dir": td, "auto_meta": {"enabled": True},
-                   "meta_sync": {"mode": "local"}}
-            with patch.object(meta_auto, "airing_ids", return_value={"w1"}), \
-                    patch.object(meta_auto.library, "merged", return_value=(works, False)), \
-                    patch.object(meta_auto, "sync_work", side_effect=lambda w, *a, **k: calls.append(w["id"]) or 0), \
-                    patch.object(meta_auto, "refresh_local_extras",
-                                 return_value={"ok": True, "files": 0}) as extras, \
-                    patch.object(meta_auto.ML, "request_view_reload"):
-                r = meta_auto.run_once(cfg, log=lambda *_: None)
+    def test_run_once_is_disabled(self):
+        with patch.object(meta_auto, "sync_work", side_effect=AssertionError("must not update")):
+            r = meta_auto.run_once({"auto_meta": {"enabled": True}})
         self.assertTrue(r["ok"])
-        self.assertEqual(r["checked"], 1)
-        self.assertEqual(calls, ["w1"])
-        self.assertEqual(extras.call_args[0][0], [works[0]])
+        self.assertTrue(r["skipped"])
+        self.assertEqual(r["reason"], "local-metadata-refresh-disabled")
 
-    def test_refresh_local_extras_writes_only_local_layer(self):
-        with tempfile.TemporaryDirectory() as td:
-            local = Path(td) / "local"
-            view = Path(td) / "view"
-            local.mkdir(); view.mkdir()
-            writes = {"动漫/x/一 (2026)/Season 01/a.sources.json": b"{}"}
-
-            class FakeCore:
-                @staticmethod
-                def apply_writes(root, data):
-                    meta_core_real.apply_writes(root, data)
-
-            import sys as _sys
-            auto_dir = str(Path(__file__).resolve().parents[1] / "builtin_meta" / "automation")
-            if auto_dir not in _sys.path:
-                _sys.path.insert(0, auto_dir)
-            import meta_core as meta_core_real
-
-            class FakeLocal:
-                @staticmethod
-                def refresh_local(write_root, read_root, works, **kw):
-                    self.assertEqual(write_root, str(local))
-                    self.assertEqual(read_root, str(view))
-                    self.assertEqual(works, [{"id": "w1"}])
-                    return dict(writes), {"files": 1}
-
-            def fake_module(name):
-                return {"local_refresh": FakeLocal, "meta_core": FakeCore}.get(name)
-
-            with patch.object(meta_auto, "automation_module", side_effect=fake_module), \
-                    patch.object(meta_auto.ML, "LOCAL_ROOT", str(local)), \
-                    patch.object(meta_auto.ML, "META_ROOT", str(view)), \
-                    patch.object(meta_auto.ML, "BUILTIN_ROOT", str(view / "b")), \
-                    patch.object(meta_auto.library, "invalidate"):
-                r = meta_auto.refresh_local_extras([{"id": "w1"}], [{"id": "w1"}],
-                                                   {"auto_meta": {}}, log=lambda *_: None)
-            self.assertTrue(r["ok"])
-            self.assertEqual(r["files"], 1)
-            self.assertTrue((local / "动漫/x/一 (2026)/Season 01/a.sources.json").is_file())
-            self.assertFalse((view / "动漫").exists())
+    def test_refresh_local_extras_is_disabled(self):
+        with patch.object(meta_auto, "automation_module",
+                          side_effect=AssertionError("must not import local_refresh")):
+            result = meta_auto.refresh_local_extras([{"id": "w1"}], [], {})
+        self.assertEqual(result["files"], 0)
+        self.assertEqual(result["skipped"], "local-refresh-disabled")
 
     def test_trigger_follow_refresh_writes_marker_and_calls_hook(self):
         with tempfile.TemporaryDirectory() as td:
@@ -202,7 +152,7 @@ class SharedAutomationTests(unittest.TestCase):
             kinds = [e["kind"] for e in meta_auto.recent_events()]
             self.assertIn("follow_refresh", kinds)
 
-    def test_trigger_refresh_wakes_wait_for_event(self):
+    def test_run_once_does_not_emit_local_airing_notifications(self):
         meta_auto._consume_external_event()
         self.assertFalse(meta_auto.wait_for_event(0.01))
         meta_auto.trigger_refresh("manual")
@@ -227,7 +177,7 @@ class SharedAutomationTests(unittest.TestCase):
             meta_auto.register_listener(listener)
             try:
                 with patch.object(meta_auto.ML, "META_ROOT", td), \
-                        patch.object(meta_auto.ML, "LOCAL_ROOT", td), \
+                        patch.object(meta_auto.ML, "USER_LAYER_ROOT", td), \
                         patch.object(meta_auto, "_tmdb_fetch", return_value=src), \
                         patch.object(meta_auto, "_http_bytes", return_value=b""):
                     added = meta_auto.sync_work(work, cfg, today="2026-12-10",
@@ -334,18 +284,11 @@ class AiringPremiereNotifyTests(unittest.TestCase):
                    "meta_sync": {"mode": "local"}}
             today = "2026-12-24"
             with patch.object(meta_auto, "STATE_PATH", state), \
-                    patch.object(meta_auto, "airing_ids", return_value={"w1"}), \
-                    patch.object(meta_auto.library, "merged", return_value=(works, False)), \
-                    patch.object(meta_auto, "sync_work", return_value=0), \
-                    patch.object(meta_auto, "refresh_local_extras",
-                                 return_value={"ok": True, "files": 0}), \
-                    patch.object(meta_auto.ML, "request_view_reload"), \
-                    patch.object(meta_auto.time, "strftime", return_value=today), \
                     patch("notify.push") as push:
                 r = meta_auto.run_once(cfg, log=lambda *_: None)
             self.assertTrue(r["ok"])
-            self.assertEqual(len(r["airing_notified"]), 1)
-            push.assert_called_once()
+            self.assertTrue(r["skipped"])
+            push.assert_not_called()
 
 
 if __name__ == "__main__":

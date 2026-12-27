@@ -2423,7 +2423,6 @@ class H(BaseHTTPRequestHandler):
                     patch.pop(protected, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
                     patch.pop("jellyfin", None)
-                priority_changed = False
                 if "meta_dir" in patch:
                     # 元数据统一为 OverlayFS 合并视图；不再允许另选 user_meta 目录。
                     patch.pop("meta_dir", None)
@@ -2437,9 +2436,7 @@ class H(BaseHTTPRequestHandler):
                     for key in ("repo", "token"):
                         ms.pop(key, None)
                     if "mode" in ms:
-                        ms["mode"] = str(ms.get("mode") or "local").lower()
-                        if ms["mode"] not in ("local", "git"):
-                            return self._send(200, {"ok": False, "error": "元数据更新方式只能是 local 或 git"})
+                        ms["mode"] = "git"
                     if "branch" in ms:
                         ms["branch"] = str(ms.get("branch") or "").strip() or "master"
                     if "interval_minutes" in ms:
@@ -2450,17 +2447,13 @@ class H(BaseHTTPRequestHandler):
                         if not 1 <= ms["interval_minutes"] <= 10080:
                             return self._send(200, {"ok": False, "error": "元数据刷新间隔需在 1–10080 分钟之间"})
                     if "priority" in ms:
-                        ms["priority"] = str(ms.get("priority") or "local").lower()
-                        if ms["priority"] not in ("local", "official"):
-                            return self._send(200, {"ok": False, "error": "同名元数据优先级只能是 local 或 official"})
+                        ms["priority"] = "official"
                     if "mirror" in ms:
                         ms["mirror"] = str(ms.get("mirror") or "github").strip().lower()
                         if ms["mirror"] not in meta_git.MIRROR_IDS:
                             return self._send(200, {"ok": False, "error": "GitHub 加速通道无效"})
                     if "mirror_url" in ms:
                         ms["mirror_url"] = str(ms.get("mirror_url") or "").strip()
-                    priority_changed = (ms.get("priority") is not None and
-                                        ms.get("priority") != (C.load().get("meta_sync") or {}).get("priority", "local"))
                 if "video_dir" in patch:
                     _vd = str(patch.get("video_dir") or "").strip()
                     if _vd:
@@ -2550,9 +2543,6 @@ class H(BaseHTTPRequestHandler):
                     except Exception as exc:              # noqa: BLE001
                         log("更新用户元数据 Host 失败：" + str(exc)[:120])
                         meta_host_updated = -1
-                if priority_changed:
-                    ML.request_view_reload(wait=False, log=log)
-                    log("元数据同名优先级已更改，已请求重新挂载元数据视图")
                 log("配置已保存")
                 resp = {"ok": True, "config": mask(cfg)}
                 if meta_host_updated is not None:
@@ -3205,7 +3195,7 @@ class H(BaseHTTPRequestHandler):
                             if not metajobs.check(jid):
                                 break
                             rel = f"动漫/{name}/{d}"
-                            st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, rel, log=log,
+                            st, note = meta_refresh.refresh_work(ML.USER_LAYER_ROOT, rel, log=log,
                                                                  fallback_dir=ML.META_ROOT)
                             metajobs.add_result(jid, d, st, note)
                             if st == "ok":
@@ -3252,7 +3242,7 @@ class H(BaseHTTPRequestHandler):
                                 metajobs.add_result(jid, (w or {}).get("title") or str(wid), "skip", "无本地目录")
                                 continue
                             root = meta if os.path.isdir(os.path.join(meta, w["path"])) else ML.META_ROOT
-                            st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, w["path"], log=log,
+                            st, note = meta_refresh.refresh_work(ML.USER_LAYER_ROOT, w["path"], log=log,
                                                                  fallback_dir=ML.META_ROOT)
                             metajobs.add_result(jid, w.get("title") or str(wid), st, note)
                         metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
@@ -3361,7 +3351,7 @@ class H(BaseHTTPRequestHandler):
                 def _wbg():
                     try:
                         root = meta if os.path.isdir(os.path.join(meta, w["path"])) else ML.META_ROOT
-                        st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, w["path"], log=log,
+                        st, note = meta_refresh.refresh_work(ML.USER_LAYER_ROOT, w["path"], log=log,
                                                              fallback_dir=ML.META_ROOT)
                         metajobs.add_result(jid, w.get("title") or wid, st, note)
                         metajobs.finish(jid, error="" if st == "ok" else note)
@@ -3620,7 +3610,6 @@ def initialize_background():
     _LAYOUT_READY.set()
     threading.Thread(target=engine_loop, daemon=True).start()
     threading.Thread(target=playback_loop, daemon=True).start()
-    threading.Thread(target=meta_auto.loop, kwargs={"log": log}, daemon=True).start()
     threading.Thread(target=meta_git.loop, kwargs={"log": log, "on_updated": _after_meta_git_update},
                      daemon=True).start()
     try:

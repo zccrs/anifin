@@ -31,12 +31,12 @@ import meta_layout as ML
 import meta_manifest as MM
 
 DEFAULT_SETTINGS = {
-    "mode": "git",                   # git=默认从配置仓库增量拉取；local=本机自检自刷新
+    "mode": "git",                   # 元数据只通过官方 Git 仓库更新
     "enabled": True,
     "repo": "anifin-meta",           # 仓库名默认不变；owner 由环境/配置决定
     "branch": "master",
     "interval_minutes": 360,
-    "priority": "local",
+    "priority": "official",
     "mirror": "github",
     "mirror_url": "",
 }
@@ -77,7 +77,7 @@ def settings(cfg):
     for key in DEFAULT_SETTINGS:
         if key in raw and raw[key] is not None:
             out[key] = raw[key]
-    out["mode"] = "local" if str(out.get("mode") or "").lower() == "local" else "git"
+    out["mode"] = "git"
     out["repo"] = MM.configured_meta_repo()
     out["branch"] = str(out.get("branch") or DEFAULT_SETTINGS["branch"]).strip()
     try:
@@ -85,7 +85,7 @@ def settings(cfg):
     except (TypeError, ValueError):
         out["interval_minutes"] = DEFAULT_SETTINGS["interval_minutes"]
     out["enabled"] = bool(out.get("enabled", True))
-    out["priority"] = "official" if str(out.get("priority") or "").lower() == "official" else "local"
+    out["priority"] = "official"
     out["mirror"] = str(out.get("mirror") or "github").strip().lower()
     if out["mirror"] not in MIRROR_IDS:
         out["mirror"] = "github"

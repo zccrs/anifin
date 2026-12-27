@@ -11,8 +11,6 @@ import time
 import meta_layout as ML
 import meta_stat as MS
 
-USER_LIBRARY_ROOT = os.environ.get("ANIFIN_USER_LIBRARY_ROOT", "/data/user-library")
-USER_LIBRARY_UPPER = os.environ.get("ANIFIN_USER_LIBRARY_UPPER_ROOT", "/data/user-library-upper")
 
 _cache = {"at": 0.0, "data": None}
 _CACHE_TTL = 10.0
@@ -30,26 +28,13 @@ def _official_root_path():
 
 
 def layers(cfg=None):
-    effective = (cfg or {}).get("meta_dir") or ML.META_ROOT
     return [
-        {"id": "user_library", "label": "用户库元数据", "path": USER_LIBRARY_ROOT,
-         "extra_paths": [USER_LIBRARY_UPPER] if os.path.isdir(USER_LIBRARY_UPPER) else [],
-         "description": "媒体服务用户库（追番/收藏）使用的元数据视图"},
-        {"id": "effective", "label": "生效中的元数据", "path": effective,
+        {"id": "upper", "label": "用户可写元数据", "path": ML.USER_LAYER_ROOT,
          "extra_paths": [],
-         "description": "OverlayFS 合并后的实际生效元数据视图"},
-        {"id": "upper", "label": "本地修改元数据", "path": ML.USER_LAYER_ROOT,
-         "extra_paths": [],
-         "description": "用户手动修改、追番、下载 strm 写入的 upper 层"},
-        {"id": "local", "label": "本地刷新元数据", "path": ML.LOCAL_ROOT,
-         "extra_paths": [],
-         "description": "本机自动刷新、翻译与补全写入的元数据层"},
+         "description": "用户修改、追番和下载 STRM 持久化目录"},
         {"id": "git", "label": "Git 拉取元数据", "path": _official_root_path(),
-         "extra_paths": [],
-         "description": "从 Git 仓库增量拉取并缓存的官方元数据层"},
-        {"id": "builtin", "label": "内置元数据", "path": ML.BUILTIN_ROOT,
-         "extra_paths": [],
-         "description": "应用镜像内置的静态季度元数据层"},
+         "extra_paths": [ML.BUILTIN_ROOT],
+         "description": "只读 Git 数据与镜像基座"},
     ]
 
 

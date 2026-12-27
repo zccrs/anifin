@@ -197,6 +197,8 @@ class MetaFuseTest(unittest.TestCase):
         self.assertIn("priority.txt", fs.readdir("/"))
         fs.unlink("/hidden.txt")
         self.assertNotIn("hidden.txt", fs.readdir("/"))
+        fs.unlink("/" + REL)
+        self.assertNotIn("poster.webp", fs.readdir("/" + REL.rsplit("/", 1)[0]))
         fh = fs.create("/new.txt", 0o644)
         fs.write("/new.txt", b"upper write", 0, fh)
         fs.release("/new.txt", fh)
@@ -224,12 +226,6 @@ class MetaFuseTest(unittest.TestCase):
         self.assertEqual(
             self.fetched,
             ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/media2024/" + quote(REL, safe="/")])
-        first = self.fs.read("/" + REL, 7, 0, fh)
-        rest = self.fs.read("/" + REL, len(IMAGE), 7, fh)
-        self.assertEqual(first + rest, IMAGE)
-        self.assertEqual(self.fs.read("/" + REL, 10, len(IMAGE), fh), b"")
-        self.fs.release("/" + REL, fh)
-
         # Second open hits the cache (no additional download).
         fh2 = self.fs.open("/" + REL, os.O_RDONLY)
         self.assertEqual(self.fs.read("/" + REL, len(IMAGE), 0, fh2), IMAGE)
@@ -240,11 +236,32 @@ class MetaFuseTest(unittest.TestCase):
         self.assertTrue(cache_file.is_file())
         self.assertEqual(cache_file.read_bytes(), IMAGE)
 
-        # A fresh filesystem/cache read validates the existing cache without fetching.
         fs2 = self.make_fs(fetch=lambda *_: self.fail("cache should be reused"))
         fh3 = fs2.open("/" + REL, os.O_RDONLY)
         self.assertEqual(fs2.read("/" + REL, len(IMAGE), 0, fh3), IMAGE)
         fs2.release("/" + REL, fh3)
+        first = self.fs.read("/" + REL, 7, 0, fh)
+        rest = self.fs.read("/" + REL, len(IMAGE), 7, fh)
+        self.assertEqual(first + rest, IMAGE)
+        self.assertEqual(self.fs.read("/" + REL, 10, len(IMAGE), fh), b"")
+        self.fs.release("/" + REL, fh)
+
+    def test_visible_manifest_projects_followed_paths_and_writes_shared_upper(self):
+        visible = self.base / "followed.json"
+        visible.write_text(json.dumps([REL.split("/poster.webp")[0], "动漫/2024年-冬季番/另一部"]))
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=self.base / "upper",
+            visible_manifest=visible, cache_dir=self.cache, fetch=self.fetch)
+        names = fs.readdir("/动漫/2024年-冬季番")
+        self.assertIn("作品 (2024)", names)
+        self.assertIn("另一部", names)
+        with self.assertRaises(OSError):
+            fs.getattr("/动漫/2024年-冬季番/未追番")
+        fh = fs.create("/" + REL.split("/poster.webp")[0] + "/user.txt", 0o644)
+        fs.write("/" + REL.split("/poster.webp")[0] + "/user.txt", b"upper", 0, fh)
+        self.assertEqual((self.base / "upper" / REL.split("/poster.webp")[0] / "user.txt").read_bytes(), b"upper")
+        with self.assertRaises(OSError):
+            fs.create("/动漫/2024年-冬季番/未追番/user.txt", 0o644)
 
     def test_default_owner_uses_environment(self):
         with patch.dict(os.environ, {

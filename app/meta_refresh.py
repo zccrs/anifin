@@ -95,7 +95,7 @@ def resolve_bangumi_id(tmdb_id):
 
 
 def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
-    """刷新一部作品的 nfo + 海报（写入本地自更新层）。返回 (status, note)，status ∈ ok/skip/fail"""
+    """刷新一部作品的 NFO 与海报到调用方指定的可写目录。"""
     root = os.path.join(meta_dir, work_dir_rel)
     view_root = os.path.join(fallback_dir, work_dir_rel) if fallback_dir else ""
     if not os.path.isdir(root):

@@ -1,9 +1,6 @@
 """媒体元数据目录布局：
 
-- 镜像 builtin 层只读（按年度/季度分层）。
-- meta-view 是 OverlayFS 合并视图：
-    lower = 官方 Git 增量层 : 镜像 builtin 年度层
-    upper = 用户可写层（追番、下载 strm、自动补充/手动修改、删除 whiteout）
+- meta-view 是 FUSE 合并视图：只读下层为官方 Git 与镜像基座，upper 是唯一可写层。
 - <meta_dir> 默认就是合并视图 META_ROOT（不再另设 user_meta / meta 双目录）
   三级目录统一为 动漫 / 电视剧 / 电影
 """
@@ -18,7 +15,7 @@ META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
 USER_LAYER_ROOT = os.environ.get("ANIFIN_META_UPPER_ROOT", "/data/.anifin-overlay/upper")
 BUILTIN_ROOT = os.environ.get("ANIFIN_BUILTIN_ROOT", "/data/builtin_meta")
 DEFAULT_USER_ROOT = META_ROOT
-# 本地自更新层（自动补集、本地刷新、小龙猫修改）与官方 Git 增量层
+# 旧版本地自更新目录，仅保留路径常量以便兼容识别旧数据；不再作为层挂载。
 LOCAL_ROOT = os.environ.get("ANIFIN_META_LOCAL_ROOT", "/data/meta-local")
 OFFICIAL_ROOT = os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")
 RELOAD_FILE = os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/reload")
@@ -32,8 +29,8 @@ def local_root():
 
 
 def local_work_root(rel, create=False):
-    """本地自更新层的作品目录（直接写 backing 目录，绕开合并视图）。"""
-    p = os.path.join(local_root(), str(rel or "").strip("/"))
+    """Legacy helper: new local edits belong in the persistent writable upper."""
+    p = os.path.join(USER_LAYER_ROOT, str(rel or "").strip("/"))
     if create:
         os.makedirs(p, exist_ok=True)
     return p
@@ -89,12 +86,14 @@ def restore_quarter_whiteout(name, timeout=30):
     if not re.fullmatch(r"\d{4}年-(冬季番|春季番|夏季番|秋季番)", name or ""):
         raise ValueError("季度目录名不合法")
     path = os.path.join(USER_LAYER_ROOT, "动漫", name)
+    legacy_whiteout = os.path.join(USER_LAYER_ROOT, "动漫", ".wh." + name)
     try:
         info = os.lstat(path)
+        char_whiteout = (stat.S_ISCHR(info.st_mode) and os.major(info.st_rdev) == 0
+                         and os.minor(info.st_rdev) == 0)
     except FileNotFoundError:
-        return False
-    if not (stat.S_ISCHR(info.st_mode) and os.major(info.st_rdev) == 0
-            and os.minor(info.st_rdev) == 0):
+        char_whiteout = False
+    if not char_whiteout and not os.path.isfile(legacy_whiteout):
         return False
     parent = os.path.dirname(RELOAD_FILE)
     token = os.path.join(parent, "restore-" + uuid.uuid4().hex)
@@ -232,10 +231,6 @@ def ensure_layout(cfg=None, log=None):
     if user_root == "/data/user_meta":
         user_root = DEFAULT_USER_ROOT
     info = {"user_root": user_root}
-    try:
-        os.makedirs(LOCAL_ROOT, exist_ok=True)
-    except OSError as e:
-        log(f"创建本地自更新层失败 {LOCAL_ROOT}: {str(e)[:80]}")
     try:
         if os.environ.get("ANIFIN_OVERLAY_REQUIRED") == "1":
             info["builtin"] = {"ok": os.path.isfile(os.path.join(BUILTIN_ROOT, "catalog.json.gz"))}
