@@ -16,9 +16,9 @@ async function mockApi(page: Page, failFollow = false) {
     if (path === '/api/work') data = { ok: true, work }
     if (path === '/api/follow') data = { ok: true, follow: follows }
     if (path === '/api/channels') data = { ok: true, channels: [
-      { id: 'mikan_cn', name: '蜜柑计划（国内）', available: true, recommended: true },
-      { id: 'dmhy', name: '动漫花园 DMHY', available: true },
-      { id: 'src:demo', name: '自定义来源 · 测试源', available: true },
+      { id: 'mikan_cn', name: '蜜柑计划（国内）', available: true, recommended: true, groups: [{ name: '测试字幕组', count: 3, score: 90 }] },
+      { id: 'dmhy', name: '动漫花园 DMHY', available: true, groups: [{ name: 'DMHY 字幕组', count: 2, score: 80 }] },
+      { id: 'src:demo', name: '自定义来源 · 测试源', available: true, groups: [{ name: '测试源字幕组', count: 1, score: 70 }] },
       { id: 'bilibili', name: '哔哩哔哩', available: false },
     ] }
     if (path === '/api/follow/start') {
@@ -67,7 +67,8 @@ test('first visit guide, navigation, persistence and help replay', async ({ page
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.reload()
   await expect(page.getByRole('dialog')).toHaveCount(0)
-  await page.getByRole('button', { name: '帮助', exact: true }).click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: /关于/ }).click()
   await page.getByRole('button', { name: '重新打开入门指南' }).click()
   await expect(page.getByRole('heading', { name: '认识 Anifin' })).toBeVisible()
   await page.keyboard.press('Escape')
@@ -86,11 +87,13 @@ test('follow dialog uses configured source channels', async ({ page }) => {
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
   await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: /管理/ }).click()
   await page.getByRole('button', { name: '开始追番' }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByRole('radio', { name: /哔哩哔哩/ })).toBeDisabled({ timeout: 15000 })
-  await dialog.getByText('动漫花园 DMHY').click()
-  await dialog.getByText('自定义来源 · 测试源').click()
+  const select = dialog.getByLabel('搜索推荐渠道')
+  await expect(select.locator('option', { hasText: '哔哩哔哩' })).toBeDisabled({ timeout: 15000 })
+  await select.selectOption('dmhy')
+  await select.selectOption('src:demo')
   await dialog.getByRole('button', { name: '开始追番' }).click()
   await expect.poll(() => sent?.channels).toEqual(['src:demo'])
 })
@@ -99,8 +102,12 @@ test('skip guide and inspect navigation, search, theme and notifications', async
   await mockApi(page)
   await page.goto('/')
   await page.getByRole('button', { name: '跳过指南' }).click()
+  const html = page.locator('html')
+  const themeBefore = await html.getAttribute('data-theme')
   await page.getByRole('button', { name: '切换主题' }).click()
-  await expect(page.locator('html')).toHaveAttribute('data-theme', /light|dark/)
+  await expect(html).not.toHaveAttribute('data-theme', themeBefore || '')
+  await expect(html).toHaveAttribute('data-theme', /light|dark/)
+  await expect(html).not.toHaveAttribute('data-sweep')
   await page.getByRole('button', { name: '通知' }).click()
   await expect(page.getByText('暂无通知')).toBeVisible()
   await page.getByRole('button', { name: '全部已读' }).click()
@@ -108,7 +115,7 @@ test('skip guide and inspect navigation, search, theme and notifications', async
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
   await expect(page.getByText('测试作品', { exact: true }).first()).toBeVisible()
-  await page.getByRole('button', { name: '取消搜索' }).click()
+  await page.getByRole('button', { name: '取消搜索' }).press('Enter')
   for (const name of ['追番', '下载', '存储', '设置', '首页']) {
     await page.getByRole('radio', { name, exact: true }).click()
   }
@@ -121,6 +128,7 @@ test('follow dialog reports errors and supports retry', async ({ page }) => {
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
   await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: /管理/ }).click()
   await page.getByRole('button', { name: '开始追番' }).click()
   await page.getByRole('dialog').getByRole('button', { name: '开始追番' }).click()
   await expect(page.getByText('追番失败：用户库已存在')).toBeVisible()
@@ -231,7 +239,7 @@ test('detail shows cast, source candidates and episode rating', async ({ page })
     await route.fulfill({ json: { ok: true, work: {
       ...work, actors: [{ name: '演员甲', role: '角色甲' }],
       seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', rating: '8.4',
-        sources: [{ source: 'mikan', release_title: '测试片源', score: 42 }], default_index: 0 }] }]
+        sources: [{ source: 'mikan', group: '测试片源', release_title: '测试片源', score: 42 }], default_index: 0 }] }]
     } } })
   })
   await page.goto('/')
@@ -241,9 +249,9 @@ test('detail shows cast, source candidates and episode rating', async ({ page })
   await expect(page.getByText('演员甲')).toBeVisible()
   await expect(page.getByText('视频来源', { exact: true })).toBeVisible()
   await expect(page.getByText('★ 8.4')).toBeVisible()
-  await expect(page.getByRole('button', {name: /第一集/}).locator('span.relative').getByText('★ 8.4')).toBeVisible()
-  await expect(page.getByRole('button', {name: '纠错 · S1 E1'})).toHaveClass(/bottom-1.5/)
-  await page.getByRole('button', { name: /第一集/ }).click()
+  await expect(page.getByRole('button', {name: '查看第1集视频信息'}).getByText('★ 8.4')).toBeVisible()
+  await expect(page.getByRole('button', {name: '纠错 · S1 E1'})).toHaveClass(/bottom-2/)
+  await page.getByRole('button', { name: /^视频来源/ }).click()
   await expect(page.getByText(/测试片源/)).toBeVisible()
 })
 
@@ -298,7 +306,8 @@ test('help page shows project info and stats', async ({ page }) => {
   await page.goto('/')
   const skip = page.getByRole('button', { name: '跳过指南' })
   if (await skip.isVisible()) await skip.click()
-  await page.getByRole('button', { name: '帮助', exact: true }).click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: /关于/ }).click()
   await expect(page.getByRole('heading', { name: '项目介绍' })).toBeVisible()
   await expect(page.getByText('项目介绍测试文案')).toBeVisible()
   await expect(page.getByRole('heading', { name: '项目成绩' })).toBeVisible()
@@ -318,6 +327,7 @@ test('official platforms have attributed links', async ({ page }) => {
   if (await skip.isVisible()) await skip.click()
   await page.getByText('测试作品', {exact: true}).first().click()
   await expect(page.getByText('正版观看平台')).toBeVisible()
+  await page.locator('summary', { hasText: '正版观看平台' }).click()
   await expect(page.getByRole('link', {name: /测试平台/})).toHaveAttribute('href', 'https://example.org/watch')
   await expect(page.getByText(/平台链接来源：bangumi-data/)).toBeVisible()
 })
@@ -548,7 +558,8 @@ test('failed download retry button only appears on the downloads page', async ({
   await expect(page.getByRole('button', { name: /重试失败项/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
   await page.getByRole('radio', { name: '下载', exact: true }).click()
-  const retry = page.getByRole('button', { name: '重试', exact: true }).first()
+  await page.getByRole('button', { name: /测试作品 第一季/ }).click()
+  const retry = page.locator('div.flex.items-start', { hasText: '失败任务' }).getByRole('button', { name: '重试', exact: true })
   await expect(retry).toBeVisible()
   await retry.click()
   await expect.poll(() => retried.length).toBe(1)
