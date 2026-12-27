@@ -22,7 +22,7 @@ PLUGIN_URL = ("https://github.com/cxfksword/jellyfin-plugin-danmu/releases/downl
 PLUGIN_MD5 = "8498d9a1ed6cdfe27b94d78e77d2752b"
 CONFIG_NAME = "Jellyfin.Plugin.Danmu.xml"
 MAX_PLUGIN_BYTES = 16 * 1024 * 1024
-DEFAULT_SERVER_URL = "http://danmu.cloud.lazycat.app.danmu-api.lzcapp:9321"
+DEFAULT_SERVER_URL = "https://danmu-api.zccrs.heiyu.space"
 
 
 def validate_settings(value):

@@ -39,7 +39,7 @@ DEFAULTS = {
     "video_fallback_dir": "",          # 备用目录为本地路径时的实际根目录（内部字段）
     "jellyfin": {"url": "", "api_key": "", "user_id": "", "library_root": ""},
     "danmu": {"enabled": False,
-              "server_url": "http://danmu.cloud.lazycat.app.danmu-api.lzcapp:9321",
+              "server_url": "https://danmu-api.zccrs.heiyu.space",
               "allowed_platforms": ""},
     "hermes": {"base_url": "", "api_key": ""},          # 旧内置 AI 配置（已废弃，仅兼容）
     # 小龙猫联动：不内嵌 AI；通过 MCP+Skill 双向协作

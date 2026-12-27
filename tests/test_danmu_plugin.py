@@ -27,6 +27,13 @@ class _Response:
 
 
 class DanmuPluginTest(unittest.TestCase):
+    def test_default_server_url_uses_reachable_https_endpoint(self):
+        self.assertEqual(danmu_plugin.DEFAULT_SERVER_URL, "https://danmu-api.zccrs.heiyu.space")
+        self.assertEqual(
+            danmu_plugin.validate_settings({"enabled": True})["server_url"],
+            "https://danmu-api.zccrs.heiyu.space",
+        )
+
     def test_validate_settings_normalizes_platforms_and_rejects_bad_url(self):
         got = danmu_plugin.validate_settings({
             "enabled": True,

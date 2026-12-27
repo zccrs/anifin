@@ -3165,7 +3165,7 @@ function Settings(p: Any) {
     asst_allow_github: (cfg.assistant || {}).allow_github !== false,
     asst_share_history: (cfg.assistant || {}).share_watch_history !== false,
     danmu_enabled: (cfg.danmu || {}).enabled ?? false,
-    danmu_server_url: (cfg.danmu || {}).server_url || 'http://danmu.cloud.lazycat.app.danmu-api.lzcapp:9321',
+    danmu_server_url: (cfg.danmu || {}).server_url || 'https://danmu-api.zccrs.heiyu.space',
     danmu_allowed_platforms: (cfg.danmu || {}).allowed_platforms || '',
   }))
   const set = (k: string, v: Any) => setF((o: Any) => ({ ...o, [k]: v }))
@@ -3408,7 +3408,7 @@ function Settings(p: Any) {
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           <Field label="danmu_api 地址">
             <input aria-label="danmu_api 地址" value={f.danmu_server_url}
-              placeholder="http://danmu.cloud.lazycat.app.danmu-api.lzcapp:9321"
+              placeholder="https://danmu-api.zccrs.heiyu.space"
               onChange={e => set('danmu_server_url', e.target.value)}
               className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
             <span className="text-xs leading-5 opacity-70">填写 danmu_api 的基础地址；如果服务启用了 TOKEN，把 token 路径一并填入。</span>
