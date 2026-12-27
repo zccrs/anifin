@@ -115,7 +115,7 @@ test('skip guide and inspect navigation, search, theme and notifications', async
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
   await expect(page.getByText('测试作品', { exact: true }).first()).toBeVisible()
-  await page.getByRole('button', { name: '取消搜索' }).press('Enter')
+  await page.getByRole('button', { name: '取消搜索' }).click()
   for (const name of ['追番', '下载', '存储', '设置', '首页']) {
     await page.getByRole('radio', { name, exact: true }).click()
   }
