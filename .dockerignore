@@ -11,5 +11,6 @@ data
 jellyfin
 .env
 
-# metadata is staged into build_meta/{static,sources,danmaku} by CI
+# metadata comes from the external meta image; never send metadata workspaces in context
 builtin_meta
+build_meta

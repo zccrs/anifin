@@ -1,3 +1,5 @@
+ARG META_IMAGE=ghcr.io/zccrs/anifin:meta-latest
+
 FROM python:3.12-slim AS base
 
 ENV PYTHONUNBUFFERED=1 \
@@ -29,18 +31,12 @@ CMD ["python", "/app/app/main.py"]
 # 打包 LPK 时内嵌的小代码镜像（不含元数据，约 70MB）
 FROM base AS lpk-code
 
-# 独立 Docker / 测试使用：把内置元数据按年份/季度分层打进镜像
+# 独立 Docker / 测试使用：元数据由 anifin-meta 仓库单独构建成 meta 镜像，
+# 本仓库只负责应用代码，不携带元数据打包脚本或 build_meta。
+FROM ${META_IMAGE} AS meta
+
 FROM base AS with-meta
-
-# 单 commit blobless Git 基座（构建前由 CI 生成）
-
-# 元数据由 tools/prepare_meta_layers.py 拆成三层（最终路径完全合并到 /app/builtin_meta）：
-#   static: catalog/NFO/图片/cast 等（极少变化，层最大但缓存复用）
-#   sources: 每天变化的 *.sources.json（只重建这一小层）
-#   danmaku: *.danmaku.json（独立小层）
-COPY build_meta/static/ /app/builtin_meta/
-COPY build_meta/sources/ /app/builtin_meta/
-COPY build_meta/danmaku/ /app/builtin_meta/
+COPY --from=meta /app/builtin_meta/ /app/builtin_meta/
 
 # 默认目标：完整独立 Docker 镜像（含内置元数据）；LPK 用 --target lpk-code 只要小代码镜像
 FROM with-meta AS final

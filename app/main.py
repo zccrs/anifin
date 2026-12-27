@@ -1785,8 +1785,8 @@ class H(BaseHTTPRequestHandler):
                                 for q in queries[:2]:
                                     try:
                                         items = _E.search_site(cfg, cid, q, log=lambda *a: None,
-                                                               timeout=timing.seconds("search_seconds"),
-                                                               retries=3)
+                                                               timeout=15,
+                                                               retries=1)
                                     except Exception:
                                         items = []
                                     if any(_E.parse_ep(it.get("title") or "") for it in (items or [])):
@@ -1807,7 +1807,7 @@ class H(BaseHTTPRequestHandler):
                         from concurrent.futures import ThreadPoolExecutor, wait
                         pool = ThreadPoolExecutor(max_workers=min(6, max(1, len(chans))))
                         fut_map = {pool.submit(_score_channel, c): c for c in chans}
-                        done, _pending = wait(fut_map, timeout=timing.seconds("search_seconds") * 3 + 10)
+                        done, _pending = wait(fut_map, timeout=20)
                         for f in done:
                             try:
                                 f.result()

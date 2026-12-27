@@ -628,7 +628,7 @@ def acg_rip_search(name, log=_log, base_url="https://acg.rip", timeout=None, ret
         return []
 
 
-def rss_search(name, url_tpl, log=_log, label="自定义 RSS"):
+def rss_search(name, url_tpl, log=_log, label="自定义 RSS", timeout=None, retries=3):
     """通用 RSS/Atom 搜索源：url_tpl 用 {query} 占位；没有占位则自动追加 q= 参数。"""
     q = urllib.parse.quote(name)
     tpl = str(url_tpl or "").strip()
@@ -639,7 +639,7 @@ def rss_search(name, url_tpl, log=_log, label="自定义 RSS"):
     else:
         url = tpl + ("&" if "?" in tpl else "?") + "q=" + q
     try:
-        return _rss_items(_get(url, timeout=timing.seconds("search_seconds")))
+        return _rss_items(_get(url, timeout=timeout or timing.seconds("search_seconds"), retries=retries))
     except Exception as e:                          # noqa: BLE001
         log(f"{label} 搜索失败 {name}: {str(e)[:60]}")
         return []
@@ -662,8 +662,14 @@ def search_site(cfg, sid, name, log=_log, timeout=None, retries=3):
     return []
 
 
-def collect_sources(cfg, name, chans, log=_log):
-    """按用户渠道选择并发查询内置来源与自定义 RSS 来源。"""
+def collect_sources(cfg, name, chans, log=_log, timeout=None):
+    """按用户渠道选择并发查询内置来源与自定义 RSS 来源。
+
+    交互式点播/追番搜索默认每次站点访问最多 15 秒、1 次尝试，避免慢站拖住用户。
+    非交互任务（GitHub Actions 元数据抓取）走独立脚本，不使用这里的超时。
+    """
+    search_timeout = int(timeout or 15)
+    search_retries = 1
     chans = list(chans or [])
     all_sources = not chans
     mounts = any(str(c).startswith("mount:") for c in chans)
@@ -676,7 +682,7 @@ def collect_sources(cfg, name, chans, log=_log):
                    (sid in ("mikan_cn", "mikan") and
                     ("mikan" in chans or "bilibili" in chans or mounts)))
         if include:
-            jobs.append((site["name"], lambda _sid=sid: search_site(cfg, _sid, name, log=log)))
+            jobs.append((site["name"], lambda _sid=sid: search_site(cfg, _sid, name, log=log, timeout=search_timeout, retries=search_retries)))
     for cs in ((cfg.get("sources") or {}).get("custom") or []):
         if not isinstance(cs, dict) or cs.get("enabled") is False:
             continue
@@ -686,7 +692,7 @@ def collect_sources(cfg, name, chans, log=_log):
             continue
         if all_sources or ("src:" + cid) in chans or cid in chans:
             label = "自定义源 " + str(cs.get("name") or cid)[:20]
-            jobs.append((label, lambda _tpl=tpl, _label=label: rss_search(name, _tpl, log=log, label=_label)))
+            jobs.append((label, lambda _tpl=tpl, _label=label: rss_search(name, _tpl, log=log, label=_label, timeout=search_timeout, retries=search_retries)))
     if not jobs:
         return []
     out = []

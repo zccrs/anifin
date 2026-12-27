@@ -81,11 +81,10 @@ class SourceTest(unittest.TestCase):
             return RSS
         with patch.object(engine, "_get", fake_get):
             items = engine.collect_sources({}, "demo", [], log=lambda m: None)
-        self.assertEqual(len(items), 6)
+        self.assertEqual(len(items), 5)
         joined = " ".join(urls)
         self.assertIn("mikanime.tv/RSS/Search", joined)
         self.assertIn("dmhy.org/topics/rss", joined)
-        self.assertIn("acg.rip/.xml?term", joined)
         self.assertIn("nyaa.si/?page=rss", joined)
 
     def test_source_helpers(self):

@@ -131,7 +131,33 @@ python3 build_lpk.py --embed
 lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 ```
 
-默认 `build_lpk.py` 内嵌不含元数据的代码镜像。Jellyfin 运行时服务准备程序文件，元数据镜像服务通过懒猫的 sysbox 运行时直接挂载内建层并启动 Anifin 和 Jellyfin。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像调试。元数据由 [anifin-meta](https://github.com/zccrs/anifin-meta) 管理。
+## 元数据仓库
+
+`anifin` 只放应用代码、应用镜像和 LPK 打包，不再包含元数据打包脚本。
+
+元数据由 [anifin-meta](https://github.com/zccrs/anifin-meta) 管理，已按年度拆分：
+
+- `zccrs/anifin-meta`：总入口，包含 `manifest.json`、年份 submodule、打包脚本和元数据镜像 Dockerfile
+- `zccrs/anifin-meta-YYYY`：该年份文本元数据 + 图片对应的 `.anifin-stat`
+- `zccrs/anifin-media-YYYY`：该年份图片文件
+- `zccrs/anifin-meta-common` / `zccrs/anifin-media-common`：跨年份公共图片与 `.anifin-stat`
+
+`.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过当前仓库和 manifest 动态拼 raw URL，FUSE 按需映射成虚拟图片文件。元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
+
+本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入 `anifin-meta` 构建好的元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖。默认 `lpk-code` 目标只包含应用代码。
+
+```bash
+# 元数据镜像（在 anifin-meta 仓库执行）
+git submodule update --init --recursive
+python3 tools/prepare_meta_layers.py --src . --out build_meta
+docker build -t ghcr.io/zccrs/anifin:meta-latest .
+
+# 完整应用镜像（本仓库）
+docker build --platform linux/amd64 -t lzcapp-chaseanime:latest .
+python3 build_lpk.py --embed
+```
+
+默认 `build_lpk.py` 内嵌不含元数据的代码镜像。Jellyfin 运行时服务准备程序文件，元数据镜像服务通过懒猫的 sysbox 运行时直接挂载内建层并启动 Anifin 和 Jellyfin。可用 `ANIFIN_META_IMAGE=<registry ref>` 覆盖元数据镜像，`--remote` 可改用远程代码镜像调试。
 
 ## 独立 Docker Compose 部署（非懒猫）
 
