@@ -64,6 +64,7 @@
 | fusetest FUSE/容器实机 | 通过（1.2.18-test） | 通过 LightOS `lzc-docker` 安装并核对：fusetest 5 个容器均正常 Up，`cloudlazycatappanifin-fusetest-app-1` 为 healthy，`anifin-1` 运行新代码镜像（`a886bab179a8`），`jellyfin-1` / `jellyfin-runtime-1` / `nginx-1` 正常；`/api/about` HTTP 200 返回 `1.2.18-test`；`/api/builtin/stats` 返回 `in_image=true`、`work_files=70506`、`catalog_size=3712377`、`builtin_total=1951`，元数据镜像含 2022–2026 新 commit 与 2025 中文前缀文件名。正式包容器仍为 5 小时前启动，未被重启或替换。 |
 | fusetest 页面浏览器 | 通过（Chromium 抽查） | 本地 Chromium（Playwright headless）访问 `https://anifin-fusetest.zccrs.heiyu.space`（`/api/about`=1.2.18-test）：首页 `/` 与 `/api/about` 均 HTTP 200；搜索栏输入「一杆青空」后真实鼠标点击「取消搜索」，搜索框与结果面板关闭、顶部导航恢复；点击结果进入详情页，标题、评分 5.9、12 集、简介、演员配音及 E01–E12 分集与播出日期均正常渲染；控制台 `console error=0`、`pageerror=0`（仅页面关闭时 `/api/events` SSE `ERR_ABORTED`，非控制台报错）。页面加载新 bundle `assets/index-o1Ne65PK.css`，其中含 `button.gbtn:active` 修复。 |
 | 点播来源异步逻辑（验收G） | 通过（1.2.19-test） | 1.2.18-test 首轮只读观察发现后台刷新未写回 sidecar；修复提交 `9d38e5db04`（`fix: persist live source refresh episodes without explicit ep fields`）后，证据来源 hc:t1j 在 1.2.19-test 实机复测：后台刷新成功写出 `S02E01.sources.json`（`episode=1`、`sources=6`、`with_magnet=2`），84 项单测通过。首轮 1.2.18-test 观察证据与根因保留在下节「验收 G」。 |
+| 2026 秋季番空 sources 补源（验收K） | 通过（新增 14，剩余 85 无可用源） | 在 99 个空 sidecar（26 部作品）上逐部复核 mikan/DMHY/Nyaa/AnimeGarden/AniBT 及 Bangumi 中/日/英文/罗马音别名；新增 14 个真实 Nyaa 来源并校验 JSON/磁力/infohash/集号映射，剩余 85 个经复核确无对应来源、未硬造数据。详见下节「验收 K」。 |
 | 真实 115/夸克 E2E | 阻塞 | 未从正式包 `config.json` 读取或复制凭据。当前可用工具只有应用 manifest/运行状态与浏览器访问，没有正式包数据卷只读文件访问/实例终端；因此不能安全获取现有挂载凭据，也未创建测试任务。 |
 | 正式包未改动复核 | 通过（应用态） | 只读查看 manifest：正式包仍为 `1.7.1`、运行状态正常、公开路径没有 `/`；未调用正式包写入/升级操作。未读取配置文件内容，因此无法给出 config 文件哈希复核。 |
 
@@ -116,3 +117,24 @@
 - 由于刷新结果未落盘，`fallback` 分支中的 `enqueue_trial_episode(..., _refresh=False)` 仍从磁盘 sidecar 取源，新来源重试兜底在真实数据下拿不到新候选；本轮因已有活跃任务（`already_queued`）未走到重试。单测 `test_refresh_is_detached_persists_and_retries_with_fresh_sidecar` 的 fake `item()` 自带 `"episode"` 字段，因此未覆盖真实 RSS schema。
 
 **结论**：验收G **通过（1.2.19-test 复测，证据来源 hc:t1j）**。1.2.18-test 首轮观察暴露的「在线候选未写回 sidecar」已由修复提交 `9d38e5db04` 修复：`_persist_live_sources()` 在条目缺少显式 `episode`/`ep` 字段时改用 `E._item_episode(item)` 从标题解析集号。1.2.19-test 实机复测中后台刷新成功写出 `S02E01.sources.json`（`episode=1`、`sources=6`、`with_magnet=2`），84 项单测通过；可确认「先用既有来源立即排队、后台刷新不阻塞、活跃任务存在时不重复建任务、在线候选原子写回 sidecar」，兜底重试逻辑由单测覆盖。此前 1.2.18-test 的阻塞观察保留作历史记录。
+
+### 验收 K：2026 秋季番空 sources 补源（通过：新增 14，剩余 85）
+
+**范围与复核**：`anifin-meta-2026` 2026 年秋季番共 99 个空 `.sources.json`，分布在 26 部作品。逐部用 mikan（RSS + Bangumi 页）、DMHY、Nyaa（全动画分类）、AnimeGarden、AniBT 检索目录标题、`tvshow.nfo` 标题、Bangumi 中文/日文/英文/罗马音别名及季号/符号变体；同时避免误用旧季、旧作合集、主作或未发布的特别篇。
+
+**新增 14 个真实来源（均为 Nyaa，写入原空 sidecar，未覆盖已有非空来源）**：
+
+| 作品 | 集数 | 来源与映射 |
+|---|---:|---|
+| ゲルぴよ 第2期 | E05、E09 | `[Gecko] GelPiyo` S01E15 → E05、S01E19 → E09；按播出日映射绝对集号（偏移 -10） |
+| ぷにるんず ぷに４ | E05、E08-E12 | `[Seigyoku] Punirunes Puni4` 05、08-12；与目录集号 1:1 |
+| ねずみくんのチョッキ 第2期 | E05、E09-E12 | `[ToonsHub] Little Mouses Red Vest` S01E18、S01E22-25 → E05、E09-12；按播出日映射绝对集号（偏移 -13） |
+| 乱世千金倪亚‧利斯顿 迷你动画 | E05 | `[CenturyZeta] Kyouran Reijou Nia Liston Mini Anime - 05`；用罗马音别名命中 |
+
+**校验证据**：
+- 14 个写入文件均通过 JSON 解析；`sources` 非空，候选含 `source: nyaa`、`release_title`、`magnet`、`infohash`、`page_url` 等有效字段；`episode` 字段与目标 sidecar 集号一致。
+- 绝对集号作品按目录 `aired` 与发布条目日期逐集核对后再映射，未把主作/旧季/特别篇集混入；乱世千金仅补到已发布的 E05，未补未发布集。
+- 数据提交使用全新克隆，未碰脏工作区与 2015 仓库：`anifin-meta-2026` `main` = `e73d14332390086df6f5cddf7ec8b6d3ca6bb4fc`（14 个 sidecar）；`anifin-meta` `feat/meta-layout-fuse` = `d0144f6b99fdb832408e7818b5ccba53635989f8`（`manifest.json` 2026.meta_commit 与 `meta/2026` gitlink → `e73d1433`）；`anifin` `feat/meta-layout-fuse` = `39e4e6b5616ffdf03f66770edc0233656a7b1f84`（`builtin_meta` gitlink → `d0144f6`）。`meta/2015` 与 manifest 2015 未动，未改正式包。
+- 仍空 85 个（22 部作品）：`MrBeast Lab Season 2`(1)、`えぶりでい高校`(1)、`ショートアニメ『カリスマ』`(1)、`シルバニアファミリー フレアのカラフル・エブリデイ`(5)、`加菲猫`(8)、`宝可梦动画图鉴 第六季 云岫寻踪`(2)、`小凯文 第二季`(3)、`小蝴蝶小披风`(6)、`屁屁侦探 第11季`(1)、`探险时光：支线任务 第二季`(5)、`数码宝贝30周年纪念：我们选出的最佳冒险`(6)、`格林姐妹大冒险 第二季`(1)、`泰迪熊`(2)、`熊出没之神奇宝物 第二季`(7)、`狂王 第2季`(7)、`猫猫的呢喃 第三季`(5)、`肥志百科 第15季`(6)、`萤火虫的出嫁 迷你动画`(5)、`闹鬼酒店 第二季`(1)、`降世神通：七个避风港 第一季`(7)、`黑暗召唤师在地下恋爱中 迷你动画剧场`(4)、`黑暗学院 第二季`(1)。复核结果为五站无对应标题，或仅命中旧作/旧季/主作/真人电影/电影特别篇；黑暗召唤师 Omake 目前仅到 08、猫猫/萤火虫等迷你版未发布或未收录，均未用无关来源填充。
+
+**结论**：验收 K **通过**（2026 秋季番空 sources 由 99 降至 85，14 个新增来源已写入年度 `main` 并完成 manifest/gitlink 链同步；剩余 85 个逐部复核后无可用真实来源，未硬造数据）。本结论仅记录验收结果，不修改来源数据。未找到源的完整清单见 `docs/empty-sources-2026.md` 并以上表更新后的剩余数为准。
