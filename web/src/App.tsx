@@ -3148,6 +3148,7 @@ function Settings(p: Any) {
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
     meta_mirror: (cfg.meta_sync || {}).mirror || 'github',
     meta_mirror_url: (cfg.meta_sync || {}).mirror_url || '',
+    image_cache_ttl_days: cfg.image_cache_ttl_days ?? 90,
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: cfg.filter?.filter_kids ?? true,
     f_r18: cfg.filter?.filter_r18 ?? true,
@@ -3302,6 +3303,7 @@ function Settings(p: Any) {
         schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
       meta_dir: f.meta_dir, public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
+      image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
       meta_sync: {
         mode: 'git', enabled: !!f.meta_enabled,
         branch: String(f.meta_branch || '').trim() || 'master',
@@ -3366,6 +3368,15 @@ function Settings(p: Any) {
                 onChange={e => set('user_meta_host', e.target.value)}
                 className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
               <span className="text-xs leading-5 opacity-70">写入用户元数据里已下载视频 .strm 的地址前缀。留空默认以懒猫环境为主（当前默认：{cfg.user_meta_host_default || '—'}）；保存后会自动更新用户元数据里的 .strm。播放反代地址仍按访问方 Host 动态计算，支持多域名，不写死。</span>
+            </Field>
+            <Field label="本地图片缓存保留时间">
+              <select aria-label="本地图片缓存保留时间" value={f.image_cache_ttl_days === 0 ? 'never' : String(f.image_cache_ttl_days)}
+                onChange={e => set('image_cache_ttl_days', e.target.value === 'never' ? 'never' : Number(e.target.value))}
+                className="rounded-xl border border-current/20 bg-transparent px-3 py-2">
+                {[30, 60, 90, 180, 365].map(n => <option key={n} value={n}>{n} 天</option>)}
+                <option value="never">永不清理</option>
+              </select>
+              <span className="text-xs leading-5 opacity-70">缓存图片连续指定天数未访问后自动删除；默认 90 天。</span>
             </Field>
           </div>
         )}

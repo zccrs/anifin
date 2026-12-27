@@ -7,6 +7,7 @@ import os
 import stat
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -16,6 +17,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 import meta_fuse
+import config
 
 IMAGE = b"RIFF\x10\x00\x00\x00WEBPVP8 " + bytes(range(32))
 THUMB = b"RIFFxxxxWEBPthumb"
@@ -154,6 +156,39 @@ class MetaFuseTest(unittest.TestCase):
         return meta_fuse.ImageFilesystem(
             self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
             cache_dir=str(self.cache), fetch=fetch or self.fetch)
+
+    def test_image_cache_expiry_never_expiry_and_touch(self):
+        cache = self.cache / "old" / "cached"
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b"old")
+        old = time.time() - 100 * 86400
+        os.utime(cache, (old, old))
+        cfg = self.base / "cfg.json"
+        cfg.write_text(json.dumps({"image_cache_ttl_days": 90}), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(self.root, cache_dir=str(self.cache),
+                                       config_path=str(cfg), fetch=self.fetch)
+        fs._maybe_clean_image_cache(force=True)
+        self.assertFalse(cache.exists())
+
+        cache.write_bytes(b"keep")
+        os.utime(cache, (old, old))
+        cfg.write_text(json.dumps({"image_cache_ttl_days": 0}), encoding="utf-8")
+        fs._maybe_clean_image_cache(force=True)
+        self.assertTrue(cache.exists())
+
+    def test_default_image_cache_ttl_and_recent_touch_are_preserved(self):
+        self.assertEqual(config.DEFAULTS["image_cache_ttl_days"], 90)
+        doc = json.loads((self.root / (REL + ".anifin-stat")).read_text(encoding="utf-8"))
+        cache = Path(self.fs.ensure_cached(REL, doc))
+        old = time.time() - 100 * 86400
+        os.utime(cache, (old, old))
+        self.fs._cache_last_sweep = time.time()
+        self.fs.ensure_cached(REL, doc)
+        self.assertGreater(cache.stat().st_mtime, old)
+        fs = meta_fuse.ImageFilesystem(self.root, cache_dir=str(self.cache),
+                                       config_path=str(self.base / "missing-config"), fetch=self.fetch)
+        fs._maybe_clean_image_cache(force=True)
+        self.assertTrue(cache.exists())
 
     def test_root_and_directory_getattr_are_directories(self):
         st = self.fs.getattr("/")

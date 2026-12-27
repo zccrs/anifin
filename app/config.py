@@ -25,6 +25,7 @@ DEFAULTS = {
     "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},
     "public_base": "",                  # 对播放器可见的本服务地址，如 http://192.168.1.10:8787
     "user_meta_host": "",               # 高级：写入用户元数据 .strm 的地址前缀；空=自动（懒猫内网地址优先，否则 public_base）
+    "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "proxy",             # proxy 或 direct；直连不可用时自动回退代理
     "storage": {
         "115": {"enabled": False, "cookies": ""},

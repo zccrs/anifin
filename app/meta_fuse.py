@@ -359,6 +359,9 @@ class ImageFilesystem:
         self.mirror = mirror or "github"
         self.mirror_url = mirror_url or ""
         self.cache_dir = os.path.abspath(cache_dir or os.environ.get("ANIFIN_META_IMAGE_CACHE", DEFAULT_CACHE_DIR))
+        self._cache_sweep_lock = threading.Lock()
+        self._cache_last_sweep = 0.0
+        self._cache_sweep_interval = 6 * 60 * 60
         self.timeout = timeout
         self._fetch = fetch
         self._log = log or (lambda _msg: None)
@@ -997,14 +1000,65 @@ class ImageFilesystem:
             self._log(f"manifest/state 中无匹配媒体仓库映射: {rel}")
             raise FuseOSError(errno.EIO)
         dest = self._cache_key(rel, doc, manifest, state, catalog_roots=catalog_roots)
+        self._maybe_clean_image_cache()
         if self._cache_ok(dest, doc):
+            try:
+                os.utime(dest, None)
+            except OSError:
+                pass
             return dest
         lock = self._lock_for(dest)
         with lock:
             if self._cache_ok(dest, doc):
+                try:
+                    os.utime(dest, None)
+                except OSError:
+                    pass
                 return dest
             self._download_cached(dest, doc, urls, rel=rel)
         return dest
+
+    def _image_cache_ttl_days(self):
+        try:
+            with open(self.config_path, encoding="utf-8") as fh:
+                cfg = json.load(fh)
+            value = cfg.get("image_cache_ttl_days", 90)
+            if value is None or str(value).strip().lower() in ("never", "none", "0", "-1"):
+                return None
+            return max(0, int(value)) or None
+        except Exception:
+            return 90
+
+    def _maybe_clean_image_cache(self, force=False):
+        now = time.time()
+        if not self._cache_sweep_lock.acquire(blocking=False):
+            return
+        try:
+            if not force and now - self._cache_last_sweep < self._cache_sweep_interval:
+                return
+            self._cache_last_sweep = now
+            ttl_days = self._image_cache_ttl_days()
+            if ttl_days is None:
+                return
+            cutoff = now - ttl_days * 86400
+            root = os.path.realpath(self.cache_dir)
+            if not os.path.isdir(root):
+                return
+            for directory, dirs, files in os.walk(root, topdown=True, followlinks=False):
+                dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(directory, d))]
+                for name in files:
+                    path = os.path.join(directory, name)
+                    if ".tmp-" in name or ".tmp." in name or os.path.islink(path):
+                        continue
+                    try:
+                        if os.path.commonpath((root, os.path.realpath(path))) != root:
+                            continue
+                        if os.stat(path).st_mtime < cutoff:
+                            os.unlink(path)
+                    except OSError:
+                        continue
+        finally:
+            self._cache_sweep_lock.release()
 
     def close_all(self):
         self._close_notifier()
