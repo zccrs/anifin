@@ -364,13 +364,13 @@ services:
       - /lzcapp/pkg/content/start-overlay.sh:/usr/local/share/anifin/start-overlay.sh
     healthcheck:
       disable: true
-compose_override:
-  services:
-    # 名为 jellyfin 的服务实际通过 start-overlay.sh 运行 overlay_supervisor，并与
-    # app/Jellyfin 共享命名空间，因此 /dev/fuse 必须挂在这个服务上。
-    jellyfin:
-      devices:
-        - "/dev/fuse:/dev/fuse"
+"""
+
+COMPOSE_OVERRIDE_TPL = """services:
+  # The overlay supervisor and Jellyfin share this service namespace.
+  jellyfin:
+    devices:
+      - "/dev/fuse:/dev/fuse"
 """
 
 def step_write_manifest(temp_dir, result):
@@ -416,13 +416,20 @@ def step_write_package_yml(temp_dir):
             "en-US": {"name": APP_NAME.lower(), "description": "Anime following automation with cloud-drive storage, local metadata, built-in stream proxy and Jellyfin integration"},
         },
         "permissions": {
-            "required": ["net.internet", "document.private", "lzcapp.user_delegate"],
+            "required": ["net.internet", "document.private", "lzcapp.user_delegate",
+                         "compose.override", "fuse.mount"],
             "optional": ["net.lan"],
         },
     }
     text = to_yaml(pkg)
     (temp_dir / "package.yml").write_text(text)
     print(text)
+
+
+def step_write_compose_override(temp_dir):
+    """Write the standalone LPK compose override that grants the FUSE device."""
+    (temp_dir / "compose.override.yml").write_text(COMPOSE_OVERRIDE_TPL, encoding="utf-8")
+    print("  compose.override.yml: jellyfin /dev/fuse device")
 
 
 def step_assemble_lpk(temp_dir):
@@ -512,6 +519,7 @@ def build_remote():
         step_write_exports(td)
         step_write_manifest_remote(td)
         step_write_package_yml(td)
+        step_write_compose_override(td)
         step_assemble_lpk(td)
     lpk = OUTPUT_DIR / LPK_NAME
     step_verify(lpk)
@@ -533,6 +541,7 @@ def build_embedded():
             step_write_exports(td)
             step_write_manifest(td, result)
             step_write_package_yml(td)
+            step_write_compose_override(td)
             step_assemble_lpk(td)
         lpk = OUTPUT_DIR / LPK_NAME
         step_verify(lpk)

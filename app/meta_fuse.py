@@ -552,7 +552,10 @@ def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
             return fs.truncate(path, length, fh)
 
     try:
-        FUSE(Ops(), mountpoint, foreground=True, ro=True, fsname="anifin-meta")
+        # OverlayFS accesses this lower through a different process context; FUSE
+        # must allow those non-mounter readers or the merged view returns EACCES.
+        FUSE(Ops(), mountpoint, foreground=True, ro=True, fsname="anifin-meta",
+             allow_other=True)
     finally:
         fs.close_all()
 
