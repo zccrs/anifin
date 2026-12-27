@@ -65,7 +65,7 @@
 | fusetest 页面浏览器 | 通过（Chromium 抽查） | 本地 Chromium（Playwright headless）访问 `https://anifin-fusetest.zccrs.heiyu.space`（`/api/about`=1.2.18-test）：首页 `/` 与 `/api/about` 均 HTTP 200；搜索栏输入「一杆青空」后真实鼠标点击「取消搜索」，搜索框与结果面板关闭、顶部导航恢复；点击结果进入详情页，标题、评分 5.9、12 集、简介、演员配音及 E01–E12 分集与播出日期均正常渲染；控制台 `console error=0`、`pageerror=0`（仅页面关闭时 `/api/events` SSE `ERR_ABORTED`，非控制台报错）。页面加载新 bundle `assets/index-o1Ne65PK.css`，其中含 `button.gbtn:active` 修复。 |
 | 点播来源异步逻辑（验收G） | 通过（1.2.19-test） | 1.2.18-test 首轮只读观察发现后台刷新未写回 sidecar；修复提交 `9d38e5db04`（`fix: persist live source refresh episodes without explicit ep fields`）后，证据来源 hc:t1j 在 1.2.19-test 实机复测：后台刷新成功写出 `S02E01.sources.json`（`episode=1`、`sources=6`、`with_magnet=2`），84 项单测通过。首轮 1.2.18-test 观察证据与根因保留在下节「验收 G」。 |
 | 2026 秋季番空 sources 补源（验收K） | 通过（新增 14，剩余 85 无可用源） | 在 99 个空 sidecar（26 部作品）上逐部复核 mikan/DMHY/Nyaa/AnimeGarden/AniBT 及 Bangumi 中/日/英文/罗马音别名；新增 14 个真实 Nyaa 来源并校验 JSON/磁力/infohash/集号映射，剩余 85 个经复核确无对应来源、未硬造数据。详见下节「验收 K」。 |
-| 真实 115/夸克 E2E | 阻塞 | 未从正式包 `config.json` 读取或复制凭据。当前可用工具只有应用 manifest/运行状态与浏览器访问，没有正式包数据卷只读文件访问/实例终端；因此不能安全获取现有挂载凭据，也未创建测试任务。 |
+| 真实 115/夸克 E2E | 通过（1.2.19-test，验收J） | fusetest 以 115 主挂载 `m314fc44788` 完成真实点播→下载→播放，夸克备用挂载 `ma8c0b2d953` 仅配置未使用；首轮 1.2.18-test 跑通真实链路并发现后台刷新 sidecar 落盘缺陷，修复部署 1.2.19-test 后复测后台刷新、Jellyfin PlaybackInfo 与签名流通过。详见下节「验收 J」。 |
 | 正式包未改动复核 | 通过（应用态） | 只读查看 manifest：正式包仍为 `1.7.1`、运行状态正常、公开路径没有 `/`；未调用正式包写入/升级操作。未读取配置文件内容，因此无法给出 config 文件哈希复核。 |
 
 ### 执行环境注意事项
@@ -117,6 +117,25 @@
 - 由于刷新结果未落盘，`fallback` 分支中的 `enqueue_trial_episode(..., _refresh=False)` 仍从磁盘 sidecar 取源，新来源重试兜底在真实数据下拿不到新候选；本轮因已有活跃任务（`already_queued`）未走到重试。单测 `test_refresh_is_detached_persists_and_retries_with_fresh_sidecar` 的 fake `item()` 自带 `"episode"` 字段，因此未覆盖真实 RSS schema。
 
 **结论**：验收G **通过（1.2.19-test 复测，证据来源 hc:t1j）**。1.2.18-test 首轮观察暴露的「在线候选未写回 sidecar」已由修复提交 `9d38e5db04` 修复：`_persist_live_sources()` 在条目缺少显式 `episode`/`ep` 字段时改用 `E._item_episode(item)` 从标题解析集号。1.2.19-test 实机复测中后台刷新成功写出 `S02E01.sources.json`（`episode=1`、`sources=6`、`with_magnet=2`），84 项单测通过；可确认「先用既有来源立即排队、后台刷新不阻塞、活跃任务存在时不重复建任务、在线候选原子写回 sidecar」，兜底重试逻辑由单测覆盖。此前 1.2.18-test 的阻塞观察保留作历史记录。
+
+### 验收 J：真实 115/夸克 E2E（1.2.19-test 通过）
+
+**测试对象与边界**：fusetest 包 `cloud.lazycat.app.anifin-fusetest`；115 主挂载 `m314fc44788` 实际下载，夸克备用挂载 `ma8c0b2d953` 仅配置未使用；作品 `【我推的孩子】 第二季`（ID `7473100b68db`，2024），第 2 季第 1 集 `Tokyo Blade`，来源 `dmhy / jibaketa合成`。凭据仅在 fusetest 内临时使用，未写入日志、文档或 Git；正式包未写入/升级/重启。
+
+**执行说明**：首轮 `1.2.18-test` 完成 115 只读查询、点播触发、后台任务、strm 落盘与真实 Range 播放，并暴露后台在线来源未写回 sidecar 的缺陷；修复提交 `9d38e5db04` 部署到 `1.2.19-test` 后，实机复测后台刷新 sidecar、真实 strm、Jellyfin PlaybackInfo 与签名流播放通过，随后清理测试文件并恢复测试配置。
+
+**证据链**：
+- 115 只读查询：`/api/video-tree?path=/115/小龙猫/视频` HTTP 200、`ok=true`、5 项，目标挂载可读；115/夸克只读查询均正常。
+- 点播触发：`PlaybackInfo` 请求 0.089s 即返回并异步触发试看，不等待下载或后台查源；试看任务 3s 后保存。真实 Jellyfin 用户认证后 `PlaybackInfo` HTTP 200、`MediaSources=1`。
+- 后台任务耗时：115 离线任务 01:26:08 触发、01:26:11 保存、01:26:30 完成（约 22s），`status=done`、云任务状态完成、进度 100%，未回退夸克。
+- strm 落盘：真实 strm 写入 `/data/meta-view/动漫/2024年-夏季番/【我推的孩子】 (2024)/Season 02/【我推的孩子】 第二季 - S02E01.strm`（mtime 01:26:29），指向 115 播放地址。
+- 115 目标文件：`动漫/【我推的孩子】 第二季 (2024) {tmdb-244377}/Season 02/S02E01.mkv`，大小 `463,377,582` bytes（`size_bytes=463377582`）。
+- 真实 Range 取流：`Range: bytes=0-262143` → HTTP 206、返回 `262,144` bytes、`Content-Range: bytes 0-262143/463377582`；MKV magic `1a45dfa3`，前 256KiB SHA-256 前缀 `38758e24a7ef355a`。
+- Jellyfin 播放与签名流：`PlaybackInfo` HTTP 200（1.2.19-test 实机约 4.5s）返回签名播放地址；对签名地址同 Range 请求 HTTP 206、`262,144` bytes，`Content-Range` 与 magic/哈希一致（`1a45dfa3` / `38758e24a7ef355a`）。
+- 后台刷新不阻塞：在线搜索返回 83 条（DMHY 41、蜜柑国内 21、蜜柑国际 21；Nyaa 403）；1.2.19-test 修复后写出 `S02E01.sources.json`（`episode=1`、`sources=6`、`with_magnet=2`），首次点播响应未受影响。
+- 清理与正式包：测试 115 文件已删除、测试元数据 upper 真实 strm 已移除且视图恢复占位 strm；fusetest 配置恢复为 115/夸克 disabled、无云盘凭据、无 tasks/history；正式包未改动（配置大小 `387248`、SHA-256 前缀 `aa088a10c18d8895` 清理前后一致）。
+
+**结论**：验收 J **通过（1.2.19-test，验收J）**。
 
 ### 验收 K：2026 秋季番空 sources 补源（通过：新增 14，剩余 85）
 
