@@ -2463,7 +2463,7 @@ export default function App() {
             <span className="flex items-center gap-2 text-xs text-[color:var(--text-3)]">{about?.version ? 'v' + about.version : ''}<span className="text-base leading-none">›</span></span>
           </button>
           <Settings
-            cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
+            about={about} cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
             metaJob={metaJob} metaHist={metaHist} metaLabels={metaLabels} qList={qList} jfUsers={jfUsers}
             wiz={wiz} setWiz={setWiz}
             refreshQuarter={refreshQuarter}
@@ -3132,7 +3132,7 @@ const TIMING_GROUPS = [
 ]
 
 function Settings(p: Any) {
-  const { cfg, setCfg, theme, setTheme } = p
+  const { about, cfg, setCfg, theme, setTheme } = p
   const [adv, setAdv] = useState<boolean>(() => { try { return localStorage.getItem('anifin_advanced_settings') === '1' } catch { return false } })
   const toggleAdv = (v: boolean) => { setAdv(v); try { localStorage.setItem('anifin_advanced_settings', v ? '1' : '0') } catch {} }
   const [f, setF] = useState<Any>(() => ({
