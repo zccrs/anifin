@@ -37,6 +37,11 @@ services:
       - ./data:/data
       # 如使用本地下载/本地媒体目录，把它挂进容器后在设置页填写容器内路径，例如：
       # - ./media:/media
+    # 元数据图片 FUSE 下层（overlay_supervisor）需要 /dev/fuse 与挂载权限。
+    devices:
+      - /dev/fuse:/dev/fuse
+    cap_add:
+      - SYS_ADMIN
     depends_on:
       - jellyfin
 

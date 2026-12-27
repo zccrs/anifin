@@ -303,6 +303,8 @@ services:
       disable: true
 compose_override:
   services:
+    # 名为 jellyfin 的服务实际通过 start-overlay.sh 运行 overlay_supervisor，并与
+    # app/Jellyfin 共享命名空间，因此 /dev/fuse 必须挂在这个服务上。
     jellyfin:
       devices:
         - "/dev/fuse:/dev/fuse"
