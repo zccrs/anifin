@@ -80,7 +80,7 @@ const SETTINGS_INDEX = [
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-danmu', label: '弹幕', keys: '弹幕 danmu_api Jellyfin 实时弹幕 平台限制' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
-  { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
+  { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
   { id: 'set-bili', label: '视频下载来源：哔哩哔哩', keys: '视频下载来源 哔哩哔哩 bilibili B站 扫码登录 大会员 镜像 站点 RSS 蜜柑 mikan nyaa' },
   { id: 'set-meta', label: '元数据与评分源（可选）', keys: 'TMDB OMDb Bangumi 评分源 元数据' },
@@ -771,8 +771,6 @@ export default function App() {
   const [jfNewName, setJfNewName] = useState('')
   const [jfNewPass, setJfNewPass] = useState('')
   const [jfMsg, setJfMsg] = useState('')
-  const [addYear, setAddYear] = useState<string | null>(String(new Date().getFullYear()))
-  const [addSeason, setAddSeason] = useState<string | null>('冬季番')
   const [qr, setQr] = useState<Any>(null)
   const [detailMenuOpen, setDetailMenuOpen] = useState(false)
   const [srcOpen, setSrcOpen] = useState(false)
@@ -1351,16 +1349,10 @@ export default function App() {
     else showBanner('连接失败：' + (r.error || ''))
   }
   const delMount = (m: Any) => setConfirmDlg({ title: '删除挂载？', desc: m.name + ' 的挂载会从列表移除（不影响网盘里的文件）。', okLabel: '删除', run: async () => { await post('/api/mount/remove', { id: m.id }); loadMounts(); showBanner('已删除挂载 ' + m.name) } })
-  const addQuarter = async () => {
-    const r = await post('/api/season/add', { year: parseInt(addYear || '0', 10), season: addSeason })
-    if (r.ok) { showBanner('已添加季度库，元数据刷新中'); loadQList(); setTimeout(loadMetaJob, 800) }
-    else showBanner('失败：' + (r.error || ''))
-  }
   const refreshQuarter = async (name: string) => {
     const r = await post('/api/meta/refresh_quarter', { name })
     if (r.ok) { showBanner('已开始刷新 ' + name); setTimeout(loadMetaJob, 800) } else showBanner('失败：' + (r.error || ''))
   }
-  const removeQuarter = (q: Any) => setConfirmDlg({ title: '删除季度库？', desc: '会删除「' + q.name + '」下 ' + q.count + ' 部作品的目录（nfo/海报/strm）。', okLabel: '删除', run: async () => { const r = await post('/api/season/remove', { name: q.name }); if (r.ok) { showBanner('已删除 ' + q.name); loadQList(); loadLibrary(true) } else showBanner('失败：' + (r.error || '')) } })
   const addJfUser = async () => {
     if (!jfNewName.trim()) { setJfMsg('请输入用户名'); return }
     const r = await post('/api/jellyfin/users/create', { name: jfNewName.trim(), password: jfNewPass })
@@ -2474,8 +2466,7 @@ export default function App() {
             cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
             metaJob={metaJob} metaHist={metaHist} metaLabels={metaLabels} qList={qList} jfUsers={jfUsers}
             wiz={wiz} setWiz={setWiz}
-            addYear={addYear} setAddYear={setAddYear} addSeason={addSeason} setAddSeason={setAddSeason}
-            addQuarter={addQuarter} refreshQuarter={refreshQuarter} removeQuarter={removeQuarter}
+            refreshQuarter={refreshQuarter}
             jfNewName={jfNewName} setJfNewName={setJfNewName} jfNewPass={jfNewPass} setJfNewPass={setJfNewPass}
             jfMsg={jfMsg} addJfUser={addJfUser} delJfUser={delJfUser}
             startQR={startQR} mounts={mounts} loadMounts={loadMounts} testMount={testMount} delMount={delMount}
@@ -3360,9 +3351,6 @@ function Settings(p: Any) {
     } else showBanner('保存失败：' + (r.error || ''))
   }
 
-  const years: string[] = []
-  for (let y = new Date().getFullYear(); y >= 2000; y--) years.push(String(y))
-  const seasonsList = ['冬季番', '春季番', '夏季番', '秋季番']
   return (
     <div className="flex flex-col gap-4">
       <Panel id="set-advanced" className="p-4">
@@ -3577,17 +3565,11 @@ function Settings(p: Any) {
             <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[var(--accent)]" style={{ width: p.metaJob.total ? Math.min(100, Math.round(((p.metaJob.done || 0) / p.metaJob.total) * 100)) + '%' : (p.metaJob.running ? '35%' : '0%') }} /></div>
           </div>
         )}
-        <div className="grid gap-2 md:grid-cols-4">
-          <Sel label="年份" value={p.addYear} onValueChange={p.setAddYear} options={years.map((y) => ({ value: y, label: y }))} className="!w-full" />
-          <Sel label="季度" value={p.addSeason} onValueChange={p.setAddSeason} options={seasonsList.map((s) => ({ value: s, label: SEASON_MONTH_LABEL[s] || s }))} className="!w-full" />
-          <div className="flex items-end"><Btn size="sm" onClick={p.addQuarter}>添加季度库</Btn></div>
-        </div>
         <div className="mt-3 max-h-56 overflow-auto">
           {p.qList.map((q: Any) => (
             <div key={q.name} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
               <span className="flex-1">{quarterLabel(q.name)} <span className="text-xs tabular-nums text-[color:var(--text-3)]">{q.count} 部</span></span>
               <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</Btn>
-              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.removeQuarter(q)}>删除</Btn>
             </div>
           ))}
         </div>

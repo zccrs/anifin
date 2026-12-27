@@ -3171,52 +3171,6 @@ class H(BaseHTTPRequestHandler):
                 delivery = {}
                 r = notify.push("测试通知", "这是一条来自 Anifin 的测试通知", kind="test", delivery=delivery)
                 return self._send(200, {"ok": all(delivery.values()), "entry": r, "delivery": delivery})
-            if path == "/api/season/add":
-                year = body.get("year")
-                season = body.get("season")
-                if not year or season not in seasons.SEASON_NAMES:
-                    return self._send(200, {"ok": False, "error": "请选择年份和季度（冬季番/春季番/夏季番/秋季番）"})
-                job = metajobs.start("quarter_add", f"{year}年-{season}", total=0)
-                if not job:
-                    return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
-                jid = job["id"]
-
-                def _sbg():
-                    try:
-                        cfg = C.load()
-                        meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-
-                        def _prog(ev):
-                            if ev.get("total") is not None:
-                                metajobs.update(jid, total=int(ev["total"]))
-                            if ev.get("title"):
-                                metajobs.add_result(jid, ev["title"], ev.get("status", "ok"),
-                                                    ev.get("note", ""))
-
-                        r = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
-                                                check=lambda: metajobs.check(jid))
-                        ML.request_view_reload(wait=True, log=log)
-                        _sync_metadata_libraries()
-                        jf = C.load().get("jellyfin") or {}
-                        if jf.get("url") and jf.get("api_key"):
-                            try:
-                                jelly.refresh_all(jf["url"], jf["api_key"])
-                            except Exception as e:
-                                log(f"新增季度后刷新媒体库失败 {str(e)[:120]}")
-                        metajobs.update(jid, summary=r)
-                        log(f"季度库完成 {r}")
-                        metajobs.finish(jid)
-                        try:
-                            library.invalidate()
-                        except Exception:
-                            pass
-                    except Exception as e:          # noqa: BLE001
-                        err = "已取消" if metajobs.was_cancelled(jid) else str(e)[:160]
-                        log(f"季度库失败 {err}")
-                        metajobs.finish(jid, error=str(e)[:200] if not metajobs.was_cancelled(jid) else "已取消")
-
-                threading.Thread(target=_sbg, daemon=True).start()
-                return self._send(200, {"ok": True, "started": True, "job": metajobs.snapshot()["current"]})
             if path == "/api/meta/refresh_quarter":
                 name = (body.get("name") or "").strip()
                 if not seasons.QNAME_RE.match(name):
@@ -3428,23 +3382,6 @@ class H(BaseHTTPRequestHandler):
 
                 threading.Thread(target=_wbg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
-            if path == "/api/season/remove":
-                name = (body.get("name") or "").strip()
-                try:
-                    cfg = C.load()
-                    meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-                    r = seasons.remove_quarter(meta, name, log=log)
-                    library.invalidate()
-                    jf = cfg.get("jellyfin") or {}
-                    if jf.get("url") and jf.get("api_key"):
-                        try:
-                            _sync_metadata_libraries()
-                            jelly.refresh_all(jf["url"], jf["api_key"])
-                        except Exception:
-                            pass
-                    return self._send(200, {"ok": True, **r})
-                except Exception as e:              # noqa: BLE001
-                    return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path.startswith("/api/"):
                 return self._send(404, {"ok": False, "error": "no such api"})
             self.send_error(404)

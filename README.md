@@ -202,7 +202,7 @@ docker compose up -d --build
 
 ## GitHub 社区贡献
 
-连接 GitHub 后，可在作品详情报告元数据错误、编辑并提交 PR，也可在设置中新增作品。小龙猫可在用户授权后准备和提交贡献。详见 [GitHub 社区贡献说明](docs/github-community.md)。
+连接 GitHub 后，可在作品详情报告元数据错误、编辑并提交 PR。小龙猫可在用户授权后准备和提交贡献。详见 [GitHub 社区贡献说明](docs/github-community.md)。
 
 ## 正版观看平台与弹幕
 

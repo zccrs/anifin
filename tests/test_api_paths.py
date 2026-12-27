@@ -137,7 +137,10 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(self.call("/api/115/qr", {})["ok"])
             self.assertTrue(self.call("/api/quark/qr", {})["ok"])
             self.assertTrue(self.call("/api/bili/qr", {})["ok"])
-        for path, body in [("/api/season/add", {}), ("/api/meta/refresh_quarter", {}),
+        for path in ("/api/season/add", "/api/season/remove"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, {}), {"http": 404})
+        for path, body in [("/api/meta/refresh_quarter", {}),
                            ("/api/meta/refresh_work", {}), ("/api/mount/add", {"type": "bad"})]:
             with self.subTest(path=path):
                 self.assertFalse(self.call(path, body)["ok"])
