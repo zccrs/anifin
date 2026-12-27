@@ -9,6 +9,7 @@ import stat
 import time
 
 import meta_layout as ML
+import meta_stat as MS
 
 USER_LIBRARY_ROOT = os.environ.get("ANIFIN_USER_LIBRARY_ROOT", "/data/user-library")
 USER_LIBRARY_UPPER = os.environ.get("ANIFIN_USER_LIBRARY_UPPER_ROOT", "/data/user-library-upper")
@@ -65,6 +66,8 @@ def _dir_stats(path):
             return st.st_size, 1
         for root, dirs, names in os.walk(path, followlinks=False):
             for name in names:
+                if MS.is_stat_name(name):
+                    continue
                 fp = os.path.join(root, name)
                 try:
                     st = os.lstat(fp)
@@ -148,10 +151,21 @@ def list_children(layer_id, rel="", cfg=None):
             entries = list(it)
     except OSError as exc:
         raise RuntimeError(str(exc)[:120])
+    real_names = {ent.name for ent in entries}
+    virtual = {}
     for ent in entries:
         name = ent.name
-        full = ent.path
         relpath = (rel + "/" + name).strip("/") if rel else name
+        if MS.is_stat_name(name):
+            vname = MS.virtual_name(name)
+            if not vname or vname in real_names:
+                continue
+            vrel = (rel + "/" + vname).strip("/") if rel else vname
+            doc = MS.parse_stat_file(ent.path)
+            if not doc or doc.get("path") != vrel:
+                continue
+            virtual[vname] = (vrel, doc)
+            continue
         try:
             is_dir = ent.is_dir(follow_symlinks=True)
         except OSError:
@@ -164,5 +178,8 @@ def list_children(layer_id, rel="", cfg=None):
             except OSError:
                 size = 0
             items.append({"id": relpath, "name": name, "dir": False, "size": size})
+    for vname, (vrel, doc) in virtual.items():
+        items.append({"id": vrel, "name": vname, "dir": False,
+                      "size": int(doc.get("size") or 0)})
     items.sort(key=lambda x: (not x.get("dir"), str(x.get("name") or "").lower()))
     return items

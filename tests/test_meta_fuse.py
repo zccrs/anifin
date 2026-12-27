@@ -1,0 +1,219 @@
+import errno
+import hashlib
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+import meta_fuse
+
+IMAGE = b"RIFF\x10\x00\x00\x00WEBPVP8 " + bytes(range(32))
+THUMB = b"RIFFxxxxWEBPthumb"
+CAST = b"RIFFxxxxWEBPcast"
+REL = "动漫/2024年-冬季番/作品 (2024)/poster.webp"
+THUMB_REL = "动漫/2024年-冬季番/作品 (2024)/Season 01/作品 - S01E01-thumb.webp"
+CAST_REL = "cast/actor.webp"
+
+MANIFEST = {
+    "schema": 1,
+    "stat_suffix": ".anifin-stat",
+    "meta_layout": "meta/<year>",
+    "media_path_root": "",
+    "years": {
+        "2024": {
+            "meta_repo": "anifin-meta-2024",
+            "meta_commit": "m2024",
+            "media_repo": "anifin-media-2024",
+            "media_commit": "media2024",
+        },
+    },
+    "common": {
+        "meta_repo": "anifin-meta-common",
+        "meta_commit": "mcommon",
+        "media_repo": "anifin-media-common",
+        "media_commit": "mediacommon",
+    },
+}
+
+
+def write_sidecar(root, rel, data, path=None, mtime=1700000000):
+    doc = {
+        "app": "anifin", "kind": "stat", "schema": 1,
+        "path": path or rel,
+        "size": len(data),
+        "mtime": mtime,
+        "mode": 0o644,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "content_type": "image/webp",
+    }
+    p = Path(root) / (rel + ".anifin-stat")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+class MetaFuseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "meta"
+        self.root.mkdir()
+        (self.root / "manifest.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
+        self.cache = self.base / "cache"
+        self.fetched = []
+
+        work = self.root / "动漫/2024年-冬季番/作品 (2024)"
+        work.mkdir(parents=True)
+        (work / "tvshow.nfo").write_text("<tvshow><title>作品</title></tvshow>", encoding="utf-8")
+        (work / "Season 01").mkdir()
+        write_sidecar(self.root, REL, IMAGE)
+        write_sidecar(self.root, THUMB_REL, THUMB)
+        write_sidecar(self.root, CAST_REL, CAST)
+
+        def fetch(url, dest):
+            self.fetched.append(url)
+            if "missing.webp" in url or "broken.webp" in url:
+                raise OSError("network down")
+            if "actor.webp" in url:
+                payload = CAST
+            elif "thumb.webp" in url:
+                payload = THUMB
+            else:
+                payload = IMAGE
+            Path(dest).write_bytes(payload)
+
+        self.fetch = fetch
+        self.fs = self.make_fs()
+
+    def make_fs(self, fetch=None):
+        return meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=fetch or self.fetch)
+
+    def test_getattr_and_readdir_do_not_download(self):
+        st = self.fs.getattr("/" + REL)
+        self.assertTrue(stat.S_ISREG(st["st_mode"]))
+        self.assertEqual(st["st_size"], len(IMAGE))
+        self.assertEqual(int(st["st_mtime"]), 1700000000)
+        self.assertEqual(st["st_mode"] & 0o777, 0o644)
+        self.assertEqual(self.fetched, [])
+
+        work_rel = "动漫/2024年-冬季番/作品 (2024)"
+        names = self.fs.readdir("/" + work_rel)
+        self.assertIn(".", names)
+        self.assertIn("..", names)
+        self.assertIn("poster.webp", names)
+        self.assertIn("tvshow.nfo", names)
+        self.assertIn("Season 01", names)
+        self.assertFalse(any(n.endswith(".anifin-stat") for n in names))
+        season_names = self.fs.readdir("/" + work_rel + "/Season 01")
+        self.assertIn("作品 - S01E01-thumb.webp", season_names)
+        self.assertFalse(any(n.endswith(".anifin-stat") for n in season_names))
+
+        with self.assertRaises(OSError) as ctx:
+            self.fs.getattr("/" + REL + ".anifin-stat")
+        self.assertEqual(ctx.exception.errno, errno.ENOENT)
+        self.assertEqual(self.fetched, [])
+
+    def test_open_read_downloads_and_caches(self):
+        fh = self.fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/media2024/" + quote(REL, safe="/")])
+        first = self.fs.read("/" + REL, 7, 0, fh)
+        rest = self.fs.read("/" + REL, len(IMAGE), 7, fh)
+        self.assertEqual(first + rest, IMAGE)
+        self.assertEqual(self.fs.read("/" + REL, 10, len(IMAGE), fh), b"")
+        self.fs.release("/" + REL, fh)
+
+        # Second open hits the cache (no additional download).
+        fh2 = self.fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(self.fs.read("/" + REL, len(IMAGE), 0, fh2), IMAGE)
+        self.fs.release("/" + REL, fh2)
+        self.assertEqual(len(self.fetched), 1)
+
+        cache_file = self.cache / hashlib.sha256(IMAGE).hexdigest()[:2] / hashlib.sha256(IMAGE).hexdigest()
+        self.assertTrue(cache_file.is_file())
+        self.assertEqual(cache_file.read_bytes(), IMAGE)
+
+        # A fresh filesystem/cache read validates the existing cache without fetching.
+        fs2 = self.make_fs(fetch=lambda *_: self.fail("cache should be reused"))
+        fh3 = fs2.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs2.read("/" + REL, len(IMAGE), 0, fh3), IMAGE)
+        fs2.release("/" + REL, fh3)
+
+    def test_common_cast_uses_common_media_repo(self):
+        fh = self.fs.open("/" + CAST_REL, os.O_RDONLY)
+        self.assertEqual(self.fs.read("/" + CAST_REL, len(CAST), 0, fh), CAST)
+        self.fs.release("/" + CAST_REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-common/mediacommon/" + quote(CAST_REL, safe="/")])
+
+    def test_real_files_pass_through_and_writes_are_readonly(self):
+        path = "/动漫/2024年-冬季番/作品 (2024)/tvshow.nfo"
+        fh = self.fs.open(path, os.O_RDONLY)
+        self.assertIn("作品", self.fs.read(path, 100, 0, fh).decode())
+        self.fs.release(path, fh)
+        self.assertEqual(self.fetched, [])
+        with self.assertRaises(OSError) as ctx:
+            self.fs.open("/" + REL, os.O_RDWR)
+        self.assertEqual(ctx.exception.errno, errno.EROFS)
+
+    def test_download_failure_is_reported_without_breaking_getattr(self):
+        rel = "动漫/2024年-冬季番/作品 (2024)/broken.webp"
+        write_sidecar(self.root, rel, b"broken")
+        st = self.fs.getattr("/" + rel)
+        self.assertEqual(st["st_size"], 6)
+        with self.assertRaises(OSError) as ctx:
+            self.fs.open("/" + rel, os.O_RDONLY)
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+        self.assertGreaterEqual(len(self.fetched), 1)
+        self.assertTrue(all("broken.webp" in url for url in self.fetched))
+        self.assertFalse(any(p.name.startswith("broken") for p in self.cache.rglob("*")))
+
+    def test_corrupt_cache_is_redownloaded(self):
+        fh = self.fs.open("/" + REL, os.O_RDONLY)
+        self.fs.release("/" + REL, fh)
+        digest = hashlib.sha256(IMAGE).hexdigest()
+        cache_file = self.cache / digest[:2] / digest
+        cache_file.write_bytes(b"x" * len(IMAGE))  # same size, wrong content
+        fs2 = self.make_fs()
+        fh2 = fs2.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs2.read("/" + REL, len(IMAGE), 0, fh2), IMAGE)
+        fs2.release("/" + REL, fh2)
+        self.assertEqual(len(self.fetched), 2)
+
+    def test_invalid_or_mismatched_sidecar_is_hidden(self):
+        rel = "动漫/2024年-冬季番/作品 (2024)/bad.webp"
+        write_sidecar(self.root, rel, b"bad", path="动漫/2024年-冬季番/other/bad.webp")
+        with self.assertRaises(OSError) as ctx:
+            self.fs.getattr("/" + rel)
+        self.assertEqual(ctx.exception.errno, errno.ENOENT)
+        names = self.fs.readdir("/动漫/2024年-冬季番/作品 (2024)")
+        self.assertNotIn("bad.webp", names)
+        self.assertNotIn("bad.webp.anifin-stat", names)
+
+    def test_missing_manifest_means_no_download(self):
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.base / "missing" / "manifest.json"),
+            owner="zccrs", cache_dir=str(self.cache), fetch=self.fail_fetch)
+        st = fs.getattr("/" + REL)
+        self.assertEqual(st["st_size"], len(IMAGE))
+        with self.assertRaises(OSError) as ctx:
+            fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+
+    def fail_fetch(self, *args):
+        self.fail("download must not run: %r" % (args,))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,153 @@
+import hashlib
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+import meta_stat as MS
+import meta_storage
+import jf_libraries
+import library
+
+
+def stat_doc(rel, data, mtime=1700000000, mode=0o644):
+    return {
+        "app": "anifin",
+        "kind": "stat",
+        "schema": 1,
+        "path": rel,
+        "size": len(data),
+        "mtime": mtime,
+        "mode": mode,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "content_type": "image/webp",
+    }
+
+
+class MetaStatTest(unittest.TestCase):
+    def test_parse_and_helpers(self):
+        data = b"RIFFxxxxWEBP"
+        rel = "动漫/2024年-冬季番/作品 (2024)/poster.webp"
+        raw = json.dumps(stat_doc(rel, data), ensure_ascii=False).encode()
+        doc = MS.parse_stat_bytes(raw)
+        self.assertEqual(doc["path"], rel)
+        self.assertEqual(doc["size"], len(data))
+        self.assertEqual(doc["mtime"], 1700000000.0)
+        self.assertEqual(doc["mode"], 0o644)
+        self.assertEqual(doc["content_type"], "image/webp")
+        self.assertEqual(doc["sha256"], hashlib.sha256(data).hexdigest())
+        self.assertTrue(MS.is_stat_name("poster.webp.anifin-stat"))
+        self.assertFalse(MS.is_stat_name(".anifin-stat"))
+        self.assertEqual(MS.virtual_name("poster.webp.anifin-stat"), "poster.webp")
+        self.assertEqual(MS.stat_name("poster.webp"), "poster.webp.anifin-stat")
+        names = MS.visible_names(["poster.webp.anifin-stat", "tvshow.nfo", "poster.webp", "x.jpg.anifin-stat"])
+        self.assertEqual(sorted(names), ["poster.webp", "tvshow.nfo", "x.jpg"])
+
+    def test_invalid_documents_rejected(self):
+        good = stat_doc("动漫/2024年-冬季番/a/poster.webp", b"x")
+        cases = []
+        for mutate in (
+            lambda d: d.update(path="../escape.webp"),
+            lambda d: d.update(path="/abs/poster.webp"),
+            lambda d: d.update(size=-1),
+            lambda d: d.update(size="huge"),
+            lambda d: d.update(mtime=-5),
+            lambda d: d.update(sha256="nothex"),
+            lambda d: d.pop("path"),
+        ):
+            d = dict(good)
+            mutate(d)
+            cases.append(d)
+        for case in cases:
+            with self.subTest(case=case):
+                self.assertIsNone(MS.parse_stat_bytes(json.dumps(case, ensure_ascii=False).encode()))
+        self.assertIsNone(MS.parse_stat_bytes(b"not-json"))
+        self.assertIsNone(MS.parse_stat_bytes(b"[]"))
+        # Mode outside permission bits falls back to default; numeric string mtime accepted.
+        d = dict(good, mode=999999, mtime="1700000001")
+        parsed = MS.parse_stat_bytes(json.dumps(d, ensure_ascii=False).encode())
+        self.assertEqual(parsed["mode"], 0o644)
+        self.assertEqual(parsed["mtime"], 1700000001.0)
+
+    def test_read_stat_for_matches_embedded_path(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rel = "动漫/2024年-冬季番/作品 (2024)/poster.webp"
+            side = root / (rel + ".anifin-stat")
+            side.parent.mkdir(parents=True)
+            side.write_text(json.dumps(stat_doc(rel, b"abc"), ensure_ascii=False), encoding="utf-8")
+            doc = MS.read_stat_for(root, rel)
+            self.assertEqual(doc["path"], rel)
+            self.assertIsNone(MS.read_stat_for(root, "动漫/2024年-冬季番/作品 (2024)/other.webp"))
+            side.write_text(json.dumps(stat_doc("动漫/2024年-冬季番/other/poster.webp", b"abc"),
+                                       ensure_ascii=False), encoding="utf-8")
+            self.assertIsNone(MS.read_stat_for(root, rel))
+
+    def test_storage_browser_hides_sidecars_and_exposes_virtual_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rel = "动漫/2024年-冬季番/作品 (2024)"
+            work = root / rel
+            work.mkdir(parents=True)
+            (work / "tvshow.nfo").write_text("<tvshow/>", encoding="utf-8")
+            (work / "poster.webp.anifin-stat").write_text(
+                json.dumps(stat_doc(rel + "/poster.webp", b"12345"), ensure_ascii=False),
+                encoding="utf-8")
+            spec = {"id": "builtin", "label": "x", "path": str(root), "extra_paths": []}
+            with patch.object(meta_storage, "layers", return_value=[spec]):
+                items = meta_storage.list_children("builtin", rel)
+            by_name = {x["name"]: x for x in items}
+            self.assertNotIn("poster.webp.anifin-stat", by_name)
+            self.assertIn("poster.webp", by_name)
+            self.assertEqual(by_name["poster.webp"]["size"], 5)
+            self.assertIn("tvshow.nfo", by_name)
+
+    def test_library_scan_ignores_sidecars(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rel = "动漫/2024年-冬季番/作品 (2024)"
+            work = root / rel
+            (work / "Season 01").mkdir(parents=True)
+            (work / "tvshow.nfo").write_text(
+                "<tvshow><title>作品</title><year>2024</year></tvshow>", encoding="utf-8")
+            (work / "Season 01" / "作品 - S01E01.strm").write_text(
+                "https://example.com/video.mp4", encoding="utf-8")
+            (work / "poster.webp.anifin-stat").write_text(
+                json.dumps(stat_doc(rel + "/poster.webp", b"poster")), encoding="utf-8")
+            (work / "fanart.jpg.anifin-stat").write_text(
+                json.dumps(stat_doc(rel + "/fanart.jpg", b"fanart")), encoding="utf-8")
+            rec = library._scan_work(str(work), rel)
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["episodes"], 1)
+            # Without FUSE the sidecar is not mistaken for a visible image file.
+            self.assertFalse(rec["has_poster"])
+            self.assertFalse(rec["has_fanart"])
+            self.assertIn(rec["seasons"][0]["episodes"][0].get("thumb"), ("", None))
+
+    def test_user_library_sync_ignores_sidecars(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            meta = tmp / "meta"
+            rel = "动漫/2024年-冬季番/作品 (2024)"
+            work = meta / rel
+            work.mkdir(parents=True)
+            (work / "tvshow.nfo").write_text("<tvshow/>", encoding="utf-8")
+            (work / "poster.webp.anifin-stat").write_text("{}", encoding="utf-8")
+            lib = tmp / "user-library"
+            upper = tmp / "user-library-upper"
+            with patch.object(jf_libraries, "ML") as ml, \
+                 patch.object(jf_libraries, "USER_LIBRARY_ROOT", str(lib)), \
+                 patch.object(jf_libraries, "USER_LIBRARY_UPPER", str(upper)):
+                ml.META_ROOT = str(meta)
+                jf_libraries.sync_user_work(rel)
+            self.assertTrue((lib / rel / "tvshow.nfo").is_symlink())
+            self.assertFalse((lib / rel / "poster.webp.anifin-stat").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

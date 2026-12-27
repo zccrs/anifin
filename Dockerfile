@@ -12,10 +12,13 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends git ca-certificates \
+    && (apt-get install -y --no-install-recommends git ca-certificates libfuse2t64 fuse \
+        || apt-get install -y --no-install-recommends git ca-certificates libfuse2 fuse \
+        || apt-get install -y --no-install-recommends git ca-certificates libfuse2t64 fuse3 \
+        || apt-get install -y --no-install-recommends git ca-certificates libfuse2 fuse3) \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir p115client==0.0.9.6.5.1 python-concurrenttools==0.1.8 segno==1.6.1 \
+RUN pip install --no-cache-dir p115client==0.0.9.6.5.1 python-concurrenttools==0.1.8 segno==1.6.1 fusepy==3.0.1 \
     -i https://pypi.tuna.tsinghua.edu.cn/simple
 
 COPY app /app/app

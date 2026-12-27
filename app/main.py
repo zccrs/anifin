@@ -12,6 +12,7 @@ import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark,
 import placeholder
 import quark_offline
 import meta_layout as ML
+import meta_stat as MS
 import video_store
 import follow_ops
 import assistant as AST
@@ -324,7 +325,8 @@ def _about_payload():
     cast_dir = os.path.join(bd, "cast")
     if os.path.isdir(cast_dir):
         try:
-            avatars = sum(1 for n in os.listdir(cast_dir) if n.lower().endswith(".webp"))
+            avatars = sum(1 for n in MS.visible_names(os.listdir(cast_dir))
+                          if n.lower().endswith(".webp"))
         except OSError:
             avatars = 0
     data = {
@@ -1106,7 +1108,8 @@ class H(BaseHTTPRequestHandler):
                                         "results": cfg.get("assistant_results") or []})
             if path == "/api/builtin/stats":
                 bd = library.builtin_dir()
-                cats = {c: sum(len(fs) for _, _, fs in os.walk(os.path.join(bd, c)))
+                cats = {c: sum(len([f for f in fs if not MS.is_stat_name(f)])
+                               for _, _, fs in os.walk(os.path.join(bd, c)))
                         for c in ("动漫", "电影", "电视剧")}
                 cat = os.path.join(bd, "catalog.json.gz")
                 return self._send(200, {"ok": True, "dir": bd, "in_image": True,

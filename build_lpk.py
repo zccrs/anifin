@@ -301,6 +301,11 @@ services:
       - /lzcapp/pkg/content/start-overlay.sh:/usr/local/share/anifin/start-overlay.sh
     healthcheck:
       disable: true
+compose_override:
+  services:
+    jellyfin:
+      devices:
+        - "/dev/fuse:/dev/fuse"
 """
 
 def step_write_manifest(temp_dir, result):

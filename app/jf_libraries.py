@@ -7,6 +7,7 @@ import re
 
 import jelly
 import meta_layout as ML
+import meta_stat as MS
 
 USER_CATEGORIES = ("动漫", "电影", "电视剧")
 USER_LIBRARY_NAMES = {cat: cat for cat in USER_CATEGORIES}
@@ -108,6 +109,8 @@ def sync_user_work(rel):
             continue
         for root, _dirs, files in os.walk(base, followlinks=False):
             for name in files:
+                if MS.is_stat_name(name):
+                    continue
                 path = os.path.join(root, name)
                 targets[os.path.relpath(path, base)] = path
     if not targets and not os.path.isdir(dst):

@@ -2,6 +2,7 @@
 import ctypes
 import json
 import os
+import shutil
 import signal
 import stat
 import re
@@ -39,6 +40,102 @@ def unmount(path, lazy=False):
     if libc.umount(os.fsencode(path)):
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), str(path))
+
+
+_FUSE_PROCS = {}
+
+
+def _fuse_requested(base_root):
+    """Decide whether to wrap metadata lowers with the image-mapping FUSE."""
+    mode = str(os.environ.get("ANIFIN_META_FUSE", "auto")).strip().lower()
+    if mode in ("0", "false", "no", "off", "disabled"):
+        return False
+    if mode in ("1", "true", "yes", "on", "enabled"):
+        return True
+    try:
+        return (Path(str(base_root)) / "manifest.json").is_file()
+    except (OSError, TypeError):
+        return False
+
+
+def _fuse_usable():
+    try:
+        if not os.path.exists("/dev/fuse"):
+            return False
+    except OSError:
+        return False
+    try:
+        import importlib.util
+        return importlib.util.find_spec("fuse") is not None
+    except Exception:
+        return False
+
+
+def _manifest_for_sources(sources):
+    for _name, src in sources:
+        try:
+            p = Path(str(src)) / "manifest.json"
+            if p.is_file():
+                return str(p)
+        except (OSError, TypeError):
+            continue
+    return ""
+
+
+def _fuse_script_path():
+    here = Path(__file__).resolve()
+    candidates = [here.parent.parent / "app" / "meta_fuse.py",
+                  here.parent / "app" / "meta_fuse.py"]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return str(candidates[0])
+
+
+def _mount_fuse_layer(src, mp, manifest_path="", cache_dir=""):
+    script = _fuse_script_path()
+    if not os.path.isfile(script):
+        raise RuntimeError("meta_fuse.py 不存在: " + script)
+    cmd = [sys.executable, script, "--src", str(src), "--mount", str(mp)]
+    if manifest_path:
+        cmd += ["--manifest", str(manifest_path)]
+    if cache_dir:
+        cmd += ["--cache", str(cache_dir)]
+    env = os.environ.copy()
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    proc = subprocess.Popen(cmd, env=env)
+    _FUSE_PROCS[str(mp)] = proc
+    deadline = time.time() + 20
+    try:
+        while time.time() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                raise RuntimeError(f"FUSE 挂载进程退出 ({rc}): {mp}")
+            if os.path.ismount(str(mp)):
+                return proc
+            time.sleep(0.05)
+        raise RuntimeError(f"FUSE 挂载超时: {mp}")
+    except BaseException:
+        _stop_fuse_layer(str(mp))
+        raise
+
+
+def _stop_fuse_layer(path):
+    proc = _FUSE_PROCS.pop(str(path), None)
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        except OSError:
+            pass
 
 
 def _meta_priority():
@@ -82,12 +179,14 @@ def _layer_sources(base, local, official, priority):
     return out
 
 
-def mount_overlay(lower, upper, work, view, official=None, local=None, priority=None):
+def mount_overlay(lower, upper, work, view, official=None, local=None, priority=None, fuse=None):
     """Only the merged view is exposed to applications. Never mutate lower.
 
     Layers (high -> low): user upperdir / local auto-refresh lower /
     official Git delta lower / readonly image base lower.
-    Returns the list of bind-mounted lower mountpoints for later detach.
+    When FUSE is enabled, each lower is a read-only FUSE view that hides
+    ``*.anifin-stat`` sidecars and maps them to on-demand images.
+    Returns the list of lower mountpoints for later detach.
     """
     upper, work, view = str(upper), str(work), str(view)
     for path in (upper, work, view):
@@ -102,30 +201,40 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
     except OSError:
         pass
     sources = _layer_sources(lower, local_path, official, priority)
-    layer_root = Path(work).parent / "lower-layers" / str(int(time.time() * 1000))
+    if fuse is None:
+        fuse = _fuse_requested(lower) and _fuse_usable()
+    manifest_path = _manifest_for_sources(sources) if fuse else ""
+    cache_dir = os.environ.get("ANIFIN_META_IMAGE_CACHE", "")
+    layer_root = Path(work).parent / "lower-layers" / f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     boundary = []
     mountpoints = []
     try:
         for i, (name, src) in enumerate(sources):
             mp = layer_root / f"{i}-{name}"
             mp.mkdir(parents=True, exist_ok=True)
-            mount(src, str(mp), flags=MS_BIND)
-            mount(None, str(mp), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
+            if fuse:
+                _mount_fuse_layer(src, mp, manifest_path, cache_dir)
+            else:
+                mount(src, str(mp), flags=MS_BIND)
+                mount(None, str(mp), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
             boundary.append(mp)
             mountpoints.append(str(mp))
         opts = (f"lowerdir={':'.join(mountpoints)},upperdir={upper},workdir={work},"
                 "redirect_dir=off,metacopy=off,index=off")
         mount("overlay", view, "overlay", options=opts)
-    except BaseException:
+    except BaseException as exc:
         for path in reversed(boundary):
             try:
                 unmount(str(path), lazy=True)
             except OSError:
                 pass
-        try:
-            layer_root.rmdir()
-        except OSError:
-            pass
+            _stop_fuse_layer(str(path))
+        shutil.rmtree(layer_root, ignore_errors=True)
+        if fuse and isinstance(exc, Exception):
+            print(f"FUSE 元数据下层不可用，回退原始元数据层: {exc}",
+                  file=sys.stderr, flush=True)
+            return mount_overlay(lower, upper, work, view, official=official,
+                                 local=local, priority=priority, fuse=False)
         raise
     return mountpoints
 
@@ -319,6 +428,9 @@ def main():
     last_reload_mtime = None
     children = []
     stopping = False
+    if _fuse_requested(lower) and not _fuse_usable():
+        print("元数据 FUSE 不可用（缺少 /dev/fuse 或 fusepy），回退原始元数据层；新布局下图片不可见",
+              file=sys.stderr, flush=True)
 
     def stop(signum, frame):
         nonlocal stopping
@@ -349,6 +461,7 @@ def main():
                 unmount(path, lazy=True)
             except OSError as exc:
                 print(f"Overlay reload: detach lower {path}: {exc}", file=sys.stderr, flush=True)
+            _stop_fuse_layer(path)
             try:
                 Path(path).parent.rmdir()
             except OSError:
@@ -447,6 +560,7 @@ def main():
                 unmount(path, lazy=True)
             except OSError as exc:
                 print(f"Unmount {path}: {exc}", file=sys.stderr, flush=True)
+            _stop_fuse_layer(path)
 
 
 if __name__ == "__main__":

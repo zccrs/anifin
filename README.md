@@ -144,7 +144,7 @@ lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 
 `.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过当前仓库和 manifest 动态拼 raw URL，FUSE 按需映射成虚拟图片文件。元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
 
-本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入 `anifin-meta` 构建好的元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖。默认 `lpk-code` 目标只包含应用代码。当前应用尚未接入 FUSE 按需图片，默认仍指向兼容旧布局的 `ghcr.io/zccrs/anifin:meta-20261225`；新的 `ghcr.io/zccrs/anifin-meta:latest` 已由元数据仓库 workflow 构建，待应用侧切换。
+本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入 `anifin-meta` 构建好的元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖。默认 `lpk-code` 目标只包含应用代码。应用侧已读取 `manifest.json` 与年度仓库信息，并按 `.anifin-stat` 通过 FUSE 下层把图片按需映射为真实文件名、下载缓存；没有 `/dev/fuse` 或 FUSE 不可用时回退原始文本层（缺图但不报错）。端到端验收前默认仍指向兼容旧布局的 `ghcr.io/zccrs/anifin:meta-20261225`；新的 `ghcr.io/zccrs/anifin-meta:latest` 已由元数据仓库 workflow 构建，待验收后切换。
 
 ```bash
 # 元数据镜像（在 anifin-meta 仓库执行）

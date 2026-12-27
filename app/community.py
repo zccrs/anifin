@@ -15,6 +15,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import meta_layout as ML
+import meta_stat as MS
 
 REPO = "zccrs/anifin-meta"
 DEFAULT_CLIENT_ID = "Ov23ligiHWoSmFLOEnuh"
@@ -759,7 +760,7 @@ def auto_draft_pr(uid, wid, meta_dir=None):
             if name.startswith("."):
                 continue
             low = name.lower()
-            if not low.endswith(allowed):
+            if MS.is_stat_name(name) or not low.endswith(allowed):
                 continue
             if low.endswith(".json") and not low.endswith(".sources.json"):
                 continue

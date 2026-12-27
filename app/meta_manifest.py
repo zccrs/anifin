@@ -1,0 +1,295 @@
+"""Read anifin-meta's ``manifest.json`` and build media raw URLs.
+
+The split metadata layout keeps image binaries in per-year ``anifin-media-*``
+repositories while the meta repositories only carry text files and
+``<image>.anifin-stat`` sidecars. Sidecars do not record the repository owner
+or commit, so runtime URLs come from the manifest plus the configured root
+repository owner (fork-friendly).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+from urllib.parse import quote
+
+DEFAULT_STAT_SUFFIX = ".anifin-stat"
+DEFAULT_OWNER = "zccrs"
+MIRROR_IDS = ("github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom")
+
+_CACHE = {"key": None, "data": None}
+_LOCK = threading.Lock()
+
+
+def _norm_rel(rel):
+    text = str(rel or "").replace("\\", "/").strip()
+    while text.startswith("./"):
+        text = text[2:]
+    text = text.strip("/")
+    if not text:
+        return ""
+    parts = []
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError("invalid relative path")
+        parts.append(part)
+    return "/".join(parts)
+
+
+def normalize_manifest(data):
+    """Return a normalized copy of a manifest dict, or None when invalid."""
+    if not isinstance(data, dict):
+        return None
+    years_raw = data.get("years")
+    if not isinstance(years_raw, dict) or not years_raw:
+        return None
+
+    def _entry(raw):
+        if not isinstance(raw, dict):
+            return None
+        out = {}
+        for key in ("meta_repo", "meta_commit", "media_repo", "media_commit"):
+            value = raw.get(key)
+            out[key] = str(value or "").strip()
+        if not (out["media_repo"] or out["meta_repo"]):
+            return None
+        return out
+
+    years = {}
+    for year in sorted(str(y) for y in years_raw):
+        entry = _entry(years_raw.get(year))
+        if entry:
+            years[year] = entry
+    common = _entry(data.get("common"))
+    suffix = data.get("stat_suffix")
+    suffix = suffix if isinstance(suffix, str) and suffix.startswith(".") and len(suffix) > 1 else DEFAULT_STAT_SUFFIX
+    media_root = data.get("media_path_root") or ""
+    try:
+        media_root = _norm_rel(media_root)
+    except ValueError:
+        media_root = ""
+    return {
+        "schema": data.get("schema") or 1,
+        "stat_suffix": suffix,
+        "meta_layout": str(data.get("meta_layout") or "meta/<year>"),
+        "media_path_root": media_root,
+        "years": years,
+        "common": common,
+    }
+
+
+def find_manifest(root=None):
+    """Locate manifest.json from an explicit root/path or common app locations."""
+    if root:
+        p = os.path.abspath(str(root))
+        if os.path.isdir(p):
+            p = os.path.join(p, "manifest.json")
+        if os.path.isfile(p):
+            return p
+        return ""
+    env = os.environ.get("ANIFIN_MANIFEST_PATH", "").strip()
+    if env and os.path.isfile(env):
+        return os.path.abspath(env)
+    candidates = []
+    builtin_env = os.environ.get("ANIFIN_BUILTIN_ROOT", "").strip()
+    if builtin_env:
+        candidates.append(os.path.join(builtin_env, "manifest.json"))
+    meta_root = os.environ.get("ANIFIN_META_ROOT", "").strip()
+    if meta_root:
+        candidates.append(os.path.join(meta_root, "manifest.json"))
+    candidates.extend([
+        "/data/meta-view/manifest.json",
+        "/data/builtin_meta/manifest.json",
+        "/app/builtin_meta/manifest.json",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "builtin_meta", "manifest.json"),
+    ])
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return os.path.abspath(cand)
+    return ""
+
+
+def load_manifest(root=None, refresh=False):
+    """Load manifest.json (cached by path/mtime/size). Returns dict or None."""
+    path = find_manifest(root)
+    if not path:
+        return None
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    if not refresh:
+        with _LOCK:
+            if _CACHE.get("key") == key and _CACHE.get("data") is not None:
+                return _CACHE["data"]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    data = normalize_manifest(raw)
+    if data is None:
+        return None
+    with _LOCK:
+        _CACHE.update(key=key, data=data)
+    return data
+
+
+def stat_suffix(manifest=None):
+    data = manifest if isinstance(manifest, dict) else load_manifest()
+    suffix = (data or {}).get("stat_suffix")
+    return suffix if isinstance(suffix, str) and suffix.startswith(".") and len(suffix) > 1 else DEFAULT_STAT_SUFFIX
+
+
+def year_for_path(rel):
+    """Map a repository-relative metadata path to its manifest year or 'common'."""
+    try:
+        text = _norm_rel(rel)
+    except ValueError:
+        return ""
+    if not text:
+        return ""
+    m = re.match(r"^meta/([^/]+)/(.+)$", text)
+    if m:
+        return m.group(1)
+    if text == "cast" or text.startswith("cast/"):
+        return "common"
+    m = re.match(r"^(?:动漫|电视剧|电影)/(\d{4})年-", text)
+    if m:
+        return m.group(1)
+    m = re.search(r"(?:^|/)(\d{4})年-", text)
+    return m.group(1) if m else ""
+
+
+def entry_for_path(rel, manifest=None):
+    """Return (year_key, entry) for a media path, or (None, None)."""
+    data = manifest if isinstance(manifest, dict) else load_manifest()
+    if not data:
+        return None, None
+    year = year_for_path(rel)
+    if year == "common":
+        entry = data.get("common")
+        return ("common", entry) if isinstance(entry, dict) else (None, None)
+    if year and year in data.get("years", {}):
+        return year, data["years"][year]
+    return None, None
+
+
+def owner_from_repo(repo, default=""):
+    """Extract the GitHub owner from owner/repo, https URL or git@ URL."""
+    raw = str(repo or "").strip().rstrip("/")
+    if not raw:
+        return default
+    m = re.match(r"^(?:https?://|ssh://)?(?:[^@/]+@)?github\.com[:/]+([^/]+)/[^/]+", raw)
+    if m:
+        return m.group(1)
+    if re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$", raw):
+        return raw.split("/", 1)[0]
+    return default
+
+
+def configured_owner(cfg=None, config_path=None, default=DEFAULT_OWNER):
+    """Owner used for raw URLs: configured meta_sync repo, else env/default."""
+    if cfg is None:
+        path = config_path or os.environ.get("CHASEANIME_CFG", "/data/config.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                cfg = json.load(fh)
+        except (OSError, ValueError):
+            cfg = {}
+    repo = ((cfg or {}).get("meta_sync") or {}).get("repo") or ""
+    owner = owner_from_repo(repo)
+    if owner:
+        return owner
+    env_owner = os.environ.get("ANIFIN_META_OWNER", "").strip()
+    return env_owner or default
+
+
+def configured_network(cfg=None, config_path=None):
+    if cfg is None:
+        path = config_path or os.environ.get("CHASEANIME_CFG", "/data/config.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                cfg = json.load(fh)
+        except (OSError, ValueError):
+            cfg = {}
+    raw = (cfg or {}).get("meta_sync") or {}
+    mirror = str(raw.get("mirror") or "github").strip().lower()
+    if mirror not in MIRROR_IDS:
+        mirror = "github"
+    return mirror, str(raw.get("mirror_url") or "").strip()
+
+
+def _media_rel(rel, manifest):
+    path = _norm_rel(rel)
+    if not path:
+        raise ValueError("empty media path")
+    root = (manifest or {}).get("media_path_root") or ""
+    if root:
+        path = f"{root}/{path}"
+    return path
+
+
+def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None):
+    """Return ordered raw URL candidates for a media file path."""
+    data = manifest if isinstance(manifest, dict) else load_manifest()
+    if not data:
+        return []
+    path_for_entry = stat_path or rel
+    try:
+        media_rel = _media_rel(path_for_entry, data)
+    except ValueError:
+        return []
+    _year, entry = entry_for_path(path_for_entry, data)
+    if not entry:
+        return []
+    repo = str(entry.get("media_repo") or "").strip()
+    commit = str(entry.get("media_commit") or "").strip()
+    if not repo or not commit:
+        return []
+    owner = str(owner or data.get("owner") or configured_owner() or DEFAULT_OWNER).strip()
+    if not owner or "/" in owner:
+        return []
+    base = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{quote(media_rel, safe='/')}"
+    mirror = str(mirror or "github").strip().lower()
+    if mirror not in MIRROR_IDS:
+        mirror = "github"
+    if mirror == "custom" and not mirror_url:
+        return [base]
+    order = [mirror] + [m for m in MIRROR_IDS if m != mirror and m != "custom"]
+    out, seen = [], set()
+    for preset in order:
+        if preset == "custom":
+            if mirror_url:
+                if "{url}" in mirror_url:
+                    url = mirror_url.replace("{url}", base)
+                else:
+                    url = mirror_url.rstrip("/") + "/" + base
+            else:
+                continue
+        elif preset == "github":
+            url = base
+        elif preset == "ghproxy":
+            url = "https://gh-proxy.com/" + base
+        elif preset == "ghfast":
+            url = "https://ghfast.top/" + base
+        elif preset == "ghproxynet":
+            url = "https://ghproxy.net/" + base
+        elif preset == "kkgithub":
+            url = "https://raw.kkgithub.com/" + base[len("https://raw.githubusercontent.com/"):]
+        else:
+            continue
+        if url not in seen:
+            seen.add(url)
+            out.append(url)
+    return out
+
+
+def raw_url(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None):
+    urls = raw_urls(rel, manifest=manifest, owner=owner, mirror=mirror,
+                    mirror_url=mirror_url, stat_path=stat_path)
+    return urls[0] if urls else ""
