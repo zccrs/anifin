@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -352,6 +354,42 @@ class ValidationAndCreationTest(unittest.TestCase):
                                              "library": "电影", "year": "2024"})
         self.assertTrue(r2["duplicate"])
         self.assertEqual(r2["strm"], "")
+
+
+class DetachedSourceRefreshTest(unittest.TestCase):
+    def test_refresh_is_detached_persists_and_retries_with_fresh_sidecar(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        ready = threading.Event()
+        work = make_work()
+        candidate = item(1, ih="c" * 40)
+
+        class FakeEngine:
+            @staticmethod
+            def collect_sources(*args, **kwargs):
+                time.sleep(0.03)
+                return [candidate]
+
+            @staticmethod
+            def _normalize_season_items(items, _work, _season):
+                return items
+
+        def fallback(*args, **kwargs):
+            ready.set()
+            return {"ok": True}
+
+        cfg = {"meta_dir": tmp.name, "follow": []}
+        with patch.object(DM, "_engine", return_value=FakeEngine), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM, "enqueue_trial_episode", side_effect=fallback) as retry:
+            self.assertTrue(DM._refresh_sources_detached(
+                cfg, work["id"], work, 1, 1, fallback=True))
+            self.assertTrue(ready.wait(2), "detached refresh did not finish")
+            sidecar = Path(tmp.name) / work["path"] / "Season 01" / "S01E01.sources.json"
+            self.assertTrue(sidecar.is_file())
+            saved = json.loads(sidecar.read_text(encoding="utf-8"))
+            self.assertEqual(saved["sources"][0]["infohash"], "c" * 40)
+            retry.assert_called_once()
 
 
 class SourceSeasonAndTrialTest(unittest.TestCase):

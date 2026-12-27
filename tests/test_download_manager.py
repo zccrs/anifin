@@ -54,7 +54,9 @@ class DownloadManagerLayeringTest(unittest.TestCase):
             src = [{"title": "Test S01E01", "magnet": "magnet:?xt=urn:btih:" + "a" * 40}]
             with patch.object(library, "catalog_entry", return_value=work), \
                  patch.object(DM.DS, "sources_for_work", return_value={}), \
-                 patch.object(engine, "collect_sources", return_value=src), \
+                 patch.object(engine, "_items_from_sidecars", return_value=[{
+                     "title": "Test S01E01", "magnet": src[0]["magnet"], "ep": 1,
+                     "season": 1, "infohash": "a" * 40}]), \
                  patch.object(DM.video_store, "has_video", return_value=False), \
                  patch.object(video_manager.VideoManager, "has_video", return_value=False), \
                  patch.object(DM.video_store, "find_existing_video", return_value=None), \

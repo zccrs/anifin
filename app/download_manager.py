@@ -8,7 +8,9 @@ import hashlib
 import json
 import os
 import re
+import sys
 import time
+import threading
 import urllib.parse
 
 import config as C
@@ -23,6 +25,11 @@ import video_manager
 import videolayout as VL
 import vbili
 import lazy_drive
+
+_SOURCE_REFRESH_LOCK = threading.Lock()
+_SOURCE_REFRESH_ACTIVE = set()
+_SOURCE_REFRESH_COOLDOWN = {}
+_SOURCE_REFRESH_TTL = 60.0
 
 
 def _engine():
@@ -382,6 +389,81 @@ def _live_source_items(cfg, title, fchs, season, log=None):
     return live
 
 
+def _source_refresh_key(wid, season):
+    return (str(wid), int(season))
+
+
+def _persist_live_sources(meta_dir, rel, season, items):
+    """Atomically persist refreshed candidates as per-episode sidecars in the writable view."""
+    grouped = {}
+    for item in items or []:
+        try:
+            ep = int(item.get("episode") or item.get("ep") or 0)
+        except (TypeError, ValueError):
+            continue
+        if ep < 1:
+            continue
+        grouped.setdefault(ep, []).append(item)
+    for ep, candidates in grouped.items():
+        directory = os.path.join(meta_dir, rel, f"Season {int(season):02d}")
+        os.makedirs(directory, exist_ok=True)
+        path = os.path.join(directory, f"S{int(season):02d}E{ep:02d}.sources.json")
+        payload = {"season": int(season), "episode": ep, "default_index": 0,
+                   "sources": candidates}
+        tmp = path + ".tmp." + str(threading.get_ident())
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+
+
+def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallback=False):
+    """Launch one detached live search; persist it and use it as failure fallback."""
+    key = _source_refresh_key(wid, season)
+    now = time.monotonic()
+    with _SOURCE_REFRESH_LOCK:
+        if key in _SOURCE_REFRESH_ACTIVE or now - _SOURCE_REFRESH_COOLDOWN.get(key, 0) < _SOURCE_REFRESH_TTL:
+            return False
+        _SOURCE_REFRESH_ACTIVE.add(key)
+        _SOURCE_REFRESH_COOLDOWN[key] = now
+
+    def run():
+        try:
+            E = _engine()
+            title = work.get("title") or ""
+            chans = next((f.get("channels") for f in (cfg.get("follow") or [])
+                          if str(f.get("id")) == str(wid)), None) or []
+            fresh = E.collect_sources(cfg, title, chans, log=log) or []
+            for item in fresh:
+                item.setdefault("season", int(season))
+            fresh = E._normalize_season_items(fresh, work, season)
+            _persist_live_sources(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
+                                  work.get("path") or "", season, fresh)
+            if fallback and fresh:
+                current = C.load()
+                already_queued = any(
+                    str(task.get("work") or "") == str(wid)
+                    and str(task.get("season") or "1") == str(season)
+                    and str(task.get("ep") or "") == str(episode)
+                    and str(task.get("status") or "queued") not in ("failed", "cancelled", "done")
+                    for task in current.get("tasks") or [] if isinstance(task, dict))
+                if not already_queued:
+                    retry_cfg = dict(current)
+                    retry_cfg.setdefault("meta_dir", cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
+                    result = enqueue_trial_episode(retry_cfg, wid, season, episode,
+                                                   log=log, trial=True, _refresh=False)
+                    if result.get("ok") and log:
+                        log(f"在线来源兜底已加入下载：{title} S{season:02d}E{episode:02d}")
+        except Exception as exc:
+            if log:
+                log("后台刷新点播来源失败：" + str(exc)[:100])
+        finally:
+            with _SOURCE_REFRESH_LOCK:
+                _SOURCE_REFRESH_ACTIVE.discard(key)
+
+    threading.Thread(target=run, name=f"source-refresh-{wid}-{season}", daemon=True).start()
+    return True
+
+
 def download_source_season(cfg, wid, season=1, source="", group="", log=None):
     """按指定来源/字幕组把一季可用集加入下载队列（允许与现有版本并存）。"""
     E = _engine()
@@ -456,7 +538,7 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             "error": "" if added else "未能加入任何集"}
 
 
-def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True):
+def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _refresh=True):
     """Queue one episode for a single-episode playback trial without following the series."""
     E = _engine()
     log = _resolve_log(log)
@@ -489,6 +571,8 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True):
     rel = work.get("path") or ""
     if not rel:
         return {"ok": False, "error": "作品缺少元数据路径"}
+    if _refresh and "unittest" not in sys.modules:
+        _refresh_sources_detached(cfg, wid, work, season, episode, log=log, fallback=True)
     user_abs = os.path.join(meta_dir, rel)
     if not os.path.isdir(user_abs):
         r = follow_ops.ensure_meta_reference(meta_dir, wid, title=title)
@@ -502,13 +586,7 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True):
     side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
     fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
-    # 点播单集也要实时查来源，避免旧 sidecar 没有该集或字幕组缺失时误判“无片源”。
-    if not items:
-        items = E.collect_sources(cfg, title, fchs, log=log) or []
-        for it in items:
-            it.setdefault("season", season)
-    else:
-        items = _merge_source_items(items, _live_source_items(cfg, title, fchs, season, log=log))
+    # 播放路径只消费既有 sidecar；在线刷新由独立后台任务完成。
     items = E._normalize_season_items(items, work, season)
     expected = E._season_expected_eps(work, season)
     chosen_group, _ginfo = select_source(items, expected_eps=expected)

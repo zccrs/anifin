@@ -79,7 +79,9 @@ class PlaceholderTest(unittest.TestCase):
         src = [{"title": "Trial S01E02", "magnet": "magnet:?xt=urn:btih:" + "a" * 40}]
         with patch.object(library, "catalog_entry", return_value=work), \
              patch.object(engine.DS, "sources_for_work", return_value={}), \
-             patch.object(engine, "collect_sources", return_value=src), \
+             patch.object(engine, "_items_from_sidecars", return_value=[{
+                 "title": "Trial S01E02", "magnet": src[0]["magnet"], "ep": 2,
+                 "season": 1, "infohash": "a" * 40}]), \
              patch.object(engine, "_find_real_url", return_value="", create=True) if hasattr(engine, "_find_real_url") else patch("placeholder._find_real_url", return_value=""), \
              patch.object(engine.follow_ops, "ensure_meta_reference", return_value={"ok": True}) if hasattr(engine, "follow_ops") else patch("follow_ops.ensure_meta_reference", return_value={"ok": True}), \
              patch.object(engine, "add_video_download", return_value={"ok": True, "task": {"work": "abcdef123456", "ep": 2}}) as add, \
