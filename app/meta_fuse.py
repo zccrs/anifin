@@ -47,8 +47,13 @@ class ImageFilesystem:
 
     def __init__(self, root, manifest_path=None, owner=None, cache_dir=None,
                  mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT,
-                 fetch=None, log=None, config_path=None, state_path=None):
+                 fetch=None, log=None, config_path=None, state_path=None,
+                 lower_roots=None, upper=None):
         self.root = os.path.abspath(str(root))
+        self.lower_roots = [os.path.abspath(str(p)) for p in (lower_roots or [root])]
+        self.upper = os.path.abspath(str(upper)) if upper else ""
+        if self.upper:
+            os.makedirs(self.upper, exist_ok=True)
         self.manifest_path = str(manifest_path or "")
         self.state_path = str(state_path or "")
         self.config_path = config_path or os.environ.get("CHASEANIME_CFG", "/data/config.json")
@@ -90,16 +95,27 @@ class ImageFilesystem:
     def _abs(self, rel):
         return os.path.join(self.root, *rel.split("/")) if rel else self.root
 
+    def _upper_abs(self, rel):
+        return os.path.join(self.upper, *rel.split("/")) if rel else self.upper
+
+    def _whiteout(self, rel):
+        return self._upper_abs(".wh." + rel)
+
     def _read_stat(self, rel):
         try:
             rel = MS.normalize_rel(rel)
         except ValueError:
             return None
-        sidecar = self._abs(rel) + MS.STAT_SUFFIX
-        try:
-            st = os.stat(sidecar)
-        except OSError:
+        sidecar = ""
+        for root in self.lower_roots:
+            candidate = os.path.join(root, *rel.split("/")) + MS.STAT_SUFFIX
+            if os.path.isfile(candidate):
+                sidecar = candidate
+                break
+        if not sidecar:
             return None
+        try: st = os.stat(sidecar)
+        except OSError: return None
         key = (sidecar, st.st_mtime_ns, st.st_size)
         with self._stat_lock:
             hit = key in self._stat_cache
@@ -134,7 +150,22 @@ class ImageFilesystem:
         name = rel.rsplit("/", 1)[-1]
         if MS.is_stat_name(name):
             return None
-        abs_path = self._abs(rel)
+        if self.upper:
+            up = self._upper_abs(rel)
+            if os.path.lexists(self._whiteout(rel)):
+                return None
+            if os.path.lexists(up):
+                st = os.lstat(up)
+                kind = "dir" if stat.S_ISDIR(st.st_mode) else "link" if stat.S_ISLNK(st.st_mode) else "real"
+                return {"kind": kind, "rel": rel, "abs": up, "stat": st}
+        abs_path = ""
+        for root in self.lower_roots:
+            candidate = os.path.join(root, *rel.split("/"))
+            if os.path.lexists(candidate):
+                abs_path = candidate
+                break
+        if not abs_path:
+            abs_path = self._abs(rel)
         try:
             st = os.lstat(abs_path)
         except FileNotFoundError:
@@ -201,14 +232,21 @@ class ImageFilesystem:
             raise FuseOSError(errno.ENOENT)
         if res["kind"] != "dir":
             raise FuseOSError(errno.ENOTDIR)
-        try:
-            names = os.listdir(res["abs"])
-        except OSError as exc:
-            raise FuseOSError(exc.errno or errno.EIO)
+        names = set()
+        for root in self.lower_roots:
+            directory = os.path.join(root, *res["rel"].split("/")) if res["rel"] else root
+            try: names.update(os.listdir(directory))
+            except OSError: pass
         real = set()
         virtual = {}
         base_rel = res["rel"]
+        if self.upper:
+            try: names = set(names) | set(os.listdir(self._upper_abs(base_rel)))
+            except OSError: pass
+        hidden = set()
         for name in names:
+            if name.startswith(".wh."):
+                hidden.add(name[4:]); continue
             if MS.is_stat_name(name):
                 vname = MS.virtual_name(name)
                 if not vname or vname in names:
@@ -219,6 +257,7 @@ class ImageFilesystem:
                     virtual[vname] = doc
             else:
                 real.add(name)
+        real.difference_update(hidden)
         out = sorted(real)
         for name in sorted(virtual):
             if name not in real:
@@ -229,11 +268,19 @@ class ImageFilesystem:
         res = self._resolve(path)
         if not res:
             raise FuseOSError(errno.ENOENT)
-        if flags & os.O_ACCMODE != os.O_RDONLY or flags & (os.O_CREAT | os.O_TRUNC | os.O_APPEND):
-            raise FuseOSError(errno.EROFS)
+        writing = flags & os.O_ACCMODE != os.O_RDONLY or flags & (os.O_TRUNC | os.O_APPEND)
+        if writing and not self.upper: raise FuseOSError(errno.EROFS)
         if res["kind"] == "dir":
             raise FuseOSError(errno.EISDIR)
-        if res["kind"] == "virtual":
+        if writing:
+            rel=self._rel(path); dest=self._upper_abs(rel); os.makedirs(os.path.dirname(dest),exist_ok=True)
+            if not os.path.exists(dest):
+                if res["kind"]=="virtual": shutil.copyfile(self.ensure_cached(rel,res["doc"]),dest)
+                else: shutil.copy2(res["abs"],dest,follow_symlinks=False)
+            try: os.unlink(self._whiteout(rel))
+            except FileNotFoundError: pass
+            fd=os.open(dest,flags)
+        elif res["kind"] == "virtual":
             cached = self.ensure_cached(res["rel"], res["doc"])
             fd = os.open(cached, os.O_RDONLY)
         else:
@@ -275,8 +322,6 @@ class ImageFilesystem:
         res = self._resolve(path)
         if not res:
             raise FuseOSError(errno.ENOENT)
-        if mode & os.W_OK:
-            raise FuseOSError(errno.EROFS)
         return 0
 
     def readlink(self, path):
@@ -316,25 +361,61 @@ class ImageFilesystem:
         return []
 
     def write(self, path, data, offset, fh):
-        raise FuseOSError(errno.EROFS)
+        if not self.upper: raise FuseOSError(errno.EROFS)
+        fd = self._fhs.get(fh)
+        if fd is None: raise FuseOSError(errno.EBADF)
+        os.makedirs(os.path.dirname(self._upper_abs(self._rel(path))), exist_ok=True)
+        return os.pwrite(fd, data, offset)
 
     def create(self, path, mode, fi=None):
-        raise FuseOSError(errno.EROFS)
+        if not self.upper: raise FuseOSError(errno.EROFS)
+        rel=self._rel(path); dest=self._upper_abs(rel); os.makedirs(os.path.dirname(dest),exist_ok=True)
+        try: os.unlink(self._whiteout(rel))
+        except FileNotFoundError: pass
+        fd=os.open(dest,os.O_CREAT|os.O_TRUNC|os.O_RDWR,mode)
+        with self._fh_lock: fh=self._fh_next; self._fh_next+=1; self._fhs[fh]=fd
+        return fh
 
     def unlink(self, path):
-        raise FuseOSError(errno.EROFS)
+        rel=self._rel(path); up=self._upper_abs(rel)
+        if os.path.lexists(up): os.unlink(up)
+        os.makedirs(os.path.dirname(up),exist_ok=True)
+        if any(os.path.lexists(os.path.join(r,*rel.split("/"))) for r in self.lower_roots):
+            open(self._whiteout(rel),"ab").close()
+        return 0
 
     def mkdir(self, path, mode):
-        raise FuseOSError(errno.EROFS)
+        rel=self._rel(path); dest=self._upper_abs(rel); os.makedirs(dest,mode=mode,exist_ok=True)
+        try: os.unlink(self._whiteout(rel))
+        except FileNotFoundError: pass
+        return 0
 
     def rmdir(self, path):
-        raise FuseOSError(errno.EROFS)
+        rel=self._rel(path); up=self._upper_abs(rel)
+        if os.path.isdir(up): shutil.rmtree(up)
+        os.makedirs(os.path.dirname(up),exist_ok=True); open(self._whiteout(rel),"ab").close(); return 0
 
     def rename(self, old, new):
-        raise FuseOSError(errno.EROFS)
+        a,b=self._rel(old),self._rel(new); src=self._upper_abs(a); dst=self._upper_abs(b)
+        if not os.path.lexists(src):
+            res=self._resolve("/"+a)
+            if not res: raise FuseOSError(errno.ENOENT)
+            os.makedirs(os.path.dirname(src),exist_ok=True)
+            if res["kind"]=="virtual": shutil.copyfile(self.ensure_cached(a,res["doc"]),src)
+            elif res["kind"]=="dir": shutil.copytree(res["abs"],src,dirs_exist_ok=True)
+            else: shutil.copy2(res["abs"],src,follow_symlinks=False)
+        os.makedirs(os.path.dirname(dst),exist_ok=True); os.replace(src,dst)
+        os.makedirs(os.path.dirname(self._whiteout(a)),exist_ok=True); open(self._whiteout(a),"ab").close(); return 0
 
     def truncate(self, path, length, fh=None):
-        raise FuseOSError(errno.EROFS)
+        rel=self._rel(path); dest=self._upper_abs(rel)
+        if not os.path.lexists(dest):
+            res=self._resolve("/"+rel)
+            if not res: raise FuseOSError(errno.ENOENT)
+            os.makedirs(os.path.dirname(dest),exist_ok=True)
+            if res["kind"]=="virtual": shutil.copyfile(self.ensure_cached(rel,res["doc"]),dest)
+            else: shutil.copy2(res["abs"],dest,follow_symlinks=False)
+        os.truncate(dest,length); return 0
 
     # -- download cache ----------------------------------------------------
     def _catalog_roots(self):
@@ -490,14 +571,15 @@ class ImageFilesystem:
 
 def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
           mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT, log=None,
-          state_path=None):
+          state_path=None, lower_roots=None, upper=None):
     try:
         from fuse import FUSE, Operations
     except Exception as exc:  # pragma: no cover - runtime dependency
         raise RuntimeError("fusepy 不可用，无法挂载元数据图片 FUSE 层") from exc
     fs = ImageFilesystem(root, manifest_path=manifest_path, owner=owner,
                          cache_dir=cache_dir, mirror=mirror, mirror_url=mirror_url,
-                         timeout=timeout, log=log, state_path=state_path)
+                         timeout=timeout, log=log, state_path=state_path,
+                         lower_roots=lower_roots, upper=upper)
 
     class Ops(Operations):
         def getattr(self, path, fh=None):
@@ -552,9 +634,8 @@ def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
             return fs.truncate(path, length, fh)
 
     try:
-        # OverlayFS accesses this lower through a different process context; FUSE
-        # must allow those non-mounter readers or the merged view returns EACCES.
-        FUSE(Ops(), mountpoint, foreground=True, ro=True, fsname="anifin-meta",
+        os.makedirs(mountpoint, exist_ok=True)
+        FUSE(Ops(), mountpoint, foreground=True, fsname="anifin-meta",
              allow_other=True)
     finally:
         fs.close_all()
@@ -563,6 +644,8 @@ def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Anifin metadata image FUSE view")
     ap.add_argument("--src", required=True)
+    ap.add_argument("--lower", action="append", default=[])
+    ap.add_argument("--upper", default="")
     ap.add_argument("--mount", required=True)
     ap.add_argument("--manifest", default="")
     ap.add_argument("--state", default="")
@@ -582,7 +665,8 @@ def main(argv=None):
     log = lambda msg: print(f"[meta_fuse] {msg}", file=sys.stderr, flush=True)
     serve(args.mount, args.src, manifest_path=args.manifest or None, owner=owner,
           cache_dir=args.cache or None, mirror=mirror, mirror_url=mirror_url,
-          timeout=args.timeout, log=log, state_path=args.state or None)
+          timeout=args.timeout, log=log, state_path=args.state or None,
+          lower_roots=args.lower or None, upper=args.upper or None)
     return 0
 
 

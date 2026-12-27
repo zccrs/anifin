@@ -183,6 +183,25 @@ class MetaFuseTest(unittest.TestCase):
         self.assertEqual(st["st_mode"] & 0o777, 0o644)
         self.assertEqual(self.fetched, [])
 
+    def test_merged_layers_upper_priority_whiteout_and_copy_up(self):
+        local, official, upper = (self.base / n for n in ("local", "official", "upper"))
+        for root in (local, official, upper): root.mkdir()
+        (self.root / "priority.txt").write_text("base")
+        (official / "priority.txt").write_text("official")
+        (local / "priority.txt").write_text("local")
+        (upper / "priority.txt").write_text("upper")
+        (self.root / "hidden.txt").write_text("base")
+        fs = meta_fuse.ImageFilesystem(self.root, lower_roots=[local, official, self.root],
+                                       upper=upper, cache_dir=self.cache, fetch=lambda *_: None)
+        self.assertEqual(fs.open("/priority.txt", os.O_RDONLY) > 0, True)
+        self.assertIn("priority.txt", fs.readdir("/"))
+        fs.unlink("/hidden.txt")
+        self.assertNotIn("hidden.txt", fs.readdir("/"))
+        fh = fs.create("/new.txt", 0o644)
+        fs.write("/new.txt", b"upper write", 0, fh)
+        fs.release("/new.txt", fh)
+        self.assertEqual((upper / "new.txt").read_bytes(), b"upper write")
+
         work_rel = "动漫/2024年-冬季番/作品 (2024)"
         names = self.fs.readdir("/" + work_rel)
         self.assertIn(".", names)

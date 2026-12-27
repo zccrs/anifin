@@ -104,7 +104,8 @@ def _state_for_official(official):
         return ""
 
 
-def _mount_fuse_layer(src, mp, manifest_path="", cache_dir="", state_path=""):
+def _mount_fuse_layer(src, mp, manifest_path="", cache_dir="", state_path="",
+                      lower_roots=None, upper=""):
     script = _fuse_script_path()
     if not os.path.isfile(script):
         raise RuntimeError("meta_fuse.py 不存在: " + script)
@@ -115,6 +116,10 @@ def _mount_fuse_layer(src, mp, manifest_path="", cache_dir="", state_path=""):
         cmd += ["--state", str(state_path)]
     if cache_dir:
         cmd += ["--cache", str(cache_dir)]
+    for lower in (lower_roots or []):
+        cmd += ["--lower", str(lower)]
+    if upper:
+        cmd += ["--upper", str(upper)]
     env = os.environ.copy()
     env.setdefault("PYTHONUNBUFFERED", "1")
     proc = subprocess.Popen(cmd, env=env)
@@ -220,6 +225,20 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
     manifest_path = _manifest_for_sources(sources) if fuse else ""
     state_path = _state_for_official(official) if fuse else ""
     cache_dir = os.environ.get("ANIFIN_META_IMAGE_CACHE", "")
+    if fuse:
+        # A kernel OverlayFS over FUSE lowers is denied by the target sysbox/kernel.
+        # Let the FUSE filesystem merge all layers and own the public mountpoint.
+        try:
+            if os.path.ismount(view):
+                unmount(view, lazy=True)
+            for child in Path(view).iterdir():
+                if child.is_dir() and not child.is_symlink(): shutil.rmtree(child)
+                else: child.unlink()
+        except FileNotFoundError:
+            pass
+        _mount_fuse_layer(sources[-1][1], view, manifest_path, cache_dir,
+                          state_path, [src for _name, src in sources], upper)
+        return [view]
     layer_root = Path(work).parent / "lower-layers" / f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     boundary = []
     mountpoints = []
@@ -245,11 +264,6 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
                 pass
             _stop_fuse_layer(str(path))
         shutil.rmtree(layer_root, ignore_errors=True)
-        if fuse and isinstance(exc, Exception):
-            print(f"FUSE 元数据下层不可用，回退原始元数据层: {exc}",
-                  file=sys.stderr, flush=True)
-            return mount_overlay(lower, upper, work, view, official=official,
-                                 local=local, priority=priority, fuse=False)
         raise
     return mountpoints
 

@@ -47,7 +47,7 @@ class OverlayFuseTest(unittest.TestCase):
                 supervisor._manifest_for_sources([("local", local), ("base", base)]),
                 str(base / "manifest.json"))
 
-    def test_mount_overlay_uses_fuse_lowers_without_bind_mounts(self):
+    def test_mount_overlay_fuses_merged_view_without_kernel_overlay(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             lower, upper, work, view, local = (root / n for n in ("lower", "upper", "work", "view", "local"))
@@ -55,17 +55,15 @@ class OverlayFuseTest(unittest.TestCase):
             mounts = []
             with patch.object(supervisor, "_mount_fuse_layer") as mount_fuse, \
                  patch.object(supervisor, "mount", side_effect=lambda *a, **kw: mounts.append((a, kw))), \
-                 patch.object(supervisor, "unmount"), \
-                 patch.object(supervisor, "_stop_fuse_layer"):
+                 patch.object(supervisor, "unmount"):
                 points = supervisor.mount_overlay(str(lower), upper, work, view,
                                                   local=str(local), priority="local", fuse=True)
-            self.assertEqual(mount_fuse.call_count, len(points))
-            self.assertEqual(len(points), 2)  # local + base
-            self.assertEqual(len(mounts), 1)  # only the overlay mount itself
-            self.assertEqual(mounts[0][0][0], "overlay")
-            self.assertEqual(mounts[0][0][2], "overlay")
-            self.assertIn(f"lowerdir={':'.join(points)}", mounts[0][1]["options"])
-            self.assertIn("upperdir=" + str(upper), mounts[0][1]["options"])
+            self.assertEqual(points, [str(view)])
+            self.assertEqual(mount_fuse.call_count, 1)
+            self.assertEqual(mounts, [])
+            self.assertEqual(mount_fuse.call_args.args[0], str(lower))
+            self.assertEqual(mount_fuse.call_args.args[5], [str(local), str(lower)])
+            self.assertEqual(mount_fuse.call_args.args[6], str(upper))
 
     def test_fuse_mount_failure_falls_back_to_raw_lowers(self):
         with tempfile.TemporaryDirectory() as td:
@@ -73,17 +71,12 @@ class OverlayFuseTest(unittest.TestCase):
             lower, upper, work, view, local = (root / n for n in ("lower", "upper", "work", "view", "local"))
             lower.mkdir()
             mounts = []
-            with patch.object(supervisor, "_mount_fuse_layer", side_effect=[None, RuntimeError("no fuse")]), \
+            with patch.object(supervisor, "_mount_fuse_layer", side_effect=RuntimeError("no fuse")), \
                  patch.object(supervisor, "mount", side_effect=lambda *a, **kw: mounts.append((a, kw))), \
-                 patch.object(supervisor, "unmount"), \
-                 patch.object(supervisor, "_stop_fuse_layer") as stop:
-                points = supervisor.mount_overlay(str(lower), upper, work, view,
-                                                  local=str(local), priority="local", fuse=True)
-            self.assertEqual(len(points), 2)
-            # Two bind+remount calls per layer plus one overlay mount.
-            self.assertEqual(len(mounts), 5)
-            self.assertEqual([m[0][0] for m in mounts[:4]], [str(local), None, str(lower), None])
-            self.assertGreaterEqual(stop.call_count, 1)
+                 patch.object(supervisor, "unmount"):
+                with self.assertRaisesRegex(RuntimeError, "no fuse"):
+                    supervisor.mount_overlay(str(lower), upper, work, view,
+                                             local=str(local), priority="local", fuse=True)
 
 
 if __name__ == "__main__":
