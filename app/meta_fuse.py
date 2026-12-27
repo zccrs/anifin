@@ -89,8 +89,10 @@ class FuseNotifier:
             pass
 
     def _disable(self, message):
-        if not self.disabled:
-            self._log_once(message)
+        # Missing fusepy/libfuse context is expected outside a live FUSE
+        # callback (and on builds without the optional notify symbols). Keep
+        # this best-effort path quiet; it must never turn a successful file
+        # operation into a startup warning.
         self.disabled = True
         self.channel = None
         self.session = None

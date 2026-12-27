@@ -574,7 +574,7 @@ class MetaFuseTest(unittest.TestCase):
             lib.fuse_lowlevel_notify_delete.calls[0][2].value,
             os.lstat(child).st_ino)
 
-    def test_fuse_notifier_degrades_once_without_symbols_or_fuse(self):
+    def test_fuse_notifier_degrades_silently_without_symbols_or_fuse(self):
         lib = _FakeLibfuse()
         del lib.fuse_lowlevel_notify_delete
         logs = []
@@ -584,7 +584,7 @@ class MetaFuseTest(unittest.TestCase):
             self.assertFalse(notifier.inval_inode(1))
             self.assertFalse(notifier.inval_entry(1, "a"))
             self.assertFalse(notifier.inval_delete(1, 2, "a"))
-        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs, [])
 
     def test_fuse_notifier_degrades_when_context_or_channel_missing(self):
         for lib, expected in ((_FakeLibfuse(context=False), "context"),
@@ -596,15 +596,61 @@ class MetaFuseTest(unittest.TestCase):
                 self.assertFalse(notifier.inval_inode(1))
                 self.assertFalse(notifier.inval_entry(1, "a"))
                 self.assertFalse(notifier.inval_delete(1, 2, "a"))
-            self.assertEqual(len(logs), 1)
-            self.assertIn("unavailable", logs[0].lower())
+            self.assertEqual(logs, [])
         logs = []
         with patch.dict(sys.modules, {"fuse": None}):
             notifier = meta_fuse.FuseNotifier(log=logs.append, delay=0)
             self.assertFalse(notifier.capture())
             self.assertFalse(notifier.inval_inode(1))
             self.assertFalse(notifier.inval_delete(1, 2, "a"))
-        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs, [])
+
+    def test_missing_fuse_handle_does_not_break_upper_write_or_log(self):
+        logs = []
+        upper = self.base / "quiet-upper"
+        fs = meta_fuse.ImageFilesystem(
+            self.root, upper=upper, cache_dir=str(self.cache), fetch=self.fetch,
+            log=logs.append, mountpoint=str(self.base / "not-mounted"))
+        fh = fs.create("/quiet.txt", 0o644)
+        self.assertEqual(fs.write("/quiet.txt", b"still works", 0, fh), 11)
+        self.assertEqual((upper / "quiet.txt").read_bytes(), b"still works")
+        fs.release("/quiet.txt", fh)
+        self.assertEqual(logs, [])
+        fs.close_all()
+
+    def test_notifications_follow_completed_mutation_and_cache_install(self):
+        upper = self.base / "ordered-upper"
+        cache_dir = self.base / "ordered-cache"
+        observations = []
+
+        class InspectNotifier(RecordingNotifier):
+            def inval_inode(inner, rel, off=0, length=0):
+                if rel == "ordered.txt":
+                    observations.append(("write", (upper / rel).read_bytes()))
+                elif str(rel).endswith("poster.webp"):
+                    cached_files = [p for p in cache_dir.rglob("*") if p.is_file()]
+                    observations.append(("cache", bool(cached_files)))
+                super().inval_inode(rel, off, length)
+
+            def inval_entry(inner, parent, name):
+                if name == "ordered.txt":
+                    observations.append(("create", (upper / name).exists()))
+                super().inval_entry(parent, name)
+
+        rec = InspectNotifier()
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"),
+            cache_dir=str(cache_dir), fetch=self.fetch,
+            upper=upper, notifier=rec)
+        fh = fs.create("/ordered.txt", 0o644)
+        fs.write("/ordered.txt", b"done", 0, fh)
+        fh_img = fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(observations[:2], [("create", True), ("write", b"done")])
+        self.assertEqual(observations[:3], [
+            ("create", True), ("write", b"done"), ("cache", True)])
+        fs.release("/ordered.txt", fh)
+        fs.release("/" + REL, fh_img)
+        fs.close_all()
 
     def test_notifier_hooks_for_write_truncate_tree_and_cache(self):
         upper = self.base / "upper"
