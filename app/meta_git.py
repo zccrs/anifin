@@ -13,8 +13,10 @@ tree，计算与基座 commit 的文件差异，只把有变化的文件写入
 """
 import fcntl
 from contextlib import contextmanager
+import gzip
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -22,9 +24,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import config as C
 import meta_layout as ML
+import meta_manifest as MM
 
 DEFAULT_SETTINGS = {
     "mode": "git",                   # git=默认从配置仓库增量拉取；local=本机自检自刷新
@@ -54,6 +58,7 @@ OFFICIAL_ROOT = os.environ.get("ANIFIN_META_OFFICIAL_ROOT", "/data/meta-official
 RELOAD_FILE = os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/reload")
 MOUNT_MARKER = os.environ.get("ANIFIN_META_MOUNT_MARKER", "/data/.anifin-overlay/mounted_version")
 STATE_FILE = "state.json"
+IMAGE_SUFFIXES = (".webp", ".jpg", ".jpeg", ".png", ".avif")
 
 _lock = threading.Lock()
 _running = threading.Event()
@@ -382,10 +387,43 @@ def _refresh_state_for_base(official_root, base, log, base_root=None):
                 shutil.rmtree(cur)
             else:
                 cur.unlink()
+        repos = official_root / "repos"
+        if repos.exists():
+            shutil.rmtree(repos)
         state = {"base_commit": base, "active_commit": base,
                  "version": base[:12], "updated_at": int(time.time())}
+        _seed_state_from_local_manifest(state, base)
         _write_json(_state_path(official_root), state)
     return state
+
+
+def _seed_state_from_local_manifest(state, base):
+    candidates = []
+    explicit = os.environ.get("ANIFIN_MANIFEST_PATH", "").strip()
+    if explicit:
+        candidates.append(Path(explicit))
+    env_builtin = os.environ.get("ANIFIN_BUILTIN_ROOT", "").strip()
+    if env_builtin:
+        candidates.append(Path(env_builtin) / "manifest.json")
+    candidates.extend([
+        Path(ML.BUILTIN_ROOT) / "manifest.json",
+        Path("/data/builtin_meta/manifest.json"),
+        Path("/app/builtin_meta/manifest.json"),
+        Path(__file__).resolve().parent.parent / "builtin_meta" / "manifest.json",
+    ])
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            manifest = MM.normalize_manifest(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+        if not manifest:
+            continue
+        state["years"] = _entries_from_manifest(manifest, base)
+        state["layout"] = "split"
+        _append_manifest_history(state, base, manifest)
+        return
 
 
 def _set_remote(root_repo, url):
@@ -540,8 +578,492 @@ def _reload_overlay(log, wait=15):
     return False
 
 
+def _has_git_component(rel):
+    return any(part == ".git" for part in str(rel or "").split("/"))
+
+
+def _is_image_path(rel):
+    return str(rel or "").lower().endswith(IMAGE_SUFFIXES)
+
+
+def _root_split_skip(rel):
+    text = str(rel or "")
+    if text == "catalog.json.gz" or text.startswith("meta/"):
+        return True
+    return _is_image_path(text) or _has_git_component(text)
+
+
+def _year_split_skip(rel):
+    text = str(rel or "")
+    if text == "catalog.json.gz":
+        return True
+    return _is_image_path(text) or _has_git_component(text)
+
+
+def _read_manifest_at(root_repo, commit, log):
+    """Return (normalized_manifest_or_None, target_entries)."""
+    entries = _target_entries(root_repo, commit)
+    raw_entry = entries.get("manifest.json")
+    if not raw_entry or raw_entry[1] != "blob":
+        return None, entries
+    sha = raw_entry[2]
+    _prefetch_blobs(root_repo, [sha], log, target=commit)
+    with _blob_reader(root_repo) as read_blob:
+        content = read_blob(sha)
+    try:
+        raw = json.loads(content.decode("utf-8"))
+    except (ValueError, UnicodeError) as exc:
+        raise GitError("manifest.json 无法解析: " + str(exc)[:120]) from exc
+    manifest = MM.normalize_manifest(raw)
+    if manifest is None:
+        raise GitError("manifest.json 缺少有效的 years 映射")
+    return manifest, entries
+
+
+def _year_repo_spec(configured_repo, meta_repo):
+    meta_repo = str(meta_repo or "").strip()
+    if not meta_repo:
+        return ""
+    if "://" in meta_repo or meta_repo.startswith("git@") or meta_repo.startswith("/") or "/" in meta_repo:
+        return meta_repo
+    raw = str(configured_repo or "").strip()
+    if not raw:
+        return meta_repo
+    if "://" not in raw and not raw.startswith("git@"):
+        if raw.startswith("/") or raw.startswith("./") or raw.startswith("../"):
+            base = os.path.basename(raw.rstrip("/"))
+            suffix = ".git" if base.endswith(".git") else ""
+            return os.path.join(os.path.dirname(raw.rstrip("/")), meta_repo + suffix)
+        if raw.count("/") == 1:
+            owner = raw.split("/", 1)[0]
+            return f"{owner}/{meta_repo}"
+        return meta_repo
+    if raw.startswith("git@"):
+        prefix, path = raw.split(":", 1)
+        parent, base = path.rsplit("/", 1) if "/" in path else ("", path)
+        suffix = ".git" if base.endswith(".git") else ""
+        new_path = (parent + "/" if parent else "") + meta_repo + suffix
+        return f"{prefix}:{new_path}"
+    parts = urlsplit(raw)
+    path = parts.path.rstrip("/")
+    parent, base = path.rsplit("/", 1) if "/" in path else ("", path)
+    suffix = ".git" if base.endswith(".git") else ""
+    new_path = (parent + "/" if parent else ("/" if path.startswith("/") else "")) + meta_repo + suffix
+    return urlunsplit((parts.scheme, parts.netloc, new_path, parts.query, parts.fragment))
+
+
+def _init_bare_repo(path):
+    path = Path(path)
+    if path.is_dir():
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(["git", "init", "--bare", str(path)],
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if proc.returncode != 0:
+        raise GitError("无法初始化年度元数据对象库: " + proc.stderr.decode("utf-8", "replace")[:160])
+    return path
+
+
+def _has_commit(repo_git, commit):
+    if not commit:
+        return False
+    proc = _git(repo_git, ["cat-file", "-e", f"{commit}^{{commit}}"],
+                check=False, env_extra={"GIT_NO_LAZY_FETCH": "1"})
+    return proc.returncode == 0
+
+
+def _fetch_commit(repo_git, candidates, commit, log):
+    """Fetch one exact commit into a bare repo, trying configured mirrors."""
+    if _has_commit(repo_git, commit):
+        if candidates:
+            _set_remote(repo_git, candidates[0][2])
+        return candidates[0][1] if candidates else "cached", candidates[0][2] if candidates else ""
+    errors = []
+    for _pid, label, url in candidates:
+        _set_remote(repo_git, url)
+        safe_url = _redact(url)
+        proc = _git(repo_git, ["fetch", "--filter=blob:none", "--depth=1",
+                               "--no-tags", "origin", commit],
+                    check=False, timeout=300)
+        if proc.returncode == 0 and _has_commit(repo_git, commit):
+            return label, safe_url
+        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+        msg = _redact(err[-1] if err else f"exit {proc.returncode}")
+        errors.append(f"{label}: {msg[:180]}")
+        if len(candidates) > 1:
+            log(f"年度元数据 Git 拉取失败（{label}），尝试回退下一个来源：{msg[:160]}")
+    raise GitError("拉取年度元数据 commit 失败：" + "；".join(errors or ["无可用仓库地址"]))
+
+
+def _year_repo(official_root, key):
+    return _init_bare_repo(Path(official_root) / "repos" / (str(key) + ".git"))
+
+
+def _copy_entry(src, dst, log):
+    try:
+        st = os.lstat(src)
+    except OSError:
+        return
+    if stat.S_ISDIR(st.st_mode):
+        os.makedirs(dst, exist_ok=True)
+        try:
+            names = os.listdir(src)
+        except OSError:
+            return
+        for name in names:
+            _copy_entry(os.path.join(src, name), os.path.join(dst, name), log)
+    elif stat.S_ISLNK(st.st_mode):
+        try:
+            os.symlink(os.readlink(src), dst)
+        except OSError as exc:
+            log(f"复制元数据层符号链接失败 {dst}: {exc}")
+    elif stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+        try:
+            os.mknod(dst, stat.S_IFMT(st.st_mode) | stat.S_IMODE(st.st_mode), st.st_rdev)
+        except OSError as exc:
+            log(f"复制元数据层 whiteout 失败 {dst}: {exc}")
+    elif stat.S_ISREG(st.st_mode):
+        try:
+            os.link(src, dst)
+        except OSError:
+            try:
+                shutil.copy2(src, dst)
+            except OSError as exc:
+                log(f"复制元数据层文件失败 {dst}: {exc}")
+
+
+def _carry_previous_layer(official_root, tmp, log):
+    cur = Path(official_root) / "current"
+    if not cur.is_dir():
+        return
+    try:
+        src = os.path.realpath(cur)
+    except OSError:
+        return
+    if not os.path.isdir(src):
+        return
+    tmp = Path(tmp)
+    for name in os.listdir(src):
+        _copy_entry(os.path.join(src, name), str(tmp / name), log)
+
+
+def _remove_path(path):
+    if not os.path.lexists(path):
+        return
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def _materialize_changes(repo_git, changes, entries, tmp, log, *, target=None,
+                         skip=None, prefetch=True):
+    tmp = Path(tmp)
+    selected = []
+    for status, rel in changes:
+        norm = os.path.normpath(rel)
+        if norm.startswith("..") or os.path.isabs(norm):
+            continue
+        if skip is not None and skip(rel):
+            continue
+        selected.append((status, rel))
+    if prefetch:
+        shas = [entries[rel][2] for st, rel in selected
+                if not st.startswith("D") and rel in entries
+                and entries[rel][1] == "blob" and entries[rel][0] != "160000"]
+        _prefetch_blobs(repo_git, shas, log, target=target)
+    files_written = 0
+    failed_whiteouts = 0
+    with _blob_reader(repo_git) as read_blob:
+        for status, rel in selected:
+            norm = os.path.normpath(rel)
+            dst = tmp / norm
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if status.startswith("D"):
+                _remove_path(dst)
+                if not _make_whiteout(dst, log):
+                    failed_whiteouts += 1
+                continue
+            entry = entries.get(rel)
+            if not entry:
+                continue
+            mode, typ, sha = entry
+            if typ != "blob" or mode == "160000":
+                continue
+            content = read_blob(sha)
+            _remove_path(dst)
+            if mode == "120000":
+                os.symlink(os.fsdecode(content), dst)
+            else:
+                with open(dst, "wb") as fh:
+                    fh.write(content)
+                if mode.endswith("755"):
+                    os.chmod(dst, 0o755)
+            files_written += 1
+    return files_written, failed_whiteouts
+
+
+def _state_entry(entry, root_commit=""):
+    return {
+        "meta_repo": str(entry.get("meta_repo") or "").strip(),
+        "meta_commit": str(entry.get("meta_commit") or "").strip(),
+        "media_repo": str(entry.get("media_repo") or "").strip(),
+        "media_commit": str(entry.get("media_commit") or "").strip(),
+        "root_commit": str(root_commit or "").strip(),
+    }
+
+
+def _entries_from_manifest(manifest, root_commit=""):
+    out = {}
+    for key, entry in (manifest.get("years") or {}).items():
+        out[str(key)] = _state_entry(entry, root_commit)
+    if manifest.get("common"):
+        out["common"] = _state_entry(manifest["common"], root_commit)
+    return out
+
+
+def _append_manifest_history(state, root_commit, manifest):
+    history = [h for h in (state.get("manifest_history") or [])
+               if h.get("root_commit") != root_commit]
+    history.append({"root_commit": root_commit, "manifest": manifest})
+    state["manifest_history"] = history[-20:]
+
+
+def _catalog_work_year(work):
+    year = str(work.get("year") or "").strip()
+    if year.isdigit():
+        return year
+    path = str(work.get("path") or "")
+    match = re.match(r"^(?:动漫|电视剧|电影)/(\d{4})年-", path)
+    return match.group(1) if match else ""
+
+
+def _find_previous_catalog(official_root, builtin_root=None):
+    for p in (Path(official_root) / "current" / "catalog.json.gz",
+              Path(builtin_root) / "catalog.json.gz" if builtin_root else None,
+              Path(os.environ.get("ANIFIN_BUILTIN_ROOT", "")) / "catalog.json.gz"
+              if os.environ.get("ANIFIN_BUILTIN_ROOT") else None,
+              Path(ML.BUILTIN_ROOT) / "catalog.json.gz",
+              Path("/data/builtin_meta/catalog.json.gz"),
+              Path("/app/builtin_meta/catalog.json.gz"),
+              Path(__file__).resolve().parent.parent / "builtin_meta" / "catalog.json.gz"):
+        if p is None:
+            continue
+        try:
+            if p.is_file():
+                data = json.loads(gzip.decompress(p.read_bytes()))
+                works = data.get("works")
+                if isinstance(works, list):
+                    return works
+        except (OSError, ValueError, gzip.BadGzipFile):
+            continue
+    return None
+
+
+def _read_entry_blob(repo_git, entries, rel):
+    entry = entries.get(rel)
+    if not entry or entry[1] != "blob" or entry[0] == "160000":
+        return None
+    with _blob_reader(repo_git) as read_blob:
+        return read_blob(entry[2])
+
+
+def _merge_catalogs(previous_works, replacements):
+    changed = {str(y) for y in replacements if str(y).isdigit()}
+    kept = [w for w in previous_works if _catalog_work_year(w) not in changed]
+    for year in sorted(changed):
+        blob = replacements.get(year)
+        if blob is None:
+            continue
+        try:
+            data = json.loads(gzip.decompress(blob))
+        except (ValueError, OSError, EOFError, gzip.BadGzipFile):
+            continue
+        works = data.get("works")
+        if isinstance(works, list):
+            kept.extend(works)
+    raw = json.dumps({"count": len(kept), "works": kept},
+                     ensure_ascii=False, separators=(",", ":")).encode()
+    return gzip.compress(raw, mtime=0)
+
+
+def _split_sync(s, log, root_repo, official_root, base, target,
+                target_manifest, root_entries, state, result, used_source,
+                used_url, wait_reload, trigger_reload, builtin_root=None):
+    official_root = Path(official_root)
+    result["layout"] = "split"
+    manifest_entries = _entries_from_manifest(target_manifest, target)
+    if target == state.get("active_commit"):
+        if not state.get("years"):
+            state["years"] = manifest_entries
+        else:
+            for key, entry in manifest_entries.items():
+                state["years"].setdefault(key, entry)
+        _append_manifest_history(state, target, target_manifest)
+        state.update(layout="split", last_check=int(time.time()), last_error="",
+                     target_commit=target, source=used_source, source_url=used_url)
+        _write_json(_state_path(official_root), state)
+        result.update(ok=True, up_to_date=True, version=target[:12],
+                      source=used_source, layout="split")
+        cleanup = _cleanup_old_versions(official_root, target[:16])
+        prune = _prune_git_objects(root_repo, log)
+        cleaned = dict(cleanup)
+        cleaned["git_freed_bytes"] = prune.get("git_freed_bytes", 0)
+        cleaned["freed_bytes"] = int(cleanup.get("freed_bytes", 0)) + int(prune.get("git_freed_bytes", 0))
+        cleaned["ok"] = bool(prune.get("ok"))
+        if cleaned.get("freed_bytes"):
+            result["cleaned"] = cleaned
+        return result
+
+    prev_state_years = dict(state.get("years") or {})
+    base_manifest = None
+    if base != target:
+        try:
+            base_manifest, _base_entries = _read_manifest_at(root_repo, base, log)
+        except Exception as exc:  # noqa: BLE001
+            log(f"无法读取基座 manifest.json，首个同步年度将拉完整树: {str(exc)[:160]}")
+    base_entries = _entries_from_manifest(base_manifest, base) if base_manifest else {}
+
+    year_jobs = []
+    for key, entry in manifest_entries.items():
+        target_meta = str(entry.get("meta_commit") or "").strip()
+        if not target_meta:
+            continue
+        prev = prev_state_years.get(key) or base_entries.get(key) or {}
+        prev_meta = str(prev.get("meta_commit") or "").strip()
+        if prev_meta != target_meta:
+            year_jobs.append((key, prev_meta or None, entry, bool(prev_state_years.get(key))))
+
+    root_changes = _parse_diff(_git(root_repo, ["diff", "--name-status", "--no-renames", "-z",
+                                                base, target]).stdout)
+    versions = official_root / "versions"
+    versions.mkdir(parents=True, exist_ok=True)
+    name = target[:16]
+    final = versions / name
+    tmp = versions / (".tmp-" + name + "-" + uuid.uuid4().hex[:6])
+    if tmp.exists():
+        shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    files_written = 0
+    failed_whiteouts = 0
+    synced_years = []
+    year_sources = {}
+    new_catalogs = {}
+    pruned_year_repos = []
+    try:
+        _carry_previous_layer(official_root, tmp, log)
+        writes, failed = _materialize_changes(
+            root_repo, root_changes, root_entries, tmp, log, target=target,
+            skip=_root_split_skip)
+        files_written += writes
+        failed_whiteouts += failed
+        for key, prev_commit, entry, had_state in year_jobs:
+            meta_repo = str(entry.get("meta_repo") or "").strip()
+            if not meta_repo:
+                meta_repo = "anifin-meta-common" if key == "common" else f"anifin-meta-{key}"
+            repo_spec = _year_repo_spec(s["repo"], meta_repo)
+            candidates = repo_urls(repo_spec, s.get("token") or "",
+                                   s.get("mirror") or "github", s.get("mirror_url") or "")
+            if not candidates:
+                raise GitError(f"无法解析年度元数据仓库地址: {meta_repo}")
+            y_repo = _year_repo(official_root, key)
+            target_meta = str(entry.get("meta_commit") or "").strip()
+            y_label, y_url = _fetch_commit(y_repo, candidates, target_meta, log)
+            year_sources[key] = y_label
+            prev_ok = False
+            if prev_commit and prev_commit != target_meta:
+                try:
+                    _fetch_commit(y_repo, candidates, prev_commit, log)
+                    prev_ok = True
+                except GitError as exc:
+                    if had_state:
+                        raise GitError(
+                            f"年度 {key} 上一同步 commit {prev_commit[:12]} 不可获取，拒绝丢失增量: {str(exc)[:160]}")
+                    log(f"年度 {key} 旧 commit {prev_commit[:12]} 不可获取，回退同步目标完整树")
+            entries = _target_entries(y_repo, target_meta)
+            if prev_commit and prev_ok and prev_commit != target_meta:
+                changes = _parse_diff(_git(y_repo, ["diff", "--name-status", "--no-renames", "-z",
+                                                    prev_commit, target_meta]).stdout)
+            else:
+                changes = [("A", rel) for rel in entries.keys()]
+            catalog_changed = any(rel == "catalog.json.gz" for _st, rel in changes)
+            if catalog_changed and key != "common":
+                cat_entry = entries.get("catalog.json.gz")
+                if cat_entry and cat_entry[1] == "blob":
+                    _prefetch_blobs(y_repo, [cat_entry[2]], log, target=target_meta)
+                    blob_sha = cat_entry[2]
+                    with _blob_reader(y_repo) as rb:
+                        new_catalogs[key] = rb(blob_sha)
+                else:
+                    new_catalogs[key] = None
+            writes, failed = _materialize_changes(
+                y_repo, changes, entries, tmp, log, target=target_meta,
+                skip=_year_split_skip)
+            files_written += writes
+            failed_whiteouts += failed
+            synced_years.append(key)
+            pruned_year_repos.append(y_repo)
+
+        if new_catalogs:
+            previous_works = _find_previous_catalog(official_root, builtin_root)
+            if previous_works is None:
+                log("缺少既有 catalog.json.gz，跳过合并 catalog 更新")
+            else:
+                merged = _merge_catalogs(previous_works, new_catalogs)
+                dst_cat = tmp / "catalog.json.gz"
+                _remove_path(dst_cat)
+                dst_cat.write_bytes(merged)
+                files_written += 1
+
+        if final.exists() or final.is_symlink():
+            _remove_path(final)
+        os.replace(tmp, final)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+    cur = official_root / "current"
+    tmp_link = official_root / (".current-" + uuid.uuid4().hex[:6])
+    os.symlink(os.path.join("versions", name), tmp_link)
+    os.replace(tmp_link, cur)
+
+    new_years = dict(prev_state_years)
+    for key, entry in base_entries.items():
+        new_years.setdefault(key, entry)
+    for key, entry in manifest_entries.items():
+        new_years[key] = entry
+    state.update(years=new_years, layout="split", active_commit=target,
+                 target_commit=target, version=target[:12],
+                 last_check=int(time.time()), last_error="",
+                 files=files_written, whiteouts_failed=failed_whiteouts,
+                 updated_at=int(time.time()), source=used_source, source_url=used_url)
+    _append_manifest_history(state, target, target_manifest)
+    _write_json(_state_path(official_root), state)
+    cleanup = _cleanup_old_versions(official_root, name)
+    prune = _prune_git_objects(root_repo, log)
+    git_freed = int(prune.get("git_freed_bytes", 0))
+    for y_repo in pruned_year_repos:
+        y_prune = _prune_git_objects(y_repo, log)
+        git_freed += int(y_prune.get("git_freed_bytes", 0))
+    cleaned = dict(cleanup)
+    cleaned["git_freed_bytes"] = git_freed
+    cleaned["freed_bytes"] = int(cleanup.get("freed_bytes", 0)) + git_freed
+    cleaned["ok"] = bool(prune.get("ok"))
+    reloaded = True
+    if trigger_reload:
+        reloaded = _reload_overlay(log) if wait_reload else _reload_overlay(log, wait=2)
+    result.update(ok=True, updated=True, version=target[:12],
+                  files=files_written, whiteouts_failed=failed_whiteouts,
+                  reloaded=reloaded, changes=len(root_changes), source=used_source,
+                  layout="split", years_synced=synced_years,
+                  year_sources=year_sources)
+    if cleaned.get("freed_bytes"):
+        result["cleaned"] = cleaned
+    return result
+
+
 def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
-               wait_reload=True, trigger_reload=True):
+               wait_reload=True, trigger_reload=True, builtin_root=None):
     """Fetch metadata repo and materialize changed files into official layer.
 
     Returns a small status dict; never raises for normal network/git failures.
@@ -584,6 +1106,12 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
             raise GitError("所有元数据 Git 来源均失败：" + "；".join(fetch_errors))
         result["target"] = target[:12]
         result["source"] = used_source
+        target_manifest, root_entries = _read_manifest_at(root_repo, target, log)
+        if target_manifest is not None:
+            return _split_sync(s, log, root_repo, official_root, base, target,
+                               target_manifest, root_entries, state, result,
+                               used_source, used_url, wait_reload, trigger_reload,
+                               builtin_root=builtin_root)
         if target == state.get("active_commit"):
             result.update(ok=True, up_to_date=True, version=target[:12], source=used_source)
             cleanup = _cleanup_old_versions(official_root, target[:16])
@@ -727,6 +1255,10 @@ def status(cfg=None):
         "last_error": state.get("last_error") or "",
         "files": state.get("files") or 0,
         "whiteouts_failed": state.get("whiteouts_failed") or 0,
+        "layout": state.get("layout") or "legacy-full",
+        "years": {k: {"meta_commit": str(v.get("meta_commit") or "")[:12],
+                      "media_commit": str(v.get("media_commit") or "")[:12]}
+                  for k, v in (state.get("years") or {}).items() if isinstance(v, dict)},
     }
 
 

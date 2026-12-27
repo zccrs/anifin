@@ -47,9 +47,10 @@ class ImageFilesystem:
 
     def __init__(self, root, manifest_path=None, owner=None, cache_dir=None,
                  mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT,
-                 fetch=None, log=None, config_path=None):
+                 fetch=None, log=None, config_path=None, state_path=None):
         self.root = os.path.abspath(str(root))
         self.manifest_path = str(manifest_path or "")
+        self.state_path = str(state_path or "")
         self.config_path = config_path or os.environ.get("CHASEANIME_CFG", "/data/config.json")
         self.owner = str(owner or MM.configured_owner(config_path=self.config_path) or MM.DEFAULT_OWNER)
         if not mirror or mirror == "github":
@@ -327,16 +328,22 @@ class ImageFilesystem:
         raise FuseOSError(errno.EROFS)
 
     # -- download cache ----------------------------------------------------
-    def _cache_key(self, rel, doc, manifest):
+    def _cache_key(self, rel, doc, manifest, state=None):
         sha = str(doc.get("sha256") or "").strip().lower()
         if MS.is_sha256(sha):
             return os.path.join(self.cache_dir, sha[:2], sha)
         lookup = doc.get("path") or rel
-        _year, entry = MM.entry_for_path(lookup, manifest)
+        entry = (MM.resolve_media_entry(lookup, manifest, state) if state is not None
+                 else MM.entry_for_path(lookup, manifest)[1])
         repo = str((entry or {}).get("media_repo") or "unknown")
         commit = str((entry or {}).get("media_commit") or "unknown")
         digest = hashlib.sha256(f"{repo}@{commit}/{rel}".encode("utf-8", "surrogateescape")).hexdigest()
         return os.path.join(self.cache_dir, digest[:2], digest)
+
+    def _load_state(self):
+        if self.state_path:
+            return MM.load_state(self.state_path)
+        return MM.load_state()
 
     def _validated_key(self, path, doc):
         return (path, int(doc.get("size") or 0), str(doc.get("sha256") or ""))
@@ -421,14 +428,19 @@ class ImageFilesystem:
         if not manifest:
             self._log("缺少 manifest.json，无法解析图片 raw URL")
             raise FuseOSError(errno.EIO)
+        state = self._load_state()
         stat_path = doc.get("path")
+        dirs = []
+        if self.state_path:
+            root = os.path.dirname(os.path.abspath(self.state_path))
+            dirs = [os.path.join(root, "repo.git"), os.path.join(root, "base.git")]
         urls = MM.raw_urls(rel, manifest=manifest, owner=self.owner,
                            mirror=self.mirror, mirror_url=self.mirror_url,
-                           stat_path=stat_path)
+                           stat_path=stat_path, state=state, git_dirs=dirs)
         if not urls:
-            self._log(f"manifest 中无媒体仓库映射: {rel}")
+            self._log(f"manifest/state 中无匹配媒体仓库映射: {rel}")
             raise FuseOSError(errno.EIO)
-        dest = self._cache_key(rel, doc, manifest)
+        dest = self._cache_key(rel, doc, manifest, state)
         if self._cache_ok(dest, doc):
             return dest
         lock = self._lock_for(dest)
@@ -450,14 +462,15 @@ class ImageFilesystem:
 
 
 def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
-          mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT, log=None):
+          mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT, log=None,
+          state_path=None):
     try:
         from fuse import FUSE, Operations
     except Exception as exc:  # pragma: no cover - runtime dependency
         raise RuntimeError("fusepy 不可用，无法挂载元数据图片 FUSE 层") from exc
     fs = ImageFilesystem(root, manifest_path=manifest_path, owner=owner,
                          cache_dir=cache_dir, mirror=mirror, mirror_url=mirror_url,
-                         timeout=timeout, log=log)
+                         timeout=timeout, log=log, state_path=state_path)
 
     class Ops(Operations):
         def getattr(self, path, fh=None):
@@ -522,6 +535,7 @@ def main(argv=None):
     ap.add_argument("--src", required=True)
     ap.add_argument("--mount", required=True)
     ap.add_argument("--manifest", default="")
+    ap.add_argument("--state", default="")
     ap.add_argument("--owner", default="")
     ap.add_argument("--cache", default="")
     ap.add_argument("--mirror", default="github")
@@ -538,7 +552,7 @@ def main(argv=None):
     log = lambda msg: print(f"[meta_fuse] {msg}", file=sys.stderr, flush=True)
     serve(args.mount, args.src, manifest_path=args.manifest or None, owner=owner,
           cache_dir=args.cache or None, mirror=mirror, mirror_url=mirror_url,
-          timeout=args.timeout, log=log)
+          timeout=args.timeout, log=log, state_path=args.state or None)
     return 0
 
 

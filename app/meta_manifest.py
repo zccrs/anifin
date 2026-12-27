@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import threading
+from pathlib import Path
 from urllib.parse import quote
 
 DEFAULT_STAT_SUFFIX = ".anifin-stat"
@@ -19,7 +21,9 @@ DEFAULT_OWNER = "zccrs"
 MIRROR_IDS = ("github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom")
 
 _CACHE = {"key": None, "data": None}
+_STATE_CACHE = {"key": None, "data": None}
 _LOCK = threading.Lock()
+_STATE_LOCK = threading.Lock()
 
 
 def _norm_rel(rel):
@@ -139,6 +143,167 @@ def load_manifest(root=None, refresh=False):
     return data
 
 
+def _state_file_from_env():
+    explicit = os.environ.get("ANIFIN_META_STATE", "").strip()
+    if explicit:
+        return explicit
+    root = (os.environ.get("ANIFIN_META_OFFICIAL_ROOT", "") or
+            os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "")).strip()
+    if root:
+        p = os.path.abspath(os.path.expanduser(root))
+        if os.path.basename(p) == "current":
+            p = os.path.dirname(p)
+        return os.path.join(p, "state.json")
+    return "/data/meta-official/state.json"
+
+
+def normalize_state(data):
+    """Normalize meta_git state.json; tolerates missing/legacy fields."""
+    if not isinstance(data, dict):
+        return {}
+    years = {}
+    raw_years = data.get("years")
+    if isinstance(raw_years, dict):
+        for key, raw in raw_years.items():
+            if not isinstance(raw, dict):
+                continue
+            entry = {}
+            for field in ("meta_commit", "media_commit", "meta_repo", "media_repo",
+                          "root_commit"):
+                entry[field] = str(raw.get(field) or "").strip()
+            if entry["meta_commit"] or entry["media_commit"]:
+                years[str(key)] = entry
+    history = []
+    raw_history = data.get("manifest_history")
+    if isinstance(raw_history, list):
+        for item in raw_history[-40:]:
+            if not isinstance(item, dict):
+                continue
+            man = item.get("manifest")
+            norm = normalize_manifest(man) if isinstance(man, dict) else None
+            if norm:
+                history.append({"root_commit": str(item.get("root_commit") or "").strip(),
+                                "manifest": norm})
+    out = dict(data)
+    out["years"] = years
+    out["manifest_history"] = history
+    return out
+
+
+def load_state(state_path=None, official_root=None):
+    """Load official_root/state.json with mtime/size caching."""
+    if state_path:
+        path = os.path.abspath(str(state_path))
+    elif official_root:
+        p = os.path.abspath(str(official_root))
+        if os.path.basename(p) == "current":
+            p = os.path.dirname(p)
+        path = os.path.join(p, "state.json")
+    else:
+        path = _state_file_from_env()
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    with _STATE_LOCK:
+        if _STATE_CACHE.get("key") == key and _STATE_CACHE.get("data") is not None:
+            return _STATE_CACHE["data"]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    data = normalize_state(raw)
+    with _STATE_LOCK:
+        _STATE_CACHE.update(key=key, data=data)
+    return data
+
+
+def _entry_from_manifest(man, key):
+    if not isinstance(man, dict):
+        return None
+    if key == "common":
+        entry = man.get("common")
+    else:
+        entry = (man.get("years") or {}).get(key)
+    return entry if isinstance(entry, dict) else None
+
+
+def _git_show_manifest(git_dir, commit):
+    if not git_dir or not commit or not os.path.isdir(str(git_dir)):
+        return None
+    path = Path(str(git_dir))
+    if not (path / "HEAD").is_file() and (path / ".git").is_dir():
+        path = path / ".git"
+    env = os.environ.copy()
+    env.update({"GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "safe.directory=*", "--git-dir", str(path),
+             "show", f"{commit}:manifest.json"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        return normalize_manifest(json.loads(proc.stdout.decode("utf-8")))
+    except (ValueError, UnicodeError):
+        return None
+
+
+def resolve_media_entry(path_for_entry, manifest, state=None, git_dirs=()):
+    """Pick the media repo/commit paired with the locally synced meta commit.
+
+    The manifest may already describe a newer metadata release than the text
+    that is actually synced. For a year/common entry the local commit comes
+    from state.json; the matching media_commit is looked up in the current
+    manifest, then manifest history/state pair, then local Git history.
+    """
+    _year, manifest_entry = entry_for_path(path_for_entry, manifest)
+    key = year_for_path(path_for_entry)
+    synced = ((state or {}).get("years") or {}).get(key) if key else None
+    local_meta = str((synced or {}).get("meta_commit") or "").strip() if isinstance(synced, dict) else ""
+    if not local_meta:
+        return dict(manifest_entry) if manifest_entry else None
+
+    candidates = []
+    if manifest_entry and manifest_entry.get("meta_commit") == local_meta:
+        candidates.append(manifest_entry)
+    if isinstance(state, dict):
+        for item in reversed(state.get("manifest_history") or []):
+            entry = _entry_from_manifest(item.get("manifest"), key)
+            if entry and entry.get("meta_commit") == local_meta:
+                candidates.append(entry)
+                break
+    if isinstance(synced, dict) and synced.get("media_commit"):
+        candidates.append({"meta_repo": synced.get("meta_repo") or "",
+                           "meta_commit": local_meta,
+                           "media_repo": synced.get("media_repo") or "",
+                           "media_commit": synced.get("media_commit")})
+    root_commit = (synced or {}).get("root_commit") if isinstance(synced, dict) else ""
+    if git_dirs and root_commit:
+        for git_dir in git_dirs:
+            man = _git_show_manifest(git_dir, root_commit)
+            entry = _entry_from_manifest(man, key) if man else None
+            if entry and entry.get("meta_commit") == local_meta:
+                candidates.append(entry)
+                break
+    for entry in candidates:
+        if not entry or not entry.get("media_commit"):
+            continue
+        out = dict(entry)
+        if not out.get("media_repo"):
+            out["media_repo"] = (str((manifest_entry or {}).get("media_repo") or "") or
+                                 str((synced or {}).get("media_repo") or ""))
+        out["media_commit"] = str(out.get("media_commit") or "").strip()
+        out["media_repo"] = str(out.get("media_repo") or "").strip()
+        if out["media_repo"] and out["media_commit"]:
+            return out
+    return None
+
+
 def stat_suffix(manifest=None):
     data = manifest if isinstance(manifest, dict) else load_manifest()
     suffix = (data or {}).get("stat_suffix")
@@ -234,7 +399,8 @@ def _media_rel(rel, manifest):
     return path
 
 
-def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None):
+def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None,
+             state=None, state_path=None, official_root=None, git_dirs=()):
     """Return ordered raw URL candidates for a media file path."""
     data = manifest if isinstance(manifest, dict) else load_manifest()
     if not data:
@@ -244,7 +410,12 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
         media_rel = _media_rel(path_for_entry, data)
     except ValueError:
         return []
-    _year, entry = entry_for_path(path_for_entry, data)
+    if state is None and (state_path or official_root):
+        state = load_state(state_path, official_root)
+    if state is not None:
+        entry = resolve_media_entry(path_for_entry, data, state, git_dirs=git_dirs)
+    else:
+        _year, entry = entry_for_path(path_for_entry, data)
     if not entry:
         return []
     repo = str(entry.get("media_repo") or "").strip()
@@ -289,7 +460,9 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
     return out
 
 
-def raw_url(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None):
+def raw_url(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None,
+            state=None, state_path=None, official_root=None):
     urls = raw_urls(rel, manifest=manifest, owner=owner, mirror=mirror,
-                    mirror_url=mirror_url, stat_path=stat_path)
+                    mirror_url=mirror_url, stat_path=stat_path, state=state,
+                    state_path=state_path, official_root=official_root)
     return urls[0] if urls else ""

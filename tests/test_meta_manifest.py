@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -116,6 +117,33 @@ class MetaManifestTest(unittest.TestCase):
         self.assertIsNone(MM.load_manifest(str(bad), refresh=True))
         (bad / "manifest.json").write_text(json.dumps({"schema": 1}), encoding="utf-8")
         self.assertIsNone(MM.load_manifest(str(bad), refresh=True))
+
+    def test_resolve_media_commit_from_git_show_history(self):
+        old_manifest = json.loads(json.dumps(MANIFEST))
+        old_manifest["years"]["2024"].update(meta_commit="m-old", media_commit="media-old")
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "root"
+            repo.mkdir()
+            (repo / "manifest.json").write_text(json.dumps(old_manifest), encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "a@b.c"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
+            subprocess.run(["git", "add", "manifest.json"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "old"], cwd=repo, check=True)
+            root_commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo).decode().strip()
+            current = MM.normalize_manifest(MANIFEST)
+            state = {
+                "years": {"2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "m-old",
+                                   "media_repo": "anifin-media-2024", "media_commit": "",
+                                   "root_commit": root_commit}},
+                "manifest_history": [],
+            }
+            rel = "动漫/2024年-夏季番/作品 (2024)/poster.webp"
+            entry = MM.resolve_media_entry(rel, current, state, git_dirs=[repo])
+            self.assertEqual(entry["meta_commit"], "m-old")
+            self.assertEqual(entry["media_commit"], "media-old")
+            self.assertEqual(entry["media_repo"], "anifin-media-2024")
 
     def test_manifest_cache_refreshes_on_change(self):
         first = MM.load_manifest(str(self.root), refresh=True)

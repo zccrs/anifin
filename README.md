@@ -142,7 +142,7 @@ lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 - `zccrs/anifin-media-YYYY`：该年份图片文件
 - `zccrs/anifin-meta-common` / `zccrs/anifin-media-common`：跨年份公共图片与 `.anifin-stat`
 
-`.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过当前仓库和 manifest 动态拼 raw URL，FUSE 按需映射成虚拟图片文件。元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
+`.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过当前仓库和 manifest 动态拼 raw URL，FUSE 按需映射成虚拟图片文件。官方 Git 增量同步按 `manifest.json` 只拉取 `meta_commit` 变化的年度仓库（`anifin-meta-YYYY`/`anifin-meta-common`），跳过图片二进制，只同步文本与 `.anifin-stat`；同步后的年度 `meta_commit`/`media_commit` 写入 `official_root/state.json`，FUSE 始终按本地实际同步的 `meta_commit` 查找配套 `media_commit`。旧 `legacy-full` 分支仍走整树同步。元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
 
 本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入 `anifin-meta` 构建好的元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖。默认 `lpk-code` 目标只包含应用代码。应用侧已读取 `manifest.json` 与年度仓库信息，并按 `.anifin-stat` 通过 FUSE 下层把图片按需映射为真实文件名、下载缓存；没有 `/dev/fuse` 或 FUSE 不可用时回退原始文本层（缺图但不报错）。端到端验收前默认仍指向兼容旧布局的 `ghcr.io/zccrs/anifin:meta-20261225`；新的 `ghcr.io/zccrs/anifin-meta:latest` 已由元数据仓库 workflow 构建，待验收后切换。
 

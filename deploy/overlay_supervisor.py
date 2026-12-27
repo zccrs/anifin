@@ -92,13 +92,27 @@ def _fuse_script_path():
     return str(candidates[0])
 
 
-def _mount_fuse_layer(src, mp, manifest_path="", cache_dir=""):
+def _state_for_official(official):
+    if not official:
+        return ""
+    try:
+        p = Path(str(official))
+        if p.name == "current":
+            p = p.parent
+        return str(p / "state.json")
+    except (OSError, TypeError):
+        return ""
+
+
+def _mount_fuse_layer(src, mp, manifest_path="", cache_dir="", state_path=""):
     script = _fuse_script_path()
     if not os.path.isfile(script):
         raise RuntimeError("meta_fuse.py 不存在: " + script)
     cmd = [sys.executable, script, "--src", str(src), "--mount", str(mp)]
     if manifest_path:
         cmd += ["--manifest", str(manifest_path)]
+    if state_path:
+        cmd += ["--state", str(state_path)]
     if cache_dir:
         cmd += ["--cache", str(cache_dir)]
     env = os.environ.copy()
@@ -204,6 +218,7 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
     if fuse is None:
         fuse = _fuse_requested(lower) and _fuse_usable()
     manifest_path = _manifest_for_sources(sources) if fuse else ""
+    state_path = _state_for_official(official) if fuse else ""
     cache_dir = os.environ.get("ANIFIN_META_IMAGE_CACHE", "")
     layer_root = Path(work).parent / "lower-layers" / f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     boundary = []
@@ -213,7 +228,7 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
             mp = layer_root / f"{i}-{name}"
             mp.mkdir(parents=True, exist_ok=True)
             if fuse:
-                _mount_fuse_layer(src, mp, manifest_path, cache_dir)
+                _mount_fuse_layer(src, mp, manifest_path, cache_dir, state_path)
             else:
                 mount(src, str(mp), flags=MS_BIND)
                 mount(None, str(mp), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)

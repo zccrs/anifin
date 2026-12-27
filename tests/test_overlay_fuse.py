@@ -25,6 +25,13 @@ class OverlayFuseTest(unittest.TestCase):
                 self.assertTrue(supervisor._fuse_requested(root))
         self.assertFalse(supervisor._fuse_usable())
 
+    def test_state_path_for_official_root(self):
+        self.assertEqual(supervisor._state_for_official("/data/meta-official/current"),
+                         "/data/meta-official/state.json")
+        self.assertEqual(supervisor._state_for_official("/var/lib/meta-official"),
+                         "/var/lib/meta-official/state.json")
+        self.assertEqual(supervisor._state_for_official(""), "")
+
     def test_manifest_for_sources_prefers_highest_layer(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

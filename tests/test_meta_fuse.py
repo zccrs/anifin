@@ -201,6 +201,88 @@ class MetaFuseTest(unittest.TestCase):
         self.assertNotIn("bad.webp", names)
         self.assertNotIn("bad.webp.anifin-stat", names)
 
+    def test_fuse_uses_synced_year_meta_pair_not_newer_manifest(self):
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "active_commit": "root-old",
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "mold",
+                         "media_repo": "anifin-media-2024", "media_commit": "oldmedia",
+                         "root_commit": "root-old"},
+            },
+        }), encoding="utf-8")
+        # 当前 manifest 已经是新 release（mnew/newmedia），本地文本仍停在 mold/oldmedia。
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fetch, state_path=str(state_path))
+        fh = fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + REL, len(IMAGE), 0, fh), IMAGE)
+        fs.release("/" + REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/oldmedia/" + quote(REL, safe="/")])
+        self.assertNotIn("media2024", self.fetched[0])
+
+    def test_fuse_finds_media_pair_from_manifest_history_by_meta_commit(self):
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "mold",
+                         "media_repo": "anifin-media-2024", "media_commit": "",
+                         "root_commit": "root-old"},
+            },
+            "manifest_history": [
+                {"root_commit": "root-old", "manifest": {
+                    "years": {
+                        "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "mold",
+                                 "media_repo": "anifin-media-2024", "media_commit": "histmedia"},
+                    }}},
+            ],
+        }), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fetch, state_path=str(state_path))
+        fh = fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + REL, len(IMAGE), 0, fh), IMAGE)
+        fs.release("/" + REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/histmedia/" + quote(REL, safe="/")])
+
+    def test_fuse_uses_manifest_media_commit_when_meta_commit_matches(self):
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "m2024",
+                         "media_repo": "anifin-media-2024", "media_commit": "stale-media"},
+            },
+        }), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fetch, state_path=str(state_path))
+        fh = fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + REL, len(IMAGE), 0, fh), IMAGE)
+        fs.release("/" + REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/media2024/" + quote(REL, safe="/")])
+
+    def test_fuse_rejects_unpaired_meta_commit_without_media(self):
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "unknown",
+                         "media_repo": "anifin-media-2024", "media_commit": ""},
+            },
+            "manifest_history": [],
+        }), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fail_fetch, state_path=str(state_path))
+        with self.assertRaises(OSError) as ctx:
+            fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+
     def test_missing_manifest_means_no_download(self):
         fs = meta_fuse.ImageFilesystem(
             self.root, manifest_path=str(self.base / "missing" / "manifest.json"),
