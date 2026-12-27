@@ -48,8 +48,9 @@ TRUSTED_GROUPS = (
 
 BAD_TOKENS = (
     "预告", "pv", "cm ", "ncop", "nced", "menu", "ost", "ova", "oad",
-    "特典", "sp", "总集篇", "總集篇", "剧场版", "劇場版", "广告", "广告片段",
+    "特典", "sp", "剧场版", "劇場版", "广告", "广告片段",
 )
+BATCH_BAD_TOKENS = ("合集", "全集", "总集篇", "總集篇", "Fin")
 REJECT_QUALITY = ("cam", "ts版", "枪版", "槍版", "广告", "watermark", "水印")
 QUALITY_POLICY = {
     "preference": [
@@ -73,13 +74,22 @@ def norm_title(s):
     return s
 
 
-def alias_titles(work):
+def norm_title_loose(s):
+    """Normalize while keeping text inside brackets (doujin/donghua feeds wrap the show name)."""
+    s = str(s or "").lower()
+    s = s.replace("：", ":").replace("（", "(").replace("）", ")")
+    s = re.sub(r"[\[\]【】()（）]", " ", s)
+    s = re.sub(r"[^\w\u3040-\u30ff\u4e00-\u9fff]+", "", s)
+    return s
+
+
+def alias_titles(work, meta_root=None):
     out = []
     for x in (work.get("title"), work.get("originaltitle")):
         x = str(x or "").strip()
         if x and x not in out:
             out.append(x)
-    p = META / str(work.get("path") or "") / "tvshow.nfo"
+    p = Path(meta_root or META) / str(work.get("path") or "") / "tvshow.nfo"
     try:
         txt = p.read_text(encoding="utf-8", errors="ignore")
         for tag in ("title", "originaltitle"):
@@ -90,7 +100,20 @@ def alias_titles(work):
                     out.append(val)
     except OSError:
         pass
+    # Release sites often index a sequel under the base title (e.g.
+    # "完美世界" instead of "完美世界 第六季").
+    for x in list(out):
+        base = re.sub(
+            r"\s*(?:第\s*[0-9一二三四五六七八九十百]+\s*[季部期]|Season\s*\d+|S\d+).*$",
+            "", str(x or ""), flags=re.I).strip()
+        if base and base not in out:
+            out.append(base)
     return out
+
+
+def search_titles(work, meta_root=None):
+    """Titles to query: catalog/nfo titles first, then the season-stripped base title."""
+    return [x for x in alias_titles(work, meta_root=meta_root) if str(x or "").strip()][:4]
 
 
 def release_variants(title):
@@ -127,12 +150,13 @@ def pub_year(pub):
     return int(m.group(1)) if m else None
 
 
-def title_relevant(work, release_title, pub=""):
+def title_relevant(work, release_title, pub="", meta_root=None):
     rel = str(release_title or "")
     nrel = norm_title(rel)
-    if not nrel:
+    loose = norm_title_loose(rel)
+    if not nrel and not loose:
         return False
-    aliases = [norm_title(x) for x in alias_titles(work) if norm_title(x)]
+    aliases = [norm_title(x) for x in alias_titles(work, meta_root=meta_root) if norm_title(x)]
     if not aliases:
         return False
     ws = season_of(work.get("title") or "")
@@ -141,13 +165,22 @@ def title_relevant(work, release_title, pub=""):
         return False
     wy = work.get("year")
     ry = pub_year(pub)
-    if ws is not None and rs is None and ry and wy and abs(ry - int(wy)) > 1:
-        return False
+    if ws is not None and rs is None and ry and wy:
+        try:
+            # Season-less titles from an older year are usually the previous
+            # season of a long-running show; never attach them to a sequel.
+            min_year = int(wy) if int(ws) > 1 else int(wy) - 1
+        except (TypeError, ValueError):
+            min_year = int(wy) - 1
+        if ry < min_year or ry > int(wy) + 1:
+            return False
     if wy and wy.isdigit() and ry and ry < int(wy) - 1:
         return False
     best = 0.0
     for a in aliases:
-        if a in nrel or nrel in a:
+        if nrel and (a in nrel or nrel in a):
+            return True
+        if loose and len(a) >= 2 and (a in loose or (len(loose) >= 4 and loose in a)):
             return True
         for v in release_variants(rel):
             nv = norm_title(v)
@@ -179,10 +212,10 @@ def is_batch(title):
     t = str(title or "")
     if parse_range(t):
         return True
-    return any(x in t for x in ("合集", "全集", "总集篇", "總集篇", "全集", "Fin"))
+    return any(x in t for x in BATCH_BAD_TOKENS)
 
 
-def reject_release(title):
+def reject_release(title, batch=False):
     low = str(title or "").lower()
     t = str(title or "")
     if any(x in low for x in REJECT_QUALITY):
@@ -193,6 +226,8 @@ def reject_release(title):
                 return True
         elif b in low:
             return True
+    # batch markers stay in BAD_TOKENS only for the single-episode matcher;
+    # callers pass batch=True so season packs are not rejected here.
     if "vostfr" in low and not any(x in t for x in ("简", "繁", "中字", "中文字幕", "内嵌", "内封", "双语")):
         return True
     return False
@@ -318,7 +353,8 @@ def search_one(source, title, mikan_base_url="", timeout=None, retries=3):
     return []
 
 
-def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=()):
+def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=() ,
+                 meta_root=None):
     wid = str(work.get("id") or "")
     title = str(work.get("title") or "")
     episodes = {}
@@ -332,14 +368,29 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
         except Exception:
             pass
 
+    queries = search_titles(work, meta_root=meta_root)
+
     def query_src(src):
         if src["id"] in skip_sources:
             return src, [], ""
-        try:
-            return src, search_one(src, title, mikan_base_url=mikan_base_url,
-                                   timeout=timeout, retries=retries), ""
-        except Exception as e:                      # noqa: BLE001
-            return src, [], f"{src['id']}: {str(e)[:80]}"
+        collected = []
+        seen = set()
+        errors = []
+        for query in queries:
+            try:
+                got = search_one(src, query, mikan_base_url=mikan_base_url,
+                                 timeout=timeout, retries=retries)
+            except Exception as e:                  # noqa: BLE001
+                errors.append(f"{src['id']}: {str(e)[:80]}")
+                continue
+            for item in got or []:
+                key = (str(item.get("title") or ""), str(item.get("torrent") or ""),
+                       str(item.get("link") or ""))
+                if key in seen:
+                    continue
+                seen.add(key)
+                collected.append(item)
+        return src, collected, "; ".join(errors)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(SOURCES)) as qpool:
         results = list(qpool.map(query_src, SOURCES))
@@ -349,11 +400,12 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
         kept = 0
         for it in items:
             rt = str(it.get("title") or "")
-            if not title_relevant(work, rt, it.get("pub") or ""):
+            if not title_relevant(work, rt, it.get("pub") or "", meta_root=meta_root):
                 continue
-            if reject_release(rt):
+            batch_release = is_batch(rt)
+            if reject_release(rt, batch=batch_release):
                 continue
-            if is_batch(rt):
+            if batch_release:
                 rg = parse_range(rt)
                 ws0 = season_of(title)
                 rs0 = season_of(rt)

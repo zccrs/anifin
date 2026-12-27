@@ -69,16 +69,96 @@ def missing_slots(work, meta_root=None, repair_keys=None, only_empty=False):
     return out
 
 
+def _normalize_range(value):
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        try:
+            a, b = int(value[0]), int(value[1])
+        except (TypeError, ValueError):
+            return None
+        return [a, b] if 0 < a <= b else None
+    return None
+
+
+def source_key(cand):
+    return (str(cand.get("source") or ""),
+            str(cand.get("release_title") or cand.get("title") or ""),
+            str(cand.get("magnet") or cand.get("torrent_url") or cand.get("infohash") or ""),
+            bool(cand.get("batch")))
+
+
+def normalize_candidate(cand, ep=None):
+    """Normalize one source entry; keep batch entries distinct from single episodes."""
+    out = dict(cand)
+    if out.get("batch"):
+        out["batch"] = True
+        out["episode_range"] = _normalize_range(out.get("episode_range"))
+        out.pop("episode", None)
+        out.pop("ep", None)
+    else:
+        out.pop("batch", None)
+        out.pop("episode_range", None)
+        if ep is not None:
+            out["episode"] = int(ep)
+    return out
+
+
+def merge_sidecar_sources(existing, incoming, ep):
+    """Keep existing single-episode sources first; merge new single/batch entries."""
+    old = [normalize_candidate(x, ep) for x in (existing or [])
+           if isinstance(x, dict)]
+    new = [normalize_candidate(x, ep) for x in (incoming or [])
+           if isinstance(x, dict)]
+    ordered = ([x for x in old if not x.get("batch")] +
+               [x for x in new if not x.get("batch")] +
+               [x for x in old if x.get("batch")] +
+               [x for x in new if x.get("batch")])
+    out, seen = [], set()
+    for cand in ordered:
+        key = source_key(cand)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(cand)
+    return out
+
+
+def batch_candidates_for(batches, season, ep):
+    """Return batch candidates for this season whose range covers ep (null = whole season)."""
+    out = []
+    for cand in batches or []:
+        if not isinstance(cand, dict) or not cand.get("batch"):
+            continue
+        try:
+            if int(cand.get("season") or 1) != int(season):
+                continue
+        except (TypeError, ValueError):
+            continue
+        rng = _normalize_range(cand.get("episode_range"))
+        if rng is not None and not (rng[0] <= int(ep) <= rng[1]):
+            continue
+        item = normalize_candidate(cand)
+        item["batch"] = True
+        out.append(item)
+    return out
+
+
 def write_sidecar(work, slot, sources, meta_root=None):
     sn, ep, stem, d = slot
-    srcs = [dict(x, episode=ep) for x in (sources or []) if isinstance(x, dict)]
+    dest = Path(d) / f"{stem}.sources.json"
+    existing = []
+    try:
+        old_obj = json.loads(dest.read_text(encoding="utf-8"))
+        if isinstance(old_obj, dict) and isinstance(old_obj.get("sources"), list):
+            existing = old_obj["sources"]
+    except (OSError, UnicodeError, ValueError):
+        existing = []
+    srcs = merge_sidecar_sources(existing, sources, ep)
     if not srcs:
         return False
     out = {"schema": 1, "work_id": work.get("id") or "", "title": work.get("title") or "",
            "year": work.get("year") or "", "tmdb": work.get("tmdb") or "",
            "path": work.get("path") or "", "season": sn, "episode": ep,
            "default_index": 0, "sources": srcs}
-    dest = Path(d) / f"{stem}.sources.json"
     text = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
     fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
     try:
@@ -104,7 +184,8 @@ def define_work(work, meta_root=None, repair_keys=None, only_empty=False, mikan_
     if not slots:
         return {"title": work.get("title"), "slots": 0, "written": 0, "missing": 0}
     _, rec = C.collect_work(work, mikan_base_url=mikan_base_url, timeout=search_timeout,
-                            retries=search_retries, skip_sources=skip_sources)
+                            retries=search_retries, skip_sources=skip_sources,
+                            meta_root=meta_root)
     ep_count = sum(len((season or {}).get("episodes") or [])
                    for season in (rec.get("seasons") or {}).values())
     stats = rec.get("stats") or {}
@@ -112,7 +193,9 @@ def define_work(work, meta_root=None, repair_keys=None, only_empty=False, mikan_
     for slot in slots:
         sn, ep = slot[0], slot[1]
         eo = ((rec.get("seasons") or {}).get(str(sn)) or {}).get("episodes", {}).get(str(ep))
-        srcs = (eo or {}).get("sources") or []
+        singles = (eo or {}).get("sources") or []
+        batches = batch_candidates_for(rec.get("batches") or [], sn, ep)
+        srcs = list(singles) + list(batches)
         if write_sidecar(work, slot, srcs, meta_root):
             written += 1
     return {"title": work.get("title"), "slots": len(slots), "written": written,

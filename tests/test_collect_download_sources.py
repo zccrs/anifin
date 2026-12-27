@@ -39,6 +39,22 @@ class CollectDownloadSourcesTest(unittest.TestCase):
         self.assertIsNotNone(ok["quality"])
         self.assertIsNone(C.candidate_from_item(src, {"title": "[组] 作品 - 01", "torrent": "not-a-url"}, 1))
 
+    def test_collect_work_keeps_batch_releases_with_markers(self):
+        work = {"id": "w1", "title": "测试作品 第二季", "year": "2026", "path": "x",
+                "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 13)]}]}
+        batch_item = {"title": "[LoliHouse] 测试作品 第二季 全集 [WebRip 1080p HEVC-10bit]",
+                      "torrent": "https://x/all.torrent", "pub": "2026-04-01"}
+        ranged_item = {"title": "[组] 测试作品 第二季 [01-12 合集][1080p]",
+                       "torrent": "https://x/range.torrent", "pub": "2026-04-01"}
+        with patch.object(C, "SOURCES", [{"id": "mikan_cn"}]), \
+             patch.object(C, "search_one", return_value=[batch_item, ranged_item]):
+            _, rec = C.collect_work(work)
+        self.assertEqual(len(rec["batches"]), 2)
+        ranges = sorted(str(x.get("episode_range")) for x in rec["batches"])
+        self.assertEqual(ranges, ["None", "[1, 12]"])
+        self.assertTrue(all(x.get("batch") is True for x in rec["batches"]))
+        self.assertEqual(rec["seasons"], {})
+
     def test_collect_work_splits_single_episode_release(self):
         work = {"id": "w1", "title": "测试作品 第二季", "year": "2026", "path": "x",
                 "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 11)]}]}

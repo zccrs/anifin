@@ -345,6 +345,11 @@ def add_video_download(cfg, args, log=None):
           "ep": episode if lib != "电影" else 1, "season": season, "kind": kind,
           "generic": True, "added": int(time.time()), "source_url": url,
           "trial": bool(args.get("trial"))}
+    if (args or {}).get("batch"):
+        tk["batch"] = True
+        tk["episode_range"] = (args or {}).get("episode_range")
+        if (args or {}).get("batch_episodes") is not None:
+            tk["batch_episodes"] = list(args.get("batch_episodes") or [])
     tk["layout"] = {k: (found or VL.work_for(title, lib, year,
                        str((args or {}).get("tmdb") or ""))).get(k)
                     for k in ("title", "year", "tmdb", "library")}
@@ -505,6 +510,8 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             and (not group or E._item_group(it) == str(group))]
     by_ep = {}
     for it in pool:
+        if E.is_batch_item(it):
+            continue
         ep = E._item_episode(it)
         ih = E._resolve_infohash(it)
         if not ep or not ih:
@@ -513,10 +520,27 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
         tag = str(it.get("title") or it.get("release_title") or "")
         if ep not in by_ep or sc > by_ep[ep][0]:
             by_ep[ep] = (sc, ih, tag)
-    if not by_ep:
+    all_eps = E._season_episode_numbers(work, season)
+    if not all_eps:
+        all_eps = sorted(by_ep.keys())
+    missing_eps = [ep for ep in all_eps if ep not in by_ep]
+    batch_plan = []
+    if missing_eps:
+        picked = set()
+        for ep in missing_eps:
+            cand = E.pick_batch_item(pool, episode=ep, work=work, season=season)
+            if not cand:
+                continue
+            ih = E._resolve_infohash(cand)
+            if not ih or ih in picked:
+                continue
+            picked.add(ih)
+            batch_plan.append((ep, cand, ih))
+    if not by_ep and not batch_plan:
         return {"ok": False, "error": "该来源没有可用片源"}
     added = []
     errors = []
+    tasks_added = 0
     for ep in sorted(by_ep):
         _sc, ih, tag = by_ep[ep]
         args = {"title": title, "url": E._magnet(ih, tag or title), "library": lib,
@@ -526,16 +550,35 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
         r = E.add_video_download(cfg, args, log=log)
         if r.get("ok"):
             added.append(ep)
+            tasks_added += 1
         else:
             errors.append(f"E{ep}:{r.get('error') or '失败'}")
-    if added:
+    batch_tasks = 0
+    for anchor_ep, it, ih in batch_plan:
+        tag = str(it.get("title") or it.get("release_title") or "")
+        covered = E.batch_episodes_for(it, work, season) or [anchor_ep]
+        args = {"title": title, "url": E._magnet(ih, tag or title), "library": lib,
+                "year": str(work.get("year") or ""), "tmdb": str(work.get("tmdb") or ""),
+                "season": season, "episode": anchor_ep, "work_id": str(wid), "rel": rel,
+                "allow_multi_version": True, "batch": True,
+                "episode_range": it.get("episode_range"),
+                "batch_episodes": covered}
+        r = E.add_video_download(cfg, args, log=log)
+        if r.get("ok"):
+            tasks_added += 1
+            batch_tasks += 1
+            added.extend(covered)
+        else:
+            errors.append(f"batch:{r.get('error') or '失败'}")
+    episodes = sorted(set(added))
+    if tasks_added:
         try:
             C.save(cfg)
         except Exception:
             pass
-    return {"ok": bool(added), "added": len(added), "episodes": added,
-            "errors": errors[:5], "source": source, "group": group,
-            "error": "" if added else "未能加入任何集"}
+    return {"ok": bool(tasks_added), "added": tasks_added, "episodes": episodes,
+            "batch_tasks": batch_tasks, "errors": errors[:5], "source": source,
+            "group": group, "error": "" if tasks_added else "未能加入任何集"}
 
 
 def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _refresh=True):
@@ -602,12 +645,29 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         sc = E._item_score(it)
         if best is None or sc > best[0]:
             best = (sc, ih, it.get("title", ""))
-    url = E._magnet(best[1], best[2] or title) if best else ""
+    batch_item = None
+    if best:
+        url = E._magnet(best[1], best[2] or title)
+    else:
+        batch_item = E.pick_batch_item(items, episode=episode, work=work, season=season,
+                                       preferred_group=chosen_group)
+        if batch_item:
+            ih = E._resolve_infohash(batch_item)
+            if not ih:
+                batch_item = None
+            else:
+                url = E._magnet(ih, str(batch_item.get("title") or title))
+        if not batch_item:
+            url = ""
     if not url:
         return {"ok": False, "error": "未找到这一集的片源"}
     args = {"title": title, "url": url, "library": lib, "year": str(work.get("year") or ""),
             "tmdb": str(work.get("tmdb") or ""), "season": season, "episode": episode,
             "work_id": str(wid), "rel": rel, "trial": bool(trial)}
+    if batch_item:
+        args.update({"batch": True,
+                     "episode_range": batch_item.get("episode_range"),
+                     "batch_episodes": E.batch_episodes_for(batch_item, work, season)})
     result = E.add_video_download(cfg, args, log=log)
     if not result.get("ok"):
         return result
@@ -616,6 +676,9 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         return {"ok": True, "already": True,
                 "message": result.get("message") or "目标目录已有视频",
                 "strm": result.get("strm") or "", "linked": result.get("linked")}
+    if result.get("duplicate"):
+        # 同一合集/链接已有活动任务：不要每集重复排队。
+        return result
     try:
         cur = C.load()
         cur_tasks = list(cur.get("tasks") or [])

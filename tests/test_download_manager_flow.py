@@ -200,6 +200,27 @@ class ValidationAndCreationTest(unittest.TestCase):
         self.assertTrue(r2["ok"])
         self.assertTrue(r2["duplicate"])
 
+    def test_add_video_download_batch_task_fields_and_single_queue(self):
+        batch_url = "magnet:?xt=urn:btih:" + "b" * 40
+        args = {"title": "Test", "url": batch_url, "library": "动漫", "year": "2026",
+                "season": 1, "episode": 1, "batch": True,
+                "episode_range": None, "batch_episodes": [1, 2]}
+        with patch.object(video_store, "target_error", return_value=""), \
+             patch.object(library, "scan", return_value=[]), \
+             patch.object(DM.VL, "ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch.object(engine, "offline_add_url", return_value=True):
+            r1 = DM.add_video_download(self.cfg, args, log=lambda *a: None)
+            r2 = DM.add_video_download(
+                self.cfg, dict(args, episode=2), log=lambda *a: None)
+        self.assertTrue(r1["ok"], r1)
+        self.assertTrue(r1["task"]["batch"])
+        self.assertIsNone(r1["task"]["episode_range"])
+        self.assertEqual(r1["task"]["batch_episodes"], [1, 2])
+        self.assertTrue(r2["ok"])
+        self.assertTrue(r2["duplicate"])
+        self.assertEqual(len(self.cfg["tasks"]), 1)
+
     def test_add_video_download_requires_target_or_115_cookie(self):
         cfg = dict(self.cfg, storage={})
         with patch.object(video_store, "target_error", return_value=""), \
@@ -542,6 +563,93 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertEqual(r["error"], "引用失败")
         ensure.assert_called_once()
+
+    def test_download_source_season_falls_back_to_batch_once(self):
+        self.work["seasons"] = [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}, {"ep": 3}]}]
+        side = [
+            item(1, group="G1", source="mikan", score=100, ih="1" * 40),
+            {"title": "[G1] Test [01-03 合集]", "release_title": "[G1] Test [01-03 合集]",
+             "magnet": "magnet:?xt=urn:btih:" + "b" * 40, "infohash": "b" * 40,
+             "score": 500, "season": 1, "source": "mikan", "batch": True,
+             "episode_range": [1, 3], "quality": {"group": "G1"}},
+        ]
+        added = []
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
+             patch.object(DM.C, "save"):
+            r = DM.download_source_season(self.cfg, self.work["id"], season=1,
+                                          group="G1", log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["batch_tasks"], 1)
+        self.assertEqual(len(added), 2)
+        singles = [a for a in added if not a.get("batch")]
+        batches = [a for a in added if a.get("batch")]
+        self.assertEqual([a["episode"] for a in singles], [1])
+        self.assertEqual(len(batches), 1)
+        self.assertEqual(batches[0]["episode"], 2)
+        self.assertEqual(batches[0]["episode_range"], [1, 3])
+        self.assertEqual(batches[0]["batch_episodes"], [1, 2, 3])
+        self.assertTrue(batches[0]["url"].startswith("magnet:?xt=urn:btih:" + "b" * 40))
+        self.assertEqual(r["episodes"], [1, 2, 3])
+
+    def test_enqueue_trial_episode_prefers_single_episode_over_batch(self):
+        side = [
+            item(1, group="G1", source="mikan", score=100, ih="1" * 40),
+            {"title": "[G1] Test 合集", "release_title": "[G1] Test 合集",
+             "magnet": "magnet:?xt=urn:btih:" + "f" * 40, "infohash": "f" * 40,
+             "score": 900, "season": 1, "source": "mikan", "batch": True,
+             "episode_range": None, "quality": {"group": "G1"}},
+        ]
+        added = []
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": {"work": self.work["id"], "ep": 1}}), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM.C, "patch"), \
+             patch("video_events.wake"):
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1,
+                                         log=lambda *a: None, trial=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(added), 1)
+        self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "1" * 40))
+        self.assertFalse(added[0].get("batch"))
+
+    def test_enqueue_trial_episode_falls_back_to_covering_batch(self):
+        self.work["seasons"] = [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}]}]
+        side = [
+            item(1, group="G1", source="mikan", score=100, ih="1" * 40),
+            {"title": "[G1] Test [01-02 合集]", "release_title": "[G1] Test [01-02 合集]",
+             "magnet": "magnet:?xt=urn:btih:" + "b" * 40, "infohash": "b" * 40,
+             "score": 500, "season": 1, "source": "mikan", "batch": True,
+             "episode_range": [1, 2], "quality": {"group": "G1"}},
+        ]
+        added = []
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": {"work": self.work["id"], "ep": 2}}), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM.C, "patch"), \
+             patch("video_events.wake"):
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 2,
+                                         log=lambda *a: None, trial=True)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(added), 1)
+        self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "b" * 40))
+        self.assertTrue(added[0]["batch"])
+        self.assertEqual(added[0]["episode_range"], [1, 2])
+        self.assertEqual(added[0]["batch_episodes"], [1, 2])
 
     def _trial_side(self):
         return [

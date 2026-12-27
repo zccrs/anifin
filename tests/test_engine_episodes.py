@@ -298,5 +298,61 @@ class FollowSeasonHelperTests(unittest.TestCase):
         self.assertEqual(engine._follow_base_ep({"season_baselines": {"7": 4}}, work, 7), 4)
 
 
+class BatchSourceTests(unittest.TestCase):
+    def test_parse_ep_rejects_batch_but_batch_path_recognizes_it(self):
+        title = "[组] Show [01-12 合集][1080p]"
+        self.assertIsNone(engine.parse_ep(title))
+        self.assertTrue(engine.is_batch_title(title))
+        self.assertEqual(engine.parse_batch_range(title), (1, 12))
+        self.assertTrue(engine.is_batch_title("[组] Show 全集 [1080p]"))
+        self.assertIsNone(engine.parse_batch_range("[组] Show 全集 [1080p]"))
+
+    def test_sidecars_expose_batch_separately_and_dedupe(self):
+        side = [
+            {"season": 1, "episode": 1, "release_title": "[G] Show - 01",
+             "magnet": "magnet:?xt=urn:btih:" + "1" * 40},
+            {"season": 1, "release_title": "[G] Show [01-12 合集]",
+             "batch": True, "episode_range": [1, 12],
+             "magnet": "magnet:?xt=urn:btih:" + "b" * 40},
+            {"season": 1, "release_title": "[G] Show [01-12 合集]",
+             "batch": True, "episode_range": [1, 12],
+             "magnet": "magnet:?xt=urn:btih:" + "b" * 40},
+        ]
+        items = engine._items_from_sidecars(side, season_filter=1)
+        self.assertEqual(len(items), 2)
+        single = [x for x in items if not engine.is_batch_item(x)][0]
+        batch = [x for x in items if engine.is_batch_item(x)][0]
+        self.assertEqual(single["ep"], 1)
+        self.assertEqual(batch["batch"], True)
+        self.assertEqual(batch["episode_range"], [1, 12])
+        self.assertNotIn("ep", batch)
+
+    def test_batch_episode_range_and_null_whole_season(self):
+        work = multi_work(3, 2)
+        batch = {"batch": True, "episode_range": [1, 2]}
+        self.assertEqual(engine.batch_episodes_for(batch, work, 1), [1, 2])
+        self.assertTrue(engine.item_covers_episode(batch, 2, work, 1))
+        self.assertFalse(engine.item_covers_episode(batch, 3, work, 1))
+        whole = {"batch": True, "episode_range": None}
+        self.assertEqual(engine.batch_episodes_for(whole, work, 2), [1, 2])
+        self.assertTrue(engine.item_covers_episode(whole, 2, work, 2))
+        self.assertFalse(engine.item_covers_episode(whole, 3, work, 2))
+        picked = engine.pick_batch_item(
+            [{"batch": True, "episode_range": [1, 3], "score": 10},
+             {"batch": True, "episode_range": None, "score": 20}],
+            episode=4, work=work, season=1)
+        self.assertIsNone(picked)
+
+    def test_pick_batch_item_prefers_covering_highest_score(self):
+        work = multi_work(3, 2)
+        low = {"batch": True, "episode_range": [1, 2], "score": 10,
+               "title": "[G1] Show [01-02]"}
+        high = {"batch": True, "episode_range": None, "score": 20,
+                "title": "[G2] Show 全集"}
+        picked = engine.pick_batch_item([low, high], episode=1, work=work, season=1)
+        self.assertEqual(picked["title"], "[G2] Show 全集")
+        self.assertEqual(picked["score"], 20)
+
+
 if __name__ == "__main__":
     unittest.main()
