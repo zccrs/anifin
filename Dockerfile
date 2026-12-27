@@ -1,4 +1,4 @@
-ARG META_IMAGE=ghcr.io/zccrs/anifin:meta-latest
+ARG META_IMAGE=ghcr.io/zccrs/anifin:meta-20261225
 
 FROM python:3.12-slim AS base
 

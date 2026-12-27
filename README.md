@@ -150,7 +150,7 @@ lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 # 元数据镜像（在 anifin-meta 仓库执行）
 git submodule update --init --recursive
 python3 tools/prepare_meta_layers.py --src . --out build_meta
-docker build -t ghcr.io/zccrs/anifin:meta-latest .
+docker build -t ghcr.io/zccrs/anifin:meta-20261225 .
 
 # 完整应用镜像（本仓库）
 docker build --platform linux/amd64 -t lzcapp-chaseanime:latest .
