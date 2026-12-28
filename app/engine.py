@@ -1764,6 +1764,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
         tasks.extend(local_tasks)
         tasks.extend(cloud_pending)
         # ---- 2) 找缺集 ----
+        # Step 1 may have moved/renamed files in the cloud target; drop any
+        # directory listings cached during task completion before prechecking
+        # missing episodes in this run.
+        try:
+            vm.clear_cloud_list_cache()
+        except Exception:
+            pass
         destination_error = video_store.target_error(cfg, live=True) if follow_check and cfg.get("follow") else ""
         if destination_error:
             log("跳过本轮新视频下载：" + destination_error)
