@@ -169,7 +169,9 @@ class MetaFuseTest(unittest.TestCase):
                                        config_path=str(cfg), fetch=self.fetch)
         fs._maybe_clean_image_cache(force=True)
         self.assertFalse(cache.exists())
+        self.assertFalse(cache.parent.exists())
 
+        cache.parent.mkdir(parents=True)
         cache.write_bytes(b"keep")
         os.utime(cache, (old, old))
         cfg.write_text(json.dumps({"image_cache_ttl_days": 0}), encoding="utf-8")
@@ -349,7 +351,7 @@ class MetaFuseTest(unittest.TestCase):
         self.fs.release("/" + REL, fh2)
         self.assertEqual(len(self.fetched), 1)
 
-        cache_file = self.cache / hashlib.sha256(IMAGE).hexdigest()[:2] / hashlib.sha256(IMAGE).hexdigest()
+        cache_file = self.cache / REL
         self.assertTrue(cache_file.is_file())
         self.assertEqual(cache_file.read_bytes(), IMAGE)
 
@@ -430,14 +432,35 @@ class MetaFuseTest(unittest.TestCase):
     def test_corrupt_cache_is_redownloaded(self):
         fh = self.fs.open("/" + REL, os.O_RDONLY)
         self.fs.release("/" + REL, fh)
-        digest = hashlib.sha256(IMAGE).hexdigest()
-        cache_file = self.cache / digest[:2] / digest
+        cache_file = self.cache / REL
         cache_file.write_bytes(b"x" * len(IMAGE))  # same size, wrong content
         fs2 = self.make_fs()
         fh2 = fs2.open("/" + REL, os.O_RDONLY)
         self.assertEqual(fs2.read("/" + REL, len(IMAGE), 0, fh2), IMAGE)
         fs2.release("/" + REL, fh2)
         self.assertEqual(len(self.fetched), 2)
+
+    def test_cache_paths_are_relative_without_dedup_and_reject_escape(self):
+        other_rel = "动漫/2024年-冬季番/作品 (2024)/fanart.webp"
+        write_sidecar(self.root, other_rel, IMAGE)
+        doc = json.loads((self.root / (REL + ".anifin-stat")).read_text(encoding="utf-8"))
+        self.assertEqual(self.fs._cache_key(REL, doc, MANIFEST), str(self.cache / REL))
+        self.assertEqual(self.fs._cache_key(other_rel, doc, MANIFEST), str(self.cache / other_rel))
+        for bad in ("../escape.webp", "/abs/escape.webp", "动漫/../../escape.webp"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(OSError) as ctx:
+                    self.fs._cache_key(bad, doc, MANIFEST)
+                self.assertEqual(ctx.exception.errno, errno.EINVAL)
+
+        fh1 = self.fs.open("/" + REL, os.O_RDONLY)
+        fh2 = self.fs.open("/" + other_rel, os.O_RDONLY)
+        self.fs.release("/" + REL, fh1)
+        self.fs.release("/" + other_rel, fh2)
+        self.assertEqual(len(self.fetched), 2)
+        self.assertEqual((self.cache / REL).read_bytes(), IMAGE)
+        self.assertEqual((self.cache / other_rel).read_bytes(), IMAGE)
+        self.assertFalse(any(p.name == hashlib.sha256(IMAGE).hexdigest()
+                             for p in self.cache.rglob("*")))
 
     def test_invalid_or_mismatched_sidecar_is_hidden(self):
         rel = "动漫/2024年-冬季番/作品 (2024)/bad.webp"

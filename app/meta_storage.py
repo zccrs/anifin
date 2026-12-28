@@ -125,17 +125,164 @@ def _find_layer(layer_id, cfg=None):
     return None
 
 
+def _official_view_path(root):
+    """Return the metadata view root inside the official storage directory."""
+    if not root:
+        return ""
+    path = os.path.abspath(os.path.expanduser(str(root)))
+    if os.path.basename(os.path.normpath(path)) == "current":
+        return path
+    current = os.path.join(path, "current")
+    if os.path.lexists(current):
+        return current
+    markers = ("repo.git", "versions", "state.json")
+    if os.path.isdir(path) and not any(
+            os.path.lexists(os.path.join(path, marker)) for marker in markers):
+        return path
+    return current
+
+
+def _is_whiteout_path(path):
+    if os.path.basename(path).startswith(".wh."):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) == 0 and os.minor(st.st_rdev) == 0
+
+
+def _is_whiteout_entry(ent):
+    if ent.name.startswith(".wh."):
+        return True
+    try:
+        st = ent.stat(follow_symlinks=False)
+    except OSError:
+        return False
+    return stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) == 0 and os.minor(st.st_rdev) == 0
+
+
+def _merged_target(root, rel):
+    root = os.path.abspath(os.path.expanduser(str(root)))
+    target = os.path.abspath(os.path.join(root, rel)) if rel else root
+    if target != root and not target.startswith(root + os.sep):
+        raise ValueError("路径越界")
+    return root, target
+
+
+def _path_hidden(roots, rel):
+    parts = rel.split("/") if rel else []
+    for index, part in enumerate(parts):
+        parent_rel = "/".join(parts[:index])
+        for root in roots:
+            base = os.path.abspath(os.path.expanduser(str(root)))
+            parent = os.path.join(base, *parent_rel.split("/")) if parent_rel else base
+            if os.path.lexists(os.path.join(parent, ".wh." + part)):
+                return True
+            target = os.path.join(parent, part)
+            if not os.path.lexists(target):
+                continue
+            if _is_whiteout_path(target):
+                return True
+            break
+    return False
+
+
+def _list_merged_children(roots, rel):
+    roots = [os.path.abspath(os.path.expanduser(str(r))) for r in roots if r]
+    for root in roots:
+        _merged_target(root, rel)
+    if _path_hidden(roots, rel):
+        return []
+    resolved = False
+    for root in roots:
+        _root, target = _merged_target(root, rel)
+        if not os.path.lexists(target):
+            continue
+        if not os.path.isdir(target):
+            return []
+        resolved = True
+        break
+    if not resolved:
+        return []
+    layers = []
+    hidden = set()
+    for root in roots:
+        _root, target = _merged_target(root, rel)
+        if not os.path.isdir(target):
+            continue
+        try:
+            with os.scandir(target) as iterator:
+                entries = list(iterator)
+        except OSError as exc:
+            raise RuntimeError(str(exc)[:120])
+        layers.append(entries)
+        for ent in entries:
+            if ent.name.startswith(".wh."):
+                hidden.add(ent.name[4:])
+            elif _is_whiteout_entry(ent):
+                hidden.add(ent.name)
+    real = {}
+    sidecars = {}
+    for entries in layers:
+        for ent in entries:
+            name = ent.name
+            if name in (".", "..") or _is_whiteout_entry(ent):
+                continue
+            if name in hidden:
+                continue
+            if MS.is_stat_name(name):
+                vname = MS.virtual_name(name)
+                if not vname or vname in sidecars:
+                    continue
+                sidecars[vname] = ent
+                continue
+            if name in real:
+                continue
+            real[name] = ent
+    items = []
+    for name, ent in real.items():
+        relpath = (rel + "/" + name).strip("/") if rel else name
+        try:
+            is_dir = ent.is_dir(follow_symlinks=True)
+        except OSError:
+            is_dir = False
+        if is_dir:
+            items.append({"id": relpath, "name": name, "dir": True})
+        else:
+            try:
+                size = ent.stat(follow_symlinks=True).st_size
+            except OSError:
+                size = 0
+            items.append({"id": relpath, "name": name, "dir": False, "size": size})
+    for vname, ent in sidecars.items():
+        if vname in real or vname in hidden:
+            continue
+        vrel = (rel + "/" + vname).strip("/") if rel else vname
+        doc = MS.parse_stat_file(ent.path)
+        if not doc or doc.get("path") != vrel:
+            continue
+        items.append({"id": vrel, "name": vname, "dir": False,
+                      "size": int(doc.get("size") or 0)})
+    items.sort(key=lambda x: (not x.get("dir"), str(x.get("name") or "").lower()))
+    return items
+
+
 def list_children(layer_id, rel="", cfg=None):
     spec = _find_layer(layer_id, cfg)
     if not spec:
         raise ValueError("元数据层不存在")
+    rel = str(rel or "").replace("\\", "/").strip("/")
+    if layer_id == "git":
+        roots = [_official_view_path(spec.get("path"))]
+        roots.extend(spec.get("extra_paths") or [])
+        return _list_merged_children(roots, rel)
     root = os.path.abspath(os.path.expanduser(spec["path"]))
     # 用户库视图可能只有 upper 中有真实文件；浏览仍以可见视图为准。
     if not os.path.isdir(root):
         upper = (spec.get("extra_paths") or [])
         if upper and os.path.isdir(upper[0]):
             root = os.path.abspath(upper[0])
-    rel = str(rel or "").replace("\\", "/").strip("/")
     target = os.path.abspath(os.path.join(root, rel)) if rel else root
     if target != root and not target.startswith(root + os.sep):
         raise ValueError("路径越界")

@@ -925,21 +925,11 @@ class ImageFilesystem:
         return tuple(roots)
 
     def _cache_key(self, rel, doc, manifest, state=None, catalog_roots=None):
-        sha = str(doc.get("sha256") or "").strip().lower()
-        if MS.is_sha256(sha):
-            return os.path.join(self.cache_dir, sha[:2], sha)
-        if catalog_roots is None:
-            catalog_roots = self._catalog_roots()
-        lookup = doc.get("path") or rel
-        entry = (MM.resolve_media_entry(lookup, manifest, state,
-                                         catalog_roots=catalog_roots)
-                 if state is not None
-                 else MM.entry_for_path(lookup, manifest,
-                                        catalog_roots=catalog_roots)[1])
-        repo = str((entry or {}).get("media_repo") or "unknown")
-        commit = str((entry or {}).get("media_commit") or "unknown")
-        digest = hashlib.sha256(f"{repo}@{commit}/{rel}".encode("utf-8", "surrogateescape")).hexdigest()
-        return os.path.join(self.cache_dir, digest[:2], digest)
+        try:
+            normalized = MS.normalize_rel(rel)
+        except ValueError as exc:
+            raise FuseOSError(errno.EINVAL) from exc
+        return os.path.join(self.cache_dir, *normalized.split("/"))
 
     def _load_state(self):
         if self.state_path:
@@ -1105,6 +1095,14 @@ class ImageFilesystem:
                             os.unlink(path)
                     except OSError:
                         continue
+            for directory, dirs, _files in os.walk(root, topdown=False, followlinks=False):
+                if directory == root:
+                    continue
+                try:
+                    if not os.path.islink(directory):
+                        os.rmdir(directory)
+                except OSError:
+                    continue
         finally:
             self._cache_sweep_lock.release()
 

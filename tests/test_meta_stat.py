@@ -116,6 +116,63 @@ class MetaStatTest(unittest.TestCase):
             self.assertEqual(by_name["poster.webp"]["size"], 5)
             self.assertIn("tvshow.nfo", by_name)
 
+    def test_git_storage_browser_merges_official_current_over_builtin(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            official = root / "official"
+            current = official / "current"
+            builtin = root / "builtin"
+            (official / "repo.git").mkdir(parents=True)
+            (official / "versions").mkdir()
+            (official / "state.json").write_text("{}", encoding="utf-8")
+            work = "动漫/2024年-冬季番/作品 (2024)"
+            (current / work).mkdir(parents=True)
+            (current / work / "tvshow.nfo").write_text("official", encoding="utf-8")
+            (current / work / "poster.webp.anifin-stat").write_text(
+                json.dumps(stat_doc(work + "/poster.webp", b"12345"), ensure_ascii=False),
+                encoding="utf-8")
+            (current / "动漫/2024年-冬季番/.wh.删除作品").write_text("", encoding="utf-8")
+            (builtin / work).mkdir(parents=True)
+            (builtin / work / "tvshow.nfo").write_text("builtin", encoding="utf-8")
+            (builtin / work / "fanart.jpg.anifin-stat").write_text(
+                json.dumps(stat_doc(work + "/fanart.jpg", b"fan"), ensure_ascii=False),
+                encoding="utf-8")
+            (builtin / "动漫/2024年-冬季番/删除作品").mkdir(parents=True)
+            (builtin / "电视剧/2024年-冬季番/剧 (2024)").mkdir(parents=True)
+            with patch.object(meta_storage.ML, "BUILTIN_ROOT", str(builtin)), \
+                 patch.object(meta_storage, "_official_root_path", return_value=str(official)):
+                root_items = meta_storage.list_children("git")
+                season_items = meta_storage.list_children("git", "动漫/2024年-冬季番")
+                work_items = meta_storage.list_children("git", work)
+        root_names = {x["name"] for x in root_items}
+        self.assertEqual(root_names, {"动漫", "电视剧"})
+        self.assertNotIn("repo.git", root_names)
+        self.assertNotIn("current", root_names)
+        self.assertNotIn("state.json", root_names)
+        season_names = {x["name"] for x in season_items}
+        self.assertEqual(season_names, {"作品 (2024)"})
+        by_name = {x["name"]: x for x in work_items}
+        self.assertNotIn("poster.webp.anifin-stat", by_name)
+        self.assertEqual(by_name["tvshow.nfo"]["size"], len("official"))
+        self.assertEqual(by_name["poster.webp"]["size"], 5)
+        self.assertEqual(by_name["fanart.jpg"]["size"], 3)
+
+    def test_image_cache_browser_shows_metadata_relative_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cache = root / "cache"
+            work = "动漫/2024年-冬季番/作品 (2024)"
+            cached = cache / work / "poster.webp"
+            cached.parent.mkdir(parents=True)
+            cached.write_bytes(b"12345")
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}):
+                top = meta_storage.list_children("image_cache")
+                items = meta_storage.list_children("image_cache", work)
+        self.assertEqual([x["name"] for x in top], ["动漫"])
+        by_name = {x["name"]: x for x in items}
+        self.assertEqual(by_name["poster.webp"]["dir"], False)
+        self.assertEqual(by_name["poster.webp"]["size"], 5)
+
     def test_metadata_storage_layers_include_image_cache_middle(self):
         with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": "/tmp/anifin-cache-test"}):
             with patch.object(meta_storage, "_official_root_path", return_value="/tmp/anifin-git-test"):
