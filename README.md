@@ -155,11 +155,11 @@ lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 - `<owner>/anifin-media-YYYY`：该年份图片文件
 - `<owner>/anifin-meta-common` / `<owner>/anifin-media-common`：跨年份公共图片与 `.anifin-stat`
 
-运行时环境变量：`ANIFIN_GITHUB_OWNER`（GitHub owner，Actions 自动注入 `${{ github.repository_owner }}`）、`ANIFIN_GITHUB_REPO`（代码仓库 slug，默认 `<owner>/anifin`）、`ANIFIN_META_REPO`（元数据仓库 slug 或仓库名，默认 `<owner>/anifin-meta`）；也可在 `manifest.json` 顶层写 `owner`。三者都未配置时使用中性的 `anifin` 兜底，构建 LPK 的镜像默认值在无 owner 环境时退回原兼容默认镜像。
+运行时环境变量：`ANIFIN_GITHUB_OWNER`（GitHub owner，Actions 自动注入 `${{ github.repository_owner }}`）、`ANIFIN_GITHUB_REPO`（代码仓库 slug，默认 `<owner>/anifin`）、`ANIFIN_META_REPO`（元数据仓库 slug 或仓库名，默认 `<owner>/anifin-meta`）；也可在 `manifest.json` 顶层写 `owner`。三者都未配置时使用中性的 `anifin` 兜底；构建 LPK 的默认元数据镜像为 `ghcr.io/<owner>/anifin-meta:latest`，无 owner 时退回 `ghcr.io/zccrs/anifin-meta:latest`。
 
 `.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过当前仓库和 manifest 动态拼 raw URL，FUSE 按需映射成虚拟图片文件。官方 Git 增量同步按 `manifest.json` 只拉取 `meta_commit` 变化的年度仓库（`anifin-meta-YYYY`/`anifin-meta-common`），跳过图片二进制，只同步文本与 `.anifin-stat`；同步后的年度 `meta_commit`/`media_commit` 写入 `official_root/state.json`，FUSE 始终按本地实际同步的 `meta_commit` 查找配套 `media_commit`。旧 `legacy-full` 分支仍走整树同步。元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
 
-本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖；默认 `lpk-code` 目标只包含应用代码。2.0.0 的 LPK 默认镜像仍指向兼容旧布局的 `ghcr.io/zccrs/anifin:meta-20261225`（`build_lpk.py` 默认值，可用 `ANIFIN_META_IMAGE` 覆盖为提供 meta-layout-fuse 只读基座的 `ghcr.io/zccrs/anifin-meta:latest`）；运行时把官方年度 Git 增量叠加到只读视图，用户修改写入 upper，图片按需下载至独立缓存 `/data/.anifin-image-cache`。没有 `/dev/fuse` 或 FUSE 不可用时按运行环境降级处理。
+本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖；默认 `lpk-code` 目标只包含应用代码。2.0.0 的 LPK 默认镜像已切换为 `ghcr.io/zccrs/anifin-meta:latest`（`build_lpk.py` 默认值，可用 `ANIFIN_META_IMAGE` 覆盖）；运行时把官方年度 Git 增量叠加到只读视图，用户修改写入 upper，图片按需下载至独立缓存 `/data/.anifin-image-cache`。没有 `/dev/fuse` 或 FUSE 不可用时按运行环境降级处理。
 
 ```bash
 # 元数据镜像（在 anifin-meta 仓库执行）
@@ -192,7 +192,7 @@ docker compose up -d --build
 - 默认使用同 compose 的 jellyfin（共享 `./data` 挂载到 `/media/anif`，Anifin 自动初始化并接管）；已有外部 jellyfin 时可删掉 `jellyfin` 服务，把 `ANIFIN_JELLYFIN_HINT` 指向外部地址，并把 `./data` 挂载到外部 jellyfin 的 `/media/anif`。
 - 不使用 Jellyfin 也可以只用 `anifin` 服务（移除 `CHASEANIME_JELLYFIN_HINT` 和 `depends_on`），前端、搜索、下载和视频流代理仍可用。
 - 独立 Compose 模式沿用 `/data/builtin_meta` 兼容布局；本地自动元数据刷新已停用。Git 增量同步仍可用，但独立模式的元数据视图部署方式与 LPK 两层 FUSE 挂载不同。
-- 仓库 owner 通过 `ANIFIN_GITHUB_OWNER` 配置（可配 `ANIFIN_GITHUB_REPO`、`ANIFIN_META_REPO`、`ANIFIN_META_IMAGE`）；compose 未设置时保留原兼容镜像默认值。
+- 仓库 owner 通过 `ANIFIN_GITHUB_OWNER` 配置（可配 `ANIFIN_GITHUB_REPO`、`ANIFIN_META_REPO`、`ANIFIN_META_IMAGE`）；compose 未设置时使用默认镜像 `ghcr.io/zccrs/anifin-meta:latest`。
 - 内置元数据里的 `.strm` 都是**占位地址**，播放时由代理层按 `/v/...` 路径识别，并用**访问方请求的 Host** 动态签发当前地址（支持多域名），不在启动时扫描或迁移元数据。客户端播放请走 Anifin 的 `/jellyfin` 入口，不要直接连 Jellyfin 的 8096 端口。
 - 「高级选项」里可配置 **用户元数据 Host**（`user_meta_host`，默认留空自动以懒猫内网环境为主，独立部署回退到 `public_base`）；保存修改后会自动重写用户元数据里已下载视频的 `.strm`（占位地址不处理），不写死任何个人或平台域名。
 

@@ -15,8 +15,8 @@ services:
       context: .
       target: final
       args:
-        # 未显式配置时保留旧默认镜像；设置 ANIFIN_GITHUB_OWNER 可切换镜像 owner。
-        META_IMAGE: "${ANIFIN_META_IMAGE:-ghcr.io/zccrs/anifin:meta-20261225}"
+        # 未显式配置时使用默认元数据镜像；设置 ANIFIN_GITHUB_OWNER 可切换镜像 owner。
+        META_IMAGE: "${ANIFIN_META_IMAGE:-ghcr.io/zccrs/anifin-meta:latest}"
         GITHUB_REPOSITORY_OWNER: "${ANIFIN_GITHUB_OWNER:-zccrs}"
         GITHUB_REPOSITORY: "${ANIFIN_GITHUB_REPO:-zccrs/anifin}"
         GITHUB_META_REPO: "${ANIFIN_META_REPO:-anifin-meta}"

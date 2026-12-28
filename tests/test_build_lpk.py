@@ -46,7 +46,7 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
             "ANIFIN_META_REPO": "acme/anifin-meta",
         })
         self.assertEqual(mod.GITHUB_OWNER, "acme")
-        self.assertEqual(mod.META_IMAGE, "ghcr.io/acme/anifin:meta-20261225")
+        self.assertEqual(mod.META_IMAGE, "ghcr.io/acme/anifin-meta:latest")
         self.assertEqual(
             mod.REMOTE_IMAGE,
             "registry.lazycat.cloud/acme/acme/anifin:c61f4b3ea063ee33")
@@ -59,7 +59,7 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
         self.assertIn("ANIFIN_GITHUB_OWNER=acme", text)
         self.assertIn("ANIFIN_GITHUB_REPO=acme/AnifinFork", text)
         self.assertIn("ANIFIN_META_REPO=acme/anifin-meta", text)
-        self.assertIn("image: ghcr.io/acme/anifin:meta-20261225", text)
+        self.assertIn("image: ghcr.io/acme/anifin-meta:latest", text)
 
     def test_explicit_image_env_wins(self):
         mod = self.load_with_env({
@@ -73,7 +73,7 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
     def test_no_owner_env_falls_back_to_original_default(self):
         mod = self.load_with_env({})
         self.assertEqual(mod.GITHUB_OWNER, "")
-        self.assertEqual(mod.META_IMAGE, "ghcr.io/zccrs/anifin:meta-20261225")
+        self.assertEqual(mod.META_IMAGE, "ghcr.io/zccrs/anifin-meta:latest")
         self.assertEqual(
             mod.REMOTE_IMAGE,
             "registry.lazycat.cloud/zccrs/zccrs/anifin:c61f4b3ea063ee33")
@@ -85,7 +85,7 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
             "GITHUB_REPOSITORY": "ghowner/anifin",
         })
         self.assertEqual(mod.GITHUB_OWNER, "ghowner")
-        self.assertEqual(mod.META_IMAGE, "ghcr.io/ghowner/anifin:meta-20261225")
+        self.assertEqual(mod.META_IMAGE, "ghcr.io/ghowner/anifin-meta:latest")
         self.assertEqual(mod.RUNTIME_CODE_REPO, "ghowner/anifin")
         self.assertEqual(mod.RUNTIME_META_REPO, "ghowner/anifin-meta")
 

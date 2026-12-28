@@ -30,7 +30,7 @@ CONTENT_DIR = WORKSPACE / "content"
 # 默认：LPK 内嵌代码镜像（不含元数据，很小）；元数据由远程 meta 服务镜像提供。
 # 可选：--remote / ANIFIN_IMAGE 使用远程代码镜像（调试用）。
 LEGACY_REMOTE_IMAGE = "registry.lazycat.cloud/zccrs/zccrs/anifin:c61f4b3ea063ee33"
-LEGACY_META_IMAGE = "ghcr.io/zccrs/anifin:meta-20261225"
+LEGACY_META_IMAGE = "ghcr.io/zccrs/anifin-meta:latest"
 
 
 def _owner_from_spec(value):
@@ -78,7 +78,7 @@ REMOTE_IMAGE = os.environ.get("ANIFIN_IMAGE", "").strip() or (
     f"registry.lazycat.cloud/{GITHUB_OWNER}/{GITHUB_OWNER}/anifin:c61f4b3ea063ee33"
     if GITHUB_OWNER else LEGACY_REMOTE_IMAGE)
 META_IMAGE = os.environ.get("ANIFIN_META_IMAGE", "").strip() or (
-    f"ghcr.io/{GITHUB_OWNER}/anifin:meta-20261225"
+    f"ghcr.io/{GITHUB_OWNER}/anifin-meta:latest"
     if GITHUB_OWNER else LEGACY_META_IMAGE)
 RUNTIME_OWNER = GITHUB_OWNER or _owner_from_image(META_IMAGE) or _owner_from_image(REMOTE_IMAGE) or "anifin"
 RUNTIME_CODE_REPO = os.environ.get("ANIFIN_GITHUB_REPO", "").strip()
