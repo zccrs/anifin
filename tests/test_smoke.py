@@ -210,8 +210,10 @@ def main():
          if "-thumb." in n and n.endswith(".anifin-stat")), "")
     check(bool(thumb_sidecar), "内置元数据包含分集剧照 sidecar")
     # 独立容器无 FUSE 虚拟图片层；用临时图片验证 /api/img 的静态图片读取链路。
-    fixture = os.path.join(DATA, "builtin_meta", "smoke-fixture.webp")
+    fixture_dir = os.path.join(DATA, "meta")
+    fixture = os.path.join(fixture_dir, "smoke-fixture.webp")
     try:
+        os.makedirs(fixture_dir, exist_ok=True)
         with open(fixture, "wb") as fh:
             fh.write(b"RIFF\x00\x00\x00\x00WEBP")
         code, hdr, raw = raw_http("/api/img?path=" + urllib.parse.quote("smoke-fixture.webp"))
