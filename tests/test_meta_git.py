@@ -153,6 +153,35 @@ class MetaGitTests(unittest.TestCase):
             meta_git._prefetch_blobs(base, shas, lambda *_: None, target=target)
             self.assertEqual(meta_git._missing_blobs(base, shas), [])
 
+    def test_small_delta_prefetch_uses_single_batch_fetch(self):
+        with tempfile.TemporaryDirectory() as td:
+            remote = self._remote(td)
+            base = Path(td) / "base.git"
+            subprocess.run(["git", "clone", "--filter=blob:none", "--bare", "--depth=1",
+                            f"file://{remote}", str(base)],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            rows = subprocess.check_output(["git", "--git-dir", str(base), "ls-tree",
+                                            "-r", "HEAD"]).decode().splitlines()
+            shas = [row.split()[2] for row in rows if row.split()[1] == "blob"]
+            self.assertGreaterEqual(len(shas), 3)
+            counter = Path(td) / "upload-pack.calls"
+            wrapper = Path(td) / "upload-pack.sh"
+            wrapper.write_text(
+                "#!/bin/sh\n"
+                f"echo call >> '{counter}'\n"
+                f"if [ \"$(wc -l < '{counter}')\" -gt 1 ]; then\n"
+                "  echo 'simulated transient remote failure' >&2\n"
+                "  exit 128\n"
+                "fi\n"
+                "exec git-upload-pack \"$@\"\n",
+                encoding="utf-8")
+            wrapper.chmod(0o755)
+            git(base, "config", "remote.origin.uploadpack", str(wrapper))
+            meta_git._prefetch_blobs(base, shas, lambda *_: None, target=None)
+            self.assertEqual(meta_git._missing_blobs(base, shas), [])
+            self.assertEqual(
+                len(counter.read_text(encoding="utf-8").splitlines()), 1)
+
     def _remote(self, root):
         remote = Path(root) / "remote"
         remote.mkdir()

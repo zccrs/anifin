@@ -152,15 +152,25 @@ def _prefetch_blobs(root_repo, shas, log, target=None):
             raise GitError("大量大文件仍缺失，请升级内建元数据镜像")
     if missing:
         log(f"按需获取缺失的元数据文件 {len(missing)} 个")
-    # A blob ID is not a portable GitHub fetch refspec. Let the promisor
-    # remote resolve it, then explicitly check for missing objects.
+    # ``git cat-file --batch`` triggers one promisor fetch per missing blob,
+    # which turns a few hundred changed files into hundreds of serial HTTP
+    # requests (slow and easy to break on a single transient network error).
+    # Ask the promisor remote for a whole chunk of blob IDs in one request.
     for i in range(0, len(missing), 100):
         chunk = missing[i:i + 100]
-        proc = subprocess.run(["git", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-                               "--git-dir", str(root_repo), "cat-file", "--batch"],
-                              input=("\n".join(chunk) + "\n").encode("ascii"),
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1800)
-        if proc.returncode:
+        payload = ("\n".join(chunk) + "\n").encode("ascii")
+        proc = None
+        for attempt in range(3):
+            proc = _git(root_repo, [
+                "-c", "fetch.negotiationAlgorithm=noop",
+                "fetch", "origin", "--no-tags", "--no-write-fetch-head",
+                "--recurse-submodules=no", "--filter=blob:none", "--stdin",
+            ], input_bytes=payload, check=False, timeout=1800)
+            if proc.returncode == 0:
+                break
+            if attempt < 2:
+                time.sleep(1 + attempt)
+        if proc is not None and proc.returncode:
             raise GitError("按需拉取元数据失败")
     if _missing_blobs(root_repo, missing):
         raise GitError("部分元数据文件获取失败")
