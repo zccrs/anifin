@@ -211,8 +211,7 @@ class EventCheckerTest(unittest.TestCase):
         self.assertEqual(scheduler.get_task("follow:w2")["every"], 1800.0)
         self.assertEqual(scheduler.get_task("meta_marker_watch")["every"],
                          float(event_checker.timing.META_MARKER_WATCH_SECONDS))
-        self.assertEqual(scheduler.get_task("follow_pending_fallback")["every"],
-                         float(event_checker.timing.PENDING_FALLBACK_SECONDS))
+        self.assertEqual(scheduler.get_task("follow_pending_fallback")["every"], 60.0)
 
         # removing follows cancels managed follow tasks but keeps fallbacks
         with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}):
@@ -258,6 +257,19 @@ class EventCheckerTest(unittest.TestCase):
                                   "timezone": "Asia/Shanghai"}},
                 {"ok": True})
         save.assert_called_once_with({"engine": {"last_daily": "2026-12-20"}})
+
+    def test_pending_retry_setting_controls_pending_fallback(self):
+        cfg = {"engine": {"enabled": False}, "follow": []}
+        with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}):
+            C.patch({"timing": {"pending_retry_seconds": 25}})
+            event_checker.sync_schedules(cfg)
+            self.assertEqual(scheduler.get_task("follow_pending_fallback")["every"], 25.0)
+            C.patch({"timing": {"pending_retry_seconds": 5}})
+            event_checker.sync_schedules(cfg)
+            self.assertEqual(scheduler.get_task("follow_pending_fallback")["every"], 10.0)
+            C.patch({"timing": {"pending_retry_seconds": 120}})
+            event_checker.sync_schedules(cfg)
+            self.assertEqual(scheduler.get_task("follow_pending_fallback")["every"], 60.0)
 
     def test_meta_git_sync_task_uses_configured_interval(self):
         cfg = {"engine": {"enabled": False}, "follow": [],

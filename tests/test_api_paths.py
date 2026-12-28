@@ -86,9 +86,11 @@ class ApiPathsTest(unittest.TestCase):
         cfg = self.call("/api/state")["config"]
         self.assertEqual(cfg["stream_mode"], "proxy")
         self.assertEqual(cfg["timing"]["network_seconds"], 33)
-        for removed in ("scheduler_poll_seconds", "pending_retry_seconds",
-                        "segment_delay_seconds", "placeholder_wait_seconds"):
-            self.assertNotIn(removed, cfg["timing"])
+        self.assertNotIn("scheduler_poll_seconds", cfg["timing"])
+        for key, expected in (("pending_retry_seconds", 10),
+                              ("segment_delay_seconds", 1),
+                              ("placeholder_wait_seconds", 2)):
+            self.assertEqual(cfg["timing"][key], expected)
         for key, expected in (("interval_minutes", 60), ("schedule_mode", "daily"),
                               ("daily_time", "22:45"), ("timezone", "Asia/Shanghai"),
                               ("last_daily", "2026-12-20")):
@@ -187,7 +189,10 @@ class ApiPathsTest(unittest.TestCase):
         self.assertFalse(self.call("/api/video-target", {"mode": "local"})["ok"])
 
     def test_timing_settings_validation(self):
-        r=self.call("/api/config", {"timing":{"network_seconds":45},
+        r=self.call("/api/config", {"timing":{"network_seconds":45,
+                                              "pending_retry_seconds":240,
+                                              "segment_delay_seconds":15,
+                                              "placeholder_wait_seconds":20},
                      "engine":{"enabled": True, "interval_minutes": 30,
                                "schedule_mode": "daily", "daily_time": "22:45",
                                "timezone": "Asia/Shanghai",
@@ -195,6 +200,9 @@ class ApiPathsTest(unittest.TestCase):
         self.assertTrue(r["ok"])
         cfg = self.call("/api/state")["config"]
         self.assertEqual(cfg["timing"]["network_seconds"], 45)
+        self.assertEqual(cfg["timing"]["pending_retry_seconds"], 240)
+        self.assertEqual(cfg["timing"]["segment_delay_seconds"], 15)
+        self.assertEqual(cfg["timing"]["placeholder_wait_seconds"], 20)
         self.assertEqual(cfg["engine"], {"enabled": True, "interval_minutes": 30,
                                          "schedule_mode": "daily", "daily_time": "22:45",
                                          "timezone": "Asia/Shanghai",
@@ -202,6 +210,10 @@ class ApiPathsTest(unittest.TestCase):
                                          "last_daily": ""})
         self.assertFalse(self.call("/api/config", {"timing":{"network_seconds":0}})["ok"])
         self.assertFalse(self.call("/api/config", {"timing":{"scheduler_poll_seconds":10}})["ok"])
+        for key, bad in (("pending_retry_seconds", 4),
+                         ("segment_delay_seconds", -1),
+                         ("placeholder_wait_seconds", 121)):
+            self.assertFalse(self.call("/api/config", {"timing": {key: bad}})["ok"])
         self.assertFalse(self.call("/api/config", {"engine":{"follow_history_threshold": 0}})["ok"])
         for invalid in ({"daily_time": "25:00"}, {"timezone": "Invalid/Zone"},
                         {"interval_minutes": 0}, {"schedule_mode": "bad"}):

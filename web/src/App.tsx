@@ -3163,6 +3163,9 @@ const TIMING_FIELDS = [
   ['qr_poll_seconds', '115 扫码长轮询', 55, 35, 180],
   ['startup_seconds', '启动服务等待', 600, 10, 7200],
   ['transfer_seconds', '网盘取回总时限', 3600, 30, 86400],
+  ['pending_retry_seconds', '收藏转移重试间隔', 300, 5, 86400],
+  ['segment_delay_seconds', '下载后片头片尾扫描延迟', 12, 0, 600],
+  ['placeholder_wait_seconds', '点播等待网盘完成', 10, 0, 120],
 ] as const
 
 const TIMING_HELP: Record<string, string> = {
@@ -3175,8 +3178,12 @@ const TIMING_HELP: Record<string, string> = {
   qr_poll_seconds: '等待 115 扫码状态的长请求上限，包含服务端等待时间。',
   startup_seconds: '等待内置媒体服务启动的最长时间。',
   transfer_seconds: '从网盘取回视频的总时限。',
+  pending_retry_seconds: '收藏转移失败后，两次重试之间至少等待多久。',
+  segment_delay_seconds: '下载完成并刷新媒体库后，等待多久再扫描片头片尾。',
+  placeholder_wait_seconds: '未下载点播先触发网盘下载并等待多久；期间下载完成就直接播放视频，超时才返回提示视频流。',
 }
 const TIMING_GROUPS = [
+  { title: '后台检查与延迟', keys: ['pending_retry_seconds', 'segment_delay_seconds', 'placeholder_wait_seconds'] },
   { title: '请求等待上限', keys: ['network_seconds', 'search_seconds', 'cloud_seconds', 'stream_seconds', 'direct_seconds', 'notify_seconds', 'qr_poll_seconds'] },
   { title: '启动与传输时限', keys: ['startup_seconds', 'transfer_seconds'] },
 ]

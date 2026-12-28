@@ -713,7 +713,7 @@ def _jf_after_download(jf):
 
         def _seg():
             # 等 JF 把新的 strm 扫进库后再触发分段探测
-            time.sleep(timing.SEGMENT_SCAN_DELAY_SECONDS)
+            time.sleep(timing.seconds("segment_delay_seconds"))
             try:
                 r = jelly.trigger_media_segments_scan(url, key, log=log)
                 if not r.get("ok"):

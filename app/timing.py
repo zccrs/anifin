@@ -1,10 +1,10 @@
-"""超时设置、追番调度策略与内部固定时间常量。"""
+"""超时、后台行为参数、追番调度与调度器内部常量。"""
 import datetime
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-# 默认值、最小值、最大值。高级设置只暴露真正的请求/传输超时；调度器内部
-# 节拍、后台重试、下载后扫描延迟、点播等待由模块内部常量/任务创建方决定。
+# 默认值、最小值、最大值。高级设置中的用户可调参数；调度器内部轮询节拍
+#（如 scheduler_poll_seconds）不在此列，由模块内部常量决定。
 LIMITS = {
     "network_seconds": (10, 1, 600),
     "search_seconds": (25, 1, 600),
@@ -15,23 +15,19 @@ LIMITS = {
     "qr_poll_seconds": (55, 35, 180),
     "startup_seconds": (600, 10, 7200),
     "transfer_seconds": (3600, 30, 86400),
+    "pending_retry_seconds": (300, 5, 86400),
+    "segment_delay_seconds": (12, 0, 600),
+    "placeholder_wait_seconds": (10, 0, 120),
 }
 DEFAULTS = {key: values[0] for key, values in LIMITS.items()}
 
-# 内部固定调度/延迟常量：由任务创建方决定，不是设置项。
+# 调度器内部固定常量：不暴露为用户设置。
 META_MARKER_WATCH_SECONDS = 60
-PENDING_RETRY_SECONDS = 300
-PENDING_FALLBACK_SECONDS = 60
-SEGMENT_SCAN_DELAY_SECONDS = 12
-PLACEHOLDER_WAIT_SECONDS = 10
 DEFAULT_FOLLOW_INTERVAL_MINUTES = 120
 
-# 已从高级设置移除的旧时间字段：仅用于旧代码/旧配置兼容读取，不写入新配置。
+# 已从高级设置移除的纯调度器内部节拍：仅用于旧代码/旧配置兼容读取。
 INTERNAL_DEFAULTS = {
     "scheduler_poll_seconds": META_MARKER_WATCH_SECONDS,
-    "pending_retry_seconds": PENDING_RETRY_SECONDS,
-    "segment_delay_seconds": SEGMENT_SCAN_DELAY_SECONDS,
-    "placeholder_wait_seconds": PLACEHOLDER_WAIT_SECONDS,
 }
 
 

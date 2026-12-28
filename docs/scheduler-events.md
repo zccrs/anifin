@@ -59,7 +59,7 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 | `meta_git_sync` | interval | 官方 Git 元数据同步：按 `meta_sync.interval_minutes` 触发，更新后发布 `meta.updated` |
 | `meta_marker_watch` | interval (60s 内部常量) | 必要兜底：检查外部进程写入的 `meta_changed.marker` mtime，发现变化发布 `meta.updated` |
 | `download_fallback` | interval (10s) | 必要兜底：仅当配置里仍有活动下载任务时触发事件检查，处理离线/本地下载进度 |
-| `follow_pending_fallback` | interval (60s 内部常量) | 必要兜底：`jf_follow_pending` 中等待 Jellyfin 索引的收藏转移重试 |
+| `follow_pending_fallback` | interval | 必要兜底：按 `timing.pending_retry_seconds`（限制在 10–60 秒）检查 `jf_follow_pending` 中的收藏转移重试 |
 | `played_guard_cleanup` | interval (20s) | 清理占位视频遗留的 Jellyfin 播放状态 |
 
 调度器只负责上述「触发」；是否真正搜索、提交任务、刷新媒体库由回调调用的 `event_checker` / `engine` 决定。
@@ -103,9 +103,9 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 
 ## 配置边界与旧配置兼容
 
-- 高级设置保留网络/搜索/网盘/视频流/通知/扫码/启动/取回等超时时长，以及追番调度模式、默认追番检查间隔、每日执行时间和时区；`scheduler_poll_seconds`、`pending_retry_seconds`、`segment_delay_seconds`、`placeholder_wait_seconds` 已删除，分别由 `timing.py` 内部固定常量与任务创建方决定，旧配置读取时由 `config._sanitize` 过滤。
+- 高级设置保留网络/搜索/网盘/视频流/通知/扫码/启动/取回等超时时长，以及后台行为参数 `pending_retry_seconds`、`segment_delay_seconds`、`placeholder_wait_seconds` 和追番调度模式、默认追番检查间隔、每日执行时间和时区；只有纯调度器内部轮询节拍 `scheduler_poll_seconds` 已删除，由 `timing.py` 内部固定常量 `META_MARKER_WATCH_SECONDS` 决定，旧配置读取时由 `config._sanitize` 过滤。
 - 追番调度配置在 `config.DEFAULTS["engine"]` 与 `/api/config` 校验中保留，旧配置里的同名调度字段继续生效。
-- 回归测试位于 `tests/test_scheduler_events.py`，覆盖计划任务触发/异常隔离/取消、每日补执行、事件立即触发、事件合并、引擎串行、计划任务同步与兜底任务注册、内部时间配置移除兼容。
+- 回归测试位于 `tests/test_scheduler_events.py`，覆盖计划任务触发/异常隔离/取消、每日补执行、事件立即触发、事件合并、引擎串行、计划任务同步与兜底任务注册、内部轮询节拍移除兼容。
 
 ## 启动与兼容
 

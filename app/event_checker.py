@@ -592,7 +592,7 @@ def sync_schedules(cfg=None):
     }
     desired["follow_pending_fallback"] = {
         "callback": _follow_pending_fallback,
-        "every": float(timing.PENDING_FALLBACK_SECONDS),
+        "every": max(10.0, min(60.0, float(timing.seconds("pending_retry_seconds")))),
         "meta": {"kind": "fallback", "source": "jf_follow_pending"},
     }
     desired["played_guard_cleanup"] = {

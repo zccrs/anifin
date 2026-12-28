@@ -14,17 +14,24 @@ import library
 class TimingTest(unittest.TestCase):
     def test_limits_and_persistence(self):
         with tempfile.TemporaryDirectory() as d, patch.object(config,"CFG_PATH",d+"/config.json"):
-            timing.validate({"network_seconds":12})
-            config.patch({"timing":{"network_seconds":12}})
-            self.assertEqual(timing.seconds("network_seconds"),12)
+            restored = {"pending_retry_seconds": 123, "segment_delay_seconds": 15,
+                        "placeholder_wait_seconds": 20}
+            timing.validate(dict({"network_seconds": 12}, **restored))
+            config.patch({"timing": dict({"network_seconds": 12}, **restored)})
+            self.assertEqual(timing.seconds("network_seconds"), 12)
+            for key, value in restored.items():
+                self.assertEqual(timing.seconds(key), value)
             for value in (0,601,True,"12"):
                 with self.assertRaises(ValueError):timing.validate({"network_seconds":value})
-            with self.assertRaises(ValueError):timing.validate({"unknown":1})
-            # 已移除的调度内部时间项不再接受配置。
-            for removed in ("scheduler_poll_seconds", "pending_retry_seconds",
-                            "segment_delay_seconds", "placeholder_wait_seconds"):
+            for key, value in (("pending_retry_seconds", 4),
+                               ("segment_delay_seconds", -1),
+                               ("placeholder_wait_seconds", 121)):
                 with self.assertRaises(ValueError):
-                    timing.validate({removed:10})
+                    timing.validate({key: value})
+            with self.assertRaises(ValueError):timing.validate({"unknown":1})
+            # 只有纯调度器内部轮询节拍移除，不再接受为设置。
+            with self.assertRaises(ValueError):
+                timing.validate({"scheduler_poll_seconds": 10})
 
     def test_daily_timezone_and_engine_validation(self):
         eng={"enabled": True, "interval_minutes": 60,
@@ -39,16 +46,15 @@ class TimingTest(unittest.TestCase):
                         {"interval_minutes":0},{"schedule_mode":"bad"},
                         {"enabled":"yes"},{"follow_history_threshold":0}):
             with self.assertRaises(ValueError):timing.validate_engine(invalid)
-        # 已删除的调度内部时间项不再接受为设置，但保留内部常量兼容读取。
+        # 只有纯调度器内部轮询节拍移除，但保留内部常量兼容读取；
+        # 后台重试、扫描延迟、点播等待仍为用户可调行为参数。
         self.assertNotIn("scheduler_poll_seconds", timing.LIMITS)
-        self.assertNotIn("pending_retry_seconds", timing.LIMITS)
-        self.assertNotIn("segment_delay_seconds", timing.LIMITS)
-        self.assertNotIn("placeholder_wait_seconds", timing.LIMITS)
+        self.assertEqual(timing.DEFAULTS["pending_retry_seconds"], 300)
+        self.assertEqual(timing.DEFAULTS["segment_delay_seconds"], 12)
+        self.assertEqual(timing.DEFAULTS["placeholder_wait_seconds"], 10)
         self.assertEqual(timing.seconds("scheduler_poll_seconds"),
                          timing.META_MARKER_WATCH_SECONDS)
-        self.assertEqual(timing.PENDING_RETRY_SECONDS, 300)
-        self.assertEqual(timing.SEGMENT_SCAN_DELAY_SECONDS, 12)
-        self.assertEqual(timing.PLACEHOLDER_WAIT_SECONDS, 10)
+        self.assertEqual(timing.META_MARKER_WATCH_SECONDS, 60)
         self.assertEqual(timing.DEFAULT_FOLLOW_INTERVAL_MINUTES, 120)
 
     def test_invalidation_during_scan_discards_old_result(self):
