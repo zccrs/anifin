@@ -346,6 +346,10 @@ class SplitMetaSyncTests(unittest.TestCase):
         (base_root / "BASE_COMMIT").write_text(r1, encoding="utf-8")
         builtin = Path(td) / "builtin"
         builtin.mkdir()
+        # State seeding reads the active builtin manifest; keep the fixture
+        # isolated from the repository's real builtin_meta manifest.
+        (builtin / "manifest.json").write_text(
+            json.dumps(man, ensure_ascii=False), encoding="utf-8")
         (builtin / "catalog.json.gz").write_bytes(self._catalog([
             {"title": "2024旧", "year": "2024", "path": rel24},
             {"title": "2026旧", "year": "2026", "path": rel26},
