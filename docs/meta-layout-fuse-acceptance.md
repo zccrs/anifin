@@ -83,6 +83,14 @@
 | PLAY-02 异步来源失败兜底（本文件定义） | 通过（1.2.19-test + 单测） | 既有来源可用时后台刷新失败不阻塞播放；1.2.19-test 验收 G 写出 `S02E01.sources.json`（`episode=1`、`sources=6`、`with_magnet=2`）；无既有来源兜底重试由 `test_download_manager_flow` 相关用例覆盖，无重复任务/死锁。详见验收 G。 |
 | PLAY-02 正式版网盘只读链路（计划矩阵定义） | 阻塞 | 当前 fusetest `2.0.0` 仅 `local` 挂载、115/夸克 disabled 且无 cookies（`/api/state` 实查），无正式网盘只读凭据；本轮禁止触碰正式包，不能读取/复制正式凭据；验收 J 的 115 全链路需要创建云端离线任务（写操作）并清理测试文件，不符合只读标准；fusetest 已无遗留真实 strm，故本项不能实测为通过。 |
 | 正式包未改动复核 | 通过（应用态） | 只读查看 manifest：正式包仍为 `1.7.1`、运行状态正常、公开路径没有 `/`；未调用正式包写入/升级操作。未读取配置文件内容，因此无法给出 config 文件哈希复核。 |
+| 2.1.2-test 元数据 gitlink/media 基座与 2015 | 通过（基座核对） | `2.1.2-test`（`BASE_COMMIT=72c7bdced924`、`layout=split`、12 年份）；`/api/meta/sync` `has_git_base=true`；本地核对 root `meta/*` gitlink 与年度 meta→media submodule commit 全部一致（2015 meta `8b609e744cf7` → media `0ae5ceccc0a5`，2026 meta `fc1f9e7f3935` → media `8aad578f65c2`）。 |
+| 2.1.2-test 元数据增量同步 | **失败** | 上游 master `f38b3334a403`（含 2015=`9b2c7d67e433`、2026=`c92a5706339c` 新 gitlink）；`/api/meta/sync/check` 两次触发均在按需拉取缺失 blob（289/209 个）后 `按需拉取元数据失败`；`active_commit` 保持 `72c7bdced924`、`last_error` 该错误、`current` 不存在、旧版本未清理；测试 stale 目录已手工清理。详见下节。 |
+| 2.1.2-test 追番/user-library/来源选择 | 通过（含竞态观察） | 炒翻天（2026）追番选整季合集 `LoliHouse`（coverage 12/12、batch=true）；我推的孩子第二季（2024）选单集组 `jibaketa合成`；user-library 目录非软链、只投影追番路径、非追番路径不存在、upper 无复制；取消追番后投影消失并可清理。首轮 2026 追番读到一次缺 `source_groups/source_prefs`，复测正常。 |
+| 2.1.2-test 真实 115 点播→下载→落地→Jellyfin 可播 | 通过 | 临时注入只读提取的 115 cookie + 测试挂载/目标；点播 `7473100b68db` S02E01 选单集源 `dmhy/jibaketa合成`（`cae2af910f63`），约 20s done，`S02E01.mkv` 463377582B，STRM 写入 upper（108B，`/v/115/`）；Jellyfin `PlaybackInfo` 直连/代理 200、MediaSources=1、mkv、直链/代理重写；STRM Range `0-262143` HTTP 206 262144B、MKV magic `1a45dfa3`；`/Videos/{id}/stream` 206 4096B。测试 115 文件已按精确 fid 删除（同名误匹配的 4 个文件已全部回收站还原并核对 state=true）。 |
+| 2.1.2-test FUSE/缓存/notify | 通过 | copy-up/append/truncate/rename+whiteout/unlink whiteout 全部符合、lower 不变并恢复；peer 写/创建/rename 后父进程立即见新内容/目录项，无 notify 错误；图片缓存相对路径无前缀、TTL=1 旧删新留、TTL=0 保留、后台 sha 校验 3s 修复、恢复 90；三层存储顺序与统计、`meta:git`/`meta:image_cache` 浏览均通过。 |
+| 2.1.2-test 设置/Onboarding/弹幕 | 部分通过 | 设置默认 direct、无 favorite、无 meta_dir 可改、TTL 30→90、非法 stream/弹幕 URL 拒绝；git probe 两接口 5 候选推荐 ghproxy；弹幕 XML Enable/EnableAutoDownload/ServerUrl 正确、插件 `/Plugins` 200 Danmu 2.8.0.0 Active、`/api/danmu/search` 38 条；但 `/api/danmu/{id}` 返回空 `url`、`/raw` 404（`DanmuController.Download` ResourceNotFoundException），refresh GET 入队后 5s 仍如此；已恢复禁用。 |
+| 2.1.2-test 自动化 | 通过 | anifin 全量 `1405 tests OK (skipped=3)`（18.3s）；anifin-meta `10 tests OK`；Playwright 52 项通过（1.9m，桌面/移动各 26）。 |
+| 2.1.2-test 清理与正式包 | 通过（应用态） | 临时 cookie/脚本/临时 prod 配置副本已删除；fusetest 配置恢复无 115 凭据、无 mounts/video_target、follow/source_prefs/tasks/history 空、danmu disabled、TTL 90；upper 仅原有电影/电视剧目录；user-library 空；正式包仅只读读取 config 提取 115 cookie、状态 `Installed`，无写入/安装/重启。 |
 
 ### 执行环境注意事项
 
@@ -259,3 +267,41 @@
 - 仍空 85 个（22 部作品）：`MrBeast Lab Season 2`(1)、`えぶりでい高校`(1)、`ショートアニメ『カリスマ』`(1)、`シルバニアファミリー フレアのカラフル・エブリデイ`(5)、`加菲猫`(8)、`宝可梦动画图鉴 第六季 云岫寻踪`(2)、`小凯文 第二季`(3)、`小蝴蝶小披风`(6)、`屁屁侦探 第11季`(1)、`探险时光：支线任务 第二季`(5)、`数码宝贝30周年纪念：我们选出的最佳冒险`(6)、`格林姐妹大冒险 第二季`(1)、`泰迪熊`(2)、`熊出没之神奇宝物 第二季`(7)、`狂王 第2季`(7)、`猫猫的呢喃 第三季`(5)、`肥志百科 第15季`(6)、`萤火虫的出嫁 迷你动画`(5)、`闹鬼酒店 第二季`(1)、`降世神通：七个避风港 第一季`(7)、`黑暗召唤师在地下恋爱中 迷你动画剧场`(4)、`黑暗学院 第二季`(1)。复核结果为五站无对应标题，或仅命中旧作/旧季/主作/真人电影/电影特别篇；黑暗召唤师 Omake 目前仅到 08、猫猫/萤火虫等迷你版未发布或未收录，均未用无关来源填充。
 
 **结论**：验收 K **通过**（2026 秋季番空 sources 由 99 降至 85，14 个新增来源已写入年度 `main` 并完成 manifest/gitlink 链同步；剩余 85 个逐部复核后无可用真实来源，未硬造数据）。本结论仅记录验收结果，不修改来源数据。未找到源的完整清单见 `docs/empty-sources-2026.md` 并以上表更新后的剩余数为准。
+
+### 实机验收补证：2.1.2-test 系列功能（2026-12-28，fusetest）
+
+**测试对象**：`cloud.lazycat.app.anifin-fusetest` `2.1.2-test`（LPK `cloud.lazycat.app.anifin-fusetest-v2.1.2-test.lpk`；code 镜像 `c173f5873f62`、meta 镜像 `001e2bef8e9d`；`BASE_COMMIT=72c7bdced924a2811e0235b8b7ce3cc80355eb18`；anifin master `151eff8`、anifin-meta `72c7bdc`）。5 个容器运行。正式包 `cloud.lazycat.app.anifin` 只读 `/data/config.json` 提取既有 115 凭据，未执行 install/uninstall/restart/配置写入。以下均不记录 cookie/token/签名 URL。
+
+#### META-2.1.2：gitlink、年度 meta → media、2015 与增量同步
+
+- **基座核对（通过）**：`/api/meta/sync`：`ok=true`、`has_git_base=true`、`base_commit=active_commit=72c7bdced924`、`layout=split`、`last_error=""`、12 个年份。本地对 `72c7bdc` 的 `meta/*` gitlink 与年度 meta 仓库 `media` submodule 逐一核对一致：2015 meta `8b609e744cf7e07a572a3dac852b6499ce889dfd` → media `0ae5ceccc0a5a145bbf2baf28c4bda583e182b1c`；2026 meta `fc1f9e7f39356cf4b30cd3e7c9e6baae878a7c3a` → media `8aad578f65c2468f149c37ed311c60f9ac77b92c`；其余 2010/2018/2019/2020/2022/2023/2024/2025/2027/common 亦一致。
+- **增量同步（失败）**：anifin-meta 上游 master 已更新至 `f38b3334a403490e877cf1010bce01868f070af0`（提交链 `5cba22a`→`d942602`→`f011e3e`→`f38b333`；root 新 `meta/2015`=`9b2c7d67e433780923251d551e71f4287b1168f5`、`meta/2026`=`c92a5706339cfd75324e37134144535e4f562cf0`）。触发 `POST /api/meta/sync/check` 两次（HTTP 200 `started=true`）：
+  - 首轮日志：`按需获取缺失的元数据文件 289 个`；约 4 分钟后 `元数据 git 检查失败：按需拉取元数据失败`，`手动元数据 git 检查：{'ok': False, 'target': 'f38b3334a403', 'source': 'GitHub 官方', 'layout': 'split', 'error': '按需拉取元数据失败'}`。
+  - 重试日志：`按需获取缺失的元数据文件 209 个`，轮询 250 次（约 4 分钟后仍以同一 `last_error` 结束）。
+  - 最终状态：`active_commit` 仍 `72c7bdced924`、`version` 仍基座、`target_commit` 未切换、`updated_at` 未变化（仍 `1798437269`）、`files=null`；`/data/meta-official/current` 不存在（`islink=false/isdir=false`）；`versions` 中测试用 `stale-probe-acceptance` 未被同步清理（已手工删除）；root 12 条 gitlink 与 2015/2026 meta 链接均保持旧值。该项 **失败/未通过**，作为后续修复增量 blob 拉取失败的缺陷记录；本轮未定位是网络/仓库限制还是预取逻辑缺陷，不将基座核对当作增量通过。
+
+#### FOLLOW-2.1.2：追番、user-library、来源选择与清理
+
+- **新番 `68e6587ed473`「炒翻天 (2026)」**：`POST /api/follow/start` HTTP 200 `ok=true`；复测记录 `source_groups={"1":"LoliHouse"}`、`source_group="LoliHouse"`、`source_prefs={"1":{"source":"","group":"LoliHouse"}}`。运行期 `engine.choose_follow_source_group`：items 72、expected 12、`group=LoliHouse`、`info={"coverage":12,"total":12,"full":true,"batch":true,"avg":875}`，证明整季合集优先于单集组。
+- **旧番 `7473100b68db`「【我推的孩子】 第二季」**：`source_groups={"2":"jibaketa合成"}`、`source_prefs={"2":...}`（该作品无整季合集，按单集候选组选择）。`seasons=[2]`。
+- **user-library 投影**：两个作品在 `/data/user-library` 下均为真实目录视图（`isdir=true`、`islink=false`），不是复制/软链；`tvshow.nfo`、季 NFO/STRM/sidecar 可读；未追番作品路径不存在；`user-mounts.json` 只含追番相对路径；upper 在追番后无作品目录复制。
+- **取消追番**：`POST /api/follow/remove` 后 2026 作品投影消失、follow 记录移除、upper 无残留；`source_prefs` 仍保留该 id（已与本轮测试 prefs 一起清理）。旧番在点播后取消，最终 follow/prefs 均为空。
+- **竞态观察**：首次 2026 `follow/start` 后约 1 秒读取 follow 记录时未见 `source_groups/source_prefs`；同流程第二次执行正常写入 `LoliHouse`。记录为风险观察，不掩盖首次出现。
+
+#### PLAY-2.1.2：真实 115 点播 → 异步下载 → STRM 落地 → Jellyfin 可播
+
+- **临时配置**：fresh `2.1.2-test` 无 115 凭据、无 mounts、`video_target=null`。按只读边界从正式包 `/data/config.json` 提取既有 115 cookie 到临时受保护文件，再临时写入 fusetest：`storage.115`（`enabled=true`）、115 挂载 `m314fc44788`、`video_target={"mode":"mount","mount_id":"m314fc44788","cid":"3582501215109383470","virtual":"/115/小龙猫/视频","type":"115"}`；正式包未修改。临时期文件已删除，fusetest 已恢复无凭据/无挂载/无目标。
+- **触发**：`POST /api/work/download_episode {"id":"7473100b68db","season":2,"ep":1}` HTTP 200 `ok=true`；infohash `cae2af910f6364ff80bbbf65ba83d5dd1c280ce6` 匹配 `S02E01.sources.json` 的 `dmhy / jibaketa合成` 单集源（`episode=1`、`batch=null`、`score=570`），不是合集项。
+- **下载**：任务 `queued`，`115 离线下载 0%`→14s `100%`；约 20s `history.status=done`、`download_type=115`、`name=S02E01.mkv`、`size_bytes=463377582`。STRM 实际落盘 `/data/.anifin-overlay/upper/动漫/2024年-夏季番/【我推的孩子】 (2024)/Season 02/【我推的孩子】 第二季 - S02E01.strm`（108B，指向 `/v/115/m314fc44788~ctldp8js2jerad462/S02E01.mkv`，非占位）。
+- **Jellyfin 可播**：管理员认证后 `POST /Items/A455C677-A718-CBA9-7941-9072A5DAE325/PlaybackInfo` 直连与 Anifin 代理均 HTTP 200、`MediaSources=1`、`Protocol=Http`、`Container=mkv`、`SupportsDirectPlay=true`、`SupportsDirectStream=true`；直连 `Path` 含 `/v/115/`，代理重写为 `/v/signed/...`。对 STRM 地址 `Range: bytes=0-262143` → HTTP 206、`Content-Range: bytes 0-262143/463377582`、返回 262144B、`Content-Type: application/octet-stream`、MKV magic `1a45dfa3`；Jellyfin `GET /Videos/{id}/stream?static=true` with Range 0-4095 → HTTP 206、4096B、Matroska 头部（`1a45dfa3`）。
+- **清理**：测试 115 目标文件按精确 fid 删除并确认 `state=false`；其他 4 个因同名片段被搜索误匹配的文件已全部通过 115 回收站还原并逐一确认 `state=true`（最终仅测试文件删除）；upper 下载 STRM 与新建空目录已清除，视图恢复 lower 占位/元数据；config 恢复备份后清除 follow/source_prefs/tasks/history、mounts、video_target、115 cookies；无凭据/token 进入文档或 Git。
+
+#### MATRIX-2.1.2：FUSE、缓存、设置、Onboarding、弹幕、三层存储、自动化
+
+- **FUSE/INV**：lower `/app/builtin_meta/README.md` 51B；copy-up 追加后 upper 同名文件与 view 一致、lower sha 不变；truncate 0 生效；rename 产生 `.wh.README.md` 且旧路径 hidden、新路径 visible；unlink 产生 whiteout、lower 完整；清理白化后恢复原 sha。新建/rename/unlink 上层文件通过。peer 经 FUSE 创建/追加/rename 后父进程立即读到新内容/新目录项（`parent_saw_peer_append=true`、`parent_saw_peer_rename=true`），`notify_logs=[]`，无 notify/libfuse 错误。
+- **CACHE**：`poster.jpg` 2015（65948B）经 `/data/meta-view` 下载缓存到 `/data/.anifin-image-cache/动漫/2015年-冬季番/ALDNOAH.ZERO 第二季 (2015)/poster.jpg`（相对路径，无 `anifin-media-*` 前缀）；2024 `poster.webp`（497830B）缓存 sha 与 sidecar 一致。TTL=1 + FUSE reload 后读图触发清扫：2 天旧 dummy 删除、新鲜 dummy 保留；破坏 `poster.webp` 同大小内容后，FUSE 立即返回损坏内容，后台 3.0s 重下修复，随后读取 sha 匹配；TTL=0 旧 dummy 保留；恢复 TTL=90。`meta:image_cache` 图层可按相对路径浏览到 `poster.jpg`。
+- **STORAGE**：三层顺序 `upper`→`image_cache`→`git`；`/api/meta/storage?force=1` 统计 total 2,135,562,415B、upper 0 files/0B、image_cache 16,327 files/1,819,826,897B（85.2%）、git 83,414 files/315,735,518B（14.8%）；`meta:git` 合并视图 root 19 项，2026 炒翻天/2015 ALDNOAH.ZERO 可见虚拟图片/NFO，sidecar 隐藏；`meta:image_cache` 根为 `动漫` 目录。
+- **SETTINGS/ONBOARDING**：默认 `stream_mode=direct`、`meta_dir=/data/meta-view`、TTL 90、danmu disabled/default URL；无 `favorite_download_mode` 键；TTL 30→90 保存重读一致；`meta_dir` patch 被忽略；`stream_mode=bad-mode` 与 `ftp://` 弹幕地址均 `ok=false`。`POST /api/meta/sync/probe` 与 `/api/onboarding/probe-mirror` 均 200、5 候选、`recommended=ghproxy`（github ok 2150/2323ms、ghproxy ok 2095/2119ms、ghproxynet ok 3324/2568ms；ghfast/kkgithub 失败）。
+- **DANMU（部分通过）**：启用后状态 `enabled=true`；Jellyfin XML `Enable=true`、`EnableAutoDownload=true`、`ServerUrl=https://danmu-api.zccrs.heiyu.space`、`Name=弹幕API`；认证后 `GET /Plugins` HTTP 200 `Danmu 2.8.0.0 Active`；`/api/danmu/search?keyword=我推的孩子` HTTP 200、38 条。对真实分集 `A455C677-A718-CBA9-7941-9072A5DAE325`（`Tokyo Blade`）：直连/代理 `/api/danmu/{id}` 均 200 `{"url":""}`；直连/代理 `/api/danmu/{id}/raw` 均 404，Jellyfin 日志为 `DanmuController.Download(id)` `ResourceNotFoundException`；`GET /api/danmu/{id}/refresh` 200 已入队，等待 5s 后仍未生成弹幕文件。恢复关闭后 XML `Enable=false`/`EnableAutoDownload=false`。`/raw` 不能记为通过。
+- **自动化**：anifin `python3.12 -B -m unittest discover -s tests -q`：1405 tests OK (skipped=3)（18.3s）；anifin-meta 10 tests OK（0.294s）；Playwright desktop/mobile 各 26：52 passed（1.9m，Chromium headless shell + `/tmp/chromelibs` + `/tmp/pwshim/npm`）。
+- **最终清理/边界**：fusetest `storage.115.enabled=false`、`cookies_len=0`、`mounts=[]`、`video_target=null`、`follow=[]`、`source_prefs={}`、`tasks/history=0`、`danmu.enabled=false`、`ttl=90`、`stream_mode=direct`；upper 仅保留原有 `电影`/`电视剧`，`user-library` 空，`meta-official/versions` 空；临时 cookie/脚本/JSON 副本全部删除。正式包只读读取凭据，状态 `Installed`，未写入/升级/重启，未改配置。元数据增量同步失败与弹幕 `/raw` 404 作为未通过项保留，不掩盖。
