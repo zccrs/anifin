@@ -777,7 +777,7 @@ class ApiEndpointsTest(unittest.TestCase):
         self.assertIn("E1:no source", r["error"])
         run.assert_not_called()
 
-    def test_api_downloads_name_and_type_inference_skips_placeholder(self):
+    def test_api_downloads_does_not_infer_name_from_strm_path(self):
         tmp = Path(self.tmp.name)
         real = tmp / "real.strm"
         real.write_text("http://x/v/quark/mq~f/Ep%20Name.mkv", encoding="utf-8")
@@ -800,11 +800,11 @@ class ApiEndpointsTest(unittest.TestCase):
             status, payload = self.call("/api/downloads")
         self.assertEqual(status, 200)
         rows = {h["work"]: h for h in payload["history"]}
-        self.assertEqual(rows["w1"]["name"], "Ep Name.mkv")
+        self.assertNotIn("name", rows["w1"])
         self.assertEqual(rows["w1"]["download_type"], "quark")
         self.assertNotIn("name", rows["w2"])
         self.assertNotIn("download_type", rows["w2"])
-        self.assertEqual(rows["w3"]["name"], "Name.mkv")
+        self.assertNotIn("name", rows["w3"])
         self.assertEqual(rows["w3"]["download_type"], "115")
         self.assertEqual(rows["w4"]["name"], "keep.mkv")
         self.assertEqual(rows["w4"]["download_type"], "local")

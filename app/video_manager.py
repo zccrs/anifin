@@ -122,7 +122,7 @@ def _video_names_match(names, movie, season, episode):
     return False
 
 
-def _episode_from_video_name(name, movie=False):
+def _episode_from_video_name(name, movie=False, season=None):
     if not movie:
         m = re.search(r"(?i)S(\d{1,2})E(\d{1,4})", str(name or ""))
         if m:
@@ -130,6 +130,15 @@ def _episode_from_video_name(name, movie=False):
                 return int(m.group(1)), int(m.group(2))
             except (TypeError, ValueError):
                 return None
+        # Preserve-original-name downloads often use release names such as
+        # "[Group] Title - 12.mkv" without SxxExx; parse those as well.
+        try:
+            from placeholder import episode_from_name
+            ep = episode_from_name(name, season)
+            if ep:
+                return (int(season or 1), int(ep))
+        except Exception:
+            pass
     return (1, 1) if movie else None
 
 
@@ -426,7 +435,7 @@ class VideoManager:
             for x in self._list_115(cookie, scid):
                 if not is_valid_video_entry("115", x):
                     continue
-                parsed = _episode_from_video_name(_entry_name(x))
+                parsed = _episode_from_video_name(_entry_name(x), season=sn)
                 if not parsed or int(parsed[0]) != sn:
                     continue
                 yield self._record(target, "115", x, sn, parsed[1], vdir)
@@ -467,7 +476,7 @@ class VideoManager:
             for x in self._list_quark(cookie, scid):
                 if not is_valid_video_entry("quark", x):
                     continue
-                parsed = _episode_from_video_name(_entry_name(x))
+                parsed = _episode_from_video_name(_entry_name(x), season=sn)
                 if not parsed or int(parsed[0]) != sn:
                     continue
                 yield self._record(target, "quark", x, sn, parsed[1], vdir)
@@ -522,7 +531,7 @@ class VideoManager:
                 name = p.name
                 if not _video_ext_ok(name) or _sample_name(name):
                     continue
-                parsed = _episode_from_video_name(name)
+                parsed = _episode_from_video_name(name, season=sn)
                 if not parsed or int(parsed[0]) != sn:
                     continue
                 try:

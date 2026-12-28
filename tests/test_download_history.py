@@ -45,6 +45,14 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["status"], "done")
 
+    def test_merge_record_keeps_recorded_filename_after_done(self):
+        cur = {"work": "w", "season": 1, "ep": 1, "status": "done",
+               "name": "[G] Release - 01 [1080p].mkv", "at": 10}
+        dh.merge_record(cur, {"status": "failed", "error": "late"}, 20)
+        self.assertEqual(cur["name"], "[G] Release - 01 [1080p].mkv")
+        dh.merge_record(cur, {"status": "searching"}, 30)
+        self.assertEqual(cur["name"], "[G] Release - 01 [1080p].mkv")
+
     def test_engine_running_keeps_seeded_active_row(self):
         history = [{"status": "searching", "work": "w", "season": 1, "ep": 2,
                     "title": "t", "at": 20}]

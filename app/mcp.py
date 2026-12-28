@@ -867,6 +867,9 @@ def t_video_download(a):
     r = video_manager.VideoManager(cfg).add_video_download(a or {})
     if r.get("ok") and not r.get("duplicate"):
         C.patch({"tasks": cfg.get("tasks") or []})
+        threading.Thread(
+            target=lambda: engine.run_and_save(log=_log, force=True),
+            daemon=True).start()
     return r
 
 

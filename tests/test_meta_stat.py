@@ -324,5 +324,46 @@ class MetaStatTest(unittest.TestCase):
             self.assertEqual(list(lib.iterdir()), [])
 
 
+class ImageCacheListTest(unittest.TestCase):
+    def test_lists_cache_files_with_stats_and_times(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cache = root / "cache"
+            a = cache / "动漫" / "2026年-秋季番" / "作品" / "poster.webp"
+            b = cache / "动漫" / "2026年-秋季番" / "作品" / "fanart.jpg"
+            tmp = cache / "动漫" / "poster.webp.tmp-1"
+            for p, data in ((a, b"abc"), (b, b"12345"), (tmp, b"xx")):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            os.utime(a, (1700000200, 1700000100))
+            os.utime(b, (1700000300, 1700000150))
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}):
+                out = meta_storage.image_cache_list()
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["exists"])
+        self.assertEqual(out["count"], 2)
+        self.assertEqual(out["total_bytes"], 8)
+        by_path = {x["path"]: x for x in out["items"]}
+        self.assertEqual(set(by_path), {
+            "动漫/2026年-秋季番/作品/poster.webp",
+            "动漫/2026年-秋季番/作品/fanart.jpg",
+        })
+        self.assertNotIn("动漫/poster.webp.tmp-1", by_path)
+        self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["size"], 3)
+        self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["mtime"], 1700000100)
+        self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["atime"], 1700000200)
+        self.assertEqual(out["items"][0]["path"], "动漫/2026年-秋季番/作品/fanart.jpg")
+
+    def test_missing_cache_directory_is_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(Path(td) / "missing")}):
+                out = meta_storage.image_cache_list()
+        self.assertTrue(out["ok"])
+        self.assertFalse(out["exists"])
+        self.assertEqual(out["count"], 0)
+        self.assertEqual(out["total_bytes"], 0)
+        self.assertEqual(out["items"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -781,6 +781,8 @@ export default function App() {
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
   const [metaLabels, setMetaLabels] = useState<Any>({})
+  const [imageCache, setImageCache] = useState<Any>({ items: [], count: 0, total_bytes: 0 })
+  const [imageCacheOpen, setImageCacheOpen] = useState(false)
   const [bfStatus, setBfStatus] = useState<Any>(null)
   const [bfMissing, setBfMissing] = useState<Any>(null)
   const [bfBusy, setBfBusy] = useState(false)
@@ -881,6 +883,10 @@ export default function App() {
   const loadQList = () => api('/api/quarters').then((d) => d.ok && setQList(d.quarters || []))
   const loadJfUsers = () => api('/api/jellyfin/users?with_secrets=1').then((d) => { if (d.ok) setJfUsers(d.users || []) })
   const loadMetaJob = () => api('/api/meta/job').then((d) => { if (d.ok) { setMetaJob(d.current || null); setMetaHist(d.history || []); setMetaLabels(d.labels || {}) } })
+  const loadImageCache = () => api('/api/image-cache/list').then((d) => { if (d && d.ok) setImageCache(d) }).catch(() => {})
+  const refreshDownloads = async () => {
+    try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
+  }
   const loadBackfill = () => api('/api/meta/backfill_history/status').then((d) => { if (d && d.ok) setBfStatus(d) })
   const scanBackfill = async () => {
     if (bfBusy) return
@@ -1011,6 +1017,7 @@ export default function App() {
         api('/api/downloads').then((d: Any) => { if (d && d.ok) setDl(d) })
         loadMetaJob()
         loadBackfill()
+        loadImageCache()
       } else if (page === 'home') {
         loadLibrary()
         loadRecs()
@@ -1246,6 +1253,7 @@ export default function App() {
     }
     setChOpen(false)
     await loadFollow()
+    await refreshDownloads()
     const at = r0 && r0.assistant_task
     showBanner('已开始追番' + (!cfg?.video_target ? '，请选择视频存储目录后才能下载' : '') + '；默认只追新集（短番<20集自动含历史），需要旧集可点「补全所有视频」' + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
@@ -1274,7 +1282,7 @@ export default function App() {
     setNavDir(fi >= 0 && ti >= 0 && fi !== ti ? (ti > fi ? 'left' : 'right') : 'fade')
     if (p !== page) { try { window.scrollTo(0, 0) } catch (e) {} }
     setPage(p)
-    if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadBackfill() }
+    if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadBackfill(); loadImageCache() }
     if (p === 'help') loadAbout()
     if (p === 'home') loadRecs()
     if (p === 'storage') { loadMounts(); try { window.dispatchEvent(new Event('anifin:storage-home')) } catch (e) {} }
@@ -2401,6 +2409,31 @@ export default function App() {
               )}
             </Panel>
             <Panel className="p-4">
+              <button type="button" aria-expanded={imageCacheOpen}
+                className="flex w-full items-center gap-2 text-left"
+                onClick={() => { if (!imageCacheOpen) loadImageCache(); setImageCacheOpen((v: boolean) => !v) }}>
+                <span className="shrink-0 text-sm font-semibold">缓存记录</span>
+                <span className="min-w-0 flex-1 truncate text-right text-xs text-[color:var(--text-3)]">
+                  {Number(imageCache.count || 0)} 条 · {fmtSize(imageCache.total_bytes) || '0 B'}
+                </span>
+                <span className="shrink-0 text-xs text-[color:var(--text-3)]">{imageCacheOpen ? '▴' : '▾'}</span>
+              </button>
+              {imageCacheOpen && (
+                <div className="mt-3 max-h-96 overflow-auto border-t border-current/10">
+                  {(imageCache.items || []).length ? (imageCache.items || []).map((it: Any, i: number) => (
+                    <div key={it.path || it.relative_path || i} className="border-b border-current/5 py-1.5 text-xs last:border-b-0">
+                      <div className="break-all">{it.path || it.relative_path}</div>
+                      <div className="mt-0.5 flex flex-wrap gap-x-3 text-[10px] text-[color:var(--text-3)]">
+                        <span>{fmtSize(it.size) || '0 B'}</span>
+                        <span>更新 {it.mtime ? new Date(Number(it.mtime) * 1000).toLocaleString() : '—'}</span>
+                        {it.atime ? <span>访问 {new Date(Number(it.atime) * 1000).toLocaleString()}</span> : null}
+                      </div>
+                    </div>
+                  )) : <div className="py-2 text-xs text-[color:var(--text-3)]">暂无图片缓存记录</div>}
+                </div>
+              )}
+            </Panel>
+            <Panel className="p-4">
               <div className="mb-2 flex items-baseline justify-between gap-2">
                 <div className="text-sm font-semibold">下载历史</div>
                 <div className="text-[11px] text-[color:var(--text-3)]">按作品/系列分组 · {new Set(historyGroups.map((g: Any) => String(g.ownerKey || g.key))).size} 部 / {historyGroups.reduce((n: number, g: Any) => n + (g.items || []).length, 0)} 条</div>
@@ -2644,7 +2677,7 @@ export default function App() {
                         onClick={async () => {
                           const r = await post('/api/work/download_episode', { id: cur && cur.id, season: videoPopup.season, ep: videoPopup.ep })
                           showBanner(r.ok ? (r.already ? '该集已有视频' : '已开始下载本期视频') : ('下载失败：' + (r.error || '请求失败')))
-                          if (r.ok) setVideoPopup(null)
+                          if (r.ok) { setVideoPopup(null); refreshDownloads() }
                         }}>下载本期视频</button>
                     </td></tr>
                   )}

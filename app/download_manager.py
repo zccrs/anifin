@@ -467,8 +467,20 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
                     retry_cfg.setdefault("meta_dir", cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
                     result = enqueue_trial_episode(retry_cfg, wid, season, episode,
                                                    log=log, trial=True, _refresh=False)
-                    if result.get("ok") and log:
-                        log(f"在线来源兜底已加入下载：{title} S{season:02d}E{episode:02d}")
+                    if result.get("ok"):
+                        if log:
+                            log(f"在线来源兜底已加入下载：{title} S{season:02d}E{episode:02d}")
+                        try:
+                            import video_events
+                            video_events.wake()
+                            def _run_now():
+                                try:
+                                    run_engine(log=log, force=True, follow_check=False)
+                                except Exception:
+                                    pass
+                            threading.Thread(target=_run_now, daemon=True).start()
+                        except Exception:
+                            pass
         except Exception as exc:
             if log:
                 log("后台刷新点播来源失败：" + str(exc)[:100])

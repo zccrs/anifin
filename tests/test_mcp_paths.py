@@ -43,6 +43,28 @@ class McpPathsTest(unittest.TestCase):
         self.assertEqual(C.load()["follow"][0]["channels"], ["dmhy"])
         self.assertTrue(mcp.t_follow_remove({"id": "work"})["ok"])
 
+    def test_video_download_triggers_engine_immediately(self):
+        import threading
+        class InlineThread:
+            def __init__(self, target=None, daemon=None, **kw):
+                self._target = target
+            def start(self):
+                if self._target:
+                    self._target()
+            def join(self):
+                pass
+        task = {"hash": "a" * 40, "work": "w", "season": 1, "ep": 1}
+        with patch.object(mcp.video_manager.VideoManager, "add_video_download",
+                          return_value={"ok": True, "task": task}), \
+             patch.object(C, "patch") as patch_cfg, \
+             patch.object(mcp.threading, "Thread", InlineThread), \
+             patch.object(mcp.engine, "run_and_save",
+                          return_value={"ok": True}) as run:
+            r = mcp.t_video_download({"title": "Demo", "url": "magnet:?xt=urn:btih:" + "a" * 40})
+        self.assertTrue(r["ok"])
+        patch_cfg.assert_called_once()
+        run.assert_called_once()
+
     def test_removed_credential_settings_are_rejected(self):
         for key in ("tmdb", "omdb", "bangumi"):
             with self.subTest(key=key):

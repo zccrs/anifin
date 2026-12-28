@@ -47,7 +47,7 @@ def record_key(item):
 _VOLATILE = (
     "error", "warning", "stage", "state", "progress", "progress_text",
     "task_state", "retries", "cooldown_until", "state_updated",
-    "strm", "size_bytes", "name", "download_type", "preexisting",
+    "strm", "size_bytes", "download_type", "preexisting",
     "done_at", "finished_at", "started_at",
 )
 

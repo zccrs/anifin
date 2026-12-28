@@ -47,7 +47,7 @@ class DriveTest(unittest.TestCase):
             r = engine.add_video_download(cfg, {"title":"Demo","url":"https://example.org/sample.mp4"})
             self.assertTrue(r["ok"])
             (self.home / "下载/sample.mp4").write_bytes(b"test")
-            dest = self.home / "电影/电影/Demo/Demo.mp4"
+            dest = self.home / "电影/电影/Demo/sample.mp4"
             dest.parent.mkdir(parents=True)
             dest.write_bytes(b"keep")
             self.assertEqual(engine.run(cfg)["done"], 0)
@@ -55,6 +55,7 @@ class DriveTest(unittest.TestCase):
             dest.unlink()
             self.assertEqual(engine.run(cfg)["done"], 1)
             self.assertEqual(dest.read_bytes(), b"test")
+            self.assertEqual(Path(cfg["history"][0]["name"]).name, "sample.mp4")
             self.assertIn("/v/local/", Path(cfg["history"][0]["strm"]).read_text())
             self.assertFalse(cfg["tasks"])
             self.assertFalse((self.home / "下载/sample.mp4").exists())

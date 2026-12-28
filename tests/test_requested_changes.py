@@ -150,13 +150,60 @@ class RequestedChanges(unittest.TestCase):
         self.assertEqual(device.read_text(), old)
         self.assertEqual(supervisor.preserve_server_id(config, data), old)
 
+    def test_order_views_writes_ordered_ids_for_every_user(self):
+        calls = []
+        def fake_req(url, key, method="GET", body=None, timeout=None):
+            calls.append((method, url, body))
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, [
+                    {"Name": "动漫", "ItemId": "id-anime"},
+                    {"Name": "电视剧", "ItemId": "id-tv"},
+                    {"Name": "电影", "ItemId": "id-movie"},
+                    {"Name": "2026年-十月", "ItemId": "id-q4"},
+                    {"Name": "2026年-七月", "ItemId": "id-q3"},
+                ]
+            if url.endswith("/Users"):
+                return 200, [{"Name": "admin", "Id": "u1"}, {"Name": "kt", "Id": "u2"}]
+            if url.endswith("/Users/u1/Views"):
+                return 200, {"Items": [{"Name": "2026年-七月", "Id": "id-q3"},
+                                       {"Name": "2026年-十月", "Id": "id-q4"}]}
+            if url.endswith("/Users/u2/Views"):
+                return 200, {"Items": [{"Name": "动漫", "Id": "id-anime"},
+                                       {"Name": "电视剧", "Id": "id-tv"},
+                                       {"Name": "电影", "Id": "id-movie"},
+                                       {"Name": "2026年-十月", "Id": "id-q4"},
+                                       {"Name": "2026年-七月", "Id": "id-q3"}]}
+            if method == "POST" and url.endswith("/Users/u1/Configuration"):
+                return 200, {}
+            if method == "POST" and url.endswith("/Users/u2/Configuration"):
+                return 200, {}
+            if url.endswith("/Users/u1"):
+                return 200, {"Configuration": {"OrderedViews": ["old"], "Keep": True}}
+            if url.endswith("/Users/u2"):
+                return 200, {"Configuration": {"OrderedViews": [], "Keep": True}}
+            raise AssertionError((method, url))
+        names = ["动漫", "电视剧", "电影", "2026年-十月", "2026年-七月"]
+        with patch.object(jelly, "_req", side_effect=fake_req):
+            result = jf_libraries.order_views("http://jf", "key", names)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["updated"], 2)
+        posts = [c for c in calls if c[0] == "POST"]
+        self.assertEqual(len(posts), 2)
+        u1 = next(c[2] for c in posts if c[1].endswith("/Users/u1/Configuration"))
+        self.assertEqual(u1["OrderedViews"],
+                         ["id-anime", "id-tv", "id-movie", "id-q4", "id-q3", "old"])
+        self.assertTrue(u1["Keep"])
+        u2 = next(c[2] for c in posts if c[1].endswith("/Users/u2/Configuration"))
+        self.assertEqual(u2["OrderedViews"],
+                         ["id-anime", "id-tv", "id-movie", "id-q4", "id-q3"])
+
     def test_jellyfin_plan_uses_exact_quarter_names_and_order(self):
         for cat in jf_libraries.USER_CATEGORIES:
             (self.root / "user" / cat).mkdir(parents=True)
         with patch.object(ml, "META_ROOT", str(self.root / "meta")), patch.object(
             ml, "meta_quarters", return_value=["2024年-冬季番", "2024年-秋季番", "other"]):
             names = [x[0] for x in jf_libraries.plan(str(self.root / "user"))]
-        self.assertEqual(names, ["动漫", "电影", "电视剧", "2024年-十月", "2024年-一月"])
+        self.assertEqual(names, ["动漫", "电视剧", "电影", "2024年-十月", "2024年-一月"])
 
 
 if __name__ == "__main__":

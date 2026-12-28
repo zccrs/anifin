@@ -99,6 +99,20 @@ class VideoManagerTest(unittest.TestCase):
             self.assertTrue(any(x.get("n") == "Test - S01E02.mkv"
                                 for x in tree["c_s1"]))
 
+    def test_original_release_filenames_are_recognized_as_videos(self):
+        tree = make_tree([
+            {"n": "[G] Test - 02 [1080p].mkv", "fid": "f2", "fc": 1, "s": 120},
+        ])
+        cfg = self._cfg()
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+            vm = video_manager.VideoManager(cfg)
+            self.assertTrue(vm.has_video(WORK, 1, 2))
+            self.assertFalse(vm.has_video(WORK, 1, 1))
+            linked = vm.find_existing_video(self.target, WORK, 1, 2)
+            self.assertEqual(linked["name"], "[G] Test - 02 [1080p].mkv")
+
     def test_same_episode_multiple_versions_are_all_valid(self):
         tree = make_tree([
             {"n": "Test - S01E01 - 1080p.mkv", "fid": "f1", "fc": 1, "s": 100},

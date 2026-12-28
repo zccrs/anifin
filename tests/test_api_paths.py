@@ -97,6 +97,21 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(r["layers"][1]["label"], "图片缓存")
         self.assertIn("临时数据写入层", r["layers"][1]["description"])
 
+    def test_image_cache_list_route(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            target = cache / "动漫" / "作品" / "poster.webp"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"abc")
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}):
+                r = self.call("/api/image-cache/list")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(r["total_bytes"], 3)
+        self.assertEqual(r["items"][0]["path"], "动漫/作品/poster.webp")
+        self.assertEqual(r["items"][0]["relative_path"], "动漫/作品/poster.webp")
+        self.assertIn("mtime", r["items"][0])
+
     def test_meta_sync_probe_route(self):
         fake = {"ok": True, "results": [
             {"id": "github", "label": "GitHub 官方", "ok": True, "ms": 12, "error": ""}

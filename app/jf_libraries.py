@@ -7,7 +7,7 @@ import re
 import jelly
 import meta_layout as ML
 
-USER_CATEGORIES = ("动漫", "电影", "电视剧")
+USER_CATEGORIES = ("动漫", "电视剧", "电影")
 USER_LIBRARY_NAMES = {cat: cat for cat in USER_CATEGORIES}
 USER_LIBRARY_ROOT = os.environ.get("ANIFIN_USER_LIBRARY_ROOT", "/data/user-library")
 USER_LIB_MANIFEST = os.environ.get("ANIFIN_USER_MOUNT_MANIFEST", "/data/.anifin-overlay/user-mounts.json")
@@ -158,27 +158,53 @@ def _inside(path, root):
 
 
 def order_views(url, key, names):
-    """Set per-user home order while retaining unrelated libraries and preferences."""
+    """Set per-user home order while retaining unrelated libraries and preferences.
+
+    Use ``/Library/VirtualFolders`` ItemIds as a fallback because a library
+    created or renamed during this sync may not appear in ``/Users/{uid}/Views``
+    until Jellyfin refreshes its per-user view cache.  Jellyfin uses the same
+    collection-folder ItemId in both endpoints.
+    """
+    _, libs = jelly._req(url + "/Library/VirtualFolders", key)
+    library_ids = {
+        x.get("Name"): x.get("ItemId")
+        for x in (libs or [])
+        if isinstance(x, dict) and x.get("Name") and x.get("ItemId")
+    }
     _, users = jelly._req(url + "/Users", key)
+    updated = 0
+    errors = []
     for user in users or []:
         uid = user.get("Id")
         if not uid:
             continue
-        _, views = jelly._req(url + "/Users/" + uid + "/Views", key)
-        views = (views or {}).get("Items") or []
-        ids = {v.get("Name"): v.get("Id") for v in views if v.get("Id")}
-        _, full = jelly._req(url + "/Users/" + uid, key)
-        config = (full or {}).get("Configuration")
-        if not isinstance(config, dict):
-            continue
-        ordered = [ids[n] for n in names if n in ids]
-        if not ordered:
-            continue
-        old = config.get("OrderedViews") or []
-        order = list(dict.fromkeys(ordered + old))
-        if order != old:
-            config["OrderedViews"] = order
-            jelly._req(url + "/Users/" + uid + "/Configuration", key, method="POST", body=config)
+        try:
+            _, views = jelly._req(url + "/Users/" + uid + "/Views", key)
+            views = (views or {}).get("Items") or []
+            ids = {v.get("Name"): v.get("Id") for v in views if v.get("Id")}
+            for name, lib_id in library_ids.items():
+                if name not in ids and lib_id:
+                    ids[name] = lib_id
+            ordered = [ids[n] for n in names if n in ids]
+            if not ordered:
+                continue
+            _, full = jelly._req(url + "/Users/" + uid, key)
+            config = (full or {}).get("Configuration")
+            if not isinstance(config, dict):
+                continue
+            old = config.get("OrderedViews") or []
+            order = list(dict.fromkeys(ordered + old))
+            if order != old:
+                config["OrderedViews"] = order
+                code, _ = jelly._req(url + "/Users/" + uid + "/Configuration", key,
+                                     method="POST", body=config)
+                if code in (200, 204):
+                    updated += 1
+                else:
+                    errors.append(f"{user.get('Name') or uid}:HTTP{code}")
+        except Exception as exc:                # noqa: BLE001
+            errors.append(f"{user.get('Name') or uid}:{str(exc)[:80]}")
+    return {"ok": not errors, "updated": updated, "errors": errors}
 
 
 def sync(url, key, user_root, log=print):

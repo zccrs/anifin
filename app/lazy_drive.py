@@ -137,7 +137,11 @@ def destination_file(target, name, task=None):
         root = resolve(uid, target["path"])
         path = layout.target_path({"video_dir": str(root)}, task["layout"],
                                   task.get("season"), task.get("ep"), Path(name).suffix)
-        name = str(Path(path).relative_to(root))
+        # Keep the downloader's original filename inside the standard folder.
+        folder = str(Path(path).relative_to(root).parent)
+        base = Path(str(name)).name
+        rel = str(Path(folder) / base) if folder not in ("", ".") else base
+        name = rel
     return resolve(uid, target["path"] + "/" + name, False)
 
 

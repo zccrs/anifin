@@ -49,6 +49,48 @@ def layers(cfg=None):
     ]
 
 
+def image_cache_list():
+    """Return every cached image file by metadata-relative path, newest first."""
+    root = _image_cache_path()
+    items = []
+    total = 0
+    exists = os.path.isdir(root)
+    if exists:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if not os.path.islink(os.path.join(dirpath, d)))
+            for name in sorted(filenames):
+                if (name.startswith(".") or ".tmp-" in name or ".tmp." in name):
+                    continue
+                fp = os.path.join(dirpath, name)
+                try:
+                    st = os.lstat(fp)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode) or os.path.islink(fp):
+                    continue
+                rel = os.path.relpath(fp, root).replace(os.sep, "/")
+                atime = int(st.st_atime) if st.st_atime and st.st_atime > 0 else None
+                items.append({
+                    "path": rel,
+                    "relative_path": rel,
+                    "size": int(st.st_size),
+                    "mtime": int(st.st_mtime),
+                    "atime": atime,
+                })
+                total += int(st.st_size)
+    items.sort(key=lambda x: (-x["mtime"], x["path"]))
+    return {
+        "ok": True,
+        "exists": exists,
+        "count": len(items),
+        "total_bytes": total,
+        "items": items,
+        "generated_at": int(time.time()),
+    }
+
+
 def _dir_stats(path):
     total = 0
     files = 0

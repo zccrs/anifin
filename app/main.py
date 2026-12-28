@@ -1579,6 +1579,8 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/meta/storage":
                 force = (q.get("force") or [""])[0] in ("1", "true", "yes")
                 return self._send(200, meta_storage.analysis(C.load(), force=force))
+            if path == "/api/image-cache/list":
+                return self._send(200, meta_storage.image_cache_list())
             if path == "/api/mount/tree":
                 cfg = C.load()
                 mid = (q.get("id") or [""])[0]
@@ -1632,21 +1634,8 @@ class H(BaseHTTPRequestHandler):
                 tasks_raw = download_history.annotate_history(cfg.get("tasks") or [], work_index)
                 hist, tasks_view = download_history.completed_view(
                     hist, tasks_raw, keep_active=bool(engine.STATE.get("running")))
-                # 老的成功记录若缺文件名，从 .strm 的真实 URL 里还原原始文件名
-                for h in hist[:200]:
-                    if not isinstance(h, dict) or h.get("status") != "done" or h.get("name"):
-                        continue
-                    sp = str(h.get("strm") or "")
-                    try:
-                        if sp and os.path.isfile(sp):
-                            with open(sp, encoding="utf-8") as _fh:
-                                _u = _fh.read(2048).strip()
-                            if _u and not placeholder.is_placeholder_url(_u):
-                                _base = urllib.parse.unquote(urllib.parse.urlsplit(_u).path.rsplit("/", 1)[-1])
-                                if _base:
-                                    h["name"] = _base
-                    except (OSError, UnicodeError, ValueError):
-                        pass
+                # 下载记录里的 name 只来自下载时的原始文件名，不再从最终 .strm
+                # 路径反查或改写；用户事后移动/改名不影响历史记录。
                 # 老记录补下载类型：从真实 .strm 指向的 /v/<provider>/ 推断
                 for h in hist[:200]:
                     if not isinstance(h, dict) or h.get("status") != "done" or h.get("download_type"):
@@ -3049,6 +3038,13 @@ class H(BaseHTTPRequestHandler):
                                 ups = dict(jf.get("user_passwords") or {})
                                 ups[nm] = pwd
                                 C.patch({"jellyfin": {"user_passwords": ups}})
+                        except Exception:
+                            pass
+                        try:
+                            import jf_libraries
+                            names = [x[0] for x in jf_libraries.plan(
+                                cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)]
+                            jf_libraries.order_views(jf["url"], jf["api_key"], names)
                         except Exception:
                             pass
                         log(f"Jellyfin 新建用户 {body.get('name')}")

@@ -68,7 +68,7 @@ def _files(cookies, cid, depth=0):
 
 def _fetch(cookies, item, target, tid, task=None):
     name = item["n"]
-    dst = drive.destination_file(target, tid[:12] + "-" + name, task)
+    dst = drive.destination_file(target, name, task)
     dst.parent.mkdir(parents=True, exist_ok=True)
     size = int(item.get("s") or 0)
     if not size:

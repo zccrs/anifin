@@ -13,6 +13,7 @@ class MemoryDrive:
         self.data = {"root": []}
         self.counter = 0
         self.fail_rename = False
+        self.fail_after_move = False
 
     def entries(self, parent):
         return [dict(x) for x in self.data[str(parent)]]
@@ -30,6 +31,9 @@ class MemoryDrive:
                 if item["id"] == fid:
                     entries.remove(item)
                     self.data[str(parent)].append(item)
+                    if self.fail_after_move:
+                        self.fail_after_move = False
+                        raise ValueError("move response lost")
                     return
         raise ValueError("missing")
 
@@ -52,15 +56,24 @@ class CloudLayoutTest(unittest.TestCase):
         d = MemoryDrive()
         d.data["root"].append({"id": "video", "name": "release.mkv", "dir": False})
         items = [{"fid": "video", "pc": "pick", "n": "release.mkv"}]
-        d.fail_rename = True
+        d.fail_after_move = True
         with self.assertRaises(ValueError):
             cloud_layout.normalize(d, "root", self.work, self.task, items)
-        d.fail_rename = False
         out = cloud_layout.normalize(d, "root", self.work, self.task, items)
-        self.assertEqual(out[0]["n"], "S02E03.mkv")
+        self.assertEqual(out[0]["n"], "release.mkv")
+        self.assertEqual(out[0]["name"], "release.mkv")
         self.assertEqual(out[0]["pc"], "pick")
-        self.assertEqual(out[0]["std_path"], "动漫/测试番 (2026) {tmdb-123}/Season 02/S02E03.mkv")
+        self.assertEqual(out[0]["std_path"], "动漫/测试番 (2026) {tmdb-123}/Season 02/release.mkv")
         self.assertEqual(cloud_layout.normalize(d, "root", self.work, self.task, items), out)
+
+    def test_existing_different_filename_does_not_force_standard_rename(self):
+        d = MemoryDrive()
+        d.data["root"].append({"id": "video", "name": "[G] Show - 03 [1080p].mkv", "dir": False})
+        items = [{"fid": "video", "pc": "pick", "n": "[G] Show - 03 [1080p].mkv"}]
+        out = cloud_layout.normalize(d, "root", self.work, self.task, items)
+        self.assertEqual(out[0]["n"], "[G] Show - 03 [1080p].mkv")
+        self.assertEqual(out[0]["std_path"],
+                         "动漫/测试番 (2026) {tmdb-123}/Season 02/[G] Show - 03 [1080p].mkv")
 
     def test_season_pack_is_planned_before_any_move(self):
         d = MemoryDrive()

@@ -956,7 +956,7 @@ class CompletionProcessingTest(unittest.TestCase):
              patch.object(video_store, "cleanup_cloud_temp") as cleanup, \
              patch.object(library, "get", return_value=self.work), \
              patch.object(video_manager.VideoManager, "normalize_cloud",
-                          return_value=[{"fid": "1", "pc": "p", "n": "S01E01.mkv",
+                          return_value=[{"fid": "1", "pc": "p", "n": "[G] Demo - 01 [1080p].mkv",
                                          "season": 1, "ep": 1, "s": 42}]), \
              patch.object(engine, "_write_strm",
                           return_value="/tmp/a.strm") as write, \
@@ -974,7 +974,7 @@ class CompletionProcessingTest(unittest.TestCase):
         self.assertEqual(records[-1]["status"], "done")
         self.assertEqual(records[-1]["strm"], "/tmp/a.strm")
         self.assertEqual(records[-1]["size_bytes"], 42)
-        self.assertEqual(records[-1]["name"], "S01E01.mkv")
+        self.assertEqual(records[-1]["name"], "[G] Demo - 01 [1080p].mkv")
         self.assertEqual(records[-1]["download_type"], "115")
         notify.assert_called_once()
 
