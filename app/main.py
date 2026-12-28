@@ -643,30 +643,30 @@ def _after_meta_git_update(res):
         if freed > 0 or removed > 0:
             mb = freed / 1048576.0
             metajobs.record("meta_git_cleanup",
-                            f"清理 Git 元数据历史（释放 {mb:.1f} MB）" if freed else "清理旧元数据版本",
+                            f"清理 git 元数据历史（释放 {mb:.1f} MB）" if freed else "清理旧元数据版本",
                             done=0, total=0, ok=0,
                             started=res.get("checked_at"), ended=int(time.time()),
                             freed_bytes=freed, versions_removed=removed,
                             source=res.get("source") or "")
     except Exception as exc:                      # noqa: BLE001
-        log(f"记录 Git 元数据历史失败：{str(exc)[:100]}")
+        log(f"记录 git 元数据历史失败：{str(exc)[:100]}")
     if not updated:
         return
     try:
         library.invalidate()
     except Exception as exc:                      # noqa: BLE001
-        log(f"元数据 Git 更新后清缓存失败：{str(exc)[:100]}")
+        log(f"元数据 git 更新后清缓存失败：{str(exc)[:100]}")
     try:
         _sync_metadata_libraries()
     except Exception as exc:                      # noqa: BLE001
-        log(f"元数据 Git 更新后同步媒体库失败：{str(exc)[:120]}")
+        log(f"元数据 git 更新后同步媒体库失败：{str(exc)[:120]}")
     try:
         jf = C.load().get("jellyfin") or {}
         if jf.get("url") and jf.get("api_key"):
             jelly.refresh_all(jf["url"], jf["api_key"])
-            log(f"元数据 Git 更新到 {res.get('version')}，已请求刷新媒体库")
+            log(f"元数据 git 更新到 {res.get('version')}，已请求刷新媒体库")
     except Exception as exc:                      # noqa: BLE001
-        log(f"元数据 Git 更新后刷新 JF 失败：{str(exc)[:120]}")
+        log(f"元数据 git 更新后刷新 JF 失败：{str(exc)[:120]}")
 
 
 def _jf_after_download(jf):
@@ -2565,6 +2565,14 @@ class H(BaseHTTPRequestHandler):
                 if not r.get("ok"):
                     return self._send(200, r)
                 return self._send(200, {"ok": True, "started": True, **r})
+            if path in ("/api/meta/sync/probe", "/api/onboarding/probe-mirror"):
+                cfg = C.load()
+                ms = meta_git.settings(cfg)
+                try:
+                    return self._send(200, meta_git.probe_mirrors(
+                        ms.get("repo") or "", timeout=6))
+                except meta_git.GitError as exc:
+                    return self._send(200, {"ok": False, "error": str(exc)})
             if path == "/api/meta/sync/branches":
                 cfg = C.load()
                 ms = meta_git.settings(cfg)
@@ -2581,7 +2589,7 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, "started": False, "busy": True})
                 def _msg():
                     r = meta_git.check_once(C.load(), log=log)
-                    log(f"手动元数据 Git 检查：{r}")
+                    log(f"手动元数据 git 检查：{r}")
                     if r.get("ok"):
                         _after_meta_git_update(r)
                 threading.Thread(target=_msg, daemon=True).start()
@@ -3601,7 +3609,7 @@ def initialize_background():
             if r.get("reset"):
                 log("检测到镜像元数据基座变化，已重置官方增量层")
         except Exception as e:                      # noqa: BLE001
-            log(f"检查元数据 Git 基座失败: {str(e)[:120]}")
+            log(f"检查元数据 git 基座失败: {str(e)[:120]}")
     marker = os.path.join("/data/.anifin-overlay", ".indexed-" + os.environ.get("ANIFIN_BUILTIN_VERSION", os.path.basename(ML.BUILTIN_ROOT)))
     needs_refresh = not os.path.isfile(marker)
     while not sync_builtin_meta_visible():

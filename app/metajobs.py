@@ -7,8 +7,8 @@ _state = {"current": None, "history": []}
 
 KIND_LABEL = {"quarter_add": "新增季度库", "quarter_refresh": "刷新季度元数据",
               "work_refresh": "刷新单部元数据", "batch_refresh": "批量刷新元数据",
-              "meta_git": "Git 元数据更新",
-              "meta_git_cleanup": "Git 元数据清理"}
+              "meta_git": "git 元数据更新",
+              "meta_git_cleanup": "git 元数据清理"}
 
 
 def _load():

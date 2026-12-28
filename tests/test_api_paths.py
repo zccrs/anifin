@@ -83,6 +83,19 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(cfg["engine"]["interval_minutes"], 60)
         self.assertNotIn("favorite_download_mode", cfg["engine"])
 
+    def test_meta_sync_probe_route(self):
+        fake = {"ok": True, "results": [
+            {"id": "github", "label": "GitHub 官方", "ok": True, "ms": 12, "error": ""}
+        ], "recommended": "github"}
+        with patch.object(A.meta_git, "probe_mirrors", return_value=fake) as probe:
+            r = self.call("/api/meta/sync/probe", {})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["recommended"], "github")
+        self.assertEqual(probe.call_args.kwargs.get("timeout"), 6)
+        with patch.object(A.meta_git, "probe_mirrors", return_value=fake):
+            r2 = self.call("/api/onboarding/probe-mirror", {})
+        self.assertEqual(r2["recommended"], "github")
+
     def test_configuration_and_validation(self):
         self.assertTrue(self.call("/api/config", {"stream_mode": "direct"})["ok"])
         self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")

@@ -1666,7 +1666,8 @@ export default function App() {
     >
       <GlassToaster />
       <Onboarding open={onboardingOpen} onClose={() => setOnboardingOpen(false)}
-        onNavigate={(destination) => goPage(destination)} />
+        onNavigate={(destination) => goPage(destination)}
+        onConfigSaved={(next) => setCfg(next)} />
       {(newVer || banner) && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
           {newVer ? (
@@ -3426,7 +3427,7 @@ function Settings(p: Any) {
             <Toggle label="过滤 R18" labelSide="left" checked={!!f.f_r18} onChange={(v: boolean) => set('f_r18', v)} />
           </div>
         </div>
-        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在四层 OverlayFS 视图中：底层镜像内置数据、Git 自动更新层、本地自动刷新层、最上层可编辑层（用户/小龙猫手动修改所在层）；用户库与元数据分离。本地视频目录在「存储与下载」中选择。</div>
+        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在两层 OverlayFS 视图中：只读下层由官方 git 同步与镜像基座组成，上层是用户可写层（用户/小龙猫手动修改所在层）；用户库与元数据分离。本地视频目录在「存储与下载」中选择。</div>
       </Panel>
 
       <Panel id="set-danmu" className="p-4">
@@ -3719,9 +3720,9 @@ function Settings(p: Any) {
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据更新与评分源</div>
         <div className="mb-4 rounded-xl border border-current/10 p-3">
           <div className="mb-2 text-sm font-semibold">元数据同步</div>
-          <div className="text-xs leading-5 opacity-75">元数据只读下层固定来自官方 Git 同步与镜像基座；用户修改保存在可写层。</div>
+          <div className="text-xs leading-5 opacity-75">元数据只读下层固定来自官方 git 同步与镜像基座；用户修改保存在可写层。</div>
           <div className="mt-3">
-            <Toggle label="启用官方 Git 定时同步" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
+            <Toggle label="启用官方 git 定时同步" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
           </div>
           <div className="mt-3">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -3762,16 +3763,16 @@ function Settings(p: Any) {
                   </Field>
                 )}
             </div>
-            <p className="mt-2 text-xs leading-5 opacity-75">Git 同步固定使用官方仓库 {about?.project?.meta_repo || '元数据仓库'} 及其年度元数据、媒体仓库；只拉取新版本变更写入只读下层，不会覆盖用户层修改。</p>
+            <p className="mt-2 text-xs leading-5 opacity-75">git 同步固定使用官方仓库 {about?.project?.meta_repo || '元数据仓库'} 及其年度元数据、媒体仓库；只拉取新版本变更写入只读下层，不会覆盖用户层修改。</p>
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
             <span>当前版本：{metaSt?.version || metaSt?.active_commit || '内置基座'}</span>
             {metaSt?.source ? <span>· 来源：{metaSt.source}</span> : null}
-            <span>· 手动触发同步会立即从官方 Git 仓库增量拉取</span>
+            <span>· 手动触发同步会立即从官方 git 仓库增量拉取</span>
             {metaSt?.last_check ? <span>· 最近检查：{new Date(metaSt.last_check * 1000).toLocaleString()}</span> : null}
             {metaSt?.is_running ? <span>· 正在检查更新…</span> : null}
             {metaSt?.last_error ? <span className="text-red-500">· 上次失败：{metaSt.last_error}</span> : null}
-            {metaSt && metaSt.has_git_base === false ? <span className="text-amber-500">· 当前镜像不含 Git 基座</span> : null}
+            {metaSt && metaSt.has_git_base === false ? <span className="text-amber-500">· 当前镜像不含 git 基座</span> : null}
             <Btn size="sm" material="tinted" disabled={!!metaSt?.is_running} className="!h-9 !px-3 !text-xs bg-[var(--accent)] text-white" onClick={async () => {
               const r = await post('/api/meta/sync/check', {})
               showBanner(r.busy ? '正在检查更新…' : (r.ok ? '已手动触发元数据同步' : '同步失败：' + (r.error || '')))

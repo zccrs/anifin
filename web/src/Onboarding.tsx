@@ -2,11 +2,43 @@ import { useEffect, useRef, useState } from 'react'
 
 const STORAGE_KEY = 'anifin_onboarding_v2'
 
+type Step = {
+  title: string
+  description: string
+  flow: string[]
+  detail: string
+  mirrorProbe?: boolean
+}
+
+type ProbeResult = { id: string; label: string; ok: boolean; ms: number; error?: string }
+type ProbeResponse = { ok?: boolean; error?: string; results?: unknown; recommended?: unknown }
+type ConfigResponse = { ok?: boolean; error?: string; config?: unknown }
+
+function isProbeResult(value: unknown): value is ProbeResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const item = value as Record<string, unknown>
+  return typeof item.id === 'string' && typeof item.label === 'string' &&
+    typeof item.ok === 'boolean' && typeof item.ms === 'number'
+}
+
+async function postJson(path: string, body: Record<string, unknown> = {}): Promise<unknown> {
+  try {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return await res.json()
+  } catch (e) {
+    return { ok: false, error: String(e) }
+  }
+}
+
 export function hasSeenOnboarding() {
   try { return localStorage.getItem(STORAGE_KEY) === 'done' } catch { return false }
 }
 
-const steps = [
+const steps: Step[] = [
   {
     title: '认识 Anifin',
     description: '在首页按季度找作品，追番后，新集会自动加入你的媒体库。',
@@ -24,6 +56,13 @@ const steps = [
     description: '下载到本地或网盘挂载目录时，先安装并启动懒猫下载器，再选择本地目录。',
     flow: ['安装下载器', '选视频目录', '检查并保存'],
     detail: '在存储与下载中选择虚拟视频存储目录。选择懒猫网盘时需要懒猫下载器，也可配置 115 离线加速。',
+  },
+  {
+    title: '探测 git 加速源',
+    description: '元数据都通过 git 拉取，选一个能连上的加速源很重要。',
+    flow: ['探测加速源', '查看延迟', '应用选择'],
+    detail: '点击探测会并行测试 GitHub 与常用镜像的 git 连通性和延迟，推荐最快的可用项；应用后仅更新元数据同步的 GitHub 加速通道，不会修改元数据或自定义地址。',
+    mirrorProbe: true,
   },
   {
     title: '管理季度元数据',
@@ -51,19 +90,35 @@ const steps = [
   },
 ]
 
-export function Onboarding({ open, onClose, onNavigate }: {
+export function Onboarding({ open, onClose, onNavigate, onConfigSaved }: {
   open: boolean
   onClose: () => void
   onNavigate: (page: 'settings' | 'home') => void
+  onConfigSaved?: (config: Record<string, unknown>) => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const heading = useRef<HTMLHeadingElement>(null)
   const [step, setStep] = useState(0)
+  const [mirrorBusy, setMirrorBusy] = useState(false)
+  const [mirrorApplying, setMirrorApplying] = useState(false)
+  const [mirrorResults, setMirrorResults] = useState<ProbeResult[]>([])
+  const [mirrorRecommended, setMirrorRecommended] = useState('')
+  const [mirrorSelected, setMirrorSelected] = useState('')
+  const [mirrorError, setMirrorError] = useState('')
+  const [mirrorMsg, setMirrorMsg] = useState('')
 
   useEffect(() => {
     const el = dialog.current
     if (!el) return
-    if (open && !el.open) { setStep(0); el.showModal() }
+    if (open && !el.open) {
+      setStep(0)
+      setMirrorResults([])
+      setMirrorRecommended('')
+      setMirrorSelected('')
+      setMirrorError('')
+      setMirrorMsg('')
+      el.showModal()
+    }
     if (!open && el.open) el.close()
   }, [open])
   useEffect(() => { if (open) heading.current?.focus() }, [open, step])
@@ -73,6 +128,66 @@ export function Onboarding({ open, onClose, onNavigate }: {
     onClose()
   }
   function navigate(page: 'settings' | 'home') { finish(); onNavigate(page) }
+
+  async function probeMirrors() {
+    if (mirrorBusy) return
+    setMirrorBusy(true)
+    setMirrorError('')
+    setMirrorMsg('')
+    setMirrorResults([])
+    setMirrorRecommended('')
+    setMirrorSelected('')
+    try {
+      const data = await postJson('/api/meta/sync/probe')
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        setMirrorError('探测失败')
+        return
+      }
+      const resp = data as ProbeResponse
+      if (resp.ok === false) {
+        setMirrorError(typeof resp.error === 'string' ? resp.error : '探测失败')
+        return
+      }
+      const results = (Array.isArray(resp.results) ? resp.results : []).filter(isProbeResult)
+      setMirrorResults(results)
+      const preferred = typeof resp.recommended === 'string' ? resp.recommended : ''
+      if (preferred && results.some((r) => r.id === preferred && r.ok)) {
+        setMirrorRecommended(preferred)
+        setMirrorSelected(preferred)
+      } else {
+        setMirrorMsg(results.some((r) => r.ok) ? '请选择可用的加速源' : '没有探测到可用的加速源')
+      }
+    } finally {
+      setMirrorBusy(false)
+    }
+  }
+
+  async function applyMirror() {
+    if (!mirrorSelected || mirrorSelected === 'custom' || mirrorApplying) return
+    const chosen = mirrorResults.find((r) => r.id === mirrorSelected && r.ok)
+    if (!chosen) return
+    setMirrorApplying(true)
+    setMirrorError('')
+    setMirrorMsg('')
+    try {
+      const data = await postJson('/api/config', { meta_sync: { mirror: chosen.id } })
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        setMirrorError('保存失败')
+        return
+      }
+      const resp = data as ConfigResponse
+      if (resp.ok === false) {
+        setMirrorError(typeof resp.error === 'string' ? resp.error : '保存失败')
+        return
+      }
+      setMirrorMsg('已应用：' + chosen.label)
+      if (resp.config && typeof resp.config === 'object' && !Array.isArray(resp.config)) {
+        onConfigSaved?.(resp.config as Record<string, unknown>)
+      }
+    } finally {
+      setMirrorApplying(false)
+    }
+  }
 
   const current = steps[step]
   return (
@@ -98,6 +213,37 @@ export function Onboarding({ open, onClose, onNavigate }: {
           </div>)}
         </div>
         <p className="onboarding-detail">{current.detail}</p>
+        {current.mirrorProbe && (
+          <div className="onboarding-probe">
+            <div className="onboarding-probe-actions">
+              <button type="button" className="onboarding-secondary" onClick={probeMirrors} disabled={mirrorBusy}>
+                {mirrorBusy ? '探测中…' : '探测加速源'}
+              </button>
+              <button type="button" className="onboarding-primary" onClick={applyMirror}
+                disabled={!mirrorSelected || mirrorApplying}>
+                {mirrorApplying ? '应用中…' : '应用'}
+              </button>
+            </div>
+            {mirrorError && <div role="alert" className="onboarding-probe-error">{mirrorError}</div>}
+            {mirrorResults.length > 0 && (
+              <div className="onboarding-mirror-list" aria-label="加速源探测结果">
+                {mirrorResults.map((r) => (
+                  <label key={r.id} className={'onboarding-mirror-row' + (r.ok ? '' : ' is-bad')}>
+                    <input type="radio" name="onboarding-mirror" value={r.id}
+                      checked={mirrorSelected === r.id} disabled={!r.ok || mirrorApplying}
+                      onChange={() => { setMirrorSelected(r.id); setMirrorMsg('') }} />
+                    <span className="onboarding-mirror-label">{r.label}</span>
+                    <span className="onboarding-mirror-status">
+                      {r.ok ? `可用 · ${r.ms} ms` : `不可用${r.error ? '：' + r.error : ''}`}
+                    </span>
+                    {mirrorRecommended === r.id ? <span className="onboarding-mirror-tag">推荐</span> : null}
+                  </label>
+                ))}
+              </div>
+            )}
+            {mirrorMsg && <div role="status" className="onboarding-probe-msg">{mirrorMsg}</div>}
+          </div>
+        )}
         <div className="onboarding-actions">
           <button type="button" className="onboarding-secondary" disabled={step === 0}
             onClick={() => setStep(step - 1)}>上一步</button>

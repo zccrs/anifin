@@ -32,9 +32,9 @@ def layers(cfg=None):
         {"id": "upper", "label": "用户可写元数据", "path": ML.USER_LAYER_ROOT,
          "extra_paths": [],
          "description": "用户修改、追番和下载 STRM 持久化目录"},
-        {"id": "git", "label": "Git 拉取元数据", "path": _official_root_path(),
+        {"id": "git", "label": "git 拉取元数据", "path": _official_root_path(),
          "extra_paths": [ML.BUILTIN_ROOT],
-         "description": "只读 Git 数据与镜像基座"},
+         "description": "只读 git 数据与镜像基座"},
     ]
 
 

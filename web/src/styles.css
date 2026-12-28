@@ -210,6 +210,18 @@ html[data-theme="dark"] .onboarding-dialog { background: #1c2230; color: #f0f3fa
 .onboarding-content h2 { font-size: clamp(24px, 5vw, 32px); font-weight: 750; line-height: 1.25; margin: 0 0 12px; }
 .onboarding-description, .onboarding-detail { font-size: 15px; line-height: 1.65; margin: 0; }
 .onboarding-detail { font-size: 14px; opacity: .8; }
+.onboarding-probe { margin-top: 14px; text-align: left; }
+.onboarding-probe-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.onboarding-probe-actions .onboarding-primary, .onboarding-probe-actions .onboarding-secondary { min-height: 40px; padding: 0 18px; }
+.onboarding-probe-error { margin-top: 8px; color: #dc2626; font-size: 13px; }
+.onboarding-probe-msg { margin-top: 8px; font-size: 13px; opacity: .8; }
+.onboarding-mirror-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.onboarding-mirror-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; border: 1px solid rgba(128,128,128,.28); border-radius: 12px; font-size: 14px; cursor: pointer; }
+.onboarding-mirror-row.is-bad { opacity: .62; cursor: default; }
+.onboarding-mirror-label { font-weight: 600; }
+.onboarding-mirror-status { margin-left: auto; font-size: 12px; opacity: .78; }
+.onboarding-mirror-row.is-bad .onboarding-mirror-status { color: #dc2626; opacity: .9; }
+.onboarding-mirror-tag { border-radius: 999px; padding: 1px 7px; background: rgba(67,140,255,.16); color: #1769dc; font-size: 11px; font-weight: 700; }
 .onboarding-flow { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 5px; padding: 18px 8px; margin: 18px 0 14px; border-radius: 16px; background: rgba(67,140,255,.10); }
 .onboarding-flow-part { display: flex; align-items: center; gap: 5px; }
 .onboarding-node { border: 1px solid rgba(67,140,255,.4); border-radius: 12px; padding: 9px 10px; font-size: 13px; font-weight: 600; text-align: center; }

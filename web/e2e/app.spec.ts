@@ -56,6 +56,38 @@ test('stream mode is saved and explains fallback', async ({ page }) => {
   await expect.poll(() => saved?.stream_mode).toBe('proxy')
 })
 
+test('onboarding probes and applies git mirror', async ({ page }) => {
+  await mockApi(page)
+  let saved: unknown
+  await page.route('**/api/meta/sync/probe', route => route.fulfill({ json: {
+    ok: true,
+    recommended: 'ghproxy',
+    results: [
+      { id: 'github', label: 'GitHub 官方', ok: true, ms: 180, error: '' },
+      { id: 'ghproxy', label: 'gh-proxy.com 加速', ok: true, ms: 40, error: '' },
+      { id: 'ghfast', label: 'ghfast.top 加速', ok: false, ms: 6000, error: '超时' },
+      { id: 'kkgithub', label: 'kkgithub 镜像', ok: false, ms: 300, error: 'remote error' },
+      { id: 'ghproxynet', label: 'ghproxy.net 加速', ok: true, ms: 120, error: '' },
+    ],
+  }}))
+  await page.route('**/api/config', async route => {
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true, config: { meta_sync: { mirror: 'ghproxy' } } } })
+  })
+  await page.goto('/')
+  const guide = page.getByRole('dialog')
+  await expect(guide).toBeVisible()
+  await guide.getByRole('button', { name: '第 4 步，探测 git 加速源' }).click()
+  await expect(guide.getByRole('heading', { name: '探测 git 加速源' })).toBeVisible()
+  await guide.getByRole('button', { name: '探测加速源' }).click()
+  await expect(guide.getByRole('radio', { name: /gh-proxy\.com 加速/ })).toBeChecked()
+  await expect(guide.getByText('可用 · 40 ms')).toBeVisible()
+  await expect(guide.getByText('不可用：超时')).toBeVisible()
+  await guide.getByRole('button', { name: '应用' }).click()
+  await expect.poll(() => saved).toEqual({ meta_sync: { mirror: 'ghproxy' } })
+  await expect(guide.getByRole('status')).toContainText('已应用：gh-proxy.com 加速')
+})
+
 test('first visit guide, navigation, persistence and help replay', async ({ page }) => {
   await mockApi(page)
   await page.goto('/')
@@ -65,7 +97,7 @@ test('first visit guide, navigation, persistence and help replay', async ({ page
   await guide.getByRole('button', { name: '下一步' }).click()
   await expect(page.getByRole('heading', { name: '准备存储' })).toBeFocused()
   await page.getByRole('button', { name: '上一步' }).click()
-  await page.getByRole('button', { name: '第 7 步，接收更新通知' }).click()
+  await page.getByRole('button', { name: '第 8 步，接收更新通知' }).click()
   await page.getByRole('button', { name: '前往设置' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.reload()

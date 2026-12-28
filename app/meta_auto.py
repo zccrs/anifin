@@ -795,5 +795,5 @@ def run_once(cfg=None, log=None, workers=4, recent_days=60, save_thumb=True):
 def loop(log=None, stop_event=None):
     """Compatibility entry point; local metadata auto-refresh is retired."""
     if log:
-        log("本地元数据自动刷新已停用；请通过官方 Git 同步更新元数据")
+        log("本地元数据自动刷新已停用；请通过官方 git 同步更新元数据")
     return

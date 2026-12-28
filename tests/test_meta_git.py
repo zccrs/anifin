@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -243,6 +244,59 @@ class MetaGitTests(unittest.TestCase):
         out = meta_git.repo_urls("https://git.example.com/team/meta.git", "", "github", "")
         self.assertEqual([pid for pid, _, _ in out], ["custom"])
         self.assertEqual(out[0][2], "https://git.example.com/team/meta.git")
+
+    def test_probe_mirrors_parallel_and_recommends_fastest(self):
+        calls = []
+
+        def fake_run(cmd, *args, **kwargs):
+            url = cmd[-1]
+            calls.append((url, kwargs.get("timeout")))
+            if "gh-proxy.com" in url:
+                time.sleep(0.06)
+                return subprocess.CompletedProcess(cmd, 0, b"abc\trefs/heads/master\n", b"")
+            if "ghfast.top" in url:
+                time.sleep(0.005)
+                return subprocess.CompletedProcess(cmd, 0, b"abc\trefs/heads/master\n", b"")
+            if "kkgithub.com" in url:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            if "ghproxy.net" in url:
+                return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: remote error\n")
+            time.sleep(0.03)
+            return subprocess.CompletedProcess(cmd, 0, b"abc\trefs/heads/master\n", b"")
+
+        with patch.object(meta_git.subprocess, "run", side_effect=fake_run):
+            out = meta_git.probe_mirrors("zccrs/anifin-meta", timeout=5)
+        self.assertTrue(out.get("ok"), out)
+        self.assertEqual([r["id"] for r in out["results"]],
+                         ["github", "ghproxy", "ghfast", "kkgithub", "ghproxynet"])
+        by_id = {r["id"]: r for r in out["results"]}
+        self.assertTrue(by_id["github"]["ok"])
+        self.assertTrue(by_id["ghproxy"]["ok"])
+        self.assertTrue(by_id["ghfast"]["ok"])
+        self.assertFalse(by_id["kkgithub"]["ok"])
+        self.assertIn("超时", by_id["kkgithub"]["error"])
+        self.assertFalse(by_id["ghproxynet"]["ok"])
+        self.assertIn("remote error", by_id["ghproxynet"]["error"])
+        self.assertEqual(out["recommended"], "ghfast")
+        self.assertTrue(all(timeout == 5 for _, timeout in calls))
+        urls = [url for url, _ in calls]
+        self.assertIn("https://github.com/zccrs/anifin-meta.git", urls)
+        self.assertTrue(any("gh-proxy.com/https://github.com/zccrs/anifin-meta.git" in u for u in urls))
+        self.assertTrue(any("ghfast.top/https://github.com/zccrs/anifin-meta.git" in u for u in urls))
+        self.assertTrue(any("kkgithub.com/zccrs/anifin-meta.git" in u for u in urls))
+        self.assertTrue(any("ghproxy.net/https://github.com/zccrs/anifin-meta.git" in u for u in urls))
+
+    def test_probe_mirrors_recommends_github_when_only_available(self):
+        def fake_run(cmd, *args, **kwargs):
+            if cmd[-1] == "https://github.com/zccrs/anifin-meta.git":
+                return subprocess.CompletedProcess(cmd, 0, b"abc\trefs/heads/master\n", b"")
+            return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: unavailable\n")
+
+        with patch.object(meta_git.subprocess, "run", side_effect=fake_run):
+            out = meta_git.probe_mirrors("zccrs/anifin-meta")
+        self.assertEqual(out["recommended"], "github")
+        self.assertTrue(next(r for r in out["results"] if r["id"] == "github")["ok"])
+        self.assertFalse(next(r for r in out["results"] if r["id"] == "ghproxy")["ok"])
 
 
 class TwoLayerTests(unittest.TestCase):

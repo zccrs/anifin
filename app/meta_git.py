@@ -12,6 +12,7 @@ tree，计算与基座 commit 的文件差异，只把有变化的文件写入
 的追番/下载/手动修改始终落在用户层，不会与仓库更新冲突。
 """
 import fcntl
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import gzip
 import json
@@ -130,7 +131,7 @@ def _missing_blobs(root_repo, shas):
         return list(shas)
     rows = probe.stdout.decode("ascii").splitlines()
     if len(rows) != len(shas):
-        raise GitError("无法检查元数据 Git 对象")
+        raise GitError("无法检查元数据 git 对象")
     return [row.split()[0] for row in rows if len(row.split()) >= 2 and row.split()[1] == "missing"]
 
 
@@ -179,11 +180,11 @@ def _blob_reader(root_repo):
         proc.stdin.flush()
         header = proc.stdout.readline().split()
         if len(header) != 3 or header[1] != b"blob":
-            raise GitError("无法读取元数据 Git 对象")
+            raise GitError("无法读取元数据 git 对象")
         size = int(header[2])
         data = proc.stdout.read(size)
         if len(data) != size or proc.stdout.read(1) != b"\n":
-            raise GitError("元数据 Git 对象读取不完整")
+            raise GitError("元数据 git 对象读取不完整")
         return data
 
     try:
@@ -197,7 +198,7 @@ def _blob_reader(root_repo):
 def _repo_raw_url(repo):
     repo = str(repo or "").strip()
     if not repo:
-        raise GitError("未配置元数据 Git 仓库")
+        raise GitError("未配置元数据 git 仓库")
     if "://" in repo or repo.startswith("git@") or repo.startswith("/"):
         return repo
     if repo.count("/") == 1:
@@ -304,6 +305,49 @@ def list_branches(repo, branch="", token="", primary="github", mirror_url="", ti
     raise GitError("获取分支列表失败：" + "；".join(errors or ["无可用仓库地址"]))
 
 
+def probe_mirrors(repo="", timeout=6):
+    """Probe built-in acceleration mirrors in parallel via git ls-remote."""
+    raw_repo = _repo_raw_url(repo or MM.configured_meta_repo())
+    presets = [p for p in MIRROR_PRESETS if p["id"] != "custom"]
+    timeout = max(1.0, float(timeout))
+
+    def probe_one(preset):
+        pid = preset["id"]
+        label = preset["label"]
+        url = _mirror_url(raw_repo, pid)
+        started = time.monotonic()
+        env = os.environ.copy()
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["LC_ALL"] = "C"
+        ok = False
+        error = ""
+        try:
+            proc = subprocess.run(
+                ["git", "-c", "http.version=HTTP/1.1", "ls-remote", "--heads", url],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, env=env)
+        except FileNotFoundError:
+            error = "系统缺少 git 命令"
+        except subprocess.TimeoutExpired:
+            error = "超时"
+        else:
+            if proc.returncode == 0:
+                ok = True
+            else:
+                err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
+                error = _redact(err[-1] if err else f"exit {proc.returncode}")
+        ms = int(round((time.monotonic() - started) * 1000))
+        return {"id": pid, "label": label, "ok": ok, "ms": ms,
+                "latency_ms": ms, "error": error}
+
+    with ThreadPoolExecutor(max_workers=len(presets)) as pool:
+        results = list(pool.map(probe_one, presets))
+    ok_results = [r for r in results if r["ok"]]
+    recommended = ""
+    if ok_results:
+        recommended = min(ok_results, key=lambda r: (r["ms"], 0 if r["id"] == "github" else 1))["id"]
+    return {"ok": True, "repo": raw_repo, "results": results, "recommended": recommended}
+
+
 def _redact(text):
     text = str(text or "")
     # Avoid leaking a configured token into status/errors/logs.
@@ -325,7 +369,7 @@ def base_commit(base_root=None):
     """Return commit hash described by the image's blobless git base."""
     base_repo, commit_file = _base_paths(base_root or BASE_ROOT)
     if not base_repo.is_dir():
-        raise GitError("当前应用镜像不含 Git 元数据基座（/app/meta_git/base.git）")
+        raise GitError("当前应用镜像不含 git 元数据基座（/app/meta_git/base.git）")
     if commit_file.is_file():
         value = commit_file.read_text(encoding="utf-8").strip()
         if value:
@@ -380,7 +424,7 @@ def _refresh_state_for_base(official_root, base, log, base_root=None):
     root_repo = official_root / "repo.git"
     state = _load_state(official_root)
     if state.get("base_commit") != base or not root_repo.is_dir():
-        log(f"元数据 Git 基座初始化 commit={base[:12]}")
+        log(f"元数据 git 基座初始化 commit={base[:12]}")
         if root_repo.exists():
             shutil.rmtree(root_repo)
         official_root.mkdir(parents=True, exist_ok=True)
@@ -553,7 +597,7 @@ def _prune_git_objects(root_repo, log, *, reset_from=None, clear_all=False):
             if reset_from:
                 snapshot = Path(reset_from) / "base.git"
                 if not snapshot.is_dir():
-                    raise GitError(f"Git 基座快照不存在: {snapshot}")
+                    raise GitError(f"git 基座快照不存在: {snapshot}")
                 shutil.copytree(snapshot, tmp, symlinks=True)
             else:
                 proc = subprocess.run(["git", "init", "--bare", str(tmp)],
@@ -600,11 +644,11 @@ def _prune_git_objects(root_repo, log, *, reset_from=None, clear_all=False):
         out["freed_bytes"] = out["git_freed_bytes"]
         out["ok"] = proc.returncode == 0
         if proc.returncode != 0:
-            log("元数据 Git 清理未完成: " + (proc.stderr.decode("utf-8", "replace").strip()[:160]))
+            log("元数据 git 清理未完成: " + (proc.stderr.decode("utf-8", "replace").strip()[:160]))
     except Exception as exc:      # noqa: BLE001
         if tmp is not None:
             shutil.rmtree(tmp, ignore_errors=True)
-        log("元数据 Git 清理异常: " + str(exc)[:160])
+        log("元数据 git 清理异常: " + str(exc)[:160])
     return out
 
 
@@ -744,7 +788,7 @@ def _fetch_commit(repo_git, candidates, commit, log):
         msg = _redact(err[-1] if err else f"exit {proc.returncode}")
         errors.append(f"{label}: {msg[:180]}")
         if len(candidates) > 1:
-            log(f"年度元数据 Git 拉取失败（{label}），尝试回退下一个来源：{msg[:160]}")
+            log(f"年度元数据 git 拉取失败（{label}），尝试回退下一个来源：{msg[:160]}")
     raise GitError("拉取年度元数据 commit 失败：" + "；".join(errors or ["无可用仓库地址"]))
 
 
@@ -1154,9 +1198,9 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
                 msg = _redact(str(exc))
                 fetch_errors.append(f"{_label}: {msg}")
                 if len(candidates) > 1:
-                    log(f"元数据 Git 拉取失败（{_label}），尝试回退下一个来源：{msg}")
+                    log(f"元数据 git 拉取失败（{_label}），尝试回退下一个来源：{msg}")
         if target is None:
-            raise GitError("所有元数据 Git 来源均失败：" + "；".join(fetch_errors))
+            raise GitError("所有元数据 git 来源均失败：" + "；".join(fetch_errors))
         result["target"] = target[:12]
         result["source"] = used_source
         target_manifest, root_entries = _read_manifest_at(root_repo, target, log)
@@ -1279,7 +1323,7 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
             _write_json(_state_path(official_root), state)
         except Exception:
             pass
-        log("元数据 Git 检查失败：" + msg)
+        log("元数据 git 检查失败：" + msg)
         return result
     finally:
         _running.clear()
@@ -1341,6 +1385,6 @@ def loop(stop_event=None, log=print, on_updated=None):
                                 log("元数据更新后刷新失败：" + str(exc)[:160])
             interval = 60
         except Exception as exc:  # noqa: BLE001
-            log("元数据 Git 定时任务异常：" + type(exc).__name__ + ": " + str(exc)[:160])
+            log("元数据 git 定时任务异常：" + type(exc).__name__ + ": " + str(exc)[:160])
             interval = 300
         stop_event.wait(interval)
