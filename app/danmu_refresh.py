@@ -31,7 +31,40 @@ SEASON_FIELDS = ",".join((
 ))
 REFRESH_PATH = re.compile(
     r"/(?:api|plugin)/danmu/(?:([0-9a-fA-F-]{32,36})/)?refresh/?", re.I)
+INFO_PATH = re.compile(
+    r"/(?:api|plugin)/danmu/([0-9a-fA-F-]{32,36})/?", re.I)
 GUID_RE = re.compile(r"^[0-9a-fA-F-]{32,36}$")
+
+
+def info_item_id(path, method="GET"):
+    """Return the Jellyfin item id for a Danmu info request, else ''."""
+    if str(method or "").upper() != "GET":
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(str(path or ""))
+    except ValueError:
+        return ""
+    route = parsed.path
+    if route == "/jellyfin":
+        return ""
+    if route.startswith("/jellyfin/"):
+        route = route[len("/jellyfin"):]
+    match = INFO_PATH.fullmatch(route)
+    return match.group(1) if match else ""
+
+
+def rewrite_info_payload(payload, item_id, request_path, headers, cfg=None):
+    """Rewrite the plugin's raw XML URL from the upstream JF host to our proxy."""
+    if not isinstance(payload, dict) or not str(payload.get("url") or "").strip():
+        return payload
+    import playback_urls
+    origin = playback_urls.origin(headers or {}, cfg if cfg is not None else config.load())
+    route = urllib.parse.urlsplit(str(request_path or "")).path
+    prefix = "/jellyfin" if route.startswith("/jellyfin") else ""
+    out = dict(payload)
+    raw_path = f"{prefix}/api/danmu/{item_id}/raw"
+    out["url"] = (origin.rstrip("/") + raw_path) if origin else raw_path
+    return out
 
 
 def refresh_item_id(path, method="GET"):
@@ -253,6 +286,34 @@ def _episode_entry(episodes, index):
     return None
 
 
+def _season_id_for_episode(req, base, token, user_id, item):
+    """Resolve a Jellyfin Episode's parent Season id, with a seasons lookup fallback."""
+    season_id = str((item or {}).get("SeasonId") or "").strip()
+    if season_id and GUID_RE.fullmatch(season_id):
+        return season_id
+    series_id = str((item or {}).get("SeriesId") or "").strip()
+    if not series_id:
+        return ""
+    query = {"userId": user_id} if user_id else {}
+    url = f"{base}/Shows/{urllib.parse.quote(series_id, safe='')}/Seasons"
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    data = _http_get_json(req, url, token)
+    seasons = data.get("Items") if isinstance(data, dict) else None
+    wanted = _year((item or {}).get("ParentIndexNumber"))
+    for season in seasons or []:
+        if not isinstance(season, dict):
+            continue
+        sid = str(season.get("Id") or "").strip()
+        if not sid:
+            continue
+        if wanted and _year(season.get("IndexNumber")) == wanted:
+            return sid
+    if len(seasons or []) == 1:
+        return str((seasons[0] or {}).get("Id") or "").strip()
+    return ""
+
+
 def refresh_episode(item_id, base, token, user_id="", item=None, season=None, req=None):
     """Match a single Episode when its Season has no danmu source yet.
 
@@ -272,7 +333,7 @@ def refresh_episode(item_id, base, token, user_id="", item=None, season=None, re
         return {"ok": False, "error": "not an episode"}
     if _has_provider(item):
         return {"ok": False, "forward": True, "error": "episode already matched"}
-    season_id = str(item.get("SeasonId") or "").strip()
+    season_id = _season_id_for_episode(req, base, token, user_id, item)
     if not season_id:
         return {"ok": False, "error": "missing season"}
     if season is None:
@@ -320,15 +381,70 @@ def _send_json(handler, status, payload):
         pass
 
 
-def intercept(handler, host, port):
-    """Handle GET /jellyfin/api/danmu/{item}/refresh in the proxy.
+def _proxy_info(handler, host, port, item_id):
+    """Proxy GET /api/danmu/{id} and rewrite the upstream plugin URL."""
+    import http.client
+    import jfproxy
+    conn = http.client.HTTPConnection(host, port, timeout=15)
+    headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+    for key in ("Authorization", "X-Emby-Token"):
+        try:
+            value = handler.headers.get(key)
+        except Exception:
+            value = ""
+        if value:
+            headers[key] = value
+    try:
+        conn.request(handler.command or "GET", jfproxy.fwd_path(handler.path), headers=headers)
+        response = conn.getresponse()
+        raw = response.read()
+        status = response.status
+        ctype = response.getheader("Content-Type") or ""
+    except Exception:
+        return False
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    payload = None
+    if status == 200 and "json" in ctype.lower():
+        try:
+            payload = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            payload = None
+    if isinstance(payload, dict):
+        out = rewrite_info_payload(payload, item_id, handler.path, handler.headers, config.load() or {})
+        _send_json(handler, 200, out)
+        return True
+    handler.send_response(status)
+    if ctype:
+        handler.send_header("Content-Type", ctype)
+    handler.send_header("Content-Length", str(len(raw)))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    if (handler.command or "GET").upper() != "HEAD":
+        try:
+            handler.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+    return True
 
-    Seasons whose source is unknown are matched and saved on the Season.
+
+def intercept(handler, host, port):
+    """Handle Danmu info/refresh requests through the proxy.
+
+    Info responses have their upstream Jellyfin URL rewritten to this public
+    proxy. Seasons whose source is unknown are matched and saved on the Season.
     Episodes whose Episode/Season carries no source are matched on the Season
     and saved on the Episode itself so only that Episode downloads. Already
     matched items and non-Season/Episode items are forwarded to the plugin.
     """
-    item_id = refresh_item_id(getattr(handler, "path", ""), getattr(handler, "command", "GET"))
+    method = getattr(handler, "command", "GET")
+    info_id = info_item_id(getattr(handler, "path", ""), method)
+    if info_id:
+        return _proxy_info(handler, host, port, info_id)
+    item_id = refresh_item_id(getattr(handler, "path", ""), method)
     if not item_id:
         return False
     cfg = config.load() or {}
@@ -348,7 +464,8 @@ def intercept(handler, host, port):
     if item_type == "Episode":
         if _has_provider(item):
             return False
-        season_id = str(item.get("SeasonId") or "").strip()
+        season_id = _season_id_for_episode(
+            jelly._req, base, token, user_id, item)
         if not season_id:
             return False
         season = _fetch_item(jelly._req, base, token, user_id, season_id, SEASON_FIELDS)

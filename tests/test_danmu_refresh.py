@@ -99,6 +99,8 @@ class FakeJelly:
             if (query.get("seasonId") or [""])[0] == SEASON_ID:
                 return 200, _episodes()
             return 200, {"Items": []}
+        if parsed.path == f"/Shows/{SERIES_ID}/Seasons":
+            return 200, {"Items": [{"Id": SEASON_ID, "IndexNumber": 2}]}
         if parsed.path == "/api/danmu/search":
             return 200, self.candidates
         if re.fullmatch(r"/api/[a-z0-9]+/danmu/[^/]+/episodes", parsed.path):
@@ -243,6 +245,23 @@ class DanmuRefreshTest(unittest.TestCase):
                         if m == "GET" and "/api/danmu/search" in u]
         self.assertEqual(len(search_calls), 1)
 
+    def test_episode_refresh_resolves_season_without_season_id_field(self):
+        episodes = [
+            {"id": str(13000 + i), "commentId": str(13000 + i), "number": i}
+            for i in range(1, 14)
+        ]
+        fake = FakeJelly(_season_item(), [
+            {"id": "49302", "site_id": "danmuapi",
+             "name": "【我推的孩子】 第二季(2024)【动画】from renren",
+             "year": "2024", "episode_size": 13, "site": "弹幕API"},
+        ], renren_episodes=episodes,
+            episode=dict(_episode_item(), SeasonId=""))
+        result = danmu_refresh.refresh_episode(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["provider"], "danmuapi:13001")
+        self.assertEqual(fake.posted_ids, [EPISODE_ID])
+
     def test_episode_refresh_forwards_when_episode_or_season_is_matched(self):
         episodes = [
             {"id": str(13000 + i), "commentId": str(13000 + i), "number": i}
@@ -354,6 +373,55 @@ class DanmuRefreshTest(unittest.TestCase):
                           return_value={"jellyfin": {"url": "http://jf", "api_key": "token"}}), \
              patch.object(danmu_refresh, "_fetch_item", return_value=matched):
             self.assertFalse(danmu_refresh.intercept(handler, "jf", 8096))
+
+
+    def test_info_item_id_parses_paths(self):
+        self.assertEqual(
+            danmu_refresh.info_item_id(f"/jellyfin/api/danmu/{EPISODE_ID}", "GET"),
+            EPISODE_ID,
+        )
+        self.assertEqual(
+            danmu_refresh.info_item_id(f"/plugin/danmu/{EPISODE_ID}/?x=1", "GET"),
+            EPISODE_ID,
+        )
+        self.assertEqual(danmu_refresh.info_item_id(f"/jellyfin/api/danmu/{EPISODE_ID}/raw", "GET"), "")
+        self.assertEqual(danmu_refresh.info_item_id(f"/jellyfin/api/danmu/{EPISODE_ID}/refresh", "GET"), "")
+        self.assertEqual(danmu_refresh.info_item_id(f"/jellyfin/api/danmu/{EPISODE_ID}", "POST"), "")
+
+    def test_rewrite_info_payload_uses_public_proxy_path(self):
+        cfg = {"public_base": "https://anifin.example"}
+        headers = {"Host": "anifin.example", "X-Forwarded-Proto": "https"}
+        payload = {"url": f"http://127.0.0.1:8096/api/danmu/{EPISODE_ID}/raw"}
+        out = danmu_refresh.rewrite_info_payload(
+            payload, EPISODE_ID, f"/jellyfin/api/danmu/{EPISODE_ID}", headers, cfg)
+        self.assertEqual(
+            out["url"], f"https://anifin.example/jellyfin/api/danmu/{EPISODE_ID}/raw")
+        self.assertEqual(payload["url"], f"http://127.0.0.1:8096/api/danmu/{EPISODE_ID}/raw")
+        empty = {"url": ""}
+        self.assertEqual(
+            danmu_refresh.rewrite_info_payload(
+                empty, EPISODE_ID, f"/jellyfin/api/danmu/{EPISODE_ID}", headers, cfg),
+            empty,
+        )
+
+    def test_intercept_routes_info_request_to_proxy_rewrite(self):
+        import io
+        from unittest.mock import patch
+
+        class Handler:
+            def __init__(self, path):
+                self.path = path
+                self.command = "GET"
+                self.headers = {}
+                self.wfile = io.BytesIO()
+
+        handler = Handler(f"/jellyfin/api/danmu/{EPISODE_ID}")
+        calls = []
+        with patch.object(danmu_refresh, "_proxy_info",
+                          side_effect=lambda h, host, port, item_id:
+                              calls.append((host, port, item_id)) or True):
+            self.assertTrue(danmu_refresh.intercept(handler, "jf", 8096))
+        self.assertEqual(calls, [("jf", 8096, EPISODE_ID)])
 
 
 if __name__ == "__main__":
