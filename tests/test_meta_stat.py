@@ -96,6 +96,11 @@ class MetaStatTest(unittest.TestCase):
             side.write_text(json.dumps(stat_doc("动漫/2024年-冬季番/other/poster.webp", b"abc"),
                                        ensure_ascii=False), encoding="utf-8")
             self.assertIsNone(MS.read_stat_for(root, rel))
+            side.write_text(json.dumps(stat_doc("anifin-media-2024/" + rel, b"abc"),
+                                       ensure_ascii=False), encoding="utf-8")
+            prefixed = MS.read_stat_for(root, rel)
+            self.assertEqual(prefixed["media_repo"], "anifin-media-2024")
+            self.assertEqual(prefixed["media_path"], rel)
 
     def test_storage_browser_hides_sidecars_and_exposes_virtual_files(self):
         with tempfile.TemporaryDirectory() as td:
@@ -115,6 +120,43 @@ class MetaStatTest(unittest.TestCase):
             self.assertIn("poster.webp", by_name)
             self.assertEqual(by_name["poster.webp"]["size"], 5)
             self.assertIn("tvshow.nfo", by_name)
+
+    def test_storage_browser_exposes_prefixed_sidecar_virtual_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            official = root / "official"
+            current = official / "current"
+            builtin = root / "builtin"
+            (official / "repo.git").mkdir(parents=True)
+            (official / "versions").mkdir()
+            (official / "state.json").write_text("{}", encoding="utf-8")
+            work = "动漫/2015年-冬季番/作品 (2015)"
+            (current / work).mkdir(parents=True)
+            (current / work / "tvshow.nfo").write_text("<tvshow/>", encoding="utf-8")
+            (current / work / "poster.jpg.anifin-stat").write_text(
+                json.dumps(stat_doc("anifin-media-2015/" + work + "/poster.jpg", b"poster"),
+                           ensure_ascii=False), encoding="utf-8")
+            (builtin / work).mkdir(parents=True)
+            (builtin / work / "fanart.jpg.anifin-stat").write_text(
+                json.dumps(stat_doc("anifin-media-2015/" + work + "/fanart.jpg", b"fan"),
+                           ensure_ascii=False), encoding="utf-8")
+            (builtin / work / "bad.jpg.anifin-stat").write_text(
+                json.dumps(stat_doc("anifin-media-2015/动漫/2015年-冬季番/other/bad.jpg", b"bad"),
+                           ensure_ascii=False), encoding="utf-8")
+            spec = {"id": "builtin", "label": "x", "path": str(current), "extra_paths": []}
+            with patch.object(meta_storage, "layers", return_value=[spec]):
+                direct_items = meta_storage.list_children("builtin", work)
+            with patch.object(meta_storage.ML, "BUILTIN_ROOT", str(builtin)), \
+                 patch.object(meta_storage, "_official_root_path", return_value=str(official)):
+                git_items = meta_storage.list_children("git", work)
+        direct = {x["name"]: x for x in direct_items}
+        self.assertNotIn("poster.jpg.anifin-stat", direct)
+        self.assertEqual(direct["poster.jpg"]["size"], 6)
+        git_by_name = {x["name"]: x for x in git_items}
+        self.assertEqual(git_by_name["poster.jpg"]["size"], 6)
+        self.assertEqual(git_by_name["fanart.jpg"]["size"], 3)
+        self.assertNotIn("bad.jpg", git_by_name)
+        self.assertNotIn("poster.jpg.anifin-stat", git_by_name)
 
     def test_git_storage_browser_merges_official_current_over_builtin(self):
         with tempfile.TemporaryDirectory() as td:

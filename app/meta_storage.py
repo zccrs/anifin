@@ -260,7 +260,7 @@ def _list_merged_children(roots, rel):
             continue
         vrel = (rel + "/" + vname).strip("/") if rel else vname
         doc = MS.parse_stat_file(ent.path)
-        if not doc or doc.get("path") != vrel:
+        if not doc or doc.get("media_path") != vrel:
             continue
         items.append({"id": vrel, "name": vname, "dir": False,
                       "size": int(doc.get("size") or 0)})
@@ -305,7 +305,7 @@ def list_children(layer_id, rel="", cfg=None):
                 continue
             vrel = (rel + "/" + vname).strip("/") if rel else vname
             doc = MS.parse_stat_file(ent.path)
-            if not doc or doc.get("path") != vrel:
+            if not doc or doc.get("media_path") != vrel:
                 continue
             virtual[vname] = (vrel, doc)
             continue

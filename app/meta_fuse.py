@@ -468,7 +468,7 @@ class ImageFilesystem:
                 with self._stat_lock:
                     self._stat_cache[key] = None
                 return None
-            if doc.get("path") != rel:
+            if doc.get("media_path") != rel:
                 self._log(f"忽略路径不一致的 sidecar: {sidecar}")
                 with self._stat_lock:
                     self._stat_cache[key] = None

@@ -357,6 +357,51 @@ class MetaFuseTest(unittest.TestCase):
         self.assertEqual(self.fs.read("/" + REL, 10, len(IMAGE), fh), b"")
         self.fs.release("/" + REL, fh)
 
+    def test_prefixed_sidecar_exposes_virtual_image_and_uses_original_url_path(self):
+        rel = "动漫/2015年-冬季番/作品 (2015)/poster.jpg"
+        bad_rel = "动漫/2015年-冬季番/作品 (2015)/bad.jpg"
+        prefixed = "anifin-media-2015/" + rel
+        data = b"RIFFxxxxWEBPprefixed"
+        write_sidecar(self.root, rel, data, path=prefixed)
+        write_sidecar(self.root, bad_rel, b"bad",
+                      path="anifin-media-2015/动漫/2015年-冬季番/other/bad.jpg")
+        state_path = self.base / "state-prefixed.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2015": {"meta_repo": "anifin-meta-2015", "meta_commit": "m2015",
+                         "media_repo": "anifin-media-2015", "media_commit": "media2015"},
+            },
+        }), encoding="utf-8")
+        fetched = []
+
+        def fetch(url, dest):
+            fetched.append(url)
+            Path(dest).write_bytes(data)
+
+        fs = meta_fuse.ImageFilesystem(
+            self.root, owner="zccrs", cache_dir=str(self.cache),
+            fetch=fetch, state_path=str(state_path))
+        names = fs.readdir("/动漫/2015年-冬季番/作品 (2015)")
+        self.assertIn("poster.jpg", names)
+        self.assertNotIn("poster.jpg.anifin-stat", names)
+        self.assertNotIn("bad.jpg", names)
+        with self.assertRaises(OSError) as ctx:
+            fs.getattr("/" + bad_rel)
+        self.assertEqual(ctx.exception.errno, errno.ENOENT)
+        st = fs.getattr("/" + rel)
+        self.assertEqual(st["st_size"], len(data))
+        with patch.object(meta_fuse.MM, "raw_urls", wraps=meta_fuse.MM.raw_urls) as raw_urls:
+            fh = fs.open("/" + rel, os.O_RDONLY)
+            self.assertEqual(fs.read("/" + rel, len(data), 0, fh), data)
+            fs.release("/" + rel, fh)
+            self.assertEqual(raw_urls.call_args.kwargs.get("stat_path"), prefixed)
+        self.assertEqual(
+            fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2015/media2015/"
+             + quote(rel, safe="/")])
+        self.assertTrue((self.cache / rel).is_file())
+        self.assertFalse((self.cache / prefixed).exists())
+
     def test_visible_manifest_projects_followed_paths_and_writes_shared_upper(self):
         visible = self.base / "followed.json"
         visible.write_text(json.dumps([REL.split("/poster.webp")[0], "动漫/2024年-冬季番/另一部"]))

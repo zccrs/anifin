@@ -145,7 +145,7 @@ def read_stat_for(root, virtual_rel):
         return None
     sidecar = os.path.join(str(root), *rel.split("/")) + STAT_SUFFIX
     doc = parse_stat_file(sidecar)
-    if not doc or doc.get("path") != rel:
+    if not doc or doc.get("media_path") != rel:
         return None
     return doc
 
