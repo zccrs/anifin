@@ -174,6 +174,14 @@ def order_views(url, key, names):
     _, users = jelly._req(url + "/Users", key)
     updated = 0
     errors = []
+    month_order = {
+        "一月": 1, "四月": 2, "七月": 3, "十月": 4,
+        "冬季番": 1, "春季番": 2, "夏季番": 3, "秋季番": 4,
+    }
+    def quarter_key(lib_name):
+        m = re.match(r"^(\d{4})年-(一月|四月|七月|十月|冬季番|春季番|夏季番|秋季番)\d*$",
+                     str(lib_name or ""))
+        return (int(m.group(1)), month_order.get(m.group(2), 0)) if m else None
     for user in users or []:
         uid = user.get("Id")
         if not uid:
@@ -185,7 +193,14 @@ def order_views(url, key, names):
             for name, lib_id in library_ids.items():
                 if name not in ids and lib_id:
                     ids[name] = lib_id
-            ordered = [ids[n] for n in names if n in ids]
+            available = list(ids)
+            categories = [cat for cat in USER_CATEGORIES if cat in ids]
+            quarters = [n for n in available if quarter_key(n)]
+            quarters.sort(key=lambda n: (quarter_key(n), n), reverse=True)
+            preferred = categories + quarters
+            rest = [n for n in (list(names) + available) if n in ids and n not in preferred]
+            ordered_names = list(dict.fromkeys(preferred + rest))
+            ordered = [ids[n] for n in ordered_names]
             if not ordered:
                 continue
             _, full = jelly._req(url + "/Users/" + uid, key)
