@@ -85,10 +85,6 @@ class FakeJelly:
                 return 204, ""
             return 404, ""
         parsed = urlsplit(url)
-        if parsed.path == f"/Items/{SEASON_ID}":
-            return 200, dict(self.season)
-        if parsed.path == f"/Items/{EPISODE_ID}":
-            return 200, dict(self.episode)
         if parsed.path == "/Items":
             query = parse_qs(parsed.query)
             ids = (query.get("Ids") or [""])[0]
@@ -183,6 +179,9 @@ class DanmuRefreshTest(unittest.TestCase):
         self.assertEqual(len(search_calls), 1)
         self.assertEqual(
             parse_qs(urlsplit(search_calls[0]).query)["keyword"], [SERIES_NAME])
+        full_calls = [u for m, u, _ in fake.calls
+                      if m == "GET" and "/Items?" in u and "IndexNumber" in u]
+        self.assertEqual(len(full_calls), 1)
 
     def test_refresh_season_checks_episode_count_when_search_size_unknown(self):
         fake = FakeJelly(_season_item({"DanmuID": "renren:51062"}), [

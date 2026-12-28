@@ -29,6 +29,13 @@ SEASON_FIELDS = ",".join((
     "ProductionLocations", "OriginalTitle", "Tags", "DateCreated", "CustomRating",
     "PremiereDate", "Path", "OriginalLanguage", "SpecialEpisodeNumbers",
 ))
+# Full DTO fields needed to POST /Items/{id} without nulling persisted metadata.
+UPDATE_FIELDS = ",".join((
+    SEASON_FIELDS, "IndexNumber", "ParentIndexNumber", "ProductionYear",
+    "SeriesId", "SeasonId", "SeriesName", "SeasonName", "OfficialRating",
+    "CommunityRating", "RunTimeTicks", "MediaSources", "MediaStreams",
+    "VideoType", "Container", "SortName", "ForcedSortName", "Chapters",
+))
 REFRESH_PATH = re.compile(
     r"/(?:api|plugin)/danmu/(?:([0-9a-fA-F-]{32,36})/)?refresh/?", re.I)
 INFO_PATH = re.compile(
@@ -212,15 +219,12 @@ def _pick_candidate(req, base, token, results, series_name, year, episode_count)
 
 
 def _fetch_full_item(req, base, token, item_id):
-    """Fetch the complete Jellyfin item DTO used for safe metadata updates."""
-    data = _http_get_json(
-        req,
-        f"{base}/Items/{urllib.parse.quote(str(item_id), safe='')}",
-        token,
-    )
-    if isinstance(data, dict) and data.get("Id"):
-        return data
-    return None
+    """Fetch the full item DTO through /Items?Ids= (works with API keys)."""
+    try:
+        return _fetch_item(
+            req, base, token, "", item_id, UPDATE_FIELDS)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _update_item_provider(req, base, token, item_id, item, provider_value):
@@ -228,7 +232,9 @@ def _update_item_provider(req, base, token, item_id, item, provider_value):
     # /Items?Ids=...&Fields=... payload carries null for unrequested fields and
     # wipes IndexNumber/ParentIndexNumber/Overview in Jellyfin, so fetch the
     # full item first and change only ProviderIds.
-    full = _fetch_full_item(req, base, token, item_id) or item
+    full = _fetch_full_item(req, base, token, item_id)
+    if not isinstance(full, dict):
+        return False
     body = dict(full)
     providers = dict(body.get("ProviderIds") or {})
     providers[UNIFIED_PROVIDER] = provider_value
