@@ -84,8 +84,13 @@ class FollowApiTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def setUp(self):
+        self.A.event_checker.reset()
         Path(self.A.C.CFG_PATH).unlink(missing_ok=True)
         self.A.C.load()
+
+    def tearDown(self):
+        self.A.event_checker.wait_idle(2)
+        self.A.event_checker.reset()
 
     def call(self, path, body=None, method=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -156,6 +161,7 @@ class FollowApiTests(unittest.TestCase):
             r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
                                                 "channels": ["dmhy"], "group": "ChosenGroup",
                                                 "source": "dmhy"})
+            self.A.event_checker.wait_idle(2)
         self.assertTrue(r["ok"], r)
         rec = r["follow"][0]
         self.assertEqual(rec["source_groups"]["1"], "ChosenGroup")
@@ -414,19 +420,17 @@ class FollowApiTests(unittest.TestCase):
                                "seasons": [2], "season_baselines": {"2": 20}}]})
         calls = []
 
-        class FakeVM:
-            def __init__(self, cfg):
-                pass
-
-            def run_engine(self, **kw):
-                calls.append(kw)
+        def run_engine(**kw):
+            calls.append(kw)
+            return {"ok": True}
 
         with patch.object(A.library, "get", return_value=work), \
-             patch.object(A.video_manager, "VideoManager", FakeVM), \
              patch.object(A, "_seed_pending_downloads", return_value=0) as seed, \
              patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             patch.object(A.engine, "run_and_save", side_effect=run_engine), \
              self.threads_inline():
             r = self.post("/api/follow/season_download", {"id": "w2", "season": 2})
+            self.A.event_checker.wait_idle(2)
         self.assertTrue(r["ok"])
         self.assertEqual(r["season"], 1)
         saved = A.C.load()

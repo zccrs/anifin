@@ -192,4 +192,11 @@ def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
                     except Exception:
                         pass
     note = f"已更新（{'含海报' if poster_ok else '无新海报'}）"
+    try:
+        import events
+        events.publish("meta.updated", {"source": "meta_refresh",
+                                        "work_id": os.path.basename(str(work_dir_rel or "").rstrip("/")),
+                                        "path": str(work_dir_rel or "")})
+    except Exception:                           # noqa: BLE001
+        pass
     return "ok", note

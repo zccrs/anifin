@@ -8,6 +8,7 @@ import urllib.parse
 import time
 
 import config as C
+import events
 import jelly
 import library
 import meta_layout as ML
@@ -563,6 +564,8 @@ def unfollow_from_jellyfin(item_id, user_id):
     if len(left) == len(follows):
         return {"ok": True, "removed": False, "id": wid}
     C.patch({"follow": left})
+    events.publish("follow.changed", {"action": "remove", "work_id": wid,
+                                      "source": "jellyfin"})
     cancel_favorite_transfer(wid)
     _log(f"Jellyfin 取消收藏，已移除追番 {work.get('title') or wid}")
     return {"ok": True, "removed": True, "id": wid, "name": work.get("title") or wid}
@@ -621,6 +624,8 @@ def follow_from_jellyfin(item_id, user_id):
             follows = follows + [_rec]
             C.patch({"follow": follows, "source_prefs": cfg.get("source_prefs") or {}})
             _log(f"Jellyfin 喜爱触发追番 {title}（统一元数据层）")
+            events.publish("follow.changed", {"action": "add", "work_id": wid,
+                                              "source": "jellyfin"})
             queue_favorite_transfer(user_root, rel, title, wid, user_id, item_id)
             return {"ok": True, "copied": bool(copied.get("copied")), "unified": True,
                     "work": work, "rel": rel, "transfer_async": "/meta-view/" in path.replace("\\", "/")}
@@ -636,6 +641,8 @@ def follow_from_jellyfin(item_id, user_id):
                               "user": user_id, "original": item_id}]
         C.patch({"follow": follows, "jf_follow_pending": pending,
                  "source_prefs": cfg.get("source_prefs") or {}})
+        events.publish("follow.changed", {"action": "add", "work_id": wid,
+                                          "source": "jellyfin"})
         threading.Thread(target=process_pending, daemon=True).start()
         _log(f"Jellyfin 喜爱触发追番 {title}")
         return result
@@ -709,6 +716,9 @@ def sync_all_jellyfin_favorites(force=False, log=None):
                 transfers.append((user_root, work["path"], title, wid, uid, it.get("Id") or ""))
         if added:
             C.patch({"follow": follows, "source_prefs": cfg.get("source_prefs") or {}})
+            events.publish("follow.changed", {"action": "sync", "work_ids": [
+                str(x.get("id") or "") for x in follows if str(x.get("id") or "") in have],
+                "source": "jellyfin"})
             for args in transfers:
                 queue_favorite_transfer(*args)
             if log:

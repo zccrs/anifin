@@ -630,8 +630,13 @@ class ApiEndpointsTest(unittest.TestCase):
         cls.tmp.cleanup()
 
     def setUp(self):
+        self.A.event_checker.reset()
         Path(self.A.C.CFG_PATH).unlink(missing_ok=True)
         self.A.C.load()
+
+    def tearDown(self):
+        self.A.event_checker.wait_idle(2)
+        self.A.event_checker.reset()
 
     def call(self, path, body=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -651,14 +656,13 @@ class ApiEndpointsTest(unittest.TestCase):
     def test_api_download_source_calls_manager_and_triggers_engine(self):
         done = threading.Event()
         calls = []
-        def run_engine(self_vm, **kwargs):
+        def run_engine(**kwargs):
             calls.append(kwargs)
             done.set()
             return {"ok": True}
         with patch.object(video_manager.VideoManager, "download_source_season",
                           return_value={"ok": True, "added": 2, "episodes": [1, 2]}) as dl, \
-             patch.object(video_manager.VideoManager, "run_engine", autospec=True,
-                          side_effect=run_engine):
+             patch.object(self.A.engine, "run_and_save", side_effect=run_engine):
             status, r = self.call("/api/work/download_source",
                                   {"id": "w1", "season": "2", "source": "mikan",
                                    "group": "G1"})
@@ -676,31 +680,32 @@ class ApiEndpointsTest(unittest.TestCase):
 
         with patch.object(video_manager.VideoManager, "download_source_season",
                           return_value={"ok": False, "error": "x"}) as dl2, \
-             patch.object(video_manager.VideoManager, "run_engine",
+             patch.object(self.A.engine, "run_and_save",
                           return_value={"ok": True}) as run:
             status, _ = self.call("/api/work/download_source", {"id": "w2", "season": "bad"})
         self.assertEqual(status, 200)
         self.assertEqual(dl2.call_args.kwargs["season"], 1)
+        self.A.event_checker.wait_idle(2)
         run.assert_not_called()
 
         with patch.object(video_manager.VideoManager, "download_source_season",
                           return_value={"ok": False, "error": "该来源没有可用片源"}), \
-             patch.object(video_manager.VideoManager, "run_engine") as run2:
+             patch.object(self.A.engine, "run_and_save") as run2:
             status, r2 = self.call("/api/work/download_source", {"id": "w3"})
+            self.A.event_checker.wait_idle(2)
         self.assertFalse(r2["ok"])
         run2.assert_not_called()
 
     def test_api_download_episode_valid_invalid_and_trigger(self):
         done = threading.Event()
         calls = []
-        def run_engine(self_vm, **kwargs):
+        def run_engine(**kwargs):
             calls.append(kwargs)
             done.set()
             return {"ok": True}
         with patch.object(video_manager.VideoManager, "enqueue_trial_episode",
                           return_value={"ok": True, "task": {"ep": 3}}) as enq, \
-             patch.object(video_manager.VideoManager, "run_engine", autospec=True,
-                          side_effect=run_engine):
+             patch.object(self.A.engine, "run_and_save", side_effect=run_engine):
             status, r = self.call("/api/work/download_episode",
                                   {"id": "w1", "season": 2, "ep": 3})
             self.assertEqual(status, 200)
@@ -723,9 +728,10 @@ class ApiEndpointsTest(unittest.TestCase):
 
         with patch.object(video_manager.VideoManager, "enqueue_trial_episode",
                           return_value={"ok": False, "error": "未找到这一集的片源"}), \
-             patch.object(video_manager.VideoManager, "run_engine") as run2:
+             patch.object(self.A.engine, "run_and_save") as run2:
             status, r3 = self.call("/api/work/download_episode",
                                    {"id": "w1", "season": 1, "ep": 2})
+            self.A.event_checker.wait_idle(2)
         self.assertEqual(status, 200)
         self.assertFalse(r3["ok"])
         run2.assert_not_called()
@@ -745,8 +751,8 @@ class ApiEndpointsTest(unittest.TestCase):
              patch.object(self.A.library, "catalog_entry", return_value=None), \
              patch.object(video_manager.VideoManager, "enqueue_trial_episode",
                           autospec=True, side_effect=enqueue) as enq, \
-             patch.object(video_manager.VideoManager, "run_engine", autospec=True,
-                          side_effect=lambda self_vm, **kw: done.set() or {"ok": True}):
+             patch.object(self.A.engine, "run_and_save",
+                          side_effect=lambda **kw: done.set() or {"ok": True}):
             status, r = self.call("/api/work/complete_season", {"id": "w1", "season": 1})
             self.assertEqual(status, 200)
             self.assertTrue(done.wait(2))
@@ -769,8 +775,9 @@ class ApiEndpointsTest(unittest.TestCase):
              patch.object(self.A.library, "catalog_entry", return_value=None), \
              patch.object(video_manager.VideoManager, "enqueue_trial_episode",
                           return_value={"ok": False, "error": "no source"}), \
-             patch.object(video_manager.VideoManager, "run_engine") as run:
+             patch.object(self.A.engine, "run_and_save") as run:
             status, r = self.call("/api/work/complete_season", {"id": "w2", "season": 1})
+            self.A.event_checker.wait_idle(2)
         self.assertEqual(status, 200)
         self.assertFalse(r["ok"])
         self.assertEqual(r["total"], 1)
@@ -846,8 +853,8 @@ class ApiEndpointsTest(unittest.TestCase):
         done = threading.Event()
         with patch.object(video_manager.VideoManager, "enqueue_trial_episode",
                           return_value={"ok": True, "task": {"ep": 3}}) as enq, \
-             patch.object(video_manager.VideoManager, "run_engine", autospec=True,
-                          side_effect=lambda self_vm, **kw: done.set() or {"ok": True}):
+             patch.object(self.A.engine, "run_and_save",
+                          side_effect=lambda **kw: done.set() or {"ok": True}):
             status, r = self.call("/api/work/download_episode",
                                   {"id": row["work"], "season": row["season"], "ep": row["ep"]})
             self.assertTrue(done.wait(2))

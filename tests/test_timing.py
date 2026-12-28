@@ -57,22 +57,11 @@ class TimingTest(unittest.TestCase):
             self.assertEqual(library._CACHE["data"],[{"id":"old"}])
 
 class SchedulerLoopTest(unittest.TestCase):
-    def test_daily_due_and_interval_keep_download_polling(self):
+    def test_engine_loop_replaced_by_scheduler_and_event_checker(self):
         import main
-        import copy
-        for enabled, mode, due, expected_force, expected_follow in (
-            (True,"daily","2026-12-20",True,True),(True,"daily","",False,False),
-            (True,"interval","",False,True),(False,"daily","2026-12-20",False,False)):
-            cfg={"engine":{"enabled":enabled,"schedule_mode":mode,"daily_time":"09:00",
-                           "timezone":"Asia/Shanghai"},"follow":[{"id":"x"}],"tasks":[{}]}
-            with patch.object(main.time,"sleep",side_effect=[None,StopIteration]), \
-                 patch.object(main.timing,"seconds",return_value=60), \
-                 patch.object(main.timing,"daily_due",return_value=due), \
-                 patch.object(main.C,"load",side_effect=lambda:copy.deepcopy(cfg)), \
-                 patch.object(main.C,"patch") as save, \
-                 patch.object(main,"_merge_engine_save"), \
-                 patch.object(main.engine,"run",return_value={"ok":True}) as run:
-                with self.assertRaises(StopIteration):main.engine_loop()
-                self.assertEqual(run.call_args.kwargs["force"],expected_force)
-                self.assertEqual(run.call_args.kwargs["follow_check"],expected_follow)
-                self.assertEqual(save.called, bool(due) and enabled and mode=="daily")
+        import scheduler
+        import event_checker
+        self.assertFalse(hasattr(main, "engine_loop"))
+        self.assertFalse(hasattr(main, "playback_loop"))
+        self.assertTrue(callable(scheduler.schedule))
+        self.assertTrue(callable(event_checker.start))

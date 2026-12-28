@@ -16,6 +16,8 @@ import meta_stat as MS
 import meta_manifest as MM
 import video_store
 import follow_ops
+import events
+import event_checker
 import assistant as AST
 import source_sites
 import videolayout as VL
@@ -672,6 +674,12 @@ def _after_meta_git_update(res):
     except Exception as exc:                      # noqa: BLE001
         log(f"元数据 git 更新后清缓存失败：{str(exc)[:100]}")
     try:
+        events.publish(event_checker.META_UPDATED,
+                       {"source": "meta_git", "version": res.get("version") or "",
+                        "files": res.get("files") or 0})
+    except Exception:                             # noqa: BLE001
+        pass
+    try:
         _sync_metadata_libraries()
     except Exception as exc:                      # noqa: BLE001
         log(f"元数据 git 更新后同步媒体库失败：{str(exc)[:120]}")
@@ -718,91 +726,10 @@ def _jf_after_download(jf):
     return {"scheduled": True}
 
 
-def playback_loop():
-    """Check only episodes requested for playback at a short interval."""
-    import video_events
-    while True:
-        active = False
-        try:
-            cfg = C.load()
-            tasks = [t for t in (cfg.get("tasks") or []) if video_events.requested(t)]
-            active = bool(tasks)
-            if active and not engine.STATE["running"]:
-                r = engine.run_and_save(log=log, follow_check=False, playback_only=True)
-                if r.get("done"):
-                    try:
-                        _jf_after_download(C.load().get("jellyfin") or {})
-                    except Exception as exc:
-                        log("点播完成后刷新媒体库失败：" + str(exc)[:100])
-        except Exception as exc:
-            log("点播检查失败：" + str(exc)[:120])
-        video_events.wait_for_request(2 if active else 15)
-
-
-def engine_loop():
-    """按轮询间隔处理下载，并按设置检查追番。"""
-    _marker = os.path.join(os.path.dirname(os.environ.get("CHASEANIME_CFG", "/data/config.json") or "/data"), "meta_changed.marker")
-    _last_marker = 0.0
-    try:
-        _last_marker = os.path.getmtime(_marker)
-    except Exception:
-        pass
-    try:
-        rfav = follow_ops.sync_all_jellyfin_favorites(force=True, log=log)
-        if rfav.get("added"):
-            log("启动时全账号收藏对账：新增 " + str(rfav.get("added")) + " 部")
-    except Exception as exc:                          # noqa: BLE001
-        log(f"启动收藏对账失败：{str(exc)[:100]}")
-    try:
-        threading.Thread(target=follow_ops.refresh_user_library, kwargs={"log": log}, daemon=True).start()
-    except Exception:
-        pass
-    while True:
-        try:
-            _pre = C.load()
-        except Exception:
-            _pre = {}
-        _delay = timing.seconds("scheduler_poll_seconds")
-        if _pre.get("tasks"):
-            _delay = min(_delay, 10)
-        time.sleep(_delay)
-        try:
-            cfg = C.load()
-            if cfg.get("jf_follow_pending"):
-                threading.Thread(target=follow_ops.process_pending, daemon=True).start()
-            eng = cfg.get("engine") or {}
-            enabled = eng.get("enabled", True)
-            follows = bool(cfg.get("follow"))
-            if not (enabled and follows) and not cfg.get("tasks"):
-                continue
-            if engine.STATE["running"]:
-                continue
-            jf = cfg.get("jellyfin") or {}
-
-            def _jf():
-                return _jf_after_download(jf)
-            daily = eng.get("schedule_mode") == "daily"
-            day = timing.daily_due(eng) if daily and enabled and follows else ""
-            _meta_changed = False
-            try:
-                _mt = os.path.getmtime(_marker)
-                if _mt > _last_marker:
-                    _last_marker = _mt
-                    _meta_changed = True
-            except Exception:
-                pass
-            r = engine.run_and_save(log=log, jf_refresh=_jf, force=bool(day or _meta_changed),
-                                    follow_check=bool(enabled and follows and (not daily or day or _meta_changed)))
-            if day and r.get("ok"):
-                current = C.load().get("engine") or {}
-                if all(current.get(k) == eng.get(k) for k in ("schedule_mode", "daily_time", "timezone")):
-                    C.patch({"engine": {"last_daily": day}})
-            if r.get("done") and C.load().get("jf_follow_pending"):
-                threading.Thread(target=follow_ops.process_pending, kwargs={"force": True}, daemon=True).start()
-            if r.get("queued") or r.get("done") or r.get("failed"):
-                log(f"定时引擎 {r}")
-        except Exception as e:                  # noqa: BLE001
-            log(f"engine_loop err {str(e)[:120]}")
+# 旧的 60 秒 engine_loop 轮询已拆分：
+# - app/scheduler.py 负责到点触发计划任务（追番周期/每日、元数据同步、定时兜底）；
+# - app/event_checker.py 订阅数据/操作事件并立即触发引擎检查或下载。
+# 启动入口见 initialize_background()。
 
 
 class H(BaseHTTPRequestHandler):
@@ -2500,6 +2427,10 @@ class H(BaseHTTPRequestHandler):
                                           "enabled": cs.get("enabled") is not False})
                         src["custom"] = clean
                 cfg = C.patch(patch)
+                try:
+                    event_checker.config_changed()
+                except Exception:                     # noqa: BLE001
+                    pass
                 danmu_result = None
                 if "danmu" in patch:
                     try:
@@ -2616,22 +2547,14 @@ class H(BaseHTTPRequestHandler):
                 r = vbili.qr_start()
                 return self._send(200, {"ok": True, **r})
             if path == "/api/engine/run":
-                cfg = C.load()
-                jf = cfg.get("jellyfin") or {}
                 _only_work = str(body.get("work_id") or "").strip() or None
                 _only_season = body.get("season")
                 try:
                     _only_season = int(_only_season) if _only_season is not None else None
                 except (TypeError, ValueError):
                     _only_season = None
-
-                def _jf():
-                    return _jf_after_download(jf)
-                def _bg():
-                    r = engine.run_and_save(log=log, jf_refresh=_jf, force=True,
-                                             only_work=_only_work, only_season=_only_season)
-                    log(f"引擎返回 {r}")
-                threading.Thread(target=_bg, daemon=True).start()
+                event_checker.check_requested(reason="manual", work_id=_only_work,
+                                              season=_only_season)
                 return self._send(200, {"ok": True, "started": True})
             if path in ("/api/mount/remove", "/api/mount/update") and body.get("id") == "lazycat":
                 return self._send(200, {"ok": False, "error": "懒猫网盘是固定挂载"})
@@ -2812,19 +2735,7 @@ class H(BaseHTTPRequestHandler):
                     except Exception as _se:
                         log(f"预置追番下载记录失败 {wid}: {str(_se)[:120]}")
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
-                def _run_follow_engine():
-                    try:
-                        _jf = C.load().get("jellyfin") or {}
-                        r = engine.run_and_save(
-                            log=log, jf_refresh=lambda: _jf_after_download(_jf),
-                            force=True, only_work=wid)
-                        if r.get("ok"):
-                            log(f"追番触发引擎 {wid}: {r}")
-                        elif str(r.get("error") or "") != "引擎已在运行":
-                            log(f"追番触发引擎失败 {wid}: {str(r.get('error') or '')[:120]}")
-                    except Exception as _ee:
-                        log(f"追番触发引擎异常 {wid}: {str(_ee)[:120]}")
-                threading.Thread(target=_run_follow_engine, daemon=True).start()
+                event_checker.follow_changed("start", wid, channels=list(chans or []))
                 log(f"开始追番 {body.get('name') or wid} 渠道={chans}")
                 atask = None
                 try:
@@ -2908,12 +2819,7 @@ class H(BaseHTTPRequestHandler):
                 except Exception as _se:
                     log(f"预置下载记录失败 {wid}: {str(_se)[:120]}")
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
-                def _run_season():
-                    try:
-                        video_manager.VideoManager(cfg).run_engine(log=log, force=True, only_work=wid, only_season=season)
-                    except Exception as exc:          # noqa: BLE001
-                        log(f"下载本季触发引擎失败：{str(exc)[:120]}")
-                threading.Thread(target=_run_season, daemon=True).start()
+                event_checker.follow_changed("season_download", wid, season=season)
                 log(f"检查本季更新：{work.get('title') or wid} 第{season}季")
                 return self._send(200, {"ok": True, "id": wid, "season": season})
             if path == "/api/follow/source_pref":
@@ -2979,6 +2885,7 @@ class H(BaseHTTPRequestHandler):
                 if "channels" in body and isinstance(body.get("channels"), list):
                     it["channels"] = body["channels"]
                 C.patch({"follow": f})
+                event_checker.follow_changed("update", str(it.get("id") or ""))
                 return self._send(200, {"ok": True, "follow": f})
             if path == "/api/follow/history":
                 cfg = C.load()
@@ -3009,6 +2916,7 @@ class H(BaseHTTPRequestHandler):
                 if _keys:
                     it["season_baselines"] = {k: 0 for k in _keys}
                 C.patch({"follow": f})
+                event_checker.follow_changed("history", wid)
                 log(f"手动添加历史记录：{it.get('name') or body.get('id')}")
                 return self._send(200, {"ok": True, "follow": f})
             if path == "/api/follow/channel/add":
@@ -3021,6 +2929,7 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": "找不到追番或渠道为空"})
                 it["channels"] = list(dict.fromkeys((it.get("channels") or []) + [ch]))
                 C.patch({"follow": f})
+                event_checker.follow_changed("channel", wid)
                 log(f"追番 {it.get('name') or wid} 追加渠道 {ch}")
                 return self._send(200, {"ok": True, "follow": f})
             if path == "/api/jellyfin/users/create":
@@ -3082,12 +2991,15 @@ class H(BaseHTTPRequestHandler):
                 if item.get("id") and not any(str(x.get("id")) == str(item["id"]) for x in f):
                     f.append(item)
                 C.patch({"follow": f})
+                if item.get("id"):
+                    event_checker.follow_changed("update", str(item["id"]))
                 return self._send(200, {"ok": True, "follow": f})
             if path == "/api/follow/remove":
                 cfg = C.load()
                 wid = str(body.get("id") or "")
                 f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != wid]
                 C.patch({"follow": f})
+                event_checker.follow_changed("remove", wid)
                 follow_ops.cancel_favorite_transfer(wid)
                 unfav = {"ok": True, "removed": 0}
                 if wid:
@@ -3233,12 +3145,8 @@ class H(BaseHTTPRequestHandler):
                     wid, season=season,
                     source=str(body.get("source") or ""), group=str(body.get("group") or ""), log=log)
                 if r.get("ok"):
-                    def _bg():
-                        try:
-                            video_manager.VideoManager(cfg).run_engine(log=log, force=True, only_work=wid, only_season=season)
-                        except Exception as exc:
-                            log(f"来源下载触发引擎失败：{str(exc)[:120]}")
-                    threading.Thread(target=_bg, daemon=True).start()
+                    event_checker.download_requested("download_source", work_id=wid,
+                                                     season=season, follow_check=False)
                 return self._send(200, r)
             if path == "/api/work/download_episode":
                 cfg = C.load()
@@ -3251,12 +3159,9 @@ class H(BaseHTTPRequestHandler):
                 r = video_manager.VideoManager(cfg).enqueue_trial_episode(
                     wid, season=season, episode=episode, log=log, trial=False)
                 if r.get("ok"):
-                    def _bg_ep():
-                        try:
-                            video_manager.VideoManager(cfg).run_engine(log=log, force=True, only_work=wid, only_season=season)
-                        except Exception as exc:
-                            log(f"单集下载触发引擎失败：{str(exc)[:120]}")
-                    threading.Thread(target=_bg_ep, daemon=True).start()
+                    event_checker.download_requested("download_episode", work_id=wid,
+                                                     season=season, ep=episode,
+                                                     follow_check=False)
                 return self._send(200, r)
             if path == "/api/work/complete_season":
                 cfg = C.load()
@@ -3292,12 +3197,8 @@ class H(BaseHTTPRequestHandler):
                     else:
                         errors.append(f"E{ep}:{r.get('error') or '失败'}")
                 if queued:
-                    def _bg_s():
-                        try:
-                            video_manager.VideoManager(cfg).run_engine(log=log, force=True, only_work=wid, only_season=season)
-                        except Exception as exc:
-                            log(f"补全本季视频触发引擎失败：{str(exc)[:120]}")
-                    threading.Thread(target=_bg_s, daemon=True).start()
+                    event_checker.download_requested("complete_season", work_id=wid,
+                                                     season=season, follow_check=False)
                 return self._send(200, {"ok": bool(exist or queued), "exist": exist, "queued": queued,
                                        "errors": errors[:5], "total": len(eps),
                                        "error": "" if (exist or queued) else
@@ -3574,15 +3475,21 @@ def initialize_background():
         time.sleep(10)
     _STARTUP.update(state="ready", error="")
     _LAYOUT_READY.set()
-    threading.Thread(target=engine_loop, daemon=True).start()
-    threading.Thread(target=playback_loop, daemon=True).start()
-    threading.Thread(target=meta_git.loop, kwargs={"log": log, "on_updated": _after_meta_git_update},
-                     daemon=True).start()
     try:
-        import played_guard
-        threading.Thread(target=played_guard.loop, kwargs={"log": log}, daemon=True).start()
-    except Exception as exc:
-        log(f"占位视频播放状态清理线程启动失败：{str(exc)[:100]}")
+        rfav = follow_ops.sync_all_jellyfin_favorites(force=True, log=log)
+        if rfav.get("added"):
+            log("启动时全账号收藏对账：新增 " + str(rfav.get("added")) + " 部")
+    except Exception as exc:                          # noqa: BLE001
+        log(f"启动收藏对账失败：{str(exc)[:100]}")
+    try:
+        threading.Thread(target=follow_ops.refresh_user_library, kwargs={"log": log},
+                         daemon=True).start()
+    except Exception:
+        pass
+    try:
+        event_checker.start(log=log)
+    except Exception as exc:                          # noqa: BLE001
+        log(f"事件检查器启动失败：{str(exc)[:120]}")
     jelly_autosetup()
     if needs_refresh:
         jf = C.load().get("jellyfin") or {}

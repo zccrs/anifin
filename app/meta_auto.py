@@ -17,6 +17,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import config as C
+import events
 import library
 import meta_layout as ML
 import placeholder as PH
@@ -108,6 +109,12 @@ def notify_event(kind, internal=False, **data):
             fn(event)
         except Exception:                               # noqa: BLE001
             pass
+    if kind == "episodes_added":
+        try:
+            events.publish("meta.updated", {"reason": "episodes_added",
+                                            "source": "meta_auto", **data})
+        except Exception:                               # noqa: BLE001
+            pass
     return event
 
 
@@ -175,6 +182,10 @@ def trigger_follow_refresh(reason, log=None, **data):
     """Ask the app/follow pipeline to refresh after metadata or video events."""
     _write_meta_marker()
     notify_event("follow_refresh", internal=True, reason=str(reason), **data)
+    try:
+        events.publish("meta.updated", {"reason": str(reason), "source": "meta_auto", **data})
+    except Exception:                                   # noqa: BLE001
+        pass
     fn = _FOLLOW_REFRESHER
     if fn is not None:
         try:

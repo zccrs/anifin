@@ -12,12 +12,15 @@ import mcp
 
 class McpPathsTest(unittest.TestCase):
     def setUp(self):
+        mcp.event_checker.reset()
         self.tmp = tempfile.TemporaryDirectory()
         self.cfg = patch.object(C, "CFG_PATH", self.tmp.name + "/config.json")
         self.cfg.start()
         C.load()
 
     def tearDown(self):
+        mcp.event_checker.wait_idle(2)
+        mcp.event_checker.reset()
         self.cfg.stop()
         self.tmp.cleanup()
 
@@ -44,23 +47,14 @@ class McpPathsTest(unittest.TestCase):
         self.assertTrue(mcp.t_follow_remove({"id": "work"})["ok"])
 
     def test_video_download_triggers_engine_immediately(self):
-        import threading
-        class InlineThread:
-            def __init__(self, target=None, daemon=None, **kw):
-                self._target = target
-            def start(self):
-                if self._target:
-                    self._target()
-            def join(self):
-                pass
         task = {"hash": "a" * 40, "work": "w", "season": 1, "ep": 1}
         with patch.object(mcp.video_manager.VideoManager, "add_video_download",
                           return_value={"ok": True, "task": task}), \
              patch.object(C, "patch") as patch_cfg, \
-             patch.object(mcp.threading, "Thread", InlineThread), \
              patch.object(mcp.engine, "run_and_save",
                           return_value={"ok": True}) as run:
             r = mcp.t_video_download({"title": "Demo", "url": "magnet:?xt=urn:btih:" + "a" * 40})
+            self.assertTrue(mcp.event_checker.wait_idle(2))
         self.assertTrue(r["ok"])
         patch_cfg.assert_called_once()
         run.assert_called_once()

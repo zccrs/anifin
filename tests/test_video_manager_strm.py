@@ -88,6 +88,19 @@ class StrmWriteTest(unittest.TestCase):
         self.assertEqual(Path(dst2).parent.name, "Season 02")
         ready2.assert_called_once_with(WORK["id"], 2, 3)
 
+    def test_write_strm_publishes_file_landed_event(self):
+        with patch("videolayout.ensure_work_dir"), \
+             patch.object(library, "invalidate"), \
+             patch("played_guard.clear_local_path"), \
+             patch("video_events.notify"), \
+             patch("video_events.playback_ready"), \
+             patch("events.publish") as publish:
+            dst = video_manager.VideoManager(self.cfg).write_strm(
+                WORK, WORK["title"], "m1~f9", "Test - S01E01.mkv", "115", 1, 1)
+        publish.assert_any_call("file.landed", {
+            "work_id": WORK["id"], "season": 1, "episode": 1,
+            "provider": "115", "path": dst})
+
     def test_write_strm_keeps_seasons_separate(self):
         season1 = self.meta / WORK["path"] / "Season 01"
         season1.mkdir(parents=True)

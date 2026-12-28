@@ -1228,15 +1228,19 @@ class VideoManager:
                 os.remove(consume)
             except OSError:
                 pass
+        ready_season, ready_episode = ((1, 1) if movie else (sn_num, int(ep_num or 1)))
         try:
             import video_events
-            if movie:
-                ready_season, ready_episode = 1, 1
-            else:
-                ready_season, ready_episode = sn_num, int(ep_num or 1)
             video_events.playback_ready(wid, ready_season, ready_episode)
             video_events.notify()
         except Exception:
+            pass
+        try:
+            import events
+            events.publish("file.landed", {
+                "work_id": wid, "season": ready_season, "episode": ready_episode,
+                "provider": provider, "path": dst})
+        except Exception:                           # noqa: BLE001
             pass
         if _user_view:
             try:

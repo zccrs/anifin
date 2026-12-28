@@ -14,6 +14,7 @@ import uuid
 
 import config as C
 import engine
+import event_checker
 import video_manager
 import jelly
 import library
@@ -807,6 +808,10 @@ def t_follow_start(a):
         _th.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), daemon=True).start()
     except Exception:
         pass
+    try:
+        event_checker.follow_changed("add", wid, source="mcp")
+    except Exception:
+        pass
     warning = video_store.target_error(cfg)
     return {"ok": True, "follow": f, **({"warning": warning + "，配置后才会下载新视频"} if warning else {})}
 
@@ -816,22 +821,22 @@ def t_follow_remove(a):
     cfg = C.load()
     f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != wid]
     C.patch({"follow": f})
+    try:
+        event_checker.follow_changed("remove", wid, source="mcp")
+    except Exception:
+        pass
     return {"ok": True, "follow": f}
 
 
 def t_check_updates(a=None):
     if engine.STATE["running"]:
         return {"ok": True, "started": False, "note": "引擎正在运行中"}
-
-    def _bg():
-        try:
-            r = engine.run_and_save(log=_log, force=True)
-            _log("engine done %s" % r)
-        except Exception as e:  # noqa: BLE001
-            _log("engine err %s" % str(e)[:160])
-
-    threading.Thread(target=_bg, daemon=True).start()
-    return {"ok": True, "started": True, "note": "已开始检查更新（后台运行，新集下载完成会写入通知）"}
+    try:
+        event_checker.check_requested(reason="mcp_check")
+    except Exception as exc:  # noqa: BLE001
+        _log("check request err %s" % str(exc)[:160])
+        return {"ok": False, "error": str(exc)[:160]}
+    return {"ok": True, "started": True, "note": "已开始检查更新（事件驱动，新集下载完成会写入通知）"}
 
 
 def t_engine_status(a=None):
@@ -867,9 +872,14 @@ def t_video_download(a):
     r = video_manager.VideoManager(cfg).add_video_download(a or {})
     if r.get("ok") and not r.get("duplicate"):
         C.patch({"tasks": cfg.get("tasks") or []})
-        threading.Thread(
-            target=lambda: engine.run_and_save(log=_log, force=True),
-            daemon=True).start()
+        try:
+            tk = r.get("task") or {}
+            event_checker.download_requested(
+                "mcp_video_download", work_id=tk.get("work") or (a or {}).get("work_id") or "",
+                season=tk.get("season") or (a or {}).get("season"),
+                ep=tk.get("ep") or (a or {}).get("episode"), follow_check=True)
+        except Exception as exc:  # noqa: BLE001
+            _log("download request err %s" % str(exc)[:160])
     return r
 
 

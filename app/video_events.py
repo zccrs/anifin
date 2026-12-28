@@ -18,6 +18,12 @@ def request_playback(work, season=1, episode=1):
         _REQUESTS[key] = time.monotonic()
         _WAKE.set()
         _COND.notify_all()
+    try:
+        import events
+        events.publish("playback.requested", {
+            "work_id": key[0], "season": int(season or 1), "ep": int(episode or 1)})
+    except Exception:                               # noqa: BLE001
+        pass
 
 
 def requested(task):

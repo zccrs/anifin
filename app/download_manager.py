@@ -473,12 +473,13 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
                         try:
                             import video_events
                             video_events.wake()
-                            def _run_now():
-                                try:
-                                    run_engine(log=log, force=True, follow_check=False)
-                                except Exception:
-                                    pass
-                            threading.Thread(target=_run_now, daemon=True).start()
+                        except Exception:
+                            pass
+                        try:
+                            import event_checker
+                            event_checker.download_requested(
+                                "source_fallback", work_id=wid, season=season,
+                                ep=episode, follow_check=False)
                         except Exception:
                             pass
         except Exception as exc:

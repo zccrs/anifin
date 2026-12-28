@@ -128,16 +128,17 @@ def _task_progress(task):
     return "等待开始下载（0%）"
 
 
-def _trigger_engine(cfg, log=None, follow_check=True):
-    import engine
+def _trigger_engine(cfg, log=None, follow_check=True, work_id=None, season=None):
     with _TRIGGER_LOCK:
         now = time.time()
         if now - _TRIGGERED.get("engine", 0) < 5:
             return
         _TRIGGERED["engine"] = now
     try:
-        threading.Thread(target=lambda: engine.run_and_save(
-            log=log or engine._log, force=True, follow_check=follow_check), daemon=True).start()
+        import event_checker
+        event_checker.download_requested(
+            "placeholder", work_id=work_id or "", season=season,
+            follow_check=bool(follow_check), playback_only=not bool(follow_check))
     except Exception:
         pass
 
@@ -326,7 +327,7 @@ def _queue_playback(work, season, ep, movie=False):
                 print(f"[placeholder] 追番作品 {wid} 播放历史第{season}季，已加入整季下载队列", flush=True)
         except Exception as exc:                    # noqa: BLE001
             print("[placeholder] 追番整季入队失败: %s" % str(exc)[:120], flush=True)
-        _trigger_engine(C.load())
+        _trigger_engine(C.load(), work_id=wid, season=season)
         return {"ok": True, "followed": True, "whole_season": True, "season": int(season)}
     tkey = "%s:%s:%s" % (wid, season, ep)
     with _TRIGGER_LOCK:
@@ -351,7 +352,7 @@ def _queue_playback(work, season, ep, movie=False):
                     C.patch({"playback_errors": errs})
             except Exception:
                 pass
-            _trigger_engine(cfg, follow_check=False)
+            _trigger_engine(cfg, follow_check=False, work_id=wid, season=season)
         else:
             err = str(res.get("error") or "下载任务创建失败")
             print("[placeholder] 试看下载创建失败 %s: %s" % (tkey, err), flush=True)
