@@ -3476,6 +3476,13 @@ def initialize_background():
     _STARTUP.update(state="ready", error="")
     _LAYOUT_READY.set()
     try:
+        event_checker.start(log=log)
+    except Exception as exc:                          # noqa: BLE001
+        log(f"事件检查器启动失败：{str(exc)[:120]}")
+    # 内嵌 Jellyfin 由同一容器并发启动；先等待并完成初始化，再进行收藏对账和
+    # 用户库刷新，避免首次启动时 127.0.0.1:8096 Connection refused。
+    jelly_autosetup()
+    try:
         rfav = follow_ops.sync_all_jellyfin_favorites(force=True, log=log)
         if rfav.get("added"):
             log("启动时全账号收藏对账：新增 " + str(rfav.get("added")) + " 部")
@@ -3486,11 +3493,6 @@ def initialize_background():
                          daemon=True).start()
     except Exception:
         pass
-    try:
-        event_checker.start(log=log)
-    except Exception as exc:                          # noqa: BLE001
-        log(f"事件检查器启动失败：{str(exc)[:120]}")
-    jelly_autosetup()
     if needs_refresh:
         jf = C.load().get("jellyfin") or {}
         if jf.get("url") and jf.get("api_key"):

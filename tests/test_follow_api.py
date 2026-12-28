@@ -531,6 +531,33 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(e["work"]["episodes"], 0)
         self.assertEqual(e["work"]["season_episode_counts"], {})
 
+    def test_startup_waits_for_jellyfin_before_favorite_sync_and_refresh(self):
+        A = self.A
+        order = []
+
+        class FakeThread:
+            def __init__(self, target=None, kwargs=None, daemon=None, **kw):
+                self.target = target
+                self.kwargs = kwargs or {}
+
+            def start(self):
+                self.target(**self.kwargs)
+
+        with patch.dict(A.os.environ, {"ANIFIN_STANDALONE": "1"}), \
+             patch.object(A, "sync_builtin_meta_visible", return_value=True), \
+             patch.object(A.os.path, "isfile", return_value=True), \
+             patch.object(A.event_checker, "start",
+                          side_effect=lambda **kw: order.append("events")), \
+             patch.object(A, "jelly_autosetup",
+                          side_effect=lambda: order.append("jelly")), \
+             patch.object(A.follow_ops, "sync_all_jellyfin_favorites",
+                          side_effect=lambda **kw: order.append("favorites") or {"ok": True}), \
+             patch.object(A.follow_ops, "refresh_user_library",
+                          side_effect=lambda **kw: order.append("refresh")), \
+             patch.object(A.threading, "Thread", FakeThread):
+            A.initialize_background()
+        self.assertEqual(order, ["events", "jelly", "favorites", "refresh"])
+
 
 if __name__ == "__main__":
     unittest.main()
