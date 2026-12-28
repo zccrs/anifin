@@ -399,7 +399,8 @@ class SplitMetaSyncTests(unittest.TestCase):
                                  "branch": "master", "priority": "local"}}
             log = lambda *_: None
             # 首次：基座 commit 即目标，只 seed 年度状态，不拉任何年度仓库。
-            with self._settings_patch(fx):
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}), \
+                 self._settings_patch(fx):
                 r = meta_git.check_once(cfg, log=log, base_root=str(fx["base_root"]),
                                         official_root=str(fx["official"]),
                                         trigger_reload=False, builtin_root=str(fx["builtin"]))
