@@ -233,6 +233,10 @@ test('mount names and filter defaults', async ({page}) => {
   await expect(next).toBeDisabled()
   await field.fill('电影')
   await expect(next).toBeEnabled()
+  await next.click()
+  const loginSelect = page.getByLabel('登录端')
+  await expect(loginSelect.locator('option')).toHaveText(['网页版', '安卓 App', 'iOS App', 'TV 版', '微信小程序', '支付宝小程序', '115 青春版'])
+  await expect(page.getByText(/固定网页取码|按该端取码/)).toHaveCount(0)
 })
 
 test('segment scan appears only on followed detail and in follow menu', async ({page}) => {

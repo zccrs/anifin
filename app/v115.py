@@ -52,28 +52,24 @@ def _post_form(url, data, timeout=None, ua=None):
     return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("network_seconds")).read()
 
 
-def qr_start(app="web", legacy=False):
+def qr_start(app="web"):
     """申请二维码，返回 uid/time/sign 与 PNG(base64)。
 
     参考 OpenList/Gist 的流程：
     - 获取二维码 token 固定走网页端 `api/1.0/web/1.0/token/`
     - 二维码图片固定走 `api/1.0/mac/1.0/qrcode`
     - 用户扫码确认后，才按界面所选客户端 `app` 调 login/qrcode 交换 Cookie
-
-    legacy=True 保留按所选 app 取 token/二维码图片的旧流程，供对照测试。
     """
     if app not in APPS:
         raise ValueError("不支持的 115 登录客户端")
     ua = _qr_ua(app)
-    token_app = app if legacy else "web"
-    image_app = app if legacy else "mac"
-    d = json.loads(_get(QR_TOKEN.format(app=token_app), ua=ua).decode())
+    d = json.loads(_get(QR_TOKEN.format(app="web"), ua=ua).decode())
     data = d.get("data") or {}
     if not all(data.get(k) for k in ("uid", "time", "sign")):
         raise ValueError("115 未返回有效二维码信息")
     uid, ts, sign = str(data.get("uid")), str(data.get("time")), str(data.get("sign"))
-    png = _get(QR_IMAGE.format(app=image_app, uid=uid), timeout=timing.seconds("cloud_seconds"), ua=ua)
-    return {"uid": uid, "time": ts, "sign": sign, "app": app, "legacy": bool(legacy),
+    png = _get(QR_IMAGE.format(app="mac", uid=uid), timeout=timing.seconds("cloud_seconds"), ua=ua)
+    return {"uid": uid, "time": ts, "sign": sign, "app": app,
             "qr_png": "data:image/png;base64," + base64.b64encode(png).decode()}
 
 
@@ -121,7 +117,7 @@ def client_from_cookies(cookies):
     return {"ssoent": ssoent, "app": app, "label": label}
 
 
-def qr_poll(uid, ts, sign, app="web", legacy=False):
+def qr_poll(uid, ts, sign, app="web"):
     """返回 {state:0待扫/1已扫待确认/2成功/-1结束, cookies?, client?}"""
     if app not in APPS:
         raise ValueError("不支持的 115 登录客户端")

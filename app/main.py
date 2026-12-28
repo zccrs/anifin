@@ -1912,8 +1912,7 @@ class H(BaseHTTPRequestHandler):
                                                       "msg": "二维码会话超时，请重新获取"}
                                 return
                             try:
-                                r = v115.qr_poll(uid, sess["time"], sess["sign"], sess.get("app", "web"),
-                                                 legacy=bool(sess.get("legacy")))
+                                r = v115.qr_poll(uid, sess["time"], sess["sign"], sess.get("app", "web"))
                             except Exception as e:      # noqa: BLE001
                                 r = {"state": 0, "msg": "状态查询出错: " + str(e)[:80]}
                             if r.get("state") == 2 and r.get("cookies"):
@@ -2557,10 +2556,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "started": True})
             if path == "/api/115/qr":
                 app = body.get("app") or "web"
-                legacy = bool(body.get("legacy"))
-                r = v115.qr_start(app, legacy=legacy)
-                _QR[r["uid"]] = {"time": r["time"], "sign": r["sign"], "app": r.get("app", "web"),
-                                 "legacy": bool(r.get("legacy"))}
+                r = v115.qr_start(app)
+                _QR[r["uid"]] = {"time": r["time"], "sign": r["sign"], "app": r.get("app", "web")}
                 return self._send(200, {"ok": True, **r})
             if path == "/api/115/qr/cancel":
                 uid = str(body.get("uid") or "")

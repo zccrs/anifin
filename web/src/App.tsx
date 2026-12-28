@@ -1317,13 +1317,10 @@ export default function App() {
   const startQR = async (kind: '115' | 'quark' | 'bili', app: string = 'web', after: any = null) => {
     setQr({ open: true, kind, img: '', msg: '获取二维码中…', poll: '', after })
     if (kind === '115') {
-      const parts = String(app).split(':')
-      const appId = parts[0] || 'web'
-      const legacy = parts.includes('legacy')
-      const d = await post('/api/115/qr', { app: appId, legacy })
+      const d = await post('/api/115/qr', { app: app || 'web' })
       if (!d.ok) { setQr((q: Any) => ({ ...q, msg: '失败：' + (d.error || '') })); return }
       setQr({ open: true, kind, uid: d.uid, img: d.qr_png,
-        msg: legacy ? '请用 115 App 扫码（对照：按所选端取码）' : '请用 115 App 扫码（固定网页端取码，扫码后按所选端绑定）',
+        msg: '请用 115 App 扫码（固定网页端取码，扫码后按所选端绑定）',
         poll: '/api/115/qr/status?uid=' + encodeURIComponent(d.uid), okMsg: '115 登录成功', after })
     } else if (kind === 'quark') {
       const method = app === 'tv' ? 'tv' : 'web'
@@ -3900,12 +3897,10 @@ function MountWizard({ p }: Any) {
                         onChange={(e: Any) => set({ loginApp: e.target.value })}
                       >
                         {[['web', '网页版'], ['android', '安卓 App'], ['ios', 'iOS App'], ['tv', 'TV 版'], ['wechatmini', '微信小程序'], ['alipaymini', '支付宝小程序'], ['qandroid', '115 青春版']].map(([v, t]) => (
-                          <option key={v} value={v}>{t}（推荐：固定网页取码 → 该端登录）</option>
-                        ))}
-                        {[['web', '网页版'], ['android', '安卓 App'], ['ios', 'iOS App'], ['tv', 'TV 版'], ['wechatmini', '微信小程序'], ['alipaymini', '支付宝小程序'], ['qandroid', '115 青春版']].map(([v, t]) => (
-                          <option key={'legacy:' + v} value={'legacy:' + v}>{t}（对照：按该端取码）</option>
+                          <option key={v} value={v}>{t}</option>
                         ))}
                       </select>
+                      <div className="text-xs leading-5 text-[color:var(--text-3)]">二维码固定由网页端生成，扫码后按所选登录端绑定账号。</div>
                     </div>
                     <Btn size="sm" onClick={() => startWizardQR('115')}>115 扫码登录</Btn>
                   </>
