@@ -100,6 +100,34 @@ class UnifiedVideoManagerEntryTest(unittest.TestCase):
             self.assertEqual(len(cfg["tasks"]), 1)
             self.assertEqual(cfg["tasks"][0]["hash"], "a" * 40)
 
+    def test_episode_prechecks_reuse_cloud_directory_listings(self):
+        tree = make_tree([
+            {"n": "Test - S01E02.mkv", "fid": "keep2", "fc": 1, "s": 120},
+        ])
+        client = Fake115Client(tree)
+        cfg = {
+            "meta_dir": str(self.root / "meta"), "video_target": self.target,
+            "mounts": [{"id": "m1", "type": "115", "name": "115网盘", "cookies": "ck"}],
+            "storage": {"115": {"cookies": "ck"}}, "tasks": [], "follow": [], "history": [],
+        }
+        calls = []
+
+        def list_dir(ck, cid):
+            calls.append(str(cid))
+            return list(tree.get(str(cid), []))
+
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir", side_effect=list_dir), \
+             patch.object(video_store.v115, "client", return_value=client):
+            vm = video_manager.VideoManager(cfg)
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1)[0])
+            exists, linked = vm.check_existing_video(WORK, 1, 2)
+            self.assertTrue(exists)
+            self.assertEqual(linked["fid"], "keep2")
+            self.assertFalse(vm.check_existing_video(WORK, 1, 3)[0])
+        # 一次作品目录遍历即可服务本季所有集，而不是每集重复请求 115。
+        self.assertLessEqual(len(calls), 4, calls)
+
     def test_unified_trial_entry_delegates_to_orchestration_layer(self):
         cfg = {"meta_dir": str(self.root / "meta"), "tasks": [], "follow": []}
         vm = video_manager.VideoManager(cfg)

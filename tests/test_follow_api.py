@@ -140,6 +140,54 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(saved["source_prefs"]["w2"]["2"], {"source": "", "group": "GroupA"})
         self.assertEqual(start.call_args.args[1], "w2")
 
+    def test_follow_start_seeds_pending_and_triggers_engine(self):
+        A = self.A
+        work = split_work(eps=3)
+        A.C.patch({"engine": {"follow_history_threshold": 30}})
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+             patch.object(A.engine, "follow_baseline_ep", return_value=0), \
+             patch.object(A.engine, "follow_baseline_seasons", return_value={1: 0}), \
+             patch.object(A, "_default_follow_source_group", return_value="GroupA"), \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             patch.object(A.engine, "run_and_save",
+                          return_value={"ok": True, "queued": 3}) as run, \
+             self.threads_inline():
+            r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
+                                                "channels": ["dmhy"], "group": "ChosenGroup",
+                                                "source": "dmhy"})
+        self.assertTrue(r["ok"], r)
+        rec = r["follow"][0]
+        self.assertEqual(rec["source_groups"]["1"], "ChosenGroup")
+        self.assertEqual(A.C.load()["source_prefs"]["w2"]["1"],
+                         {"source": "dmhy", "group": "ChosenGroup"})
+        hist = A.C.load().get("history") or []
+        self.assertEqual(len(hist), 3)
+        self.assertEqual(sorted(x["ep"] for x in hist), [1, 2, 3])
+        self.assertTrue(all(x["status"] == "searching" and x["source"] == "follow"
+                            for x in hist))
+        run.assert_called_once()
+        self.assertTrue(run.call_args.kwargs.get("force"))
+        self.assertEqual(run.call_args.kwargs.get("only_work"), "w2")
+
+    def test_follow_start_seed_respects_baseline_episode(self):
+        A = self.A
+        work = split_work(eps=4)
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+             patch.object(A.engine, "follow_baseline_ep", return_value=3), \
+             patch.object(A.engine, "follow_baseline_seasons", return_value={1: 3}), \
+             patch.object(A, "_default_follow_source_group", return_value="GroupA"), \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             patch.object(A.engine, "run_and_save",
+                          return_value={"ok": True, "queued": 1}), \
+             self.threads_inline():
+            r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
+                                                "channels": ["dmhy"]})
+        self.assertTrue(r["ok"], r)
+        hist = A.C.load().get("history") or []
+        self.assertEqual([x["ep"] for x in hist], [4])
+
     def test_follow_start_existing_migrated_record_normalizes_season_and_keeps_pref(self):
         A = self.A
         work = split_work()

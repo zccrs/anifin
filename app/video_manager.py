@@ -215,6 +215,12 @@ class VideoManager:
         self.cfg = cfg if cfg is not None else C.load()
         self._explicit_log = log
         self.log = log or (lambda *a, **k: None)
+        # Listing 115/Quark directories is a slow network call.  Engine follow
+        # prechecks call has_video/find_existing_video once per episode, so
+        # cache each (provider, account, cid) directory briefly; a single
+        # VideoManager instance is usually scoped to one engine run.
+        self._cloud_list_cache = {}
+        self._cloud_list_ttl = 60.0
 
     # ---------------- 目标与目录辅助 ----------------
     def resolve_target(self, target):
@@ -290,11 +296,29 @@ class VideoManager:
         return _strm_item_variant(name, movie=movie, base_std=base_std)
 
     # ---------------- 115 / 夸克 / 本地 目录遍历 ----------------
+    def _cloud_list(self, provider, cookie, cid, loader):
+        now = time.monotonic()
+        key = (provider, cookie, str(cid))
+        hit = self._cloud_list_cache.get(key)
+        if hit and now - hit[0] < self._cloud_list_ttl:
+            return list(hit[1])
+        data = loader() or []
+        data = list(data)
+        self._cloud_list_cache[key] = (now, data)
+        return list(data)
+
     def _list_115(self, cookie, cid):
-        return video_store.v115.list_dir(cookie, str(cid)) or []
+        return self._cloud_list(
+            "115", cookie, cid,
+            lambda: video_store.v115.list_dir(cookie, str(cid)) or [])
 
     def _list_quark(self, cookie, cid):
-        return (video_store.quark_offline.list_dir(cookie, str(cid)) or {}).get("files") or []
+        return self._cloud_list(
+            "quark", cookie, cid,
+            lambda: (video_store.quark_offline.list_dir(cookie, str(cid)) or {}).get("files") or [])
+
+    def clear_cloud_list_cache(self):
+        self._cloud_list_cache.clear()
 
     @staticmethod
     def _child_dir(provider, entries, name):
@@ -703,6 +727,8 @@ class VideoManager:
                                     "kind": "dir" if is_dir else "zero"})
             except Exception:
                 pass
+        if removed:
+            self.clear_cloud_list_cache()
         return removed
 
     def _cleanup_quark_episode(self, target, work, parts):
@@ -738,6 +764,8 @@ class VideoManager:
                                     "kind": "dir" if is_dir else "zero"})
             except Exception:
                 pass
+        if removed:
+            self.clear_cloud_list_cache()
         return removed
 
     # ---------------- .strm 解析 / 真实地址 ----------------

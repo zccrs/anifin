@@ -1233,7 +1233,10 @@ export default function App() {
   }
   const startFollow = async () => {
     if (!chTarget) return
-    const r0 = await post('/api/follow/start', { id: chTarget.id, name: chTarget.title, channels: chSel })
+    const r0 = await post('/api/follow/start', {
+      id: chTarget.id, name: chTarget.title, channels: chSel,
+      group: chGroup || '', source: (chSel && chSel[0]) || '',
+    })
     if (!r0 || !r0.ok) {
       showBanner('追番失败：' + ((r0 && r0.error) || '请求失败'))
       return

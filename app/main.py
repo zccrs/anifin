@@ -177,8 +177,8 @@ def _default_follow_source_group(cfg, work, season):
         return ""
 
 
-def _seed_pending_downloads(cfg, work, wid, seasons=None):
-    """点击「补全/下载本季」时立刻在下载记录里落占位的找源状态，后续由引擎原地更新。"""
+def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="manual_backfill"):
+    """点击「补全/下载本季」或刚开始追番时立刻落占位，避免下载页短暂空白。"""
     if not isinstance(work, dict):
         return 0
     import download_history
@@ -216,13 +216,22 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None):
             sn = si + 1
         if wanted and sn not in wanted:
             continue
+        min_ep = 0
+        if after is not None:
+            raw_after = after
+            if isinstance(raw_after, dict):
+                raw_after = raw_after.get(sn, raw_after.get(str(sn), 0))
+            try:
+                min_ep = int(raw_after or 0)
+            except (TypeError, ValueError):
+                min_ep = 0
         eps = [e for e in (s.get("episodes") or []) if isinstance(e, dict)]
         for e in eps:
             try:
                 ep = int(e.get("ep") or e.get("episode") or 0)
             except (TypeError, ValueError):
                 ep = 0
-            if ep <= 0 or (sn, ep) in done or (sn, ep) in pending:
+            if ep <= 0 or ep <= min_ep or (sn, ep) in done or (sn, ep) in pending:
                 continue
             name = str(e.get("name") or "").strip()
             entry = {
@@ -230,7 +239,7 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None):
                 "season": sn, "ep": ep,
                 "title": name or ("%s 第%d集" % (work.get("title") or "", ep)),
                 "status": "searching", "stage": "查找片源中…",
-                "added": now, "at": now, "source": "manual_backfill",
+                "added": now, "at": now, "source": source,
             }
             entry.update(download_history.identity_fields(work, sn))
             old = existing.get((sn, ep))
@@ -2768,12 +2777,47 @@ class H(BaseHTTPRequestHandler):
                     C.patch({"follow": f, "source_prefs": _prefs_patch})
                 else:
                     C.patch({"follow": f})
+                _rec_now = next((x for x in f if str(x.get("id")) == wid), None)
                 if body.get("include_history"):
                     try:
                         _seed_pending_downloads(C.load(), _w0, wid, _all_sns)
                     except Exception as _se:
                         log(f"预置下载记录失败 {wid}: {str(_se)[:120]}")
+                elif _rec_now is not None and not ex:
+                    # 短番默认会补历史：先给待下载的集落 searching 占位，下载页立刻有反馈。
+                    try:
+                        _thr = int((cfg.get("engine") or {}).get("follow_history_threshold") or 30)
+                        try:
+                            _bl = engine.follow_baseline_seasons(_w0 or {}, threshold=_thr)
+                        except Exception:
+                            _bl = {}
+                        _seed_sns = list(_rec_now.get("seasons") or [1])
+                        _after = {}
+                        for _sn_i in _seed_sns:
+                            try:
+                                _after[str(_sn_i)] = engine._follow_base_ep(
+                                    _rec_now, _w0 or {}, _sn_i, _bl)
+                            except Exception:
+                                _after[str(_sn_i)] = 0
+                        _seed_pending_downloads(
+                            C.load(), _w0, wid, _seed_sns,
+                            after=_after, source="follow")
+                    except Exception as _se:
+                        log(f"预置追番下载记录失败 {wid}: {str(_se)[:120]}")
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
+                def _run_follow_engine():
+                    try:
+                        _jf = C.load().get("jellyfin") or {}
+                        r = engine.run_and_save(
+                            log=log, jf_refresh=lambda: _jf_after_download(_jf),
+                            force=True, only_work=wid)
+                        if r.get("ok"):
+                            log(f"追番触发引擎 {wid}: {r}")
+                        elif str(r.get("error") or "") != "引擎已在运行":
+                            log(f"追番触发引擎失败 {wid}: {str(r.get('error') or '')[:120]}")
+                    except Exception as _ee:
+                        log(f"追番触发引擎异常 {wid}: {str(_ee)[:120]}")
+                threading.Thread(target=_run_follow_engine, daemon=True).start()
                 log(f"开始追番 {body.get('name') or wid} 渠道={chans}")
                 atask = None
                 try:
