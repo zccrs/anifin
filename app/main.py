@@ -376,6 +376,24 @@ def _about_payload():
     return data
 
 
+_KID_GENRE_KW = ("子供向", "少儿", "儿童", "儿童向", "低幼", "亲子", "幼儿", "启蒙", "益智", "宝宝", "kids", "preschool", "baby")
+_KID_TITLE_KW = ("儿童", "少儿", "亲子", "幼儿", "启蒙", "益智", "宝宝", "kids", "preschool", "baby")
+_KID_PLOT_RE = re.compile(
+    r"儿童|少儿|亲子|启蒙|益智|低幼|幼儿(?!园)|kids|preschool|baby")
+
+
+def _work_is_kids(w):
+    """按结构化类型/标题优先判定儿童向；剧情仅匹配高置信词，避免“幼儿园/鸭宝宝”误伤。"""
+    genres = " ".join(str(x) for x in (w.get("genres") or [])).lower()
+    title = str(w.get("title") or "").lower()
+    plot = str(w.get("plot") or "")[:300].lower()
+    if any(k in genres for k in _KID_GENRE_KW):
+        return True
+    if any(k in title for k in _KID_TITLE_KW):
+        return True
+    return bool(_KID_PLOT_RE.search(plot))
+
+
 def _apply_work_filter(works, cfg):
     """设置页过滤规则：评分下限 / 过滤儿童剧 / 过滤 R18。只影响展示（库/搜索），不删除数据。"""
     f = cfg.get("filter") or {}
@@ -387,7 +405,6 @@ def _apply_work_filter(works, cfg):
     r18 = bool(f.get("filter_r18", True))
     if minr <= 0 and not kids and not r18:
         return works
-    kid_kw = ("儿童", "少儿", "亲子", "幼儿", "启蒙", "宝宝", "益智", "kids", "preschool", "baby")
     r18_kw = ("r18", "r-18", "18+", "里番", "成人", "工口", "エロ", "hentai", "nsfw", "漏点", "无修")
     def ok(w):
         try:
@@ -395,10 +412,10 @@ def _apply_work_filter(works, cfg):
                 return False
         except Exception:
             pass
+        if kids and _work_is_kids(w):
+            return False
         txt = " ".join([str(w.get("title") or ""), str(w.get("plot") or "")[:300],
                         " ".join(str(x) for x in (w.get("genres") or []))]).lower()
-        if kids and any(k in txt for k in kid_kw):
-            return False
         if r18 and any(k in txt for k in r18_kw):
             return False
         return True
