@@ -85,7 +85,7 @@ def merge_record(current, entry, now):
 ACTIVE_STATES = ("searching", "queued", "downloading", "pending")
 
 
-def completed_view(history, tasks):
+def completed_view(history, tasks, keep_active=False):
     """Return (deduped_history, remaining_tasks).
 
     History is expected newest-first (the API reverses stored history before
@@ -116,6 +116,12 @@ def completed_view(history, tasks):
         newest_idx, newest = arr[0]
         if str(newest.get("status") or "") not in ACTIVE_STATES or ep in active_keys:
             # duplicate older rows are dropped below
+            for idx, _ in arr[1:]:
+                skip_indices.add(idx)
+            continue
+        if keep_active:
+            # Engine is between queueing and saving tasks; keep freshly seeded
+            # search/queued rows visible instead of flashing "interrupted".
             for idx, _ in arr[1:]:
                 skip_indices.add(idx)
             continue

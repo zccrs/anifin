@@ -1630,7 +1630,8 @@ class H(BaseHTTPRequestHandler):
                 # series_id / season_number / group_key 供前端按作品或系列归档。
                 hist = download_history.annotate_history(hist, work_index)
                 tasks_raw = download_history.annotate_history(cfg.get("tasks") or [], work_index)
-                hist, tasks_view = download_history.completed_view(hist, tasks_raw)
+                hist, tasks_view = download_history.completed_view(
+                    hist, tasks_raw, keep_active=bool(engine.STATE.get("running")))
                 # 老的成功记录若缺文件名，从 .strm 的真实 URL 里还原原始文件名
                 for h in hist[:200]:
                     if not isinstance(h, dict) or h.get("status") != "done" or h.get("name"):

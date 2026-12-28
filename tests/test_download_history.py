@@ -45,6 +45,13 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["status"], "done")
 
+    def test_engine_running_keeps_seeded_active_row(self):
+        history = [{"status": "searching", "work": "w", "season": 1, "ep": 2,
+                    "title": "t", "at": 20}]
+        records, _ = dh.completed_view(history, [], keep_active=True)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["status"], "searching")
+
     def test_stale_queued_without_final_state_is_marked_interrupted(self):
         history = [{"status": "queued", "work": "w", "season": 1, "ep": 2, "title": "t", "at": 20}]
         records, _ = dh.completed_view(history, [])
