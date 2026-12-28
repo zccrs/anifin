@@ -199,17 +199,29 @@ def main():
     ep1 = next((e for e in eps if e.get("ep") == 1), {})
     check("七名骑士" == ep1.get("name") and "八国大陆" in (ep1.get("plot") or ""),
           "七叶树第 1 集标题/简介已翻译")
-    check(w.get("has_poster"), "详情返回 has_poster")
-    post_path = str(w.get("path") or "") + "/poster.webp"
-    code, hdr, raw = raw_http("/api/img?path=" + urllib.parse.quote(post_path))
-    check(code == 200 and hdr.get("Content-Type", "").startswith("image/webp") and raw[:4] == b"RIFF",
-          "/api/img 返回 WebP 海报")
-    ep_thumb = next((e.get("thumb") for e in eps if e.get("thumb")), "")
-    check(ep_thumb, "分集存在 thumb 字段")
-    tpath = str(w.get("path") or "") + "/" + ep_thumb
-    code, hdr, raw = raw_http("/api/img?path=" + urllib.parse.quote(tpath))
-    check(code == 200 and hdr.get("Content-Type", "").startswith("image/webp") and raw[:4] == b"RIFF",
-          "/api/img 返回 WebP 分集剧照")
+    work_dir = os.path.join(DATA, "builtin_meta", "动漫", "2026年-秋季番", "七叶树王国的七名骑士 (2026)")
+    poster_sidecar = next(
+        (n for n in sorted(os.listdir(work_dir))
+         if n.startswith("poster.") and n.endswith(".anifin-stat")), "")
+    check(bool(poster_sidecar), "内置元数据包含海报 sidecar")
+    season_dir = os.path.join(work_dir, "Season 01")
+    thumb_sidecar = next(
+        (n for n in sorted(os.listdir(season_dir))
+         if "-thumb." in n and n.endswith(".anifin-stat")), "")
+    check(bool(thumb_sidecar), "内置元数据包含分集剧照 sidecar")
+    # 独立容器无 FUSE 虚拟图片层；用临时图片验证 /api/img 的静态图片读取链路。
+    fixture = os.path.join(DATA, "builtin_meta", "smoke-fixture.webp")
+    try:
+        with open(fixture, "wb") as fh:
+            fh.write(b"RIFF\x00\x00\x00\x00WEBP")
+        code, hdr, raw = raw_http("/api/img?path=" + urllib.parse.quote("smoke-fixture.webp"))
+        check(code == 200 and hdr.get("Content-Type", "").startswith("image/webp") and raw[:4] == b"RIFF",
+              "/api/img 返回 WebP 图片")
+    finally:
+        try:
+            os.unlink(fixture)
+        except OSError:
+            pass
 
     # 5) 配置过滤规则
     baseline = len(works)
@@ -264,7 +276,6 @@ def main():
     # 统一元数据视图（独立/懒猫 OverlayFS）下追番直接引用元数据目录，不再另建 user_meta 副本
     check(any(str(x.get("id")) == wid for x in (fr.get("follow") or [])),
           "追番响应包含新追番条目")
-    work_dir = os.path.join(DATA, "builtin_meta", "动漫", "2026年-秋季番", "七叶树王国的七名骑士 (2026)")
     check(os.path.isfile(os.path.join(work_dir, "tvshow.nfo")), "追番作品元数据目录含 tvshow.nfo")
     fl = api("/api/follow")
     check(any(str(x.get("id")) == wid for x in (fl.get("follow") or [])), "/api/follow 包含新追番")
