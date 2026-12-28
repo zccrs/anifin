@@ -126,15 +126,25 @@ class ApiPathsTest(unittest.TestCase):
                  patch.object(A.meta_git, "OFFICIAL_ROOT", str(Path(td) / "official")):
                 self.assertFalse(self.call("/api/meta/sync")["has_git_base"])
 
-    def test_config_patch_ignores_meta_dir_and_removes_legacy_favorite_mode(self):
+    def test_config_patch_ignores_meta_dir_and_removes_legacy_options(self):
+        Path(A.C.CFG_PATH).write_text(json.dumps({
+            "tmdb": {"api_key": "legacy-tmdb"},
+            "omdb": {"api_key": "legacy-omdb"},
+            "bangumi": {"token": "legacy-bgm"},
+        }), encoding="utf-8")
         self.assertTrue(self.call("/api/config", {
             "meta_dir": "/tmp/custom-meta",
             "engine": {"favorite_download_mode": "all", "interval_minutes": 60},
+            "tmdb": {"api_key": "new-tmdb"},
+            "omdb": {"api_key": "new-omdb"},
+            "bangumi": {"token": "new-bgm"},
         })["ok"])
         cfg = self.call("/api/state")["config"]
         self.assertEqual(cfg["meta_dir"], A.C.DEFAULTS["meta_dir"])
         self.assertEqual(cfg["engine"]["interval_minutes"], 60)
         self.assertNotIn("favorite_download_mode", cfg["engine"])
+        for key in ("tmdb", "omdb", "bangumi"):
+            self.assertNotIn(key, cfg)
 
     def test_configuration_and_validation(self):
         self.assertTrue(self.call("/api/config", {"stream_mode": "direct"})["ok"])
@@ -201,11 +211,13 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(self.call("/api/115/qr", {})["ok"])
             self.assertTrue(self.call("/api/quark/qr", {})["ok"])
             self.assertTrue(self.call("/api/bili/qr", {})["ok"])
-        for path in ("/api/season/add", "/api/season/remove"):
+        for path in ("/api/season/add", "/api/season/remove", "/api/meta/refresh_quarter"):
             with self.subTest(path=path):
                 self.assertEqual(self.call(path, {}), {"http": 404})
-        for path, body in [("/api/meta/refresh_quarter", {}),
-                           ("/api/meta/refresh_work", {}), ("/api/mount/add", {"type": "bad"})]:
+        for path in ("/api/season/status", "/api/tmdb/test"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path), {"http": 404})
+        for path, body in [("/api/meta/refresh_work", {}), ("/api/mount/add", {"type": "bad"})]:
             with self.subTest(path=path):
                 self.assertFalse(self.call(path, body)["ok"])
 

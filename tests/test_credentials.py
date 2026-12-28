@@ -4,23 +4,11 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-import bgm
-import config as C
 import v115
 import video_store
 
 
 class CredentialsTest(unittest.TestCase):
-    def test_bangumi_token_is_only_sent_when_configured(self):
-        opener = MagicMock()
-        opener.open.return_value.__enter__.return_value.read.return_value = b'{"id": 1}'
-        with patch.object(bgm, "_OPENER", opener), patch.object(C, "load", return_value={"bangumi": {"token": "test-token"}}):
-            self.assertEqual(bgm._req("/v0/me")["id"], 1)
-        self.assertEqual(opener.open.call_args.args[0].get_header("Authorization"), "Bearer test-token")
-        with patch.object(bgm, "_OPENER", opener), patch.object(C, "load", return_value={}):
-            bgm._req("/v0/me")
-        self.assertIsNone(opener.open.call_args.args[0].get_header("Authorization"))
-
     def test_115_open_api_fallback(self):
         client = MagicMock()
         client.download_url.side_effect = RuntimeError("file too large")

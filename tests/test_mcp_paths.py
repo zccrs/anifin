@@ -43,11 +43,13 @@ class McpPathsTest(unittest.TestCase):
         self.assertEqual(C.load()["follow"][0]["channels"], ["dmhy"])
         self.assertTrue(mcp.t_follow_remove({"id": "work"})["ok"])
 
-    def test_masked_settings_preserve_credentials(self):
-        C.patch({"tmdb": {"api_key": "secret"}})
-        self.assertTrue(mcp.t_settings_set({"patch": {"tmdb": {"api_key": "***已配置***"}}})["ok"])
-        self.assertEqual(C.load()["tmdb"]["api_key"], "secret")
+    def test_removed_credential_settings_are_rejected(self):
+        for key in ("tmdb", "omdb", "bangumi"):
+            with self.subTest(key=key):
+                self.assertFalse(mcp.t_settings_set({"patch": {key: {"api_key": "x"}}})["ok"])
         self.assertFalse(mcp.t_settings_set({"mounts": []})["ok"])
+        self.assertTrue(mcp.t_settings_set({"patch": {"public_base": "https://example.test"}})["ok"])
+        self.assertEqual(C.load()["public_base"], "https://example.test")
 
 
 if __name__ == "__main__":

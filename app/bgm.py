@@ -1,4 +1,4 @@
-"""Bangumi（api.bgm.tv）：搜索 / 章节列表 / 今日放送"""
+"""Bangumi（api.bgm.tv）：搜索 / 章节列表 / 今日放送（公开接口，无需认证）"""
 import timing
 from functools import lru_cache
 import json, os, urllib.request
@@ -19,10 +19,6 @@ _OPENER = urllib.request.build_opener(_proxy_handler())
 
 def _req(path, data=None, method="GET", timeout=None):
     hdr = {"User-Agent": UA, "Accept": "application/json"}
-    import config as C
-    token = ((C.load().get("bangumi") or {}).get("token") or "").strip()
-    if token:
-        hdr["Authorization"] = "Bearer " + token
     if data is not None:
         hdr["Content-Type"] = "application/json"
         data = json.dumps(data).encode()

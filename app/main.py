@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, tmdb, lazy_drive, engine, video_manager, jfproxy, meta_auto, meta_git, backfill_history, meta_storage
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, lazy_drive, engine, video_manager, jfproxy, meta_auto, meta_git, backfill_history, meta_storage
 import placeholder
 import quark_offline
 import meta_layout as ML
@@ -42,11 +42,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
 MIGRATE_STATE = {"running": False, "done": False}
 _QR = {}            # uid -> {time, sign}
-_TMDB_CACHE = {}
 _CHANNEL_CACHE = {} # work_id -> (ts, ranked channels)
 _QKQ = {}           # query_token -> True（夸克网页扫码会话）
 _MIRROR_LOCK = threading.Lock()
-STATE = {"season": {"running": False, "log": [], "result": None}}
 
 
 def _merge_engine_save(before, after):
@@ -573,15 +571,6 @@ def mask(cfg):
     if j.get("api_key"):
         j["api_key"] = "***已配置***"
         j["has_key"] = True
-    for sec in ("tmdb", "omdb"):
-        o = out.get(sec) or {}
-        if o.get("api_key"):
-            o["api_key"] = "***已配置***"
-            o["has_key"] = True
-    bg = out.get("bangumi") or {}
-    if bg.get("token"):
-        bg["token"] = "***已配置***"
-        bg["has_token"] = True
     h = out.get("hermes", {})
     if h.get("api_key"):
         h["api_key"] = "***已配置***"
@@ -1046,8 +1035,6 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "quarters": seasons.list_quarters(meta),
                                         "min_year": seasons.MIN_YEAR,
                                         "max_year": time.localtime().tm_year + seasons.MAX_AHEAD})
-            if path == "/api/season/status":
-                return self._send(200, {"ok": True, **STATE.get("season", {})})
             if path == "/skill":
                 for fp in (os.path.join(HERE, "..", "skills", "anifin", "SKILL.md"),
                            "/app/skills/anifin/SKILL.md"):
@@ -1158,7 +1145,7 @@ class H(BaseHTTPRequestHandler):
                     pass
                 dom = os.environ.get("LAZYCAT_APP_DOMAIN", "")
                 jfweb = ("https://" + dom + "/jellyfin/") if dom and os.environ.get("CHASEANIME_JELLYFIN_HINT") else ""
-                return self._send(200, {"ok": True, "config": mask(cfg), "state": STATE,
+                return self._send(200, {"ok": True, "config": mask(cfg),
                                         "logs": LOGS[-40:], "cwd": os.getcwd(), "jellyfin_web": jfweb,
                                         "jellyfin_admin": (cfg.get("jellyfin") or {}).get("admin_user") or "",
                                         # 管理员密码不通过公开状态接口回显，统一脱敏
@@ -1503,21 +1490,6 @@ class H(BaseHTTPRequestHandler):
                             w["plot"] = zh
                 except Exception:
                     pass
-                # 可选 TMDB 补充（有 key 才查）
-                key = (cfg.get("tmdb") or {}).get("api_key") or ""
-                if key and w.get("tmdb") and wid not in _TMDB_CACHE:
-                    _TMDB_CACHE[wid] = tmdb.tmdb_detail(key, "movie" if w.get("library") == "电影" else "tv", w["tmdb"])
-                if key and w.get("tmdb"):
-                    info = _TMDB_CACHE.get(wid) or {}
-                    if info.get("ok"):
-                        w["tmdb_info"] = info
-                        if not w.get("plot"):
-                            w["plot"] = info.get("overview", "")
-                        if not w.get("rating") and info.get("vote"):
-                            w["rating"] = str(info["vote"])
-                        if not w.get("actors"):
-                            w["actors"] = [{"name": c["name"], "role": c.get("role") or ""}
-                                           for c in info.get("cast", [])]
                 try:
                     import translations as _TR
                     w = _TR.apply_work(w)
@@ -1919,13 +1891,6 @@ class H(BaseHTTPRequestHandler):
                         first = next((c for c in chans if c["available"]), chans[0])
                         first["recommended"] = True
                 return self._send(200, {"ok": True, "channels": chans})
-            if path == "/api/tmdb/test":
-                cfg = C.load()
-                key = (cfg.get("tmdb") or {}).get("api_key") or ""
-                if not key:
-                    return self._send(200, {"ok": False, "error": "未配置 TMDB key"})
-                info = tmdb.tmdb_detail(key, "tv", "1399")   # GoT 测试
-                return self._send(200, info)
             if path == "/api/115/qr/status":
                 uid = (q.get("uid") or [""])[0]
                 sess = _QR.get(uid)
@@ -2422,6 +2387,9 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": False, "error": str(exc)})
                 for protected in ("video_target", "video_fallback_target", "video_fallback_dir", "tasks", "mounts", "acceleration"):
                     patch.pop(protected, None)
+                # 已移除的评分源凭据不再接受写入。
+                for legacy in ("bangumi", "tmdb", "omdb"):
+                    patch.pop(legacy, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
                     patch.pop("jellyfin", None)
                 if "meta_dir" in patch:
@@ -2478,13 +2446,6 @@ class H(BaseHTTPRequestHandler):
                 jf = patch.get("jellyfin") or {}
                 if str(jf.get("api_key", "")).strip() in ("", "***已配置***"):
                     jf.pop("api_key", None)
-                for sec in ("tmdb", "omdb"):
-                    o = patch.get(sec)
-                    if isinstance(o, dict) and str(o.get("api_key", "")).strip() in ("", "***已配置***"):
-                        o.pop("api_key", None)
-                bg = patch.get("bangumi")
-                if isinstance(bg, dict) and str(bg.get("token", "")).strip() in ("", "***已配置***"):
-                    bg.pop("token", None)
                 apw = patch.get("app")
                 if isinstance(apw, dict) and str(apw.get("password", "")).strip() in ("", "***已配置***"):
                     apw.pop("password", None)
@@ -3170,65 +3131,6 @@ class H(BaseHTTPRequestHandler):
                 delivery = {}
                 r = notify.push("测试通知", "这是一条来自 Anifin 的测试通知", kind="test", delivery=delivery)
                 return self._send(200, {"ok": all(delivery.values()), "entry": r, "delivery": delivery})
-            if path == "/api/meta/refresh_quarter":
-                name = (body.get("name") or "").strip()
-                if not seasons.QNAME_RE.match(name):
-                    return self._send(200, {"ok": False, "error": "季度名称不合法"})
-                cfg = C.load()
-                meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-                qdir = os.path.join(ML.META_ROOT, "动漫", name)
-                if not os.path.isdir(qdir):
-                    return self._send(200, {"ok": False, "error": "该季度不存在"})
-                works = sorted(d for d in os.listdir(qdir) if os.path.isdir(os.path.join(qdir, d)))
-                job = metajobs.start("quarter_refresh", name, total=len(works))
-                if not job:
-                    return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
-                jid = job["id"]
-
-                def _qbg():
-                    try:
-                        # Discover new works online and preserve existing overlay changes.
-                        m = seasons.QNAME_RE.match(name)
-                        year, season = int(m.group(1)), m.group(2)
-                        added = 0
-                        def _prog(ev):
-                            nonlocal added
-                            if ev.get("title") and ev.get("status") == "ok":
-                                added += 1
-                                metajobs.update(jid, total=len(works) + added)
-                                metajobs.add_result(jid, ev["title"], "ok", ev.get("note", ""))
-                        result = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
-                                                     check=lambda: metajobs.check(jid))
-                        okn = 0
-                        for d in works:
-                            if not metajobs.check(jid):
-                                break
-                            rel = f"动漫/{name}/{d}"
-                            st, note = meta_refresh.refresh_work(ML.USER_LAYER_ROOT, rel, log=log,
-                                                                 fallback_dir=ML.META_ROOT)
-                            metajobs.add_result(jid, d, st, note)
-                            if st == "ok":
-                                okn += 1
-                        metajobs.update(jid, summary=result)
-                        metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
-                        log(f"季度元数据刷新完成 {name}: ok={okn}/{len(works)}, 新增={added}")
-                        ML.request_view_reload(wait=True, log=log)
-                        try:
-                            library.invalidate()
-                        except Exception:
-                            pass
-                        jf = (C.load().get("jellyfin") or {})
-                        if jf.get("url") and jf.get("api_key"):
-                            try:
-                                _sync_metadata_libraries()
-                                jelly.refresh_all(jf["url"], jf["api_key"])
-                            except Exception:
-                                pass
-                    except Exception as e:          # noqa: BLE001
-                        metajobs.finish(jid, error=str(e)[:200])
-
-                threading.Thread(target=_qbg, daemon=True).start()
-                return self._send(200, {"ok": True, "started": True, "total": len(works)})
             if path == "/api/meta/refresh_batch":
                 ids = body.get("ids") or []
                 if not isinstance(ids, list) or not ids:

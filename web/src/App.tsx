@@ -80,10 +80,9 @@ const SETTINGS_INDEX = [
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-danmu', label: '弹幕', keys: '弹幕 danmu_api Jellyfin 实时弹幕 平台限制' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
-  { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
   { id: 'set-bili', label: '视频下载来源：哔哩哔哩', keys: '视频下载来源 哔哩哔哩 bilibili B站 扫码登录 大会员 镜像 站点 RSS 蜜柑 mikan nyaa' },
-  { id: 'set-meta', label: '元数据与评分源（可选）', keys: 'TMDB OMDb Bangumi 评分源 元数据' },
+  { id: 'set-meta', label: '元数据同步', keys: '元数据 git 同步 分支 刷新间隔 镜像 GitHub' },
   { id: 'set-community', label: 'GitHub 社区', keys: 'GitHub 登录 授权 元数据 纠错 PR 贡献' },
   { id: 'set-assistant', label: '小龙猫联动', keys: '小龙猫 AI 助手 MCP 技能 选源 质检 连接 观看历史 观看时长 偏好 推荐' },
 ]
@@ -1012,8 +1011,6 @@ export default function App() {
         api('/api/downloads').then((d: Any) => { if (d && d.ok) setDl(d) })
         loadMetaJob()
         loadBackfill()
-      } else if (page === 'settings') {
-        loadMetaJob()
       } else if (page === 'home') {
         loadLibrary()
         loadRecs()
@@ -1280,7 +1277,7 @@ export default function App() {
     if (p === 'storage') { loadMounts(); try { window.dispatchEvent(new Event('anifin:storage-home')) } catch (e) {} }
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
     if (p === 'follow') loadFollow()
-    if (p === 'settings') { loadMounts(); loadQList(); loadJfUsers(); loadBili() }
+    if (p === 'settings') { loadMounts(); loadJfUsers(); loadBili() }
   }
   const openStorageDir = async (dir: string) => {
     const parts = String(dir || '').split('/').filter(Boolean)
@@ -1349,10 +1346,6 @@ export default function App() {
     else showBanner('连接失败：' + (r.error || ''))
   }
   const delMount = (m: Any) => setConfirmDlg({ title: '删除挂载？', desc: m.name + ' 的挂载会从列表移除（不影响网盘里的文件）。', okLabel: '删除', run: async () => { await post('/api/mount/remove', { id: m.id }); loadMounts(); showBanner('已删除挂载 ' + m.name) } })
-  const refreshQuarter = async (name: string) => {
-    const r = await post('/api/meta/refresh_quarter', { name })
-    if (r.ok) { showBanner('已开始刷新 ' + name); setTimeout(loadMetaJob, 800) } else showBanner('失败：' + (r.error || ''))
-  }
   const addJfUser = async () => {
     if (!jfNewName.trim()) { setJfMsg('请输入用户名'); return }
     const r = await post('/api/jellyfin/users/create', { name: jfNewName.trim(), password: jfNewPass })
@@ -1899,7 +1892,7 @@ export default function App() {
             )}
             {list.length === 0 && recWorks.length === 0 && (
               <div className="flex min-h-[68vh] items-center justify-center px-4">
-                <Panel className="w-full max-w-md p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。去「设置 → 季度番剧库」添加一个季度吧。</Panel>
+                <Panel className="w-full max-w-md p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。请检查元数据是否已完成同步。</Panel>
               </div>
             )}
             {homeIsCurrent && homeWeekdayGroups.length ? (
@@ -2498,9 +2491,8 @@ export default function App() {
           </button>
           <Settings
             about={about} cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
-            metaJob={metaJob} metaHist={metaHist} metaLabels={metaLabels} qList={qList} jfUsers={jfUsers}
+            jfUsers={jfUsers}
             wiz={wiz} setWiz={setWiz}
-            refreshQuarter={refreshQuarter}
             jfNewName={jfNewName} setJfNewName={setJfNewName} jfNewPass={jfNewPass} setJfNewPass={setJfNewPass}
             jfMsg={jfMsg} addJfUser={addJfUser} delJfUser={delJfUser}
             startQR={startQR} mounts={mounts} loadMounts={loadMounts} testMount={testMount} delMount={delMount}
@@ -3186,7 +3178,6 @@ function Settings(p: Any) {
     f_kids: cfg.filter?.filter_kids ?? true,
     f_r18: cfg.filter?.filter_r18 ?? true,
 
-    tmdb: '', omdb: '', bgm: '',
     builtin_sources: Object.fromEntries(BUILTIN_SOURCES.map((x) => [x.id, {
       enabled: (cfg.sources?.[x.id]?.enabled ?? true),
       base_url: cfg.sources?.[x.id]?.base_url || x.url,
@@ -3360,9 +3351,6 @@ function Settings(p: Any) {
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '', allow_github: !!f.asst_allow_github, share_watch_history: !!f.asst_share_history },
     }
 
-    if (f.tmdb) patch.tmdb = { api_key: f.tmdb }
-    if (f.omdb) patch.omdb = { api_key: f.omdb }
-    if (f.bgm) patch.bangumi = { token: f.bgm }
     const r = await post('/api/config', patch)
     if (r.ok) {
       setCfg(r.config)
@@ -3391,7 +3379,7 @@ function Settings(p: Any) {
             <input aria-label="高级选项" type="checkbox" checked={adv} onChange={e => toggleAdv(e.target.checked)} /> 显示高级设置
           </span>
         </label>
-        <div className="mt-1 text-xs leading-5 text-[color:var(--text-3)]">开启后显示超时参数、季度番剧库、下载来源与评分源等高级设置。</div>
+        <div className="mt-1 text-xs leading-5 text-[color:var(--text-3)]">开启后显示用户元数据 Host、图片缓存保留时间、超时参数与下载来源等高级设置。</div>
         {adv && (
           <div className="mt-3 border-t border-current/10 pt-3">
             <Field label="用户元数据 Host（高级）">
@@ -3585,44 +3573,6 @@ function Settings(p: Any) {
         <MountWizard p={p} />
       </Panel>
 
-      {adv && (
-      <Panel id="set-quarters" className="p-4">
-        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">季度番剧库（新番点播）</div>
-        {p.metaJob && (
-          <div className="mb-3 text-xs leading-5 opacity-80">
-            <div>{p.metaJob.title || p.metaJob.kind} · {p.metaJob.paused ? '已暂停' : (p.metaJob.running ? (p.metaJob.total ? '运行中 ' + (p.metaJob.done || 0) + '/' + p.metaJob.total : '运行中 · 正在查询数据…') : (p.metaJob.error || '完成'))}</div>
-            <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[var(--accent)]" style={{ width: p.metaJob.total ? Math.min(100, Math.round(((p.metaJob.done || 0) / p.metaJob.total) * 100)) + '%' : (p.metaJob.running ? '35%' : '0%') }} /></div>
-          </div>
-        )}
-        <div className="mt-3 max-h-56 overflow-auto">
-          {p.qList.map((q: Any) => (
-            <div key={q.name} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
-              <span className="flex-1">{quarterLabel(q.name)} <span className="text-xs tabular-nums text-[color:var(--text-3)]">{q.count} 部</span></span>
-              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</Btn>
-            </div>
-          ))}
-        </div>
-        {(p.metaHist || []).length > 0 && (
-          <div className="mt-3 border-t border-current/10 pt-2">
-            <div className="mb-1 text-xs font-semibold text-[color:var(--text-3)]">最近元数据任务</div>
-            {(p.metaHist || []).slice(0, 5).map((j: Any, i: number) => {
-              const when = Number(j.ended || j.started || 0)
-              return (
-                <div key={i} className="flex items-start gap-2 py-1 text-xs opacity-75">
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{(p.metaLabels || {})[j.kind] || j.kind} {j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
-                    {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
-                  </span>
-                  <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
-                  <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </Panel>
-      )}
-
       <Panel id="set-notify" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">通知渠道</div>
         <div className="text-xs text-[color:var(--text-3)]">可添加多个通知渠道，添加后立即生效，无需保存。</div>
@@ -3717,9 +3667,8 @@ function Settings(p: Any) {
       )}
 
       <Panel id="set-meta" className="p-4">
-        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据更新与评分源</div>
+        <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据同步</div>
         <div className="mb-4 rounded-xl border border-current/10 p-3">
-          <div className="mb-2 text-sm font-semibold">元数据同步</div>
           <div className="text-xs leading-5 opacity-75">元数据只读 git 层固定来自官方 git 同步与镜像基座；用户修改保存在用户可写层；图片缓存为临时数据写入层，按保留天数自动清理。</div>
           <div className="mt-3">
             <Toggle label="启用官方 git 定时同步" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
@@ -3780,14 +3729,6 @@ function Settings(p: Any) {
             }}>{metaSt?.is_running ? '正在同步…' : '手动触发同步'}</Btn>
           </div>
         </div>
-        {adv && <>
-          <div className="mb-2 text-sm font-semibold">评分源（可选）</div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <Row f={f} set={set} label="TMDB API Key" k="tmdb" ph={cfg?.tmdb?.has_key ? '已配置，留空保持不变' : '未配置'} />
-            <Row f={f} set={set} label="OMDb API Key" k="omdb" ph={cfg?.omdb?.has_key ? '已配置，留空保持不变' : '未配置'} />
-            <Row f={f} set={set} label="Bangumi Token" k="bgm" ph={cfg?.bangumi?.has_token ? '已配置，留空保持不变' : '未配置'} />
-          </div>
-        </>}
       </Panel>
 
       <CommunitySettings />

@@ -103,12 +103,6 @@ class FetchJsonTest(unittest.TestCase):
                 tmdb._fetch_json("https://api.themoviedb.org/3/tv/5", 20, attempts=2)
         self.assertEqual(str(cm.exception), "request failed: RemoteDisconnected")
 
-    def test_tmdb_detail_handles_request_failure(self):
-        with mock.patch.object(tmdb, "_get", side_effect=RuntimeError("request failed: IncompleteRead")):
-            out = tmdb.tmdb_detail("key", "tv", "60735")
-        self.assertFalse(out["ok"])
-        self.assertIn("IncompleteRead", out["error"])
-
 
 if __name__ == "__main__":
     unittest.main()

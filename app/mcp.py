@@ -877,7 +877,7 @@ def t_settings_get(a=None):
 
 
 _SAFE_SET_KEYS = ("public_base", "meta_dir", "quality", "notify", "assistant",
-                  "engine", "bangumi", "tmdb", "omdb")
+                  "engine")
 
 
 def t_settings_set(a):
@@ -1095,7 +1095,7 @@ TOOLS = [
      "description": "读取 Anifin 当前设置（敏感字段脱敏）",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "anifin_settings_set",
-     "description": "修改 Anifin 设置（仅白名单字段：public_base/meta_dir/quality/notify/assistant/engine/bangumi/tmdb/omdb；传 {\"patch\":{...}} 或直接键值）",
+     "description": "修改 Anifin 设置（仅白名单字段：public_base/meta_dir/quality/notify/assistant/engine；传 {\"patch\":{...}} 或直接键值）",
      "inputSchema": {"type": "object", "properties": {"patch": {"type": "object", "description": "要修改的字段对象"}}}},
     {"name": "anifin_logs",
      "description": "查看引擎运行日志、任务/历史、通知与元数据任务状态，用于排查故障",

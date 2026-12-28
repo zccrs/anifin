@@ -473,12 +473,6 @@ def _fetch_series_seasons(work):
     if not tid:
         return []
     key = (os.environ.get("TMDB_API_KEY") or "").strip()
-    if not key:
-        try:
-            cfg = C.load() if hasattr(C, "load") else {}
-            key = str(((cfg or {}).get("tmdb") or {}).get("api_key") or "").strip()
-        except Exception:
-            key = ""
     if key:
         try:
             import tmdb as _tmdb
@@ -937,14 +931,7 @@ def _catalog_season_rows(work, sn):
 
 
 def _tmdb_api_key():
-    key = (os.environ.get("TMDB_API_KEY") or "").strip()
-    if key:
-        return key
-    try:
-        cfg = C.load() if hasattr(C, "load") else {}
-        return str(((cfg or {}).get("tmdb") or {}).get("api_key") or "").strip()
-    except Exception:
-        return ""
+    return (os.environ.get("TMDB_API_KEY") or "").strip()
 
 
 def _fetch_external_rows(work, sn):

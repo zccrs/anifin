@@ -49,9 +49,6 @@ DEFAULTS = {
                       "watched_episodes": 0, "preferences": {}},  # 观看历史本地缓存
     "assistant_tasks": [],
     "assistant_results": [],
-    "bangumi": {"token": ""},
-    "tmdb": {"api_key": ""},
-    "omdb": {"api_key": ""},
     "quality": {"prefer_4k": True, "prefer_10bit": True, "allow_multi_version": False},
     "sources": {
         "bilibili": {"enabled": False, "cookies": ""},
@@ -187,6 +184,9 @@ def load():
         # 丢弃旧版可自定义 Git 仓库/镜像配置，防止继续从设置 API 暴露。
         for key in ("repo", "token"):
             (cfg.get("meta_sync") or {}).pop(key, None)
+        # 高级设置已移除评分源凭据，兼容读取旧配置时直接忽略，避免状态接口回显旧值。
+        for key in ("bangumi", "tmdb", "omdb"):
+            cfg.pop(key, None)
         cfg.setdefault("meta_sync", {}).update(mode="git", priority="official")
         # 旧的全局收藏/追番下载范围选项已移除；兼容读取旧配置并忽略该字段。
         if isinstance(cfg.get("engine"), dict):
