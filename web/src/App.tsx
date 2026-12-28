@@ -78,8 +78,9 @@ const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
   { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试 追番历史 阈值 集数' },
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
+  { id: 'set-danmu', label: '弹幕', keys: '弹幕 danmu_api Jellyfin 实时弹幕 平台限制' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
-  { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 添加季度库 刷新元数据 季度库' },
+  { id: 'set-quarters', label: '季度番剧库（新番点播）', keys: '季度 番剧库 新番点播 刷新元数据 季度库' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
   { id: 'set-bili', label: '视频下载来源：哔哩哔哩', keys: '视频下载来源 哔哩哔哩 bilibili B站 扫码登录 大会员 镜像 站点 RSS 蜜柑 mikan nyaa' },
   { id: 'set-meta', label: '元数据与评分源（可选）', keys: 'TMDB OMDb Bangumi 评分源 元数据' },
@@ -770,8 +771,6 @@ export default function App() {
   const [jfNewName, setJfNewName] = useState('')
   const [jfNewPass, setJfNewPass] = useState('')
   const [jfMsg, setJfMsg] = useState('')
-  const [addYear, setAddYear] = useState<string | null>(String(new Date().getFullYear()))
-  const [addSeason, setAddSeason] = useState<string | null>('冬季番')
   const [qr, setQr] = useState<Any>(null)
   const [detailMenuOpen, setDetailMenuOpen] = useState(false)
   const [srcOpen, setSrcOpen] = useState(false)
@@ -1350,16 +1349,10 @@ export default function App() {
     else showBanner('连接失败：' + (r.error || ''))
   }
   const delMount = (m: Any) => setConfirmDlg({ title: '删除挂载？', desc: m.name + ' 的挂载会从列表移除（不影响网盘里的文件）。', okLabel: '删除', run: async () => { await post('/api/mount/remove', { id: m.id }); loadMounts(); showBanner('已删除挂载 ' + m.name) } })
-  const addQuarter = async () => {
-    const r = await post('/api/season/add', { year: parseInt(addYear || '0', 10), season: addSeason })
-    if (r.ok) { showBanner('已添加季度库，元数据刷新中'); loadQList(); setTimeout(loadMetaJob, 800) }
-    else showBanner('失败：' + (r.error || ''))
-  }
   const refreshQuarter = async (name: string) => {
     const r = await post('/api/meta/refresh_quarter', { name })
     if (r.ok) { showBanner('已开始刷新 ' + name); setTimeout(loadMetaJob, 800) } else showBanner('失败：' + (r.error || ''))
   }
-  const removeQuarter = (q: Any) => setConfirmDlg({ title: '删除季度库？', desc: '会删除「' + q.name + '」下 ' + q.count + ' 部作品的目录（nfo/海报/strm）。', okLabel: '删除', run: async () => { const r = await post('/api/season/remove', { name: q.name }); if (r.ok) { showBanner('已删除 ' + q.name); loadQList(); loadLibrary(true) } else showBanner('失败：' + (r.error || '')) } })
   const addJfUser = async () => {
     if (!jfNewName.trim()) { setJfMsg('请输入用户名'); return }
     const r = await post('/api/jellyfin/users/create', { name: jfNewName.trim(), password: jfNewPass })
@@ -2009,13 +2002,43 @@ export default function App() {
                 const so0 = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn0) || detailSeasonObj || null
                 const eps0 = so0 ? ((so0.episodes || so0.eps || []) as Any[]).map((x: Any) => Array.isArray(x) ? ({ ep: x[0], name: x[1] }) : x) : []
                 const rowMap: Record<string, any> = {}
+                const sourceIsBatch = (src: unknown): boolean => {
+                  if (!src || typeof src !== 'object') return false
+                  if ('batch' in src) {
+                    if (src.batch === true) return true
+                    if (src.batch === false) return false
+                  }
+                  return (!('episode' in src) || src.episode === undefined || src.episode === null) &&
+                    'episode_range' in src
+                }
                 for (const e of eps0) for (const src of (e.sources || [])) {
+                  const isBatch = sourceIsBatch(src)
                   const group = (src.quality && src.quality.group) || src.group || ''
                   const sourceName = src.source || '未知来源'
-                  const key = sourceName + '|' + group
-                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false }
+                  let batchKey = 'single'
+                  let batchLabel = ''
+                  if (isBatch) {
+                    const rawRange = src.episode_range
+                    if (Array.isArray(rawRange) && rawRange.length >= 2 &&
+                        Number.isFinite(Number(rawRange[0])) && Number.isFinite(Number(rawRange[1]))) {
+                      const a = Number(rawRange[0]), b = Number(rawRange[1])
+                      batchKey = 'range:' + a + '-' + b
+                      batchLabel = '合集 ' + a + '-' + b
+                    } else {
+                      batchKey = 'whole'
+                      batchLabel = '整季合集'
+                    }
+                  }
+                  const key = sourceName + '|' + group + '|' + batchKey
+                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, batch: isBatch, batchLabel, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false }
                   const row = rowMap[key]
-                  row.eps.add(Number(e.ep) || 0)
+                  if (isBatch) {
+                    row.batch = true
+                    row.batchLabel = batchLabel || '整季合集'
+                    row.count = 1
+                  } else {
+                    row.eps.add(Number(e.ep) || 0)
+                  }
                   const q = (src.quality && typeof src.quality === 'object') ? src.quality : {}
                   const title = String(src.release_title || src.title || '')
                   const low = title.toLowerCase()
@@ -2039,8 +2062,10 @@ export default function App() {
                   if (bit > row.bit) row.bit = bit
                   if (/hdr10|hdr|dolby|杜比|dovi|\bdv\b/.test(low)) row.hdr = true
                 }
-                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.eps.size }))
-                  .sort((a: any, b: any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
+                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.batch ? 1 : r.eps.size }))
+                  .sort((a: any, b: any) => ((a.batch ? 1 : 0) - (b.batch ? 1 : 0)) ||
+                    (b.count - a.count) || String(a.source).localeCompare(String(b.source)) ||
+                    String(a.batchLabel || '').localeCompare(String(b.batchLabel || '')))
                 const fl = follow.find((x: Any) => String(x.id) === String(cur.id))
                 const _pref = (cur.source_prefs && cur.source_prefs[String(dsn0)]) || null
                 let currentGroup = fl ? ((fl.source_groups && fl.source_groups[String(dsn0)]) || fl.source_group || '') : ''
@@ -2059,7 +2084,7 @@ export default function App() {
                   ? ((flSource && rows.find((r: any) => r.group === currentGroup && r.source === flSource)) || rows.find((r: any) => r.group === currentGroup))
                   : null
                 const currentLabel = currentRow
-                  ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : ''))
+                  ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : '') + (currentRow.batch ? ' · ' + (currentRow.batchLabel || '整季合集') : ''))
                   : (currentGroup ? ((usingDefault ? '默认来源：' : '当前来源：') + currentGroup)
                     : (rows.length ? ('可下载 ' + rows.length + ' 个来源') : '暂无来源记录'))
                 const platformMap: Record<string, any[]> = {}
@@ -2133,13 +2158,14 @@ export default function App() {
                                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                                   <span className="flex min-w-0 flex-wrap items-center gap-1">
                                     {sourceWebUrl(row.source)
-                                      ? <a href={sourceWebUrl(row.source)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="min-w-0 truncate font-medium text-[var(--accent)] underline underline-offset-2" title={row.group || ''}>{row.group || '未命名字幕组'}</a>
-                                      : <span className="min-w-0 truncate font-medium" title={row.group || ''}>{row.group || '未命名字幕组'}</span>}
+                                      ? <a href={sourceWebUrl(row.source)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="min-w-0 truncate font-medium text-[var(--accent)] underline underline-offset-2" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</a>
+                                      : <span className="min-w-0 truncate font-medium" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</span>}
+                                    {row.batch && row.group && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">{row.batchLabel || '整季合集'}</span>}
                                     {row.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.res}</span>}
                                     {row.bit > 0 && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.bit}bit</span>}
                                     {row.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
                                   </span>
-                                  <span className="text-[10px] opacity-60">{row.count} 个视频</span>
+                                  <span className="text-[10px] opacity-60">{row.batch ? '合集来源 · 一次下载' : (row.count + ' 个视频')}</span>
                                 </span>
                                 {!active && <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>}
                                 <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
@@ -2470,11 +2496,10 @@ export default function App() {
             <span className="flex items-center gap-2 text-xs text-[color:var(--text-3)]">{about?.version ? 'v' + about.version : ''}<span className="text-base leading-none">›</span></span>
           </button>
           <Settings
-            cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
+            about={about} cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
             metaJob={metaJob} metaHist={metaHist} metaLabels={metaLabels} qList={qList} jfUsers={jfUsers}
             wiz={wiz} setWiz={setWiz}
-            addYear={addYear} setAddYear={setAddYear} addSeason={addSeason} setAddSeason={setAddSeason}
-            addQuarter={addQuarter} refreshQuarter={refreshQuarter} removeQuarter={removeQuarter}
+            refreshQuarter={refreshQuarter}
             jfNewName={jfNewName} setJfNewName={setJfNewName} jfNewPass={jfNewPass} setJfNewPass={setJfNewPass}
             jfMsg={jfMsg} addJfUser={addJfUser} delJfUser={delJfUser}
             startQR={startQR} mounts={mounts} loadMounts={loadMounts} testMount={testMount} delMount={delMount}
@@ -2514,19 +2539,19 @@ export default function App() {
               </p>
               <div className="mt-3 flex flex-wrap gap-2 text-[13px]">
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  href={about?.project?.repo || 'https://github.com/zccrs/anifin'} target="_blank" rel="noreferrer">
+                  href={about?.project?.repo || '#'} target="_blank" rel="noreferrer">
                   项目地址 · GitHub ↗
                 </a>
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  href={about?.project?.meta_repo || 'https://github.com/zccrs/anifin-meta'} target="_blank" rel="noreferrer">
+                  href={about?.project?.meta_repo || '#'} target="_blank" rel="noreferrer">
                   元数据仓库 anifin-meta ↗
                 </a>
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  href={about?.project?.releases || 'https://github.com/zccrs/anifin/releases'} target="_blank" rel="noreferrer">
+                  href={about?.project?.releases || '#'} target="_blank" rel="noreferrer">
                   版本发布 ↗
                 </a>
                 <a className="rounded-full border border-[color:var(--hairline)] bg-[color:var(--surface)]/60 px-3 py-1.5 transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                  href={about?.project?.issues || 'https://github.com/zccrs/anifin/issues'} target="_blank" rel="noreferrer">
+                  href={about?.project?.issues || '#'} target="_blank" rel="noreferrer">
                   问题反馈 ↗
                 </a>
               </div>
@@ -2579,7 +2604,7 @@ export default function App() {
           <Panel className="p-5 text-sm leading-7">
             <h2 className="mb-2 text-lg font-bold tracking-[-0.01em]">关于 Anifin</h2>
             <p>版本 {about?.version || '1.0'} · 懒猫应用 {about?.project?.package || 'cloud.lazycat.app.anifin'}</p>
-            <p className="mt-2">项目地址：<a className="underline decoration-current/30 underline-offset-2" href={about?.project?.repo || 'https://github.com/zccrs/anifin'} target="_blank" rel="noreferrer">{about?.project?.repo || 'https://github.com/zccrs/anifin'}</a></p>
+            <p className="mt-2">项目地址：<a className="underline decoration-current/30 underline-offset-2" href={about?.project?.repo || '#'} target="_blank" rel="noreferrer">{about?.project?.repo || 'GitHub'}</a></p>
             <p className="mt-2 text-[color:var(--text-3)]">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
           </Panel>
         )}
@@ -3140,7 +3165,7 @@ const TIMING_GROUPS = [
 ]
 
 function Settings(p: Any) {
-  const { cfg, setCfg, theme, setTheme } = p
+  const { about, cfg, setCfg, theme, setTheme } = p
   const [adv, setAdv] = useState<boolean>(() => { try { return localStorage.getItem('anifin_advanced_settings') === '1' } catch { return false } })
   const toggleAdv = (v: boolean) => { setAdv(v); try { localStorage.setItem('anifin_advanced_settings', v ? '1' : '0') } catch {} }
   const [f, setF] = useState<Any>(() => ({
@@ -3151,16 +3176,12 @@ function Settings(p: Any) {
     schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
     schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
     meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'proxy',
-    meta_mode: (cfg.meta_sync || {}).mode || 'git',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
-    meta_repo: (cfg.meta_sync || {}).repo || 'zccrs/anifin-meta',
-    meta_repo_custom: ((cfg.meta_sync || {}).repo || 'zccrs/anifin-meta') !== 'zccrs/anifin-meta',
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
-    meta_priority: (cfg.meta_sync || {}).priority || 'local',
-    meta_mirror: ((cfg.meta_sync || {}).mirror === 'custom' && !String((cfg.meta_sync || {}).mirror_url || '').trim()) ? 'github' : ((cfg.meta_sync || {}).mirror || 'github'),
+    meta_mirror: (cfg.meta_sync || {}).mirror || 'github',
     meta_mirror_url: (cfg.meta_sync || {}).mirror_url || '',
-    meta_token: '',
+    image_cache_ttl_days: cfg.image_cache_ttl_days ?? 90,
     f_minr: ((cfg.filter || {}).min_rating || 0) as any,
     f_kids: cfg.filter?.filter_kids ?? true,
     f_r18: cfg.filter?.filter_r18 ?? true,
@@ -3176,6 +3197,9 @@ function Settings(p: Any) {
     asst_endpoint: (cfg.assistant || {}).endpoint || '',
     asst_allow_github: (cfg.assistant || {}).allow_github !== false,
     asst_share_history: (cfg.assistant || {}).share_watch_history !== false,
+    danmu_enabled: (cfg.danmu || {}).enabled ?? false,
+    danmu_server_url: (cfg.danmu || {}).server_url || 'https://danmu-api.zccrs.heiyu.space',
+    danmu_allowed_platforms: (cfg.danmu || {}).allowed_platforms || '',
   }))
   const set = (k: string, v: Any) => setF((o: Any) => ({ ...o, [k]: v }))
   const [srcName, setSrcName] = useState('')
@@ -3231,18 +3255,12 @@ function Settings(p: Any) {
   const [metaBranchBusy, setMetaBranchBusy] = useState(false)
   const [metaBranchErr, setMetaBranchErr] = useState('')
   const loadMetaBranches = async () => {
-    const repoRaw = String(f.meta_repo || '').trim()
-    if (f.meta_repo_custom && !/^(https?:\/\/|git@|ssh:\/\/)/i.test(repoRaw)) {
-      setMetaBranches([]); setMetaBranchErr('请填写完整仓库地址后再获取分支'); return
-    }
     setMetaBranchBusy(true); setMetaBranchErr('')
     try {
       const r = await post('/api/meta/sync/branches', {
-        repo: f.meta_repo_custom ? repoRaw : 'zccrs/anifin-meta',
         branch: f.meta_branch || 'master',
-        token: f.meta_token || '',
         mirror: f.meta_mirror || 'github',
-        mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '') : '',
+        mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '').trim() : '',
       })
       if (r && r.ok) {
         const list: string[] = Array.isArray(r.branches) ? r.branches : []
@@ -3253,10 +3271,9 @@ function Settings(p: Any) {
     finally { setMetaBranchBusy(false) }
   }
   useEffect(() => {
-    if (f.meta_mode !== 'git') return
     const t = setTimeout(() => { loadMetaBranches() }, 500)
     return () => clearTimeout(t)
-  }, [f.meta_mode, f.meta_repo_custom, f.meta_repo, f.meta_mirror, f.meta_mirror_url])
+  }, [f.meta_mirror, f.meta_mirror_url])
   const [connectInfo, setConnectInfo] = useState<Any>(null)
   const [connectDlg, setConnectDlg] = useState(false)
   const [asstStatus, setAsstStatus] = useState<Any>(null)
@@ -3311,9 +3328,6 @@ function Settings(p: Any) {
     showBanner('已复制连接说明，去小龙猫对话粘贴即可')
   }
   const save = async () => {
-    if (f.meta_mode === 'git' && f.meta_repo_custom && !/^(https?:\/\/|git@|ssh:\/\/)/i.test(String(f.meta_repo || '').trim())) {
-      showBanner('自定义仓库请填写完整 Git 地址，例如 https://github.com/owner/repo.git'); return
-    }
     const patch: Any = {
       timing: Object.fromEntries(TIMING_FIELDS.map(([key]) => [key, Number(f.timing[key])])),
       engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
@@ -3322,15 +3336,14 @@ function Settings(p: Any) {
         schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
       meta_dir: f.meta_dir, public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
+      image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
       meta_sync: {
-        mode: f.meta_mode, enabled: !!f.meta_enabled,
-        repo: f.meta_repo_custom ? String(f.meta_repo || '').trim() : 'zccrs/anifin-meta',
+        mode: 'git', enabled: !!f.meta_enabled,
         branch: String(f.meta_branch || '').trim() || 'master',
         interval_minutes: Number(f.meta_interval) || 360,
-        priority: f.meta_priority,
+        priority: 'official',
         mirror: f.meta_mirror || 'github',
         mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '').trim() : '',
-        ...(f.meta_token ? { token: f.meta_token } : {}),
       },
       filter: { min_rating: Number(f.f_minr) || 0, filter_kids: !!f.f_kids, filter_r18: !!f.f_r18 },
       sources: {
@@ -3339,6 +3352,11 @@ function Settings(p: Any) {
           return [x.id, { enabled: v.enabled !== false, base_url: String(v.base_url || x.url).trim() || x.url }]
         })),
         custom: (f.custom_sources || []).map((x: Any) => ({ id: String(x.id || ''), name: String(x.name || '自定义来源').trim(), url: String(x.url || '').trim(), enabled: x.enabled !== false })).filter((x: Any) => x.url),
+      },
+      danmu: {
+        enabled: !!f.danmu_enabled,
+        server_url: String(f.danmu_server_url || '').trim(),
+        allowed_platforms: String(f.danmu_allowed_platforms || '').trim(),
       },
       assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '', allow_github: !!f.asst_allow_github, share_watch_history: !!f.asst_share_history },
     }
@@ -3349,12 +3367,15 @@ function Settings(p: Any) {
     const r = await post('/api/config', patch)
     if (r.ok) {
       setCfg(r.config)
-      setF((o: Any) => ({ ...o, meta_token: '' }))
-      initRef.current = JSON.stringify({ ...f, meta_token: '' })
+      initRef.current = JSON.stringify(f)
       setDirty(false)
       p.setSettingsDirty && p.setSettingsDirty(false)
       if (typeof r.user_meta_host_updated === 'number') {
         showBanner(r.user_meta_host_updated >= 0 ? `设置已保存，已更新 ${r.user_meta_host_updated} 个用户元数据地址` : '设置已保存，但更新用户元数据地址失败，请查看日志')
+      } else if (r.danmu && r.danmu.error) {
+        showBanner('设置已保存，但 Jellyfin 弹幕插件同步失败：' + r.danmu.error)
+      } else if (r.danmu && r.danmu.embedded && r.danmu.changed) {
+        showBanner('弹幕设置已保存，Jellyfin 正在重启以加载插件')
       } else {
         showBanner('设置已保存')
       }
@@ -3362,9 +3383,6 @@ function Settings(p: Any) {
     } else showBanner('保存失败：' + (r.error || ''))
   }
 
-  const years: string[] = []
-  for (let y = new Date().getFullYear(); y >= 2000; y--) years.push(String(y))
-  const seasonsList = ['冬季番', '春季番', '夏季番', '秋季番']
   return (
     <div className="flex flex-col gap-4">
       <Panel id="set-advanced" className="p-4">
@@ -3383,6 +3401,15 @@ function Settings(p: Any) {
                 onChange={e => set('user_meta_host', e.target.value)}
                 className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
               <span className="text-xs leading-5 opacity-70">写入用户元数据里已下载视频 .strm 的地址前缀。留空默认以懒猫环境为主（当前默认：{cfg.user_meta_host_default || '—'}）；保存后会自动更新用户元数据里的 .strm。播放反代地址仍按访问方 Host 动态计算，支持多域名，不写死。</span>
+            </Field>
+            <Field label="本地图片缓存保留时间">
+              <select aria-label="本地图片缓存保留时间" value={f.image_cache_ttl_days === 0 ? 'never' : String(f.image_cache_ttl_days)}
+                onChange={e => set('image_cache_ttl_days', e.target.value === 'never' ? 'never' : Number(e.target.value))}
+                className="rounded-xl border border-current/20 bg-transparent px-3 py-2">
+                {[1, 30, 60, 90, 180, 365].map(n => <option key={n} value={n}>{n} 天</option>)}
+                <option value="never">永不清理</option>
+              </select>
+              <span className="text-xs leading-5 opacity-70">缓存图片连续指定天数未访问后自动删除；默认 90 天。</span>
             </Field>
           </div>
         )}
@@ -3405,6 +3432,28 @@ function Settings(p: Any) {
           </div>
         </div>
         <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在四层 OverlayFS 视图中：底层镜像内置数据、Git 自动更新层、本地自动刷新层、最上层可编辑层（用户/小龙猫手动修改所在层）；用户库与元数据分离。本地视频目录在「存储与下载」中选择。</div>
+      </Panel>
+
+      <Panel id="set-danmu" className="p-4">
+        <div className="mb-1 text-[17px] font-semibold">弹幕</div>
+        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">通过 Jellyfin Danmu 插件连接 danmu_api，SenPlayer 等客户端可在播放时读取 XML 弹幕。首次启用会安装插件并重启内置 Jellyfin。</div>
+        <Toggle label="启用 danmu_api 弹幕" checked={!!f.danmu_enabled} onChange={(v: boolean) => set('danmu_enabled', v)} />
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Field label="danmu_api 地址">
+            <input aria-label="danmu_api 地址" value={f.danmu_server_url}
+              placeholder="https://danmu-api.zccrs.heiyu.space"
+              onChange={e => set('danmu_server_url', e.target.value)}
+              className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+            <span className="text-xs leading-5 opacity-70">填写 danmu_api 的基础地址；如果服务启用了 TOKEN，把 token 路径一并填入。</span>
+          </Field>
+          <Field label="允许的平台（可选）">
+            <input aria-label="允许的平台（可选）" value={f.danmu_allowed_platforms}
+              placeholder="留空不限制，例如 bilibili1,qq"
+              onChange={e => set('danmu_allowed_platforms', e.target.value)}
+              className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+            <span className="text-xs leading-5 opacity-70">多个平台 ID 用英文逗号分隔，具体 ID 取决于 danmu_api 配置。</span>
+          </Field>
+        </div>
       </Panel>
 
       <Panel id="set-timing" className="p-4">
@@ -3557,17 +3606,11 @@ function Settings(p: Any) {
             <div className="mt-1 h-2 w-full overflow-hidden rounded-full bg-white/10"><div className="h-full rounded-full bg-[var(--accent)]" style={{ width: p.metaJob.total ? Math.min(100, Math.round(((p.metaJob.done || 0) / p.metaJob.total) * 100)) + '%' : (p.metaJob.running ? '35%' : '0%') }} /></div>
           </div>
         )}
-        <div className="grid gap-2 md:grid-cols-4">
-          <Sel label="年份" value={p.addYear} onValueChange={p.setAddYear} options={years.map((y) => ({ value: y, label: y }))} className="!w-full" />
-          <Sel label="季度" value={p.addSeason} onValueChange={p.setAddSeason} options={seasonsList.map((s) => ({ value: s, label: SEASON_MONTH_LABEL[s] || s }))} className="!w-full" />
-          <div className="flex items-end"><Btn size="sm" onClick={p.addQuarter}>添加季度库</Btn></div>
-        </div>
         <div className="mt-3 max-h-56 overflow-auto">
           {p.qList.map((q: Any) => (
             <div key={q.name} className="flex items-center gap-2 border-b border-current/10 py-1.5 text-sm">
               <span className="flex-1">{quarterLabel(q.name)} <span className="text-xs tabular-nums text-[color:var(--text-3)]">{q.count} 部</span></span>
               <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.refreshQuarter(q.name)}>刷新元数据</Btn>
-              <Btn size="sm" className="!h-10 !px-3 !text-xs" onClick={() => p.removeQuarter(q)}>删除</Btn>
             </div>
           ))}
         </div>
@@ -3688,46 +3731,17 @@ function Settings(p: Any) {
       <Panel id="set-meta" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据更新与评分源</div>
         <div className="mb-4 rounded-xl border border-current/10 p-3">
-          <div className="mb-2 text-sm font-semibold">元数据更新方式</div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <Field label="更新方式">
-              <select aria-label="元数据更新方式" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                value={f.meta_mode} onChange={e => set('meta_mode', e.target.value)}>
-                <option value="local">本地自下载 / 自刷新</option>
-                <option value="git">从 Git 仓库增量拉取</option>
-              </select>
-            </Field>
-            <div className="flex items-end">
-              <Toggle label="启用元数据自动检查" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
-            </div>
+          <div className="mb-2 text-sm font-semibold">元数据同步</div>
+          <div className="text-xs leading-5 opacity-75">元数据只读下层固定来自官方 Git 同步与镜像基座；用户修改保存在可写层。</div>
+          <div className="mt-3">
+            <Toggle label="启用官方 Git 定时同步" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
           </div>
-          {f.meta_mode === 'git' && (
-            <>
-              <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-3">
-                <Field label="元数据仓库">
-                  <select aria-label="元数据仓库" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                    value={f.meta_repo_custom ? 'custom' : 'official'}
-                    onChange={e => {
-                      const custom = e.target.value === 'custom'
-                      set('meta_repo_custom', custom)
-                      if (custom) {
-                        if (!/^(https?:\/\/|git@|ssh:\/\/)/i.test(String(f.meta_repo || '').trim())) set('meta_repo', '')
-                      } else set('meta_repo', 'zccrs/anifin-meta')
-                    }}>
-                    <option value="official">官方仓库（zccrs/anifin-meta）</option>
-                    <option value="custom">自定义仓库（完整地址）</option>
-                  </select>
+          <div className="mt-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                <Field label="官方元数据仓库">
+                  <div className="rounded-xl border border-current/10 px-3 py-2 text-sm">{about?.project?.meta_repo || 'anifin-meta'}（含年度元数据与媒体仓库）</div>
+                  <span className="mt-1 block text-[11px] text-[color:var(--text-3)]">同步固定使用官方仓库及其年度仓库。</span>
                 </Field>
-                {f.meta_repo_custom && (
-                  <>
-                    <Field label="完整仓库地址">
-                      <Inp value={f.meta_repo} onValueChange={(v: string) => set('meta_repo', v)} placeholder="https://github.com/owner/repo.git" clearable={false} />
-                    </Field>
-                    <Field label="Git Token（私有仓库可选）">
-                      <Inp value={f.meta_token} onValueChange={(v: string) => set('meta_token', v)} placeholder={metaSt?.has_token ? '已配置，留空保持不变' : '留空表示公开仓库'} clearable={false} />
-                    </Field>
-                  </>
-                )}
                 <Field label="分支">
                   <select aria-label="元数据分支" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
                     value={f.meta_branch || 'master'} onChange={e => set('meta_branch', e.target.value)}>
@@ -3742,58 +3756,31 @@ function Settings(p: Any) {
                   <input aria-label="元数据刷新间隔（分钟）" type="number" min={1} max={10080} className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
                     value={f.meta_interval} onChange={e => set('meta_interval', e.target.value)} />
                 </Field>
-              </div>
-              {(() => {
-                const repoRaw = String(f.meta_repo || '').trim()
-                const explicitUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(repoRaw) || repoRaw.startsWith('git@') || repoRaw.startsWith('/')
-                const isGithubRepo = !explicitUrl || /^https?:\/\/(?:www\.)?github\.com\//i.test(repoRaw)
-                if (!isGithubRepo) {
-                  return (
-                    <div className="mt-3 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
-                      当前是自定义 Git 仓库完整地址，会直接连接该地址拉取，不使用 GitHub 加速通道。
-                    </div>
-                  )
-                }
-                return (
-                  <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <Field label="GitHub 加速通道（可选）">
-                      <select aria-label="Git 加速通道" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                        value={f.meta_mirror} onChange={e => set('meta_mirror', e.target.value)}>
-                        <option value="github">GitHub 官方（默认）</option>
-                        <option value="ghproxy">gh-proxy.com 加速站</option>
-                        <option value="ghfast">ghfast.top 加速站</option>
-                        <option value="kkgithub">kkgithub 镜像</option>
-                        <option value="ghproxynet">ghproxy.net 加速站</option>
-                        <option value="custom">自定义加速前缀</option>
-                      </select>
-                    </Field>
-                    {f.meta_mirror === 'custom' && (
-                      <Field label="加速前缀（不是仓库地址）">
-                        <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://ghproxy.example.com/" clearable={false} />
-                      </Field>
-                    )}
-                  </div>
-                )
-              })()}
-              <p className="mt-2 text-xs leading-5 opacity-75">默认使用官方仓库 zccrs/anifin-meta；可改成自己的 fork 或镜像地址。只拉取新版本的变更文件写入官方只读中间层，不会覆盖用户层修改。<br />如当前网络无法访问 GitHub，请到「GitHub 加速通道」里切换为国内加速站或自定义加速前缀，失败时也会自动回退内置国内镜像。</p>
-            </>
-          )}
-          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-            <Field label="同名元数据优先级（本地层 vs 官方Git层；用户层永远最高）">
-              <select aria-label="同名元数据优先级" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-                value={f.meta_priority} onChange={e => set('meta_priority', e.target.value)}>
-                <option value="local">本地自更新层优先</option>
-                <option value="official">官方 Git 仓库层优先</option>
-              </select>
-            </Field>
+                <Field label="GitHub 加速通道（可选）">
+                  <select aria-label="GitHub 加速通道" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+                    value={f.meta_mirror || 'github'} onChange={e => set('meta_mirror', e.target.value)}>
+                    {(Array.isArray(metaSt?.mirrors) && metaSt.mirrors.length ? metaSt.mirrors : [
+                      { id: 'github', label: 'GitHub 官方' },
+                      { id: 'ghproxy', label: 'gh-proxy.com 加速' },
+                      { id: 'ghfast', label: 'ghfast.top 加速' },
+                      { id: 'kkgithub', label: 'kkgithub 镜像' },
+                      { id: 'ghproxynet', label: 'ghproxy.net 加速' },
+                      { id: 'custom', label: '自定义镜像地址' },
+                    ]).map((x: Any) => <option key={x.id} value={x.id}>{x.label}</option>)}
+                  </select>
+                </Field>
+                {f.meta_mirror === 'custom' && (
+                  <Field label="自定义镜像前缀">
+                    <Inp value={f.meta_mirror_url} onValueChange={(v: string) => set('meta_mirror_url', v)} placeholder="https://ghproxy.example.com/" clearable={false} />
+                  </Field>
+                )}
+            </div>
+            <p className="mt-2 text-xs leading-5 opacity-75">Git 同步固定使用官方仓库 {about?.project?.meta_repo || '元数据仓库'} 及其年度元数据、媒体仓库；只拉取新版本变更写入只读下层，不会覆盖用户层修改。</p>
           </div>
-          {f.meta_mode === 'local' && (
-            <p className="mt-2 text-xs leading-5 opacity-75">使用内置元数据，并由本机在线检查新集元数据写入本地自更新层（位于官方层之上、用户追番层之下）。</p>
-          )}
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
             <span>当前版本：{metaSt?.version || metaSt?.active_commit || '内置基座'}</span>
             {metaSt?.source ? <span>· 来源：{metaSt.source}</span> : null}
-            <span>· 手动触发同步会立即从配置的 Git 仓库增量拉取</span>
+            <span>· 手动触发同步会立即从官方 Git 仓库增量拉取</span>
             {metaSt?.last_check ? <span>· 最近检查：{new Date(metaSt.last_check * 1000).toLocaleString()}</span> : null}
             {metaSt?.is_running ? <span>· 正在检查更新…</span> : null}
             {metaSt?.last_error ? <span className="text-red-500">· 上次失败：{metaSt.last_error}</span> : null}

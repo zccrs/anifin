@@ -52,15 +52,17 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-  B["内建元数据层<br/>只读"] --> M["/data/meta-view<br/>OverlayFS 视图"]
-  W["/data/.anifin-overlay/upper<br/>用户修改与删除记录"] --> M
-  M -->|文件软链接| U["/data/user-library<br/>追番库视图"]
-  V["/data/user-library-upper<br/>追番修改与 STRM"] --> U
+  G["只读下层<br/>官方 Git + 镜像基座"] --> M["/data/meta-view<br/>合并 FUSE 视图"]
+  W["/data/.anifin-overlay/upper<br/>用户修改、追番与下载 STRM"] --> M
+  G --> U["/data/user-library<br/>追番路径映射 FUSE"]
+  W --> U
 ```
 
-内建元数据直接来自元数据镜像中的 `/app/builtin_meta`，作为 OverlayFS 只读下层。Anifin 与内置 Jellyfin 共用挂载视图，修改写入持久化上层，删除保留删除标记。追番库的文件软链接指向元数据合并视图，底层更新即时可见。追番修改与 STRM 存放在独立用户目录，存在同名修改时优先链接用户文件。工作目录和上层位于同一文件系统，重启后继续生效。
+官方 Git 增量数据与元数据镜像中的 `/app/builtin_meta` 组成只读下层；`/data/.anifin-overlay/upper` 是唯一可写层，点播、追番、翻译及 STRM 写入都落在这里。`meta-view` FUSE 合并两层，并继续处理 `.anifin-stat` 图片的虚拟属性与按需下载。`user-library` 是同一两层的路径映射 FUSE，只展示追番作品；它不复制文件、不创建软链接，也不再为每部作品挂载 OverlayFS。旧 `/data/meta-local` 与 `/data/user-library-upper` 会在首次启动时把未冲突文件导入 upper，原目录保留。
 
-LPK 使用懒猫支持的 `sysbox-runc` 运行时自动挂载 OverlayFS。安装时无需手动配置挂载。旧版 `/data/meta` 和 `/data/builtin_meta` 不自动迁移或删除。请勿手动修改上层、工作目录或正在使用的内建层。
+LPK 使用懒猫的 `sysbox-runc`、`fuse.mount` 权限和 `/dev/fuse` 设备运行 FUSE 视图。官方元数据只通过 Git 仓库同步更新；设置中不再提供本地自动刷新方式。旧配置中的 `meta_auto` 和 `meta_sync.mode=local` 会被忽略，旧本地数据仅作一次性兼容导入。
+
+`fuse-overlayfs` 调研结论：上游支持多 lower、upper/work 及 whiteout，适合通用文件树合并（见 [项目 README](https://github.com/containers/fuse-overlayfs) 和 [选项手册](https://github.com/containers/fuse-overlayfs/blob/main/fuse-overlayfs.1)）；它不实现 `.anifin-stat` 的虚拟图片 `stat/readdir`、manifest URL 解析或按需图片下载。理论上可把图片映射 FUSE 当 lower，再叠一层 fuse-overlayfs，但会引入第二个 FUSE 合并进程；上游还要求 libfuse 3.2.1 或更高版本，而当前镜像为 fusepy 使用 FUSE 2 依赖。目前没有必要替换自写 FUSE；保留单一实现能同时处理两层合并、图片映射和追番路径投影。LPK 已提供 `fuse.mount` 和 `/dev/fuse` 配置，但开发容器没有 `/dev/fuse`，本次无法验证 fuse-overlayfs 在目标 sysbox 内的运行情况。
 
 元数据不复制到共享卷。为让 Jellyfin 和 Anifin 在同一挂载命名空间运行，首次启动会将 Jellyfin 程序及其运行库准备到共享卷，约需数百 MB 空间。代码镜像内嵌于 LPK，元数据和 Jellyfin 镜像从镜像仓库获取。首次准备期间网页可打开，写操作会在视图就绪后启用。
 
@@ -135,22 +137,24 @@ lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 
 `anifin` 只放应用代码、应用镜像和 LPK 打包，不再包含元数据打包脚本。
 
-元数据由 [anifin-meta](https://github.com/zccrs/anifin-meta) 管理，已按年度拆分：
+元数据由 `anifin-meta` 管理，已按年度拆分（默认仓库名保持不变，owner 由环境变量或 manifest `owner` 决定）：
 
-- `zccrs/anifin-meta`：总入口，包含 `manifest.json`、年份 submodule、打包脚本和元数据镜像 Dockerfile
-- `zccrs/anifin-meta-YYYY`：该年份文本元数据 + 图片对应的 `.anifin-stat`
-- `zccrs/anifin-media-YYYY`：该年份图片文件
-- `zccrs/anifin-meta-common` / `zccrs/anifin-media-common`：跨年份公共图片与 `.anifin-stat`
+- `<owner>/anifin-meta`：总入口，包含 `manifest.json`、年份 submodule、打包脚本和元数据镜像 Dockerfile
+- `<owner>/anifin-meta-YYYY`：该年份文本元数据 + 图片对应的 `.anifin-stat`
+- `<owner>/anifin-media-YYYY`：该年份图片文件
+- `<owner>/anifin-meta-common` / `<owner>/anifin-media-common`：跨年份公共图片与 `.anifin-stat`
 
-`.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过当前仓库和 manifest 动态拼 raw URL，FUSE 按需映射成虚拟图片文件。元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
+运行时环境变量：`ANIFIN_GITHUB_OWNER`（GitHub owner，Actions 自动注入 `${{ github.repository_owner }}`）、`ANIFIN_GITHUB_REPO`（代码仓库 slug，默认 `<owner>/anifin`）、`ANIFIN_META_REPO`（元数据仓库 slug 或仓库名，默认 `<owner>/anifin-meta`）；也可在 `manifest.json` 顶层写 `owner`。三者都未配置时使用中性的 `anifin` 兜底，构建 LPK 的镜像默认值在无 owner 环境时退回原兼容默认镜像。
 
-本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入 `anifin-meta` 构建好的元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖。默认 `lpk-code` 目标只包含应用代码。当前应用尚未接入 FUSE 按需图片，默认仍指向兼容旧布局的 `ghcr.io/zccrs/anifin:meta-20261225`；新的 `ghcr.io/zccrs/anifin-meta:latest` 已由元数据仓库 workflow 构建，待应用侧切换。
+`.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过当前仓库和 manifest 动态拼 raw URL，FUSE 按需映射成虚拟图片文件。官方 Git 增量同步按 `manifest.json` 只拉取 `meta_commit` 变化的年度仓库（`anifin-meta-YYYY`/`anifin-meta-common`），跳过图片二进制，只同步文本与 `.anifin-stat`；同步后的年度 `meta_commit`/`media_commit` 写入 `official_root/state.json`，FUSE 始终按本地实际同步的 `meta_commit` 查找配套 `media_commit`。旧 `legacy-full` 分支仍走整树同步。元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
+
+本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入 `anifin-meta` 构建好的元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖。默认 `lpk-code` 目标只包含应用代码。应用侧已读取 `manifest.json` 与年度仓库信息，并按 `.anifin-stat` 通过 FUSE 下层把图片按需映射为真实文件名、下载缓存；没有 `/dev/fuse` 或 FUSE 不可用时回退原始文本层（缺图但不报错）。端到端验收前默认仍指向兼容旧布局的 `ghcr.io/zccrs/anifin:meta-20261225`；新的 `ghcr.io/zccrs/anifin-meta:latest` 已由元数据仓库 workflow 构建，待验收后切换。
 
 ```bash
 # 元数据镜像（在 anifin-meta 仓库执行）
 git submodule update --init --recursive
 python3 tools/prepare_meta_layers.py --src . --out build_meta
-docker build -t ghcr.io/zccrs/anifin-meta:latest .
+docker build -t ghcr.io/<owner>/anifin-meta:latest .
 
 # 完整应用镜像（本仓库）
 docker build --platform linux/amd64 -t lzcapp-chaseanime:latest .
@@ -176,7 +180,8 @@ docker compose up -d --build
 - `ANIFIN_PUBLIC_BASE` 不能用 `localhost`/`127.0.0.1`：jellyfin 容器和手机/电视播放器都要能访问它。
 - 默认使用同 compose 的 jellyfin（共享 `./data` 挂载到 `/media/anif`，Anifin 自动初始化并接管）；已有外部 jellyfin 时可删掉 `jellyfin` 服务，把 `ANIFIN_JELLYFIN_HINT` 指向外部地址，并把 `./data` 挂载到外部 jellyfin 的 `/media/anif`。
 - 不使用 Jellyfin 也可以只用 `anifin` 服务（移除 `CHASEANIME_JELLYFIN_HINT` 和 `depends_on`），前端、搜索、下载和视频流代理仍可用。
-- 独立模式不使用 OverlayFS，元数据直接存于 `./data/builtin_meta`；元数据自动更新走本地模式（`ANIFIN_META_SYNC_MODE=git` 可切回 Git 增量，但需自行维护覆盖层）。
+- 独立 Compose 模式沿用 `/data/builtin_meta` 兼容布局；本地自动元数据刷新已停用。Git 增量同步仍可用，但独立模式的元数据视图部署方式与 LPK 两层 FUSE 挂载不同。
+- 仓库 owner 通过 `ANIFIN_GITHUB_OWNER` 配置（可配 `ANIFIN_GITHUB_REPO`、`ANIFIN_META_REPO`、`ANIFIN_META_IMAGE`）；compose 未设置时保留原兼容镜像默认值。
 - 内置元数据里的 `.strm` 都是**占位地址**，播放时由代理层按 `/v/...` 路径识别，并用**访问方请求的 Host** 动态签发当前地址（支持多域名），不在启动时扫描或迁移元数据。客户端播放请走 Anifin 的 `/jellyfin` 入口，不要直接连 Jellyfin 的 8096 端口。
 - 「高级选项」里可配置 **用户元数据 Host**（`user_meta_host`，默认留空自动以懒猫内网环境为主，独立部署回退到 `public_base`）；保存修改后会自动重写用户元数据里已下载视频的 `.strm`（占位地址不处理），不写死任何个人或平台域名。
 
@@ -193,13 +198,13 @@ docker compose up -d --build
 
 - 应用代码/脚本/前端：**MIT**（`LICENSES/MIT.txt`）
 - `app/data/` 下的小型元数据/翻译种子：**CC-BY-NC-SA-4.0 AND LicenseRef-ThirdParty-Content-AllRightsReserved**
-- `builtin_meta/` 是独立仓库 `zccrs/anifin-meta` 的 submodule，其许可见该仓库的 `REUSE.toml` / `NOTICE.md`
+- `builtin_meta/` 是独立仓库 `anifin-meta` 的 submodule，其许可见该仓库的 `REUSE.toml` / `NOTICE.md`
 
 可用 `uv tool run reuse lint` 校验。
 
 ## GitHub 社区贡献
 
-连接 GitHub 后，可在作品详情报告元数据错误、编辑并提交 PR，也可在设置中新增作品。小龙猫可在用户授权后准备和提交贡献。详见 [GitHub 社区贡献说明](docs/github-community.md)。
+连接 GitHub 后，可在作品详情报告元数据错误、编辑并提交 PR。小龙猫可在用户授权后准备和提交贡献。详见 [GitHub 社区贡献说明](docs/github-community.md)。
 
 ## 正版观看平台与弹幕
 

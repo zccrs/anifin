@@ -1,0 +1,746 @@
+import ctypes
+import errno
+import gzip
+import hashlib
+import json
+import os
+import stat
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import quote
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+import meta_fuse
+import config
+
+IMAGE = b"RIFF\x10\x00\x00\x00WEBPVP8 " + bytes(range(32))
+THUMB = b"RIFFxxxxWEBPthumb"
+CAST = b"RIFFxxxxWEBPcast"
+REL = "动漫/2024年-冬季番/作品 (2024)/poster.webp"
+THUMB_REL = "动漫/2024年-冬季番/作品 (2024)/Season 01/作品 - S01E01-thumb.webp"
+CAST_REL = "cast/actor.webp"
+
+MANIFEST = {
+    "schema": 1,
+    "stat_suffix": ".anifin-stat",
+    "meta_layout": "meta/<year>",
+    "media_path_root": "",
+    "years": {
+        "2024": {
+            "meta_repo": "anifin-meta-2024",
+            "meta_commit": "m2024",
+            "media_repo": "anifin-media-2024",
+            "media_commit": "media2024",
+        },
+    },
+    "common": {
+        "meta_repo": "anifin-meta-common",
+        "meta_commit": "mcommon",
+        "media_repo": "anifin-media-common",
+        "media_commit": "mediacommon",
+    },
+}
+
+
+def write_sidecar(root, rel, data, path=None, mtime=1700000000):
+    doc = {
+        "app": "anifin", "kind": "stat", "schema": 1,
+        "path": path or rel,
+        "size": len(data),
+        "mtime": mtime,
+        "mode": 0o644,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "content_type": "image/webp",
+    }
+    p = Path(root) / (rel + ".anifin-stat")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+class _FakeFn:
+    def __init__(self, result=0):
+        self.argtypes = None
+        self.restype = None
+        self.result = result
+        self.calls = []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        return self.result
+
+
+class _FakeLibfuse:
+    def __init__(self, context=True, channel=0x3333):
+        self.fuse_get_context = _FakeFn(
+            types.SimpleNamespace(contents=types.SimpleNamespace(fuse=0x1111))
+            if context else None)
+        self.fuse_get_session = _FakeFn(0x2222)
+        self.fuse_session_next_chan = _FakeFn(channel)
+        self.fuse_lowlevel_notify_inval_inode = _FakeFn(0)
+        self.fuse_lowlevel_notify_inval_entry = _FakeFn(0)
+        self.fuse_lowlevel_notify_delete = _FakeFn(0)
+
+
+def _fake_fuse_module(lib=None):
+    mod = types.ModuleType("fuse")
+    if lib is not None:
+        mod._libfuse = lib
+    return mod
+
+
+class RecordingNotifier:
+    def __init__(self):
+        self.events = []
+        self.captured = 0
+        self.closed = False
+
+    def capture(self):
+        self.captured += 1
+        return True
+
+    def inval_inode(self, ino, off=0, length=0):
+        self.events.append(("inode", ino))
+
+    def inval_entry(self, parent, name):
+        self.events.append(("entry", parent, name))
+
+    def inval_delete(self, parent, child, name):
+        self.events.append(("delete", parent, child, name))
+
+    def close(self):
+        self.closed = True
+
+
+class MetaFuseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "meta"
+        self.root.mkdir()
+        (self.root / "manifest.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
+        self.cache = self.base / "cache"
+        self.fetched = []
+
+        work = self.root / "动漫/2024年-冬季番/作品 (2024)"
+        work.mkdir(parents=True)
+        (work / "tvshow.nfo").write_text("<tvshow><title>作品</title></tvshow>", encoding="utf-8")
+        (work / "Season 01").mkdir()
+        write_sidecar(self.root, REL, IMAGE)
+        write_sidecar(self.root, THUMB_REL, THUMB)
+        write_sidecar(self.root, CAST_REL, CAST)
+
+        def fetch(url, dest):
+            self.fetched.append(url)
+            if "missing.webp" in url or "broken.webp" in url:
+                raise OSError("network down")
+            if "actor.webp" in url:
+                payload = CAST
+            elif "thumb.webp" in url:
+                payload = THUMB
+            else:
+                payload = IMAGE
+            Path(dest).write_bytes(payload)
+
+        self.fetch = fetch
+        self.fs = self.make_fs()
+
+    def make_fs(self, fetch=None):
+        return meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=fetch or self.fetch)
+
+    def test_image_cache_expiry_never_expiry_and_touch(self):
+        cache = self.cache / "old" / "cached"
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b"old")
+        old = time.time() - 100 * 86400
+        os.utime(cache, (old, old))
+        cfg = self.base / "cfg.json"
+        cfg.write_text(json.dumps({"image_cache_ttl_days": 90}), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(self.root, cache_dir=str(self.cache),
+                                       config_path=str(cfg), fetch=self.fetch)
+        fs._maybe_clean_image_cache(force=True)
+        self.assertFalse(cache.exists())
+
+        cache.write_bytes(b"keep")
+        os.utime(cache, (old, old))
+        cfg.write_text(json.dumps({"image_cache_ttl_days": 0}), encoding="utf-8")
+        fs._maybe_clean_image_cache(force=True)
+        self.assertTrue(cache.exists())
+
+    def test_default_image_cache_ttl_and_recent_touch_are_preserved(self):
+        self.assertEqual(config.DEFAULTS["image_cache_ttl_days"], 90)
+        doc = json.loads((self.root / (REL + ".anifin-stat")).read_text(encoding="utf-8"))
+        cache = Path(self.fs.ensure_cached(REL, doc))
+        old = time.time() - 100 * 86400
+        os.utime(cache, (old, old))
+        self.fs._cache_last_sweep = time.time()
+        self.fs.ensure_cached(REL, doc)
+        self.assertGreater(cache.stat().st_mtime, old)
+        fs = meta_fuse.ImageFilesystem(self.root, cache_dir=str(self.cache),
+                                       config_path=str(self.base / "missing-config"), fetch=self.fetch)
+        fs._maybe_clean_image_cache(force=True)
+        self.assertTrue(cache.exists())
+
+    def test_root_and_directory_getattr_are_directories(self):
+        st = self.fs.getattr("/")
+        self.assertTrue(stat.S_ISDIR(st["st_mode"]))
+        root_st = os.stat(self.root)
+        self.assertEqual(st["st_mode"] & 0o7777, root_st.st_mode & 0o7777)
+        self.assertEqual(st["st_nlink"], root_st.st_nlink)
+        names = self.fs.readdir("/")
+        self.assertIn("动漫", names)
+        self.assertIn("manifest.json", names)
+        work_st = self.fs.getattr("/动漫/2024年-冬季番/作品 (2024)")
+        self.assertTrue(stat.S_ISDIR(work_st["st_mode"]))
+        self.assertEqual(self.fetched, [])
+
+    def test_catalog_path_year_and_state_pair_use_work_year(self):
+        work_rel = "动漫/2024年-秋季番/乱马1／2 (2026)"
+        rel = work_rel + "/Season 03/poster.webp"
+        write_sidecar(self.root, rel, IMAGE)
+        (self.root / "catalog.json.gz").write_bytes(gzip.compress(json.dumps({
+            "count": 1,
+            "works": [{"path": work_rel, "year": "2026"}],
+        }, ensure_ascii=False).encode("utf-8"), mtime=0))
+        manifest = json.loads(json.dumps(MANIFEST))
+        manifest["years"]["2026"] = {
+            "meta_repo": "anifin-meta-2026",
+            "meta_commit": "mnew2026",
+            "media_repo": "anifin-media-2026",
+            "media_commit": "manifest2026",
+        }
+        (self.root / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2024": {"meta_commit": "m2024", "media_repo": "anifin-media-2024",
+                         "media_commit": "media2024"},
+                "2026": {"meta_commit": "mold2026", "media_repo": "anifin-media-2026",
+                         "media_commit": "synced2026"},
+            },
+        }), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fetch, state_path=str(state_path))
+        fh = fs.open("/" + rel, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + rel, len(IMAGE), 0, fh), IMAGE)
+        fs.release("/" + rel, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2026/synced2026/"
+             + quote(rel, safe="/")])
+
+    def test_fuse_scans_meta_year_catalog(self):
+        work_rel = "动漫/2024年-秋季番/乱马1／2 (2026)"
+        rel = work_rel + "/Season 03/poster.webp"
+        write_sidecar(self.root, rel, IMAGE)
+        manifest = json.loads(json.dumps(MANIFEST))
+        manifest["years"]["2026"] = {
+            "meta_repo": "anifin-meta-2026",
+            "meta_commit": "m2026",
+            "media_repo": "anifin-media-2026",
+            "media_commit": "media2026",
+        }
+        (self.root / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+        (self.root / "meta/2026").mkdir(parents=True)
+        (self.root / "meta/2026/catalog.json.gz").write_bytes(gzip.compress(json.dumps({
+            "count": 1,
+            "works": [{"path": work_rel, "year": "2026"}],
+        }, ensure_ascii=False).encode("utf-8"), mtime=0))
+        fh = self.fs.open("/" + rel, os.O_RDONLY)
+        self.assertEqual(self.fs.read("/" + rel, len(IMAGE), 0, fh), IMAGE)
+        self.fs.release("/" + rel, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2026/media2026/"
+             + quote(rel, safe="/")])
+
+    def test_getattr_and_readdir_do_not_download(self):
+        st = self.fs.getattr("/" + REL)
+        self.assertTrue(stat.S_ISREG(st["st_mode"]))
+        self.assertEqual(st["st_size"], len(IMAGE))
+        self.assertEqual(int(st["st_mtime"]), 1700000000)
+        self.assertEqual(st["st_mode"] & 0o777, 0o644)
+        self.assertEqual(self.fetched, [])
+
+    def test_merged_layers_upper_priority_whiteout_and_copy_up(self):
+        local, official, upper = (self.base / n for n in ("local", "official", "upper"))
+        for root in (local, official, upper): root.mkdir()
+        (self.root / "priority.txt").write_text("base")
+        (official / "priority.txt").write_text("official")
+        (local / "priority.txt").write_text("local")
+        (upper / "priority.txt").write_text("upper")
+        (self.root / "hidden.txt").write_text("base")
+        fs = meta_fuse.ImageFilesystem(self.root, lower_roots=[local, official, self.root],
+                                       upper=upper, cache_dir=self.cache, fetch=lambda *_: None)
+        self.assertEqual(fs.open("/priority.txt", os.O_RDONLY) > 0, True)
+        self.assertIn("priority.txt", fs.readdir("/"))
+        fs.unlink("/hidden.txt")
+        self.assertNotIn("hidden.txt", fs.readdir("/"))
+        fs.unlink("/" + REL)
+        self.assertNotIn("poster.webp", fs.readdir("/" + REL.rsplit("/", 1)[0]))
+        fh = fs.create("/new.txt", 0o644)
+        fs.write("/new.txt", b"upper write", 0, fh)
+        fs.release("/new.txt", fh)
+        self.assertEqual((upper / "new.txt").read_bytes(), b"upper write")
+
+        work_rel = "动漫/2024年-冬季番/作品 (2024)"
+        names = self.fs.readdir("/" + work_rel)
+        self.assertIn(".", names)
+        self.assertIn("..", names)
+        self.assertIn("poster.webp", names)
+        self.assertIn("tvshow.nfo", names)
+        self.assertIn("Season 01", names)
+        self.assertFalse(any(n.endswith(".anifin-stat") for n in names))
+        season_names = self.fs.readdir("/" + work_rel + "/Season 01")
+        self.assertIn("作品 - S01E01-thumb.webp", season_names)
+        self.assertFalse(any(n.endswith(".anifin-stat") for n in season_names))
+
+        with self.assertRaises(OSError) as ctx:
+            self.fs.getattr("/" + REL + ".anifin-stat")
+        self.assertEqual(ctx.exception.errno, errno.ENOENT)
+        self.assertEqual(self.fetched, [])
+
+    def test_metadata_ops_copy_up_lower_files(self):
+        upper = self.base / "meta-upper"
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"),
+            owner="zccrs", cache_dir=str(self.cache), fetch=self.fetch, upper=upper)
+        work_rel = "动漫/2024年-冬季番/作品 (2024)"
+        target = "/" + work_rel + "/tvshow.nfo"
+        lower_path = self.root / work_rel / "tvshow.nfo"
+        lower_mode = lower_path.stat().st_mode & 0o7777
+        fs.chmod(target, 0o600)
+        upper_path = upper / work_rel / "tvshow.nfo"
+        self.assertEqual(upper_path.stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(lower_path.stat().st_mode & 0o7777, lower_mode)
+        self.assertEqual(fs.getattr(target)["st_mode"] & 0o7777, 0o600)
+        fs.utimens(target, (1234567890, 1234567890))
+        self.assertEqual(int(upper_path.stat().st_mtime), 1234567890)
+        fs.chown(target, os.getuid(), os.getgid())
+
+        name = "/" + work_rel + "/danmu.xml"
+        fh = fs.create(name, 0o644)
+        fs.write(name, b"<i><d>hi</d></i>", 0, fh)
+        fs.release(name, fh)
+        fs.chmod(name, 0o600)
+        self.assertEqual((upper / work_rel / "danmu.xml").read_bytes(), b"<i><d>hi</d></i>")
+        self.assertEqual((upper / work_rel / "danmu.xml").stat().st_mode & 0o7777, 0o600)
+
+    def test_open_read_downloads_and_caches(self):
+        fh = self.fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/media2024/" + quote(REL, safe="/")])
+        # Second open hits the cache (no additional download).
+        fh2 = self.fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(self.fs.read("/" + REL, len(IMAGE), 0, fh2), IMAGE)
+        self.fs.release("/" + REL, fh2)
+        self.assertEqual(len(self.fetched), 1)
+
+        cache_file = self.cache / hashlib.sha256(IMAGE).hexdigest()[:2] / hashlib.sha256(IMAGE).hexdigest()
+        self.assertTrue(cache_file.is_file())
+        self.assertEqual(cache_file.read_bytes(), IMAGE)
+
+        fs2 = self.make_fs(fetch=lambda *_: self.fail("cache should be reused"))
+        fh3 = fs2.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs2.read("/" + REL, len(IMAGE), 0, fh3), IMAGE)
+        fs2.release("/" + REL, fh3)
+        first = self.fs.read("/" + REL, 7, 0, fh)
+        rest = self.fs.read("/" + REL, len(IMAGE), 7, fh)
+        self.assertEqual(first + rest, IMAGE)
+        self.assertEqual(self.fs.read("/" + REL, 10, len(IMAGE), fh), b"")
+        self.fs.release("/" + REL, fh)
+
+    def test_visible_manifest_projects_followed_paths_and_writes_shared_upper(self):
+        visible = self.base / "followed.json"
+        visible.write_text(json.dumps([REL.split("/poster.webp")[0], "动漫/2024年-冬季番/另一部"]))
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=self.base / "upper",
+            visible_manifest=visible, cache_dir=self.cache, fetch=self.fetch)
+        names = fs.readdir("/动漫/2024年-冬季番")
+        self.assertIn("作品 (2024)", names)
+        self.assertIn("另一部", names)
+        with self.assertRaises(OSError):
+            fs.getattr("/动漫/2024年-冬季番/未追番")
+        fh = fs.create("/" + REL.split("/poster.webp")[0] + "/user.txt", 0o644)
+        fs.write("/" + REL.split("/poster.webp")[0] + "/user.txt", b"upper", 0, fh)
+        self.assertEqual((self.base / "upper" / REL.split("/poster.webp")[0] / "user.txt").read_bytes(), b"upper")
+        with self.assertRaises(OSError):
+            fs.create("/动漫/2024年-冬季番/未追番/user.txt", 0o644)
+
+    def test_default_owner_uses_environment(self):
+        with patch.dict(os.environ, {
+            "ANIFIN_GITHUB_OWNER": "acme",
+            "ANIFIN_GITHUB_REPO": "acme/anifin",
+            "ANIFIN_META_REPO": "acme/anifin-meta",
+        }):
+            fs = meta_fuse.ImageFilesystem(
+                self.root, manifest_path=str(self.root / "manifest.json"),
+                cache_dir=str(self.cache), fetch=self.fetch)
+            fh = fs.open("/" + REL, os.O_RDONLY)
+            self.assertEqual(fs.read("/" + REL, len(IMAGE), 0, fh), IMAGE)
+            fs.release("/" + REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/acme/anifin-media-2024/media2024/"
+             + quote(REL, safe="/")])
+
+    def test_common_cast_uses_common_media_repo(self):
+        fh = self.fs.open("/" + CAST_REL, os.O_RDONLY)
+        self.assertEqual(self.fs.read("/" + CAST_REL, len(CAST), 0, fh), CAST)
+        self.fs.release("/" + CAST_REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-common/mediacommon/" + quote(CAST_REL, safe="/")])
+
+    def test_real_files_pass_through_and_writes_are_readonly(self):
+        path = "/动漫/2024年-冬季番/作品 (2024)/tvshow.nfo"
+        fh = self.fs.open(path, os.O_RDONLY)
+        self.assertIn("作品", self.fs.read(path, 100, 0, fh).decode())
+        self.fs.release(path, fh)
+        self.assertEqual(self.fetched, [])
+        with self.assertRaises(OSError) as ctx:
+            self.fs.open("/" + REL, os.O_RDWR)
+        self.assertEqual(ctx.exception.errno, errno.EROFS)
+
+    def test_download_failure_is_reported_without_breaking_getattr(self):
+        rel = "动漫/2024年-冬季番/作品 (2024)/broken.webp"
+        write_sidecar(self.root, rel, b"broken")
+        st = self.fs.getattr("/" + rel)
+        self.assertEqual(st["st_size"], 6)
+        with self.assertRaises(OSError) as ctx:
+            self.fs.open("/" + rel, os.O_RDONLY)
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+        self.assertGreaterEqual(len(self.fetched), 1)
+        self.assertTrue(all("broken.webp" in url for url in self.fetched))
+        self.assertFalse(any(p.name.startswith("broken") for p in self.cache.rglob("*")))
+
+    def test_corrupt_cache_is_redownloaded(self):
+        fh = self.fs.open("/" + REL, os.O_RDONLY)
+        self.fs.release("/" + REL, fh)
+        digest = hashlib.sha256(IMAGE).hexdigest()
+        cache_file = self.cache / digest[:2] / digest
+        cache_file.write_bytes(b"x" * len(IMAGE))  # same size, wrong content
+        fs2 = self.make_fs()
+        fh2 = fs2.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs2.read("/" + REL, len(IMAGE), 0, fh2), IMAGE)
+        fs2.release("/" + REL, fh2)
+        self.assertEqual(len(self.fetched), 2)
+
+    def test_invalid_or_mismatched_sidecar_is_hidden(self):
+        rel = "动漫/2024年-冬季番/作品 (2024)/bad.webp"
+        write_sidecar(self.root, rel, b"bad", path="动漫/2024年-冬季番/other/bad.webp")
+        with self.assertRaises(OSError) as ctx:
+            self.fs.getattr("/" + rel)
+        self.assertEqual(ctx.exception.errno, errno.ENOENT)
+        names = self.fs.readdir("/动漫/2024年-冬季番/作品 (2024)")
+        self.assertNotIn("bad.webp", names)
+        self.assertNotIn("bad.webp.anifin-stat", names)
+
+    def test_fuse_uses_synced_year_meta_pair_not_newer_manifest(self):
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "active_commit": "root-old",
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "mold",
+                         "media_repo": "anifin-media-2024", "media_commit": "oldmedia",
+                         "root_commit": "root-old"},
+            },
+        }), encoding="utf-8")
+        # 当前 manifest 已经是新 release（mnew/newmedia），本地文本仍停在 mold/oldmedia。
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fetch, state_path=str(state_path))
+        fh = fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + REL, len(IMAGE), 0, fh), IMAGE)
+        fs.release("/" + REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/oldmedia/" + quote(REL, safe="/")])
+        self.assertNotIn("media2024", self.fetched[0])
+
+    def test_fuse_finds_media_pair_from_manifest_history_by_meta_commit(self):
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "mold",
+                         "media_repo": "anifin-media-2024", "media_commit": "",
+                         "root_commit": "root-old"},
+            },
+            "manifest_history": [
+                {"root_commit": "root-old", "manifest": {
+                    "years": {
+                        "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "mold",
+                                 "media_repo": "anifin-media-2024", "media_commit": "histmedia"},
+                    }}},
+            ],
+        }), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fetch, state_path=str(state_path))
+        fh = fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + REL, len(IMAGE), 0, fh), IMAGE)
+        fs.release("/" + REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/histmedia/" + quote(REL, safe="/")])
+
+    def test_fuse_uses_manifest_media_commit_when_meta_commit_matches(self):
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "m2024",
+                         "media_repo": "anifin-media-2024", "media_commit": "stale-media"},
+            },
+        }), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fetch, state_path=str(state_path))
+        fh = fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + REL, len(IMAGE), 0, fh), IMAGE)
+        fs.release("/" + REL, fh)
+        self.assertEqual(
+            self.fetched,
+            ["https://raw.githubusercontent.com/zccrs/anifin-media-2024/media2024/" + quote(REL, safe="/")])
+
+    def test_fuse_rejects_unpaired_meta_commit_without_media(self):
+        state_path = self.base / "state.json"
+        state_path.write_text(json.dumps({
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": "unknown",
+                         "media_repo": "anifin-media-2024", "media_commit": ""},
+            },
+            "manifest_history": [],
+        }), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"), owner="zccrs",
+            cache_dir=str(self.cache), fetch=self.fail_fetch, state_path=str(state_path))
+        with self.assertRaises(OSError) as ctx:
+            fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+
+    def test_missing_manifest_means_no_download(self):
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.base / "missing" / "manifest.json"),
+            owner="zccrs", cache_dir=str(self.cache), fetch=self.fail_fetch)
+        st = fs.getattr("/" + REL)
+        self.assertEqual(st["st_size"], len(IMAGE))
+        with self.assertRaises(OSError) as ctx:
+            fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(ctx.exception.errno, errno.EIO)
+
+    def test_fuse_notifier_captures_libfuse_and_calls_notify(self):
+        lib = _FakeLibfuse()
+        logs = []
+        with patch.dict(sys.modules, {"fuse": _fake_fuse_module(lib)}):
+            notifier = meta_fuse.FuseNotifier(log=logs.append, delay=0)
+            self.assertTrue(notifier.capture())
+            self.assertEqual(notifier.session, 0x2222)
+            self.assertEqual(notifier.channel, 0x3333)
+            self.assertEqual(lib.fuse_get_session.argtypes, [ctypes.c_void_p])
+            self.assertEqual(lib.fuse_get_session.restype, ctypes.c_void_p)
+            self.assertEqual(lib.fuse_session_next_chan.argtypes,
+                             [ctypes.c_void_p, ctypes.c_void_p])
+            self.assertEqual(lib.fuse_session_next_chan.restype, ctypes.c_void_p)
+            self.assertEqual(
+                lib.fuse_lowlevel_notify_inval_inode.argtypes[0], ctypes.c_void_p)
+            notifier.inval_inode(123, 0, 0)
+            notifier.inval_entry(7, "poster.webp")
+            notifier.inval_delete(7, 8, "poster.webp")
+            self.assertTrue(notifier.flush(1.0))
+            notifier.close()
+        self.assertEqual(logs, [])
+        inode_call = lib.fuse_lowlevel_notify_inval_inode.calls[0]
+        self.assertEqual(inode_call[0].value, 0x3333)
+        self.assertEqual(inode_call[1].value, 123)
+        self.assertEqual(inode_call[2].value, 0)
+        self.assertEqual(inode_call[3].value, 0)
+        entry_call = lib.fuse_lowlevel_notify_inval_entry.calls[0]
+        self.assertEqual(entry_call[1].value, 7)
+        self.assertEqual(entry_call[2].value, b"poster.webp")
+        self.assertEqual(entry_call[3].value, len(b"poster.webp"))
+        delete_call = lib.fuse_lowlevel_notify_delete.calls[0]
+        self.assertEqual(delete_call[1].value, 7)
+        self.assertEqual(delete_call[2].value, 8)
+        self.assertEqual(delete_call[3].value, b"poster.webp")
+
+    def test_fuse_notifier_resolves_paths_against_mountpoint(self):
+        mount = self.base / "mount"
+        mount.mkdir()
+        child = mount / "poster.webp"
+        child.write_bytes(b"x")
+        lib = _FakeLibfuse()
+        with patch.dict(sys.modules, {"fuse": _fake_fuse_module(lib)}):
+            notifier = meta_fuse.FuseNotifier(mountpoint=mount, delay=0)
+            self.assertTrue(notifier.capture())
+            notifier.inval_inode("poster.webp")
+            notifier.inval_entry("", "poster.webp")
+            notifier.inval_delete("", "poster.webp", "poster.webp")
+            self.assertTrue(notifier.flush(1.0))
+            notifier.close()
+        self.assertEqual(
+            lib.fuse_lowlevel_notify_inval_inode.calls[0][1].value,
+            os.lstat(child).st_ino)
+        self.assertEqual(
+            lib.fuse_lowlevel_notify_inval_entry.calls[0][1].value,
+            os.lstat(mount).st_ino)
+        self.assertEqual(
+            lib.fuse_lowlevel_notify_delete.calls[0][2].value,
+            os.lstat(child).st_ino)
+
+    def test_fuse_notifier_degrades_silently_without_symbols_or_fuse(self):
+        lib = _FakeLibfuse()
+        del lib.fuse_lowlevel_notify_delete
+        logs = []
+        with patch.dict(sys.modules, {"fuse": _fake_fuse_module(lib)}):
+            notifier = meta_fuse.FuseNotifier(log=logs.append, delay=0)
+            self.assertFalse(notifier.capture())
+            self.assertFalse(notifier.inval_inode(1))
+            self.assertFalse(notifier.inval_entry(1, "a"))
+            self.assertFalse(notifier.inval_delete(1, 2, "a"))
+        self.assertEqual(logs, [])
+
+    def test_fuse_notifier_degrades_when_context_or_channel_missing(self):
+        for lib, expected in ((_FakeLibfuse(context=False), "context"),
+                              (_FakeLibfuse(channel=0), "channel")):
+            logs = []
+            with patch.dict(sys.modules, {"fuse": _fake_fuse_module(lib)}):
+                notifier = meta_fuse.FuseNotifier(log=logs.append, delay=0)
+                self.assertFalse(notifier.capture())
+                self.assertFalse(notifier.inval_inode(1))
+                self.assertFalse(notifier.inval_entry(1, "a"))
+                self.assertFalse(notifier.inval_delete(1, 2, "a"))
+            self.assertEqual(logs, [])
+        logs = []
+        with patch.dict(sys.modules, {"fuse": None}):
+            notifier = meta_fuse.FuseNotifier(log=logs.append, delay=0)
+            self.assertFalse(notifier.capture())
+            self.assertFalse(notifier.inval_inode(1))
+            self.assertFalse(notifier.inval_delete(1, 2, "a"))
+        self.assertEqual(logs, [])
+
+    def test_missing_fuse_handle_does_not_break_upper_write_or_log(self):
+        logs = []
+        upper = self.base / "quiet-upper"
+        fs = meta_fuse.ImageFilesystem(
+            self.root, upper=upper, cache_dir=str(self.cache), fetch=self.fetch,
+            log=logs.append, mountpoint=str(self.base / "not-mounted"))
+        fh = fs.create("/quiet.txt", 0o644)
+        self.assertEqual(fs.write("/quiet.txt", b"still works", 0, fh), 11)
+        self.assertEqual((upper / "quiet.txt").read_bytes(), b"still works")
+        fs.release("/quiet.txt", fh)
+        self.assertEqual(logs, [])
+        fs.close_all()
+
+    def test_notifications_follow_completed_mutation_and_cache_install(self):
+        upper = self.base / "ordered-upper"
+        cache_dir = self.base / "ordered-cache"
+        observations = []
+
+        class InspectNotifier(RecordingNotifier):
+            def inval_inode(inner, rel, off=0, length=0):
+                if rel == "ordered.txt":
+                    observations.append(("write", (upper / rel).read_bytes()))
+                elif str(rel).endswith("poster.webp"):
+                    cached_files = [p for p in cache_dir.rglob("*") if p.is_file()]
+                    observations.append(("cache", bool(cached_files)))
+                super().inval_inode(rel, off, length)
+
+            def inval_entry(inner, parent, name):
+                if name == "ordered.txt":
+                    observations.append(("create", (upper / name).exists()))
+                super().inval_entry(parent, name)
+
+        rec = InspectNotifier()
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"),
+            cache_dir=str(cache_dir), fetch=self.fetch,
+            upper=upper, notifier=rec)
+        fh = fs.create("/ordered.txt", 0o644)
+        fs.write("/ordered.txt", b"done", 0, fh)
+        fh_img = fs.open("/" + REL, os.O_RDONLY)
+        self.assertEqual(observations[:2], [("create", True), ("write", b"done")])
+        self.assertEqual(observations[:3], [
+            ("create", True), ("write", b"done"), ("cache", True)])
+        fs.release("/ordered.txt", fh)
+        fs.release("/" + REL, fh_img)
+        fs.close_all()
+
+    def test_notifier_hooks_for_write_truncate_tree_and_cache(self):
+        upper = self.base / "upper"
+        upper.mkdir()
+        rec = RecordingNotifier()
+        fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"),
+            cache_dir=str(self.cache), fetch=self.fetch, upper=upper,
+            notifier=rec, mountpoint=str(self.base / "mount"))
+        fh = fs.create("/new.txt", 0o644)
+        self.assertIn(("entry", "", "new.txt"), rec.events)
+        fs.write("/new.txt", b"data", 0, fh)
+        self.assertIn(("inode", "new.txt"), rec.events)
+        fs.truncate("/new.txt", 2)
+        self.assertGreaterEqual(rec.events.count(("inode", "new.txt")), 2)
+        fs.unlink("/new.txt")
+        self.assertIn(("delete", "", "new.txt", "new.txt"), rec.events)
+        fs.mkdir("/dir", 0o755)
+        self.assertIn(("entry", "", "dir"), rec.events)
+        fs.rename("/dir", "/dir2")
+        self.assertIn(("delete", "", "dir", "dir"), rec.events)
+        self.assertIn(("entry", "", "dir2"), rec.events)
+        fs.rmdir("/dir2")
+        self.assertIn(("delete", "", "dir2", "dir2"), rec.events)
+        fs.release("/new.txt", fh)
+
+        cache_rec = RecordingNotifier()
+        cache_fs = meta_fuse.ImageFilesystem(
+            self.root, manifest_path=str(self.root / "manifest.json"),
+            owner="zccrs", cache_dir=str(self.base / "cache2"), fetch=self.fetch,
+            notifier=cache_rec, mountpoint=str(self.base / "mount"))
+        fh2 = cache_fs.open("/" + REL, os.O_RDONLY)
+        self.assertIn(("inode", REL), cache_rec.events)
+        cache_fs.release("/" + REL, fh2)
+        cache_fs.close_all()
+        self.assertTrue(cache_rec.closed)
+
+    def test_serve_ops_init_and_destroy_close_notifier(self):
+        lib = _FakeLibfuse()
+        logs = []
+        fake = _fake_fuse_module(lib)
+        fake.Operations = object
+        calls = []
+
+        def run_fuse(ops, mountpoint, **kwargs):
+            calls.append(mountpoint)
+            ops.init("/")
+            ops.destroy("/")
+            return 0
+
+        fake.FUSE = run_fuse
+        mount = self.base / "mount2"
+        with patch.dict(sys.modules, {"fuse": fake}):
+            meta_fuse.serve(str(mount), str(self.root), manifest_path=str(self.root / "manifest.json"),
+                            cache_dir=str(self.cache), log=logs.append)
+        self.assertEqual(calls, [str(mount)])
+        self.assertEqual(len(lib.fuse_get_session.calls), 1)
+        self.assertEqual(lib.fuse_get_session.calls[0][0].value, 0x1111)
+        self.assertIsNone(lib.fuse_session_next_chan.calls[0][1])
+        self.assertEqual(logs, [])
+
+    def fail_fetch(self, *args):
+        self.fail("download must not run: %r" % (args,))
+
+
+if __name__ == "__main__":
+    unittest.main()

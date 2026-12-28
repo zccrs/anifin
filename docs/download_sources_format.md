@@ -68,10 +68,34 @@
 - `size`：发布大小（字节），未知为 0。
 - `score`：按质量规则计算的综合分。
 - `quality`：分辨率/位深/编码/介质/字幕/字幕组标签。
+- `batch`：可选布尔值；`true` 表示这是一条整季/合集候选，与单集候选区分。单集候选不写该字段（或写 `false`）。
+- `episode_range`：仅合集候选使用；`[a, b]` 表示该合集覆盖第 a 到第 b 集，`null` 表示整季。合集候选不写 `episode` 字段，
+  单集候选仍保留 `episode`。`schema` 维持 `1`，旧读取路径会忽略未知字段。
+- `sources` 中单集候选始终排在合集候选之前。点播/按来源下载优先使用单集候选，某个已播出集没有单集候选时才回退到覆盖该集的合集候选；
+  追番选源在遇到覆盖整季且画质达标的合集候选时，优先推荐并一次性下载整季合集，而不是先逐集下载单集。
+  合集按 `episode_range`（`null` 为整季集数）确定范围，同一合集只提交一次，不按集重复下载。
 
-## 合集候选
+一个同时含单集与合集候选的 `.sources.json` 示例：
 
-作品目录根部可选有一个 `download_sources.batches.json`，保存整季/合集来源（不用于单集默认下载）：
+```json
+{
+  "schema": 1,
+  "season": 1,
+  "episode": 1,
+  "sources": [
+    {"source": "mikan_cn", "release_title": "[组] 作品 - 01 [1080p]", "episode": 1, "magnet": "magnet:?xt=urn:btih:..."},
+    {"source": "mikan_cn", "release_title": "[组] 作品 [01-12 合集][1080p]", "batch": true,
+     "episode_range": [1, 12], "magnet": "magnet:?xt=urn:btih:..."},
+    {"source": "dmhy", "release_title": "[组] 作品 全集 [BDRip 1080p]", "batch": true,
+     "episode_range": null, "magnet": "magnet:?xt=urn:btih:..."}
+  ]
+}
+```
+
+## 合集候选（旧版独立文件）
+
+作品目录根部也可选保留旧格式 `download_sources.batches.json`，保存整季/合集来源：
+@@
 
 ```json
 {

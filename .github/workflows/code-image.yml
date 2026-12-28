@@ -28,6 +28,9 @@ jobs:
           context: .
           target: lpk-code
           push: true
+          build-args: |
+            GITHUB_REPOSITORY_OWNER=${{ github.repository_owner }}
+            GITHUB_REPOSITORY=${{ github.repository }}
           tags: |
             ghcr.io/${{ github.repository }}:code
             ghcr.io/${{ github.repository }}:code-${{ github.sha }}

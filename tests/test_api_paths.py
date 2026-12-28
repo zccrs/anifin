@@ -1,5 +1,6 @@
 """HTTP 路由生命周期测试。所有配置均写入临时目录，外部服务使用替身。"""
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -57,6 +58,19 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(r["stats"]["works"], len(A.library.catalog()))
         self.assertGreater(r["stats"]["episodes"], 0)
         self.assertIn("avatars", r["stats"])
+
+    def test_about_project_links_follow_git_owner_env(self):
+        env = {
+            "ANIFIN_GITHUB_OWNER": "acme",
+            "ANIFIN_GITHUB_REPO": "acme/anifin-fork",
+            "ANIFIN_META_REPO": "acme/custom-meta",
+        }
+        with patch.dict(os.environ, env):
+            p = self.call("/api/about")["project"]
+        self.assertEqual(p["repo"], "https://github.com/acme/anifin-fork")
+        self.assertEqual(p["meta_repo"], "https://github.com/acme/custom-meta")
+        self.assertEqual(p["releases"], "https://github.com/acme/anifin-fork/releases")
+        self.assertEqual(p["issues"], "https://github.com/acme/anifin-fork/issues")
 
     def test_configuration_and_validation(self):
         self.assertTrue(self.call("/api/config", {"stream_mode": "direct"})["ok"])
@@ -123,7 +137,10 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(self.call("/api/115/qr", {})["ok"])
             self.assertTrue(self.call("/api/quark/qr", {})["ok"])
             self.assertTrue(self.call("/api/bili/qr", {})["ok"])
-        for path, body in [("/api/season/add", {}), ("/api/meta/refresh_quarter", {}),
+        for path in ("/api/season/add", "/api/season/remove"):
+            with self.subTest(path=path):
+                self.assertEqual(self.call(path, {}), {"http": 404})
+        for path, body in [("/api/meta/refresh_quarter", {}),
                            ("/api/meta/refresh_work", {}), ("/api/mount/add", {"type": "bad"})]:
             with self.subTest(path=path):
                 self.assertFalse(self.call(path, body)["ok"])

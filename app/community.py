@@ -15,8 +15,9 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 import meta_layout as ML
+import meta_stat as MS
+import meta_manifest as MM
 
-REPO = "zccrs/anifin-meta"
 DEFAULT_CLIENT_ID = "Ov23ligiHWoSmFLOEnuh"
 LOCK = threading.RLock()
 FLOWS = {}
@@ -24,6 +25,17 @@ DRAFTS = {}
 MAX_FILE = 2 * 1024 * 1024
 MAX_TOTAL = 5 * 1024 * 1024
 CATEGORIES = ("动漫", "电视剧", "电影")
+
+
+def _repo():
+    """Metadata repository slug for GitHub API calls (owner from environment)."""
+    return MM.github_repo_slug(MM.configured_meta_repo())
+
+
+def __getattr__(name):
+    if name == "REPO":
+        return _repo()
+    raise AttributeError(name)
 
 
 class TemporaryGitHubError(ValueError):
@@ -211,7 +223,8 @@ def disconnect(uid):
 def star_project(uid):
     """Star Anifin only after the signed-in user explicitly requests it."""
     account = _account(uid)
-    api("/user/starred/zccrs/anifin", account["token"], method="PUT")
+    code_repo = MM.github_repo_slug(MM.configured_code_repo())
+    api("/user/starred/" + code_repo, account["token"], method="PUT")
     dismiss_star_prompt(uid)
     return {"ok": True}
 
@@ -327,7 +340,7 @@ def list_work_files(uid, path, wid=None, meta_dir=None):
             pass
     def remote_dir(p):
         try:
-            result = api("/repos/" + REPO + "/contents/" + _quoted(p) + "?ref=" + head, token)
+            result = api("/repos/" + _repo() + "/contents/" + _quoted(p) + "?ref=" + head, token)
         except ValueError as e:
             if "HTTP 404" in str(e):
                 return []
@@ -352,8 +365,8 @@ def list_work_files(uid, path, wid=None, meta_dir=None):
         import meta_layout as _ML
         work = library.get(meta_dir, str(wid))
         if work and work.get("path") == path:
-            # 贡献只读取本地自更新层（不含用户追番/下载写入的视频地址层）。
-            local_root = os.path.join(_ML.local_root(), path)
+            # 贡献只读取用户编辑的 upper 元数据；下载地址受文件类型白名单限制。
+            local_root = os.path.join(_ML.USER_LAYER_ROOT, path)
             if os.path.isdir(local_root):
                 for parent, dirs, names in os.walk(local_root, followlinks=False):
                     rel = Path(parent).relative_to(local_root)
@@ -364,9 +377,9 @@ def list_work_files(uid, path, wid=None, meta_dir=None):
 
 
 def _head(token):
-    repo = api("/repos/" + REPO, token)
+    repo = api("/repos/" + _repo(), token)
     branch = repo["default_branch"]
-    ref = api("/repos/" + REPO + "/git/ref/heads/" + _quoted(branch), token)
+    ref = api("/repos/" + _repo() + "/git/ref/heads/" + _quoted(branch), token)
     return branch, ref["object"]["sha"]
 
 
@@ -375,7 +388,7 @@ def read_file(uid, path, hashed=False):
     path = valid_path(path)
     branch, head = _head(a["token"])
     try:
-        obj = api("/repos/" + REPO + "/contents/" + _quoted(path) + "?ref=" + head, a["token"])
+        obj = api("/repos/" + _repo() + "/contents/" + _quoted(path) + "?ref=" + head, a["token"])
     except ValueError as e:
         if "HTTP 404" in str(e):
             return {"ok": True, "path": path, "sha": None, "content": "", "head": head}
@@ -384,7 +397,7 @@ def read_file(uid, path, hashed=False):
         raise ValueError("文件类型或大小不支持")
     try:
         if obj.get("encoding") != "base64":
-            obj = api("/repos/" + REPO + "/git/blobs/" + obj["sha"], a["token"])
+            obj = api("/repos/" + _repo() + "/git/blobs/" + obj["sha"], a["token"])
         raw = base64.b64decode(obj["content"])
         image = path.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))
         content = base64.b64encode(raw).decode() if image else raw.decode("utf-8")
@@ -551,7 +564,7 @@ def draft_pr(uid, title, description, files, hashed=False, report=None, as_draft
     diffs = []
     for f in files:
         try:
-            obj = api("/repos/" + REPO + "/contents/" + _quoted(f["path"]) + "?ref=" + head, a["token"])
+            obj = api("/repos/" + _repo() + "/contents/" + _quoted(f["path"]) + "?ref=" + head, a["token"])
             current = obj.get("sha")
         except ValueError as e:
             if "HTTP 404" not in str(e):
@@ -562,7 +575,7 @@ def draft_pr(uid, title, description, files, hashed=False, report=None, as_draft
         if f["encoding"] == "utf-8":
             old = ""
             if current:
-                blob = api("/repos/" + REPO + "/git/blobs/" + current, a["token"])
+                blob = api("/repos/" + _repo() + "/git/blobs/" + current, a["token"])
                 old = base64.b64decode(blob["content"]).decode("utf-8")
             diff = "".join(difflib.unified_diff(old.splitlines(keepends=True),
                                                 f["raw"].decode().splitlines(keepends=True),
@@ -744,10 +757,10 @@ def auto_draft_pr(uid, wid, meta_dir=None):
     if not path:
         raise ValueError("作品缺少元数据路径")
     valid_path(path + "/tvshow.nfo")
-    # 贡献源固定为本地自更新层；用户层可能含下载视频的 strm/本地地址，绝不参与。
-    local_root = _os.path.join(_ML.local_root(), path)
+    # upper 也存放真实视频 STRM；下面的文件类型白名单只纳入元数据内容。
+    local_root = _os.path.join(_ML.USER_LAYER_ROOT, path)
     if not _os.path.isdir(local_root):
-        raise ValueError("本地自更新层没有可贡献的元数据")
+        raise ValueError("用户可写层没有可贡献的元数据")
     branch, head = _head(token)
     allowed = (".nfo", ".jpg", ".jpeg", ".png", ".webp", ".json")
     local_files = []
@@ -759,7 +772,7 @@ def auto_draft_pr(uid, wid, meta_dir=None):
             if name.startswith("."):
                 continue
             low = name.lower()
-            if not low.endswith(allowed):
+            if MS.is_stat_name(name) or not low.endswith(allowed):
                 continue
             if low.endswith(".json") and not low.endswith(".sources.json"):
                 continue
@@ -782,13 +795,13 @@ def auto_draft_pr(uid, wid, meta_dir=None):
     for arc, raw in local_files:
         remote_sha, remote_raw = None, b""
         try:
-            obj = api("/repos/" + REPO + "/contents/" + _quoted(arc) + "?ref=" + head, token)
+            obj = api("/repos/" + _repo() + "/contents/" + _quoted(arc) + "?ref=" + head, token)
             if obj.get("type") == "file":
                 remote_sha = obj.get("sha")
                 if obj.get("encoding") == "base64" and obj.get("content"):
                     remote_raw = base64.b64decode(obj.get("content") or "")
                 elif remote_sha:
-                    blob = api("/repos/" + REPO + "/git/blobs/" + remote_sha, token)
+                    blob = api("/repos/" + _repo() + "/git/blobs/" + remote_sha, token)
                     remote_raw = base64.b64decode(blob.get("content") or "") if blob.get("encoding") == "base64" else b""
         except ValueError as e:
             if "HTTP 404" not in str(e):
@@ -813,13 +826,14 @@ def auto_draft_pr(uid, wid, meta_dir=None):
 
 
 def _ensure_fork(login, token):
-    fork = login + "/anifin-meta"
+    repo = _repo()
+    fork = login + "/" + repo.rsplit("/", 1)[-1]
     try:
         fr = api("/repos/" + fork, token)
     except ValueError as e:
         if "HTTP 404" not in str(e):
             raise
-        api("/repos/" + REPO + "/forks", token, "POST", {})
+        api("/repos/" + _repo() + "/forks", token, "POST", {})
         for _ in range(12):
             time.sleep(2)
             try:
@@ -830,7 +844,7 @@ def _ensure_fork(login, token):
                     raise
         else:
             raise ValueError("派生仓库正在创建，请稍后重试")
-    if fork.lower() != REPO.lower() and (fr.get("parent") or {}).get("full_name", "").lower() != REPO.lower():
+    if fork.lower() != _repo().lower() and (fr.get("parent") or {}).get("full_name", "").lower() != _repo().lower():
         raise ValueError("同名仓库不是目标仓库的派生仓库")
     return fork
 
@@ -840,7 +854,7 @@ def _upload_evidence(report, login, token):
         return {}
     fork = _ensure_fork(login, token)
     _, head = _head(token)
-    base = api("/repos/" + REPO + "/git/commits/" + head, token)["tree"]["sha"]
+    base = api("/repos/" + _repo() + "/git/commits/" + head, token)["tree"]["sha"]
     ref = "anifin-evidence/" + secrets.token_hex(12)
     entries, paths = [], {}
     for i, f in enumerate(report["evidence"]):
@@ -895,7 +909,7 @@ def submit(uid, did, confirm=False, hashed=False):
             if shots:
                 body = body + "\n\n## 当前本地文件截图\n" + "\n\n".join(shots)
         if d["kind"] == "issue":
-            result = api("/repos/" + REPO + "/issues", token, "POST",
+            result = api("/repos/" + _repo() + "/issues", token, "POST",
                          {"title": d["title"], "body": body})
         else:
             branch, head = _head(token)
@@ -903,7 +917,7 @@ def submit(uid, did, confirm=False, hashed=False):
                 raise ValueError("上游已有更新，请重新生成草稿")
             login = a["login"]
             fork = _ensure_fork(login, token)
-            tree_base = api("/repos/" + REPO + "/git/commits/" + head, token)["tree"]["sha"]
+            tree_base = api("/repos/" + _repo() + "/git/commits/" + head, token)["tree"]["sha"]
             entries = []
             for f in d["files"]:
                 blob = api("/repos/" + fork + "/git/blobs", token, "POST",
@@ -914,7 +928,7 @@ def submit(uid, did, confirm=False, hashed=False):
                          {"message": d["title"], "tree": tree["sha"], "parents": [head]})
             ref = "anifin/" + secrets.token_hex(8)
             api("/repos/" + fork + "/git/refs", token, "POST", {"ref": "refs/heads/" + ref, "sha": commit["sha"]})
-            result = api("/repos/" + REPO + "/pulls", token, "POST",
+            result = api("/repos/" + _repo() + "/pulls", token, "POST",
                          {"title": d["title"], "body": body, "head": login + ":" + ref, "base": branch,
                           "draft": d.get("as_draft", False)})
         with LOCK:
@@ -937,17 +951,17 @@ def local_file(uid, wid, path, meta_dir):
     rel = w.get("path") or ""
     if not path.startswith(rel + "/"):
         raise ValueError("文件不属于此作品")
-    # 贡献预览只读取本地自更新层，不读取用户追番层。
-    root = os.path.join(_ML.local_root(), str(rel).strip("/"))
+    # 贡献预览只读取 upper 中指定的元数据文件。
+    root = os.path.join(_ML.USER_LAYER_ROOT, str(rel).strip("/"))
     if not os.path.isdir(root):
-        raise ValueError("本地自更新层没有该作品元数据")
+        raise ValueError("用户可写层没有该作品元数据")
     file = Path(root) / path[len(rel) + 1:]
     try:
         file.resolve().relative_to(Path(root).resolve())
     except ValueError:
         raise ValueError("文件路径无效") from None
     if not file.is_file() or file.stat().st_size > MAX_FILE:
-        raise ValueError("本地文件不存在或过大")
+        raise ValueError("用户可写层文件不存在或过大")
     raw = file.read_bytes()
     if path.lower().endswith((".nfo", ".sources.json")):
         return {"ok": True, "content": raw.decode("utf-8"), "encoding": "utf-8"}

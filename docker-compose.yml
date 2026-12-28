@@ -14,6 +14,12 @@ services:
     build:
       context: .
       target: final
+      args:
+        # 未显式配置时保留旧默认镜像；设置 ANIFIN_GITHUB_OWNER 可切换镜像 owner。
+        META_IMAGE: "${ANIFIN_META_IMAGE:-ghcr.io/zccrs/anifin:meta-20261225}"
+        GITHUB_REPOSITORY_OWNER: "${ANIFIN_GITHUB_OWNER:-zccrs}"
+        GITHUB_REPOSITORY: "${ANIFIN_GITHUB_REPO:-zccrs/anifin}"
+        GITHUB_META_REPO: "${ANIFIN_META_REPO:-anifin-meta}"
     image: anifin:local
     container_name: anifin
     restart: unless-stopped
@@ -23,11 +29,10 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       CHASEANIME_PORT: "8787"
       CHASEANIME_CFG: /data/config.json
-      # 独立模式：不依赖懒猫 OverlayFS，内置元数据直接使用 /data 可写目录
+      # 独立模式：保留内置元数据兼容目录
       ANIFIN_STANDALONE: "1"
       ANIFIN_META_ROOT: /data/builtin_meta
       ANIFIN_BUILTIN_ROOT: /data/builtin_meta
-      ANIFIN_META_LOCAL_ROOT: /data/builtin_meta
       # 播放器 / 媒体服务访问本应用的地址（务必修改，不能用 localhost）
       ANIFIN_PUBLIC_BASE: "${ANIFIN_PUBLIC_BASE:-http://localhost:8787}"
       # 同 compose 内的 jellyfin 服务；如使用外部 jellyfin 可改成 http://宿主机:8096
@@ -37,6 +42,11 @@ services:
       - ./data:/data
       # 如使用本地下载/本地媒体目录，把它挂进容器后在设置页填写容器内路径，例如：
       # - ./media:/media
+    # 元数据图片 FUSE 下层（overlay_supervisor）需要 /dev/fuse 与挂载权限。
+    devices:
+      - /dev/fuse:/dev/fuse
+    cap_add:
+      - SYS_ADMIN
     depends_on:
       - jellyfin
 

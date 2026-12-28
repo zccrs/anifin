@@ -12,6 +12,8 @@ import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark,
 import placeholder
 import quark_offline
 import meta_layout as ML
+import meta_stat as MS
+import meta_manifest as MM
 import video_store
 import follow_ops
 import assistant as AST
@@ -166,7 +168,8 @@ def _default_follow_source_group(cfg, work, season):
         items = engine._items_from_sidecars(side, season_filter=season)
         items = engine._normalize_season_items(items, work, season)
         expected = engine._season_expected_eps(work, season)
-        group, info = engine.choose_series_source(items, "", expected_eps=expected)
+        group, info = engine.choose_follow_source_group(
+            items, "", expected_eps=expected, work=work, season=season)
         if group:
             log(f"追番默认来源 {work.get('title') or ''} 第{season}季 -> {group} "
                 f"({info.get('coverage')}/{info.get('total')} 集)")
@@ -285,7 +288,11 @@ def _about_payload():
             stamp = (0, 0)
     except OSError:
         stamp = (0, 0)
-    key = (bd, stamp)
+    code_repo = MM.configured_code_repo()
+    meta_repo = MM.configured_meta_repo()
+    code_url = MM.github_html_url(code_repo)
+    meta_url = MM.github_html_url(meta_repo)
+    key = (bd, stamp, code_repo, meta_repo)
     if _ABOUT_CACHE["key"] == key and _ABOUT_CACHE["data"]:
         return _ABOUT_CACHE["data"]
     libs = {}
@@ -324,7 +331,8 @@ def _about_payload():
     cast_dir = os.path.join(bd, "cast")
     if os.path.isdir(cast_dir):
         try:
-            avatars = sum(1 for n in os.listdir(cast_dir) if n.lower().endswith(".webp"))
+            avatars = sum(1 for n in MS.visible_names(os.listdir(cast_dir))
+                          if n.lower().endswith(".webp"))
         except OSError:
             avatars = 0
     data = {
@@ -334,10 +342,10 @@ def _about_payload():
             "package": "cloud.lazycat.app.anifin",
             "description": "运行在懒猫微服上的媒体追番管理工具：内置季度番剧元数据与媒体库浏览，支持 115 离线下载、夸克挂载、本地下载与自动追番入库，并集成内置媒体服务与小龙猫联动。连接小龙猫并登录 GitHub 后，可让小龙猫代为提交问题反馈、数据纠错与代码 PR。",
             "license": "MIT",
-            "repo": "https://github.com/zccrs/anifin",
-            "meta_repo": "https://github.com/zccrs/anifin-meta",
-            "releases": "https://github.com/zccrs/anifin/releases",
-            "issues": "https://github.com/zccrs/anifin/issues",
+            "repo": code_url,
+            "meta_repo": meta_url,
+            "releases": f"{code_url}/releases" if code_url else "",
+            "issues": f"{code_url}/issues" if code_url else "",
         },
         "stats": {
             "works": len(works),
@@ -1106,7 +1114,8 @@ class H(BaseHTTPRequestHandler):
                                         "results": cfg.get("assistant_results") or []})
             if path == "/api/builtin/stats":
                 bd = library.builtin_dir()
-                cats = {c: sum(len(fs) for _, _, fs in os.walk(os.path.join(bd, c)))
+                cats = {c: sum(len([f for f in fs if not MS.is_stat_name(f)])
+                               for _, _, fs in os.walk(os.path.join(bd, c)))
                         for c in ("动漫", "电影", "电视剧")}
                 cat = os.path.join(bd, "catalog.json.gz")
                 return self._send(200, {"ok": True, "dir": bd, "in_image": True,
@@ -2396,6 +2405,12 @@ class H(BaseHTTPRequestHandler):
                         patch["engine"].pop("last_daily", None)
                 except ValueError as exc:
                     return self._send(200, {"ok": False, "error": str(exc)})
+                if "danmu" in patch:
+                    try:
+                        import danmu_plugin
+                        patch["danmu"] = danmu_plugin.validate_settings(patch["danmu"])
+                    except ValueError as exc:
+                        return self._send(200, {"ok": False, "error": str(exc)})
                 if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
                     return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
                 old_cfg_for_host = C.load()
@@ -2409,7 +2424,6 @@ class H(BaseHTTPRequestHandler):
                     patch.pop(protected, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
                     patch.pop("jellyfin", None)
-                priority_changed = False
                 if "meta_dir" in patch:
                     # 元数据统一为 OverlayFS 合并视图；不再允许另选 user_meta 目录。
                     patch.pop("meta_dir", None)
@@ -2419,12 +2433,11 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": False, "error": "无效的元数据同步设置"})
                     if str(ms.get("token", "")).strip() in ("", "***已配置***"):
                         ms.pop("token", None)
+                    # 仓库固定为官方地址；Token 只用于旧版自定义仓库。
+                    for key in ("repo", "token"):
+                        ms.pop(key, None)
                     if "mode" in ms:
-                        ms["mode"] = str(ms.get("mode") or "local").lower()
-                        if ms["mode"] not in ("local", "git"):
-                            return self._send(200, {"ok": False, "error": "元数据更新方式只能是 local 或 git"})
-                    if "repo" in ms:
-                        ms["repo"] = str(ms.get("repo") or "").strip() or "zccrs/anifin-meta"
+                        ms["mode"] = "git"
                     if "branch" in ms:
                         ms["branch"] = str(ms.get("branch") or "").strip() or "master"
                     if "interval_minutes" in ms:
@@ -2435,15 +2448,13 @@ class H(BaseHTTPRequestHandler):
                         if not 1 <= ms["interval_minutes"] <= 10080:
                             return self._send(200, {"ok": False, "error": "元数据刷新间隔需在 1–10080 分钟之间"})
                     if "priority" in ms:
-                        ms["priority"] = str(ms.get("priority") or "local").lower()
-                        if ms["priority"] not in ("local", "official"):
-                            return self._send(200, {"ok": False, "error": "同名元数据优先级只能是 local 或 official"})
+                        ms["priority"] = "official"
                     if "mirror" in ms:
                         ms["mirror"] = str(ms.get("mirror") or "github").strip().lower()
                         if ms["mirror"] not in meta_git.MIRROR_IDS:
-                            return self._send(200, {"ok": False, "error": "Git 主站/镜像来源无效"})
-                    priority_changed = (ms.get("priority") is not None and
-                                        ms.get("priority") != (C.load().get("meta_sync") or {}).get("priority", "local"))
+                            return self._send(200, {"ok": False, "error": "GitHub 加速通道无效"})
+                    if "mirror_url" in ms:
+                        ms["mirror_url"] = str(ms.get("mirror_url") or "").strip()
                 if "video_dir" in patch:
                     _vd = str(patch.get("video_dir") or "").strip()
                     if _vd:
@@ -2513,6 +2524,17 @@ class H(BaseHTTPRequestHandler):
                                           "enabled": cs.get("enabled") is not False})
                         src["custom"] = clean
                 cfg = C.patch(patch)
+                danmu_result = None
+                if "danmu" in patch:
+                    try:
+                        import danmu_plugin
+                        danmu_result = danmu_plugin.sync_embedded(cfg.get("danmu") or {})
+                        if danmu_result.get("embedded") and danmu_result.get("changed"):
+                            log("Danmu 插件配置已写入，已请求 Jellyfin 重启加载")
+                    except Exception as exc:
+                        danmu_result = {"ok": False, "embedded": bool(os.environ.get("CHASEANIME_JELLYFIN_HINT")),
+                                        "error": str(exc)[:160]}
+                        log("Danmu 插件设置已保存，但同步 Jellyfin 插件失败：" + str(exc)[:120])
                 meta_host_updated = None
                 if C.user_meta_host(cfg) != old_meta_host:
                     try:
@@ -2522,13 +2544,12 @@ class H(BaseHTTPRequestHandler):
                     except Exception as exc:              # noqa: BLE001
                         log("更新用户元数据 Host 失败：" + str(exc)[:120])
                         meta_host_updated = -1
-                if priority_changed:
-                    ML.request_view_reload(wait=False, log=log)
-                    log("元数据同名优先级已更改，已请求重新挂载元数据视图")
                 log("配置已保存")
                 resp = {"ok": True, "config": mask(cfg)}
                 if meta_host_updated is not None:
                     resp["user_meta_host_updated"] = meta_host_updated
+                if danmu_result is not None:
+                    resp["danmu"] = danmu_result
                 return self._send(200, resp)
             if path in ("/api/meta/backfill_history/start", "/api/meta/backfill_history/retry"):
                 cfg = C.load()
@@ -2547,14 +2568,12 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/meta/sync/branches":
                 cfg = C.load()
                 ms = meta_git.settings(cfg)
-                repo = str(body.get("repo") or ms.get("repo") or "").strip()
                 branch = str(body.get("branch") or ms.get("branch") or "").strip()
-                token = str(body.get("token") or "").strip() or str(ms.get("token") or "")
                 mirror = str(body.get("mirror") or ms.get("mirror") or "github").strip().lower()
                 mirror_url = str(body.get("mirror_url") or ms.get("mirror_url") or "").strip()
                 try:
                     return self._send(200, meta_git.list_branches(
-                        repo, branch=branch, token=token, primary=mirror, mirror_url=mirror_url))
+                        ms.get("repo") or "", branch=branch, primary=mirror, mirror_url=mirror_url))
                 except meta_git.GitError as exc:
                     return self._send(200, {"ok": False, "error": str(exc)})
             if path == "/api/meta/sync/check":
@@ -3143,52 +3162,6 @@ class H(BaseHTTPRequestHandler):
                 delivery = {}
                 r = notify.push("测试通知", "这是一条来自 Anifin 的测试通知", kind="test", delivery=delivery)
                 return self._send(200, {"ok": all(delivery.values()), "entry": r, "delivery": delivery})
-            if path == "/api/season/add":
-                year = body.get("year")
-                season = body.get("season")
-                if not year or season not in seasons.SEASON_NAMES:
-                    return self._send(200, {"ok": False, "error": "请选择年份和季度（冬季番/春季番/夏季番/秋季番）"})
-                job = metajobs.start("quarter_add", f"{year}年-{season}", total=0)
-                if not job:
-                    return self._send(200, {"ok": False, "error": "已有元数据任务在运行，请稍后"})
-                jid = job["id"]
-
-                def _sbg():
-                    try:
-                        cfg = C.load()
-                        meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-
-                        def _prog(ev):
-                            if ev.get("total") is not None:
-                                metajobs.update(jid, total=int(ev["total"]))
-                            if ev.get("title"):
-                                metajobs.add_result(jid, ev["title"], ev.get("status", "ok"),
-                                                    ev.get("note", ""))
-
-                        r = seasons.add_quarter(meta, year, season, log=log, progress=_prog,
-                                                check=lambda: metajobs.check(jid))
-                        ML.request_view_reload(wait=True, log=log)
-                        _sync_metadata_libraries()
-                        jf = C.load().get("jellyfin") or {}
-                        if jf.get("url") and jf.get("api_key"):
-                            try:
-                                jelly.refresh_all(jf["url"], jf["api_key"])
-                            except Exception as e:
-                                log(f"新增季度后刷新媒体库失败 {str(e)[:120]}")
-                        metajobs.update(jid, summary=r)
-                        log(f"季度库完成 {r}")
-                        metajobs.finish(jid)
-                        try:
-                            library.invalidate()
-                        except Exception:
-                            pass
-                    except Exception as e:          # noqa: BLE001
-                        err = "已取消" if metajobs.was_cancelled(jid) else str(e)[:160]
-                        log(f"季度库失败 {err}")
-                        metajobs.finish(jid, error=str(e)[:200] if not metajobs.was_cancelled(jid) else "已取消")
-
-                threading.Thread(target=_sbg, daemon=True).start()
-                return self._send(200, {"ok": True, "started": True, "job": metajobs.snapshot()["current"]})
             if path == "/api/meta/refresh_quarter":
                 name = (body.get("name") or "").strip()
                 if not seasons.QNAME_RE.match(name):
@@ -3223,7 +3196,7 @@ class H(BaseHTTPRequestHandler):
                             if not metajobs.check(jid):
                                 break
                             rel = f"动漫/{name}/{d}"
-                            st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, rel, log=log,
+                            st, note = meta_refresh.refresh_work(ML.USER_LAYER_ROOT, rel, log=log,
                                                                  fallback_dir=ML.META_ROOT)
                             metajobs.add_result(jid, d, st, note)
                             if st == "ok":
@@ -3270,7 +3243,7 @@ class H(BaseHTTPRequestHandler):
                                 metajobs.add_result(jid, (w or {}).get("title") or str(wid), "skip", "无本地目录")
                                 continue
                             root = meta if os.path.isdir(os.path.join(meta, w["path"])) else ML.META_ROOT
-                            st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, w["path"], log=log,
+                            st, note = meta_refresh.refresh_work(ML.USER_LAYER_ROOT, w["path"], log=log,
                                                                  fallback_dir=ML.META_ROOT)
                             metajobs.add_result(jid, w.get("title") or str(wid), st, note)
                         metajobs.finish(jid, error="已取消" if metajobs.was_cancelled(jid) else "")
@@ -3379,7 +3352,7 @@ class H(BaseHTTPRequestHandler):
                 def _wbg():
                     try:
                         root = meta if os.path.isdir(os.path.join(meta, w["path"])) else ML.META_ROOT
-                        st, note = meta_refresh.refresh_work(ML.LOCAL_ROOT, w["path"], log=log,
+                        st, note = meta_refresh.refresh_work(ML.USER_LAYER_ROOT, w["path"], log=log,
                                                              fallback_dir=ML.META_ROOT)
                         metajobs.add_result(jid, w.get("title") or wid, st, note)
                         metajobs.finish(jid, error="" if st == "ok" else note)
@@ -3400,23 +3373,6 @@ class H(BaseHTTPRequestHandler):
 
                 threading.Thread(target=_wbg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
-            if path == "/api/season/remove":
-                name = (body.get("name") or "").strip()
-                try:
-                    cfg = C.load()
-                    meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-                    r = seasons.remove_quarter(meta, name, log=log)
-                    library.invalidate()
-                    jf = cfg.get("jellyfin") or {}
-                    if jf.get("url") and jf.get("api_key"):
-                        try:
-                            _sync_metadata_libraries()
-                            jelly.refresh_all(jf["url"], jf["api_key"])
-                        except Exception:
-                            pass
-                    return self._send(200, {"ok": True, **r})
-                except Exception as e:              # noqa: BLE001
-                    return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path.startswith("/api/"):
                 return self._send(404, {"ok": False, "error": "no such api"})
             self.send_error(404)
@@ -3655,7 +3611,6 @@ def initialize_background():
     _LAYOUT_READY.set()
     threading.Thread(target=engine_loop, daemon=True).start()
     threading.Thread(target=playback_loop, daemon=True).start()
-    threading.Thread(target=meta_auto.loop, kwargs={"log": log}, daemon=True).start()
     threading.Thread(target=meta_git.loop, kwargs={"log": log, "on_updated": _after_meta_git_update},
                      daemon=True).start()
     try:

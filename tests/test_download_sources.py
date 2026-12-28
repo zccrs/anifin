@@ -50,6 +50,42 @@ class DownloadSourcesTest(unittest.TestCase):
         self.assertEqual(c["season"], 1)
         self.assertTrue(DS.summary("w1", meta_dir=str(self.root), rel_path="动漫/测试作品 (2024) {tmdb-1}")["ok"])
 
+    def test_batch_entry_is_preserved_and_default_prefers_single(self):
+        wd = self.root / "动漫" / "测试作品 (2024) {tmdb-1}" / "Season 01"
+        wd.mkdir(parents=True)
+        ep = {
+            "schema": 1, "work_id": "w1", "title": "测试作品", "season": 1, "episode": 1,
+            "default_index": 0,
+            "sources": [
+                {"source": "mikan_cn", "release_title": "[组] 测试作品 合集 [1080p]",
+                 "batch": True, "episode_range": None,
+                 "magnet": "magnet:?xt=urn:btih:" + "b" * 40, "score": 900},
+                {"source": "dmhy", "release_title": "[组] 测试作品 - 01 [720p]",
+                 "episode": 1, "magnet": "magnet:?xt=urn:btih:" + "a" * 40, "score": 150},
+            ],
+        }
+        (wd / "测试作品 S01E01.sources.json").write_text(
+            json.dumps(ep, ensure_ascii=False), encoding="utf-8")
+        rel = "动漫/测试作品 (2024) {tmdb-1}"
+        all_sources = DS.sources_for_work("w1", meta_dir=str(self.root), rel_path=rel)
+        batch = [s for s in all_sources if s.get("batch")]
+        single = [s for s in all_sources if not s.get("batch")]
+        self.assertEqual(len(batch), 1)
+        self.assertTrue(batch[0]["batch"])
+        self.assertIsNone(batch[0]["episode_range"])
+        self.assertNotIn("episode", batch[0])
+        self.assertEqual(single[0]["episode"], 1)
+        defs = DS.defaults_for_work("w1", meta_dir=str(self.root), rel_path=rel)
+        self.assertEqual(defs[(1, 1)]["source"], "dmhy")
+        self.assertFalse(defs[(1, 1)].get("batch"))
+        # 没有单集候选时默认才回退到合集候选，并保留 batch 标记。
+        ep["sources"] = [ep["sources"][0]]
+        (wd / "测试作品 S01E01.sources.json").write_text(
+            json.dumps(ep, ensure_ascii=False), encoding="utf-8")
+        defs = DS.defaults_for_work("w1", meta_dir=str(self.root), rel_path=rel)
+        self.assertTrue(defs[(1, 1)].get("batch"))
+        self.assertIsNone(defs[(1, 1)].get("episode_range"))
+
     def test_missing_file_is_empty(self):
         self.assertEqual(DS.defaults_for_work("nope", meta_dir=str(self.root), rel_path="无此作品"), {})
         self.assertFalse(DS.summary("nope", meta_dir=str(self.root), rel_path="无此作品")["ok"])

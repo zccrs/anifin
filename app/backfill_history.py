@@ -2,7 +2,7 @@
 
 层级（低 -> 高）：
     builtin（镜像只读） -> official（官方 Git 增量，只读）
-    -> local（本地自更新层） -> user upper（用户可写层，最高优先级）
+    -> upper（唯一用户可写层，最高优先级）
 
 本模块只做两件事：
 1. 扫描追番/收藏作品在 metadata ``seasons`` 中表示的历史季（早于最新一季），
@@ -197,16 +197,9 @@ def _season_complete_in_upper(upper_work, sn, expected_eps=0):
 
 def _lower_roots(priority=None):
     """只读 lower 层，按优先级从高到低（永远不含 upper）。"""
-    if priority is None:
-        try:
-            priority = ((C.load().get("meta_sync") or {}).get("priority") or "local")
-        except Exception:
-            priority = "local"
     off = (("official", ML.OFFICIAL_ROOT),)
-    loc = (("local", ML.LOCAL_ROOT),)
     base = (("builtin", ML.BUILTIN_ROOT),)
-    roots = list((loc + off) if str(priority).lower() != "official" else (off + loc))
-    roots.extend(base)
+    roots = list(off + base)
     out = []
     for name, root in roots:
         if root and root not in [r for _, r in out]:

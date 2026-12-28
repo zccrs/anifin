@@ -79,14 +79,37 @@ def _work_dirs(wid, meta_dir=None, rel_path=None):
     return out
 
 
+def _is_batch_source(src):
+    if not isinstance(src, dict):
+        return False
+    if src.get("batch") is True:
+        return True
+    if src.get("batch") is False:
+        return False
+    if src.get("episode") not in (None, "") or src.get("ep") not in (None, ""):
+        return False
+    return "episode_range" in src
+
+
+def _normalize_range(value):
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        try:
+            a, b = int(value[0]), int(value[1])
+        except (TypeError, ValueError):
+            return None
+        return [a, b] if 0 < a <= b else None
+    return None
+
+
 def defaults_for_work(wid, meta_dir=None, rel_path=None):
-    """返回 {(season, ep): candidate}；优先用户目录中随元数据复制过去的文件。"""
+    """返回 {(season, ep): candidate}；优先单集候选，单集缺失时才返回合集候选。"""
     out = {}
     for wd in _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
         found_here = False
         for fp in glob.glob(os.path.join(wd, "**", "*.sources.json"), recursive=True):
             try:
-                obj = json.load(open(fp, encoding="utf-8"))
+                with open(fp, encoding="utf-8") as fh:
+                    obj = json.load(fh)
             except Exception:
                 continue
             srcs = obj.get("sources") or []
@@ -99,7 +122,13 @@ def defaults_for_work(wid, meta_dir=None, rel_path=None):
                 idx = 0
             if idx < 0 or idx >= len(srcs):
                 idx = 0
-            c = dict(srcs[idx])
+            singles = [s for s in srcs if isinstance(s, dict) and not _is_batch_source(s)]
+            if singles:
+                c = dict(srcs[idx]) if isinstance(srcs[idx], dict) and not _is_batch_source(srcs[idx]) else dict(singles[0])
+            else:
+                c = dict(srcs[idx]) if isinstance(srcs[idx], dict) else {}
+            if not c:
+                continue
             try:
                 season = int(obj.get("season") or 1)
                 ep = int(obj.get("episode"))
@@ -107,6 +136,10 @@ def defaults_for_work(wid, meta_dir=None, rel_path=None):
                 continue
             c["season"] = season
             c["ep"] = ep
+            if _is_batch_source(c):
+                c["batch"] = True
+                c["episode_range"] = _normalize_range(c.get("episode_range"))
+                c.pop("episode", None)
             key = (season, ep)
             if key not in out:
                 out[key] = c
@@ -133,7 +166,12 @@ def sources_for_work(wid, meta_dir=None, rel_path=None):
                     item = dict(src)
                     if item.get("season") in (None, "") and season not in (None, ""):
                         item["season"] = season
-                    if (item.get("episode") in (None, "") and
+                    if _is_batch_source(item):
+                        item["batch"] = True
+                        item["episode_range"] = _normalize_range(item.get("episode_range"))
+                        item.pop("episode", None)
+                        item.pop("ep", None)
+                    elif (item.get("episode") in (None, "") and
                             item.get("ep") in (None, "") and episode not in (None, "")):
                         item["episode"] = episode
                     out.append(item)
@@ -172,10 +210,13 @@ def episode_sources(root):
                 sources = obj.get("sources") or []
                 if not isinstance(sources, list):
                     continue
-                out[key] = {"sources": [{k: s.get(k) for k in
-                            ("source", "release_title", "title", "score", "size", "quality", "page_url")
-                            if s.get(k) is not None} for s in sources if isinstance(s, dict)],
-                            "default_index": obj.get("default_index", 0)}
+                out[key] = {"sources": [{
+                    k: s.get(k) for k in
+                    ("source", "release_title", "title", "score", "size", "quality",
+                     "page_url", "batch", "episode_range", "episode")
+                    if k in s and (s.get(k) is not None or k in ("batch", "episode_range"))
+                } for s in sources if isinstance(s, dict)],
+                    "default_index": obj.get("default_index", 0)}
             except (OSError, ValueError, TypeError, KeyError):
                 continue
     return out

@@ -261,6 +261,12 @@ def proxy(handler):
     host, port = up
     if _is_ws(handler):
         return _ws_tunnel(handler, host, port)
+    try:
+        import danmu_refresh
+        if danmu_refresh.intercept(handler, host, port):
+            return
+    except Exception as exc:  # noqa: BLE001
+        print(f"[jfproxy] danmu season refresh check failed: {str(exc)[:120]}", flush=True)
     playback = _playback_event(handler.path, handler.command)
     if playback:
         threading.Thread(target=_dispatch_playback, args=(playback,), daemon=True).start()

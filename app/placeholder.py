@@ -422,7 +422,7 @@ def _find_ffmpeg():
                 return cand
     except OSError:
         pass
-    return shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+    return shutil.which("ffmpeg") or ""
 
 
 def _find_font():

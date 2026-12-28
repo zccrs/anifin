@@ -139,12 +139,82 @@ def _bencode(v):
 
 
 # ---------------- 解析标题 ----------------
-BAD_TOKENS = ("剧场版", "總集篇", "总集篇", "OVA", "OAD", "SP", "特典", "Movie", "映画", "合集", "全集")
+BAD_TOKENS = ("剧场版", "OVA", "OAD", "SP", "特典", "Movie", "映画")
+BATCH_TOKENS = ("合集", "全集", "总集篇", "總集篇", "Fin")
+
+
+def parse_batch_range(title):
+    """Return (a, b) for an explicit episode range; None means whole season."""
+    t = str(title or "")
+    t_clean = re.sub(r"(?i)\b(?:season|s)\s*\d{1,2}\s*[-~]\s*\d{1,3}\b", " ", t)
+    m = re.search(r"S\d+E(\d{1,3})\s*[-~]\s*E?(\d{1,3})", t_clean, re.I)
+    if not m:
+        m = re.search(r"(?<![0-9])(\d{1,3})\s*[-~]\s*(\d{1,3})(?![0-9])", t_clean)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        if 1 <= a < b <= 300:
+            return a, b
+    return None
+
+
+def is_batch_title(title):
+    t = str(title or "")
+    if parse_batch_range(t):
+        return True
+    return any(x in t for x in BATCH_TOKENS)
+
+
+def _normalize_range(value):
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        try:
+            a, b = int(value[0]), int(value[1])
+        except (TypeError, ValueError):
+            return None
+        return [a, b] if 0 < a <= b else None
+    return None
+
+
+def _batch_info(it):
+    """Return (True, range_or_None) for a batch candidate, else None."""
+    if not isinstance(it, dict):
+        return None
+    if it.get("batch") is True:
+        return True, _normalize_range(it.get("episode_range"))
+    if it.get("batch") is False:
+        return None
+    if "episode_range" in it and it.get("ep") in (None, "") and it.get("episode") in (None, ""):
+        return True, _normalize_range(it.get("episode_range"))
+    if it.get("ep") not in (None, "") or it.get("episode") not in (None, ""):
+        return None
+    title = str(it.get("release_title") or it.get("title") or "")
+    if title and is_batch_title(title):
+        return True, parse_batch_range(title)
+    return None
+
+
+def is_batch_item(it):
+    return _batch_info(it) is not None
+
+
+def _as_batch_item(it):
+    info = _batch_info(it)
+    if not info:
+        return it
+    out = dict(it)
+    out["batch"] = True
+    out["episode_range"] = info[1]
+    if out.get("release_title") in (None, ""):
+        out["release_title"] = out.get("title") or ""
+    if out.get("title") in (None, ""):
+        out["title"] = out.get("release_title") or ""
+    out.pop("episode", None)
+    out.pop("ep", None)
+    return out
 
 
 def parse_ep(title: str):
-    """从发布标题里猜集号"""
-    if any(b.lower() in title.lower() for b in BAD_TOKENS):
+    """从发布标题里猜集号；仅用于单集匹配，合集标题在此路径一律拒绝。"""
+    if is_batch_title(title) or any(b.lower() in title.lower() for b in BAD_TOKENS):
         return None
     m = re.search(r"S\d+E(\d+)", title, re.I)
     if m:
@@ -201,6 +271,8 @@ def score(title: str):
 
 
 def _item_episode(it):
+    if is_batch_item(it):
+        return None
     ep = it.get("ep")
     if ep is None:
         ep = parse_ep(str(it.get("title") or it.get("release_title") or ""))
@@ -400,6 +472,29 @@ def detect_follow_source_lag(items, chosen_group, expected_eps=None, have=None,
     return out
 
 
+def _season_episode_numbers(work, season):
+    season = library.resolve_season_number(work or {}, season)
+    out = []
+    for sn in (work or {}).get("seasons") or []:
+        if not isinstance(sn, dict):
+            continue
+        try:
+            if int(sn.get("season") or 1) != int(season):
+                continue
+        except (TypeError, ValueError):
+            continue
+        for e in sn.get("episodes") or sn.get("eps") or []:
+            if not isinstance(e, dict):
+                continue
+            try:
+                ep = int(e.get("ep") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ep > 0 and ep not in out:
+                out.append(ep)
+    return sorted(out)
+
+
 def _normalize_season_items(items, work, season):
     """把绝对集号（多季作品总集编号）换算为本季集号，并丢弃超出本季的条目。"""
     season = library.resolve_season_number(work or {}, season)
@@ -418,6 +513,11 @@ def _normalize_season_items(items, work, season):
             total = cnt
     out = []
     for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        if is_batch_item(it):
+            out.append(_as_batch_item(it))
+            continue
         ep = _item_episode(it)
         if not ep:
             continue
@@ -432,8 +532,145 @@ def _normalize_season_items(items, work, season):
     return out
 
 
+def batch_episodes_for(it, work, season):
+    """Resolve a batch candidate to concrete episodes (null range = whole season)."""
+    info = _batch_info(it)
+    if not info:
+        return []
+    all_eps = _season_episode_numbers(work, season)
+    if not all_eps:
+        all_eps = sorted(_season_expected_eps(work, season))
+    rng = info[1]
+    if rng is None:
+        return list(all_eps)
+    if all_eps:
+        return [ep for ep in all_eps if rng[0] <= ep <= rng[1]]
+    return list(range(rng[0], rng[1] + 1))
+
+
+def item_covers_episode(it, ep, work=None, season=None):
+    info = _batch_info(it)
+    if not info:
+        return False
+    rng = info[1]
+    try:
+        ep = int(ep)
+    except (TypeError, ValueError):
+        return False
+    if rng is None:
+        if work is not None and season is not None:
+            eps = _season_episode_numbers(work, season)
+            if eps:
+                return ep in eps
+        return True
+    return rng[0] <= ep <= rng[1]
+
+
+FOLLOW_BATCH_MIN_SCORE = 300
+
+
+def batch_covers_whole_season(it, work=None, season=None, expected_eps=None):
+    """True when a batch candidate covers the entire season (null range = whole season)."""
+    info = _batch_info(it)
+    if not info:
+        return False
+    rng = info[1]
+    if rng is None:
+        return True
+    eps = set()
+    for x in expected_eps or []:
+        try:
+            if int(x) > 0:
+                eps.add(int(x))
+        except (TypeError, ValueError):
+            pass
+    if not eps and work is not None and season is not None:
+        eps = set(_season_episode_numbers(work, season))
+    if not eps:
+        return False
+    return all(rng[0] <= ep <= rng[1] for ep in eps)
+
+
+def batch_quality_ok(it):
+    """Quality gate for follow-mode whole-season batch recommendations."""
+    q = it.get("quality")
+    q = q if isinstance(q, dict) else {}
+    res = str(q.get("resolution") or "").strip().lower()
+    title = str(it.get("release_title") or it.get("title") or "")
+    low = title.lower()
+    explicit_hi = "2160p" in low or "4k" in low or "1080p" in low or res in ("2160p", "4k", "1080p")
+    explicit_lo = (not explicit_hi) and ("720p" in low or "480p" in low or res in ("720p", "480p"))
+    if explicit_lo:
+        return False
+    if explicit_hi:
+        return True
+    return _item_score(it) >= FOLLOW_BATCH_MIN_SCORE
+
+
+def pick_follow_batch(items, work=None, season=None, expected_eps=None, group=""):
+    """Pick a quality-approved whole-season batch for follow-mode downloading."""
+    pref = _norm_group_name(group)
+    cands = []
+    for it in items or []:
+        if not is_batch_item(it):
+            continue
+        if pref and _norm_group_name(_item_group(it)) != pref:
+            continue
+        if not batch_covers_whole_season(it, work=work, season=season,
+                                         expected_eps=expected_eps):
+            continue
+        if not batch_quality_ok(it):
+            continue
+        cands.append(_as_batch_item(it))
+    if not cands:
+        return None
+    return max(cands, key=lambda x: (_item_score(x), _byte_count(x.get("size"))))
+
+
+def choose_follow_source_group(items, preferred="", expected_eps=None, work=None, season=None):
+    """Follow source selection: recommend a qualifying whole-season batch first."""
+    batch = pick_follow_batch(items, work=work, season=season,
+                              expected_eps=expected_eps, group=preferred)
+    if batch:
+        eps = set()
+        for x in expected_eps or []:
+            try:
+                if int(x) > 0:
+                    eps.add(int(x))
+            except (TypeError, ValueError):
+                pass
+        if not eps and work is not None and season is not None:
+            eps = set(_season_episode_numbers(work, season))
+        total = len(eps)
+        return _item_group(batch), {"groups": 1, "total": total, "coverage": total,
+                                    "avg": _item_score(batch), "full": total > 0,
+                                    "batch": True}
+    return choose_series_source(items, preferred, expected_eps=expected_eps)
+
+
+def pick_batch_item(items, episode=None, work=None, season=None, preferred_group=""):
+    """Pick the highest-scored batch candidate covering episode."""
+    cands = []
+    for it in items or []:
+        if not is_batch_item(it):
+            continue
+        if episode is not None and not item_covers_episode(it, episode, work, season):
+            continue
+        cands.append(_as_batch_item(it))
+    if not cands:
+        return None
+    pref = _norm_group_name(preferred_group)
+
+    def _rank(it):
+        gmatch = 1 if pref and _norm_group_name(_item_group(it)) == pref else 0
+        return (gmatch, _item_score(it), _byte_count(it.get("size")))
+
+    return max(cands, key=_rank)
+
+
 def _items_from_sidecars(side, season_filter=None):
     out = []
+    seen_batches = set()
     for src in list(side or []):
         if not isinstance(src, dict):
             continue
@@ -444,13 +681,41 @@ def _items_from_sidecars(side, season_filter=None):
                     continue
             except (TypeError, ValueError):
                 pass
+        title = src.get("release_title") or src.get("title") or ""
+        batch_info = _batch_info(src)
+        if batch_info is not None:
+            item = {
+                "title": title,
+                "release_title": title,
+                "torrent": src.get("magnet") or src.get("torrent_url") or src.get("torrent") or "",
+                "torrent_url": src.get("torrent_url") or "",
+                "torrent_b64": src.get("torrent_b64") or "",
+                "magnet": src.get("magnet") or "",
+                "infohash": src.get("infohash") or "",
+                "size": src.get("size") or 0,
+                "season": sn if sn not in (None, "") else (1 if season_filter is not None else None),
+                "source": src.get("source") or "",
+                "quality": src.get("quality"),
+                "score": src.get("score"),
+                "pub": src.get("pub") or src.get("published") or src.get("updated") or "",
+                "batch": True,
+                "episode_range": batch_info[1],
+            }
+            key = (item.get("season"), item.get("source"), item.get("release_title"),
+                   item.get("magnet") or item.get("torrent_url") or item.get("infohash"),
+                   tuple(item["episode_range"]) if item.get("episode_range") else None)
+            if key in seen_batches:
+                continue
+            seen_batches.add(key)
+            out.append(item)
+            continue
         ep = src.get("episode") if src.get("episode") is not None else src.get("ep")
         if ep is None:
             ep = parse_ep(str(src.get("release_title") or src.get("title") or ""))
         if ep is None:
             continue
         out.append({
-            "title": src.get("release_title") or src.get("title") or "",
+            "title": title,
             "torrent": src.get("magnet") or src.get("torrent_url") or src.get("torrent") or "",
             "torrent_url": src.get("torrent_url") or "",
             "torrent_b64": src.get("torrent_b64") or "",
@@ -1058,11 +1323,6 @@ def user_meta_roots(cfg):
             roots.append(rp)
 
     add(getattr(ML, "USER_LAYER_ROOT", ""))
-    try:
-        import jf_libraries
-        add(getattr(jf_libraries, "USER_LIBRARY_UPPER", ""))
-    except Exception:
-        pass
     # 独立部署（无 OverlayFS）或非 mount 模式：真实已下载 .strm 就在 meta_dir 里
     if os.environ.get("ANIFIN_STANDALONE") == "1" or not os.path.ismount(ML.META_ROOT):
         add(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
@@ -1652,11 +1912,24 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     pref = str((_pv.get("group") if isinstance(_pv, dict) else "") or "")
                 had_pref = bool(pref)
                 _ginfo = {}
+                _follow_batch = None
                 if pref:
                     # 加入追番时已经选过来源：后续新集固定沿用，不再按完整度/评分重新选源。
                     chosen_group = _match_group_name(items, pref)
+                    _follow_batch = pick_follow_batch(
+                        items, work=work, season=season, expected_eps=expected,
+                        group=chosen_group)
                 else:
-                    chosen_group, _ginfo = vm.select_source(items, "", expected_eps=expected)
+                    _follow_batch = pick_follow_batch(
+                        items, work=work, season=season, expected_eps=expected)
+                    if _follow_batch:
+                        chosen_group = _item_group(_follow_batch)
+                        _eps_n = len(expected or _season_episode_numbers(work, season) or [])
+                        _ginfo = {"groups": 1, "total": _eps_n, "coverage": _eps_n,
+                                  "avg": _item_score(_follow_batch), "full": _eps_n > 0,
+                                  "batch": True}
+                    else:
+                        chosen_group, _ginfo = vm.select_source(items, "", expected_eps=expected)
                     if chosen_group:
                         if len(season_nums) == 1:
                             f["source_group"] = chosen_group
@@ -1666,7 +1939,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                             _sg_map[_sgk] = chosen_group
                         f["source_groups"] = _sg_map
                         log(f"追番 {name}: 第{season}季首次选源 {chosen_group}（覆盖 {_ginfo.get('coverage')}/{_ginfo.get('total')} 集"
-                            f"{'，完整' if _ginfo.get('full') else '，不完整'}）")
+                            f"{'，完整' if _ginfo.get('full') else '，不完整'}"
+                            f"{'，整季合集优先' if _follow_batch else ''}）")
                 if chosen_group and had_pref:
                     _exp_set = set(int(x) for x in (expected or []) if str(x).strip())
                     _ch_eps = set()
@@ -1721,18 +1995,47 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     sc = _item_score(it)
                     if ep not in best or sc > best[ep][1]:
                         best[ep] = (it, sc)
-                if not best:
+                batch_queue = []
+                _need_pool = expected or set(_season_episode_numbers(work, season))
+                _new_eps = sorted(
+                    ep for ep in _need_pool if ep not in have and ep > base_ep)
+                if _follow_batch and _new_eps:
+                    batch_queue = [(_new_eps[0], _follow_batch)]
+                    best = {}
+                    log(f"追番 {name}: 第{season}季优先整季合集 {chosen_group or _item_group(_follow_batch)}"
+                        f"（{_follow_batch.get('episode_range') or '整季'}）")
+                elif items:
+                    _uncovered = sorted(ep for ep in _new_eps if ep not in best)
+                    _picked_batch = set()
+                    for _ep in _uncovered:
+                        _bc = pick_batch_item(items, episode=_ep, work=work, season=season,
+                                              preferred_group=chosen_group)
+                        if not _bc:
+                            continue
+                        _bih = _resolve_infohash(_bc)
+                        if not _bih or _bih in _picked_batch:
+                            continue
+                        _picked_batch.add(_bih)
+                        batch_queue.append((_ep, _bc))
+                if not best and not batch_queue:
                     log(f"追番 {name}: 第{season}季没有新集")
                     _fail_searching(wid, season, "未找到片源")
                     continue
-                for ep in sorted(best):
-                    it, sc = best[ep]
+                queue = [(ep, best[ep][0]) for ep in sorted(best)] + batch_queue
+                for ep, it in queue:
+                    sc = _item_score(it)
+                    _is_batch = is_batch_item(it)
+                    _batch_extra = ({"batch": True,
+                                     "episode_range": it.get("episode_range"),
+                                     "batch_episodes": batch_episodes_for(it, work, season)}
+                                    if _is_batch else {})
                     try:
                         _record({"work": wid, "season": season, "ep": ep,
                                  "title": str(it.get("title") or name or ""),
                                  "status": "queued", "stage": "已找到片源，准备下载",
                                  "source": str(it.get("source") or ""),
-                                 "source_url": str(it.get("url") or it.get("magnet") or "")})
+                                 "source_url": str(it.get("url") or it.get("magnet") or ""),
+                                 **_batch_extra})
                     except Exception:
                         pass
                     if cfg.get("video_target") or cfg.get("video_fallback_target"):
@@ -1838,7 +2141,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                             local, hash=ih, title=it.get("title", ""), work=wid,
                             layout={k: work.get(k) for k in ("title", "year", "tmdb", "library")},
                             rel=work["path"], library=work.get("library", "动漫"),
-                            season=season, ep=ep, added=int(time.time()), source_url=url),
+                            season=season, ep=ep, added=int(time.time()), source_url=url,
+                            **_batch_extra),
                             "queued"))
                         result["queued"] += 1
                         continue
@@ -1853,7 +2157,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         tasks.append(TS.init_record({
                             "hash": ih, "title": it.get("title", ""), "work": wid,
                             "rel": work.get("path"), "library": work.get("library", "动漫"),
-                            "season": season, "ep": ep, "added": int(time.time())}, "queued"))
+                            "season": season, "ep": ep, "added": int(time.time()),
+                            **_batch_extra}, "queued"))
                         result["queued"] += 1
                     else:
                         _record({"work": wid, "season": season, "ep": ep,

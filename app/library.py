@@ -3,6 +3,7 @@
 """
 import gzip, hashlib, json, os, re, threading, time
 import meta_layout as ML
+import meta_stat as MS
 import xml.etree.ElementTree as ET
 
 _CACHE = {"ts": 0, "data": None, "dir": "", "stale": False}
@@ -531,6 +532,8 @@ def _scan_work(root, rel, episode_detail=False):
     except Exception:
         return None
     for e in entries:
+        if MS.is_stat_name(e):
+            continue
         sp = os.path.join(root, e)
         if not (os.path.isdir(sp) and e.lower().startswith("season")):
             continue
@@ -544,7 +547,7 @@ def _scan_work(root, rel, episode_detail=False):
             files = []
         episodes = []
         for f in files:
-            if not f.lower().endswith(".strm"):
+            if MS.is_stat_name(f) or not f.lower().endswith(".strm"):
                 continue
             ph = _is_ph(os.path.join(sp, f))
             em = re.search(r"S(\d+)E(\d+)", f, re.I)
@@ -653,6 +656,8 @@ def _scan_root(root):
                 except Exception:
                     continue
                 for name in names:
+                    if MS.is_stat_name(name):
+                        continue
                     wp = os.path.join(gp, name)
                     if not os.path.isdir(wp) or os.path.islink(wp):
                         continue

@@ -83,7 +83,7 @@ export function CommunitySettings() {
   }
   return <section id="set-community" className="rounded-2xl border border-current/15 p-4">
     <h2 className="mb-2 text-lg font-semibold">GitHub 社区</h2>
-    <p className="mb-3 text-sm opacity-75">连接 GitHub 后可报告错误、提交元数据 PR。贡献将公开到 zccrs/anifin-meta。</p>
+    <p className="mb-3 text-sm opacity-75">连接 GitHub 后可报告错误、提交元数据 PR。贡献将公开到元数据仓库。</p>
     {s.error && <p className="text-sm">{s.error}</p>}
     <details className="mb-3 text-sm">
       <summary className="cursor-pointer">管理员配置 GitHub OAuth App</summary>
@@ -129,7 +129,7 @@ export function CommunitySettings() {
       <div role="dialog" aria-modal="true" aria-labelledby="star-title"
         className="w-full max-w-sm rounded-2xl border border-[color:var(--hairline)] bg-[var(--surface)] p-5 text-[#1d1d1f] shadow-[0_18px_48px_rgba(0,0,0,.28)] dark:text-[#e8ecf5]">
         <h3 id="star-title" className="mb-2 text-lg font-semibold">支持 Anifin</h3>
-        <p className="mb-4 text-sm">喜欢 Anifin 吗？点击后将使用你刚连接的 GitHub 账号为 zccrs/anifin 添加 Star。</p>
+        <p className="mb-4 text-sm">喜欢 Anifin 吗？点击后将使用你刚连接的 GitHub 账号为本项目添加 Star。</p>
         {starError && <p role="alert" className="mb-2 text-sm">{starError}</p>}
         <div className="flex justify-end gap-2">
           <button autoFocus className={btn} disabled={starring} onClick={dismissStar}>暂时跳过</button>

@@ -2,6 +2,7 @@
 import ctypes
 import json
 import os
+import shutil
 import signal
 import stat
 import re
@@ -41,16 +42,126 @@ def unmount(path, lazy=False):
         raise OSError(code, os.strerror(code), str(path))
 
 
-def _meta_priority():
-    """Read same-name metadata priority from app config (default local)."""
-    cfg_path = os.environ.get("CHASEANIME_CFG", "/data/config.json")
+_FUSE_PROCS = {}
+
+
+def _fuse_requested(base_root):
+    """Decide whether to wrap metadata lowers with the image-mapping FUSE."""
+    mode = str(os.environ.get("ANIFIN_META_FUSE", "auto")).strip().lower()
+    if mode in ("0", "false", "no", "off", "disabled"):
+        return False
+    if mode in ("1", "true", "yes", "on", "enabled"):
+        return True
     try:
-        with open(cfg_path, encoding="utf-8") as fh:
-            data = json.load(fh)
-        value = ((data or {}).get("meta_sync") or {}).get("priority") or "local"
-        return "official" if str(value).lower() == "official" else "local"
+        return (Path(str(base_root)) / "manifest.json").is_file()
+    except (OSError, TypeError):
+        return False
+
+
+def _fuse_usable():
+    try:
+        if not os.path.exists("/dev/fuse"):
+            return False
+    except OSError:
+        return False
+    try:
+        import importlib.util
+        return importlib.util.find_spec("fuse") is not None
     except Exception:
-        return "local"
+        return False
+
+
+def _manifest_for_sources(sources):
+    for _name, src in sources:
+        try:
+            p = Path(str(src)) / "manifest.json"
+            if p.is_file():
+                return str(p)
+        except (OSError, TypeError):
+            continue
+    return ""
+
+
+def _fuse_script_path():
+    here = Path(__file__).resolve()
+    candidates = [here.parent.parent / "app" / "meta_fuse.py",
+                  here.parent / "app" / "meta_fuse.py"]
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return str(candidates[0])
+
+
+def _state_for_official(official):
+    if not official:
+        return ""
+    try:
+        p = Path(str(official))
+        if p.name == "current":
+            p = p.parent
+        return str(p / "state.json")
+    except (OSError, TypeError):
+        return ""
+
+
+def _mount_fuse_layer(src, mp, manifest_path="", cache_dir="", state_path="",
+                      lower_roots=None, upper="", visible_manifest=""):
+    script = _fuse_script_path()
+    if not os.path.isfile(script):
+        raise RuntimeError("meta_fuse.py 不存在: " + script)
+    cmd = [sys.executable, script, "--src", str(src), "--mount", str(mp)]
+    if manifest_path:
+        cmd += ["--manifest", str(manifest_path)]
+    if state_path:
+        cmd += ["--state", str(state_path)]
+    if cache_dir:
+        cmd += ["--cache", str(cache_dir)]
+    for lower in (lower_roots or []):
+        cmd += ["--lower", str(lower)]
+    if upper:
+        cmd += ["--upper", str(upper)]
+    if visible_manifest:
+        cmd += ["--visible-manifest", str(visible_manifest)]
+    env = os.environ.copy()
+    env.setdefault("PYTHONUNBUFFERED", "1")
+    proc = subprocess.Popen(cmd, env=env)
+    _FUSE_PROCS[str(mp)] = proc
+    deadline = time.time() + 20
+    try:
+        while time.time() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                raise RuntimeError(f"FUSE 挂载进程退出 ({rc}): {mp}")
+            if os.path.ismount(str(mp)):
+                return proc
+            time.sleep(0.05)
+        raise RuntimeError(f"FUSE 挂载超时: {mp}")
+    except BaseException:
+        _stop_fuse_layer(str(mp))
+        raise
+
+
+def _stop_fuse_layer(path):
+    proc = _FUSE_PROCS.pop(str(path), None)
+    if proc is None:
+        return
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+        except OSError:
+            pass
+
+
+def _meta_priority():
+    """Compatibility shim: read-only metadata sources have fixed precedence."""
+    return "official"
 
 
 def _layer_sources(base, local, official, priority):
@@ -67,27 +178,19 @@ def _layer_sources(base, local, official, priority):
                 off_src = os.path.realpath(p)
         except OSError:
             off_src = None
-    loc_src = os.path.realpath(str(local)) if local else None
-    if priority == "official":
-        if off_src:
-            out.append(("official", off_src))
-        if loc_src:
-            out.append(("local", loc_src))
-    else:
-        if loc_src:
-            out.append(("local", loc_src))
-        if off_src:
-            out.append(("official", off_src))
+    if off_src:
+        out.append(("official", off_src))
     out.append(("base", os.path.realpath(str(base))))
     return out
 
 
-def mount_overlay(lower, upper, work, view, official=None, local=None, priority=None):
+def mount_overlay(lower, upper, work, view, official=None, local=None, priority=None, fuse=None):
     """Only the merged view is exposed to applications. Never mutate lower.
 
-    Layers (high -> low): user upperdir / local auto-refresh lower /
-    official Git delta lower / readonly image base lower.
-    Returns the list of bind-mounted lower mountpoints for later detach.
+    Layers (high -> low): user upperdir / official Git lower / readonly image base.
+    With FUSE enabled, the merged view hides ``*.anifin-stat`` sidecars and
+    maps them to on-demand images while writing changes directly to upper.
+    Returns the list of lower mountpoints for later detach.
     """
     upper, work, view = str(upper), str(work), str(view)
     for path in (upper, work, view):
@@ -96,140 +199,151 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
         raise RuntimeError("OverlayFS upper and work must share a filesystem")
     if priority is None:
         priority = _meta_priority()
-    local_path = local or os.environ.get("ANIFIN_META_LOCAL_ROOT", "/data/meta-local")
-    try:
-        Path(local_path).mkdir(parents=True, exist_ok=True)
-    except OSError:
-        pass
-    sources = _layer_sources(lower, local_path, official, priority)
-    layer_root = Path(work).parent / "lower-layers" / str(int(time.time() * 1000))
+    sources = _layer_sources(lower, None, official, priority)
+    if fuse is None:
+        fuse = _fuse_requested(lower) and _fuse_usable()
+    manifest_path = _manifest_for_sources(sources) if fuse else ""
+    state_path = _state_for_official(official) if fuse else ""
+    cache_dir = os.environ.get("ANIFIN_META_IMAGE_CACHE", "")
+    if fuse:
+        # A kernel OverlayFS over FUSE lowers is denied by the target sysbox/kernel.
+        # Let the FUSE filesystem merge all layers and own the public mountpoint.
+        try:
+            if os.path.ismount(view):
+                unmount(view, lazy=True)
+            for child in Path(view).iterdir():
+                if child.is_dir() and not child.is_symlink(): shutil.rmtree(child)
+                else: child.unlink()
+        except FileNotFoundError:
+            pass
+        _mount_fuse_layer(sources[-1][1], view, manifest_path, cache_dir,
+                          state_path, [src for _name, src in sources], upper)
+        return [view]
+    layer_root = Path(work).parent / "lower-layers" / f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     boundary = []
     mountpoints = []
     try:
         for i, (name, src) in enumerate(sources):
             mp = layer_root / f"{i}-{name}"
             mp.mkdir(parents=True, exist_ok=True)
-            mount(src, str(mp), flags=MS_BIND)
-            mount(None, str(mp), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
+            if fuse:
+                _mount_fuse_layer(src, mp, manifest_path, cache_dir, state_path)
+            else:
+                mount(src, str(mp), flags=MS_BIND)
+                mount(None, str(mp), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
             boundary.append(mp)
             mountpoints.append(str(mp))
         opts = (f"lowerdir={':'.join(mountpoints)},upperdir={upper},workdir={work},"
                 "redirect_dir=off,metacopy=off,index=off")
         mount("overlay", view, "overlay", options=opts)
-    except BaseException:
+    except BaseException as exc:
         for path in reversed(boundary):
             try:
                 unmount(str(path), lazy=True)
             except OSError:
                 pass
-        try:
-            layer_root.rmdir()
-        except OSError:
-            pass
+            _stop_fuse_layer(str(path))
+        shutil.rmtree(layer_root, ignore_errors=True)
         raise
     return mountpoints
 
 
 USER_LIB = Path("/data/user-library")
-USER_LIB_UPPER = Path("/data/user-library-upper")
-USER_LIB_WORK = Path("/data/user-library-work")
-USER_LIB_LOWER = Path("/data/.anifin-overlay/user-lowers")
 USER_LIB_MANIFEST = Path("/data/.anifin-overlay/user-mounts.json")
-_USER_MOUNTS = {}
-
-
-def _read_user_manifest():
-    try:
-        data = json.loads(USER_LIB_MANIFEST.read_text(encoding="utf-8"))
-    except Exception:
-        return []
-    out = []
-    for rel in data if isinstance(data, list) else []:
-        rel = str(rel or "").strip().strip("/")
-        if not rel or ".." in rel.split("/") or rel.startswith("."):
-            continue
-        out.append(rel)
-    return list(dict.fromkeys(out))
-
-
-def _unmount_user_one(rel):
-    info = _USER_MOUNTS.pop(rel, None)
-    if not info:
-        return
-    for path in (info.get("target"), info.get("lower")):
-        if path:
-            try:
-                unmount(str(path), lazy=True)
-            except OSError:
-                pass
-    try:
-        Path(info["lower"]).rmdir()
-    except OSError:
-        pass
+_USER_LIB_MOUNTED = False
 
 
 def unmount_all_user_mounts():
-    for rel in list(_USER_MOUNTS):
-        _unmount_user_one(rel)
+    """Compatibility no-op; user-library is one FUSE path projection."""
+    global _USER_LIB_MOUNTED
+    if _USER_LIB_MOUNTED:
+        try:
+            unmount(str(USER_LIB), lazy=True)
+        except OSError:
+            pass
+        _stop_fuse_layer(str(USER_LIB))
+        _USER_LIB_MOUNTED = False
 
 
-def sync_user_mounts():
-    """Mount one two-layer overlay per followed work: lower=meta-view, upper=only overrides."""
-    if not USER_LIB.exists():
-        USER_LIB.mkdir(parents=True, exist_ok=True)
-    wanted = set(_read_user_manifest())
-    for rel in list(_USER_MOUNTS):
-        if rel not in wanted:
-            _unmount_user_one(rel)
-    meta_view = Path("/data/meta-view")
-    for rel in sorted(wanted):
-        src = meta_view / rel
-        if not src.is_dir():
-            continue
-        target = USER_LIB / rel
-        if rel in _USER_MOUNTS and os.path.ismount(str(target)):
-            continue
-        try:
-            if target.is_symlink() or target.is_file():
-                target.unlink()
-            target.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            print(f"User library target error {target}: {exc}", file=sys.stderr, flush=True)
-            continue
-        lower = USER_LIB_LOWER / rel.replace("/", "__")
-        upper = USER_LIB_UPPER / rel
-        work = USER_LIB_WORK / rel
-        try:
-            lower.parent.mkdir(parents=True, exist_ok=True)
-            upper.mkdir(parents=True, exist_ok=True)
-            work.mkdir(parents=True, exist_ok=True)
-            if lower.is_mount():
+def sync_user_mounts(lower=None, official=None, upper=None):
+    """Expose followed paths through one filtered FUSE view of the same two layers."""
+    global _USER_LIB_MOUNTED
+    USER_LIB.mkdir(parents=True, exist_ok=True)
+    if _USER_LIB_MOUNTED or not _fuse_usable():
+        return
+    lower = str(lower or os.environ.get("ANIFIN_BUILTIN_ROOT", "/app/builtin_meta"))
+    upper = str(upper or "/data/.anifin-overlay/upper")
+    sources = _layer_sources(lower, None, official or os.environ.get(
+        "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current"), "official")
+    _mount_fuse_layer(sources[-1][1], str(USER_LIB), _manifest_for_sources(sources),
+                      os.environ.get("ANIFIN_META_IMAGE_CACHE", ""),
+                      _state_for_official(official or os.environ.get(
+                          "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")),
+                      [src for _name, src in sources], upper,
+                      str(USER_LIB_MANIFEST))
+    _USER_LIB_MOUNTED = True
+
+
+def import_legacy_writable_data(upper, storage="/data/.anifin-overlay"):
+    """Copy old local/user-library data into upper once, preserving existing upper files."""
+    upper = Path(upper)
+    marker = Path(storage) / ".legacy-metadata-imported"
+    if marker.exists():
+        return
+    roots = [Path(os.environ.get("ANIFIN_META_LOCAL_ROOT", "/data/meta-local")),
+             Path(os.environ.get("ANIFIN_USER_LIBRARY_UPPER_ROOT", "/data/user-library-upper"))]
+    roots = [p for p in roots if p.is_dir() and p.resolve() != upper.resolve()]
+    upper.mkdir(parents=True, exist_ok=True)
+    original = set()
+    for root, _dirs, files in os.walk(upper, followlinks=False):
+        for name in files:
+            original.add(os.path.relpath(os.path.join(root, name), upper))
+    upper_real = os.path.realpath(upper)
+    for legacy in roots:
+        for root, dirs, files in os.walk(legacy, followlinks=False):
+            rel_dir = os.path.relpath(root, legacy)
+            dest_dir = upper / ("" if rel_dir == "." else rel_dir)
+            try:
+                if os.path.commonpath((os.path.realpath(dest_dir), upper_real)) != upper_real:
+                    dirs[:] = []
+                    continue
+            except ValueError:
+                dirs[:] = []
+                continue
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            for name in dirs:
+                src = Path(root) / name
+                if src.is_symlink():
+                    dst = dest_dir / name
+                    if not dst.exists() and not dst.is_symlink():
+                        dst.symlink_to(os.readlink(src))
+            for name in files:
+                src, dst = Path(root) / name, dest_dir / name
+                rel = os.path.relpath(dst, upper)
+                if rel in original:
+                    continue
                 try:
-                    unmount(str(lower), lazy=True)
+                    st = src.lstat()
                 except OSError:
-                    pass
-            lower.mkdir(parents=True, exist_ok=True)
-            mount(str(src), str(lower), flags=MS_BIND)
-            mount(None, str(lower), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
-            opts = (f"lowerdir={lower},upperdir={upper},workdir={work},"
-                    "redirect_dir=off,metacopy=off,index=off")
-            mount("overlay", str(target), "overlay", options=opts)
-            _USER_MOUNTS[rel] = {"target": target, "lower": lower}
-        except Exception as exc:                  # noqa: BLE001
-            print(f"User library mount failed {rel}: {exc}", file=sys.stderr, flush=True)
-            try:
-                unmount(str(target), lazy=True)
-            except OSError:
-                pass
-            try:
-                unmount(str(lower), lazy=True)
-            except OSError:
-                pass
+                    continue
+                if stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) == 0 and os.minor(st.st_rdev) == 0:
+                    portable = dst.with_name(".wh." + dst.name)
+                    portable.touch(exist_ok=True)
+                elif stat.S_ISLNK(st.st_mode):
+                    if dst.exists() or dst.is_symlink():
+                        dst.unlink()
+                    dst.symlink_to(os.readlink(src))
+                elif stat.S_ISREG(st.st_mode):
+                    shutil.copy2(src, dst)
+                else:
+                    continue
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("imported", encoding="utf-8")
 
 
 def _file_mtime(path):
     try:
-        return Path(path).stat().st_mtime
+        return Path(path).stat().st_mtime_ns
     except OSError:
         return None
 
@@ -242,8 +356,6 @@ def _write_mount_marker(path, official, base, priority=None, local=None):
             value = os.path.basename(os.path.realpath(official))
         else:
             value = "base"
-        if priority or local:
-            value += f"|{priority or 'local'}|{os.path.basename(str(local or ''))}"
         tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(value, encoding="utf-8")
         os.replace(tmp, path)
@@ -295,11 +407,19 @@ def restore_quarter_whiteout(upper, name):
     if not re.fullmatch(r"\d{4}年-(冬季番|春季番|夏季番|秋季番)", name or ""):
         raise ValueError("季度目录名不合法")
     path = Path(upper) / "动漫" / name
-    info = path.lstat()
-    if not (stat.S_ISCHR(info.st_mode) and os.major(info.st_rdev) == 0
-            and os.minor(info.st_rdev) == 0):
+    portable = Path(upper) / "动漫" / (".wh." + name)
+    try:
+        info = path.lstat()
+        valid = (stat.S_ISCHR(info.st_mode) and os.major(info.st_rdev) == 0
+                 and os.minor(info.st_rdev) == 0)
+    except FileNotFoundError:
+        valid = False
+    if not valid and not portable.is_file():
         raise ValueError("季度路径不是 OverlayFS 删除标记")
-    path.unlink()
+    if valid:
+        path.unlink()
+    else:
+        portable.unlink()
 
 
 def main():
@@ -308,7 +428,6 @@ def main():
     runtime = data / ".anifin-runtime" / key
     lower = Path(os.environ["ANIFIN_BUILTIN_ROOT"])
     official = os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")
-    local_meta = os.environ.get("ANIFIN_META_LOCAL_ROOT", "/data/meta-local")
     reload_file = Path(os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/reload"))
     mount_marker = Path(os.environ.get("ANIFIN_META_MOUNT_MARKER", "/data/.anifin-overlay/mounted_version"))
     wait_ready(runtime / ".ready")
@@ -319,6 +438,9 @@ def main():
     last_reload_mtime = None
     children = []
     stopping = False
+    if _fuse_requested(lower) and not _fuse_usable():
+        print("元数据 FUSE 不可用（缺少 /dev/fuse 或 fusepy），回退原始元数据层；新布局下图片不可见",
+              file=sys.stderr, flush=True)
 
     def stop(signum, frame):
         nonlocal stopping
@@ -329,16 +451,19 @@ def main():
 
     def do_mount():
         nonlocal mounted, mounted_lowers, last_reload_mtime
-        priority = _meta_priority()
+        priority = "official"
+        import_legacy_writable_data(storage / "upper", storage)
         mounted_lowers = mount_overlay(lower, storage / "upper", storage / "work", view,
-                                       official=official, local=local_meta, priority=priority)
+                                       official=official, priority=priority)
         mounted = True
+        sync_user_mounts(lower, official, storage / "upper")
         last_reload_mtime = _file_mtime(reload_file)
-        _write_mount_marker(mount_marker, official, lower, priority=priority, local=local_meta)
+        _write_mount_marker(mount_marker, official, lower)
 
     def do_reload(before_mount=None):
-        """Recompose lower layers when official/local/priority changes."""
+        """Recompose the read-only Git/base layers."""
         nonlocal mounted, mounted_lowers
+        unmount_all_user_mounts()
         old_lowers = list(mounted_lowers)
         try:
             unmount(view, lazy=True)
@@ -349,6 +474,7 @@ def main():
                 unmount(path, lazy=True)
             except OSError as exc:
                 print(f"Overlay reload: detach lower {path}: {exc}", file=sys.stderr, flush=True)
+            _stop_fuse_layer(path)
             try:
                 Path(path).parent.rmdir()
             except OSError:
@@ -360,10 +486,9 @@ def main():
                 before_mount()
         finally:
             do_mount()
-        print("Overlay reloaded: priority=%s official=%s local=%s" % (
-            _meta_priority(),
+        print("Metadata view reloaded: official=%s base=%s" % (
             os.path.realpath(official) if Path(official).is_dir() else "base",
-            os.path.realpath(local_meta)), flush=True)
+            os.path.realpath(lower)), flush=True)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
@@ -387,6 +512,18 @@ def main():
         do_mount()
         # Jellyfin runs in this namespace and reads the same mounted view.
         preserve_server_id("/config", data)
+        # The plugin files live in Jellyfin's persistent data volume, not in the
+        # staged executable runtime under /data/.anifin-jellyfin-runtime.
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+        danmu_restart_file = data / ".anifin-overlay" / "danmu-restart"
+        try:
+            import danmu_plugin
+            result = danmu_plugin.sync_from_config(os.environ.get("CHASEANIME_CFG", "/data/config.json"), "/config")
+            if result.get("installed") or result.get("changed"):
+                print("Danmu 插件已同步到 Jellyfin 数据目录", flush=True)
+        except Exception as exc:
+            print("Danmu 插件同步失败：%s" % str(exc)[:160], file=sys.stderr, flush=True)
+        last_danmu_restart = _file_mtime(danmu_restart_file)
         jf_env = os.environ.copy()
         jf_env.pop("PYTHONHOME", None)
         jf_env.update(
@@ -399,8 +536,24 @@ def main():
             JELLYFIN_WEB_DIR=str(jf_runtime / "jellyfin/jellyfin-web"),
             JELLYFIN_FFMPEG=str(jf_runtime / "ffmpeg/ffmpeg"),
         )
-        children.append(subprocess.Popen([str(jf_runtime / "jellyfin/jellyfin")], env=jf_env))
-        while not stopping and all(p.poll() is None for p in children):
+        jellyfin_cmd = [str(jf_runtime / "jellyfin/jellyfin")]
+        jellyfin_child = subprocess.Popen(jellyfin_cmd, env=jf_env)
+        while not stopping and children[0].poll() is None:
+            if jellyfin_child.poll() is not None:
+                return 1
+            dm = _file_mtime(danmu_restart_file)
+            if dm is not None and dm != last_danmu_restart:
+                last_danmu_restart = dm
+                jellyfin_child.terminate()
+                try:
+                    jellyfin_child.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    jellyfin_child.kill()
+                    jellyfin_child.wait()
+                if stopping:
+                    break
+                jellyfin_child = subprocess.Popen(jellyfin_cmd, env=jf_env)
+                print("Jellyfin 已重启以加载 Danmu 插件配置", flush=True)
             # Restore requests are handled only while the overlay is detached.
             for request in sorted(storage.glob("restore-*.request")):
                 result = request.with_suffix(".result")
@@ -432,6 +585,14 @@ def main():
             time.sleep(1)
         return 0 if stopping else 1
     finally:
+        jellyfin_child = locals().get("jellyfin_child")
+        if jellyfin_child is not None and jellyfin_child.poll() is None:
+            jellyfin_child.terminate()
+            try:
+                jellyfin_child.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                jellyfin_child.kill()
+                jellyfin_child.wait()
         for child in children:
             if child.poll() is None:
                 child.terminate()
@@ -442,11 +603,13 @@ def main():
                 child.kill()
                 child.wait()
         paths = ([view] + list(mounted_lowers)) if mounted else []
+        unmount_all_user_mounts()
         for path in paths:
             try:
                 unmount(path, lazy=True)
             except OSError as exc:
                 print(f"Unmount {path}: {exc}", file=sys.stderr, flush=True)
+            _stop_fuse_layer(path)
 
 
 if __name__ == "__main__":

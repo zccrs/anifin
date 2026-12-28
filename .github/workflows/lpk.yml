@@ -12,6 +12,10 @@ permissions:
 jobs:
   lpk:
     runs-on: ubuntu-latest
+    env:
+      ANIFIN_GITHUB_OWNER: ${{ github.repository_owner }}
+      ANIFIN_GITHUB_REPO: ${{ github.repository }}
+      ANIFIN_META_REPO: ${{ github.repository_owner }}/anifin-meta
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -22,7 +26,12 @@ jobs:
           python-version: "3.12"
 
       - name: Build code image (without metadata)
-        run: docker build --network host --target lpk-code -t lzcapp-chaseanime:latest .
+        run: >-
+          docker build --network host --target lpk-code
+          --build-arg GITHUB_REPOSITORY_OWNER=${{ github.repository_owner }}
+          --build-arg GITHUB_REPOSITORY=${{ github.repository }}
+          --build-arg GITHUB_META_REPO=anifin-meta
+          -t lzcapp-chaseanime:latest .
 
       - name: Build LPK (embedded code image + remote metadata service)
         run: python3 build_lpk.py

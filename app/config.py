@@ -10,22 +10,22 @@ UNIFIED_META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
 _lock = threading.Lock()
 
 DEFAULTS = {
-    # 统一元数据目录 = OverlayFS 合并视图（镜像只读层 + 官方Git增量层 + 用户可写层）
+    # 统一元数据目录 = Git/镜像只读下层 + 持久化用户可写上层
     "meta_dir": UNIFIED_META_ROOT,
     "meta_sync": {
-        "mode": "git",               # git=默认从 GitHub 仓库增量拉取；local=本机自检自刷新
+        "mode": "git",               # 元数据只通过官方 Git 仓库更新
         "enabled": True,
-        "repo": "zccrs/anifin-meta",
         "branch": "master",
-        "token": "",
         "interval_minutes": 360,
-        "priority": "local",         # 同名元数据优先级：local=本地自更新层；official=官方Git层
-        "mirror": "github",          # Git 默认主站：github/ghproxy/ghfast/kkgithub/ghproxynet，失败自动回退
+        "priority": "official",      # 旧配置兼容字段；官方层固定优先于镜像基座
+        "mirror": "github",
+        "mirror_url": "",
     },
     "video_dir": "",                   # 视频存储目录：无默认值，必须由用户设置（取决于用户加的网盘挂载）
     "filter": {"min_rating": 0, "filter_kids": True, "filter_r18": True},
     "public_base": "",                  # 对播放器可见的本服务地址，如 http://192.168.1.10:8787
     "user_meta_host": "",               # 高级：写入用户元数据 .strm 的地址前缀；空=自动（懒猫内网地址优先，否则 public_base）
+    "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "proxy",             # proxy 或 direct；直连不可用时自动回退代理
     "storage": {
         "115": {"enabled": False, "cookies": ""},
@@ -38,6 +38,9 @@ DEFAULTS = {
     "video_fallback_target": None,     # 备用视频存储目录：主用不可达或下载失败时使用
     "video_fallback_dir": "",          # 备用目录为本地路径时的实际根目录（内部字段）
     "jellyfin": {"url": "", "api_key": "", "user_id": "", "library_root": ""},
+    "danmu": {"enabled": False,
+              "server_url": "https://danmu-api.zccrs.heiyu.space",
+              "allowed_platforms": ""},
     "hermes": {"base_url": "", "api_key": ""},          # 旧内置 AI 配置（已废弃，仅兼容）
     # 小龙猫联动：不内嵌 AI；通过 MCP+Skill 双向协作
     "assistant": {"pick_source": False, "post_verify": False, "endpoint": "", "share_watch_history": True},
@@ -65,7 +68,7 @@ DEFAULTS = {
                "daily_time": "09:00", "timezone": "Asia/Shanghai", "last_daily": ""},
     "timing": dict(timing.DEFAULTS),
     "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": "", "channels": []},
-    "auto_meta": {"enabled": True, "interval_minutes": 180, "recent_days": 60,
+    "auto_meta": {"enabled": False, "interval_minutes": 180, "recent_days": 60,
                   "airing_notify": True, "airing_notify_recent_days": 3},  # 自动检查连载番剧元数据 + 新番开播通知
     "ignored_builtin": [],          # 用户隐藏的内置番剧 id（不改包内文件）
     "notifications": [],
@@ -181,16 +184,16 @@ def load():
         except Exception:
             cur = {}
         cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
+        # 丢弃旧版可自定义 Git 仓库/镜像配置，防止继续从设置 API 暴露。
+        for key in ("repo", "token"):
+            (cfg.get("meta_sync") or {}).pop(key, None)
+        cfg.setdefault("meta_sync", {}).update(mode="git", priority="official")
         cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
         # 元数据不再分 user_meta / meta：统一落到 OverlayFS 合并视图。
         # 历史默认路径直接归一到 ANIFIN_META_ROOT 指向的合并视图。
         md = (cfg.get("meta_dir") or "").strip()
         if not md or md in ("/data/meta", "/data/user_meta"):
             cfg["meta_dir"] = UNIFIED_META_ROOT
-        if os.environ.get("ANIFIN_STANDALONE") == "1":
-            ms = cfg.setdefault("meta_sync", {})
-            if not str(os.environ.get("ANIFIN_META_SYNC_MODE") or "").strip():
-                ms["mode"] = "local"
         return apply_auto_public(apply_auto_jellyfin(cfg))
 
 

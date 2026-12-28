@@ -53,15 +53,13 @@ class BackfillHistoryTests(unittest.TestCase):
         self.root = Path(self.td.name)
         self.builtin = self.root / "builtin"
         self.official = self.root / "official"
-        self.local = self.root / "local"
         self.upper = self.root / "upper"
         self.meta = self.root / "meta"
-        for p in (self.builtin, self.official, self.local, self.upper, self.meta):
+        for p in (self.builtin, self.official, self.upper, self.meta):
             p.mkdir(parents=True, exist_ok=True)
         self.patches = [
             patch.object(BH.ML, "BUILTIN_ROOT", str(self.builtin)),
             patch.object(BH.ML, "OFFICIAL_ROOT", str(self.official)),
-            patch.object(BH.ML, "LOCAL_ROOT", str(self.local)),
             patch.object(BH.ML, "USER_LAYER_ROOT", str(self.upper)),
             patch.object(BH.ML, "META_ROOT", str(self.meta)),
             patch.object(BH.C, "CFG_PATH", str(self.root / "config.json")),
@@ -127,12 +125,12 @@ class BackfillHistoryTests(unittest.TestCase):
         upper_season.mkdir(parents=True)
         user_nfo = upper_season / "青之箱 - S01E01 - Foo.nfo"
         user_nfo.write_text("USER EDIT", encoding="utf-8")
-        # lower local 层缺 S01E01 但有 S01E02 元数据
-        src_local = self.local / REL / "Season 01"
-        src_local.mkdir(parents=True)
-        (src_local / "青之箱 - S01E02 - Foo.nfo").write_text("LOCAL NFO", encoding="utf-8")
-        (src_local / "青之箱 - S01E02 - Foo-thumb.webp").write_bytes(b"thumb")
-        (self.local / REL / "tvshow.nfo").write_text("LOCAL TVSHOW", encoding="utf-8")
+        # 只读官方 lower 缺 S01E01 但有 S01E02 元数据
+        src_official = self.official / REL / "Season 01"
+        src_official.mkdir(parents=True)
+        (src_official / "青之箱 - S01E02 - Foo.nfo").write_text("OFFICIAL NFO", encoding="utf-8")
+        (src_official / "青之箱 - S01E02 - Foo-thumb.webp").write_bytes(b"thumb")
+        (self.official / REL / "tvshow.nfo").write_text("OFFICIAL TVSHOW", encoding="utf-8")
 
         r1 = self._start([work], [{"id": "w1"}])
         self.assertTrue(r1["ok"])
@@ -154,24 +152,23 @@ class BackfillHistoryTests(unittest.TestCase):
 
     def test_writes_only_upper_and_does_not_pollute_official_or_builtin(self):
         work = _work()
-        for layer, name in ((self.builtin, "BUILTIN"), (self.official, "OFFICIAL"),
-                            (self.local, "LOCAL")):
+        for layer, name in ((self.builtin, "BUILTIN"), (self.official, "OFFICIAL")):
             sdir = layer / REL / "Season 01"
             sdir.mkdir(parents=True)
             (sdir / "ep.nfo").write_text(name, encoding="utf-8")
             (sdir / "ep-thumb.webp").write_bytes(name.encode())
             (layer / REL / "tvshow.nfo").write_text(name, encoding="utf-8")
         before = {n: _tree_sig(p) for n, p in (
-            ("builtin", self.builtin), ("official", self.official), ("local", self.local))}
+            ("builtin", self.builtin), ("official", self.official))}
         res = self._start([work], [{"id": "w1"}])
         job = res["job"]
         self.assertEqual(job["status"], "done")
-        self.assertEqual(job["items"][0]["source"], "local")
+        self.assertEqual(job["items"][0]["source"], "official")
         dst = self.upper / REL / "Season 01"
-        self.assertEqual((dst / "ep.nfo").read_text(encoding="utf-8"), "LOCAL")
-        self.assertEqual((self.upper / REL / "tvshow.nfo").read_text(encoding="utf-8"), "LOCAL")
+        self.assertEqual((dst / "ep.nfo").read_text(encoding="utf-8"), "OFFICIAL")
+        self.assertEqual((self.upper / REL / "tvshow.nfo").read_text(encoding="utf-8"), "OFFICIAL")
         after = {n: _tree_sig(p) for n, p in (
-            ("builtin", self.builtin), ("official", self.official), ("local", self.local))}
+            ("builtin", self.builtin), ("official", self.official))}
         self.assertEqual(before, after)
         self.assertFalse((self.builtin / REL / "Season 02").exists())
         self.assertFalse((self.official / REL / "Season 02").exists())

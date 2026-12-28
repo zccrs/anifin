@@ -56,6 +56,7 @@ class OverlayLayoutTest(unittest.TestCase):
             (q / "Existing (2024)/tvshow.nfo").write_text("user data")
             items = [{"name": "Existing"}, {"name": "New"}]
             with patch.object(seasons, "META_ROOT", tmp), \
+                 patch.object(ml, "USER_LAYER_ROOT", tmp), \
                  patch.object(ml, "LOCAL_ROOT", tmp), \
                  patch.object(seasons.bgm, "season_subjects", return_value=items), \
                  patch.object(seasons, "_grab", return_value=True):

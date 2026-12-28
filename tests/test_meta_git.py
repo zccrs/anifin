@@ -1,4 +1,7 @@
+import gzip
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +14,7 @@ sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "deploy"))
 
 import community
+import config as C
 import meta_git
 import meta_layout as ML
 import overlay_supervisor as supervisor
@@ -22,6 +26,76 @@ def git(cwd, *args):
 
 
 class MetaGitTests(unittest.TestCase):
+    def test_legacy_local_mode_is_normalized_to_official_git(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            cfg_path.write_text(json.dumps({"meta_sync": {"mode": "local", "priority": "local"}}),
+                                encoding="utf-8")
+            with patch.object(C, "CFG_PATH", str(cfg_path)):
+                settings = C.load()["meta_sync"]
+            self.assertEqual(settings["mode"], "git")
+            self.assertEqual(settings["priority"], "official")
+
+    def test_config_load_drops_legacy_repository_and_mirror_options(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "config.json"
+            cfg_path.write_text('{"meta_sync":{"repo":"https://custom.example/meta.git",'
+                                '"token":"secret","mirror":"custom",'
+                                '"mirror_url":"https://mirror.example/"}}', encoding="utf-8")
+            with patch.object(C, "CFG_PATH", str(cfg_path)):
+                ms = C.load()["meta_sync"]
+            for key in ("repo", "token"):
+                self.assertNotIn(key, ms)
+            self.assertEqual(ms["mirror"], "custom")
+            self.assertEqual(ms["mirror_url"], "https://mirror.example/")
+
+    def test_settings_ignore_legacy_repository_and_mirror_options(self):
+        env = {key: "" for key in ("ANIFIN_GITHUB_OWNER", "ANIFIN_GITHUB_REPO",
+                                   "ANIFIN_META_REPO", "ANIFIN_META_OWNER",
+                                   "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY")}
+        env["ANIFIN_GITHUB_OWNER"] = "acme"
+        with patch.dict(os.environ, env):
+            s = meta_git.settings({"meta_sync": {
+                "repo": "https://custom.example/meta.git", "token": "secret",
+                "mirror": "custom", "mirror_url": "https://mirror.example/{url}",
+                "enabled": False, "interval_minutes": 45, "priority": "official",
+            }})
+        self.assertEqual(s["repo"], "acme/anifin-meta")
+        self.assertNotIn("token", s)
+        self.assertEqual(s["mirror"], "custom")
+        self.assertEqual(s["mirror_url"], "https://mirror.example/{url}")
+        self.assertFalse(s["enabled"])
+        self.assertEqual(s["interval_minutes"], 45)
+        self.assertEqual(s["priority"], "official")
+        status = meta_git.status({"meta_sync": {"repo": "https://custom.example/meta.git",
+                                                  "mirror_url": "https://mirror.example/"}})
+        self.assertNotIn("repo", status["settings"])
+        self.assertEqual(status["settings"]["mirror"], "github")
+        self.assertEqual(status["mirror_url"], "https://mirror.example/")
+        self.assertEqual([x["id"] for x in status["mirrors"]],
+                         ["github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom"])
+
+    def test_settings_repo_env_owner_and_custom_meta_repo(self):
+        clean = {key: "" for key in ("ANIFIN_GITHUB_OWNER", "ANIFIN_GITHUB_REPO",
+                                     "ANIFIN_META_REPO", "ANIFIN_META_OWNER",
+                                     "GITHUB_REPOSITORY_OWNER", "GITHUB_REPOSITORY")}
+        with patch.dict(os.environ, clean | {"ANIFIN_GITHUB_OWNER": "acme"}):
+            self.assertEqual(meta_git.settings({})["repo"], "acme/anifin-meta")
+            self.assertEqual(
+                meta_git._year_repo_spec(meta_git.settings({})["repo"], "anifin-meta-2024"),
+                "acme/anifin-meta-2024")
+            self.assertEqual(
+                meta_git._year_repo_spec(meta_git.settings({})["repo"], "anifin-meta-common"),
+                "acme/anifin-meta-common")
+        with patch.dict(os.environ, clean | {"ANIFIN_META_REPO": "team/custom-meta"}):
+            self.assertEqual(meta_git.settings({})["repo"], "team/custom-meta")
+        with patch.dict(os.environ, clean | {"ANIFIN_META_REPO": "renamed-meta",
+                                             "ANIFIN_GITHUB_OWNER": "team"}):
+            self.assertEqual(meta_git.settings({})["repo"], "team/renamed-meta")
+            self.assertEqual(
+                meta_git._year_repo_spec(meta_git.settings({})["repo"], "anifin-meta-2024"),
+                "team/anifin-meta-2024")
+
     def test_large_delta_uses_filtered_pack(self):
         with tempfile.TemporaryDirectory() as td:
             remote = self._remote(td)
@@ -76,8 +150,11 @@ class MetaGitTests(unittest.TestCase):
             cfg = {"meta_sync": {"mode": "git", "repo": f"file://{remote}", "branch": "master",
                                  "priority": "local"}}
             # 首次：基座 commit 即目标 -> up_to_date
-            r = meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
-                                    official_root=str(official), trigger_reload=False)
+            real_settings = meta_git.settings
+            with patch.object(meta_git, "settings", side_effect=lambda c: {
+                    **real_settings(c), "repo": f"file://{remote}"}):
+                r = meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
+                                        official_root=str(official), trigger_reload=False)
             self.assertTrue(r.get("ok"), r)
             self.assertTrue(r.get("up_to_date"), r)
 
@@ -91,8 +168,11 @@ class MetaGitTests(unittest.TestCase):
             target = git(remote, "rev-parse", "HEAD").strip()
 
             with patch.object(meta_git, "_make_whiteout", return_value=True) as wo:
-                r = meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
-                                        official_root=str(official), trigger_reload=False)
+                real_settings = meta_git.settings
+                with patch.object(meta_git, "settings", side_effect=lambda c: {
+                        **real_settings(c), "repo": f"file://{remote}"}):
+                    r = meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
+                                            official_root=str(official), trigger_reload=False)
             self.assertTrue(r.get("ok"), r)
             self.assertTrue(r.get("updated"), r)
             self.assertEqual(r.get("version"), target[:12])
@@ -123,18 +203,18 @@ class MetaGitTests(unittest.TestCase):
         self.assertEqual(out[0][2], "https://git.example.com/team/meta.git")
 
 
-class FourLayerTests(unittest.TestCase):
-    def test_layer_priority_order(self):
+class TwoLayerTests(unittest.TestCase):
+    def test_layer_sources_ignore_retired_local_root(self):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td) / "base"; base.mkdir()
             local = Path(td) / "local"; local.mkdir()
             official = Path(td) / "official"; official.mkdir()
             src = supervisor._layer_sources(base, local, official, "local")
-            self.assertEqual([n for n, _ in src], ["local", "official", "base"])
+            self.assertEqual([n for n, _ in src], ["official", "base"])
             src = supervisor._layer_sources(base, local, official, "official")
-            self.assertEqual([n for n, _ in src], ["official", "local", "base"])
+            self.assertEqual([n for n, _ in src], ["official", "base"])
 
-    def test_contribution_only_reads_local_update_layer(self):
+    def test_contribution_reads_upper_metadata_but_excludes_strm(self):
         with tempfile.TemporaryDirectory() as td:
             view = Path(td) / "view"; local = Path(td) / "local"
             rel = "动漫/2026年-秋季番/测试番 (2026)"
@@ -149,7 +229,7 @@ class FourLayerTests(unittest.TestCase):
             def fake_draft(uid, title, description, files, **kw):
                 captured["files"] = files
                 return {"ok": True, "draft_id": "d1"}
-            with patch.object(ML, "LOCAL_ROOT", str(local)), \
+            with patch.object(ML, "USER_LAYER_ROOT", str(local)), \
                  patch.object(community, "_account", return_value={"token": "t"}), \
                  patch.object(community, "_head", return_value=("master", "head")), \
                  patch.object(community, "api", side_effect=ValueError("HTTP 404")), \
@@ -162,11 +242,284 @@ class FourLayerTests(unittest.TestCase):
             self.assertIn(rel + "/Season 01/测试番 - S01E01.nfo", paths)
             self.assertFalse(any(p.endswith(".strm") for p in paths))
 
-    def test_translations_store_in_local_layer(self):
+    def test_translations_store_in_writable_upper(self):
         import translations
         with tempfile.TemporaryDirectory() as td:
-            with patch.object(ML, "LOCAL_ROOT", td), patch.dict(os.environ, {"CHASEANIME_TRANSLATIONS": ""}):
+            with patch.object(ML, "USER_LAYER_ROOT", td), patch.dict(os.environ, {"CHASEANIME_TRANSLATIONS": ""}):
                 self.assertEqual(translations.store_path(), os.path.join(td, ".anifin", "translations.json"))
+
+
+class SplitMetaSyncTests(unittest.TestCase):
+    def _init(self, path):
+        path.mkdir(parents=True, exist_ok=True)
+        git(path, "init", "-q", "-b", "master")
+        git(path, "config", "user.email", "a@b.c")
+        git(path, "config", "user.name", "test")
+        git(path, "config", "uploadpack.allowFilter", "true")
+        git(path, "config", "uploadpack.allowAnySHA1InWant", "true")
+        return path
+
+    def _commit(self, repo, message):
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", message)
+        return git(repo, "rev-parse", "HEAD").strip()
+
+    @staticmethod
+    def _catalog(works):
+        raw = json.dumps({"count": len(works), "works": works},
+                         ensure_ascii=False, separators=(",", ":")).encode()
+        return gzip.compress(raw, mtime=0)
+
+    def _settings_patch(self, fx, **extra):
+        real_settings = meta_git.settings
+
+        def fake(cfg):
+            out = real_settings(cfg)
+            out.update({"repo": f"file://{fx['root']}", "token": "",
+                        "mirror": "github", "mirror_url": ""})
+            out.update(extra)
+            return out
+
+        return patch.object(meta_git, "settings", side_effect=fake)
+
+    def _work_dir(self, repo, year, title):
+        rel = f"动漫/{year}年-冬季番/{title} ({year})"
+        d = repo / rel
+        (d / "Season 01").mkdir(parents=True, exist_ok=True)
+        return rel, d
+
+    def _sidecar(self, path, rel, data=b"webp"):
+        import hashlib
+        doc = {"app": "anifin", "kind": "stat", "schema": 1, "path": rel,
+               "size": len(data), "mtime": 1700000000, "mode": 0o644,
+               "sha256": hashlib.sha256(data).hexdigest(), "content_type": "image/webp"}
+        path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
+    def _fixture(self, td):
+        root = self._init(Path(td) / "anifin-meta")
+        y2024 = self._init(Path(td) / "anifin-meta-2024")
+        y2026 = self._init(Path(td) / "anifin-meta-2026")
+        common = self._init(Path(td) / "anifin-meta-common")
+
+        rel24, w24 = self._work_dir(y2024, 2024, "作品")
+        (w24 / "tvshow.nfo").write_text("<tvshow><title>旧</title></tvshow>", encoding="utf-8")
+        (w24 / "Season 01/作品 - S01E01.nfo").write_text("ep1", encoding="utf-8")
+        (w24 / "Season 01/作品 - S01E02.nfo").write_text("ep2", encoding="utf-8")
+        (w24 / "poster.webp").write_bytes(b"OLD-IMAGE-BINARY")
+        self._sidecar(w24 / "poster.webp.anifin-stat", rel24 + "/poster.webp")
+        (y2024 / "catalog.json.gz").write_bytes(self._catalog([
+            {"title": "2024旧", "year": "2024", "path": rel24}]))
+        c24_1 = self._commit(y2024, "2024 base")
+
+        rel26, w26 = self._work_dir(y2026, 2026, "作品")
+        (w26 / "tvshow.nfo").write_text("<tvshow><title>2026旧</title></tvshow>", encoding="utf-8")
+        (y2026 / "catalog.json.gz").write_bytes(self._catalog([
+            {"title": "2026旧", "year": "2026", "path": rel26}]))
+        c26_1 = self._commit(y2026, "2026 base")
+
+        (common / "cast").mkdir()
+        (common / "cast/actor.webp").write_bytes(b"CAST-IMAGE")
+        self._sidecar(common / "cast/actor.webp.anifin-stat", "cast/actor.webp", b"CAST-IMAGE")
+        cc_1 = self._commit(common, "common base")
+
+        man = {
+            "schema": 1, "stat_suffix": ".anifin-stat", "meta_layout": "meta/<year>",
+            "media_path_root": "",
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": c24_1,
+                         "media_repo": "anifin-media-2024", "media_commit": "media2024-1"},
+                "2026": {"meta_repo": "anifin-meta-2026", "meta_commit": c26_1,
+                         "media_repo": "anifin-media-2026", "media_commit": "media2026-1"},
+            },
+            "common": {"meta_repo": "anifin-meta-common", "meta_commit": cc_1,
+                       "media_repo": "anifin-media-common", "media_commit": "mediacommon-1"},
+        }
+        (root / "manifest.json").write_text(json.dumps(man, ensure_ascii=False), encoding="utf-8")
+        (root / "platforms.json").write_text('{"v":1}', encoding="utf-8")
+        r1 = self._commit(root, "root base")
+
+        base_root = Path(td) / "meta_git"
+        base_root.mkdir()
+        subprocess.run(["git", "clone", "--filter=blob:none", "--bare", "--depth=1",
+                        f"file://{root}", str(base_root / "base.git")],
+                       check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        (base_root / "BASE_COMMIT").write_text(r1, encoding="utf-8")
+        builtin = Path(td) / "builtin"
+        builtin.mkdir()
+        (builtin / "catalog.json.gz").write_bytes(self._catalog([
+            {"title": "2024旧", "year": "2024", "path": rel24},
+            {"title": "2026旧", "year": "2026", "path": rel26},
+        ]))
+        return {
+            "root": root, "y2024": y2024, "y2026": y2026, "common": common,
+            "base_root": base_root, "builtin": builtin, "man": man,
+            "official": Path(td) / "official", "rel24": rel24, "rel26": rel26,
+            "c24_1": c24_1, "c26_1": c26_1, "cc_1": cc_1, "r1": r1,
+        }
+
+    def test_year_repo_spec_preserves_custom_repo_and_mirror(self):
+        self.assertEqual(meta_git._year_repo_spec("zccrs/anifin-meta", "anifin-meta-2024"),
+                         "zccrs/anifin-meta-2024")
+        self.assertEqual(meta_git._year_repo_spec("https://github.com/fork/anifin-meta.git",
+                                                  "anifin-meta-2024"),
+                         "https://github.com/fork/anifin-meta-2024.git")
+        self.assertEqual(meta_git._year_repo_spec("git@github.com:fork/anifin-meta.git",
+                                                  "anifin-meta-2024"),
+                         "git@github.com:fork/anifin-meta-2024.git")
+        self.assertEqual(meta_git._year_repo_spec("/tmp/x/anifin-meta", "anifin-meta-2024"),
+                         "/tmp/x/anifin-meta-2024")
+        self.assertEqual(meta_git._year_repo_spec("file:///tmp/x/anifin-meta", "anifin-meta-2024"),
+                         "file:///tmp/x/anifin-meta-2024")
+        self.assertEqual(meta_git._year_repo_spec("https://git.example.com/team/meta.git",
+                                                  "anifin-meta-2024"),
+                         "https://git.example.com/team/anifin-meta-2024.git")
+        self.assertEqual(meta_git._year_repo_spec("zccrs/anifin-meta", "some/fork-meta"),
+                         "some/fork-meta")
+        urls = meta_git.repo_urls(
+            meta_git._year_repo_spec("https://github.com/fork/anifin-meta.git", "anifin-meta-2024"),
+            "tok", primary="ghproxy", mirror_url="")
+        self.assertEqual(urls[0][2], "https://gh-proxy.com/https://github.com/fork/anifin-meta-2024.git")
+        self.assertEqual(urls[1][2], "https://x-access-token:tok@github.com/fork/anifin-meta-2024.git")
+
+    def test_image_suffix_skip_list(self):
+        for suffix in (".webp", ".jpg", ".jpeg", ".png", ".avif", ".WEBP", ".JPG"):
+            self.assertTrue(meta_git._year_split_skip("动漫/2024年-冬季番/a/poster" + suffix), suffix)
+        self.assertFalse(meta_git._year_split_skip("动漫/2024年-冬季番/a/poster.webp.anifin-stat"))
+        self.assertFalse(meta_git._year_split_skip("动漫/2024年-冬季番/a/tvshow.nfo"))
+        self.assertFalse(meta_git._year_split_skip("动漫/2024年-冬季番/a/ep.sources.json"))
+
+    def test_split_sync_only_changed_years_and_keeps_previous_delta(self):
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            cfg = {"meta_sync": {"mode": "git", "repo": f"file://{fx['root']}",
+                                 "branch": "master", "priority": "local"}}
+            log = lambda *_: None
+            # 首次：基座 commit 即目标，只 seed 年度状态，不拉任何年度仓库。
+            with self._settings_patch(fx):
+                r = meta_git.check_once(cfg, log=log, base_root=str(fx["base_root"]),
+                                        official_root=str(fx["official"]),
+                                        trigger_reload=False, builtin_root=str(fx["builtin"]))
+            self.assertTrue(r.get("ok"), r)
+            self.assertTrue(r.get("up_to_date"), r)
+            state = json.loads((fx["official"] / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["years"]["2024"]["meta_commit"], fx["c24_1"])
+            self.assertEqual(state["years"]["2024"]["media_commit"], "media2024-1")
+            self.assertEqual(state["years"]["2026"]["meta_commit"], fx["c26_1"])
+            self.assertEqual(state["years"]["common"]["meta_commit"], fx["cc_1"])
+            self.assertFalse((fx["official"] / "repos").exists())
+
+            # 只更新 2024：改文本、加集、删集、改 sidecar，并夹带图片二进制（应跳过）。
+            rel24, w24 = fx["rel24"], fx["y2024"] / fx["rel24"]
+            (w24 / "tvshow.nfo").write_text("<tvshow><title>新</title></tvshow>", encoding="utf-8")
+            (w24 / "Season 01/作品 - S01E03.nfo").write_text("ep3", encoding="utf-8")
+            (w24 / "Season 01/作品 - S01E02.nfo").unlink()
+            (w24 / "poster.webp").write_bytes(b"NEW-IMAGE-BINARY")
+            (w24 / "fanart.jpg").write_bytes(b"FANART-IMAGE")
+            self._sidecar(w24 / "poster.webp.anifin-stat", rel24 + "/poster.webp", b"NEW-SIDECAR-DATA")
+            (fx["y2024"] / "catalog.json.gz").write_bytes(self._catalog([
+                {"title": "2024新", "year": "2024", "path": rel24}]))
+            c24_2 = self._commit(fx["y2024"], "2024 update")
+            fx["man"]["years"]["2024"].update(meta_commit=c24_2, media_commit="media2024-2")
+            (fx["root"] / "manifest.json").write_text(
+                json.dumps(fx["man"], ensure_ascii=False), encoding="utf-8")
+            (fx["root"] / "platforms.json").write_text('{"v":2}', encoding="utf-8")
+            r2 = self._commit(fx["root"], "root update 2024")
+
+            with patch.object(meta_git, "_make_whiteout", return_value=True), \
+                 self._settings_patch(fx):
+                r = meta_git.check_once(cfg, log=log, base_root=str(fx["base_root"]),
+                                        official_root=str(fx["official"]),
+                                        trigger_reload=False, builtin_root=str(fx["builtin"]))
+            self.assertTrue(r.get("ok"), r)
+            self.assertTrue(r.get("updated"), r)
+            self.assertEqual(r.get("layout"), "split")
+            self.assertEqual(r.get("years_synced"), ["2024"])
+            self.assertEqual(r.get("version"), r2[:12])
+            self.assertFalse((fx["official"] / "repos/2026.git").exists())
+            self.assertFalse((fx["official"] / "repos/common.git").exists())
+            self.assertTrue((fx["official"] / "repos/2024.git").exists())
+            cur = fx["official"] / "current"
+            self.assertIn("新", (cur / rel24 / "tvshow.nfo").read_text(encoding="utf-8"))
+            self.assertEqual((cur / rel24 / "Season 01/作品 - S01E03.nfo").read_text(), "ep3")
+            self.assertTrue((cur / (rel24 + "/poster.webp.anifin-stat")).is_file())
+            self.assertFalse((cur / rel24 / "poster.webp").exists())
+            self.assertFalse((cur / rel24 / "fanart.jpg").exists())
+            self.assertEqual((cur / "platforms.json").read_text(), '{"v":2}')
+            cat = json.loads(gzip.decompress((cur / "catalog.json.gz").read_bytes()))
+            titles = [w["title"] for w in cat["works"]]
+            self.assertIn("2024新", titles)
+            self.assertIn("2026旧", titles)
+            self.assertNotIn("2024旧", titles)
+            state = json.loads((fx["official"] / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["active_commit"], r2)
+            self.assertEqual(state["years"]["2024"]["meta_commit"], c24_2)
+            self.assertEqual(state["years"]["2024"]["media_commit"], "media2024-2")
+            self.assertEqual(state["years"]["2026"]["meta_commit"], fx["c26_1"])
+            self.assertIn(r2, [h["root_commit"] for h in state["manifest_history"]])
+
+            # 只更新 2026，并删掉 2024 远端仓库：应基于上一官方层增量，无需再拉 2024。
+            w26 = fx["y2026"] / fx["rel26"]
+            (w26 / "tvshow.nfo").write_text("<tvshow><title>2026新</title></tvshow>", encoding="utf-8")
+            (w26 / "poster.avif").write_bytes(b"AVIF-IMAGE")
+            (fx["y2026"] / "catalog.json.gz").write_bytes(self._catalog([
+                {"title": "2026新", "year": "2026", "path": fx["rel26"]}]))
+            c26_2 = self._commit(fx["y2026"], "2026 update")
+            fx["man"]["years"]["2026"].update(meta_commit=c26_2, media_commit="media2026-2")
+            (fx["root"] / "manifest.json").write_text(
+                json.dumps(fx["man"], ensure_ascii=False), encoding="utf-8")
+            r3 = self._commit(fx["root"], "root update 2026")
+            shutil.rmtree(fx["y2024"])
+
+            with self._settings_patch(fx):
+                r = meta_git.check_once(cfg, log=log, base_root=str(fx["base_root"]),
+                                        official_root=str(fx["official"]),
+                                        trigger_reload=False, builtin_root=str(fx["builtin"]))
+            self.assertTrue(r.get("ok"), r)
+            self.assertTrue(r.get("updated"), r)
+            self.assertEqual(r.get("years_synced"), ["2026"])
+            self.assertEqual(r.get("version"), r3[:12])
+            cur = fx["official"] / "current"
+            # 2024 增量从上一官方层保留，未重新拉取。
+            self.assertIn("新", (cur / rel24 / "tvshow.nfo").read_text(encoding="utf-8"))
+            self.assertTrue((cur / (rel24 + "/poster.webp.anifin-stat")).is_file())
+            self.assertIn("2026新", (cur / fx["rel26"] / "tvshow.nfo").read_text(encoding="utf-8"))
+            self.assertFalse((cur / fx["rel26"] / "poster.avif").exists())
+            cat = json.loads(gzip.decompress((cur / "catalog.json.gz").read_bytes()))
+            titles = [w["title"] for w in cat["works"]]
+            self.assertIn("2024新", titles)
+            self.assertIn("2026新", titles)
+            self.assertNotIn("2026旧", titles)
+            state = json.loads((fx["official"] / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["years"]["2024"]["meta_commit"], c24_2)
+            self.assertEqual(state["years"]["2026"]["meta_commit"], c26_2)
+            self.assertEqual(state["years"]["2024"]["media_commit"], "media2024-2")
+            self.assertEqual(state["years"]["2026"]["media_commit"], "media2026-2")
+
+    def test_split_sync_failure_keeps_previous_state(self):
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            cfg = {"meta_sync": {"mode": "git", "repo": f"file://{fx['root']}",
+                                 "branch": "master", "priority": "local"}}
+            log = lambda *_: None
+            with self._settings_patch(fx):
+                meta_git.check_once(cfg, log=log, base_root=str(fx["base_root"]),
+                                    official_root=str(fx["official"]),
+                                    trigger_reload=False, builtin_root=str(fx["builtin"]))
+            # 2026 指向不存在的 commit，远端仓库又缺失 -> 同步失败且状态不推进。
+            before = json.loads((fx["official"] / "state.json").read_text(encoding="utf-8"))
+            fx["man"]["years"]["2026"]["meta_commit"] = "0" * 40
+            (fx["root"] / "manifest.json").write_text(
+                json.dumps(fx["man"], ensure_ascii=False), encoding="utf-8")
+            self._commit(fx["root"], "root broken")
+            shutil.rmtree(fx["y2026"])
+            with self._settings_patch(fx):
+                r = meta_git.check_once(cfg, log=log, base_root=str(fx["base_root"]),
+                                        official_root=str(fx["official"]),
+                                        trigger_reload=False, builtin_root=str(fx["builtin"]))
+            self.assertFalse(r.get("ok"), r)
+            after = json.loads((fx["official"] / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(after["active_commit"], before["active_commit"])
+            self.assertEqual(after["years"], before["years"])
 
 
 if __name__ == "__main__":

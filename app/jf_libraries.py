@@ -1,7 +1,6 @@
 """Synchronize user libraries and one Jellyfin library per anime quarter."""
 import json
 import os
-import shutil
 import time
 import re
 
@@ -86,9 +85,6 @@ def _followed_paths():
     return out
 
 
-USER_LIBRARY_UPPER = os.environ.get("ANIFIN_USER_LIBRARY_UPPER_ROOT", "/data/user-library-upper")
-
-
 def _valid_work_path(rel):
     rel = str(rel or "")
     return bool(rel and not os.path.isabs(rel) and ".." not in rel.split("/")
@@ -96,58 +92,19 @@ def _valid_work_path(rel):
 
 
 def sync_user_work(rel):
-    """Reconcile links to the live metadata view and separate user overrides."""
-    if not _valid_work_path(rel):
-        return
-    src = os.path.join(ML.META_ROOT, rel)
-    up = os.path.join(USER_LIBRARY_UPPER, rel)
-    dst = os.path.join(USER_LIBRARY_ROOT, rel)
-    targets = {}
-    for base in (src, up):
-        if not os.path.isdir(base):
-            continue
-        for root, _dirs, files in os.walk(base, followlinks=False):
-            for name in files:
-                path = os.path.join(root, name)
-                targets[os.path.relpath(path, base)] = path
-    if not targets and not os.path.isdir(dst):
-        return
-    for sub, target in targets.items():
-        link = os.path.join(dst, sub)
-        os.makedirs(os.path.dirname(link), exist_ok=True)
-        if os.path.islink(link):
-            if os.readlink(link) == target:
-                continue
-            os.unlink(link)
-        elif os.path.lexists(link):
-            continue  # Never overwrite a real file in the view.
-        os.symlink(target, link)
-    if os.path.isdir(dst):
-        for root, _dirs, files in os.walk(dst, followlinks=False, topdown=False):
-            for name in files:
-                link = os.path.join(root, name)
-                if os.path.islink(link) and os.path.relpath(link, dst) not in targets:
-                    os.unlink(link)
+    """Legacy entry point retained for callers; the FUSE projection is live."""
+    return _valid_work_path(rel)
 
 
 def _prepare_user_library(allowed_paths=None):
-    """Keep followed works linked to the live view without copying metadata."""
+    """Publish followed work paths for the shared, filtered FUSE view."""
     allowed = {str(p) for p in (allowed_paths or []) if _valid_work_path(p)}
     os.makedirs(USER_LIBRARY_ROOT, exist_ok=True)
-    for rel in sorted(allowed):
-        sync_user_work(rel)
-    # Remove only generated links belonging to works no longer followed.
-    for root, dirs, files in os.walk(USER_LIBRARY_ROOT, topdown=False, followlinks=False):
-        for name in files:
-            link = os.path.join(root, name)
-            rel = os.path.relpath(link, USER_LIBRARY_ROOT)
-            if os.path.islink(link) and not any(rel.startswith(p + os.sep) for p in allowed):
-                os.unlink(link)
-        if root != USER_LIBRARY_ROOT:
-            try:
-                os.rmdir(root)
-            except OSError:
-                pass
+    os.makedirs(os.path.dirname(USER_LIB_MANIFEST), exist_ok=True)
+    temp = USER_LIB_MANIFEST + ".tmp"
+    with open(temp, "w", encoding="utf-8") as fh:
+        json.dump(sorted(allowed), fh, ensure_ascii=False)
+    os.replace(temp, USER_LIB_MANIFEST)
 
 
 def _user_layer_category_paths(cat):

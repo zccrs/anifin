@@ -23,6 +23,9 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     env:
+      ANIFIN_GITHUB_OWNER: ${{ github.repository_owner }}
+      ANIFIN_GITHUB_REPO: ${{ github.repository }}
+      ANIFIN_META_REPO: ${{ github.repository_owner }}/anifin-meta
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
@@ -39,7 +42,7 @@ jobs:
           mkdir -p meta_git
           SUB=$(git -C builtin_meta rev-parse HEAD)
           git clone --filter=blob:none --bare --depth=1 \
-            https://github.com/zccrs/anifin-meta.git meta_git/base.git
+            "https://github.com/${ANIFIN_META_REPO}.git" meta_git/base.git
           BASE=$(git --git-dir=meta_git/base.git rev-parse HEAD)
           if [ "$BASE" != "$SUB" ]; then
             git --git-dir=meta_git/base.git fetch --filter=blob:none --depth=1 origin "$SUB"
@@ -65,6 +68,11 @@ jobs:
         with:
           context: .
           push: ${{ startsWith(github.ref, 'refs/tags/') || inputs.push }}
+          build-args: |
+            GITHUB_REPOSITORY_OWNER=${{ github.repository_owner }}
+            GITHUB_REPOSITORY=${{ github.repository }}
+            GITHUB_META_REPO=anifin-meta
+            META_IMAGE=ghcr.io/${{ github.repository_owner }}/anifin:meta-20261225
           tags: |
             ghcr.io/${{ github.repository }}:latest
             ghcr.io/${{ github.repository }}:${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag || 'latest' }}
@@ -85,6 +93,11 @@ jobs:
         with:
           context: .
           push: true
+          build-args: |
+            GITHUB_REPOSITORY_OWNER=${{ github.repository_owner }}
+            GITHUB_REPOSITORY=${{ github.repository }}
+            GITHUB_META_REPO=anifin-meta
+            META_IMAGE=ghcr.io/${{ github.repository_owner }}/anifin:meta-20261225
           tags: |
             ${{ env.DOCKERHUB_USERNAME }}/anifin:latest
             ${{ env.DOCKERHUB_USERNAME }}/anifin:${{ github.ref_name }}

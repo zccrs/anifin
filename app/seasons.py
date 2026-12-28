@@ -87,8 +87,8 @@ def add_quarter(meta_dir, year, season, log=print, progress=None, check=None):
     if year < MIN_YEAR:
         raise ValueError(f"最早只支持 {MIN_YEAR} 年")
     qname = f"{year}年-{season}"
-    # 季度新增/恢复元数据属于“本地自更新层”，写 local backing 后重挂载视图。
-    qdir = os.path.join(ML.LOCAL_ROOT, META_CAT, qname)
+    # 新季度和恢复的内建季度进入持久化 upper。
+    qdir = os.path.join(ML.USER_LAYER_ROOT, META_CAT, qname)
     view_dir = os.path.join(META_ROOT, META_CAT, qname)
     builtin = os.path.join(ML.BUILTIN_ROOT, META_CAT, qname)
     if not os.path.lexists(view_dir) and os.path.ismount(META_ROOT):

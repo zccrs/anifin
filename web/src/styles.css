@@ -112,7 +112,7 @@ html[data-theme="dark"] .gbtn {
   border: 0.5px solid rgba(255, 255, 255, 0.24);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.36), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
 }
-.gbtn:active { transform: scale(0.96); }
+button.gbtn:active { transform: scale(0.96); }
 .gbtn option { color: #161d2b; background: #ffffff; }
 html[data-theme="dark"] .gbtn option { color: #eef2fa; background: #151a28; }
 
