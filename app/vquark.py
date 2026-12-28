@@ -8,6 +8,7 @@ TV 端登录态只有 access_token/refresh_token，没有网页 Cookie；quark_o
 离线下载 API 只接受网页扫码 Cookie，两者不能混用。
 """
 import timing
+import cloud_gate
 import base64, hashlib, io, json, time, urllib.error, urllib.parse, urllib.request, uuid
 
 API = "https://open-api-drive.quark.cn"
@@ -37,34 +38,59 @@ def _sign(method, path, device_id):
     return tm, token, req_id
 
 
+def _account_key(token="", device_id=""):
+    return cloud_gate.account_key("quark", token or device_id or "login")
+
+
 def _req(path, method="GET", params=None, body=None, token="", device_id=""):
-    q = dict(COMMON_Q)
-    q["device_id"] = device_id
-    tm, sig, req_id = _sign(method, path, device_id)
-    q["req_id"] = req_id
-    if token:
-        q["access_token"] = token
-    q.update(params or {})
-    url = API + path + "?" + urllib.parse.urlencode(q)
-    data = json.dumps(body).encode() if body is not None else None
-    hdr = {"Accept": "application/json, text/plain, */*", "User-Agent": UA,
-           "x-pan-tm": tm, "x-pan-token": sig, "x-pan-client-id": CLIENT_ID}
-    if data:
-        hdr["Content-Type"] = "application/json"
-    rq = urllib.request.Request(url, data=data, headers=hdr, method=method)
-    try:
-        raw = urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read()
-    except urllib.error.HTTPError as e:
-        body = ""
+    """Every TV/open API call is gated and list/download responses are cached."""
+    params = dict(params or {})
+    kind = "write" if method.upper() not in ("GET", "HEAD") else "read"
+    cache_key = None
+    ttl = None
+    if path == "/file" and method.upper() == "GET":
+        if params.get("method") == "list":
+            cache_key = ("vquark_list", str(params.get("parent_fid") or "0"),
+                         str(params.get("page_index") or "0"),
+                         str(params.get("page_size") or "100"))
+            ttl = cloud_gate.list_cache_ttl()
+        elif params.get("method") == "download":
+            cache_key = ("vquark_req_download", str(params.get("fid") or ""))
+            ttl = cloud_gate.link_cache_ttl()
+
+    def _do():
+        q = dict(COMMON_Q)
+        q["device_id"] = device_id
+        tm, sig, req_id = _sign(method, path, device_id)
+        q["req_id"] = req_id
+        if token:
+            q["access_token"] = token
+        q.update(params)
+        url = API + path + "?" + urllib.parse.urlencode(q)
+        data = json.dumps(body).encode() if body is not None else None
+        hdr = {"Accept": "application/json, text/plain, */*", "User-Agent": UA,
+               "x-pan-tm": tm, "x-pan-token": sig, "x-pan-client-id": CLIENT_ID}
+        if data:
+            hdr["Content-Type"] = "application/json"
+        rq = urllib.request.Request(url, data=data, headers=hdr, method=method)
         try:
-            body = e.read()[:240].decode("utf-8", "replace")
-        except Exception:
-            pass
-        raise RuntimeError(f"HTTP {e.code}: {body}".strip()) from e
-    d = json.loads(raw or b"{}")
-    if d.get("status", 200) >= 400 or d.get("errno", 0) not in (0, None):
-        raise RuntimeError(f"{d.get('error_info') or d.get('message') or d}")
-    return d
+            raw = urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read()
+        except urllib.error.HTTPError as e:
+            err_body = ""
+            try:
+                err_body = e.read()[:240].decode("utf-8", "replace")
+            except Exception:
+                pass
+            raise RuntimeError(f"HTTP {e.code}: {err_body}".strip()) from e
+        d = json.loads(raw or b"{}")
+        if d.get("status", 200) >= 400 or d.get("errno", 0) not in (0, None):
+            raise RuntimeError(f"{d.get('error_info') or d.get('message') or d}")
+        return d
+
+    return cloud_gate.call(
+        "quark", _account_key(token, device_id), _do, kind=kind,
+        cache_key=cache_key, ttl=ttl,
+        retries=1 if kind == "read" else 0)
 
 
 # ---------- 登录（TV 端：只产生 access_token/refresh_token，不是网页 Cookie） ----------
@@ -103,7 +129,11 @@ def qr_poll(query_token, device_id):
         "Accept": "application/json, text/plain, */*", "User-Agent": UA,
         "x-pan-tm": tm, "x-pan-token": sig, "x-pan-client-id": CLIENT_ID})
     try:
-        d = json.loads(urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read() or b"{}")
+        raw = cloud_gate.call(
+            "quark", _account_key("", device_id),
+            lambda: urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read(),
+            kind="read", retries=0)
+        d = json.loads(raw or b"{}")
     except urllib.error.HTTPError as e:
         try:
             d = json.loads(e.read() or b"{}")
@@ -124,7 +154,11 @@ def qr_poll(query_token, device_id):
     rq = urllib.request.Request(CODE_API + "/token", data=json.dumps(body).encode(),
                                headers={"Content-Type": "application/json", "User-Agent": UA},
                                method="POST")
-    t = json.loads(urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read() or b"{}")
+    raw = cloud_gate.call(
+        "quark", _account_key("", device_id),
+        lambda: urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read(),
+        kind="write", retries=0)
+    t = json.loads(raw or b"{}")
     if t.get("code") != 200:
         return {"state": 0, "msg": (t.get("message") or "换 token 失败")[:120]}
     dd = t.get("data") or {}
@@ -140,7 +174,11 @@ def refresh_token(rt, device_id):
     rq = urllib.request.Request(CODE_API + "/token", data=json.dumps(body).encode(),
                                headers={"Content-Type": "application/json", "User-Agent": UA},
                                method="POST")
-    t = json.loads(urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read() or b"{}")
+    raw = cloud_gate.call(
+        "quark", _account_key(rt, device_id),
+        lambda: urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read(),
+        kind="write", retries=0)
+    t = json.loads(raw or b"{}")
     if t.get("code") != 200:
         raise RuntimeError(t.get("message") or "刷新 token 失败")
     dd = t.get("data") or {}
@@ -180,28 +218,48 @@ class TokenExpired(Exception):
 
 
 def _off_call(path, body=None, token=None, method="POST"):
-    rid = str(uuid.uuid4())
-    tm = str(int(time.time() * 1000))
-    sig = hashlib.sha256(f"{method}&{path}&{tm}&{OFF_SIGN_KEY}".encode()).hexdigest()
-    hdr = {"x-pan-client-id": OFF_CLIENT_ID, "x-pan-tm": tm, "x-pan-token": sig,
-           "Accept": "application/json", "Content-Type": "application/json"}
-    if token:
-        hdr["Authorization"] = "Bearer " + token
-    data = json.dumps(body).encode() if body is not None else None
-    rq = urllib.request.Request(OFF_API + path + "?req_id=" + rid, data=data,
-                                headers=hdr, method=method)
-    try:
-        raw = urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read()
-    except urllib.error.HTTPError as e:
-        raw = e.read()
-    d = json.loads(raw or b"{}")
-    errno = d.get("errno") or 0
-    info = str(d.get("error_info") or "")
-    if errno in (10001, 11001) or "access token" in info.lower() or "token无效" in info:
-        raise TokenExpired(info or str(errno))
-    if d.get("status") not in (0, None):
-        raise RuntimeError(info or str(d.get("errno")))
-    return d
+    cache_key = None
+    ttl = None
+    if str(path or "").endswith("/file/list"):
+        b = body or {}
+        cache_key = ("vquark_open_list", str(b.get("parent_fid") or "0"),
+                     str(b.get("size") or "100"))
+        ttl = cloud_gate.list_cache_ttl()
+    elif str(path or "").endswith("/get_download_url"):
+        cache_key = ("vquark_open_download", str((body or {}).get("fid") or ""))
+        ttl = cloud_gate.link_cache_ttl()
+    kind = "write" if path and "token" in str(path).lower() else "read"
+
+    def _do():
+        rid = str(uuid.uuid4())
+        tm = str(int(time.time() * 1000))
+        sig = hashlib.sha256(f"{method}&{path}&{tm}&{OFF_SIGN_KEY}".encode()).hexdigest()
+        hdr = {"x-pan-client-id": OFF_CLIENT_ID, "x-pan-tm": tm, "x-pan-token": sig,
+               "Accept": "application/json", "Content-Type": "application/json"}
+        if token:
+            hdr["Authorization"] = "Bearer " + token
+        data = json.dumps(body).encode() if body is not None else None
+        rq = urllib.request.Request(OFF_API + path + "?req_id=" + rid, data=data,
+                                    headers=hdr, method=method)
+        try:
+            raw = urllib.request.urlopen(rq, timeout=timing.seconds("cloud_seconds")).read()
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            if e.code in (405, 429):
+                raise RuntimeError(f"HTTP {e.code}: " + raw[:160].decode("utf-8", "replace")) from e
+        d = json.loads(raw or b"{}")
+        errno = d.get("errno") or 0
+        info = str(d.get("error_info") or "")
+        if errno in (10001, 11001) or "access token" in info.lower() or "token无效" in info:
+            raise TokenExpired(info or str(errno))
+        if d.get("status") not in (0, None):
+            raise RuntimeError(info or str(d.get("errno")))
+        return d
+
+    acct = _account_key(token or "", str((body or {}).get("device_id") or ""))
+    return cloud_gate.call(
+        "quark", acct, _do, kind=kind, cache_key=cache_key, ttl=ttl,
+        retries=1 if kind == "read" else 0)
 
 
 def _qcfg():
@@ -306,35 +364,56 @@ def _tv_download_url(token, device_id, fid):
     return _tv_call(lambda tk: _tv_download_url_raw(tk, device_id, fid), token, device_id)
 
 
+def download_url_cached(token, device_id, fid):
+    """TV direct-link resolve with shared short cache (used by mount targets too)."""
+    def _do():
+        return _tv_download_url_raw(token, device_id, fid)
+    return cloud_gate.call(
+        "quark", _account_key(token, device_id), _do, kind="read",
+        cache_key=("vquark_download_cached", str(fid)),
+        ttl=cloud_gate.link_cache_ttl(), retries=1)
+
+
 def list_dir(token, device_id="", parent_fid="0", page=1, page_size=100):   # noqa: F811
     page_size = min(100, max(1, int(page_size)))
     page = max(1, int(page))
     pf = str(parent_fid or "0")
     body = {"parent_fid": pf, "size": int(min(max(page_size, 1), 100))}
-    # 应用二维码登录拿到的是 TV 端 token，优先走 TV 接口 & TV refresh；官方开放接口仅作兜底
-    try:
-        return _tv_call(lambda tk: _tv_list_dir_raw(tk, device_id, pf, page, page_size),
-                        token, device_id)
-    except Exception as e1:
+
+    def _do():
+        # 应用二维码登录拿到的是 TV 端 token，优先走 TV 接口 & TV refresh；官方开放接口仅作兜底
         try:
-            d = _call(lambda tk: _off_call("/open/v1/file/list", body, token=tk), token, device_id)
-            fl = (d.get("data") or {}).get("file_list") or []
-            files = [{"filename": f.get("filename"), "fid": f.get("fid"),
-                      "isdir": 1 if str(f.get("file_type")) == "0" else 0,
-                      "size": f.get("size") or 0} for f in fl]
-            return {"files": files, "total": len(files)}
-        except Exception as e2:
-            raise RuntimeError(f"tv: {e1}; open: {e2}") from e2
+            return _tv_call(lambda tk: _tv_list_dir_raw(tk, device_id, pf, page, page_size),
+                            token, device_id)
+        except Exception as e1:
+            try:
+                d = _call(lambda tk: _off_call("/open/v1/file/list", body, token=tk), token, device_id)
+                fl = (d.get("data") or {}).get("file_list") or []
+                files = [{"filename": f.get("filename"), "fid": f.get("fid"),
+                          "isdir": 1 if str(f.get("file_type")) == "0" else 0,
+                          "size": f.get("size") or 0} for f in fl]
+                return {"files": files, "total": len(files)}
+            except Exception as e2:
+                raise RuntimeError(f"tv: {e1}; open: {e2}") from e2
+    return cloud_gate.call(
+        "quark", _account_key(token, device_id), _do, kind="read",
+        cache_key=("vquark_list_dir", pf, page, page_size),
+        ttl=cloud_gate.list_cache_ttl(), retries=1)
 
 
 def download_url(token, device_id, fid):            # noqa: F811
-    try:
-        return _tv_call(lambda tk: _tv_download_url_raw(tk, device_id, fid), token, device_id)
-    except Exception as e1:
-        def _go(tk):
-            d = _off_call("/open/v1/file/get_download_url", {"fid": fid}, token=tk)
-            return (d.get("data") or {}).get("download_url") or ""
+    def _do():
         try:
-            return _call(_go, token, device_id)
-        except Exception as e2:
-            raise RuntimeError(f"tv: {e1}; open: {e2}") from e2
+            return download_url_cached(token, device_id, fid)
+        except Exception as e1:
+            def _go(tk):
+                d = _off_call("/open/v1/file/get_download_url", {"fid": fid}, token=tk)
+                return (d.get("data") or {}).get("download_url") or ""
+            try:
+                return _call(_go, token, device_id)
+            except Exception as e2:
+                raise RuntimeError(f"tv: {e1}; open: {e2}") from e2
+    return cloud_gate.call(
+        "quark", _account_key(token, device_id), _do, kind="read",
+        cache_key=("vquark_download_url", str(fid)),
+        ttl=cloud_gate.link_cache_ttl(), retries=1)

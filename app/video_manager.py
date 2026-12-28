@@ -24,6 +24,7 @@ import time
 import urllib.parse
 
 import config as C
+import cloud_gate
 import meta_layout as ML
 import videolayout as layout
 import video_store
@@ -224,12 +225,10 @@ class VideoManager:
         self.cfg = cfg if cfg is not None else C.load()
         self._explicit_log = log
         self.log = log or (lambda *a, **k: None)
-        # Listing 115/Quark directories is a slow network call.  Engine follow
-        # prechecks call has_video/find_existing_video once per episode, so
-        # cache each (provider, account, cid) directory briefly; a single
-        # VideoManager instance is usually scoped to one engine run.
+        # Per-instance precheck memo; network reads still go through
+        # cloud_gate's process-wide short cache and account limiter.
         self._cloud_list_cache = {}
-        self._cloud_list_ttl = 60.0
+        self._cloud_list_ttl = cloud_gate.list_cache_ttl()
 
     # ---------------- 目标与目录辅助 ----------------
     def resolve_target(self, target):
@@ -311,8 +310,9 @@ class VideoManager:
         hit = self._cloud_list_cache.get(key)
         if hit and now - hit[0] < self._cloud_list_ttl:
             return list(hit[1])
-        data = loader() or []
-        data = list(data)
+        # Network reads go through v115.list_dir / quark list_dir, which use
+        # cloud_gate's process-wide cache, concurrency limit and cooldown.
+        data = list(loader() or [])
         self._cloud_list_cache[key] = (now, data)
         return list(data)
 
@@ -328,6 +328,8 @@ class VideoManager:
 
     def clear_cloud_list_cache(self):
         self._cloud_list_cache.clear()
+        cloud_gate.invalidate("115")
+        cloud_gate.invalidate("quark")
 
     @staticmethod
     def _child_dir(provider, entries, name):
@@ -730,7 +732,8 @@ class VideoManager:
             if not fid:
                 continue
             try:
-                r = client.fs_delete({"fid": fid})
+                import v115
+                r = v115.call(cookie, client, "fs_delete", {"fid": fid})
                 if isinstance(r, dict) and r.get("state"):
                     removed.append({"name": name, "id": fid,
                                     "kind": "dir" if is_dir else "zero"})

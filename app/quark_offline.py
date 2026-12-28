@@ -34,6 +34,7 @@ import uuid
 from functools import lru_cache
 
 import timing
+import cloud_gate
 
 API_BASE = "https://drive.quark.cn/1/clouddrive"
 UOP_BASE = "https://uop.quark.cn"
@@ -384,17 +385,30 @@ def _merge_cookie(cookie, set_cookies):
 
 
 def _json_request(url, headers, timeout=None):
-    rq = urllib.request.Request(url, headers=headers)
-    resp = urllib.request.urlopen(rq, timeout=timeout or _timeout())
-    try:
-        raw = resp.read()
-    finally:
-        _close(resp)
-    return json.loads(raw or b"{}")
+    def _do():
+        rq = urllib.request.Request(url, headers=headers)
+        resp = urllib.request.urlopen(rq, timeout=timeout or _timeout())
+        try:
+            raw = resp.read()
+        finally:
+            _close(resp)
+        return json.loads(raw or b"{}")
+    return cloud_gate.call(
+        "quark", cloud_gate.account_key("quark", "quark-login"), _do,
+        kind="read", retries=0)
 
 
-def _api_call(method, path, query=None, body=None, cookie="", wg=False, timeout=None):
-    """调用 drive.quark.cn 网页 API，返回 (解析后的 JSON, 响应头)。"""
+def _quark_account_key(cookie):
+    return cloud_gate.account_key("quark", cookie or "anonymous")
+
+
+def _api_is_write(method, path):
+    if str(path or "") in ("/file/sort", "/file/download", "/task"):
+        return False
+    return str(method or "GET").upper() not in ("GET", "HEAD")
+
+
+def _api_call_raw(method, path, query=None, body=None, cookie="", wg=False, timeout=None):
     params = {"pr": "ucpro", "fr": "pc", "uc_param_str": ""}
     params.update(query or {})
     url = API_BASE + path + "?" + urllib.parse.urlencode(params)
@@ -444,6 +458,16 @@ def _api_call(method, path, query=None, body=None, cookie="", wg=False, timeout=
         msg = parsed.get("message") or parsed.get("error_info") or str(parsed)[:160]
         raise RuntimeError("夸克接口失败: %s (code=%s)" % (str(msg)[:160], code))
     return parsed, resp_headers
+
+
+def _api_call(method, path, query=None, body=None, cookie="", wg=False, timeout=None):
+    """调用 drive.quark.cn 网页 API，统一走账号限流/冷却与写限速。"""
+    kind = "write" if _api_is_write(method, path) else "read"
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie),
+        lambda: _api_call_raw(method, path, query=query, body=body,
+                              cookie=cookie, wg=wg, timeout=timeout),
+        kind=kind, retries=1 if kind == "read" else 0)
 
 
 # ---------------- 网页扫码登录 ----------------
@@ -502,12 +526,18 @@ def _exchange_service_ticket(ticket):
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     url = PAN_BASE + "/account/info?" + urllib.parse.urlencode({"st": ticket, "lw": "scan"})
-    rq = urllib.request.Request(url, headers=_login_headers())
-    resp = opener.open(rq, timeout=_timeout())
-    try:
-        resp.read()
-    finally:
-        _close(resp)
+
+    def _do():
+        rq = urllib.request.Request(url, headers=_login_headers())
+        resp = opener.open(rq, timeout=_timeout())
+        try:
+            resp.read()
+        finally:
+            _close(resp)
+
+    cloud_gate.call(
+        "quark", cloud_gate.account_key("quark", "quark-login"), _do,
+        kind="write", retries=0)
     values = {}
     for cookie in jar:
         if cookie.value and _is_quark_domain(cookie.domain or "pan.quark.cn"):
@@ -573,56 +603,69 @@ def _norm_entry(item):
 
 
 def list_entries(cookie, pdir_fid="0", page_size=100, page=1):
-    d, headers = _api_call("GET", "/file/sort", query={
-        "pdir_fid": str(pdir_fid or "0"),
-        "_size": str(page_size),
-        "_page": str(page),
-        "_fetch_total": "1",
-        "fetch_all_file": "1",
-        "fetch_risk_file_name": "1",
-    }, cookie=cookie)
-    data = d.get("data") or {}
-    items = data.get("list") or data.get("files") or []
-    meta = d.get("metadata") or {}
-    total = meta.get("_total")
-    if total is None:
-        total = data.get("_total", len(items))
-    try:
-        total = int(total)
-    except (TypeError, ValueError):
-        total = len(items)
-    if total < len(items):
-        total = len(items)
-    return {"files": [_norm_entry(x) for x in items], "total": total, "headers": headers}
+    def _load():
+        d, headers = _api_call("GET", "/file/sort", query={
+            "pdir_fid": str(pdir_fid or "0"),
+            "_size": str(page_size),
+            "_page": str(page),
+            "_fetch_total": "1",
+            "fetch_all_file": "1",
+            "fetch_risk_file_name": "1",
+        }, cookie=cookie)
+        data = d.get("data") or {}
+        items = data.get("list") or data.get("files") or []
+        meta = d.get("metadata") or {}
+        total = meta.get("_total")
+        if total is None:
+            total = data.get("_total", len(items))
+        try:
+            total = int(total)
+        except (TypeError, ValueError):
+            total = len(items)
+        if total < len(items):
+            total = len(items)
+        return {"files": [_norm_entry(x) for x in items], "total": total, "headers": headers}
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _load, kind="read",
+        cache_key=("list_entries", str(pdir_fid or "0"), int(page_size), int(page)),
+        ttl=cloud_gate.list_cache_ttl(), retries=1)
 
 
 def list_dir(cookie, pdir_fid="0", page_size=100):
     """列出目录全部条目（自动翻页），返回 {files:[{fid,name,is_dir,size}], total}。"""
-    first = list_entries(cookie, pdir_fid, page_size=page_size, page=1)
-    files = list(first["files"])
-    total = max(int(first.get("total") or 0), len(files))
-    page = 2
-    while len(files) < total and page <= 100:
-        batch = list_entries(cookie, pdir_fid, page_size=page_size, page=page)["files"]
-        if not batch:
-            break
-        files.extend(batch)
-        page += 1
-    return {"files": files, "total": max(total, len(files))}
+    def _load():
+        first = list_entries(cookie, pdir_fid, page_size=page_size, page=1)
+        files = list(first["files"])
+        total = max(int(first.get("total") or 0), len(files))
+        page = 2
+        while len(files) < total and page <= 100:
+            batch = list_entries(cookie, pdir_fid, page_size=page_size, page=page)["files"]
+            if not batch:
+                break
+            files.extend(batch)
+            page += 1
+        return {"files": files, "total": max(total, len(files))}
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _load, kind="read",
+        cache_key=("list_dir", str(pdir_fid or "0"), int(page_size)),
+        ttl=cloud_gate.list_cache_ttl(), retries=1)
 
 
 def mkdir(cookie, pdir_fid, name):
-    d, _headers = _api_call("POST", "/file", body={
-        "pdir_fid": str(pdir_fid or "0"),
-        "file_name": name,
-        "dir_path": "",
-        "dir_init_lock": False,
-    }, cookie=cookie)
-    data = d.get("data") or {}
-    fid = str(data.get("fid") or data.get("file_id") or "")
-    if not fid:
-        raise RuntimeError("夸克创建目录未返回 fid")
-    return fid
+    def _do():
+        d, _headers = _api_call("POST", "/file", body={
+            "pdir_fid": str(pdir_fid or "0"),
+            "file_name": name,
+            "dir_path": "",
+            "dir_init_lock": False,
+        }, cookie=cookie)
+        data = d.get("data") or {}
+        fid = str(data.get("fid") or data.get("file_id") or "")
+        if not fid:
+            raise RuntimeError("夸克创建目录未返回 fid")
+        return fid
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _do, kind="write", retries=0)
 
 
 def ensure_dir(cookie, pdir_fid, name):
@@ -637,19 +680,51 @@ def delete_items(cookie, fids):
     items = [str(x) for x in (fids or []) if str(x or "").strip()]
     if not items:
         return False
-    d, _ = _api_call("POST", "/file/delete",
-                     body={"filelist": items, "action_type": 1}, cookie=cookie)
-    return bool(d) and str(d.get("code", 0)) in ("0", "None") and str(d.get("status", 200)) == "200"
+
+    def _do():
+        d, _ = _api_call("POST", "/file/delete",
+                         body={"filelist": items, "action_type": 1}, cookie=cookie)
+        return bool(d) and str(d.get("code", 0)) in ("0", "None") and str(d.get("status", 200)) == "200"
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _do, kind="write", retries=0)
 
 
 def download_url(cookie, fid):
-    d, _headers = _api_call("POST", "/file/download", body={"fids": [str(fid)]}, cookie=cookie)
-    data = d.get("data")
-    if isinstance(data, list) and data:
-        return str((data[0] or {}).get("download_url") or "")
-    if isinstance(data, dict):
-        return str(data.get("download_url") or "")
-    return ""
+    def _load():
+        d, _headers = _api_call("POST", "/file/download",
+                                body={"fids": [str(fid)]}, cookie=cookie)
+        data = d.get("data")
+        if isinstance(data, list) and data:
+            return str((data[0] or {}).get("download_url") or "")
+        if isinstance(data, dict):
+            return str(data.get("download_url") or "")
+        return ""
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _load, kind="read",
+        cache_key=("download_url", str(fid)),
+        ttl=cloud_gate.link_cache_ttl(), retries=1)
+
+
+def move_items(cookie, fids, to_pdir_fid):
+    items = [str(x) for x in (fids or []) if str(x or "").strip()]
+    if not items:
+        return {}
+    def _do():
+        d, _ = _api_call("POST", "/file/move", body={
+            "action_type": 1, "to_pdir_fid": str(to_pdir_fid or "0"),
+            "filelist": items, "exclude_fids": []}, cookie=cookie)
+        return d
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _do, kind="write", retries=0)
+
+
+def rename_item(cookie, fid, name):
+    def _do():
+        d, _ = _api_call("POST", "/file/rename", body={
+            "fid": str(fid), "file_name": str(name)}, cookie=cookie)
+        return d
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _do, kind="write", retries=0)
 
 
 # ---------------- 离线下载 ----------------
@@ -686,22 +761,26 @@ def parse_url(cookie, url, title="", parse_mode=0, attempts=5, delay=1.0):
         "auto_download": False,
         "support_v2_play": True,
     }
-    parsed = {}
-    for attempt in range(max(1, int(attempts))):
-        d, _headers = _api_call("POST", "/offline/download/parse", query={"api_ver": "2"},
-                                body=body, cookie=cookie, wg=True)
-        inner = d.get("data")
-        if isinstance(inner, dict) and (inner.get("token") or inner.get("finished") or inner.get("files")):
-            parsed = inner
-        else:
-            parsed = d
-        if parsed.get("finished"):
-            if not parsed.get("token"):
-                raise RuntimeError("夸克离线解析未返回 token")
-            return parsed
-        if attempt + 1 < max(1, int(attempts)):
-            time.sleep(delay)
-    raise RuntimeError("夸克离线资源解析超时")
+
+    def _do():
+        parsed = {}
+        for attempt in range(max(1, int(attempts))):
+            d, _headers = _api_call("POST", "/offline/download/parse", query={"api_ver": "2"},
+                                    body=body, cookie=cookie, wg=True)
+            inner = d.get("data")
+            if isinstance(inner, dict) and (inner.get("token") or inner.get("finished") or inner.get("files")):
+                parsed = inner
+            else:
+                parsed = d
+            if parsed.get("finished"):
+                if not parsed.get("token"):
+                    raise RuntimeError("夸克离线解析未返回 token")
+                return parsed
+            if attempt + 1 < max(1, int(attempts)):
+                time.sleep(delay)
+        raise RuntimeError("夸克离线资源解析超时")
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _do, kind="write", retries=0)
 
 
 def submit(cookie, token, pdir_fid, title="", selected_files=None, parse_mode=0):
@@ -715,14 +794,18 @@ def submit(cookie, token, pdir_fid, title="", selected_files=None, parse_mode=0)
         "selected_files": list(selected_files or []),
         "title": title or "",
     }
-    d, _headers = _api_call("POST", "/offline/download/submit", query={"api_ver": "2"},
-                            body=body, cookie=cookie, wg=True)
-    inner = d.get("data")
-    data = inner if isinstance(inner, dict) and (inner.get("task_id") or inner.get("dir_fid") or inner.get("fid")) else d
-    task_id = str(data.get("task_id") or "")
-    if not task_id:
-        raise RuntimeError("夸克离线提交未返回 task_id")
-    return data
+
+    def _do():
+        d, _headers = _api_call("POST", "/offline/download/submit", query={"api_ver": "2"},
+                                body=body, cookie=cookie, wg=True)
+        inner = d.get("data")
+        data = inner if isinstance(inner, dict) and (inner.get("task_id") or inner.get("dir_fid") or inner.get("fid")) else d
+        task_id = str(data.get("task_id") or "")
+        if not task_id:
+            raise RuntimeError("夸克离线提交未返回 task_id")
+        return data
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _do, kind="write", retries=0)
 
 
 def start(cookie, url, pdir_fid, title=""):
@@ -740,12 +823,16 @@ def start(cookie, url, pdir_fid, title=""):
 
 def task_status(cookie, task_id):
     cookie = require_cookie(cookie)
-    d, _headers = _api_call("GET", "/task", query={"task_id": str(task_id)}, cookie=cookie)
-    inner = d.get("data")
-    if isinstance(inner, dict) and any(k in inner for k in
-                                       ("task_id", "task_title", "progress", "offdl_result", "status")):
-        return inner
-    return d
+
+    def _do():
+        d, _headers = _api_call("GET", "/task", query={"task_id": str(task_id)}, cookie=cookie)
+        inner = d.get("data")
+        if isinstance(inner, dict) and any(k in inner for k in
+                                           ("task_id", "task_title", "progress", "offdl_result", "status")):
+            return inner
+        return d
+    return cloud_gate.call(
+        "quark", _quark_account_key(cookie), _do, kind="read", retries=1)
 
 
 def _safe_list(cookie, fid, page_size=100):

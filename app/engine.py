@@ -9,6 +9,7 @@ import library
 import source_sites
 import download_sources as DS
 import video_store
+import v115
 import lazy_drive
 import videolayout as VL
 import vbili
@@ -1016,7 +1017,8 @@ def _resolve_infohash(item):
 
 def offline_add(cookies, name, infohash, log=_log):
     c = _client(cookies)
-    r = c.clouddownload_task_add_url({"url": _magnet(infohash, name)})
+    r = v115.call(cookies, c, "clouddownload_task_add_url",
+                  {"url": _magnet(infohash, name)})
     ok = isinstance(r, dict) and (r.get("state") or r.get("errno") == 0 or r.get("data"))
     if not ok:
         log(f"离线添加失败 {name[:40]}: {str(r)[:120]}")
@@ -1029,7 +1031,7 @@ def offline_add_url(cookies, name, url, log=_log):
     """把任意 115 离线支持的链接（magnet/ed2k/HTTP）加入离线下载"""
     try:
         c = _client(cookies)
-        r = c.clouddownload_task_add_url({"url": url})
+        r = v115.call(cookies, c, "clouddownload_task_add_url", {"url": url})
         ok = isinstance(r, dict) and (r.get("state") or r.get("errno") == 0 or r.get("data"))
         if not ok:
             log(f"离线添加失败 {name[:40]}: {str(r)[:120]}")
@@ -1060,7 +1062,8 @@ def infohash_of_url(url):
 def offline_tasks(cookies):
     try:
         c = _client(cookies)
-        r = c.clouddownload_task_list({"page": 1, "page_size": 50}) or {}
+        r = v115.call(cookies, c, "clouddownload_task_list",
+                      {"page": 1, "page_size": 50}) or {}
         return r.get("tasks") or []
     except Exception:
         return []
@@ -1069,7 +1072,7 @@ def offline_tasks(cookies):
 def offline_dir_cid(cookies):
     try:
         c = _client(cookies)
-        r = c.clouddownload_downpath() or {}
+        r = v115.call(cookies, c, "clouddownload_downpath") or {}
         dirs = (r.get("data") or {})
         if isinstance(dirs, dict):
             dirs = dirs.get("list") or dirs.get("paths") or []
@@ -1479,13 +1482,14 @@ def _bili_upload_115(cfg, mount_id, root_cid, parts, local_path, filename, log=_
         if child:
             cid = str(child.get("cid") or child.get("fid") or "")
         else:
-            made = client.fs_mkdir(part, pid=cid)
+            made = v115.call(cookie, client, "fs_mkdir", part, pid=cid)
             if not made.get("state") or not made.get("cid"):
                 raise ValueError("115 创建目录失败：" + str(part))
             cid = str(made.get("cid") or "")
         if not cid.isdigit() or cid == "0":
             raise ValueError("115 目录无效")
-    r = client.upload_file(local_path, pid=cid, filename=filename, partsize=-1)
+    r = v115.call(cookie, client, "upload_file",
+                  local_path, pid=cid, filename=filename, partsize=-1)
     data = (r.get("data") or {}) if isinstance(r, dict) else {}
     fid = str(data.get("file_id") or data.get("fid") or data.get("id") or "")
     if not (isinstance(r, dict) and r.get("state")) or not fid:

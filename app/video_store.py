@@ -2,6 +2,7 @@
 import lazy_drive as drive
 import mounts
 import quark_offline
+import cloud_gate
 import v115
 import vquark
 import os
@@ -282,7 +283,7 @@ def quark_url(cfg, fid):
         return vquark.download_url(token, device, fid), token, device
     # 独立挂载的令牌只允许用该挂载的刷新令牌更新。
     try:
-        url = vquark._tv_download_url_raw(token, device, fid)
+        url = vquark.download_url_cached(token, device, fid)
     except Exception:
         rt = account.get("refresh_token") or ""
         if not rt:
@@ -296,7 +297,7 @@ def quark_url(cfg, fid):
             if m.get("id") == mid and m.get("access_token") == account.get("access_token"):
                 m.update(access_token=token, refresh_token=rt)
         C.patch({"mounts": current["mounts"]})
-        url = vquark._tv_download_url_raw(token, device, fid)
+        url = vquark.download_url_cached(token, device, fid)
     return url, token, device
 
 
@@ -304,10 +305,11 @@ class CloudTaskFailed(ValueError):
     """115 已明确报告任务失败。"""
 
 
-def offline_rows(client, page_size=100):
+def offline_rows(client, page_size=100, cookies=""):
     rows = []
     for page in range(1, 101):
-        response = client.clouddownload_task_list({"page": page, "page_size": page_size})
+        response = v115.call(cookies, client, "clouddownload_task_list",
+                             {"page": page, "page_size": page_size})
         batch = response.get("tasks") or []
         if not batch:
             break
@@ -321,13 +323,14 @@ def offline_rows(client, page_size=100):
 TEMP_ROOT_NAME = "Anifin临时下载"
 
 
-def ensure_115_temp_root(client, root_cid):
+def ensure_115_temp_root(client, root_cid, cookies=""):
     """Return (create if needed) the dedicated temp directory under a video root."""
     root_cid = str(root_cid or "")
     if not root_cid.isdigit():
         raise ValueError("视频存储目录无效")
-    d = client.fs_dir_getid2({"path": TEMP_ROOT_NAME, "parent_id": root_cid,
-                              "is_create": 1}) or {}
+    d = v115.call(cookies, client, "fs_dir_getid2",
+                  {"path": TEMP_ROOT_NAME, "parent_id": root_cid,
+                   "is_create": 1}) or {}
     data = d.get("data") or {}
     if isinstance(data, list):
         data = data[0] if data else {}
@@ -343,16 +346,19 @@ def _infohash_from_url(url):
 
 
 def _submit_115(cfg, dest, url):
-    client = v115.client(cookies(cfg, dest["mount_id"]))
+    cookie = cookies(cfg, dest["mount_id"])
+    client = v115.client(cookie)
     import secrets
-    temp_root = ensure_115_temp_root(client, dest.get("cid"))
+    temp_root = ensure_115_temp_root(client, dest.get("cid"), cookies=cookie)
 
     def _add_new_task():
-        made = client.fs_mkdir("Anifin-" + secrets.token_hex(6), pid=temp_root)
+        made = v115.call(cookie, client, "fs_mkdir",
+                         "Anifin-" + secrets.token_hex(6), pid=temp_root)
         cid = str(made.get("cid") or "")
         if not made.get("state") or not cid.isdigit() or cid == "0":
             raise ValueError("无法创建任务目录")
-        response = client.clouddownload_task_add_url({"url": url, "wp_path_id": cid})
+        response = v115.call(cookie, client, "clouddownload_task_add_url",
+                             {"url": url, "wp_path_id": cid})
         return response, cid
 
     r, cid = _add_new_task()
@@ -365,13 +371,13 @@ def _submit_115(cfg, dest, url):
             # 115 已有同一 info_hash 的离线任务：只在旧任务的临时目录仍有可读文件时复用，
             # 否则（任务完成后文件已被整理走、临时目录已清空）会陷入永远找不到视频再回退备用盘。
             try:
-                row = next((x for x in offline_rows(client)
+                row = next((x for x in offline_rows(client, cookies=cookie)
                             if ih and str(x.get("info_hash") or "").lower() == ih), None)
             except Exception:
                 row = None
             row_cid = str((row or {}).get("wp_path_id") or "")
             try:
-                client.fs_delete(cid)
+                v115.call(cookie, client, "fs_delete", cid)
             except Exception:
                 pass
             if row and (not row_cid or row_cid == "0") and row.get("file_id"):
@@ -383,7 +389,7 @@ def _submit_115(cfg, dest, url):
                 if status == "-1":
                     # 旧的失败任务：删除旧任务后重试一次。
                     try:
-                        client.clouddownload_task_del(ih)
+                        v115.call(cookie, client, "clouddownload_task_del", ih)
                     except Exception:
                         pass
                     r2, cid2 = _add_new_task()
@@ -391,12 +397,12 @@ def _submit_115(cfg, dest, url):
                         return {"cloud_destination": dict(dest, task_cid=cid2, temp_root_cid=temp_root),
                                 "cloud_hash": r2.get("info_hash") or ih}
                     try:
-                        client.fs_delete(cid2)
+                        v115.call(cookie, client, "fs_delete", cid2)
                     except Exception:
                         pass
                 elif status == "2":
                     try:
-                        existing_files = _list_115_files(client, row_cid)
+                        existing_files = _list_115_files(client, row_cid, cookies=cookie)
                     except Exception:
                         # 列目录暂时失败时仍交给完成阶段重试，不贸然删任务重下。
                         existing_files = None
@@ -409,7 +415,7 @@ def _submit_115(cfg, dest, url):
                     if not old_hash:
                         raise ValueError("115 已有完成的离线任务但临时目录为空，且无法确定 info_hash 重试")
                     try:
-                        deleted = client.clouddownload_task_del(old_hash)
+                        deleted = v115.call(cookie, client, "clouddownload_task_del", old_hash)
                         if isinstance(deleted, dict) and deleted.get("state") is False:
                             raise ValueError(str(deleted.get("error_msg") or "删除旧离线任务失败"))
                     except Exception as exc:
@@ -419,7 +425,7 @@ def _submit_115(cfg, dest, url):
                         return {"cloud_destination": dict(dest, task_cid=cid2, temp_root_cid=temp_root),
                                 "cloud_hash": r2.get("info_hash") or old_hash}
                     try:
-                        client.fs_delete(cid2)
+                        v115.call(cookie, client, "fs_delete", cid2)
                     except Exception:
                         pass
                     raise ValueError("115 已有完成的离线任务但临时目录为空，重新提交失败：" + msg[:100])
@@ -427,7 +433,7 @@ def _submit_115(cfg, dest, url):
                     return {"cloud_destination": dict(dest, task_cid=row_cid),
                             "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
         try:
-            client.fs_delete(cid)
+            v115.call(cookie, client, "fs_delete", cid)
         except Exception:
             pass
         raise ValueError("115 未接受离线任务：" + (msg or str(r)[:160]))
@@ -474,8 +480,9 @@ def submit(cfg, dest, url):
 
 def _completed_115(cfg, task):
     dest = task["cloud_destination"]
-    client = v115.client(cookies(cfg, dest["mount_id"]))
-    rows = offline_rows(client)
+    cookie = cookies(cfg, dest["mount_id"])
+    client = v115.client(cookie)
+    rows = offline_rows(client, cookies=cookie)
     row = next((r for r in rows if str(r.get("wp_path_id")) == dest["task_cid"] and
                 (not task.get("cloud_hash") or r.get("info_hash") == task["cloud_hash"])), None)
     if row:
@@ -495,10 +502,10 @@ def _completed_115(cfg, task):
         return None
     task["progress"] = 99
     task["progress_text"] = "115 离线已完成，等待定位视频"
-    client = v115.client(cookies(cfg, dest["mount_id"]))
+    client = v115.client(cookie)
     task_cid = str(dest.get("task_cid") or "")
     if (not task_cid or task_cid == "0") and row.get("file_id"):
-        detail = client.fs_file(str(row["file_id"])).get("data") or {}
+        detail = v115.call(cookie, client, "fs_file", str(row["file_id"])).get("data") or {}
         if isinstance(detail, list):
             detail = detail[0] if detail else {}
         if str(detail.get("fc")) == "0":
@@ -599,39 +606,33 @@ def completed(cfg, task):
     return _completed_115(cfg, task)
 
 
-_V115_CACHE = {}
-_V115_CACHE_TTL = 15.0
-
-
 def _kids115(cookie, mount_id, cid, fresh=False):
-    """带短缓存与失败兜底的 115 目录列表，避免连续任务触发 405 限流。"""
-    key = (str(mount_id or ""), str(cid))
-    now = time.time()
-    hit = _V115_CACHE.get(key)
-    if not fresh and hit and now - hit[0] < _V115_CACHE_TTL:
-        return list(hit[1])
-    kids = v115.list_dir(cookie, str(cid))
-    _V115_CACHE[key] = (now, list(kids))
-    return list(kids)
+    """115 directory listing through the shared short cache + limiter."""
+    if fresh:
+        cloud_gate.invalidate("115", v115._account_key(cookie))
+    return list(v115.list_dir(cookie, str(cid)))
 
 
 def _forget115(mount_id, cid):
-    _V115_CACHE.pop((str(mount_id or ""), str(cid)), None)
+    cloud_gate.invalidate("115")
 
 
-def _search115(client, cid=None, term=".", limit=100):
+def _search115(client, cid=None, term=".", limit=100, cookies=""):
     payload = {"search_value": str(term or "."), "limit": int(limit)}
     if cid is not None:
         payload["cid"] = str(cid)
-    r = client.fs_search(payload)
+    cookies = cookies or getattr(client, "cookies", "")
+    account = (v115._account_key(cookies) if cookies else
+               getattr(client, "account_key", None) or ("client:" + str(id(client))))
+    r = v115.invoke(account, client, "fs_search", payload)
     data = (r or {}).get("data") or (r or {}).get("list") or []
     return [x for x in data if isinstance(x, dict)]
 
 
-def _list_115_files(client, cid):
+def _list_115_files(client, cid, cookies=""):
     """用可用的搜索接口列目录内的真实视频文件（目录/0 字节不算）。"""
     import video_manager
-    rows = _search115(client, cid=cid, term=".", limit=1000)
+    rows = _search115(client, cid=cid, term=".", limit=1000, cookies=cookies)
     out = []
     seen = set()
     for x in rows:
@@ -714,12 +715,12 @@ def recover_115_directory(cfg, mount_id, identifier):
         cid = str(dest.get("task_cid") or "")
         if dest.get("mount_id") != mount_id or not cid or cid == "0":
             continue
-        rows = _search115(client, cid=cid, term=".", limit=1000)
+        rows = _search115(client, cid=cid, term=".", limit=1000, cookies=cookie)
         folder = next((x for x in rows if not x.get("fid") and
                        str(identifier) in (str(x.get("cid") or ""), str(x.get("pc") or ""))), None)
         if not folder:
             continue
-        files = _list_115_files(client, cid)
+        files = _list_115_files(client, cid, cookies=cookie)
         # A pack may contain multiple episodes; never guess which to play.
         if len(files) == 1:
             return str(files[0].get("pc") or files[0]["fid"])
@@ -749,16 +750,17 @@ def cleanup_cloud_temp(cfg, task):
     if not cid.isdigit() or cid == "0":
         return False
     try:
-        client = v115.client(cookies(cfg, dest.get("mount_id")))
-        if _list_115_files(client, cid):
+        cookie = cookies(cfg, dest.get("mount_id"))
+        client = v115.client(cookie)
+        if _list_115_files(client, cid, cookies=cookie):
             return False
-        detail = client.fs_file(cid).get("data") or {}
+        detail = v115.call(cookie, client, "fs_file", cid).get("data") or {}
         if isinstance(detail, list):
             detail = detail[0] if detail else {}
         fc = detail.get("fc")
         if fc is not None and str(fc) != "0":
             return False
-        r = client.fs_delete(cid)
+        r = v115.call(cookie, client, "fs_delete", cid)
         return not (isinstance(r, dict) and r.get("state") is False)
     except Exception:
         return False
@@ -806,7 +808,9 @@ def create_directory(cfg, headers, path, name):
             cookie = _require_quark_cookie(cfg, m["id"])
             quark_offline.mkdir(cookie, str(parent), name)
         else:
-            result = v115.client(mounts._fill(m).get("cookies", "")).fs_mkdir(name, pid=parent)
+            cookie = mounts._fill(m).get("cookies", "")
+            client = v115.client(cookie)
+            result = v115.call(cookie, client, "fs_mkdir", name, pid=parent)
             if not result.get("state"):
                 raise ValueError("115 创建目录失败")
     return path + "/" + name

@@ -1,8 +1,8 @@
 """115 网盘：扫码登录 + 目录浏览 + 直链解析（供代理取流）"""
 import timing
+import cloud_gate
 import re
 import threading
-import hashlib
 import os
 from functools import lru_cache
 import base64, io, json, time, urllib.parse, urllib.request
@@ -37,7 +37,13 @@ def _get(url, retries=3, timeout=None, ua=None):
     for i in range(retries):
         try:
             rq = urllib.request.Request(url, headers=headers)
-            return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("network_seconds")).read()
+            return cloud_gate.call(
+                "115", cloud_gate.account_key("115", "login"),
+                lambda: urllib.request.urlopen(
+                    rq, timeout=timeout or timing.seconds("network_seconds")).read(),
+                kind="read", retries=0)
+        except cloud_gate.CloudRateLimited:
+            raise
         except Exception as e:                      # noqa: BLE001
             last = e
             time.sleep(1 + i)
@@ -49,7 +55,11 @@ def _post_form(url, data, timeout=None, ua=None):
     rq = urllib.request.Request(url, data=body, headers={
         "User-Agent": ua or UA, "Referer": "https://115.com/",
         "Content-Type": "application/x-www-form-urlencoded"})
-    return urllib.request.urlopen(rq, timeout=timeout or timing.seconds("network_seconds")).read()
+    return cloud_gate.call(
+        "115", cloud_gate.account_key("115", "login"),
+        lambda: urllib.request.urlopen(
+            rq, timeout=timeout or timing.seconds("network_seconds")).read(),
+        kind="write", retries=0)
 
 
 def qr_start(app="web"):
@@ -167,6 +177,11 @@ def account_id(cookies):
     return match[1] if match else cookies
 
 
+def _account_key(cookies: str) -> str:
+    """Hash a 115 credential into a stable account bucket key."""
+    return cloud_gate.account_key("115", cookies)
+
+
 @lru_cache(maxsize=1)
 def _client_class():
     from p115client import P115Client
@@ -180,8 +195,117 @@ def _client_class():
     return Timed115Client
 
 
+_WRITE_HINTS = (
+    "mkdir", "move", "rename", "delete", "remove", "upload", "add_url",
+    "task_add", "task_del", "task_retry", "create", "copy", "edit",
+    "submit", "trash", "unzip", "share", "save", "chmod", "update",
+)
+
+
+def _method_is_write(method, args=(), kwargs=None):
+    name = str(method or "")
+    low = name.lower()
+    if low == "fs_dir_getid2":
+        payload = args[0] if args else (kwargs or {}).get("payload") or {}
+        if not isinstance(payload, dict):
+            payload = kwargs or {}
+        return bool(payload.get("is_create"))
+    if low in ("download_url", "download_url_open", "fs_files", "fs_search",
+               "fs_file", "user_info", "clouddownload_task_list",
+               "clouddownload_downpath"):
+        return False
+    return any(token in low for token in _WRITE_HINTS)
+
+
+def _method_spec(cookies, method, args=(), kwargs=None):
+    kwargs = kwargs or {}
+    name = str(method or "")
+    low = name.lower()
+    write = _method_is_write(name, args, kwargs)
+    spec = {"kind": "write" if write else "read", "cache_key": None,
+            "ttl": 0.0, "retries": 0 if write else 1}
+    if write:
+        return spec
+    if low in ("fs_files", "fs_search"):
+        payload = args[0] if args else next(iter(kwargs.values()), None)
+        spec.update(cache_key=(low, payload),
+                    ttl=cloud_gate.list_cache_ttl(), retries=2)
+    elif low == "user_info":
+        spec.update(cache_key=("user_info",),
+                    ttl=cloud_gate.account_cache_ttl(), retries=1)
+    elif low in ("download_url", "download_url_open"):
+        spec.update(cache_key=(low, args, kwargs),
+                    ttl=cloud_gate.link_cache_ttl(), retries=1)
+    elif low == "clouddownload_downpath":
+        spec.update(cache_key=("clouddownload_downpath",), ttl=60.0, retries=1)
+    elif low == "fs_dir_getid2":
+        payload = args[0] if args else kwargs.get("payload", kwargs)
+        spec.update(cache_key=("fs_dir_getid2", payload), ttl=30.0, retries=1)
+    return spec
+
+
+def _invoke_account(account, client, method, args=(), kwargs=None, options=None):
+    """Run one 115 client method through the unified gate.
+
+    ``client`` may be a raw P115Client, a test double, or a Gated115Client.
+    Unwrapping the latter prevents double limiting when call sites reuse a
+    gated client object.
+    """
+    options = dict(options or {})
+    kwargs = dict(kwargs or {})
+    if isinstance(client, Gated115Client):
+        client = client.raw
+    fn = getattr(client, method)
+    spec = _method_spec(account, method, args, kwargs)
+    if "retries" in options:
+        spec["retries"] = options["retries"]
+    if options.get("no_cache"):
+        spec["cache_key"] = None
+        spec["ttl"] = 0.0
+    return cloud_gate.call(
+        "115", account, lambda: fn(*args, **kwargs),
+        kind=spec["kind"], cache_key=spec["cache_key"], ttl=spec["ttl"],
+        retries=spec["retries"], force=bool(options.get("force")),
+    )
+
+
+def invoke(account, client, method, *args, **kwargs):
+    """Call a 115 client method under an explicit account bucket."""
+    options = kwargs.pop("_gate", None)
+    return _invoke_account(account, client, method, args, kwargs, options)
+
+
+class Gated115Client:
+    """P115Client-compatible proxy: every method call enters cloud_gate."""
+
+    def __init__(self, inner, cookies=""):
+        self.raw = inner
+        self.cookies = str(cookies or "")
+        self.account_key = _account_key(cookies)
+
+    def __getattr__(self, name):
+        attr = getattr(self.raw, name)
+        if not callable(attr):
+            return attr
+
+        def wrapped(*args, **kwargs):
+            options = kwargs.pop("_gate", None)
+            return _invoke_account(self.account_key, self.raw, name, args, kwargs, options)
+
+        return wrapped
+
+    def __repr__(self):
+        return "<Gated115Client %s>" % self.account_key
+
+
 def client(cookies: str):
-    return _client_class()(cookies)
+    return Gated115Client(_client_class()(cookies), cookies)
+
+
+def call(cookies: str, client_obj, method: str, *args, **kwargs):
+    """Call a 115 client method with shared cache/limiter for this cookie."""
+    options = kwargs.pop("_gate", None)
+    return _invoke_account(_account_key(cookies), client_obj, method, args, kwargs, options)
 
 
 DL_UA = "curl/8.5.0"   # ⚠️ 直链带 f=1：取流 UA 必须与请求直链时一致
@@ -196,11 +320,6 @@ _DL_SEMAPHORES = {}
 _DL_CACHE_TTL = float(os.environ.get("ANIFIN_V115_LINK_TTL", "120"))
 _DL_COOLDOWN_MAX = float(os.environ.get("ANIFIN_V115_COOLDOWN_MAX", "30"))
 _DL_MAX_CONCURRENCY = int(os.environ.get("ANIFIN_V115_MAX_CONCURRENCY", "4"))
-
-
-def _account_key(cookies: str) -> str:
-    raw = str(cookies or "").encode("utf-8", "ignore")
-    return hashlib.sha1(raw).hexdigest()[:16]
 
 
 def _is_rate_limit(exc) -> bool:
@@ -252,6 +371,15 @@ def _semaphore(ak: str):
         return sem
 
 
+# Direct-link resolution and all other 115 API calls share the same account
+# cooldown and concurrency buckets via cloud_gate.
+cloud_gate.configure_provider(
+    "115", cooldown=_DL_COOLDOWN, label="115",
+    semaphore_factory=lambda ak: _semaphore(ak),
+    max_cooldown=lambda: _DL_COOLDOWN_MAX,
+)
+
+
 def download_link(cookies: str, fid: str, ua: str = DL_UA, force: bool = False):
     """Keep the per-link headers supplied by 115 together with the URL.
 
@@ -292,6 +420,10 @@ def download_link(cookies: str, fid: str, ua: str = DL_UA, force: bool = False):
                 for attempt in range(2):
                     try:
                         c = client(cookies)
+                        if isinstance(c, Gated115Client):
+                            # download_link has its own per-link cache/singleflight
+                            # and uses the same shared account cooldown/semaphore.
+                            c = c.raw
                         link = (c.download_url_open(fid, user_agent=ua) if app == "open"
                                 else c.download_url(fid, app=app, user_agent=ua))
                         url = str(link) if isinstance(link, str) else link.get("url")
@@ -331,25 +463,17 @@ def download_url(cookies: str, fid: str, ua: str = DL_UA) -> str:
 
 
 def list_dir(cookies: str, cid: str = "0"):
-    """列出目录；115 突发限流返回 405 时退避重试，避免任务卡在完成阶段。"""
+    """List a 115 directory through the shared short cache + limiter.
+
+    Each page is cached (shared across callers) and rate-limit failures enter
+    the account cooldown with bounded retry/backoff.
+    """
+    c = client(cookies)
     out, off = [], 0
     while True:
-        last_err = None
-        r = None
-        for attempt in range(5):
-            try:
-                c = client(cookies)
-                r = c.fs_files({"cid": str(cid), "limit": 1150, "offset": off, "show_dir": 1})
-                last_err = None
-                break
-            except Exception as exc:          # noqa: BLE001
-                last_err = exc
-                msg = str(exc)
-                if "405" not in msg and "429" not in msg and "Method Not Allowed" not in msg:
-                    raise
-                time.sleep(1.2 * (attempt + 1))
-        if last_err is not None:
-            raise last_err
+        r = call(cookies, c, "fs_files",
+                 {"cid": str(cid), "limit": 1150, "offset": off, "show_dir": 1},
+                 _gate={"retries": 4})
         data = (r or {}).get("data") or []
         out += data
         if len(data) < 1150:
@@ -360,8 +484,7 @@ def list_dir(cookies: str, cid: str = "0"):
 
 def account(cookies: str):
     try:
-        c = client(cookies)
-        r = c.user_info() or {}
+        r = call(cookies, client(cookies), "user_info") or {}
         return {"ok": True, "name": r.get("data", {}).get("name") or r.get("name") or "已登录"}
     except Exception as e:                          # noqa: BLE001
         return {"ok": False, "error": str(e)[:120]}

@@ -36,7 +36,8 @@ class CloudLayout:
         if str(name or "").lower().endswith(tuple(layout.VIDEO_EXTS)):
             raise ValueError("目录名不能是视频文件名：" + str(name))
         if self.provider == "115":
-            r = self.client.fs_mkdir(name, pid=parent) or {}
+            import v115
+            r = v115.call(self.cookie, self.client, "fs_mkdir", name, pid=parent) or {}
             fid = str(r.get("cid") or "")
         else:
             import quark_offline as q
@@ -47,23 +48,22 @@ class CloudLayout:
 
     def move(self, fid, parent):
         if self.provider == "115":
-            r = self.client.fs_move(fid, pid=parent)
+            import v115
+            r = v115.call(self.cookie, self.client, "fs_move", fid, pid=parent)
         else:
             import quark_offline as q
-            r, _ = q._api_call("POST", "/file/move", body={
-                "action_type": 1, "to_pdir_fid": parent,
-                "filelist": [fid], "exclude_fids": []}, cookie=self.cookie)
+            r = q.move_items(self.cookie, [fid], parent)
         if isinstance(r, dict) and (r.get("state") is False or
                                      r.get("code") not in (None, 0, "0")):
             raise ValueError("移动视频失败")
 
     def rename(self, fid, name):
         if self.provider == "115":
-            r = self.client.fs_rename((fid, name))
+            import v115
+            r = v115.call(self.cookie, self.client, "fs_rename", (fid, name))
         else:
             import quark_offline as q
-            r, _ = q._api_call("POST", "/file/rename",
-                               body={"fid": fid, "file_name": name}, cookie=self.cookie)
+            r = q.rename_item(self.cookie, fid, name)
         if isinstance(r, dict) and (r.get("state") is False or
                                      r.get("code") not in (None, 0, "0")):
             raise ValueError("重命名视频失败")
