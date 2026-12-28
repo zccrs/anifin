@@ -1,4 +1,4 @@
-"""Refresh every episode of a matched Jellyfin Season through the Danmu plugin.
+"""Refresh Jellyfin Danmu items through the plugin's own source resolution.
 
 The Jellyfin.Plugin.Danmu refresh endpoint queues both Add and Update events for
 a Season. The plugin merges that Update into the pending Add event, so the
@@ -7,8 +7,8 @@ episodes. Its Renren lookup also strips season suffixes and can select a short
 edition (fewer episodes than Jellyfin).
 
 This module resolves a matching source from the plugin's own search API, writes
-the unified DanmuID onto the Season, and lets Jellyfin's ItemUpdated event drive
-the plugin's Season Update handler (which downloads every episode).
+the unified DanmuID onto the Season (or onto a single Episode when it has no
+source yet), and lets Jellyfin's ItemUpdated event drive the plugin download.
 """
 import json
 import re
@@ -23,6 +23,7 @@ UNIFIED_PROVIDER = "DanmuID"
 KNOWN_SITES = {
     "bilibili", "dandan", "danmuapi", "iqiyi", "mgtv", "tencent", "youku", "renren",
 }
+PROVIDER_KEYS = {"danmuid"} | {site + "id" for site in KNOWN_SITES}
 SEASON_FIELDS = ",".join((
     "Overview", "Genres", "Taglines", "Studios", "People", "ProviderIds",
     "ProductionLocations", "OriginalTitle", "Tags", "DateCreated", "CustomRating",
@@ -54,6 +55,16 @@ def refresh_item_id(path, method="GET"):
     values = urllib.parse.parse_qs(parsed.query).get("id") or [""]
     value = values[0]
     return value if GUID_RE.fullmatch(value) else ""
+
+
+def _has_provider(item):
+    providers = item.get("ProviderIds") if isinstance(item, dict) else None
+    if not isinstance(providers, dict):
+        return False
+    for key, value in providers.items():
+        if str(key or "").lower() in PROVIDER_KEYS and str(value or "").strip():
+            return True
+    return False
 
 
 def clean_candidate_title(name):
@@ -126,12 +137,17 @@ def _fetch_item(req, base, token, user_id, item_id, fields=""):
     return None
 
 
-def _candidate_episode_count(req, base, token, site, candidate_id):
+def _candidate_episodes(req, base, token, site, candidate_id):
     site = urllib.parse.quote(str(site), safe="")
     candidate_id = urllib.parse.quote(str(candidate_id), safe="")
     data = _http_get_json(
         req, f"{base}/api/{site}/danmu/{candidate_id}/episodes", token)
-    return len(data) if isinstance(data, list) else -1
+    return data if isinstance(data, list) else None
+
+
+def _candidate_episode_count(req, base, token, site, candidate_id):
+    episodes = _candidate_episodes(req, base, token, site, candidate_id)
+    return len(episodes) if episodes is not None else -1
 
 
 def _episode_count(episodes):
@@ -155,7 +171,7 @@ def _pick_candidate(req, base, token, results, series_name, year, episode_count)
     return None
 
 
-def _update_season_provider(req, base, token, item_id, item, provider_value):
+def _update_item_provider(req, base, token, item_id, item, provider_value):
     body = dict(item)
     providers = dict(body.get("ProviderIds") or {})
     providers[UNIFIED_PROVIDER] = provider_value
@@ -164,16 +180,7 @@ def _update_season_provider(req, base, token, item_id, item, provider_value):
     return 200 <= int(code) < 300
 
 
-def refresh_season(item_id, base, token, user_id="", item=None, req=None):
-    """Resolve a Season's danmu source and trigger the plugin's Update flow."""
-    req = req or jelly._req
-    base = str(base or "").rstrip("/")
-    if not base or not token:
-        return {"ok": False, "error": "missing jellyfin connection"}
-    if item is None:
-        item = _fetch_item(req, base, token, user_id, item_id, SEASON_FIELDS)
-    if not isinstance(item, dict) or item.get("Type") != "Season":
-        return {"ok": False, "error": "not a season"}
+def _match_season_source(req, base, token, user_id, item_id, item):
     series_id = str(item.get("SeriesId") or "").strip()
     if not series_id:
         return {"ok": False, "error": "missing series"}
@@ -200,15 +207,103 @@ def refresh_season(item_id, base, token, user_id="", item=None, req=None):
         return {"ok": False, "error": "no matching source"}
     site = str(candidate.get("site_id") or "").strip().lower()
     candidate_id = str(candidate.get("id") or "").strip()
-    provider_value = f"{site}:{candidate_id}"
-    if not _update_season_provider(req, base, token, item_id, item, provider_value):
-        return {"ok": False, "error": "season metadata update failed"}
     return {
         "ok": True,
-        "provider": provider_value,
+        "candidate": candidate,
+        "provider": f"{site}:{candidate_id}",
+        "site_id": site,
+        "candidate_id": candidate_id,
         "episodes": episode_count,
         "name": clean_candidate_title(candidate.get("name")),
         "site": candidate.get("site") or site,
+    }
+
+
+def refresh_season(item_id, base, token, user_id="", item=None, req=None):
+    """Resolve a Season's danmu source and trigger the plugin's Update flow."""
+    req = req or jelly._req
+    base = str(base or "").rstrip("/")
+    if not base or not token:
+        return {"ok": False, "error": "missing jellyfin connection"}
+    if item is None:
+        item = _fetch_item(req, base, token, user_id, item_id, SEASON_FIELDS)
+    if not isinstance(item, dict) or item.get("Type") != "Season":
+        return {"ok": False, "error": "not a season"}
+    match = _match_season_source(req, base, token, user_id, item_id, item)
+    if not match.get("ok"):
+        return match
+    if not _update_item_provider(req, base, token, item_id, item, match["provider"]):
+        return {"ok": False, "error": "season metadata update failed"}
+    return {
+        "ok": True,
+        "provider": match["provider"],
+        "episodes": match["episodes"],
+        "name": match["name"],
+        "site": match["site"],
+    }
+
+
+def _episode_entry(episodes, index):
+    for position, entry in enumerate(episodes or [], 1):
+        if not isinstance(entry, dict):
+            continue
+        number = _year(entry.get("number")) or position
+        if number == index:
+            return entry
+    return None
+
+
+def refresh_episode(item_id, base, token, user_id="", item=None, season=None, req=None):
+    """Match a single Episode when its Season has no danmu source yet.
+
+    The plugin's ForceSingle handler only downloads an Episode when either the
+    Episode or its Season already carries a provider id. On a fresh library a
+    single-episode refresh is therefore ignored until the Season is matched; we
+    resolve the Season source and write the Episode's own DanmuID so the
+    plugin's Episode Update handler downloads just that episode.
+    """
+    req = req or jelly._req
+    base = str(base or "").rstrip("/")
+    if not base or not token:
+        return {"ok": False, "error": "missing jellyfin connection"}
+    if item is None:
+        item = _fetch_item(req, base, token, user_id, item_id, SEASON_FIELDS)
+    if not isinstance(item, dict) or item.get("Type") != "Episode":
+        return {"ok": False, "error": "not an episode"}
+    if _has_provider(item):
+        return {"ok": False, "forward": True, "error": "episode already matched"}
+    season_id = str(item.get("SeasonId") or "").strip()
+    if not season_id:
+        return {"ok": False, "error": "missing season"}
+    if season is None:
+        season = _fetch_item(req, base, token, user_id, season_id, SEASON_FIELDS)
+    if not isinstance(season, dict) or season.get("Type") != "Season":
+        return {"ok": False, "error": "missing season item"}
+    if _has_provider(season):
+        return {"ok": False, "forward": True, "error": "season already matched"}
+    index = _year(item.get("IndexNumber"))
+    if index <= 0:
+        return {"ok": False, "error": "missing episode number"}
+    match = _match_season_source(req, base, token, user_id, season_id, season)
+    if not match.get("ok"):
+        return match
+    episodes = _candidate_episodes(
+        req, base, token, match["site_id"], match["candidate_id"])
+    entry = _episode_entry(episodes, index)
+    episode_source_id = str(
+        (entry or {}).get("id") or (entry or {}).get("commentId") or "").strip()
+    if not episode_source_id:
+        return {"ok": False, "error": "missing episode source id"}
+    provider_value = f"{match['site_id']}:{episode_source_id}"
+    if not _update_item_provider(req, base, token, item_id, item, provider_value):
+        return {"ok": False, "error": "episode metadata update failed"}
+    return {
+        "ok": True,
+        "provider": provider_value,
+        "episode": index,
+        "episodes": match["episodes"],
+        "name": match["name"],
+        "site": match["site"],
     }
 
 
@@ -226,10 +321,12 @@ def _send_json(handler, status, payload):
 
 
 def intercept(handler, host, port):
-    """Handle GET /jellyfin/api/danmu/{season}/refresh in the proxy.
+    """Handle GET /jellyfin/api/danmu/{item}/refresh in the proxy.
 
-    Returns True after writing a response, False to let the normal proxy handle
-    the request (non-seasons, missing credentials, or a lookup failure).
+    Seasons whose source is unknown are matched and saved on the Season.
+    Episodes whose Episode/Season carries no source are matched on the Season
+    and saved on the Episode itself so only that Episode downloads. Already
+    matched items and non-Season/Episode items are forwarded to the plugin.
     """
     item_id = refresh_item_id(getattr(handler, "path", ""), getattr(handler, "command", "GET"))
     if not item_id:
@@ -241,28 +338,48 @@ def intercept(handler, host, port):
     user_id = str(jf.get("user_id") or "").strip()
     if not token:
         return False
-    item = _fetch_item(jelly._req, base, token, user_id, item_id, SEASON_FIELDS)
-    if not isinstance(item, dict) or item.get("Type") != "Season":
-        return False
     if getattr(handler, "command", "GET").upper() != "GET":
         return False
+    item = _fetch_item(jelly._req, base, token, user_id, item_id, SEASON_FIELDS)
+    if not isinstance(item, dict) or item.get("Type") not in ("Season", "Episode"):
+        return False
+    item_type = str(item.get("Type"))
+    season = None
+    if item_type == "Episode":
+        if _has_provider(item):
+            return False
+        season_id = str(item.get("SeasonId") or "").strip()
+        if not season_id:
+            return False
+        season = _fetch_item(jelly._req, base, token, user_id, season_id, SEASON_FIELDS)
+        if not isinstance(season, dict) or season.get("Type") != "Season":
+            return False
+        if _has_provider(season):
+            return False
 
     def work():
         result = {"ok": False, "error": "unhandled"}
         try:
-            result = refresh_season(
-                item_id, base, token, user_id=user_id, item=item, req=jelly._req)
+            if item_type == "Season":
+                result = refresh_season(
+                    item_id, base, token, user_id=user_id, item=item, req=jelly._req)
+            else:
+                result = refresh_episode(
+                    item_id, base, token, user_id=user_id, item=item,
+                    season=season, req=jelly._req)
         except Exception as exc:  # noqa: BLE001
             result = {"ok": False, "error": str(exc)[:160]}
         if result.get("ok"):
+            extra = (f" ({result.get('episodes')} episodes)" if item_type == "Season"
+                     else f" (episode {result.get('episode')})")
             print(
-                f"[jfproxy] danmu season refresh queued: {item.get('Name')} -> "
-                f"{result.get('provider')} ({result.get('episodes')} episodes)",
+                f"[jfproxy] danmu {item_type.lower()} refresh queued: "
+                f"{item.get('Name')} -> {result.get('provider')}{extra}",
                 flush=True,
             )
             return
         print(
-            f"[jfproxy] danmu season refresh fallback: {item.get('Name')}: "
+            f"[jfproxy] danmu {item_type.lower()} refresh fallback: {item.get('Name')}: "
             f"{result.get('error')}",
             flush=True,
         )
@@ -274,8 +391,8 @@ def intercept(handler, host, port):
     threading.Thread(target=work, daemon=True).start()
     _send_json(handler, 200, {
         "id": item_id,
-        "type": "Season",
+        "type": item_type,
         "success": True,
-        "message": "已加入弹幕刷新队列",
+        "message": "已加入弹幕刷新队列" if item_type == "Season" else "已加入单集弹幕刷新队列",
     })
     return True

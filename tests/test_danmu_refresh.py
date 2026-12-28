@@ -1,3 +1,4 @@
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -7,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import danmu_refresh
 
 SEASON_ID = "21cc2011b4acc6f84349ad72c0e244c4"
+EPISODE_ID = "a455c677a718cba979419072a5dae325"
 SERIES_ID = "5719580059e3feb19e7cde17e99a225b"
 SERIES_NAME = "【我推的孩子】 第二季"
 
@@ -32,6 +34,25 @@ def _season_item(provider_ids=None):
     }
 
 
+
+def _episode_item(provider_ids=None):
+    return {
+        "Id": EPISODE_ID,
+        "Type": "Episode",
+        "Name": "Tokyo Blade",
+        "IndexNumber": 1,
+        "ParentIndexNumber": 2,
+        "SeasonId": SEASON_ID,
+        "SeriesId": SERIES_ID,
+        "SeriesName": SERIES_NAME,
+        "ProductionYear": 2024,
+        "DateCreated": "2026-12-27T11:51:28.1334135Z",
+        "Overview": "单集简介",
+        "Path": "/media/anif/meta-view/Season 02/东京 - S02E01.strm",
+        "ProviderIds": dict(provider_ids or {}),
+    }
+
+
 def _episodes(count=13):
     return {
         "Items": [
@@ -43,17 +64,21 @@ def _episodes(count=13):
 
 
 class FakeJelly:
-    def __init__(self, season, candidates, renren_episodes=None):
+    def __init__(self, season, candidates, renren_episodes=None, episode=None):
         self.season = season
         self.candidates = candidates
         self.renren_episodes = renren_episodes or []
+        self.episode = episode or _episode_item()
         self.calls = []
         self.posted = []
+        self.posted_ids = []
 
     def __call__(self, url, token, method="GET", body=None, timeout=None):
         self.calls.append((method, url, body))
         if method == "POST":
-            if url.endswith("/Items/" + SEASON_ID):
+            marker = "/Items/"
+            if marker in url:
+                self.posted_ids.append(url.rsplit(marker, 1)[-1])
                 self.posted.append(body)
                 return 204, ""
             return 404, ""
@@ -63,6 +88,8 @@ class FakeJelly:
             ids = (query.get("Ids") or [""])[0]
             if ids == SEASON_ID:
                 return 200, {"Items": [dict(self.season)]}
+            if ids == EPISODE_ID:
+                return 200, {"Items": [dict(self.episode)]}
             if ids == SERIES_ID:
                 return 200, {"Items": [{"Id": SERIES_ID, "Name": SERIES_NAME,
                                         "ProductionYear": 2024}]}
@@ -74,7 +101,7 @@ class FakeJelly:
             return 200, {"Items": []}
         if parsed.path == "/api/danmu/search":
             return 200, self.candidates
-        if parsed.path == "/api/renren/danmu/49302/episodes":
+        if re.fullmatch(r"/api/[a-z0-9]+/danmu/[^/]+/episodes", parsed.path):
             return 200, self.renren_episodes
         return 404, ""
 
@@ -187,6 +214,146 @@ class DanmuRefreshTest(unittest.TestCase):
             SEASON_ID, "http://jf", "token", user_id="uid", req=fake)
         self.assertFalse(result["ok"])
         self.assertEqual(fake.posted, [])
+
+    def test_episode_refresh_matches_only_that_episode_when_season_unmatched(self):
+        episode_items = [
+            {"id": str(13000 + i), "commentId": str(13000 + i), "number": i}
+            for i in range(1, 14)
+        ]
+        fake = FakeJelly(_season_item(), [
+            {"id": "49302", "site_id": "danmuapi",
+             "name": "【我推的孩子】 第二季(2024)【动画】from renren",
+             "year": "2024", "episode_size": 13, "site": "弹幕API"},
+        ], renren_episodes=episode_items,
+            episode=_episode_item({"Tmdb": "244377"}))
+        result = danmu_refresh.refresh_episode(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["provider"], "danmuapi:13001")
+        self.assertEqual(result["episode"], 1)
+        self.assertEqual(fake.posted_ids, [EPISODE_ID])
+        self.assertEqual(len(fake.posted), 1)
+        body = fake.posted[0]
+        self.assertEqual(body["ProviderIds"]["DanmuID"], "danmuapi:13001")
+        self.assertEqual(body["ProviderIds"]["Tmdb"], "244377")
+        self.assertEqual(body["Name"], "Tokyo Blade")
+        self.assertEqual(body["IndexNumber"], 1)
+        self.assertEqual(body["Overview"], "单集简介")
+        search_calls = [u for m, u, _ in fake.calls
+                        if m == "GET" and "/api/danmu/search" in u]
+        self.assertEqual(len(search_calls), 1)
+
+    def test_episode_refresh_forwards_when_episode_or_season_is_matched(self):
+        episodes = [
+            {"id": str(13000 + i), "commentId": str(13000 + i), "number": i}
+            for i in range(1, 14)
+        ]
+        season_matched = FakeJelly(
+            _season_item({"DanmuID": "danmuapi:49302"}), [],
+            renren_episodes=episodes)
+        result = danmu_refresh.refresh_episode(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=season_matched)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result.get("forward"))
+        self.assertEqual(season_matched.posted, [])
+
+        episode_matched = FakeJelly(
+            _season_item(), [], renren_episodes=episodes,
+            episode=_episode_item({"DanmuID": "danmuapi:13001"}))
+        result = danmu_refresh.refresh_episode(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=episode_matched)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result.get("forward"))
+        self.assertEqual(episode_matched.posted, [])
+
+    def test_episode_refresh_requires_episode_number_and_source_entry(self):
+        candidates = [{
+            "id": "49302", "site_id": "danmuapi",
+            "name": "【我推的孩子】 第二季", "year": "2024",
+            "episode_size": 13, "site": "弹幕API",
+        }]
+        bad_index = FakeJelly(
+            _season_item(), candidates,
+            renren_episodes=[{"id": "1", "number": 1}],
+            episode=dict(_episode_item(), IndexNumber=0))
+        result = danmu_refresh.refresh_episode(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=bad_index)
+        self.assertFalse(result["ok"])
+        self.assertEqual(bad_index.posted, [])
+
+        missing_entry = FakeJelly(
+            _season_item(), candidates,
+            renren_episodes=[{"id": "1", "number": 2}])
+        result = danmu_refresh.refresh_episode(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=missing_entry)
+        self.assertFalse(result["ok"])
+        self.assertEqual(missing_entry.posted, [])
+
+    def test_intercept_routes_unmatched_episode_refresh_to_episode_match(self):
+        import io
+        import threading
+        from unittest.mock import patch
+
+        class Handler:
+            def __init__(self, path):
+                self.path = path
+                self.command = "GET"
+                self.status = None
+                self.headers_sent = []
+                self.wfile = io.BytesIO()
+
+            def send_response(self, status):
+                self.status = status
+
+            def send_header(self, key, value):
+                self.headers_sent.append((key, value))
+
+            def end_headers(self):
+                pass
+
+        episode = _episode_item()
+        season = _season_item()
+        done = threading.Event()
+        called = {"ids": []}
+
+        def fake_fetch(req, base, token, user_id, item_id, fields=""):
+            called["ids"].append(item_id)
+            return episode if item_id == EPISODE_ID else season
+
+        def fake_episode(item_id, base, token, user_id="", item=None, season=None, req=None):
+            called["episode"] = item_id
+            done.set()
+            return {"ok": True, "provider": "danmuapi:13001", "episode": 1, "episodes": 13}
+
+        handler = Handler(f"/jellyfin/api/danmu/{EPISODE_ID}/refresh")
+        with patch.object(danmu_refresh.config, "load",
+                          return_value={"jellyfin": {"url": "http://jf", "api_key": "token"}}), \
+             patch.object(danmu_refresh, "_fetch_item", side_effect=fake_fetch), \
+             patch.object(danmu_refresh, "refresh_episode", side_effect=fake_episode), \
+             patch("builtins.print"):
+            self.assertTrue(danmu_refresh.intercept(handler, "jf", 8096))
+            self.assertTrue(done.wait(1))
+        self.assertEqual(handler.status, 200)
+        self.assertIn(b'"type":"Episode"', handler.wfile.getvalue())
+        self.assertEqual(called["ids"], [EPISODE_ID, SEASON_ID])
+        self.assertEqual(called["episode"], EPISODE_ID)
+
+    def test_intercept_forwards_matched_episode_refresh_to_plugin(self):
+        import io
+        from unittest.mock import patch
+
+        class Handler:
+            def __init__(self, path):
+                self.path = path
+                self.command = "GET"
+                self.wfile = io.BytesIO()
+
+        handler = Handler(f"/jellyfin/api/danmu/{EPISODE_ID}/refresh")
+        matched = _episode_item({"DanmuID": "danmuapi:13001"})
+        with patch.object(danmu_refresh.config, "load",
+                          return_value={"jellyfin": {"url": "http://jf", "api_key": "token"}}), \
+             patch.object(danmu_refresh, "_fetch_item", return_value=matched):
+            self.assertFalse(danmu_refresh.intercept(handler, "jf", 8096))
 
 
 if __name__ == "__main__":
