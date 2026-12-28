@@ -86,3 +86,12 @@
     - 参考 AnimeAtlas，重要字段（评分、标题、简介、季度/集号、来源）记录数据来源和转换依据。
     - 支持用户提交纠错/贡献（GitHub Issue 或站内入口），经审核后再写入用户层/官方层；未审核输入不直接影响正式数据。
     - 剧集编号区分数据源命名空间，避免跨季、跨版本静默混淆。
+
+## 2.0.0 版本变更摘要
+
+- 元数据由只读 Git 基座/官方年度仓库下层与用户可写 upper 两层合并；FUSE 提供 `meta-view` 和 `user-library`。图片按需下载至 `/data/.anifin-image-cache`，作为独立临时缓存第三层展示，不参与元数据合并；默认 90 天过期，支持 1、30、90、180、365 天及永不清理。
+- 播放默认直连（`stream_mode=direct`），显式旧配置 `proxy` 继续兼容。
+- 设置页增加弹幕区块，默认使用 `https://danmu-api.zccrs.heiyu.space` 并同步 Jellyfin Danmu 插件；点播触发即异步查询新来源，先用既有来源，失败时以新来源兜底。
+- 来源支持 `batch: true`、`episode_range` 合集标记；追番优先推荐合集，界面区分合集和单集。
+- FUSE 通过 kernel cache invalidation 通知刷新 inode 和目录项缓存。Onboarding 增加 Git 加速源探测步骤；测试版 `ANIFIN_TEST_PUBLIC=1` 可公开根路径 `/`，正式包不包含该路径。
+- 应用版本为 2.0.0。

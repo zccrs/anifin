@@ -2,7 +2,7 @@
 
 更新时间：2026-12-28
 
-适用范围：两层元数据 FUSE、缓存与失效通知、公开根路径、设置页、弹幕、点播异步刷新、`.anifin-stat` 前缀及 owner 环境变量。本文作为合并/发布前的执行清单；未取得目标 LPK/Jellyfin/网盘运行环境的项目明确标为待执行，不将单测通过当作端到端验收。
+适用范围：元数据只读层 + 用户 upper 两层合并，另有独立临时图片缓存第三层 `/data/.anifin-image-cache`；以及缓存失效通知、公开根路径、设置页、弹幕、点播异步刷新、`.anifin-stat` 前缀及 owner 环境变量。图片缓存不参与 FUSE 元数据合并。本文作为合并/发布前的执行清单；未取得目标 LPK/Jellyfin/网盘运行环境的项目明确标为待执行，不将单测通过当作端到端验收。
 
 ## 验收目标与约束
 
@@ -33,7 +33,7 @@
 
 | ID | 层级 / 覆盖 | 自动化入口 / 手动步骤 | 通过标准 | 状态 / 证据 |
 |---|---|---|---|---|
-| FUSE-01 | 两层 FUSE 合并 | `python -m unittest discover -s tests -p 'test_meta_fuse.py'` 与 `python -m unittest discover -s tests -p 'test_overlay_fuse.py'`；LPK 上挂载后检查 lower、upper 同名冲突、upper 新文件、whiteout、copy-up、重启持久性 | upper 覆盖 lower；whiteout 隐藏下层；copy-up 后 lower 不变；重启后 upper 内容仍在；挂载失败回退行为符合日志 | 通过 / 1.2.19-test 实机补证：`/data/meta-view` 的 lower `/app/builtin_meta/README.md`（3445B、sha `c7266b8ccca2f6f9`）经 view 写入 copy-up 25B、truncate 10B、rename+`.wh.README.md` 0B、unlink whiteout 0B 后均保持不变；探针文件 24B（sha `c3efefec58b81eda`）经 `lzc-docker restart ...jellyfin-1` 后仍可读；详见 `docs/meta-layout-fuse-acceptance.md` 实机验收补证（1.2.19-test） |
+| FUSE-01 | 元数据两层 FUSE 合并 + 独立图片缓存第三层 | `python -m unittest discover -s tests -p 'test_meta_fuse.py'` 与 `python -m unittest discover -s tests -p 'test_overlay_fuse.py'`；LPK 上检查 lower、upper 冲突、whiteout、copy-up、重启持久性及 `/data/.anifin-image-cache` | upper 覆盖 lower；whiteout 隐藏下层；copy-up 后 lower 不变；重启后 upper 内容仍在；图片缓存独立作为第三层存储展示，不参与元数据合并；挂载失败回退行为符合日志 | 通过 / 1.2.19-test 实机补证：`/data/meta-view` 的 lower `/app/builtin_meta/README.md`（3445B、sha `c7266b8ccca2f6f9`）经 view 写入 copy-up 25B、truncate 10B、rename+`.wh.README.md` 0B、unlink whiteout 0B 后均保持不变；探针文件 24B（sha `c3efefec58b81eda`）经 `lzc-docker restart ...jellyfin-1` 后仍可读；图片缓存独立位于 `/data/.anifin-image-cache`；详见 `docs/meta-layout-fuse-acceptance.md` 实机验收补证（1.2.19-test） |
 | FUSE-02 | user-library 投影 | `python -m unittest discover -s tests -p 'test_meta_stat.py'`、`python -m unittest discover -s tests -p 'test_meta_fuse.py'`；在 LPK 追/取消测试作品并观察挂载目录 | 只投影追番路径、不复制文件/建软链接；取消追番后投影更新；共享 upper 写入可见 | 通过 / 1.2.19-test 实机补证：追番 `7514d5c3b423`「我想吃掉你的胰脏」后 `user-mounts.json` 发布该路径，user-library 根仅见「动漫」（非追番「孤独摇滚」ENOENT errno 2），工作路径为目录且非软链；经 user-library 写入探针在 meta-view/upper 同 sha 可见并清理；取消追番后投影消失、lower 作品仍在；详见 `docs/meta-layout-fuse-acceptance.md` 实机验收补证（1.2.19-test） |
 | INV-01 | FUSE 缓存失效（所称 inotify） | `python -m unittest discover -s tests -p 'test_meta_fuse.py'`（notifier 捕获、mountpoint 路径、写/截断/树操作 hook）；运行时先读目录，再改 upper 文件/目录，再从同一客户端立即读 | 产生 inode/entry invalidation；下一次读取见新状态；通知符号不可用时降级一次且不破坏文件操作 | 通过 / 1.2.19-test 实机补证：libfuse 必需符号齐全；同客户端预先缓存 stat/read/listdir/negative dentry 后，peer 经 FUSE 将文件 16B 改为 3B 立即读到新大小/内容/mtime，创建/rename/unlink 后 negative dentry 与目录立即更新；容器日志无 FUSE notify/libfuse 错误；缺符号降级由 `test_meta_fuse` 既有单测覆盖；详见 `docs/meta-layout-fuse-acceptance.md` 实机验收补证（1.2.19-test） |
 | CACHE-01 | 图片 TTL/过期 | 分别执行 `python -m unittest discover -s tests -p 'test_meta_fuse.py'` 和 `python -m unittest discover -s tests -p 'test_today_feature_scatter.py'`；目标实例设 1 天并准备过期/新鲜缓存；再设 0 | 仅过期项清理，新鲜项保留；0 表示永不清理；清理不删除元数据或用户文件 | 通过 / 1.2.19-test 实机补证：TTL=1 天（FUSE reload 后触发）2 天旧缓存删除、新鲜缓存保留、旧 mtime 元数据探针保留；TTL=0 时旧/新缓存均不删除；测试 dummy/探针清理后恢复默认 90；详见 `docs/meta-layout-fuse-acceptance.md` 实机验收补证（1.2.19-test） |

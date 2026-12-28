@@ -56,17 +56,28 @@ flowchart TD
   W["/data/.anifin-overlay/upper<br/>用户修改、追番与下载 STRM"] --> M
   G --> U["/data/user-library<br/>追番路径映射 FUSE"]
   W --> U
+  M -. "按需下载" .-> C["/data/.anifin-image-cache<br/>临时图片缓存"]
 ```
 
-官方 Git 增量数据与元数据镜像中的 `/app/builtin_meta` 组成只读下层；`/data/.anifin-overlay/upper` 是唯一可写层，点播、追番、翻译及 STRM 写入都落在这里。`meta-view` FUSE 合并两层，并继续处理 `.anifin-stat` 图片的虚拟属性与按需下载。`user-library` 是同一两层的路径映射 FUSE，只展示追番作品；它不复制文件、不创建软链接，也不再为每部作品挂载 OverlayFS。旧 `/data/meta-local` 与 `/data/user-library-upper` 会在首次启动时把未冲突文件导入 upper，原目录保留。
+官方 Git 增量数据与元数据镜像中的 `/app/builtin_meta` 组成只读下层；`/data/.anifin-overlay/upper` 是用户可写层，点播、追番、翻译及 STRM 写入都落在这里。`meta-view` FUSE 合并这两层，并处理 `.anifin-stat` 图片的虚拟属性与按需下载。图片文件临时缓存于第三层 `/data/.anifin-image-cache`，默认保留 90 天，可设为永不清理。`user-library` 是同一元数据两层的路径映射 FUSE，只展示追番作品；它不复制文件、不创建软链接，也不再为每部作品挂载 OverlayFS。旧 `/data/meta-local` 与 `/data/user-library-upper` 会在首次启动时把未冲突文件导入 upper，原目录保留。
 
 LPK 使用懒猫的 `sysbox-runc`、`fuse.mount` 权限和 `/dev/fuse` 设备运行 FUSE 视图。官方元数据只通过 Git 仓库同步更新；设置中不再提供本地自动刷新方式。旧配置中的 `meta_auto` 和 `meta_sync.mode=local` 会被忽略，旧本地数据仅作一次性兼容导入。
 
-`fuse-overlayfs` 调研结论：上游支持多 lower、upper/work 及 whiteout，适合通用文件树合并（见 [项目 README](https://github.com/containers/fuse-overlayfs) 和 [选项手册](https://github.com/containers/fuse-overlayfs/blob/main/fuse-overlayfs.1)）；它不实现 `.anifin-stat` 的虚拟图片 `stat/readdir`、manifest URL 解析或按需图片下载。理论上可把图片映射 FUSE 当 lower，再叠一层 fuse-overlayfs，但会引入第二个 FUSE 合并进程；上游还要求 libfuse 3.2.1 或更高版本，而当前镜像为 fusepy 使用 FUSE 2 依赖。目前没有必要替换自写 FUSE；保留单一实现能同时处理两层合并、图片映射和追番路径投影。LPK 已提供 `fuse.mount` 和 `/dev/fuse` 配置，但开发容器没有 `/dev/fuse`，本次无法验证 fuse-overlayfs 在目标 sysbox 内的运行情况。
+`fuse-overlayfs` 调研结论：上游支持多 lower、upper/work 及 whiteout，适合通用文件树合并；Anifin 需要自有 FUSE 处理虚拟图片 `stat/readdir`、manifest URL 解析、按需下载和追番路径投影。元数据视图由只读下层与用户 upper 合并，图片缓存独立位于 `/data/.anifin-image-cache`，作为临时写入的第三层存储展示，不参与元数据合并。
 
 元数据不复制到共享卷。为让 Jellyfin 和 Anifin 在同一挂载命名空间运行，首次启动会将 Jellyfin 程序及其运行库准备到共享卷，约需数百 MB 空间。代码镜像内嵌于 LPK，元数据和 Jellyfin 镜像从镜像仓库获取。首次准备期间网页可打开，写操作会在视图就绪后启用。
 
 ## 功能与设置
+
+### 2.0.0 新功能
+
+- 弹幕：设置页「弹幕」区块配置 `danmu_api`，默认 `https://danmu-api.zccrs.heiyu.space`，并同步到 Jellyfin Danmu 插件；插件查询接口为 `/api/danmu/{itemId}`。
+- 点播：触发时立即后台查找新来源，优先使用已有来源开始播放；既有来源不可用时，以后台找到的新来源兜底。
+- 图片缓存：图片按需下载到 `/data/.anifin-image-cache`，默认保留 90 天；可选 1、30、60、90、180、365 天或永不清理。
+- 合集来源：支持 `batch: true` 与 `episode_range`；追番优先推荐合集，界面区分合集和单集来源。
+- FUSE：通过 kernel cache invalidation 通知刷新 inode 与目录项缓存，让外部读取尽快看到写入、重命名和删除。
+- 入门指南新增 Git 加速源探测步骤。测试构建设置 `ANIFIN_TEST_PUBLIC=1` 可公开根路径 `/`；正式包不包含此路径。
+- 元数据存储采用只读 Git/镜像下层、用户可写 upper 和独立临时图片缓存三层展示；版本为 2.0.0。
 
 - 首页支持季度筛选、搜索、海报详情和右键菜单。详情展示分集、演职员与可用的媒体分段信息。
 - 追番引擎支持定时检查和手动检查。默认检查间隔为 120 分钟，可在设置或作品配置中调整。
@@ -87,7 +98,7 @@ LPK 使用懒猫的 `sysbox-runc`、`fuse.mount` 权限和 `/dev/fuse` 设备运
 
 ## 播放流模式
 
-设置中可选择代理或直连，默认使用代理。代理模式由 Anifin 转发视频并支持 Range 请求。直连模式根据当前 Jellyfin 用户和作品的挂载账号获取网盘链接，通过 HTTP 301 跳转。获取链接或服务端探测失败时会回退代理。部分网盘链接受客户端 IP、请求头和有效期限制，跳转后客户端遇到的错误无法由服务端自动重试，此时可切换代理模式。
+设置中可选择代理或直连，默认使用直连（`stream_mode=direct`）。旧配置兼容：显式保存的 `proxy` 继续使用代理，缺省配置按 `direct` 处理。代理模式由 Anifin 转发视频并支持 Range 请求；直连模式根据当前 Jellyfin 用户和作品的挂载账号获取网盘链接，通过 HTTP 301 跳转。获取链接或服务端探测失败时会回退代理。部分网盘链接受客户端 IP、请求头和有效期限制，跳转后客户端遇到的错误无法由服务端自动重试，此时可切换代理模式。
 
 ## 视频存储目录和懒猫下载器
 
@@ -148,7 +159,7 @@ lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 
 `.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过当前仓库和 manifest 动态拼 raw URL，FUSE 按需映射成虚拟图片文件。官方 Git 增量同步按 `manifest.json` 只拉取 `meta_commit` 变化的年度仓库（`anifin-meta-YYYY`/`anifin-meta-common`），跳过图片二进制，只同步文本与 `.anifin-stat`；同步后的年度 `meta_commit`/`media_commit` 写入 `official_root/state.json`，FUSE 始终按本地实际同步的 `meta_commit` 查找配套 `media_commit`。旧 `legacy-full` 分支仍走整树同步。元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
 
-本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入 `anifin-meta` 构建好的元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖。默认 `lpk-code` 目标只包含应用代码。应用侧已读取 `manifest.json` 与年度仓库信息，并按 `.anifin-stat` 通过 FUSE 下层把图片按需映射为真实文件名、下载缓存；没有 `/dev/fuse` 或 FUSE 不可用时回退原始文本层（缺图但不报错）。端到端验收前默认仍指向兼容旧布局的 `ghcr.io/zccrs/anifin:meta-20261225`；新的 `ghcr.io/zccrs/anifin-meta:latest` 已由元数据仓库 workflow 构建，待验收后切换。
+本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖；默认 `lpk-code` 目标只包含应用代码。2.0.0 的 LPK 默认镜像仍指向兼容旧布局的 `ghcr.io/zccrs/anifin:meta-20261225`（`build_lpk.py` 默认值，可用 `ANIFIN_META_IMAGE` 覆盖为提供 meta-layout-fuse 只读基座的 `ghcr.io/zccrs/anifin-meta:latest`）；运行时把官方年度 Git 增量叠加到只读视图，用户修改写入 upper，图片按需下载至独立缓存 `/data/.anifin-image-cache`。没有 `/dev/fuse` 或 FUSE 不可用时按运行环境降级处理。
 
 ```bash
 # 元数据镜像（在 anifin-meta 仓库执行）
@@ -212,5 +223,6 @@ docker compose up -d --build
 [bangumi-data](https://github.com/bangumi-data/bangumi-data)，采用 CC BY 4.0。
 平台链接随元数据增量更新，显示优先读取合并视图。
 
-元数据仓库的定时工作流会按集匹配并采集弹幕侧车。详情页可下载已有集的弹幕数据。
-采集和再分发时请遵守数据来源条款。无法唯一匹配的作品会跳过。
+播放时由 Jellyfin Danmu 插件按 `danmu_api`（默认 `https://danmu-api.zccrs.heiyu.space`）实时获取弹幕，
+Anifin 在代理层提供 `/api/danmu/{itemId}` 查询与刷新（单集/整季 refresh）。元数据仓库的历史弹幕侧车
+仍可作为兼容数据读取；无法唯一匹配的作品会跳过。采集和再分发时请遵守数据来源条款。

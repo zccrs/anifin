@@ -2,7 +2,7 @@
 
 ## 目的与边界
 
-本计划覆盖 `feat/meta-layout-fuse` 从 `origin/feat/meta-layout-fuse` 到当前 HEAD 的全部已提交变更：双层 FUSE 视图、缓存通知、构建包测试公开根路径、缓存过期、点播来源异步刷新、设置页/about、弹幕 API 默认值，以及随后的分散乱序回归用例。验收对象是测试包 `cloud.lazycat.app.anifin-fusetest`。**禁止安装、升级、重启、改配置或写数据到正式包 `cloud.lazycat.app.anifin`**；正式包只允许读取 `config.json` 中运行网盘集成所需的凭据，并将凭据临时注入测试包配置，不写回正式包。日志、报告和提交不得包含 token、Cookie、密码或完整凭据。
+本计划覆盖 `feat/meta-layout-fuse` 从 `origin/feat/meta-layout-fuse` 到当前 HEAD 的全部已提交变更：只读下层+upper 两层 FUSE 视图（另有独立临时图片缓存第三层 `/data/.anifin-image-cache` 作为存储展示，不参与合并）、缓存通知、构建包测试公开根路径、缓存过期、点播来源异步刷新、设置页/about、弹幕 API 默认值，以及随后的分散乱序回归用例。验收对象是测试包 `cloud.lazycat.app.anifin-fusetest`。**禁止安装、升级、重启、改配置或写数据到正式包 `cloud.lazycat.app.anifin`**；正式包只允许读取 `config.json` 中运行网盘集成所需的凭据，并将凭据临时注入测试包配置，不写回正式包。日志、报告和提交不得包含 token、Cookie、密码或完整凭据。
 
 测试包与正式包使用独立数据目录、Jellyfin 配置/缓存目录。若未能确认当前运行包的 ID、绑定目录和可写目标均指向 fusetest，停止所有需要写入的操作。网盘链路先使用只读查询；只在测试账号/测试包允许的目标目录内创建测试任务及文件，不删除或覆盖用户已有文件。
 
@@ -23,7 +23,7 @@
 | ID | 改动/验收点 | 主要测试层级 | 通过标准及负向场景 |
 |---|---|---|---|
 | FUSE-01 | 只读下层由 Git 元数据与 base 镜像组成；upper 是唯一可写层 | 单元、容器真机 | 下层文件可读，写/截断/重命名只落 upper；下层不可被改写；同名优先级符合约定；upper 白化下层文件正确 |
-| FUSE-02 | `/data/meta-view` 与 `/data/user-library` 都由 FUSE 提供并共享两层数据 | 单元、容器真机、页面浏览器 | 两路径挂载/访问成功；用户库只投影符合条件作品；对 upper 的变化可见；重启后挂载恢复；挂载失败时应用报告错误且不静默写入底层 |
+| FUSE-02 | `/data/meta-view` 与 `/data/user-library` 都由 FUSE 提供并共享两层数据（图片缓存 `/data/.anifin-image-cache` 为独立第三层存储展示，不参与合并） | 单元、容器真机、页面浏览器 | 两路径挂载/访问成功；用户库只投影符合条件作品；对 upper 的变化可见；重启后挂载恢复；挂载失败时应用报告错误且不静默写入底层 |
 | FUSE-03 | 旧 `/data/meta-local` 与 `/data/user-library-upper` 一次性导入 upper | 单元、容器真机 | 新文件导入且原目录保留；冲突不覆盖现存 upper；重复启动幂等；断电/半迁移后重试安全 |
 | FUSE-04 | FUSE 内核缓存失效通知（inode/entry/delete） | 单元、容器真机 | 写入、创建、删除、重命名后外部观察立即一致；notify 不在 FUSE callback 同步调用；缺少 libfuse 符号/返回错误时安全降级并只记录一次 |
 | IMG-01 | `.anifin-stat` 图片虚拟 stat/readdir 与按需下载、缓存 | 单元、页面/容器 | getattr/readdir 不触发下载；首次 read 下载一次、二次读取命中缓存；下载失败可重试且不暴露半文件；manifest/repository 前缀和有/无文件场景正确 |
@@ -151,7 +151,7 @@
 
 **环境与边界**：仅操作 `cloud.lazycat.app.anifin-fusetest`（`1.2.19-test`），使用 `lzc-docker` 在 `cloudlazycatappanifin-fusetest-jellyfin-1` 内向 `/data/meta-view`、`/data/user-library`（均为 `anifin-meta` FUSE 挂载）及 fusetest 应用根路径 API 取证。FUSE lower=`/app/builtin_meta`，upper=`/data/.anifin-overlay/upper`；Jellyfin 配置在 `/config`。未操作正式包；临时探针脚本、配置改动和测试缓存文件已清理，fusetest 配置恢复到原始字节（2833B、mode `0644`、sha 前缀 `fe0189e4a4bffea7`，115/夸克 disabled 且无敏感凭据、follow/tasks/history=0）。以下敏感字段只说明掩码状态，不记录原值。
 
-#### FUSE-01：两层合并、copy-up、whiteout、重启持久性（通过）
+#### FUSE-01：只读下层+upper 两层合并、copy-up、whiteout、重启持久性（通过；图片缓存为独立第三层存储展示，不参与合并）
 
 - **条件**：`/data/meta-view` 挂载成功（`/proc/self/mountinfo` 显示 `fuse anifin-meta`），lower `/app/builtin_meta/README.md` 存在且 upper 无同名文件；使用可丢弃探针路径，测试后恢复。
 - **命令**：`lzc-docker exec cloudlazycatappanifin-fusetest-jellyfin-1 <runtime-python> /data/.accj_fuse01_pre.py` 对 view 执行 read/write/truncate/rename/unlink/stat/readdir；随后执行 `lzc-docker restart cloudlazycatappanifin-fusetest-jellyfin-1`，再用 `.accj_fuse01_post.py` 读取探针并清理。
