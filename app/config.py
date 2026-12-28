@@ -26,7 +26,7 @@ DEFAULTS = {
     "public_base": "",                  # 对播放器可见的本服务地址，如 http://192.168.1.10:8787
     "user_meta_host": "",               # 高级：写入用户元数据 .strm 的地址前缀；空=自动（懒猫内网地址优先，否则 public_base）
     "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
-    "stream_mode": "proxy",             # proxy 或 direct；直连不可用时自动回退代理
+    "stream_mode": "direct",            # direct 或 proxy；直连不可用时自动回退代理
     "storage": {
         "115": {"enabled": False, "cookies": ""},
         "quark": {"enabled": False, "access_token": "", "refresh_token": "",
@@ -64,7 +64,7 @@ DEFAULTS = {
     "tasks": [],                        # 离线下载中/待收尾任务
     "history": [],                      # 下载历史（完成/失败）
     "engine": {"enabled": True, "interval_minutes": 120, "schedule_mode": "interval",
-               "follow_history_threshold": 30, "favorite_download_mode": "latest",
+               "follow_history_threshold": 30,
                "daily_time": "09:00", "timezone": "Asia/Shanghai", "last_daily": ""},
     "timing": dict(timing.DEFAULTS),
     "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": "", "channels": []},
@@ -188,6 +188,9 @@ def load():
         for key in ("repo", "token"):
             (cfg.get("meta_sync") or {}).pop(key, None)
         cfg.setdefault("meta_sync", {}).update(mode="git", priority="official")
+        # 旧的全局收藏/追番下载范围选项已移除；兼容读取旧配置并忽略该字段。
+        if isinstance(cfg.get("engine"), dict):
+            cfg["engine"].pop("favorite_download_mode", None)
         cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
         # 元数据不再分 user_meta / meta：统一落到 OverlayFS 合并视图。
         # 历史默认路径直接归一到 ANIFIN_META_ROOT 指向的合并视图。

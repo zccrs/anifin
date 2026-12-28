@@ -185,6 +185,48 @@ class MetaGitTests(unittest.TestCase):
             self.assertFalse((ver / "动漫/2026年-秋季番/测试番 (2026)/Season 01/测试番 - S01E01.nfo").exists())
             self.assertEqual(os.path.realpath(official / "current"), os.path.realpath(ver))
 
+    def test_sync_drops_fetched_history_and_repo_size_stays_bounded(self):
+        with tempfile.TemporaryDirectory() as td:
+            remote = self._remote(td)
+            base_root = Path(td) / "meta_git"
+            base_root.mkdir()
+            base_sha = git(remote, "rev-parse", "HEAD").strip()
+            subprocess.run(["git", "clone", "--filter=blob:none", "--bare", "--depth=1",
+                            f"file://{remote}", str(base_root / "base.git")],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            (base_root / "BASE_COMMIT").write_text(base_sha, encoding="utf-8")
+            official = Path(td) / "meta-official"
+            cfg = {"meta_sync": {"mode": "git", "repo": f"file://{remote}", "branch": "master",
+                                 "priority": "local"}}
+            real_settings = meta_git.settings
+
+            def sync():
+                with patch.object(meta_git, "settings", side_effect=lambda c: {
+                        **real_settings(c), "repo": f"file://{remote}"}):
+                    return meta_git.check_once(cfg, log=lambda *_: None, base_root=str(base_root),
+                                               official_root=str(official), trigger_reload=False)
+
+            r = sync()
+            self.assertTrue(r.get("ok"), r)
+            base_size = meta_git._dir_size(base_root / "base.git")
+            repo = official / "repo.git"
+            w = remote / "动漫/2026年-秋季番/测试番 (2026)"
+            for i in range(4):
+                (w / "tvshow.nfo").write_text(f"v{i + 2}", encoding="utf-8")
+                git(remote, "add", "-A")
+                git(remote, "commit", "-qm", f"update {i}")
+                target = git(remote, "rev-parse", "HEAD").strip()
+                r = sync()
+                self.assertTrue(r.get("ok"), r)
+                self.assertTrue(r.get("updated"), r)
+                self.assertFalse((repo / "FETCH_HEAD").exists())
+                probe = subprocess.run(["git", "--git-dir", str(repo), "cat-file", "-e", target],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+                self.assertNotEqual(probe.returncode, 0, "fetched commit must be pruned")
+                self.assertEqual(meta_git._dir_size(repo), base_size)
+                self.assertGreater(r.get("cleaned", {}).get("git_freed_bytes", 0), 0)
+
     def test_repo_url_and_token(self):
         self.assertEqual(meta_git.repo_url("zccrs/anifin-meta"), "https://github.com/zccrs/anifin-meta.git")
         self.assertIn("x-access-token:" + "abc" + "@" + "github.com",

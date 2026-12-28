@@ -47,10 +47,13 @@ test('stream mode is saved and explains fallback', async ({ page }) => {
   const skip = page.getByRole('button', { name: '跳过指南' })
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await expect(page.getByLabel('视频传输模式')).toHaveValue('direct')
+  await expect(page.getByText('元数据目录（OverlayFS 合并视图）')).toHaveCount(0)
+  await expect(page.getByLabel('收藏/追番默认下载范围')).toHaveCount(0)
   await expect(page.getByText(/网盘要求凭据或无法验证时自动使用代理/)).toBeVisible()
-  await page.getByLabel('视频传输模式').selectOption('direct')
+  await page.getByLabel('视频传输模式').selectOption('proxy')
   await page.getByRole('button', { name: '保存设置' }).click()
-  await expect.poll(() => saved?.stream_mode).toBe('direct')
+  await expect.poll(() => saved?.stream_mode).toBe('proxy')
 })
 
 test('first visit guide, navigation, persistence and help replay', async ({ page }) => {

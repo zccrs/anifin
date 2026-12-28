@@ -532,23 +532,66 @@ def _cleanup_old_versions(official_root, keep):
     return out
 
 
-def _prune_git_objects(root_repo, log):
+def _prune_git_objects(root_repo, log, *, reset_from=None, clear_all=False):
     """Drop fetched history/blobs already materialized into versions or covered by image base.
 
     The embedded base.git only needs its single base commit/tree for future
-    diff calculations. After applying a target version, remove FETCH_HEAD and
-    prune unreachable objects so /data/meta-official/repo.git does not grow
-    forever across incremental metadata releases.
+    diff calculations. Restoring ``base.git`` (or clearing a temporary yearly
+    repo) guarantees fetched shallow/promisor packs, FETCH_HEAD and history do
+    not accumulate across metadata releases. Callers without a snapshot keep
+    the reflog-expire + GC fallback.
     """
     out = {"ok": False, "git_freed_bytes": 0, "freed_bytes": 0}
+    root_repo = Path(root_repo)
+    tmp = None
     try:
         before = _dir_size(root_repo)
+        if reset_from or clear_all:
+            tmp = root_repo.with_name(root_repo.name + ".prune-" + uuid.uuid4().hex[:8])
+            if tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
+            if reset_from:
+                snapshot = Path(reset_from) / "base.git"
+                if not snapshot.is_dir():
+                    raise GitError(f"Git 基座快照不存在: {snapshot}")
+                shutil.copytree(snapshot, tmp, symlinks=True)
+            else:
+                proc = subprocess.run(["git", "init", "--bare", str(tmp)],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if proc.returncode != 0:
+                    raise GitError("重置元数据对象库失败: " +
+                                   proc.stderr.decode("utf-8", "replace")[:160])
+            if root_repo.is_symlink() or root_repo.is_file():
+                root_repo.unlink()
+            elif root_repo.is_dir():
+                shutil.rmtree(root_repo)
+            os.replace(tmp, root_repo)
+            tmp = None
+            after = _dir_size(root_repo)
+            out["git_freed_bytes"] = max(0, before - after)
+            out["freed_bytes"] = out["git_freed_bytes"]
+            out["ok"] = True
+            return out
+
         _git(root_repo, ["reflog", "expire", "--expire=now", "--all"], check=False, timeout=120)
         for name in ("FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD"):
-            p = Path(root_repo) / name
+            p = root_repo / name
             try:
                 if p.exists() or p.is_symlink():
                     p.unlink()
+            except OSError:
+                pass
+        # Fetched commits are shallow boundaries; drop unreachable entries so GC can prune them.
+        shallow = root_repo / "shallow"
+        if shallow.is_file():
+            try:
+                vals = [x.strip() for x in shallow.read_text(encoding="utf-8").splitlines() if x.strip()]
+                reachable = set(_git(root_repo, ["rev-list", "--all"], check=False).stdout.decode("ascii", "replace").split())
+                keep = [sha for sha in vals if sha in reachable]
+                if keep:
+                    shallow.write_text("\n".join(keep) + "\n", encoding="utf-8")
+                else:
+                    shallow.unlink()
             except OSError:
                 pass
         proc = _git(root_repo, ["gc", "--prune=now"], check=False, timeout=300)
@@ -559,6 +602,8 @@ def _prune_git_objects(root_repo, log):
         if proc.returncode != 0:
             log("元数据 Git 清理未完成: " + (proc.stderr.decode("utf-8", "replace").strip()[:160]))
     except Exception as exc:      # noqa: BLE001
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
         log("元数据 Git 清理异常: " + str(exc)[:160])
     return out
 
@@ -897,7 +942,7 @@ def _merge_catalogs(previous_works, replacements):
 
 def _split_sync(s, log, root_repo, official_root, base, target,
                 target_manifest, root_entries, state, result, used_source,
-                used_url, wait_reload, trigger_reload, builtin_root=None):
+                used_url, wait_reload, trigger_reload, builtin_root=None, base_root=None):
     official_root = Path(official_root)
     result["layout"] = "split"
     manifest_entries = _entries_from_manifest(target_manifest, target)
@@ -914,7 +959,7 @@ def _split_sync(s, log, root_repo, official_root, base, target,
         result.update(ok=True, up_to_date=True, version=target[:12],
                       source=used_source, layout="split")
         cleanup = _cleanup_old_versions(official_root, target[:16])
-        prune = _prune_git_objects(root_repo, log)
+        prune = _prune_git_objects(root_repo, log, reset_from=base_root)
         cleaned = dict(cleanup)
         cleaned["git_freed_bytes"] = prune.get("git_freed_bytes", 0)
         cleaned["freed_bytes"] = int(cleanup.get("freed_bytes", 0)) + int(prune.get("git_freed_bytes", 0))
@@ -1048,10 +1093,10 @@ def _split_sync(s, log, root_repo, official_root, base, target,
     _append_manifest_history(state, target, target_manifest)
     _write_json(_state_path(official_root), state)
     cleanup = _cleanup_old_versions(official_root, name)
-    prune = _prune_git_objects(root_repo, log)
+    prune = _prune_git_objects(root_repo, log, reset_from=base_root)
     git_freed = int(prune.get("git_freed_bytes", 0))
     for y_repo in pruned_year_repos:
-        y_prune = _prune_git_objects(y_repo, log)
+        y_prune = _prune_git_objects(y_repo, log, clear_all=True)
         git_freed += int(y_prune.get("git_freed_bytes", 0))
     cleaned = dict(cleanup)
     cleaned["git_freed_bytes"] = git_freed
@@ -1119,11 +1164,11 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
             return _split_sync(s, log, root_repo, official_root, base, target,
                                target_manifest, root_entries, state, result,
                                used_source, used_url, wait_reload, trigger_reload,
-                               builtin_root=builtin_root)
+                               builtin_root=builtin_root, base_root=base_root)
         if target == state.get("active_commit"):
             result.update(ok=True, up_to_date=True, version=target[:12], source=used_source)
             cleanup = _cleanup_old_versions(official_root, target[:16])
-            prune = _prune_git_objects(root_repo, log)
+            prune = _prune_git_objects(root_repo, log, reset_from=base_root)
             cleaned = dict(cleanup)
             cleaned["git_freed_bytes"] = prune.get("git_freed_bytes", 0)
             cleaned["freed_bytes"] = int(cleanup.get("freed_bytes", 0)) + int(prune.get("git_freed_bytes", 0))
@@ -1211,7 +1256,7 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
                      updated_at=int(time.time()), source=used_source, source_url=used_url)
         _write_json(_state_path(official_root), state)
         cleanup = _cleanup_old_versions(official_root, name)
-        prune = _prune_git_objects(root_repo, log)
+        prune = _prune_git_objects(root_repo, log, reset_from=base_root)
         cleaned = dict(cleanup)
         cleaned["git_freed_bytes"] = prune.get("git_freed_bytes", 0)
         cleaned["freed_bytes"] = int(cleanup.get("freed_bytes", 0)) + int(prune.get("git_freed_bytes", 0))

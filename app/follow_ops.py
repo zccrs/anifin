@@ -390,9 +390,6 @@ def _default_follow_seasons(cfg, work):
             seasons.append(sn)
     if not seasons:
         seasons = [1]
-    mode = str(((cfg.get("engine") or {}).get("favorite_download_mode")) or "latest").lower()
-    if mode == "all":
-        return seasons
     return [max(seasons)]
 
 

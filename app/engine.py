@@ -1808,11 +1808,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                 log(f"追番 {name}: 计算历史基线失败：{str(_be)[:100]}")
                 baselines = {sn: 0 for sn in season_nums}
             side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=work.get("path"))
-            _mode = str((cfg.get("engine") or {}).get("favorite_download_mode") or "latest").lower()
             _fseasons = f.get("seasons")
-            if _mode == "all":
-                active_seasons = list(season_nums)
-            elif isinstance(_fseasons, list) and _fseasons:
+            if isinstance(_fseasons, list) and _fseasons:
                 active_seasons = []
                 for _x in _fseasons:
                     try:

@@ -75,7 +75,7 @@ function showBanner(text: string) {
 }
 
 const SETTINGS_INDEX = [
-  { id: 'set-basic', label: '基础设置', keys: '元数据目录 对外访问地址 meta_dir public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
+  { id: 'set-basic', label: '基础设置', keys: '对外访问地址 public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
   { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试 追番历史 阈值 集数' },
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-danmu', label: '弹幕', keys: '弹幕 danmu_api Jellyfin 实时弹幕 平台限制' },
@@ -3172,10 +3172,9 @@ function Settings(p: Any) {
     timing: Object.fromEntries(TIMING_FIELDS.map(([key, , def]) => [key, cfg.timing?.[key] ?? def])),
     engine_enabled: cfg.engine?.enabled ?? true, engine_interval: cfg.engine?.interval_minutes ?? 120,
     follow_history_threshold: cfg.engine?.follow_history_threshold ?? 30,
-    favorite_download_mode: cfg.engine?.favorite_download_mode || 'latest',
     schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
     schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
-    meta_dir: cfg.meta_dir || '', public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'proxy',
+    public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
@@ -3332,9 +3331,8 @@ function Settings(p: Any) {
       timing: Object.fromEntries(TIMING_FIELDS.map(([key]) => [key, Number(f.timing[key])])),
       engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
         follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30),
-        favorite_download_mode: f.favorite_download_mode === 'all' ? 'all' : 'latest',
         schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
-      meta_dir: f.meta_dir, public_base: f.public_base,
+      public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
       meta_sync: {
@@ -3418,9 +3416,6 @@ function Settings(p: Any) {
       <Panel id="set-basic" className="p-4">
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">基础设置</div>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Field label="元数据目录（OverlayFS 合并视图）">
-            <div className="rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-sm opacity-80">{f.meta_dir || '/data/meta-view'}</div>
-          </Field>
           <Row f={f} set={set} label="对外访问地址" k="public_base" ph="https://..." />
         </div>
         <div className="mt-4 text-xs font-semibold text-[color:var(--text-3)]">过滤规则（仅影响首页/库的展示与搜索，不删除元数据或视频）</div>
@@ -3477,14 +3472,6 @@ function Settings(p: Any) {
             <input aria-label="追番自动下载历史阈值（集）" type="number" min={1} max={9999} value={f.follow_history_threshold}
               onChange={e => set('follow_history_threshold', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
             <span className="text-xs leading-5 opacity-70">总集数小于此值时追番自动下载已有历史；达到或超过时只追新集（详情页可手动「补全所有视频」）。默认 30。</span>
-          </Field>
-          <Field label="收藏/追番默认下载范围">
-            <select aria-label="收藏/追番默认下载范围" className="rounded-xl border border-current/20 bg-transparent px-3 py-2" value={f.favorite_download_mode}
-              onChange={e => set('favorite_download_mode', e.target.value)}>
-              <option value="latest">只自动下载最新季度（播放/手动下载历史季）</option>
-              <option value="all">自动下载全部季度</option>
-            </select>
-            <span className="text-xs leading-5 opacity-70">默认只下最新季；旧季在播放时或详情页点「下载本季」触发。</span>
           </Field>
         </div>
         <p className="mt-2 text-xs opacity-75">每日模式按所选时区执行，停机错过后会在当天恢复时补查。下载任务始终按轮询间隔检查。</p>

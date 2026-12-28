@@ -59,14 +59,16 @@ class FollowDefaultSeasonsTests(unittest.TestCase):
         self.assertEqual(F._default_follow_seasons({"engine": {"favorite_download_mode": "latest"}}, work), [1])
         self.assertEqual(F._default_follow_seasons({"engine": {"favorite_download_mode": "all"}}, work), [1])
 
-    def test_multi_season_latest_and_all_modes(self):
+    def test_multi_season_defaults_to_latest_and_ignores_legacy_mode(self):
         work = multi_work()
+        self.assertEqual(F._default_follow_seasons({}, work), [2])
         self.assertEqual(F._default_follow_seasons({"engine": {"favorite_download_mode": "latest"}}, work), [2])
-        self.assertEqual(F._default_follow_seasons({"engine": {"favorite_download_mode": "all"}}, work), [1, 2])
+        # 旧配置的 favorite_download_mode=all 仅兼容读取，不再改变默认下载范围。
+        self.assertEqual(F._default_follow_seasons({"engine": {"favorite_download_mode": "all"}}, work), [2])
         self.assertEqual(F._default_follow_seasons({}, {}), [1])
         no_season_field = {"seasons": [{"episodes": [{"ep": 1}]}, {"episodes": [{"ep": 1}]}]}
         self.assertEqual(F._default_follow_seasons({"engine": {"favorite_download_mode": "all"}}, no_season_field),
-                         [1, 2])
+                         [2])
 
 
 class EnsureFollowSourceTests(unittest.TestCase):

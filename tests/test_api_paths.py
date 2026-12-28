@@ -72,6 +72,17 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(p["releases"], "https://github.com/acme/anifin-fork/releases")
         self.assertEqual(p["issues"], "https://github.com/acme/anifin-fork/issues")
 
+    def test_default_stream_mode_and_legacy_favorite_mode(self):
+        self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")
+        Path(A.C.CFG_PATH).write_text(json.dumps({
+            "stream_mode": "proxy",
+            "engine": {"favorite_download_mode": "all", "interval_minutes": 60},
+        }), encoding="utf-8")
+        cfg = self.call("/api/state")["config"]
+        self.assertEqual(cfg["stream_mode"], "proxy")
+        self.assertEqual(cfg["engine"]["interval_minutes"], 60)
+        self.assertNotIn("favorite_download_mode", cfg["engine"])
+
     def test_configuration_and_validation(self):
         self.assertTrue(self.call("/api/config", {"stream_mode": "direct"})["ok"])
         self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")
