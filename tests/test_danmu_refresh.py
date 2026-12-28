@@ -64,11 +64,13 @@ def _episodes(count=13):
 
 
 class FakeJelly:
-    def __init__(self, season, candidates, renren_episodes=None, episode=None):
+    def __init__(self, season, candidates, renren_episodes=None, episode=None,
+                 episodes=None):
         self.season = season
         self.candidates = candidates
         self.renren_episodes = renren_episodes or []
         self.episode = episode or _episode_item()
+        self.episodes = episodes if episodes is not None else _episodes()
         self.calls = []
         self.posted = []
         self.posted_ids = []
@@ -83,6 +85,10 @@ class FakeJelly:
                 return 204, ""
             return 404, ""
         parsed = urlsplit(url)
+        if parsed.path == f"/Items/{SEASON_ID}":
+            return 200, dict(self.season)
+        if parsed.path == f"/Items/{EPISODE_ID}":
+            return 200, dict(self.episode)
         if parsed.path == "/Items":
             query = parse_qs(parsed.query)
             ids = (query.get("Ids") or [""])[0]
@@ -97,7 +103,7 @@ class FakeJelly:
         if parsed.path == f"/Shows/{SERIES_ID}/Episodes":
             query = parse_qs(parsed.query)
             if (query.get("seasonId") or [""])[0] == SEASON_ID:
-                return 200, _episodes()
+                return 200, self.episodes
             return 200, {"Items": []}
         if parsed.path == f"/Shows/{SERIES_ID}/Seasons":
             return 200, {"Items": [{"Id": SEASON_ID, "IndexNumber": 2}]}
@@ -206,6 +212,23 @@ class DanmuRefreshTest(unittest.TestCase):
             SEASON_ID, "http://jf", "token", user_id="uid", req=no_match)
         self.assertFalse(result["ok"])
         self.assertEqual(no_match.posted, [])
+
+    def test_refresh_season_counts_episodes_without_parent_index_number(self):
+        episodes = {
+            "Items": [
+                {"Id": f"{i:032x}", "IndexNumber": i, "LocationType": "FileSystem"}
+                for i in range(1, 14)
+            ]
+        }
+        fake = FakeJelly(_season_item(), [
+            {"id": "49302", "site_id": "danmuapi",
+             "name": "【我推的孩子】 第二季", "year": "2024",
+             "episode_size": 13, "site": "弹幕API"},
+        ], episodes=episodes)
+        result = danmu_refresh.refresh_season(
+            SEASON_ID, "http://jf", "token", user_id="uid", req=fake)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["episodes"], 13)
 
     def test_refresh_season_rejects_wrong_episode_count(self):
         fake = FakeJelly(_season_item(), [

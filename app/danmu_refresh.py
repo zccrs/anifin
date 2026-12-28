@@ -188,11 +188,14 @@ def _candidate_episode_count(req, base, token, site, candidate_id):
 
 
 def _episode_count(episodes):
+    # The caller already queries /Shows/{series}/Episodes?seasonId=..., so every
+    # non-virtual item belongs to that season.  Jellyfin may omit
+    # ParentIndexNumber on some episodes (e.g. after a metadata update), so
+    # filtering by it drops valid episodes and breaks source matching.
     kept = [
         ep for ep in episodes or []
         if isinstance(ep, dict)
         and str(ep.get("LocationType") or "").lower() != "virtual"
-        and (_year(ep.get("ParentIndexNumber")) > 0)
     ]
     return len(kept)
 
@@ -208,8 +211,25 @@ def _pick_candidate(req, base, token, results, series_name, year, episode_count)
     return None
 
 
+def _fetch_full_item(req, base, token, item_id):
+    """Fetch the complete Jellyfin item DTO used for safe metadata updates."""
+    data = _http_get_json(
+        req,
+        f"{base}/Items/{urllib.parse.quote(str(item_id), safe='')}",
+        token,
+    )
+    if isinstance(data, dict) and data.get("Id"):
+        return data
+    return None
+
+
 def _update_item_provider(req, base, token, item_id, item, provider_value):
-    body = dict(item)
+    # POST /Items/{id} replaces the item with the submitted DTO.  A sparse
+    # /Items?Ids=...&Fields=... payload carries null for unrequested fields and
+    # wipes IndexNumber/ParentIndexNumber/Overview in Jellyfin, so fetch the
+    # full item first and change only ProviderIds.
+    full = _fetch_full_item(req, base, token, item_id) or item
+    body = dict(full)
     providers = dict(body.get("ProviderIds") or {})
     providers[UNIFIED_PROVIDER] = provider_value
     body["ProviderIds"] = providers
