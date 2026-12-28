@@ -3525,29 +3525,9 @@ function Settings(p: Any) {
             {cfg.storage['115'].client?.label ? (' · 实际登录端：' + cfg.storage['115'].client.label + (cfg.storage['115'].client.ssoent ? '（' + cfg.storage['115'].client.ssoent + '）' : '')) : ' · 实际登录端未知'}
           </div>
         )}
-        {(() => {
-          const qk = cfg.storage?.['quark'] || {}
-          const web = !!qk.has_cookies
-          const tv = !web && (!!qk.has_token || qk.login_mode === 'tv')
-          return (
-            <div className="mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs text-[color:var(--text-3)]">
-              <span>
-                夸克：
-                {web ? '网页登录（Cookie，支持离线下载）'
-                  : tv ? 'TV 端登录（无网页 Cookie，仅浏览/播放，不支持离线下载）'
-                    : '未登录'}
-              </span>
-              <Btn size="sm" material="tinted" className="ml-auto bg-[var(--accent)] text-white" onClick={() => p.startQR('quark', 'web', async () => {
-                const st = await api('/api/state')
-                if (st && st.ok) p.setCfg && p.setCfg(st.config || {})
-                if (p.loadMounts) p.loadMounts()
-              })}>{web ? '重新网页扫码' : '夸克网页扫码登录'}</Btn>
-            </div>
-          )
-        })()}
         {!cfg.storage?.['quark']?.has_cookies && (cfg.storage?.['quark']?.has_token || cfg.storage?.['quark']?.login_mode === 'tv') && (
           <div role="alert" className="mb-2 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs leading-5 text-amber-600 dark:text-amber-300">
-            当前夸克是 TV 端登录，只拿到 access_token/refresh_token，没有网页 Cookie；夸克离线下载接口只认网页扫码 Cookie，所以无法提交离线下载。请点上方「夸克网页扫码登录」重新扫码，扫码成功后现有夸克挂载会自动切换为网页登录。
+            当前夸克是 TV 端登录，只拿到 access_token/refresh_token，没有网页 Cookie；夸克离线下载接口只认网页扫码 Cookie，所以无法提交离线下载。请在下方「挂载向导」选择夸克网盘并重新网页扫码登录，扫码成功后现有夸克挂载会自动切换为网页登录。
           </div>
         )}
         {cfg.video_target && !cfg.video_target.mount_id && <Acceleration mounts={p.mounts} />}
@@ -3877,7 +3857,7 @@ function MountWizard({ p }: Any) {
     if (!a.ok) { set({ msg: '创建失败：' + (a.error || ''), step: 4 }); return }
     const name = wiz.name || (a.mount && a.mount.name) || ''
     set({ open: false, mountId: '', msg: '' })
-    showBanner('已添加挂载' + (name ? '：' + name : '') + (tvQuark ? '（TV 端登录仅浏览/播放，不支持离线下载；需要离线下载请重新网页扫码）' : ''))
+    showBanner('已添加挂载' + (name ? '：' + name : '') + (tvQuark ? '（TV 端登录仅浏览/播放，不支持离线下载；需要离线下载请在挂载向导中重新选择网页扫码）' : ''))
     if (p.loadMounts) p.loadMounts()
   }
   const back = async () => {

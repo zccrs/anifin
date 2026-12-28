@@ -220,6 +220,7 @@ test('mount names and filter defaults', async ({page}) => {
   await expect(page.getByText('懒猫网盘',{exact:true})).toBeVisible()
   await expect(page.getByText('/懒猫网盘',{exact:true})).toHaveCount(0)
   await page.getByRole('radio',{name:'设置',exact:true}).click()
+  await expect(page.getByRole('button',{name:/夸克网页扫码登录|重新网页扫码/})).toHaveCount(0)
   const switches = ['过滤儿童剧','过滤 R18'].map(name => page.getByRole('switch',{name}))
   for (const sw of switches) await expect(sw).toBeChecked()
   const [a,b] = await Promise.all(switches.map(sw => sw.boundingBox()))
