@@ -1,4 +1,3 @@
-import datetime
 import os
 import sys
 import tempfile
@@ -14,23 +13,34 @@ import library
 class TimingTest(unittest.TestCase):
     def test_limits_and_persistence(self):
         with tempfile.TemporaryDirectory() as d, patch.object(config,"CFG_PATH",d+"/config.json"):
-            timing.validate({"network_seconds":12,"segment_delay_seconds":0})
+            timing.validate({"network_seconds":12})
             config.patch({"timing":{"network_seconds":12}})
             self.assertEqual(timing.seconds("network_seconds"),12)
             for value in (0,601,True,"12"):
                 with self.assertRaises(ValueError):timing.validate({"network_seconds":value})
             with self.assertRaises(ValueError):timing.validate({"unknown":1})
+            # 已移除的调度内部时间项不再接受配置。
+            for removed in ("scheduler_poll_seconds", "pending_retry_seconds",
+                            "segment_delay_seconds", "placeholder_wait_seconds"):
+                with self.assertRaises(ValueError):
+                    timing.validate({removed:10})
 
-    def test_daily_timezone_and_once(self):
-        eng={"schedule_mode":"daily","daily_time":"09:00","timezone":"Asia/Shanghai"}
-        timing.validate_engine(eng)
-        before=datetime.datetime(2026,12,20,0,59,tzinfo=datetime.timezone.utc)
-        after=datetime.datetime(2026,12,20,1,0,tzinfo=datetime.timezone.utc)
-        self.assertEqual(timing.daily_due(eng,before),"")
-        self.assertEqual(timing.daily_due(eng,after),"2026-12-20")
-        self.assertEqual(timing.daily_due(dict(eng,last_daily="2026-12-20"),after),"")
-        for invalid in ({"daily_time":"25:00"},{"timezone":"Invalid/Zone"},{"interval_minutes":0},{"schedule_mode":"bad"}):
-            with self.assertRaises(ValueError):timing.validate_engine(invalid)
+    def test_engine_validation_and_internal_constants(self):
+        timing.validate_engine({"enabled": True, "follow_history_threshold": 30})
+        with self.assertRaises(ValueError): timing.validate_engine({"enabled": "yes"})
+        for bad in (0, 10000, True, "30"):
+            with self.assertRaises(ValueError):
+                timing.validate_engine({"follow_history_threshold": bad})
+        # 旧配置里的调度字段在 validate_engine 中不炸，但由 config 层清理。
+        timing.validate_engine({"schedule_mode": "daily", "daily_time": "09:00",
+                                "timezone": "Asia/Shanghai", "interval_minutes": 60})
+        self.assertNotIn("scheduler_poll_seconds", timing.LIMITS)
+        self.assertNotIn("pending_retry_seconds", timing.LIMITS)
+        self.assertNotIn("segment_delay_seconds", timing.LIMITS)
+        self.assertNotIn("placeholder_wait_seconds", timing.LIMITS)
+        self.assertEqual(timing.seconds("scheduler_poll_seconds"),
+                         timing.META_MARKER_WATCH_SECONDS)
+        self.assertEqual(timing.DEFAULT_FOLLOW_INTERVAL_MINUTES, 120)
 
     def test_invalidation_during_scan_discards_old_result(self):
         started=threading.Event();finish=threading.Event()

@@ -76,12 +76,22 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")
         Path(A.C.CFG_PATH).write_text(json.dumps({
             "stream_mode": "proxy",
-            "engine": {"favorite_download_mode": "all", "interval_minutes": 60},
+            "engine": {"favorite_download_mode": "all", "interval_minutes": 60,
+                       "schedule_mode": "daily", "daily_time": "22:45",
+                       "timezone": "Asia/Shanghai", "last_daily": "2026-12-20"},
+            "timing": {"network_seconds": 33, "scheduler_poll_seconds": 5,
+                       "pending_retry_seconds": 10, "segment_delay_seconds": 1,
+                       "placeholder_wait_seconds": 2},
         }), encoding="utf-8")
         cfg = self.call("/api/state")["config"]
         self.assertEqual(cfg["stream_mode"], "proxy")
-        self.assertEqual(cfg["engine"]["interval_minutes"], 60)
-        self.assertNotIn("favorite_download_mode", cfg["engine"])
+        self.assertEqual(cfg["timing"]["network_seconds"], 33)
+        for removed in ("scheduler_poll_seconds", "pending_retry_seconds",
+                        "segment_delay_seconds", "placeholder_wait_seconds"):
+            self.assertNotIn(removed, cfg["timing"])
+        for removed in ("favorite_download_mode", "interval_minutes",
+                        "schedule_mode", "daily_time", "timezone", "last_daily"):
+            self.assertNotIn(removed, cfg["engine"])
 
     def test_meta_storage_layers_api_includes_image_cache(self):
         specs = [
@@ -149,15 +159,16 @@ class ApiPathsTest(unittest.TestCase):
         }), encoding="utf-8")
         self.assertTrue(self.call("/api/config", {
             "meta_dir": "/tmp/custom-meta",
-            "engine": {"favorite_download_mode": "all", "interval_minutes": 60},
+            "engine": {"favorite_download_mode": "all", "interval_minutes": 60,
+                       "schedule_mode": "daily", "daily_time": "22:45",
+                       "timezone": "Asia/Shanghai", "last_daily": "2026-12-20"},
             "tmdb": {"api_key": "new-tmdb"},
             "omdb": {"api_key": "new-omdb"},
             "bangumi": {"token": "new-bgm"},
         })["ok"])
         cfg = self.call("/api/state")["config"]
         self.assertEqual(cfg["meta_dir"], A.C.DEFAULTS["meta_dir"])
-        self.assertEqual(cfg["engine"]["interval_minutes"], 60)
-        self.assertNotIn("favorite_download_mode", cfg["engine"])
+        self.assertEqual(cfg["engine"], A.C.DEFAULTS["engine"])
         for key in ("tmdb", "omdb", "bangumi"):
             self.assertNotIn(key, cfg)
 
@@ -172,11 +183,19 @@ class ApiPathsTest(unittest.TestCase):
 
     def test_timing_settings_validation(self):
         r=self.call("/api/config", {"timing":{"network_seconds":45},
-                     "engine":{"schedule_mode":"daily","daily_time":"22:45","timezone":"Asia/Shanghai"}})
+                     "engine":{"enabled": False, "follow_history_threshold": 20}})
         self.assertTrue(r["ok"])
-        self.assertEqual(self.call("/api/state")["config"]["timing"]["network_seconds"],45)
+        cfg = self.call("/api/state")["config"]
+        self.assertEqual(cfg["timing"]["network_seconds"], 45)
+        self.assertEqual(cfg["engine"], {"enabled": False, "follow_history_threshold": 20})
         self.assertFalse(self.call("/api/config", {"timing":{"network_seconds":0}})["ok"])
-        self.assertFalse(self.call("/api/config", {"engine":{"daily_time":"25:00"}})["ok"])
+        self.assertFalse(self.call("/api/config", {"timing":{"scheduler_poll_seconds":10}})["ok"])
+        self.assertFalse(self.call("/api/config", {"engine":{"follow_history_threshold": 0}})["ok"])
+        # 旧客户端仍发送调度字段时忽略而不是报错，也不写回配置。
+        self.assertTrue(self.call("/api/config", {"engine": {
+            "schedule_mode": "daily", "daily_time": "25:00", "interval_minutes": 60,
+        }})["ok"])
+        self.assertEqual(self.call("/api/state")["config"]["engine"], cfg["engine"])
 
     def test_mount_lifecycle(self):
         r = self.call("/api/mount/add", {"type": "115", "name": "测试", "cookies": "test"})

@@ -1779,7 +1779,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
         if destination_error:
             log("跳过本轮新视频下载：" + destination_error)
         now = int(time.time())
-        gdef = int(((cfg.get("engine") or {}).get("interval_minutes") or 120))
+        gdef = int(timing.DEFAULT_FOLLOW_INTERVAL_MINUTES)
         for f in (cfg.get("follow") or []) if follow_check and not destination_error else []:
             wid = str(f.get("id") or "")
             name = f.get("name") or ""

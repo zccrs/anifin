@@ -324,7 +324,7 @@ def cancel_favorite_transfer(wid):
 def process_pending(force=False):
     """Retry favorite transfer after Jellyfin indexes downloaded media."""
     global _last_pending_attempt
-    if (not force and time.time() - _last_pending_attempt < timing.seconds("pending_retry_seconds")) or not _pending_lock.acquire(blocking=False):
+    if (not force and time.time() - _last_pending_attempt < timing.PENDING_RETRY_SECONDS) or not _pending_lock.acquire(blocking=False):
         return
     try:
         pending = C.load().get("jf_follow_pending") or []

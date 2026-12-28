@@ -76,7 +76,7 @@ function showBanner(text: string) {
 
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '对外访问地址 public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
-  { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试 追番历史 阈值 集数' },
+  { id: 'set-timing', label: '超时与追番', keys: '超时 时间 追番 历史 阈值 集数' },
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-danmu', label: '弹幕', keys: '弹幕 danmu_api Jellyfin 实时弹幕 平台限制' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
@@ -3163,10 +3163,6 @@ const TIMING_FIELDS = [
   ['qr_poll_seconds', '115 扫码长轮询', 55, 35, 180],
   ['startup_seconds', '启动服务等待', 600, 10, 7200],
   ['transfer_seconds', '网盘取回总时限', 3600, 30, 86400],
-  ['scheduler_poll_seconds', '计划任务轮询间隔', 60, 5, 3600],
-  ['pending_retry_seconds', '收藏转移重试间隔', 300, 5, 86400],
-  ['segment_delay_seconds', '下载后片头片尾扫描延迟', 12, 0, 600],
-  ['placeholder_wait_seconds', '点播等待网盘完成', 10, 0, 120],
 ] as const
 
 const TIMING_HELP: Record<string, string> = {
@@ -3179,13 +3175,8 @@ const TIMING_HELP: Record<string, string> = {
   qr_poll_seconds: '等待 115 扫码状态的长请求上限，包含服务端等待时间。',
   startup_seconds: '等待内置媒体服务启动的最长时间。',
   transfer_seconds: '从网盘取回视频的总时限。',
-  scheduler_poll_seconds: '后台多久检查一次是否有到期的追番或下载任务。',
-  pending_retry_seconds: '收藏转移失败后，两次重试之间至少等待多久。',
-  segment_delay_seconds: '下载完成并刷新媒体库后，等待多久再扫描片头片尾。',
-  placeholder_wait_seconds: '未下载点播先触发网盘下载并等待多久；期间下载完成就直接播放视频，超时才返回提示视频流。',
 }
 const TIMING_GROUPS = [
-  { title: '后台检查与延迟', keys: ['scheduler_poll_seconds', 'pending_retry_seconds', 'segment_delay_seconds', 'placeholder_wait_seconds'] },
   { title: '请求等待上限', keys: ['network_seconds', 'search_seconds', 'cloud_seconds', 'stream_seconds', 'direct_seconds', 'notify_seconds', 'qr_poll_seconds'] },
   { title: '启动与传输时限', keys: ['startup_seconds', 'transfer_seconds'] },
 ]
@@ -3196,10 +3187,8 @@ function Settings(p: Any) {
   const toggleAdv = (v: boolean) => { setAdv(v); try { localStorage.setItem('anifin_advanced_settings', v ? '1' : '0') } catch {} }
   const [f, setF] = useState<Any>(() => ({
     timing: Object.fromEntries(TIMING_FIELDS.map(([key, , def]) => [key, cfg.timing?.[key] ?? def])),
-    engine_enabled: cfg.engine?.enabled ?? true, engine_interval: cfg.engine?.interval_minutes ?? 120,
+    engine_enabled: cfg.engine?.enabled ?? true,
     follow_history_threshold: cfg.engine?.follow_history_threshold ?? 30,
-    schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
-    schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
@@ -3354,9 +3343,8 @@ function Settings(p: Any) {
   const save = async () => {
     const patch: Any = {
       timing: Object.fromEntries(TIMING_FIELDS.map(([key]) => [key, Number(f.timing[key])])),
-      engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
-        follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30),
-        schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
+      engine: { enabled: !!f.engine_enabled,
+        follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30) },
       public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
@@ -3474,21 +3462,8 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel id="set-timing" className="p-4">
-        <div className="mb-3 text-[17px] font-semibold">超时与计划任务</div>
+        <div className="mb-3 text-[17px] font-semibold">超时与追番</div>
         <Toggle label="启用自动追番" checked={!!f.engine_enabled} onChange={(v: boolean) => set('engine_enabled', v)} />
-        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Field label="追番调度模式">
-            <select aria-label="追番调度模式" className="rounded-xl border border-current/20 bg-transparent px-3 py-2" value={f.schedule_mode}
-              onChange={e => set('schedule_mode', e.target.value)}>
-              <option value="interval">按检查间隔</option><option value="daily">每天指定时间</option>
-            </select>
-          </Field>
-          {f.schedule_mode === 'daily' ? <>
-            <Field label="每日执行时间"><input aria-label="每日执行时间" type="time" value={f.daily_time} onChange={e => set('daily_time', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>
-            <Field label="时区"><input aria-label="时区" value={f.schedule_timezone} onChange={e => set('schedule_timezone', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>
-          </> : <Field label="默认追番检查间隔（分钟）"><input aria-label="默认追番检查间隔（分钟）" type="number" min={1} max={43200} value={f.engine_interval}
-            onChange={e => set('engine_interval', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>}
-        </div>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           <Field label="追番自动下载历史阈值（集）">
             <input aria-label="追番自动下载历史阈值（集）" type="number" min={1} max={9999} value={f.follow_history_threshold}
@@ -3496,7 +3471,7 @@ function Settings(p: Any) {
             <span className="text-xs leading-5 opacity-70">总集数小于此值时追番自动下载已有历史；达到或超过时只追新集（详情页可手动「补全所有视频」）。默认 30。</span>
           </Field>
         </div>
-        <p className="mt-2 text-xs opacity-75">每日模式按所选时区执行，停机错过后会在当天恢复时补查。下载任务始终按轮询间隔检查。</p>
+        <p className="mt-2 text-xs opacity-75">元数据更新、文件落地、追番/点播操作会通过事件立即触发检查；追番计划任务由任务创建方按自身周期注册，不在此配置全局轮询间隔。</p>
         {adv && TIMING_GROUPS.map(group => <div key={group.title}>
         <div className="mt-4 text-sm font-semibold">{group.title}（秒）</div>
         <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">

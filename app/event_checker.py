@@ -318,7 +318,7 @@ def _ensure_worker():
 
 def request_check(reason="event", *, force=True, follow_check=True,
                   only_work=None, only_season=None, playback_only=False,
-                  jf_refresh=True, daily_day="", daily_engine=None):
+                  jf_refresh=True):
     """Queue an immediate engine check; coalesces pending equivalent checks."""
     req = {
         "reason": str(reason or "event"),
@@ -328,8 +328,6 @@ def request_check(reason="event", *, force=True, follow_check=True,
         "only_season": only_season,
         "playback_only": bool(playback_only),
         "jf_refresh": bool(jf_refresh),
-        "daily_day": str(daily_day or ""),
-        "daily_engine": dict(daily_engine or {}) if daily_engine else None,
     }
     key = (req["only_work"], str(req["only_season"]) if req["only_season"] is not None else "",
            req["playback_only"])
@@ -347,9 +345,6 @@ def request_check(reason="event", *, force=True, follow_check=True,
             merged["force"] = merged["force"] or req["force"]
             merged["follow_check"] = merged["follow_check"] or req["follow_check"]
             merged["jf_refresh"] = merged["jf_refresh"] or req["jf_refresh"]
-            if req["daily_day"] and not merged.get("daily_day"):
-                merged["daily_day"] = req["daily_day"]
-                merged["daily_engine"] = req["daily_engine"]
             if req["reason"] not in merged["reason"]:
                 merged["reason"] = merged["reason"] + "+" + req["reason"]
         _COND.notify_all()
@@ -365,21 +360,6 @@ def _jf_refresh_cb():
     except Exception as exc:                            # noqa: BLE001
         _log("事件检查后刷新媒体库失败：" + str(exc)[:120])
         return None
-
-
-def _record_daily(req, result):
-    day = str(req.get("daily_day") or "")
-    eng = req.get("daily_engine")
-    if not day or not isinstance(eng, dict):
-        return
-    if not result.get("ok"):
-        return
-    try:
-        current = C.load().get("engine") or {}
-        if all(current.get(k) == eng.get(k) for k in ("schedule_mode", "daily_time", "timezone")):
-            C.patch({"engine": {"last_daily": day}})
-    except Exception as exc:                            # noqa: BLE001
-        _log("记录每日计划完成状态失败：" + str(exc)[:120])
 
 
 def _worker_loop(stop):
@@ -429,7 +409,6 @@ def _run_request(req, stop):
             with _COND:
                 _COND.wait(timeout=0.05)
             continue
-        _record_daily(req, r if isinstance(r, dict) else {})
         if isinstance(r, dict):
             if r.get("queued") or r.get("done") or r.get("failed") or r.get("works"):
                 _log("事件检查 %s: %s" % (req.get("reason"), r))
@@ -452,18 +431,6 @@ def _run_request(req, stop):
 def _follow_scheduled(wid):
     request_check("scheduler:follow:%s" % wid, force=True, follow_check=True,
                   only_work=wid)
-
-
-def _daily_follow_check():
-    cfg = C.load()
-    eng = cfg.get("engine") or {}
-    if not eng.get("enabled", True) or not cfg.get("follow"):
-        return
-    day = timing.daily_due(eng)
-    if not day:
-        return
-    request_check("scheduler:daily", force=True, follow_check=True,
-                  daily_day=day, daily_engine=eng)
 
 
 def _meta_git_scheduled():
@@ -548,42 +515,29 @@ def sync_schedules(cfg=None):
     follows = [f for f in (cfg.get("follow") or [])
                if isinstance(f, dict) and f.get("id") and f.get("name")]
     if enabled and follows:
-        if eng.get("schedule_mode") == "daily":
-            daily = str(eng.get("daily_time") or "09:00")
-            tz = str(eng.get("timezone") or "Asia/Shanghai")
-            due = timing.daily_due(eng)
-            nxt = now if due else scheduler.next_daily(now, daily, tz)
-            cur = _existing_preserve_next("follow_daily", now, daily=daily,
-                                          timezone=tz)
-            desired["follow_daily"] = {
-                "callback": _daily_follow_check, "daily": daily, "timezone": tz,
+        gdef = timing.DEFAULT_FOLLOW_INTERVAL_MINUTES
+        for f in follows:
+            wid = str(f.get("id") or "")
+            try:
+                iv = max(1, int(f.get("interval_minutes") or gdef)) * 60
+            except (TypeError, ValueError):
+                iv = max(1, gdef) * 60
+            last = int(f.get("last_check") or 0)
+            nxt = (last + iv) if last else now
+            if nxt < now:
+                nxt = now
+            name = "follow:" + wid
+            cur = _existing_preserve_next(name, now, every=iv)
+            desired[name] = {
+                "callback": _follow_scheduled, "args": (wid,), "every": iv,
                 "next_run": cur if cur is not None else nxt,
-                "meta": {"kind": "follow_daily", "mode": "daily"},
+                "meta": {"kind": "follow", "work_id": wid,
+                         "interval_seconds": iv},
             }
-        else:
-            gdef = int(eng.get("interval_minutes") or 120)
-            for f in follows:
-                wid = str(f.get("id") or "")
-                try:
-                    iv = max(1, int(f.get("interval_minutes") or gdef)) * 60
-                except (TypeError, ValueError):
-                    iv = max(1, gdef) * 60
-                last = int(f.get("last_check") or 0)
-                nxt = (last + iv) if last else now
-                if nxt < now:
-                    nxt = now
-                name = "follow:" + wid
-                cur = _existing_preserve_next(name, now, every=iv)
-                desired[name] = {
-                    "callback": _follow_scheduled, "args": (wid,), "every": iv,
-                    "next_run": cur if cur is not None else nxt,
-                    "meta": {"kind": "follow", "work_id": wid,
-                             "interval_seconds": iv},
-                }
     # Necessary timer fallbacks (cheap checks; engine decisions remain in callbacks).
     desired["meta_marker_watch"] = {
         "callback": _watch_meta_marker,
-        "every": max(5.0, float(timing.seconds("scheduler_poll_seconds"))),
+        "every": float(timing.META_MARKER_WATCH_SECONDS),
         "meta": {"kind": "fallback", "source": "meta_changed.marker"},
     }
     desired["download_fallback"] = {
@@ -592,7 +546,7 @@ def sync_schedules(cfg=None):
     }
     desired["follow_pending_fallback"] = {
         "callback": _follow_pending_fallback,
-        "every": max(10.0, min(60.0, float(timing.seconds("pending_retry_seconds")))),
+        "every": float(timing.PENDING_FALLBACK_SECONDS),
         "meta": {"kind": "fallback", "source": "jf_follow_pending"},
     }
     desired["played_guard_cleanup"] = {

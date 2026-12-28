@@ -265,7 +265,7 @@ test('copy built-in media service address', async ({page}) => {
   expect(await page.evaluate(() => (window as any).__copied)).toBe(new URL(page.url()).origin + '/jellyfin')
 })
 
-test('timing settings save daily schedule and request timeouts', async ({ page }) => {
+test('timing settings save request timeouts and follow threshold', async ({ page }) => {
   await mockApi(page)
   let saved: any
   await page.route('**/api/config', async route => {
@@ -276,20 +276,24 @@ test('timing settings save daily schedule and request timeouts', async ({ page }
   const skip = page.getByRole('button', { name: '跳过指南' })
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', { name: '设置', exact: true }).click()
-  await page.getByLabel('追番调度模式').selectOption('daily')
-  await page.getByLabel('每日执行时间').fill('22:45')
-  await page.getByLabel('时区', { exact: true }).fill('Asia/Shanghai')
+  await expect(page.getByLabel('追番调度模式')).toHaveCount(0)
+  await expect(page.getByLabel('默认追番检查间隔（分钟）')).toHaveCount(0)
+  await expect(page.getByLabel('每日执行时间')).toHaveCount(0)
+  await page.getByLabel('追番自动下载历史阈值（集）').fill('20')
   await page.getByRole('checkbox', {name:'高级选项'}).check()
   await expect(page.getByText('季度番剧库（新番点播）')).toHaveCount(0)
   await expect(page.getByText('评分源（可选）')).toHaveCount(0)
   await expect(page.getByText('TMDB API Key')).toHaveCount(0)
   await expect(page.getByText('OMDb API Key')).toHaveCount(0)
   await expect(page.getByText('Bangumi Token')).toHaveCount(0)
+  await expect(page.getByText('后台检查与延迟')).toHaveCount(0)
+  await expect(page.getByLabel('计划任务轮询间隔')).toHaveCount(0)
   await page.getByLabel('普通网络请求', { exact: true }).fill('48')
   await page.getByRole('button', { name: '保存设置' }).click()
-  await expect.poll(() => saved?.engine?.daily_time).toBe('22:45')
-  expect(saved.engine.schedule_mode).toBe('daily')
-  expect(saved.timing.network_seconds).toBe(48)
+  await expect.poll(() => saved?.timing?.network_seconds).toBe(48)
+  expect(saved.engine.follow_history_threshold).toBe(20)
+  expect(saved.engine).toEqual({ enabled: true, follow_history_threshold: 20 })
+  expect(saved.timing.scheduler_poll_seconds).toBeUndefined()
 })
 
 test('detail shows cast, source candidates and episode rating', async ({ page }) => {
@@ -414,7 +418,7 @@ test('settings input keeps focus and value across status polling', async ({ page
   const skip = page.getByRole('button', {name: '跳过指南'})
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', {name: '设置', exact: true}).click()
-  const input = page.getByLabel('默认追番检查间隔（分钟）')
+  const input = page.getByLabel('追番自动下载历史阈值（集）')
   await expect(input).toBeVisible()
   await input.click()
   await input.fill('240')

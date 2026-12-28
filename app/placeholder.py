@@ -773,7 +773,7 @@ def serve(handler, path, query=None, redirect_url=None):
         try:
             import timing as _timing
             import video_events
-            wait_s = _timing.seconds("placeholder_wait_seconds")
+            wait_s = _timing.PLACEHOLDER_WAIT_SECONDS
         except Exception:
             wait_s = 10
         if wait_s > 0:

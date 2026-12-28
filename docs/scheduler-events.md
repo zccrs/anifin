@@ -54,15 +54,14 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 
 | 任务名 | 类型 | 说明 |
 | --- | --- | --- |
-| `follow:<work_id>` | interval | 间隔模式：按该作品 `interval_minutes`（否则全局 `engine.interval_minutes`，默认 120 分钟）到期触发该作品追番检查 |
-| `follow_daily` | daily | 每日模式：在 `engine.daily_time` / `engine.timezone` 触发一次全量追番检查，并记住 `last_daily` |
-| `meta_git_sync` | interval | 官方 Git 元数据同步：按 `meta_sync.interval_minutes` 触发，更新后发布 `meta.updated` |
-| `meta_marker_watch` | interval | 必要兜底：检查外部进程写入的 `meta_changed.marker` mtime，发现变化发布 `meta.updated` |
+| `follow:<work_id>` | interval | 任务创建方注册：按该作品 `interval_minutes`（缺省固定 120 分钟）到期触发该作品追番检查 |
+| `meta_git_sync` | interval | 官方 Git 元数据同步：按模块配置 `meta_sync.interval_minutes` 触发，更新后发布 `meta.updated` |
+| `meta_marker_watch` | interval (60s 内部常量) | 必要兜底：检查外部进程写入的 `meta_changed.marker` mtime，发现变化发布 `meta.updated` |
 | `download_fallback` | interval (10s) | 必要兜底：仅当配置里仍有活动下载任务时触发事件检查，处理离线/本地下载进度 |
-| `follow_pending_fallback` | interval | 必要兜底：`jf_follow_pending` 中等待 Jellyfin 索引的收藏转移重试 |
+| `follow_pending_fallback` | interval (60s 内部常量) | 必要兜底：`jf_follow_pending` 中等待 Jellyfin 索引的收藏转移重试 |
 | `played_guard_cleanup` | interval (20s) | 清理占位视频遗留的 Jellyfin 播放状态 |
 
-调度器只负责上述「触发」；是否真正搜索、提交任务、刷新媒体库由回调调用的 `event_checker` / `engine` 决定。
+调度器只负责上述「触发」；是否真正搜索、提交任务、刷新媒体库由回调调用的 `event_checker` / `engine` 决定。调度器仍支持任意任务创建方注册 `daily` 任务；追番的全局调度模式/默认检查间隔/每日执行时间时区已从高级设置和配置默认移除，不再注册全局 `follow_daily` 任务。
 
 ## 事件驱动检查器
 
@@ -86,7 +85,7 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 | `playback.requested` | `video_events.request_playback`（点播/占位流点播） | 立即处理点播任务（`playback_only=True`） |
 | `check.requested` | 手动「检查更新」接口 / MCP | 立即执行指定范围检查 |
 | `tasks.changed` | 外部任务队列变更通知 | 同步计划任务并立即处理下载 |
-| `config.changed` | `/api/config` 保存后 | 重新同步计划任务（周期/每日/元数据同步设置） |
+| `config.changed` | `/api/config` 保存后 | 重新同步计划任务（追番启停/列表、元数据同步等） |
 
 点播路径仍保留 `video_events` 的播放等待/优先级状态，但下载轮次由事件触发；旧的 `playback_loop` 和 `engine_loop` 已移除。
 
@@ -101,10 +100,15 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 
 这些任务只触发回调，不承担业务判断，也不会像旧 `engine_loop` 那样无条件每 60 秒跑一整轮引擎。
 
+## 配置边界与旧配置兼容
+
+- 高级设置仅保留网络/搜索/网盘/视频流/通知/扫码/启动/取回等超时时长；`scheduler_poll_seconds`、`pending_retry_seconds`、`segment_delay_seconds`、`placeholder_wait_seconds` 已删除，分别由 `timing.py` 内部固定常量与任务创建方决定，旧配置读取时由 `config._sanitize` 过滤。
+- 追番调度模式、全局默认追番检查间隔、每日执行时间和时区、`last_daily` 已移除；旧配置中同名字段读取时自动忽略，不参与任务注册。
+- 回归测试位于 `tests/test_scheduler_events.py`，覆盖计划任务触发/异常隔离/取消、每日时间计算、事件立即触发、事件合并、引擎串行、计划任务同步与兜底任务注册、旧调度配置忽略。
+
 ## 启动与兼容
 
 - `main.initialize_background()` 在元数据布局就绪后调用 `event_checker.start(log=log)`：安装事件订阅、初始化 marker mtime、启动 scheduler 和事件工作线程，并同步一次当前计划任务。
 - 旧 `main.engine_loop` / `main.playback_loop` 已删除；旧 `meta_git.loop` 不再由主程序启动，元数据同步由 `meta_git_sync` 计划任务负责。
 - 新增周期性模块逻辑请调用 `scheduler.schedule(...)`，不要新增 `while True + sleep` 轮询。
 - 新增数据变化路径请发布 `events.publish(...)`（或使用 `event_checker` 提供的 `meta_updated` / `follow_changed` / `download_requested` / `file_landed` 等 helper），不要直接读写引擎状态触发下载。
-- 回归测试位于 `tests/test_scheduler_events.py`，覆盖计划任务触发/异常隔离/取消、每日补执行、事件立即触发、事件合并、引擎串行、计划任务同步与兜底任务注册。
