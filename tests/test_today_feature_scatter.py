@@ -39,14 +39,16 @@ class TodayFeatureScatterTest(unittest.TestCase):
             cache = root / ".anifin-image-cache"
             for layer in (base, official, local, upper):
                 layer.mkdir()
-            manifest = root / "manifest.json"
-            manifest.write_text(json.dumps({
-                "schema": 1,
-                "years": {"2024": {"meta_repo": "example/anifin-meta-2024",
-                                    "media_repo": "example/anifin-media-2024",
-                                    "media_commit": "scatter-test"}},
-                "common": {"media_repo": "example/anifin-media-common",
-                           "media_commit": "scatter-test"},
+            state_path = root / "state.json"
+            state_path.write_text(json.dumps({
+                "years": {
+                    "2024": {"meta_repo": "anifin-meta-2024",
+                             "media_repo": "anifin-media-2024",
+                             "media_commit": "scatter-test"},
+                    "common": {"meta_repo": "anifin-meta-common",
+                               "media_repo": "anifin-media-common",
+                               "media_commit": "scatter-test"},
+                },
             }), encoding="utf-8")
 
             # Scatter insertion order while keeping a clear priority oracle.
@@ -76,7 +78,7 @@ class TodayFeatureScatterTest(unittest.TestCase):
 
             fs = meta_fuse.ImageFilesystem(
                 base, lower_roots=[local, official, base], upper=upper,
-                manifest_path=manifest, cache_dir=cache, fetch=fetch)
+                state_path=state_path, cache_dir=cache, fetch=fetch)
 
             checks = [
                 lambda: self.assertEqual(fs.getattr("/" + rel)["st_size"], len(poster)),
@@ -106,7 +108,7 @@ class TodayFeatureScatterTest(unittest.TestCase):
             os.utime(old_cache, (two_days_ago, two_days_ago))
             expiry_fs = meta_fuse.ImageFilesystem(
                 base, lower_roots=[local, official, base], upper=upper,
-                manifest_path=manifest, cache_dir=cache, config_path=config_path,
+                state_path=state_path, cache_dir=cache, config_path=config_path,
                 fetch=fetch)
             expiry_fs._maybe_clean_image_cache(force=True)
             self.assertFalse(old_cache.exists(), f"seed={seed}: one-day expiry retained stale file")

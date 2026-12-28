@@ -1,9 +1,9 @@
-"""Read anifin-meta's ``manifest.json`` and build media raw URLs.
+"""Resolve synced per-year media pairing from ``state.json`` and build raw URLs.
 
 The split metadata layout keeps image binaries in per-year ``anifin-media-*``
-repositories while the meta repositories only carry text files and
-``<image>.anifin-stat`` sidecars. Sidecars do not record the repository owner
-or commit, so runtime URLs come from the manifest plus the configured root
+repositories. Sidecars do not record the repository owner or commit, so
+runtime URLs come from the synced year state (``meta_commit`` / ``media_commit``
+read from the repositories' submodule gitlinks) plus the configured root
 repository owner (fork-friendly).
 """
 from __future__ import annotations
@@ -12,9 +12,7 @@ import gzip
 import json
 import os
 import re
-import subprocess
 import threading
-from pathlib import Path
 from urllib.parse import quote
 
 DEFAULT_STAT_SUFFIX = ".anifin-stat"
@@ -27,10 +25,8 @@ CODE_REPO_ENV = "ANIFIN_GITHUB_REPO"
 META_REPO_ENV = "ANIFIN_META_REPO"
 MIRROR_IDS = ("github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom")
 
-_CACHE = {"key": None, "data": None}
 _STATE_CACHE = {"key": None, "data": None}
 _CATALOG_CACHE = {"key": None, "data": None}
-_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
 _CATALOG_LOCK = threading.Lock()
 
@@ -50,120 +46,6 @@ def _norm_rel(rel):
             raise ValueError("invalid relative path")
         parts.append(part)
     return "/".join(parts)
-
-
-def normalize_manifest(data):
-    """Return a normalized copy of a manifest dict, or None when invalid."""
-    if not isinstance(data, dict):
-        return None
-    years_raw = data.get("years")
-    if not isinstance(years_raw, dict) or not years_raw:
-        return None
-
-    def _entry(raw, repo_key=""):
-        if not isinstance(raw, dict):
-            return None
-        out = {}
-        for key in ("meta_repo", "meta_commit", "media_repo", "media_commit"):
-            value = raw.get(key)
-            out[key] = str(value or "").strip()
-        if not (out["media_repo"] or out["meta_repo"]):
-            if repo_key:
-                out["meta_repo"] = f"{DEFAULT_META_REPO_NAME}-{repo_key}"
-                out["media_repo"] = f"{DEFAULT_MEDIA_REPO_PREFIX}-{repo_key}"
-            else:
-                return None
-        if not out["media_repo"]:
-            if out["meta_repo"].startswith(DEFAULT_META_REPO_NAME + "-"):
-                suffix_repo = out["meta_repo"][len(DEFAULT_META_REPO_NAME + "-"):]
-                out["media_repo"] = DEFAULT_MEDIA_REPO_PREFIX + "-" + suffix_repo
-            elif repo_key:
-                out["media_repo"] = f"{DEFAULT_MEDIA_REPO_PREFIX}-{repo_key}"
-        if not out["meta_repo"] and out["media_repo"].startswith(DEFAULT_MEDIA_REPO_PREFIX + "-"):
-            suffix_repo = out["media_repo"][len(DEFAULT_MEDIA_REPO_PREFIX + "-"):]
-            out["meta_repo"] = DEFAULT_META_REPO_NAME + "-" + suffix_repo
-        return out
-
-    years = {}
-    for year in sorted(str(y) for y in years_raw):
-        entry = _entry(years_raw.get(year), str(year))
-        if entry:
-            years[year] = entry
-    common = _entry(data.get("common"), "common")
-    suffix = data.get("stat_suffix")
-    suffix = suffix if isinstance(suffix, str) and suffix.startswith(".") and len(suffix) > 1 else DEFAULT_STAT_SUFFIX
-    media_root = data.get("media_path_root") or ""
-    try:
-        media_root = _norm_rel(media_root)
-    except ValueError:
-        media_root = ""
-    return {
-        "schema": data.get("schema") or 1,
-        "owner": str(data.get("owner") or data.get("github_owner") or "").strip(),
-        "stat_suffix": suffix,
-        "meta_layout": str(data.get("meta_layout") or "meta/<year>"),
-        "media_path_root": media_root,
-        "years": years,
-        "common": common,
-    }
-
-
-def find_manifest(root=None):
-    """Locate manifest.json from an explicit root/path or common app locations."""
-    if root:
-        p = os.path.abspath(str(root))
-        if os.path.isdir(p):
-            p = os.path.join(p, "manifest.json")
-        if os.path.isfile(p):
-            return p
-        return ""
-    env = os.environ.get("ANIFIN_MANIFEST_PATH", "").strip()
-    if env and os.path.isfile(env):
-        return os.path.abspath(env)
-    candidates = []
-    builtin_env = os.environ.get("ANIFIN_BUILTIN_ROOT", "").strip()
-    if builtin_env:
-        candidates.append(os.path.join(builtin_env, "manifest.json"))
-    meta_root = os.environ.get("ANIFIN_META_ROOT", "").strip()
-    if meta_root:
-        candidates.append(os.path.join(meta_root, "manifest.json"))
-    candidates.extend([
-        "/data/meta-view/manifest.json",
-        "/data/builtin_meta/manifest.json",
-        "/app/builtin_meta/manifest.json",
-        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "builtin_meta", "manifest.json"),
-    ])
-    for cand in candidates:
-        if cand and os.path.isfile(cand):
-            return os.path.abspath(cand)
-    return ""
-
-
-def load_manifest(root=None, refresh=False):
-    """Load manifest.json (cached by path/mtime/size). Returns dict or None."""
-    path = find_manifest(root)
-    if not path:
-        return None
-    try:
-        st = os.stat(path)
-        key = (path, st.st_mtime_ns, st.st_size)
-    except OSError:
-        return None
-    if not refresh:
-        with _LOCK:
-            if _CACHE.get("key") == key and _CACHE.get("data") is not None:
-                return _CACHE["data"]
-    try:
-        with open(path, encoding="utf-8") as fh:
-            raw = json.load(fh)
-    except (OSError, ValueError):
-        return None
-    data = normalize_manifest(raw)
-    if data is None:
-        return None
-    with _LOCK:
-        _CACHE.update(key=key, data=data)
-    return data
 
 
 def _state_file_from_env():
@@ -196,20 +78,9 @@ def normalize_state(data):
                 entry[field] = str(raw.get(field) or "").strip()
             if entry["meta_commit"] or entry["media_commit"]:
                 years[str(key)] = entry
-    history = []
-    raw_history = data.get("manifest_history")
-    if isinstance(raw_history, list):
-        for item in raw_history[-40:]:
-            if not isinstance(item, dict):
-                continue
-            man = item.get("manifest")
-            norm = normalize_manifest(man) if isinstance(man, dict) else None
-            if norm:
-                history.append({"root_commit": str(item.get("root_commit") or "").strip(),
-                                "manifest": norm})
     out = dict(data)
+    out.pop("manifest_history", None)
     out["years"] = years
-    out["manifest_history"] = history
     return out
 
 
@@ -243,108 +114,44 @@ def load_state(state_path=None, official_root=None):
     return data
 
 
-def _entry_from_manifest(man, key):
-    if not isinstance(man, dict):
-        return None
-    if key == "common":
-        entry = man.get("common")
-    else:
-        entry = (man.get("years") or {}).get(key)
-    return entry if isinstance(entry, dict) else None
-
-
-def _git_show_manifest(git_dir, commit):
-    if not git_dir or not commit or not os.path.isdir(str(git_dir)):
-        return None
-    path = Path(str(git_dir))
-    if not (path / "HEAD").is_file() and (path / ".git").is_dir():
-        path = path / ".git"
-    env = os.environ.copy()
-    env.update({"GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+def _year_key_for_path(path_for_entry, catalog_roots=()):
     try:
-        proc = subprocess.run(
-            ["git", "-c", "safe.directory=*", "--git-dir", str(path),
-             "show", f"{commit}:manifest.json"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, env=env)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        return normalize_manifest(json.loads(proc.stdout.decode("utf-8")))
-    except (ValueError, UnicodeError):
-        return None
+        text = _norm_rel(path_for_entry)
+    except ValueError:
+        return ""
+    year = year_for_path(text, catalog_roots=catalog_roots)
+    if year == "common" or (year and year.isdigit()):
+        return year
+    return ""
 
 
-def resolve_media_entry(path_for_entry, manifest, state=None, git_dirs=(),
-                        catalog_roots=(), media_repo=""):
-    """Pick the media repo/commit paired with the locally synced meta commit.
-
-    The manifest may already describe a newer metadata release than the text
-    that is actually synced. For a year/common entry the local commit comes
-    from state.json; the matching media_commit is looked up in the current
-    manifest, then manifest history/state pair, then local Git history.
-    ``catalog_roots`` supplies metadata roots whose catalog.json.gz maps a
-    work path to its real year (directory names can carry a different year).
-    """
+def resolve_media_entry(path_for_entry, state=None, catalog_roots=(), media_repo=""):
+    """Return the paired media repo/commit recorded in state.json for a path."""
     media_repo = str(media_repo or "").strip()
     repo_key = media_repo.removeprefix("anifin-media-") if media_repo.startswith("anifin-media-") else ""
     if repo_key and (repo_key == "common" or repo_key.isdigit()):
         key = repo_key
-        manifest_entry = _entry_from_manifest(manifest, key)
     else:
-        year = year_for_path(path_for_entry, catalog_roots=catalog_roots)
-        if year == "common" or year.isdigit():
-            key = year
-            manifest_entry = _entry_from_manifest(manifest, key)
-        else:
-            key, manifest_entry = entry_for_path(path_for_entry, manifest,
-                                                 catalog_roots=catalog_roots)
-    synced = ((state or {}).get("years") or {}).get(key) if key else None
-    local_meta = str((synced or {}).get("meta_commit") or "").strip() if isinstance(synced, dict) else ""
-    if not local_meta:
-        return dict(manifest_entry) if manifest_entry else None
-
-    candidates = []
-    if manifest_entry and manifest_entry.get("meta_commit") == local_meta:
-        candidates.append(manifest_entry)
-    if isinstance(state, dict):
-        for item in reversed(state.get("manifest_history") or []):
-            entry = _entry_from_manifest(item.get("manifest"), key)
-            if entry and entry.get("meta_commit") == local_meta:
-                candidates.append(entry)
-                break
-    if isinstance(synced, dict) and synced.get("media_commit"):
-        candidates.append({"meta_repo": synced.get("meta_repo") or "",
-                           "meta_commit": local_meta,
-                           "media_repo": synced.get("media_repo") or "",
-                           "media_commit": synced.get("media_commit")})
-    root_commit = (synced or {}).get("root_commit") if isinstance(synced, dict) else ""
-    if git_dirs and root_commit:
-        for git_dir in git_dirs:
-            man = _git_show_manifest(git_dir, root_commit)
-            entry = _entry_from_manifest(man, key) if man else None
-            if entry and entry.get("meta_commit") == local_meta:
-                candidates.append(entry)
-                break
-    for entry in candidates:
-        if not entry or not entry.get("media_commit"):
-            continue
-        out = dict(entry)
-        if not out.get("media_repo"):
-            out["media_repo"] = (str((manifest_entry or {}).get("media_repo") or "") or
-                                 str((synced or {}).get("media_repo") or ""))
-        out["media_commit"] = str(out.get("media_commit") or "").strip()
-        out["media_repo"] = str(out.get("media_repo") or "").strip()
-        if out["media_repo"] and out["media_commit"]:
-            return out
-    return None
-
-
-def stat_suffix(manifest=None):
-    data = manifest if isinstance(manifest, dict) else load_manifest()
-    suffix = (data or {}).get("stat_suffix")
-    return suffix if isinstance(suffix, str) and suffix.startswith(".") and len(suffix) > 1 else DEFAULT_STAT_SUFFIX
+        key = _year_key_for_path(path_for_entry, catalog_roots=catalog_roots)
+    if not key:
+        return None
+    synced = ((state or {}).get("years") or {}).get(key) if isinstance(state, dict) else None
+    if not isinstance(synced, dict):
+        return None
+    meta_commit = str(synced.get("meta_commit") or "").strip()
+    media_commit = str(synced.get("media_commit") or "").strip()
+    if not media_commit:
+        return None
+    out = {
+        "meta_repo": str(synced.get("meta_repo") or "").strip(),
+        "meta_commit": meta_commit,
+        "media_repo": str(synced.get("media_repo") or "").strip(),
+        "media_commit": media_commit,
+    }
+    if not out["media_repo"]:
+        out["media_repo"] = ("anifin-media-common" if key == "common"
+                             else f"{DEFAULT_MEDIA_REPO_PREFIX}-{key}")
+    return out
 
 
 def _catalog_files_for_roots(catalog_roots):
@@ -429,7 +236,7 @@ def _catalog_year_for_path(text, prefixes):
 
 
 def year_for_path(rel, catalog_roots=()):
-    """Map a repository-relative metadata path to its manifest year or 'common'.
+    """Map a repository-relative metadata path to its year key or 'common'.
 
     Catalog work.path -> work.year wins over directory-name years, because a
     few works live in a season directory named after an earlier year.
@@ -457,20 +264,6 @@ def year_for_path(rel, catalog_roots=()):
         return m.group(1)
     m = re.search(r"(?:^|/)(\d{4})年-", text)
     return m.group(1) if m else ""
-
-
-def entry_for_path(rel, manifest=None, catalog_roots=()):
-    """Return (year_key, entry) for a media path, or (None, None)."""
-    data = manifest if isinstance(manifest, dict) else load_manifest()
-    if not data:
-        return None, None
-    year = year_for_path(rel, catalog_roots=catalog_roots)
-    if year == "common":
-        entry = data.get("common")
-        return ("common", entry) if isinstance(entry, dict) else (None, None)
-    if year and year in data.get("years", {}):
-        return year, data["years"][year]
-    return None, None
 
 
 def owner_from_repo(repo, default=""):
@@ -535,7 +328,7 @@ def github_html_url(repo):
 
 
 def configured_owner(cfg=None, config_path=None, default=None):
-    """Owner used for GitHub URLs/API: env wins, then config, manifest, fallback."""
+    """Owner used for GitHub URLs/API: env wins, then config, fallback."""
     env_owner = _env_github_owner()
     if env_owner:
         return env_owner
@@ -550,13 +343,6 @@ def configured_owner(cfg=None, config_path=None, default=None):
     owner = owner_from_repo(repo)
     if owner:
         return owner
-    try:
-        manifest_owner = (load_manifest() or {}).get("owner") or ""
-    except Exception:  # noqa: BLE001
-        manifest_owner = ""
-    manifest_owner = str(manifest_owner).strip()
-    if manifest_owner:
-        return manifest_owner
     return DEFAULT_OWNER if default is None else default
 
 
@@ -601,30 +387,9 @@ def configured_network(cfg=None, config_path=None):
     return mirror, str(raw.get("mirror_url") or "").strip()
 
 
-def _media_rel(rel, manifest):
-    path = _norm_rel(rel)
-    if not path:
-        raise ValueError("empty media path")
-    root = (manifest or {}).get("media_path_root") or ""
-    if root:
-        path = f"{root}/{path}"
-    return path
-
-
-def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None,
-             state=None, state_path=None, official_root=None, git_dirs=(),
-             catalog_roots=()):
+def raw_urls(rel, owner=None, mirror="github", mirror_url="", stat_path=None,
+             state=None, state_path=None, official_root=None, catalog_roots=()):
     """Return ordered raw URL candidates for a media file path."""
-    data = manifest if isinstance(manifest, dict) else load_manifest()
-    if state is None and (state_path or official_root):
-        state = load_state(state_path, official_root)
-    if not data:
-        if isinstance(state, dict) and (state.get("years") or {}):
-            data = {"schema": 1, "owner": "", "stat_suffix": DEFAULT_STAT_SUFFIX,
-                    "meta_layout": "meta/<year>", "media_path_root": "",
-                    "years": {}, "common": None}
-        else:
-            return []
     path_for_entry = stat_path or rel
     path_repo = ""
     try:
@@ -633,23 +398,20 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
     except ValueError:
         return []
     try:
-        media_rel = _media_rel(path_for_entry, data)
+        media_rel = _norm_rel(path_for_entry)
     except ValueError:
         return []
-    if state is not None:
-        entry = resolve_media_entry(path_for_entry, data, state, git_dirs=git_dirs,
-                                    catalog_roots=catalog_roots, media_repo=path_repo)
-    else:
-        _year, entry = (_entry_from_manifest(data, path_repo.removeprefix("anifin-media-") or "common"), None) if path_repo else entry_for_path(path_for_entry, data, catalog_roots=catalog_roots)
-        if path_repo:
-            entry = _year
+    if state is None and (state_path or official_root):
+        state = load_state(state_path, official_root)
+    entry = resolve_media_entry(path_for_entry, state, catalog_roots=catalog_roots,
+                                media_repo=path_repo)
     if not entry:
         return []
     repo = path_repo or str(entry.get("media_repo") or "").strip()
     commit = str(entry.get("media_commit") or "").strip()
     if not repo or not commit:
         return []
-    owner = str(owner or data.get("owner") or configured_owner() or DEFAULT_OWNER).strip()
+    owner = str(owner or configured_owner() or DEFAULT_OWNER).strip()
     if not owner or "/" in owner:
         return []
     base = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit}/{quote(media_rel, safe='/')}"
@@ -687,10 +449,9 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
     return out
 
 
-def raw_url(rel, manifest=None, owner=None, mirror="github", mirror_url="", stat_path=None,
+def raw_url(rel, owner=None, mirror="github", mirror_url="", stat_path=None,
             state=None, state_path=None, official_root=None, catalog_roots=()):
-    urls = raw_urls(rel, manifest=manifest, owner=owner, mirror=mirror,
-                    mirror_url=mirror_url, stat_path=stat_path, state=state,
-                    state_path=state_path, official_root=official_root,
-                    catalog_roots=catalog_roots)
+    urls = raw_urls(rel, owner=owner, mirror=mirror, mirror_url=mirror_url,
+                    stat_path=stat_path, state=state, state_path=state_path,
+                    official_root=official_root, catalog_roots=catalog_roots)
     return urls[0] if urls else ""

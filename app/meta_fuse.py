@@ -5,7 +5,7 @@ no image binaries. This filesystem hides sidecars and exposes each sidecar as
 the virtual image file described by it:
 
 - ``getattr``/``readdir`` use the sidecar's size/mtime/mode without downloading
-- ``open``/``read`` resolve the manifest media raw URL, download and cache
+- ``open``/``read`` resolve the synced state media raw URL, download and cache
 
 The FUSE mount can merge read-only lower roots with a persistent writable
 upper. The same backing upper is shared by the metadata view and user-library
@@ -335,7 +335,7 @@ class FuseNotifier:
 class ImageFilesystem:
     """Minimal FUSE operations backed by a metadata directory."""
 
-    def __init__(self, root, manifest_path=None, owner=None, cache_dir=None,
+    def __init__(self, root, owner=None, cache_dir=None,
                  mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT,
                  fetch=None, log=None, config_path=None, state_path=None,
                  lower_roots=None, upper=None, visible_manifest=None,
@@ -350,7 +350,6 @@ class ImageFilesystem:
         self._visible_paths = None
         if self.upper:
             os.makedirs(self.upper, exist_ok=True)
-        self.manifest_path = str(manifest_path or "")
         self.state_path = str(state_path or "")
         self.config_path = config_path or os.environ.get("CHASEANIME_CFG", "/data/config.json")
         self.owner = str(owner or "").strip()
@@ -376,6 +375,10 @@ class ImageFilesystem:
         self._fh_lock = threading.Lock()
         self._validated = set()
         self._validated_lock = threading.Lock()
+        self._verify_lock = threading.Lock()
+        self._verify_pending = set()
+        self._verify_queue = queue.Queue()
+        self._verify_worker = None
         self.notifier = (notifier if notifier is not None else
                          FuseNotifier(log=self._log, mountpoint=self.mountpoint))
 
@@ -917,14 +920,9 @@ class ImageFilesystem:
 
     # -- download cache ----------------------------------------------------
     def _catalog_roots(self):
-        roots = [self.root]
-        if self.manifest_path:
-            root = os.path.dirname(os.path.abspath(self.manifest_path))
-            if root and root not in roots:
-                roots.append(root)
-        return tuple(roots)
+        return tuple(self.lower_roots)
 
-    def _cache_key(self, rel, doc, manifest, state=None, catalog_roots=None):
+    def _cache_key(self, rel):
         try:
             normalized = MS.normalize_rel(rel)
         except ValueError as exc:
@@ -946,29 +944,120 @@ class ImageFilesystem:
                 h.update(chunk)
         return h.hexdigest()
 
-    def _cache_ok(self, path, doc):
-        key = self._validated_key(path, doc)
-        with self._validated_lock:
-            if key in self._validated:
-                return True
-        try:
-            st = os.stat(path)
-        except OSError:
-            return False
-        if st.st_size != int(doc.get("size") or 0):
-            return False
-        sha = str(doc.get("sha256") or "").strip().lower()
-        if sha:
-            try:
-                if self._sha256_file(path) != sha:
-                    return False
-            except OSError:
-                return False
+    def _mark_validated(self, key):
         with self._validated_lock:
             if len(self._validated) > 4000:
                 self._validated.clear()
             self._validated.add(key)
-        return True
+
+    def _cache_size_ok(self, path, doc):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return False
+        return st.st_size == int(doc.get("size") or 0)
+
+    def _ensure_verify_worker(self):
+        worker = self._verify_worker
+        if worker is not None and worker.is_alive():
+            return
+        with self._verify_lock:
+            if self._verify_worker is not None and self._verify_worker.is_alive():
+                return
+            self._verify_worker = threading.Thread(
+                target=self._verify_cache_worker_loop,
+                name="image-cache-verify", daemon=True)
+            self._verify_worker.start()
+
+    def _schedule_cache_verify(self, dest, rel, doc, urls):
+        key = self._validated_key(dest, doc)
+        with self._validated_lock:
+            if key in self._validated:
+                return
+        with self._verify_lock:
+            if dest in self._verify_pending:
+                return
+            self._verify_pending.add(dest)
+        self._ensure_verify_worker()
+        self._verify_queue.put((dest, rel, doc, list(urls or ())))
+
+    def _verify_cache_worker_loop(self):
+        while True:
+            item = self._verify_queue.get()
+            try:
+                if item is None:
+                    return
+                dest, rel, doc, urls = item
+                try:
+                    self._verify_cache_file(dest, rel, doc, urls)
+                except Exception as exc:  # noqa: BLE001
+                    self._log(f"图片缓存后台校验失败 {rel or dest}: {str(exc)[:120]}")
+            finally:
+                if item is not None:
+                    with self._verify_lock:
+                        self._verify_pending.discard(item[0])
+                self._verify_queue.task_done()
+
+    def _verify_cache_file(self, dest, rel, doc, urls):
+        key = self._validated_key(dest, doc)
+        with self._validated_lock:
+            if key in self._validated:
+                return
+        expected_size = int(doc.get("size") or 0)
+        expected_sha = str(doc.get("sha256") or "").strip().lower()
+        try:
+            st = os.stat(dest)
+        except OSError:
+            st = None
+        mismatch = st is None or st.st_size != expected_size
+        if not mismatch and not expected_sha:
+            self._mark_validated(key)
+            return
+        if not mismatch:
+            try:
+                if self._sha256_file(dest) == expected_sha:
+                    self._mark_validated(key)
+                    return
+            except OSError:
+                pass
+            mismatch = True
+        if not mismatch:
+            return
+        if not urls:
+            self._log(f"图片缓存校验不匹配且缺少下载地址: {rel or dest}")
+            return
+        with self._lock_for(dest):
+            try:
+                st = os.stat(dest)
+            except OSError:
+                st = None
+            if st is not None and st.st_size == expected_size:
+                if not expected_sha:
+                    self._mark_validated(key)
+                    return
+                try:
+                    if self._sha256_file(dest) == expected_sha:
+                        self._mark_validated(key)
+                        return
+                except OSError:
+                    pass
+            self._download_cached(dest, doc, urls, rel=rel)
+
+    def _verify_flush(self, timeout=2.0):
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while time.monotonic() < deadline:
+            if self._verify_queue.unfinished_tasks == 0:
+                return True
+            time.sleep(0.005)
+        return self._verify_queue.unfinished_tasks == 0
+
+    def _close_verify_worker(self):
+        with self._verify_lock:
+            worker = self._verify_worker
+            self._verify_worker = None
+        if worker is not None and worker.is_alive():
+            self._verify_queue.put(None)
+            worker.join(timeout=1.0)
 
     def _download(self, url, dest):
         if self._fetch is not None:
@@ -1002,8 +1091,7 @@ class ImageFilesystem:
                 if expected_sha and self._sha256_file(tmp) != expected_sha:
                     raise ValueError("sha256 mismatch")
                 os.replace(tmp, dest)
-                with self._validated_lock:
-                    self._validated.add(self._validated_key(dest, doc))
+                self._mark_validated(self._validated_key(dest, doc))
                 self._notify_inode(rel or doc.get("path") or "")
                 return
             except Exception as exc:  # noqa: BLE001
@@ -1016,42 +1104,33 @@ class ImageFilesystem:
         raise FuseOSError(errno.EIO)
 
     def ensure_cached(self, rel, doc):
-        manifest = MM.load_manifest(self.manifest_path or self.root)
-        if not manifest:
-            self._log("缺少 manifest.json，无法解析图片 raw URL")
-            raise FuseOSError(errno.EIO)
         state = self._load_state()
         stat_path = doc.get("path")
-        dirs = []
-        if self.state_path:
-            root = os.path.dirname(os.path.abspath(self.state_path))
-            dirs = [os.path.join(root, "repo.git"), os.path.join(root, "base.git")]
         catalog_roots = self._catalog_roots()
-        owner = self.owner
-        if not owner and not manifest.get("owner"):
-            owner = MM.configured_owner(config_path=self.config_path)
-        urls = MM.raw_urls(rel, manifest=manifest, owner=owner,
-                           mirror=self.mirror, mirror_url=self.mirror_url,
-                           stat_path=stat_path, state=state, git_dirs=dirs,
-                           catalog_roots=catalog_roots)
-        if not urls:
-            self._log(f"manifest/state 中无匹配媒体仓库映射: {rel}")
-            raise FuseOSError(errno.EIO)
-        dest = self._cache_key(rel, doc, manifest, state, catalog_roots=catalog_roots)
+        owner = self.owner or MM.configured_owner(config_path=self.config_path)
+        urls = MM.raw_urls(rel, owner=owner, mirror=self.mirror,
+                           mirror_url=self.mirror_url, stat_path=stat_path,
+                           state=state, catalog_roots=catalog_roots)
+        dest = self._cache_key(rel)
         self._maybe_clean_image_cache()
-        if self._cache_ok(dest, doc):
+        if self._cache_size_ok(dest, doc):
             try:
                 os.utime(dest, None)
             except OSError:
                 pass
+            self._schedule_cache_verify(dest, rel, doc, urls)
             return dest
+        if not urls:
+            self._log(f"state 中无匹配媒体仓库映射: {rel}")
+            raise FuseOSError(errno.EIO)
         lock = self._lock_for(dest)
         with lock:
-            if self._cache_ok(dest, doc):
+            if self._cache_size_ok(dest, doc):
                 try:
                     os.utime(dest, None)
                 except OSError:
                     pass
+                self._schedule_cache_verify(dest, rel, doc, urls)
                 return dest
             self._download_cached(dest, doc, urls, rel=rel)
         return dest
@@ -1108,6 +1187,7 @@ class ImageFilesystem:
 
     def close_all(self):
         self._close_notifier()
+        self._close_verify_worker()
         with self._fh_lock:
             fds = list(self._fhs.values())
             self._fhs.clear()
@@ -1118,14 +1198,14 @@ class ImageFilesystem:
                 pass
 
 
-def serve(mountpoint, root, manifest_path=None, owner=None, cache_dir=None,
+def serve(mountpoint, root, owner=None, cache_dir=None,
           mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT, log=None,
           state_path=None, lower_roots=None, upper=None, visible_manifest=None):
     try:
         from fuse import FUSE, Operations
     except Exception as exc:  # pragma: no cover - runtime dependency
         raise RuntimeError("fusepy 不可用，无法挂载元数据图片 FUSE 层") from exc
-    fs = ImageFilesystem(root, manifest_path=manifest_path, owner=owner,
+    fs = ImageFilesystem(root, owner=owner,
                          cache_dir=cache_dir, mirror=mirror, mirror_url=mirror_url,
                          timeout=timeout, log=log, state_path=state_path,
                          lower_roots=lower_roots, upper=upper,
@@ -1216,7 +1296,6 @@ def main(argv=None):
     ap.add_argument("--upper", default="")
     ap.add_argument("--visible-manifest", default="")
     ap.add_argument("--mount", required=True)
-    ap.add_argument("--manifest", default="")
     ap.add_argument("--state", default="")
     ap.add_argument("--owner", default="")
     ap.add_argument("--cache", default="")
@@ -1232,7 +1311,7 @@ def main(argv=None):
         if cfg_mirror != "github" or cfg_url:
             mirror, mirror_url = cfg_mirror, cfg_url
     log = lambda msg: print(f"[meta_fuse] {msg}", file=sys.stderr, flush=True)
-    serve(args.mount, args.src, manifest_path=args.manifest or None, owner=owner,
+    serve(args.mount, args.src, owner=owner,
           cache_dir=args.cache or None, mirror=mirror, mirror_url=mirror_url,
           timeout=args.timeout, log=log, state_path=args.state or None,
           lower_roots=args.lower or None, upper=args.upper or None,

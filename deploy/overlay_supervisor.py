@@ -53,7 +53,7 @@ def _fuse_requested(base_root):
     if mode in ("1", "true", "yes", "on", "enabled"):
         return True
     try:
-        return (Path(str(base_root)) / "manifest.json").is_file()
+        return (Path(str(base_root)) / "catalog.json.gz").is_file()
     except (OSError, TypeError):
         return False
 
@@ -69,17 +69,6 @@ def _fuse_usable():
         return importlib.util.find_spec("fuse") is not None
     except Exception:
         return False
-
-
-def _manifest_for_sources(sources):
-    for _name, src in sources:
-        try:
-            p = Path(str(src)) / "manifest.json"
-            if p.is_file():
-                return str(p)
-        except (OSError, TypeError):
-            continue
-    return ""
 
 
 def _fuse_script_path():
@@ -104,14 +93,12 @@ def _state_for_official(official):
         return ""
 
 
-def _mount_fuse_layer(src, mp, manifest_path="", cache_dir="", state_path="",
+def _mount_fuse_layer(src, mp, cache_dir="", state_path="",
                       lower_roots=None, upper="", visible_manifest=""):
     script = _fuse_script_path()
     if not os.path.isfile(script):
         raise RuntimeError("meta_fuse.py 不存在: " + script)
     cmd = [sys.executable, script, "--src", str(src), "--mount", str(mp)]
-    if manifest_path:
-        cmd += ["--manifest", str(manifest_path)]
     if state_path:
         cmd += ["--state", str(state_path)]
     if cache_dir:
@@ -202,7 +189,6 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
     sources = _layer_sources(lower, None, official, priority)
     if fuse is None:
         fuse = _fuse_requested(lower) and _fuse_usable()
-    manifest_path = _manifest_for_sources(sources) if fuse else ""
     state_path = _state_for_official(official) if fuse else ""
     cache_dir = os.environ.get("ANIFIN_META_IMAGE_CACHE", "")
     if fuse:
@@ -216,8 +202,8 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
                 else: child.unlink()
         except FileNotFoundError:
             pass
-        _mount_fuse_layer(sources[-1][1], view, manifest_path, cache_dir,
-                          state_path, [src for _name, src in sources], upper)
+        _mount_fuse_layer(sources[-1][1], view, cache_dir, state_path,
+                          [src for _name, src in sources], upper)
         return [view]
     layer_root = Path(work).parent / "lower-layers" / f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     boundary = []
@@ -227,7 +213,7 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
             mp = layer_root / f"{i}-{name}"
             mp.mkdir(parents=True, exist_ok=True)
             if fuse:
-                _mount_fuse_layer(src, mp, manifest_path, cache_dir, state_path)
+                _mount_fuse_layer(src, mp, cache_dir, state_path)
             else:
                 mount(src, str(mp), flags=MS_BIND)
                 mount(None, str(mp), flags=MS_BIND | MS_REMOUNT | MS_RDONLY)
@@ -275,7 +261,7 @@ def sync_user_mounts(lower=None, official=None, upper=None):
     upper = str(upper or "/data/.anifin-overlay/upper")
     sources = _layer_sources(lower, None, official or os.environ.get(
         "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current"), "official")
-    _mount_fuse_layer(sources[-1][1], str(USER_LIB), _manifest_for_sources(sources),
+    _mount_fuse_layer(sources[-1][1], str(USER_LIB),
                       os.environ.get("ANIFIN_META_IMAGE_CACHE", ""),
                       _state_for_official(official or os.environ.get(
                           "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")),

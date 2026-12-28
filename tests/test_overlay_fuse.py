@@ -42,7 +42,7 @@ class OverlayFuseTest(unittest.TestCase):
             root = Path(td)
             with patch.dict(os.environ, {"ANIFIN_META_FUSE": "auto"}):
                 self.assertFalse(supervisor._fuse_requested(root))
-                (root / "manifest.json").write_text("{}", encoding="utf-8")
+                (root / "catalog.json.gz").write_bytes(b"x")
                 self.assertTrue(supervisor._fuse_requested(root))
             for off in ("0", "false", "off"):
                 with patch.dict(os.environ, {"ANIFIN_META_FUSE": off}):
@@ -58,20 +58,29 @@ class OverlayFuseTest(unittest.TestCase):
                          "/var/lib/meta-official/state.json")
         self.assertEqual(supervisor._state_for_official(""), "")
 
-    def test_manifest_for_sources_prefers_official_before_base(self):
+    def test_mount_fuse_layer_uses_state_without_manifest(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            official, base = root / "official", root / "base"
-            official.mkdir(); base.mkdir()
-            (base / "manifest.json").write_text("base", encoding="utf-8")
-            (official / "manifest.json").write_text("official", encoding="utf-8")
-            self.assertEqual(
-                supervisor._manifest_for_sources([("official", official), ("base", base)]),
-                str(official / "manifest.json"))
-            (official / "manifest.json").unlink()
-            self.assertEqual(
-                supervisor._manifest_for_sources([("official", official), ("base", base)]),
-                str(base / "manifest.json"))
+            src = root / "src"; state = root / "state.json"; src.mkdir()
+            recorded = {}
+
+            class FakeProc:
+                def poll(self):
+                    return None
+
+            def fake_popen(cmd, env=None):
+                recorded["cmd"] = cmd
+                return FakeProc()
+
+            with patch.object(supervisor.subprocess, "Popen", side_effect=fake_popen), \
+                 patch.object(supervisor.os.path, "ismount", return_value=True):
+                supervisor._mount_fuse_layer(str(src), str(root / "mnt"),
+                                             cache_dir=str(root / "cache"),
+                                             state_path=str(state))
+            cmd = recorded["cmd"]
+            self.assertIn("--state", cmd)
+            self.assertIn(str(state), cmd)
+            self.assertNotIn("--manifest", cmd)
 
     def test_mount_overlay_fuses_merged_view_without_kernel_overlay(self):
         with tempfile.TemporaryDirectory() as td:
@@ -88,8 +97,8 @@ class OverlayFuseTest(unittest.TestCase):
             self.assertEqual(mount_fuse.call_count, 1)
             self.assertEqual(mounts, [])
             self.assertEqual(mount_fuse.call_args.args[0], str(lower))
-            self.assertEqual(mount_fuse.call_args.args[5], [str(lower)])
-            self.assertEqual(mount_fuse.call_args.args[6], str(upper))
+            self.assertEqual(mount_fuse.call_args.args[4], [str(lower)])
+            self.assertEqual(mount_fuse.call_args.args[5], str(upper))
 
     def test_fuse_mount_failure_falls_back_to_raw_lowers(self):
         with tempfile.TemporaryDirectory() as td:
