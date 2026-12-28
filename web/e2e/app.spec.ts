@@ -198,6 +198,20 @@ test('local destination requires a working downloader', async ({page}) => {
   await page.getByRole('button',{name:'检查并保存视频目录'}).click()
 })
 
+test('storage shows three metadata layers', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/meta/storage/layers', route => route.fulfill({ json: { ok: true, layers: [
+    { id: 'upper', label: '用户可写元数据', path: '/data/.anifin-overlay/upper', description: '用户修改、追番和下载 STRM 持久化目录' },
+    { id: 'image_cache', label: '图片缓存', path: '/data/.anifin-image-cache', description: '临时数据写入层：按需下载的图片缓存，FUSE 命中才落盘，按设置的保留天数自动清理' },
+    { id: 'git', label: 'git 拉取元数据', path: '/data/meta-official', description: '只读 git 数据与镜像基座' },
+  ] } }))
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '存储', exact: true }).click()
+  await expect(page.getByText('三层从上层到底层排列：用户可写 → 图片缓存（临时写入） → git 只读，越底层越在下面')).toBeVisible()
+})
+
 test('mount names and filter defaults', async ({page}) => {
   await mockApi(page)
   await page.goto('/')

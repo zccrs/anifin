@@ -76,6 +76,39 @@ class MetaGitTests(unittest.TestCase):
         self.assertEqual([x["id"] for x in status["mirrors"]],
                          ["github", "ghproxy", "ghfast", "kkgithub", "ghproxynet", "custom"])
 
+    def test_status_reports_git_base_and_ensure_initializes_official_repo(self):
+        commit = "a" * 40
+        with tempfile.TemporaryDirectory() as td:
+            base_root = Path(td) / "meta_git"
+            (base_root / "base.git").mkdir(parents=True)
+            (base_root / "BASE_COMMIT").write_text(commit, encoding="utf-8")
+            official = Path(td) / "official"
+            with patch.object(meta_git, "BASE_ROOT", str(base_root)), \
+                 patch.object(meta_git, "OFFICIAL_ROOT", str(official)), \
+                 patch.object(meta_git, "_seed_state_from_local_manifest"):
+                status = meta_git.status({"meta_sync": {}})
+                self.assertTrue(status["has_git_base"])
+                self.assertEqual(meta_git.base_commit(), commit)
+                result = meta_git.ensure_image_base(base_root=str(base_root),
+                                                    official_root=str(official))
+                self.assertTrue(result["ok"], result)
+                self.assertTrue(result["reset"])
+                self.assertEqual(result["base_commit"], commit)
+                self.assertTrue((official / "repo.git").is_dir())
+                state = json.loads((official / "state.json").read_text(encoding="utf-8"))
+                self.assertEqual(state["base_commit"], commit)
+                status2 = meta_git.status({"meta_sync": {}})
+                self.assertEqual(status2["base_commit"], commit[:12])
+                self.assertEqual(status2["active_commit"], commit[:12])
+        with tempfile.TemporaryDirectory() as td:
+            base_root = Path(td) / "meta_git"
+            base_root.mkdir()
+            with patch.object(meta_git, "BASE_ROOT", str(base_root)), \
+                 patch.object(meta_git, "OFFICIAL_ROOT", str(Path(td) / "official")):
+                self.assertFalse(meta_git.status({"meta_sync": {}})["has_git_base"])
+                with self.assertRaises(meta_git.GitError):
+                    meta_git.base_commit()
+
     def test_settings_repo_env_owner_and_custom_meta_repo(self):
         clean = {key: "" for key in ("ANIFIN_GITHUB_OWNER", "ANIFIN_GITHUB_REPO",
                                      "ANIFIN_META_REPO", "ANIFIN_META_OWNER",

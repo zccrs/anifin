@@ -110,6 +110,32 @@ class ApiPathsTest(unittest.TestCase):
             r2 = self.call("/api/onboarding/probe-mirror", {})
         self.assertEqual(r2["recommended"], "github")
 
+    def test_meta_sync_status_route_reports_embedded_git_base(self):
+        with tempfile.TemporaryDirectory() as td:
+            base_root = Path(td) / "meta_git"
+            (base_root / "base.git").mkdir(parents=True)
+            (base_root / "BASE_COMMIT").write_text("b" * 40, encoding="utf-8")
+            with patch.object(A.meta_git, "BASE_ROOT", str(base_root)), \
+                 patch.object(A.meta_git, "OFFICIAL_ROOT", str(Path(td) / "official")):
+                r = self.call("/api/meta/sync")
+                self.assertTrue(r["ok"])
+                self.assertTrue(r["has_git_base"])
+                self.assertNotIn("repo", r.get("settings") or {})
+                self.assertNotIn("token", r.get("settings") or {})
+            with patch.object(A.meta_git, "BASE_ROOT", str(Path(td) / "missing")), \
+                 patch.object(A.meta_git, "OFFICIAL_ROOT", str(Path(td) / "official")):
+                self.assertFalse(self.call("/api/meta/sync")["has_git_base"])
+
+    def test_config_patch_ignores_meta_dir_and_removes_legacy_favorite_mode(self):
+        self.assertTrue(self.call("/api/config", {
+            "meta_dir": "/tmp/custom-meta",
+            "engine": {"favorite_download_mode": "all", "interval_minutes": 60},
+        })["ok"])
+        cfg = self.call("/api/state")["config"]
+        self.assertEqual(cfg["meta_dir"], A.C.DEFAULTS["meta_dir"])
+        self.assertEqual(cfg["engine"]["interval_minutes"], 60)
+        self.assertNotIn("favorite_download_mode", cfg["engine"])
+
     def test_configuration_and_validation(self):
         self.assertTrue(self.call("/api/config", {"stream_mode": "direct"})["ok"])
         self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")
