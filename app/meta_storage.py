@@ -1,13 +1,15 @@
 """Metadata-only storage accounting and layer browsing.
 
-Layers are listed top -> bottom (user-visible layer first, built-in image
-layer last), so the UI can render the deepest layer at the bottom.
+Layers are listed top -> bottom (user-visible upper layer, temporary image
+cache layer, then the read-only git layer), so the UI can render the deepest
+layer at the bottom.
 Only metadata layers are counted; network drives / video files are excluded.
 """
 import os
 import stat
 import time
 
+import meta_fuse as MF
 import meta_layout as ML
 import meta_stat as MS
 
@@ -27,11 +29,20 @@ def _official_root_path():
         return "/data/meta-official"
 
 
+def _image_cache_path():
+    default = getattr(MF, "DEFAULT_CACHE_DIR", "/data/.anifin-image-cache")
+    raw = os.environ.get("ANIFIN_META_IMAGE_CACHE") or default
+    return os.path.abspath(os.path.expanduser(raw))
+
+
 def layers(cfg=None):
     return [
         {"id": "upper", "label": "用户可写元数据", "path": ML.USER_LAYER_ROOT,
          "extra_paths": [],
          "description": "用户修改、追番和下载 STRM 持久化目录"},
+        {"id": "image_cache", "label": "图片缓存", "path": _image_cache_path(),
+         "extra_paths": [],
+         "description": "临时数据写入层：按需下载的图片缓存，FUSE 命中才落盘，按设置的保留天数自动清理"},
         {"id": "git", "label": "git 拉取元数据", "path": _official_root_path(),
          "extra_paths": [ML.BUILTIN_ROOT],
          "description": "只读 git 数据与镜像基座"},

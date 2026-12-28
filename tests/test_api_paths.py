@@ -83,6 +83,20 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(cfg["engine"]["interval_minutes"], 60)
         self.assertNotIn("favorite_download_mode", cfg["engine"])
 
+    def test_meta_storage_layers_api_includes_image_cache(self):
+        specs = [
+            {"id": "upper", "label": "用户可写元数据", "path": "/u", "description": "upper"},
+            {"id": "image_cache", "label": "图片缓存", "path": "/c",
+             "description": "临时数据写入层：按需下载的图片缓存，按设置的保留天数自动清理"},
+            {"id": "git", "label": "git 拉取元数据", "path": "/g", "description": "git"},
+        ]
+        with patch.object(A.meta_storage, "layers", return_value=specs):
+            r = self.call("/api/meta/storage/layers")
+        self.assertTrue(r["ok"])
+        self.assertEqual([x["id"] for x in r["layers"]], ["upper", "image_cache", "git"])
+        self.assertEqual(r["layers"][1]["label"], "图片缓存")
+        self.assertIn("临时数据写入层", r["layers"][1]["description"])
+
     def test_meta_sync_probe_route(self):
         fake = {"ok": True, "results": [
             {"id": "github", "label": "GitHub 官方", "ok": True, "ms": 12, "error": ""}

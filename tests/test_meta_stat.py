@@ -116,6 +116,74 @@ class MetaStatTest(unittest.TestCase):
             self.assertEqual(by_name["poster.webp"]["size"], 5)
             self.assertIn("tvshow.nfo", by_name)
 
+    def test_metadata_storage_layers_include_image_cache_middle(self):
+        with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": "/tmp/anifin-cache-test"}):
+            with patch.object(meta_storage, "_official_root_path", return_value="/tmp/anifin-git-test"):
+                specs = meta_storage.layers()
+        self.assertEqual([s["id"] for s in specs], ["upper", "image_cache", "git"])
+        self.assertEqual([s["path"] for s in specs], [
+            meta_storage.ML.USER_LAYER_ROOT, "/tmp/anifin-cache-test", "/tmp/anifin-git-test"])
+        cache_spec = specs[1]
+        self.assertEqual(cache_spec["label"], "图片缓存")
+        self.assertEqual(cache_spec["extra_paths"], [])
+        self.assertIn("临时数据写入层", cache_spec["description"])
+        self.assertIn("按需下载", cache_spec["description"])
+        self.assertIn("自动清理", cache_spec["description"])
+        with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": ""}):
+            with patch.object(meta_storage, "_official_root_path", return_value="/tmp/anifin-git-test"):
+                default_specs = meta_storage.layers()
+        self.assertEqual(default_specs[1]["path"], "/data/.anifin-image-cache")
+
+    def test_metadata_storage_analysis_counts_image_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            upper = root / "upper"
+            cache = root / "cache"
+            official = root / "official"
+            builtin = root / "builtin"
+            for path in (upper, cache, official, builtin):
+                path.mkdir()
+            (upper / "tvshow.nfo").write_bytes(b"12345")
+            (cache / "poster.webp").write_bytes(b"x" * 37)
+            (official / "work.nfo").write_bytes(b"y" * 11)
+            with patch.object(meta_storage.ML, "USER_LAYER_ROOT", str(upper)), \
+                 patch.object(meta_storage.ML, "BUILTIN_ROOT", str(builtin)), \
+                 patch.object(meta_storage, "_official_root_path", return_value=str(official)), \
+                 patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(meta_storage._cache, {"at": 0.0, "data": None}):
+                data = meta_storage.analysis(force=True)
+        self.assertEqual([x["id"] for x in data["layers"]], ["upper", "image_cache", "git"])
+        by_id = {x["id"]: x for x in data["layers"]}
+        self.assertTrue(by_id["image_cache"]["exists"])
+        self.assertEqual(by_id["image_cache"]["bytes"], 37)
+        self.assertEqual(by_id["image_cache"]["files"], 1)
+        self.assertEqual(by_id["upper"]["bytes"], 5)
+        self.assertEqual(by_id["git"]["bytes"], 11)
+        self.assertEqual(data["total_bytes"], 53)
+
+    def test_metadata_storage_missing_image_cache_is_empty_without_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            upper = root / "upper"
+            official = root / "official"
+            builtin = root / "builtin"
+            cache = root / "missing-cache"
+            for path in (upper, official, builtin):
+                path.mkdir()
+            with patch.object(meta_storage.ML, "USER_LAYER_ROOT", str(upper)), \
+                 patch.object(meta_storage.ML, "BUILTIN_ROOT", str(builtin)), \
+                 patch.object(meta_storage, "_official_root_path", return_value=str(official)), \
+                 patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(meta_storage._cache, {"at": 0.0, "data": None}):
+                data = meta_storage.analysis(force=True)
+                children = meta_storage.list_children("image_cache")
+        image = next(x for x in data["layers"] if x["id"] == "image_cache")
+        self.assertFalse(image["exists"])
+        self.assertEqual(image["bytes"], 0)
+        self.assertEqual(image["files"], 0)
+        self.assertEqual(children, [])
+        self.assertEqual(data["total_bytes"], 0)
+
     def test_library_scan_ignores_sidecars(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -294,7 +294,7 @@ function MetaStoragePanel({ onOpen }: Any) {
       <div className="flex items-center justify-between gap-2">
         <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="min-w-0 flex-1 text-left">
           <div className="text-[15px] font-semibold tracking-[-0.01em]">元数据 <span className="ml-1 text-xs font-normal text-[color:var(--text-3)]">{open ? '▾' : '▸'}</span></div>
-          <div className="mt-0.5 text-xs text-[color:var(--text-3)]">从上层到底层排列，越底层越在下面</div>
+          <div className="mt-0.5 text-xs text-[color:var(--text-3)]">三层从上层到底层排列：用户可写 → 图片缓存（临时写入） → git 只读，越底层越在下面</div>
         </button>
         <Btn size="sm" material="tinted" className="!h-8 !px-2.5 !text-xs" onClick={onOpen}>存储分析 ›</Btn>
       </div>
@@ -3427,7 +3427,7 @@ function Settings(p: Any) {
             <Toggle label="过滤 R18" labelSide="left" checked={!!f.f_r18} onChange={(v: boolean) => set('f_r18', v)} />
           </div>
         </div>
-        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在两层 OverlayFS 视图中：只读下层由官方 git 同步与镜像基座组成，上层是用户可写层（用户/小龙猫手动修改所在层）；用户库与元数据分离。本地视频目录在「存储与下载」中选择。</div>
+        <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在三层视图中：上层是用户可写层（用户/小龙猫手动修改所在层）；中层是临时数据写入层——按需下载的图片缓存（FUSE 命中才落盘，按设置的保留天数自动清理）；底层是只读的官方 git 同步与镜像基座。用户库与元数据分离。本地视频目录在「存储与下载」中选择。</div>
       </Panel>
 
       <Panel id="set-danmu" className="p-4">
@@ -3720,7 +3720,7 @@ function Settings(p: Any) {
         <div className="mb-3 text-[17px] font-semibold tracking-[-0.01em]">元数据更新与评分源</div>
         <div className="mb-4 rounded-xl border border-current/10 p-3">
           <div className="mb-2 text-sm font-semibold">元数据同步</div>
-          <div className="text-xs leading-5 opacity-75">元数据只读下层固定来自官方 git 同步与镜像基座；用户修改保存在可写层。</div>
+          <div className="text-xs leading-5 opacity-75">元数据只读 git 层固定来自官方 git 同步与镜像基座；用户修改保存在用户可写层；图片缓存为临时数据写入层，按保留天数自动清理。</div>
           <div className="mt-3">
             <Toggle label="启用官方 git 定时同步" labelSide="left" checked={!!f.meta_enabled} onChange={(v: boolean) => set('meta_enabled', v)} />
           </div>
@@ -3763,7 +3763,7 @@ function Settings(p: Any) {
                   </Field>
                 )}
             </div>
-            <p className="mt-2 text-xs leading-5 opacity-75">git 同步固定使用官方仓库 {about?.project?.meta_repo || '元数据仓库'} 及其年度元数据、媒体仓库；只拉取新版本变更写入只读下层，不会覆盖用户层修改。</p>
+            <p className="mt-2 text-xs leading-5 opacity-75">git 同步固定使用官方仓库 {about?.project?.meta_repo || '元数据仓库'} 及其年度元数据、媒体仓库；只拉取新版本变更写入只读 git 层，不会覆盖用户可写层修改。</p>
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-[color:var(--text-3)]">
             <span>当前版本：{metaSt?.version || metaSt?.active_commit || '内置基座'}</span>
