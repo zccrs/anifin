@@ -34,6 +34,10 @@ REFRESH_PATH = re.compile(
 INFO_PATH = re.compile(
     r"/(?:api|plugin)/danmu/([0-9a-fA-F-]{32,36})/?", re.I)
 GUID_RE = re.compile(r"^[0-9a-fA-F-]{32,36}$")
+# Jellyfin.Plugin.Danmu's ScraperManager is not safe under concurrent /api/danmu
+# requests (parallel searches corrupt its enabled-scraper list and return 500).
+# Serialize all background refresh work through this process-wide lock.
+_REFRESH_LOCK = threading.Lock()
 
 
 def info_item_id(path, method="GET"):
@@ -475,35 +479,36 @@ def intercept(handler, host, port):
             return False
 
     def work():
-        result = {"ok": False, "error": "unhandled"}
-        try:
-            if item_type == "Season":
-                result = refresh_season(
-                    item_id, base, token, user_id=user_id, item=item, req=jelly._req)
-            else:
-                result = refresh_episode(
-                    item_id, base, token, user_id=user_id, item=item,
-                    season=season, req=jelly._req)
-        except Exception as exc:  # noqa: BLE001
-            result = {"ok": False, "error": str(exc)[:160]}
-        if result.get("ok"):
-            extra = (f" ({result.get('episodes')} episodes)" if item_type == "Season"
-                     else f" (episode {result.get('episode')})")
+        with _REFRESH_LOCK:
+            result = {"ok": False, "error": "unhandled"}
+            try:
+                if item_type == "Season":
+                    result = refresh_season(
+                        item_id, base, token, user_id=user_id, item=item, req=jelly._req)
+                else:
+                    result = refresh_episode(
+                        item_id, base, token, user_id=user_id, item=item,
+                        season=season, req=jelly._req)
+            except Exception as exc:  # noqa: BLE001
+                result = {"ok": False, "error": str(exc)[:160]}
+            if result.get("ok"):
+                extra = (f" ({result.get('episodes')} episodes)" if item_type == "Season"
+                         else f" (episode {result.get('episode')})")
+                print(
+                    f"[jfproxy] danmu {item_type.lower()} refresh queued: "
+                    f"{item.get('Name')} -> {result.get('provider')}{extra}",
+                    flush=True,
+                )
+                return
             print(
-                f"[jfproxy] danmu {item_type.lower()} refresh queued: "
-                f"{item.get('Name')} -> {result.get('provider')}{extra}",
+                f"[jfproxy] danmu {item_type.lower()} refresh fallback: {item.get('Name')}: "
+                f"{result.get('error')}",
                 flush=True,
             )
-            return
-        print(
-            f"[jfproxy] danmu {item_type.lower()} refresh fallback: {item.get('Name')}: "
-            f"{result.get('error')}",
-            flush=True,
-        )
-        try:
-            jelly._req(f"{base}/api/danmu/{item_id}/refresh", token)
-        except Exception as exc:  # noqa: BLE001
-            print(f"[jfproxy] danmu fallback refresh failed: {str(exc)[:120]}", flush=True)
+            try:
+                jelly._req(f"{base}/api/danmu/{item_id}/refresh", token)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[jfproxy] danmu fallback refresh failed: {str(exc)[:120]}", flush=True)
 
     threading.Thread(target=work, daemon=True).start()
     _send_json(handler, 200, {

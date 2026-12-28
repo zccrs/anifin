@@ -404,6 +404,67 @@ class DanmuRefreshTest(unittest.TestCase):
             empty,
         )
 
+    def test_intercept_serializes_concurrent_refresh_work(self):
+        import io
+        import threading
+        import time
+        from unittest.mock import patch
+
+        class Handler:
+            def __init__(self):
+                self.path = f"/jellyfin/api/danmu/{SEASON_ID}/refresh"
+                self.command = "GET"
+                self.status = None
+                self.wfile = io.BytesIO()
+
+            def send_response(self, status):
+                self.status = status
+
+            def send_header(self, key, value):
+                pass
+
+            def end_headers(self):
+                pass
+
+        calls = []
+        lock = threading.Lock()
+        active = [0]
+        max_active = [0]
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        done = threading.Event()
+
+        def fake_season(item_id, base, token, user_id="", item=None, req=None):
+            with lock:
+                calls.append(item_id)
+                active[0] += 1
+                max_active[0] = max(max_active[0], active[0])
+            if len(calls) == 1:
+                first_entered.set()
+                release_first.wait(2)
+            with lock:
+                active[0] -= 1
+                if len(calls) >= 2:
+                    done.set()
+            return {"ok": True, "provider": "danmuapi:49302", "episodes": 13}
+
+        season = _season_item()
+        with patch.object(danmu_refresh.config, "load",
+                          return_value={"jellyfin": {"url": "http://jf", "api_key": "token"}}), \
+             patch.object(danmu_refresh, "_fetch_item", return_value=season), \
+             patch.object(danmu_refresh, "refresh_season", side_effect=fake_season), \
+             patch("builtins.print"):
+            self.assertTrue(danmu_refresh.intercept(Handler(), "jf", 8096))
+            self.assertTrue(first_entered.wait(1))
+            self.assertTrue(danmu_refresh.intercept(Handler(), "jf", 8096))
+            time.sleep(0.15)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(max_active[0], 1)
+            release_first.set()
+            self.assertTrue(done.wait(2))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(max_active[0], 1)
+
     def test_intercept_routes_info_request_to_proxy_rewrite(self):
         import io
         from unittest.mock import patch
