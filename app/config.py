@@ -60,7 +60,9 @@ DEFAULTS = {
     "follow": [],                       # [{id, name, channels:[...]}]
     "tasks": [],                        # 离线下载中/待收尾任务
     "history": [],                      # 下载历史（完成/失败）
-    "engine": {"enabled": True, "follow_history_threshold": 30},
+    "engine": {"enabled": True, "interval_minutes": 120, "schedule_mode": "interval",
+               "follow_history_threshold": 30,
+               "daily_time": "09:00", "timezone": "Asia/Shanghai", "last_daily": ""},
     "timing": dict(timing.DEFAULTS),
     "notify": {"enabled": True, "webhook": "", "bark": "", "telegram_token": "", "telegram_chat": "", "channels": []},
     "auto_meta": {"enabled": False, "interval_minutes": 180, "recent_days": 60,
@@ -166,10 +168,7 @@ def internal_base():
     return str(os.environ.get("ANIFIN_INTERNAL_BASE") or "http://127.0.0.1:8787").rstrip("/")
 
 
-_LEGACY_ENGINE_KEYS = (
-    "favorite_download_mode", "interval_minutes", "schedule_mode",
-    "daily_time", "timezone", "last_daily",
-)
+_LEGACY_ENGINE_KEYS = ("favorite_download_mode",)
 
 
 def _sanitize(cfg):
@@ -207,7 +206,7 @@ def load():
         for key in ("bangumi", "tmdb", "omdb"):
             cfg.pop(key, None)
         cfg.setdefault("meta_sync", {}).update(mode="git", priority="official")
-        # 旧的全局收藏/追番下载范围与调度时间设置已移除；兼容读取旧配置并忽略。
+        # 旧的全局收藏/追番下载范围选项已移除；兼容读取旧配置并忽略。
         cfg = _sanitize(cfg)
         cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
         # 元数据不再分 user_meta / meta：统一落到 OverlayFS 合并视图。

@@ -1,3 +1,4 @@
+import datetime
 import os
 import sys
 import tempfile
@@ -25,21 +26,29 @@ class TimingTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     timing.validate({removed:10})
 
-    def test_engine_validation_and_internal_constants(self):
-        timing.validate_engine({"enabled": True, "follow_history_threshold": 30})
-        with self.assertRaises(ValueError): timing.validate_engine({"enabled": "yes"})
-        for bad in (0, 10000, True, "30"):
-            with self.assertRaises(ValueError):
-                timing.validate_engine({"follow_history_threshold": bad})
-        # 旧配置里的调度字段在 validate_engine 中不炸，但由 config 层清理。
-        timing.validate_engine({"schedule_mode": "daily", "daily_time": "09:00",
-                                "timezone": "Asia/Shanghai", "interval_minutes": 60})
+    def test_daily_timezone_and_engine_validation(self):
+        eng={"enabled": True, "interval_minutes": 60,
+             "schedule_mode":"daily","daily_time":"09:00","timezone":"Asia/Shanghai"}
+        timing.validate_engine(eng)
+        before=datetime.datetime(2026,12,20,0,59,tzinfo=datetime.timezone.utc)
+        after=datetime.datetime(2026,12,20,1,0,tzinfo=datetime.timezone.utc)
+        self.assertEqual(timing.daily_due(eng,before),"")
+        self.assertEqual(timing.daily_due(eng,after),"2026-12-20")
+        self.assertEqual(timing.daily_due(dict(eng,last_daily="2026-12-20"),after),"")
+        for invalid in ({"daily_time":"25:00"},{"timezone":"Invalid/Zone"},
+                        {"interval_minutes":0},{"schedule_mode":"bad"},
+                        {"enabled":"yes"},{"follow_history_threshold":0}):
+            with self.assertRaises(ValueError):timing.validate_engine(invalid)
+        # 已删除的调度内部时间项不再接受为设置，但保留内部常量兼容读取。
         self.assertNotIn("scheduler_poll_seconds", timing.LIMITS)
         self.assertNotIn("pending_retry_seconds", timing.LIMITS)
         self.assertNotIn("segment_delay_seconds", timing.LIMITS)
         self.assertNotIn("placeholder_wait_seconds", timing.LIMITS)
         self.assertEqual(timing.seconds("scheduler_poll_seconds"),
                          timing.META_MARKER_WATCH_SECONDS)
+        self.assertEqual(timing.PENDING_RETRY_SECONDS, 300)
+        self.assertEqual(timing.SEGMENT_SCAN_DELAY_SECONDS, 12)
+        self.assertEqual(timing.PLACEHOLDER_WAIT_SECONDS, 10)
         self.assertEqual(timing.DEFAULT_FOLLOW_INTERVAL_MINUTES, 120)
 
     def test_invalidation_during_scan_discards_old_result(self):

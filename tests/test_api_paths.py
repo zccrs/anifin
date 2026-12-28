@@ -89,9 +89,11 @@ class ApiPathsTest(unittest.TestCase):
         for removed in ("scheduler_poll_seconds", "pending_retry_seconds",
                         "segment_delay_seconds", "placeholder_wait_seconds"):
             self.assertNotIn(removed, cfg["timing"])
-        for removed in ("favorite_download_mode", "interval_minutes",
-                        "schedule_mode", "daily_time", "timezone", "last_daily"):
-            self.assertNotIn(removed, cfg["engine"])
+        for key, expected in (("interval_minutes", 60), ("schedule_mode", "daily"),
+                              ("daily_time", "22:45"), ("timezone", "Asia/Shanghai"),
+                              ("last_daily", "2026-12-20")):
+            self.assertEqual(cfg["engine"][key], expected)
+        self.assertNotIn("favorite_download_mode", cfg["engine"])
 
     def test_meta_storage_layers_api_includes_image_cache(self):
         specs = [
@@ -168,7 +170,10 @@ class ApiPathsTest(unittest.TestCase):
         })["ok"])
         cfg = self.call("/api/state")["config"]
         self.assertEqual(cfg["meta_dir"], A.C.DEFAULTS["meta_dir"])
-        self.assertEqual(cfg["engine"], A.C.DEFAULTS["engine"])
+        self.assertEqual(cfg["engine"]["interval_minutes"], 60)
+        self.assertEqual(cfg["engine"]["schedule_mode"], "daily")
+        self.assertEqual(cfg["engine"]["daily_time"], "22:45")
+        self.assertNotIn("favorite_download_mode", cfg["engine"])
         for key in ("tmdb", "omdb", "bangumi"):
             self.assertNotIn(key, cfg)
 
@@ -183,19 +188,24 @@ class ApiPathsTest(unittest.TestCase):
 
     def test_timing_settings_validation(self):
         r=self.call("/api/config", {"timing":{"network_seconds":45},
-                     "engine":{"enabled": False, "follow_history_threshold": 20}})
+                     "engine":{"enabled": True, "interval_minutes": 30,
+                               "schedule_mode": "daily", "daily_time": "22:45",
+                               "timezone": "Asia/Shanghai",
+                               "follow_history_threshold": 20}})
         self.assertTrue(r["ok"])
         cfg = self.call("/api/state")["config"]
         self.assertEqual(cfg["timing"]["network_seconds"], 45)
-        self.assertEqual(cfg["engine"], {"enabled": False, "follow_history_threshold": 20})
+        self.assertEqual(cfg["engine"], {"enabled": True, "interval_minutes": 30,
+                                         "schedule_mode": "daily", "daily_time": "22:45",
+                                         "timezone": "Asia/Shanghai",
+                                         "follow_history_threshold": 20,
+                                         "last_daily": ""})
         self.assertFalse(self.call("/api/config", {"timing":{"network_seconds":0}})["ok"])
         self.assertFalse(self.call("/api/config", {"timing":{"scheduler_poll_seconds":10}})["ok"])
         self.assertFalse(self.call("/api/config", {"engine":{"follow_history_threshold": 0}})["ok"])
-        # 旧客户端仍发送调度字段时忽略而不是报错，也不写回配置。
-        self.assertTrue(self.call("/api/config", {"engine": {
-            "schedule_mode": "daily", "daily_time": "25:00", "interval_minutes": 60,
-        }})["ok"])
-        self.assertEqual(self.call("/api/state")["config"]["engine"], cfg["engine"])
+        for invalid in ({"daily_time": "25:00"}, {"timezone": "Invalid/Zone"},
+                        {"interval_minutes": 0}, {"schedule_mode": "bad"}):
+            self.assertFalse(self.call("/api/config", {"engine": invalid})["ok"])
 
     def test_mount_lifecycle(self):
         r = self.call("/api/mount/add", {"type": "115", "name": "测试", "cookies": "test"})

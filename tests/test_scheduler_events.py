@@ -191,11 +191,9 @@ class EventCheckerTest(unittest.TestCase):
             self.assertTrue(event_checker.wait_idle(2))
         self.assertEqual(peak, 1)
 
-    def test_sync_schedules_registers_interval_and_fallbacks(self):
+    def test_sync_schedules_registers_interval_daily_and_fallbacks(self):
         cfg = {
-            # 旧配置里的全局调度字段应被忽略；只有任务创建方/作品自己的间隔生效。
-            "engine": {"enabled": True, "schedule_mode": "daily",
-                       "daily_time": "09:00", "timezone": "Asia/Shanghai",
+            "engine": {"enabled": True, "schedule_mode": "interval",
                        "interval_minutes": 30},
             "follow": [{"id": "w1", "name": "A", "interval_minutes": 10},
                        {"id": "w2", "name": "B"}],
@@ -206,13 +204,11 @@ class EventCheckerTest(unittest.TestCase):
         names = {t["name"] for t in scheduler.tasks()}
         self.assertIn("follow:w1", names)
         self.assertIn("follow:w2", names)
-        self.assertNotIn("follow_daily", names)
         self.assertIn("meta_marker_watch", names)
         self.assertIn("download_fallback", names)
         self.assertIn("played_guard_cleanup", names)
         self.assertEqual(scheduler.get_task("follow:w1")["every"], 600.0)
-        self.assertEqual(scheduler.get_task("follow:w2")["every"],
-                         float(event_checker.timing.DEFAULT_FOLLOW_INTERVAL_MINUTES * 60))
+        self.assertEqual(scheduler.get_task("follow:w2")["every"], 1800.0)
         self.assertEqual(scheduler.get_task("meta_marker_watch")["every"],
                          float(event_checker.timing.META_MARKER_WATCH_SECONDS))
         self.assertEqual(scheduler.get_task("follow_pending_fallback")["every"],
@@ -226,16 +222,42 @@ class EventCheckerTest(unittest.TestCase):
         self.assertNotIn("follow:w2", names)
         self.assertIn("meta_marker_watch", names)
 
-    def test_legacy_daily_follow_schedule_is_gone(self):
+        # daily mode creates a daily follow task, immediate when today's catch-up is due
+        daily_cfg = {
+            "engine": {"enabled": True, "schedule_mode": "daily",
+                       "daily_time": "09:00", "timezone": "Asia/Shanghai"},
+            "follow": [{"id": "w1", "name": "A"}],
+            "meta_sync": {"enabled": False, "mode": "local"},
+        }
+        with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}), \
+             patch("timing.daily_due", return_value="2026-12-20"):
+            event_checker.sync_schedules(daily_cfg)
+        daily = scheduler.get_task("follow_daily")
+        self.assertEqual(daily["kind"], "daily")
+        self.assertEqual(daily["daily"], "09:00")
+        self.assertLessEqual(daily["next_run"], time.time() + 2)
+
+    def test_daily_follow_callback_runs_due_check_and_records_day(self):
         cfg = {"engine": {"enabled": True, "schedule_mode": "daily",
                           "daily_time": "09:00", "timezone": "Asia/Shanghai"},
                "follow": [{"id": "w1", "name": "A"}], "tasks": []}
-        with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}):
-            event_checker.sync_schedules(cfg)
-        self.assertIsNone(scheduler.get_task("follow_daily"))
-        self.assertIsNotNone(scheduler.get_task("follow:w1"))
-        self.assertFalse(hasattr(event_checker, "_daily_follow_check"))
-        self.assertFalse(hasattr(event_checker, "_record_daily"))
+        queued = []
+        with patch.object(event_checker.C, "load", return_value=cfg), \
+             patch.object(event_checker.timing, "daily_due", return_value="2026-12-20"), \
+             patch.object(event_checker, "request_check",
+                          side_effect=lambda *a, **kw: queued.append((a, kw))):
+            event_checker._daily_follow_check()
+        self.assertEqual(len(queued), 1)
+        self.assertEqual(queued[0][1]["daily_day"], "2026-12-20")
+        self.assertTrue(queued[0][1]["force"])
+        with patch.object(event_checker.C, "load", return_value=cfg), \
+             patch.object(event_checker.C, "patch") as save:
+            event_checker._record_daily(
+                {"daily_day": "2026-12-20",
+                 "daily_engine": {"schedule_mode": "daily", "daily_time": "09:00",
+                                  "timezone": "Asia/Shanghai"}},
+                {"ok": True})
+        save.assert_called_once_with({"engine": {"last_daily": "2026-12-20"}})
 
     def test_meta_git_sync_task_uses_configured_interval(self):
         cfg = {"engine": {"enabled": False}, "follow": [],

@@ -15,7 +15,6 @@ import uuid
 import config as C
 import engine
 import event_checker
-import timing
 import video_manager
 import jelly
 import library
@@ -847,7 +846,7 @@ def t_engine_status(a=None):
             "log": engine.STATE["log"][-20:],
             "tasks": cfg.get("tasks") or [],
             "enabled": (cfg.get("engine") or {}).get("enabled", True),
-            "interval_minutes": timing.DEFAULT_FOLLOW_INTERVAL_MINUTES}
+            "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120)}
 
 
 def t_notifications(a):

@@ -1590,7 +1590,7 @@ class H(BaseHTTPRequestHandler):
                                         "last_result": engine.STATE["last_result"],
                                         "log": engine.STATE["log"][-30:],
                                         "tasks": cfg.get("tasks") or [],
-                                        "interval_minutes": timing.DEFAULT_FOLLOW_INTERVAL_MINUTES,
+                                        "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120),
                                         "enabled": (cfg.get("engine") or {}).get("enabled", True)})
             if path == "/api/follow":
                 cfg = C.load()
@@ -2308,14 +2308,8 @@ class H(BaseHTTPRequestHandler):
                     if "timing" in patch:
                         timing.validate(patch["timing"])
                     if "engine" in patch:
-                        eng_patch = patch.get("engine")
-                        if not isinstance(eng_patch, dict):
-                            raise ValueError("计划任务设置格式无效")
-                        for _legacy in ("favorite_download_mode", "interval_minutes",
-                                        "schedule_mode", "daily_time", "timezone",
-                                        "last_daily"):
-                            eng_patch.pop(_legacy, None)
-                        timing.validate_engine(eng_patch)
+                        timing.validate_engine(patch["engine"])
+                        patch["engine"].pop("last_daily", None)
                 except ValueError as exc:
                     return self._send(200, {"ok": False, "error": str(exc)})
                 if "danmu" in patch:

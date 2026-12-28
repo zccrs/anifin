@@ -76,7 +76,7 @@ function showBanner(text: string) {
 
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '对外访问地址 public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
-  { id: 'set-timing', label: '超时与追番', keys: '超时 时间 追番 历史 阈值 集数' },
+  { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试 追番历史 阈值 集数' },
   { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
   { id: 'set-danmu', label: '弹幕', keys: '弹幕 danmu_api Jellyfin 实时弹幕 平台限制' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
@@ -3187,8 +3187,10 @@ function Settings(p: Any) {
   const toggleAdv = (v: boolean) => { setAdv(v); try { localStorage.setItem('anifin_advanced_settings', v ? '1' : '0') } catch {} }
   const [f, setF] = useState<Any>(() => ({
     timing: Object.fromEntries(TIMING_FIELDS.map(([key, , def]) => [key, cfg.timing?.[key] ?? def])),
-    engine_enabled: cfg.engine?.enabled ?? true,
+    engine_enabled: cfg.engine?.enabled ?? true, engine_interval: cfg.engine?.interval_minutes ?? 120,
     follow_history_threshold: cfg.engine?.follow_history_threshold ?? 30,
+    schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
+    schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
@@ -3343,8 +3345,9 @@ function Settings(p: Any) {
   const save = async () => {
     const patch: Any = {
       timing: Object.fromEntries(TIMING_FIELDS.map(([key]) => [key, Number(f.timing[key])])),
-      engine: { enabled: !!f.engine_enabled,
-        follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30) },
+      engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
+        follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30),
+        schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
       public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
@@ -3462,8 +3465,21 @@ function Settings(p: Any) {
       </Panel>
 
       <Panel id="set-timing" className="p-4">
-        <div className="mb-3 text-[17px] font-semibold">超时与追番</div>
+        <div className="mb-3 text-[17px] font-semibold">超时与计划任务</div>
         <Toggle label="启用自动追番" checked={!!f.engine_enabled} onChange={(v: boolean) => set('engine_enabled', v)} />
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Field label="追番调度模式">
+            <select aria-label="追番调度模式" className="rounded-xl border border-current/20 bg-transparent px-3 py-2" value={f.schedule_mode}
+              onChange={e => set('schedule_mode', e.target.value)}>
+              <option value="interval">按检查间隔</option><option value="daily">每天指定时间</option>
+            </select>
+          </Field>
+          {f.schedule_mode === 'daily' ? <>
+            <Field label="每日执行时间"><input aria-label="每日执行时间" type="time" value={f.daily_time} onChange={e => set('daily_time', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>
+            <Field label="时区"><input aria-label="时区" value={f.schedule_timezone} onChange={e => set('schedule_timezone', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>
+          </> : <Field label="默认追番检查间隔（分钟）"><input aria-label="默认追番检查间隔（分钟）" type="number" min={1} max={43200} value={f.engine_interval}
+            onChange={e => set('engine_interval', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>}
+        </div>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           <Field label="追番自动下载历史阈值（集）">
             <input aria-label="追番自动下载历史阈值（集）" type="number" min={1} max={9999} value={f.follow_history_threshold}
@@ -3471,7 +3487,7 @@ function Settings(p: Any) {
             <span className="text-xs leading-5 opacity-70">总集数小于此值时追番自动下载已有历史；达到或超过时只追新集（详情页可手动「补全所有视频」）。默认 30。</span>
           </Field>
         </div>
-        <p className="mt-2 text-xs opacity-75">元数据更新、文件落地、追番/点播操作会通过事件立即触发检查；追番计划任务由任务创建方按自身周期注册，不在此配置全局轮询间隔。</p>
+        <p className="mt-2 text-xs opacity-75">每日模式按所选时区执行，停机错过后会在当天恢复时补查。下载进度由事件与必要兜底任务触发检查。</p>
         {adv && TIMING_GROUPS.map(group => <div key={group.title}>
         <div className="mt-4 text-sm font-semibold">{group.title}（秒）</div>
         <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
