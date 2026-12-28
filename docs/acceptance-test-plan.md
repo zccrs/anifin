@@ -97,6 +97,19 @@
 - upper 最终仅保留既有 `电影`、`电视剧` 目录，测试用 `.wh..accept-fuse-new` 与空的 `动漫` 目录已清理；`user-library` 为空；`meta_versions` 为空（测试用 stale 探针已清理）。
 - 点播下载的 115 目标测试文件按精确 fid 删除并确认 `state=false`；清理过程中因 115 搜索同名片段误匹配，已将涉及的其他 4 个文件全部经回收站还原并核对 `state=true`，最终仅测试文件被删除。正式包未执行写入、安装、重启或配置修改，只读读取凭据仅用于本次 fusetest 测试；临时诊断/探针脚本已全部清理。
 
+## 2.1.2-test 页面级验收（LightOS 智能体浏览器，2026-12-28）
+
+**工具与方式**：使用 `mcp-lightos lazycat agent_browser_browser_open_url`、`browser_dom_snapshot`、`browser_click`、`browser_type`、`browser_evaluate`、`browser_screenshot`（LightOS Agent Search 浏览器 profile `running`），访问 `https://anifin-fusetest.zccrs.heiyu.space/` 真实页面；截图与 DOM 快照原始文件保存在 `docs/acceptance-assets/2.1.2-test/`，汇总见 [browser-evidence.json](acceptance-assets/2.1.2-test/browser-evidence.json)。在首页通过 `browser_evaluate` 安装 `console.error` / `window error` / `unhandledrejection` 监听后，经真实页面交互（首页→搜索→详情→设置→存储）记录各页错误数组均为空（`errors: []`）；同时检查已加载资源 4xx/5xx 与图片 `naturalWidth`。
+
+| 页面 | 结果 | 观察与证据 |
+|---|---|---|
+| 首页 | 通过（1 个上游图片 404 观察） | `open_url` 返回标题 `Anifin`，文本含首页轮播/季度卡片“27年一月 · 83 部”“26年十月 · 189 部”等；DOM 快照可见底部导航 `首页/追番/下载/存储/设置`、排序/季度选择器，onboarding 按钮均在隐藏态。`browser_evaluate`：195 个 `<img>` 元素、51 个已完成加载、1 个 `complete && naturalWidth=0`（`/api/img?path=动漫/2024年-秋季番/...` 404），其余为未完成/懒加载；资源检查记录 1 条 404 图片请求；交互期间 JS errors `[]`。截图：[home.png](acceptance-assets/2.1.2-test/home.png)，快照：[home-dom.json](acceptance-assets/2.1.2-test/home-dom.json)。 |
+| 作品详情 / 图片渲染 | 通过 | 首页搜索输入“我推的孩子”，真实点击结果「【我推的孩子】 第二季 2024 · 13 集 · ★ 7.4」；详情快照文本含剧名、2024、★7.4、13 集、类型“超自然/剧情/心理/悬疑”、简介、演员与配音，以及“视频来源 默认来源：dmhy · jibaketa合成”。图片检查：31 个 `<img>`、26 个加载成功、0 个坏图；主海报 `naturalWidth=2000/naturalHeight=3000`，演员头像 `160×240` 均正常；errors `[]`。截图：[detail.png](acceptance-assets/2.1.2-test/detail.png)，快照：[detail-dom.json](acceptance-assets/2.1.2-test/detail-dom.json)。 |
+| 设置页 | 通过 | 点击底部“设置”：页面显示“关于 v2.1.2-test”“高级选项/显示高级设置”“基础设置”“对外访问地址”“过滤规则”“元数据统一在三层视图中”“弹幕”“本地视频目录/检查并保存视频目录”等；DOM 检查 `has_meta_dir_editable=false`、`has_favorite_download_mode=false`、`has_three_layers_text=true`、`has_cache_ttl=true`、`has_danmu_toggle=true`。`#stream-mode` 当前值 `direct`，选项为 `proxy: 代理中转`、`direct: 优先直连`；弹幕开关“启用 danmu_api 弹幕” `aria-checked=false`；errors `[]`，坏图 0。截图：[settings.png](acceptance-assets/2.1.2-test/settings.png)，快照：[settings-dom.json](acceptance-assets/2.1.2-test/settings-dom.json)。 |
+| 存储页 | 通过 | 点击底部“存储”：页面文本“三层从上层到底层排列：用户可写 → 图片缓存（临时写入） → git 只读，越底层越在下面”，并显示“存储分析”“存储目录”“懒猫网盘/本地”入口；errors `[]`。截图：[storage.png](acceptance-assets/2.1.2-test/storage.png)，快照：[storage-dom.json](acceptance-assets/2.1.2-test/storage-dom.json)。 |
+
+**结论**：LightOS 智能体浏览器实机页面复核通过：首页、搜索、详情、海报/演员图片渲染、设置页精简项与默认直连、存储三层说明均正常；交互期间无 JS 控制台/未处理异常错误。首页存在 1 条上游图片 `/api/img` 404（对应作品海报缺失，`naturalWidth=0`），作为页面资源观察项记录，未影响页面框架与其他图片渲染。Playwright 52 项全过继续作为自动化回归补充。
+
 ## 缺陷与验收记录
 
 每个失败项建立缺陷记录，至少包含矩阵 ID、构建/commit、前置数据、可复现步骤、期望/实际、脱敏日志或截图、严重级别、负责人和复测结果。只读正式 token 相关失败只记录阶段与错误类别，禁止粘贴请求头、token、cookie 或带签名 URL。

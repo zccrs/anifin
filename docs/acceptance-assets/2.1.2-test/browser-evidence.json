@@ -1,0 +1,125 @@
+{
+ "tool": "mcp-lightos lazycat agent_browser_browser_* (LightOS Agent Search profile)",
+ "url": "https://anifin-fusetest.zccrs.heiyu.space/",
+ "pages": {
+  "home": {
+   "screenshot": "home.png",
+   "dom_snapshot": "home-dom.json",
+   "img_total": 195,
+   "img_loaded": 51,
+   "img_bad": [
+    {
+     "alt": "",
+     "src": "https://anifin-fusetest.zccrs.heiyu.space/api/img?path=%E5%8A%A8%E6%BC%AB%2F2024%E5%B9%B4-%E7%A7%8B%E5%AD%A3%E7%95%AA%2F"
+    }
+   ],
+   "failed_resources": [
+    {
+     "name": "https://anifin-fusetest.zccrs.heiyu.space/api/img?path=%E5%8A%A8%E6%BC%AB%2F2024%E5%B9%B4-%E7%A7%8B%E5%AD%A3%E7%95%AA%2F%E4%B8%80%E5%88%86%E",
+     "status": 404,
+     "transfer": 335
+    }
+   ],
+   "errors": []
+  },
+  "detail": {
+   "screenshot": "detail.png",
+   "dom_snapshot": "detail-dom.json",
+   "img_total": 31,
+   "img_loaded": 26,
+   "img_bad": [],
+   "sample_loaded": [
+    {
+     "alt": "【我推的孩子】 第二季",
+     "src": "https://anifin-fusetest.zccrs.heiyu.space/api/img?path=%E5%8A%A8%E6%BC%AB%2F2024%E5%B9%B4-%E5%A4%8F%",
+     "nw": 2000,
+     "nh": 3000
+    },
+    {
+     "alt": "",
+     "src": "https://anifin-fusetest.zccrs.heiyu.space/api/img?path=cast%2F3132499-tmdb.webp",
+     "nw": 160,
+     "nh": 240
+    },
+    {
+     "alt": "",
+     "src": "https://anifin-fusetest.zccrs.heiyu.space/api/img?path=cast%2F2164392-tmdb.webp",
+     "nw": 160,
+     "nh": 240
+    },
+    {
+     "alt": "",
+     "src": "https://anifin-fusetest.zccrs.heiyu.space/api/img?path=cast%2F1564419-tmdb.webp",
+     "nw": 160,
+     "nh": 240
+    },
+    {
+     "alt": "",
+     "src": "https://anifin-fusetest.zccrs.heiyu.space/api/img?path=cast%2F2132832-tmdb.webp",
+     "nw": 160,
+     "nh": 240
+    },
+    {
+     "alt": "",
+     "src": "https://anifin-fusetest.zccrs.heiyu.space/api/img?path=cast%2F2997056-tmdb.webp",
+     "nw": 160,
+     "nh": 240
+    }
+   ],
+   "errors": []
+  },
+  "settings": {
+   "screenshot": "settings.png",
+   "dom_snapshot": "settings-dom.json",
+   "checks": {
+    "about_version_2_1_2": true,
+    "has_meta_dir_editable": false,
+    "has_favorite_download_mode": false,
+    "has_three_layers_text": true,
+    "has_danmu_toggle": true,
+    "has_cache_ttl": true,
+    "has_stream_mode": true,
+    "stream_mode_value": "direct",
+    "stream_mode_options": [
+     {
+      "value": "proxy",
+      "text": "代理中转"
+     },
+     {
+      "value": "direct",
+      "text": "优先直连"
+     }
+    ],
+    "danmu_switch_checked": "true"
+   },
+   "inputs": [
+    {
+     "tag": "INPUT",
+     "type": "checkbox",
+     "id": "",
+     "name": "",
+     "value": "false"
+    },
+    {
+     "tag": "SELECT",
+     "type": "",
+     "id": "stream-mode",
+     "name": "",
+     "value": "direct"
+    }
+   ],
+   "labels": [
+    "高级选项 显示高级设置",
+    "视频传输模式"
+   ],
+   "errors": []
+  },
+  "storage": {
+   "screenshot": "storage.png",
+   "dom_snapshot": "storage-dom.json",
+   "has_three_layers": true,
+   "text_excerpt": "元数据 ▸\n三层从上层到底层排列：用户可写 → 图片缓存（临时写入） → git 只读，越底层越在下面\n存储分析 ›\n存储目录\n点文件夹逐级展开（挂载的添加/删除/测试在「设置 → 存储与下载」）\n懒猫网盘\n本地\n首页\n追番\n下载\n存储\n设置",
+   "errors": []
+  }
+ }
+}
