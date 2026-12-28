@@ -393,6 +393,10 @@ class SplitMetaSyncTests(unittest.TestCase):
         git(repo, "commit", "-qm", message)
         return git(repo, "rev-parse", "HEAD").strip()
 
+    def _gitlink(self, repo, rel, sha):
+        (repo / rel).mkdir(parents=True, exist_ok=True)
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{sha},{rel}")
+
     @staticmethod
     def _catalog(works):
         raw = json.dumps({"count": len(works), "works": works},
@@ -628,6 +632,119 @@ class SplitMetaSyncTests(unittest.TestCase):
             self.assertEqual(state["years"]["2026"]["meta_commit"], c26_2)
             self.assertEqual(state["years"]["2024"]["media_commit"], "media2024-2")
             self.assertEqual(state["years"]["2026"]["media_commit"], "media2026-2")
+
+    def test_split_sync_reads_root_gitlinks_and_media_submodule_without_manifest(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = self._init(base / "anifin-meta")
+            y2024 = self._init(base / "anifin-meta-2024")
+            y2026 = self._init(base / "anifin-meta-2026")
+            common = self._init(base / "anifin-meta-common")
+
+            rel24, w24 = self._work_dir(y2024, 2024, "作品")
+            (w24 / "tvshow.nfo").write_text("<tvshow>2024旧</tvshow>", encoding="utf-8")
+            (y2024 / "catalog.json.gz").write_bytes(self._catalog([
+                {"title": "2024旧", "year": "2024", "path": rel24}]))
+            c24_1 = self._commit(y2024, "2024 base")
+
+            rel26, w26 = self._work_dir(y2026, 2026, "作品")
+            (w26 / "tvshow.nfo").write_text("<tvshow>2026旧</tvshow>", encoding="utf-8")
+            (y2026 / "catalog.json.gz").write_bytes(self._catalog([
+                {"title": "2026旧", "year": "2026", "path": rel26}]))
+            c26_1 = self._commit(y2026, "2026 base")
+
+            (common / "cast").mkdir()
+            (common / "cast/a.webp.anifin-stat").write_text("{}", encoding="utf-8")
+            cc_1 = self._commit(common, "common base")
+
+            (root / ".gitmodules").write_text(
+                '[submodule "meta/2024"]\n\tpath = meta/2024\n'
+                '\turl = ../anifin-meta-2024.git\n'
+                '[submodule "meta/2026"]\n\tpath = meta/2026\n'
+                '\turl = ../anifin-meta-2026.git\n'
+                '[submodule "meta/common"]\n\tpath = meta/common\n'
+                '\turl = ../anifin-meta-common.git\n', encoding="utf-8")
+            self._gitlink(root, "meta/2024", c24_1)
+            self._gitlink(root, "meta/2026", c26_1)
+            self._gitlink(root, "meta/common", cc_1)
+            (root / "platforms.json").write_text('{"v":1}', encoding="utf-8")
+            r1 = self._commit(root, "root base without manifest")
+            self.assertFalse((root / "manifest.json").exists())
+
+            base_root = base / "meta_git"
+            base_root.mkdir()
+            subprocess.run(["git", "clone", "--filter=blob:none", "--bare", "--depth=1",
+                            f"file://{root}", str(base_root / "base.git")],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            (base_root / "BASE_COMMIT").write_text(r1, encoding="utf-8")
+
+            builtin = base / "builtin"
+            builtin.mkdir()
+            man = {
+                "schema": 1, "stat_suffix": ".anifin-stat",
+                "meta_layout": "meta/<year>", "media_path_root": "",
+                "years": {
+                    "2024": {"meta_repo": "anifin-meta-2024", "meta_commit": c24_1,
+                             "media_repo": "anifin-media-2024", "media_commit": "old24"},
+                    "2026": {"meta_repo": "anifin-meta-2026", "meta_commit": c26_1,
+                             "media_repo": "anifin-media-2026", "media_commit": "old26"},
+                },
+                "common": {"meta_repo": "anifin-meta-common", "meta_commit": cc_1,
+                           "media_repo": "anifin-media-common", "media_commit": "oldc"},
+            }
+            (builtin / "manifest.json").write_text(
+                json.dumps(man, ensure_ascii=False), encoding="utf-8")
+            (builtin / "catalog.json.gz").write_bytes(self._catalog([
+                {"title": "2024旧", "year": "2024", "path": rel24},
+                {"title": "2026旧", "year": "2026", "path": rel26},
+            ]))
+
+            (w24 / "tvshow.nfo").write_text("<tvshow>2024新</tvshow>", encoding="utf-8")
+            (y2024 / "catalog.json.gz").write_bytes(self._catalog([
+                {"title": "2024新", "year": "2024", "path": rel24}]))
+            media_sha = "e" * 40
+            (y2024 / ".gitmodules").write_text(
+                '[submodule "media"]\n\tpath = media\n'
+                '\turl = ../anifin-media-2024.git\n\tupdate = none\n', encoding="utf-8")
+            self._gitlink(y2024, "media", media_sha)
+            c24_2 = self._commit(y2024, "2024 media submodule update")
+            self._gitlink(root, "meta/2024", c24_2)
+            r2 = self._commit(root, "root update without manifest")
+
+            cfg = {"meta_sync": {"mode": "git", "repo": f"file://{root}",
+                                 "branch": "master", "priority": "local"}}
+            log = lambda *_: None
+            real_settings = meta_git.settings
+
+            def fake_settings(cfg_):
+                out = real_settings(cfg_)
+                out.update({"repo": f"file://{root}", "token": "",
+                            "mirror": "github", "mirror_url": ""})
+                return out
+
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(builtin)}), \
+                 patch.object(meta_git, "settings", side_effect=fake_settings), \
+                 patch.object(meta_git, "_make_whiteout", return_value=True):
+                r = meta_git.check_once(cfg, log=log, base_root=str(base_root),
+                                        official_root=str(base / "official"),
+                                        trigger_reload=False, builtin_root=str(builtin))
+            self.assertTrue(r.get("ok"), r)
+            self.assertTrue(r.get("updated"), r)
+            self.assertEqual(r.get("layout"), "split")
+            self.assertEqual(r.get("years_synced"), ["2024"])
+            self.assertEqual(r.get("version"), r2[:12])
+            self.assertFalse((base / "official/repos/2026.git").exists())
+            self.assertFalse((base / "official/repos/common.git").exists())
+            self.assertTrue((base / "official/repos/2024.git").exists())
+            cur = base / "official/current"
+            self.assertIn("2024新", (cur / rel24 / "tvshow.nfo").read_text(encoding="utf-8"))
+            state = json.loads((base / "official/state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["years"]["2024"]["meta_commit"], c24_2)
+            self.assertEqual(state["years"]["2024"]["media_commit"], media_sha)
+            self.assertEqual(state["years"]["2024"]["media_repo"], "anifin-media-2024")
+            self.assertEqual(state["years"]["2026"]["meta_commit"], c26_1)
+            self.assertEqual(state["years"]["2026"]["media_commit"], "old26")
+            self.assertEqual(state["years"]["common"]["media_commit"], "oldc")
 
     def test_split_sync_failure_keeps_previous_state(self):
         with tempfile.TemporaryDirectory() as td:

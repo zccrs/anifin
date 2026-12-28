@@ -685,21 +685,143 @@ def _is_image_path(rel):
 
 def _root_split_skip(rel):
     text = str(rel or "")
-    if text == "catalog.json.gz" or text.startswith("meta/"):
+    if text in ("catalog.json.gz", ".gitmodules") or text.startswith("meta/"):
         return True
     return _is_image_path(text) or _has_git_component(text)
 
 
 def _year_split_skip(rel):
     text = str(rel or "")
-    if text == "catalog.json.gz":
+    if text in ("catalog.json.gz", ".gitmodules"):
         return True
     return _is_image_path(text) or _has_git_component(text)
 
 
-def _read_manifest_at(root_repo, commit, log):
+def _blob_text(repo_git, entries, rel, log, target=None):
+    entry = entries.get(rel)
+    if not entry or entry[1] != "blob" or entry[0] == "160000":
+        return ""
+    _prefetch_blobs(repo_git, [entry[2]], log, target=target)
+    with _blob_reader(repo_git) as read_blob:
+        return read_blob(entry[2]).decode("utf-8", "replace")
+
+
+def _parse_gitmodules(text):
+    """Return {path: {"name", "path", "url"}} from .gitmodules content."""
+    sections = []
+    current = None
+    for raw in str(text or "").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("["):
+            if line.lower().startswith("[submodule"):
+                inner = line[len("[submodule"):].rstrip("]").strip().strip('"')
+                current = {"name": inner, "path": "", "url": ""}
+                sections.append(current)
+            else:
+                current = None
+            continue
+        if current is None or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip().lower()
+        value = value.strip().strip('"')
+        if key in ("path", "url"):
+            current[key] = value
+    out = {}
+    for section in sections:
+        path = section.get("path") or section.get("name") or ""
+        if path:
+            out[path] = section
+    return out
+
+
+def _repo_name_from_url(url, default=""):
+    text = str(url or "").strip().rstrip("/")
+    if not text:
+        return default
+    name = text.rsplit("/", 1)[-1]
+    if ":" in name:
+        name = name.rsplit(":", 1)[-1]
+    if name.endswith(".git"):
+        name = name[:-4]
+    return name or default
+
+
+def _manifest_entry(manifest, key):
+    if not isinstance(manifest, dict):
+        return None
+    if key == "common":
+        entry = manifest.get("common")
+    else:
+        entry = (manifest.get("years") or {}).get(key)
+    return entry if isinstance(entry, dict) else None
+
+
+def _root_year_entries(root_repo, commit, root_entries, manifest, log, read_gitmodules=True):
+    """Year entries from root meta/* gitlinks, falling back to manifest."""
+    gitmodules = {}
+    if read_gitmodules:
+        try:
+            gitmodules = _parse_gitmodules(
+                _blob_text(root_repo, root_entries, ".gitmodules", log, target=commit))
+        except Exception as exc:  # noqa: BLE001
+            log("无法读取根仓库 .gitmodules，按仓库名约定处理: " + str(exc)[:120])
+    out = {}
+    for path, entry in sorted(root_entries.items()):
+        mode, typ, sha = entry
+        if mode != "160000" or not path.startswith("meta/"):
+            continue
+        key = path[len("meta/"):]
+        if not key or "/" in key:
+            continue
+        manifest_entry = _manifest_entry(manifest, key)
+        section = gitmodules.get(path) or {}
+        meta_repo = _repo_name_from_url(section.get("url"), "")
+        if not meta_repo and manifest_entry:
+            meta_repo = str(manifest_entry.get("meta_repo") or "").strip()
+        if not meta_repo:
+            meta_repo = "anifin-meta-common" if key == "common" else f"anifin-meta-{key}"
+        media_repo = "anifin-media-common" if key == "common" else f"anifin-media-{key}"
+        media_commit = ""
+        if (manifest_entry and str(manifest_entry.get("meta_commit") or "").strip() == sha):
+            media_repo = str(manifest_entry.get("media_repo") or "").strip() or media_repo
+            media_commit = str(manifest_entry.get("media_commit") or "").strip()
+        out[key] = _state_entry({
+            "meta_repo": meta_repo, "meta_commit": sha,
+            "media_repo": media_repo, "media_commit": media_commit,
+        }, commit)
+    if out:
+        return out
+    return _entries_from_manifest(manifest, commit) if manifest else {}
+
+
+def _media_pair_from_meta_repo(repo_git, commit, entries, manifest, key, log):
+    """Return (media_repo, media_commit) from a year repo's media submodule."""
+    media_entry = entries.get("media")
+    if media_entry and media_entry[0] == "160000":
+        media_commit = str(media_entry[2] or "").strip()
+        media_repo = "anifin-media-common" if key == "common" else f"anifin-media-{key}"
+        try:
+            gitmodules = _parse_gitmodules(
+                _blob_text(repo_git, entries, ".gitmodules", log, target=commit))
+            section = gitmodules.get("media") or {}
+            media_repo = _repo_name_from_url(section.get("url"), media_repo)
+        except Exception as exc:  # noqa: BLE001
+            log(f"年度 {key} 的 .gitmodules 无法读取，按约定使用 {media_repo}: {str(exc)[:120]}")
+        return media_repo, media_commit
+    manifest_entry = _manifest_entry(manifest, key)
+    if (manifest_entry and
+            str(manifest_entry.get("meta_commit") or "").strip() == str(commit or "").strip()):
+        return (str(manifest_entry.get("media_repo") or "").strip(),
+                str(manifest_entry.get("media_commit") or "").strip())
+    return "", ""
+
+
+def _read_manifest_at(root_repo, commit, log, entries=None):
     """Return (normalized_manifest_or_None, target_entries)."""
-    entries = _target_entries(root_repo, commit)
+    entries = entries if entries is not None else _target_entries(root_repo, commit)
     raw_entry = entries.get("manifest.json")
     if not raw_entry or raw_entry[1] != "blob":
         return None, entries
@@ -710,10 +832,11 @@ def _read_manifest_at(root_repo, commit, log):
     try:
         raw = json.loads(content.decode("utf-8"))
     except (ValueError, UnicodeError) as exc:
-        raise GitError("manifest.json 无法解析: " + str(exc)[:120]) from exc
+        log("manifest.json 无法解析，按纯 submodule 布局继续: " + str(exc)[:120])
+        return None, entries
     manifest = MM.normalize_manifest(raw)
     if manifest is None:
-        raise GitError("manifest.json 缺少有效的 years 映射")
+        log("manifest.json 缺少有效的 years 映射，按纯 submodule 布局继续")
     return manifest, entries
 
 
@@ -986,17 +1109,26 @@ def _merge_catalogs(previous_works, replacements):
 
 def _split_sync(s, log, root_repo, official_root, base, target,
                 target_manifest, root_entries, state, result, used_source,
-                used_url, wait_reload, trigger_reload, builtin_root=None, base_root=None):
+                used_url, wait_reload, trigger_reload, builtin_root=None, base_root=None,
+                root_year_entries=None):
     official_root = Path(official_root)
     result["layout"] = "split"
-    manifest_entries = _entries_from_manifest(target_manifest, target)
+    if root_year_entries is None:
+        root_year_entries = _root_year_entries(
+            root_repo, target, root_entries, target_manifest, log)
+    manifest_entries = root_year_entries
     if target == state.get("active_commit"):
         if not state.get("years"):
             state["years"] = manifest_entries
         else:
             for key, entry in manifest_entries.items():
-                state["years"].setdefault(key, entry)
-        _append_manifest_history(state, target, target_manifest)
+                current = state["years"].setdefault(key, entry)
+                if isinstance(current, dict):
+                    for field in ("meta_repo", "media_repo", "media_commit", "root_commit"):
+                        if not current.get(field) and entry.get(field):
+                            current[field] = entry[field]
+        if target_manifest:
+            _append_manifest_history(state, target, target_manifest)
         state.update(layout="split", last_check=int(time.time()), last_error="",
                      target_commit=target, source=used_source, source_url=used_url)
         _write_json(_state_path(official_root), state)
@@ -1014,12 +1146,20 @@ def _split_sync(s, log, root_repo, official_root, base, target,
 
     prev_state_years = dict(state.get("years") or {})
     base_manifest = None
+    base_entries = {}
     if base != target:
         try:
-            base_manifest, _base_entries = _read_manifest_at(root_repo, base, log)
+            base_manifest, _ = _read_manifest_at(root_repo, base, log)
         except Exception as exc:  # noqa: BLE001
             log(f"无法读取基座 manifest.json，首个同步年度将拉完整树: {str(exc)[:160]}")
-    base_entries = _entries_from_manifest(base_manifest, base) if base_manifest else {}
+        try:
+            base_root_entries = _target_entries(root_repo, base)
+            base_entries = _root_year_entries(
+                root_repo, base, base_root_entries, base_manifest, log,
+                read_gitmodules=False)
+        except Exception as exc:  # noqa: BLE001
+            log(f"无法读取基座 meta submodule 指针: {str(exc)[:160]}")
+            base_entries = _entries_from_manifest(base_manifest, base) if base_manifest else {}
 
     year_jobs = []
     for key, entry in manifest_entries.items():
@@ -1078,6 +1218,12 @@ def _split_sync(s, log, root_repo, official_root, base, target,
                             f"年度 {key} 上一同步 commit {prev_commit[:12]} 不可获取，拒绝丢失增量: {str(exc)[:160]}")
                     log(f"年度 {key} 旧 commit {prev_commit[:12]} 不可获取，回退同步目标完整树")
             entries = _target_entries(y_repo, target_meta)
+            media_repo, media_commit = _media_pair_from_meta_repo(
+                y_repo, target_meta, entries, target_manifest, key, log)
+            if media_commit:
+                entry["media_commit"] = media_commit
+                if media_repo:
+                    entry["media_repo"] = media_repo
             if prev_commit and prev_ok and prev_commit != target_meta:
                 changes = _parse_diff(_git(y_repo, ["diff", "--name-status", "--no-renames", "-z",
                                                     prev_commit, target_meta]).stdout)
@@ -1128,13 +1274,21 @@ def _split_sync(s, log, root_repo, official_root, base, target,
     for key, entry in base_entries.items():
         new_years.setdefault(key, entry)
     for key, entry in manifest_entries.items():
-        new_years[key] = entry
+        existing = new_years.get(key) or {}
+        cur = dict(existing)
+        cur.update({k: v for k, v in entry.items() if v or k not in cur})
+        if entry.get("meta_commit") == existing.get("meta_commit"):
+            for field in ("meta_repo", "media_repo", "media_commit"):
+                if not entry.get(field) and existing.get(field):
+                    cur[field] = existing[field]
+        new_years[key] = cur
     state.update(years=new_years, layout="split", active_commit=target,
                  target_commit=target, version=target[:12],
                  last_check=int(time.time()), last_error="",
                  files=files_written, whiteouts_failed=failed_whiteouts,
                  updated_at=int(time.time()), source=used_source, source_url=used_url)
-    _append_manifest_history(state, target, target_manifest)
+    if target_manifest:
+        _append_manifest_history(state, target, target_manifest)
     _write_json(_state_path(official_root), state)
     cleanup = _cleanup_old_versions(official_root, name)
     prune = _prune_git_objects(root_repo, log, reset_from=base_root)
@@ -1203,12 +1357,16 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
             raise GitError("所有元数据 git 来源均失败：" + "；".join(fetch_errors))
         result["target"] = target[:12]
         result["source"] = used_source
-        target_manifest, root_entries = _read_manifest_at(root_repo, target, log)
-        if target_manifest is not None:
+        root_entries = _target_entries(root_repo, target)
+        target_manifest, _ = _read_manifest_at(root_repo, target, log, root_entries)
+        root_year_entries = _root_year_entries(
+            root_repo, target, root_entries, target_manifest, log)
+        if root_year_entries:
             return _split_sync(s, log, root_repo, official_root, base, target,
                                target_manifest, root_entries, state, result,
                                used_source, used_url, wait_reload, trigger_reload,
-                               builtin_root=builtin_root, base_root=base_root)
+                               builtin_root=builtin_root, base_root=base_root,
+                               root_year_entries=root_year_entries)
         if target == state.get("active_commit"):
             result.update(ok=True, up_to_date=True, version=target[:12], source=used_source)
             cleanup = _cleanup_old_versions(official_root, target[:16])

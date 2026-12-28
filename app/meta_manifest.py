@@ -293,8 +293,13 @@ def resolve_media_entry(path_for_entry, manifest, state=None, git_dirs=(),
         key = repo_key
         manifest_entry = _entry_from_manifest(manifest, key)
     else:
-        key, manifest_entry = entry_for_path(path_for_entry, manifest,
-                                             catalog_roots=catalog_roots)
+        year = year_for_path(path_for_entry, catalog_roots=catalog_roots)
+        if year == "common" or year.isdigit():
+            key = year
+            manifest_entry = _entry_from_manifest(manifest, key)
+        else:
+            key, manifest_entry = entry_for_path(path_for_entry, manifest,
+                                                 catalog_roots=catalog_roots)
     synced = ((state or {}).get("years") or {}).get(key) if key else None
     local_meta = str((synced or {}).get("meta_commit") or "").strip() if isinstance(synced, dict) else ""
     if not local_meta:
@@ -611,8 +616,15 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
              catalog_roots=()):
     """Return ordered raw URL candidates for a media file path."""
     data = manifest if isinstance(manifest, dict) else load_manifest()
+    if state is None and (state_path or official_root):
+        state = load_state(state_path, official_root)
     if not data:
-        return []
+        if isinstance(state, dict) and (state.get("years") or {}):
+            data = {"schema": 1, "owner": "", "stat_suffix": DEFAULT_STAT_SUFFIX,
+                    "meta_layout": "meta/<year>", "media_path_root": "",
+                    "years": {}, "common": None}
+        else:
+            return []
     path_for_entry = stat_path or rel
     path_repo = ""
     try:
@@ -624,8 +636,6 @@ def raw_urls(rel, manifest=None, owner=None, mirror="github", mirror_url="", sta
         media_rel = _media_rel(path_for_entry, data)
     except ValueError:
         return []
-    if state is None and (state_path or official_root):
-        state = load_state(state_path, official_root)
     if state is not None:
         entry = resolve_media_entry(path_for_entry, data, state, git_dirs=git_dirs,
                                     catalog_roots=catalog_roots, media_repo=path_repo)

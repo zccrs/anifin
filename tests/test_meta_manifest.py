@@ -228,6 +228,38 @@ class MetaManifestTest(unittest.TestCase):
         self.assertEqual(MM.year_for_path(rel), "2024")
         self.assertEqual(MM.year_for_path(rel, catalog_roots=[layered]), "2026")
 
+    def test_resolve_media_entry_and_raw_url_use_state_without_manifest(self):
+        rel = "动漫/2024年-夏季番/作品 (2024)/poster.webp"
+        state = {
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024",
+                         "meta_commit": "m2024",
+                         "media_repo": "anifin-media-2024",
+                         "media_commit": "img2024"},
+            },
+        }
+        entry = MM.resolve_media_entry(rel, None, state)
+        self.assertEqual(entry["media_repo"], "anifin-media-2024")
+        self.assertEqual(entry["media_commit"], "img2024")
+        self.assertEqual(
+            MM.raw_url(rel, manifest=None, owner="zccrs", state=state),
+            "https://raw.githubusercontent.com/zccrs/anifin-media-2024/img2024/"
+            + quote(rel, safe="/"))
+
+    def test_resolve_media_entry_falls_back_to_matching_manifest_without_state_media(self):
+        manifest = MM.normalize_manifest(MANIFEST)
+        rel = "动漫/2024年-夏季番/作品 (2024)/poster.webp"
+        state = {
+            "years": {
+                "2024": {"meta_repo": "anifin-meta-2024",
+                         "meta_commit": "m2024commit",
+                         "media_repo": "anifin-media-2024",
+                         "media_commit": ""},
+            },
+        }
+        entry = MM.resolve_media_entry(rel, manifest, state)
+        self.assertEqual(entry["media_commit"], "img2024commit")
+
     def test_missing_or_invalid_manifest(self):
         empty = self.root / "empty"
         empty.mkdir()
