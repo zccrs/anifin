@@ -670,14 +670,23 @@ def _day_from_ts(value):
         return None
 
 
+_BILI_EARLY_TOLERANCE_DAYS = 7
+
+
 def _validate_bili_episodes(eps, expected):
-    """Return a match score for season-less titles, or None when clearly wrong."""
+    """Return a match score, or None when the candidate is clearly wrong.
+
+    A Bilibili episode may be published arbitrarily later than its metadata
+    air date (4K remasters, repairs, complete collections).  Only clearly
+    earlier publications are rejected, with a small tolerance for timezone
+    differences or early leaks.  Episode count matching is unchanged.
+    """
     if not eps or not expected:
         return None
     diff_count = abs(len(eps) - len(expected))
     if diff_count > max(1, len(expected) // 5):
         return None
-    deltas = []
+    late_days = []
     for e in eps:
         ep = int(e.get("ep") or 0)
         aired = expected.get(ep)
@@ -685,14 +694,15 @@ def _validate_bili_episodes(eps, expected):
             continue
         a = _day_from_text(aired)
         p = _day_from_ts(e.get("pub_time"))
-        if a and p:
-            deltas.append(abs((p - a).days))
-    if deltas:
-        deltas.sort()
-        median = deltas[len(deltas) // 2]
-        if median > 180:
+        if not a or not p:
+            continue
+        delta = (p - a).days
+        if delta < -_BILI_EARLY_TOLERANCE_DAYS:
             return None
-        return (diff_count, median)
+        late_days.append(max(0, delta))
+    if late_days:
+        late_days.sort()
+        return (diff_count, late_days[len(late_days) // 2])
     return (diff_count, 999)
 
 
@@ -869,7 +879,8 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
             continue
         if not eps:
             continue
-        if seasonless and expected:
+        if expected:
+            eps = _fit_work_part(work_title, eps, len(expected))
             match_score = _validate_bili_episodes(eps, expected)
             if match_score is None:
                 continue

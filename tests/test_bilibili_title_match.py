@@ -186,6 +186,98 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         self.assertEqual(season["season_id"], 6060)
         self.assertEqual(len(eps), 26)
 
+    def test_validate_episodes_allows_late_publish_and_rejects_early(self):
+        expected = {
+            i: (dt.date(2022, 4, 1) + dt.timedelta(days=7 * (i - 1))).isoformat()
+            for i in range(1, 4)
+        }
+
+        def eps_at(start):
+            base = dt.datetime.combine(start, dt.time(12), tzinfo=dt.timezone.utc)
+            return [{"ep": i, "pub_time": int((base + dt.timedelta(days=7 * (i - 1))).timestamp())}
+                    for i in range(1, 4)]
+
+        # 2~3 years late is still a valid Bilibili source (e.g. 4K remaster).
+        self.assertIsNotNone(vbili._validate_bili_episodes(
+            eps_at(dt.date(2024, 12, 1)), expected))
+        self.assertIsNotNone(vbili._validate_bili_episodes(
+            eps_at(dt.date(2025, 10, 1)), expected))
+        # Small timezone/early-leak tolerance is accepted, older season is not.
+        self.assertIsNotNone(vbili._validate_bili_episodes(
+            eps_at(dt.date(2022, 3, 27)), expected))
+        self.assertIsNone(vbili._validate_bili_episodes(
+            eps_at(dt.date(2021, 12, 1)), expected))
+
+    def test_validate_episodes_count_difference_limit_unchanged(self):
+        expected = {
+            i: (dt.date(2022, 4, 1) + dt.timedelta(days=7 * (i - 1))).isoformat()
+            for i in range(1, 11)
+        }
+        base = dt.datetime(2025, 1, 1, 12, tzinfo=dt.timezone.utc)
+        same_count = [{"ep": i, "pub_time": int(base.timestamp())} for i in range(1, 11)]
+        too_many = [{"ep": i, "pub_time": int(base.timestamp())} for i in range(1, 14)]
+        self.assertIsNotNone(vbili._validate_bili_episodes(same_count, expected))
+        self.assertIsNone(vbili._validate_bili_episodes(too_many, expected))
+
+    def test_find_work_episodes_keeps_late_published_official_season(self):
+        work = {
+            "title": "测试旧番 第二季", "season_number": 2, "season_label": "第二季",
+            "seasons": [{"season": 2, "episodes": [
+                {"ep": 1, "aired": "2022-04-01"},
+                {"ep": 2, "aired": "2022-04-08"},
+            ]}],
+        }
+        base = dt.datetime(2024, 10, 1, 12, tzinfo=dt.timezone.utc)
+
+        def fake_eps(cookies, sid):
+            return [{"ep": i, "ep_id": 700 + i, "cid": 800 + i, "bvid": f"BV{i}",
+                     "title": str(i), "long_title": "", "duration_ms": 1400000,
+                     "pub_time": int((base + dt.timedelta(days=7 * (i - 1))).timestamp())}
+                    for i in (1, 2)]
+
+        with patch.object(vbili, "search_bangumi",
+                          return_value=[{"season_id": 777, "title": "测试旧番 第二季"}]), \
+                patch.object(vbili, "season_episodes", side_effect=fake_eps):
+            eps, season = vbili.find_work_episodes("cookies", work, log=lambda *_: None)
+        self.assertEqual(season["season_id"], 777)
+        self.assertEqual(len(eps), 2)
+
+    def test_collect_for_work_keeps_late_official_and_up_remaster_candidates(self):
+        work = {
+            "title": "测试旧番 第二季", "season_number": 2, "season_label": "第二季",
+            "seasons": [{"season": 2, "episodes": [
+                {"ep": 1, "aired": "2022-04-01"},
+                {"ep": 2, "aired": "2022-04-08"},
+            ]}],
+        }
+        base = dt.datetime(2024, 10, 1, 12, tzinfo=dt.timezone.utc)
+
+        def fake_eps(cookies, sid):
+            return [{"ep": i, "ep_id": 700 + i, "cid": 800 + i, "bvid": f"BV{i}",
+                     "title": str(i), "long_title": "", "duration_ms": 1400000,
+                     "pub_time": int((base + dt.timedelta(days=7 * (i - 1))).timestamp())}
+                    for i in (1, 2)]
+
+        def fake_videos(cookies, keyword, page=1):
+            if page != 1:
+                return []
+            return [{"bvid": "BVup", "title": "测试旧番 第二季 4K修复 第2话",
+                     "duration": 1400, "author": "UP", "play": 100}]
+
+        with patch.object(vbili, "search_bangumi",
+                          return_value=[{"season_id": 777, "title": "测试旧番 第二季"}]), \
+                patch.object(vbili, "season_episodes", side_effect=fake_eps), \
+                patch.object(vbili, "search_videos", side_effect=fake_videos):
+            found, errors = vbili.collect_for_work(
+                work, wanted={(2, 1), (2, 2)}, cookies="", quality_fn=lambda t: (0, {}))
+        self.assertEqual(errors, [])
+        self.assertEqual(set(found), {(2, 1), (2, 2)})
+        ep1 = found[(2, 1)]
+        self.assertTrue(any(c["bili_ep"]["season_id"] == 777 for c in ep1))
+        titles2 = [c["release_title"] for c in found[(2, 2)]]
+        self.assertIn("测试旧番 第二季 4K修复 第2话", titles2)
+        self.assertTrue(any(c.get("remaster") for c in found[(2, 2)]))
+
     def test_anonymous_search_uses_buvid_and_retries_voucher(self):
         calls = []
         search_count = [0]
