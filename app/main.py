@@ -3444,6 +3444,8 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/follow/remove":
                 cfg = C.load()
                 wid = str(body.get("id") or "")
+                removed = next((x for x in (cfg.get("follow") or [])
+                                if str((x or {}).get("id")) == wid), {})
                 f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != wid]
                 C.patch({"follow": f})
                 event_checker.follow_changed("remove", wid)
@@ -3456,7 +3458,8 @@ class H(BaseHTTPRequestHandler):
                         log(f"移除追番时取消 JF 收藏失败：{str(exc)[:120]}")
                         unfav = {"ok": False, "removed": 0, "error": str(exc)[:120]}
                     try:
-                        follow_ops.notify_follow_removed(wid, log=log)
+                        follow_ops.notify_follow_removed(
+                            wid, log=log, rel=str((removed or {}).get("path") or ""))
                     except Exception as exc:              # noqa: BLE001
                         log(f"移除追番局部刷新失败：{str(exc)[:120]}")
                 threading.Thread(target=follow_ops.refresh_user_library, kwargs={"log": log}, daemon=True).start()

@@ -35,14 +35,12 @@ def _notify_jf_path(path, reason="follow", flush=False):
         return False
 
 
-def notify_follow_removed(work_id, log=None):
+def notify_follow_removed(work_id, log=None, rel=""):
     """Refresh the old user-library path after a follow is removed."""
     try:
         import jf_libraries
-        cfg = C.load()
-        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-        work = library.get(meta_dir, str(work_id)) or library.catalog_entry(str(work_id))
-        rel = str((work or {}).get("path") or "")
+        work = library.catalog_entry(str(work_id)) or {}
+        rel = str(rel or (work or {}).get("path") or "")
         if not rel:
             return False
         view_rel = jf_libraries.projected_user_rel(rel)
@@ -58,9 +56,7 @@ def _notify_follow_work(work_id, log=None, reason="follow", flush=True):
     try:
         import jf_refresh
         import jf_libraries
-        cfg = C.load()
-        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-        work = library.get(meta_dir, str(work_id)) or library.catalog_entry(str(work_id))
+        work = library.catalog_entry(str(work_id)) or {}
         rel = str((work or {}).get("path") or "")
         if not rel:
             return False
