@@ -36,7 +36,7 @@ DEFAULT_SETTINGS = {
     "enabled": True,
     "repo": "anifin-meta",           # 仓库名默认不变；owner 由环境/配置决定
     "branch": "master",
-    "interval_minutes": 360,
+    "interval_minutes": 60,
     "priority": "official",
     "mirror": "github",
     "mirror_url": "",

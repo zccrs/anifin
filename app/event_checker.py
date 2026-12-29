@@ -603,7 +603,7 @@ def sync_schedules(cfg=None):
         import meta_git
         ms = meta_git.settings(cfg)
         if ms.get("enabled", True) and ms.get("mode") == "git":
-            interval = max(60.0, float(ms.get("interval_minutes") or 360) * 60.0)
+            interval = max(60.0, float(ms.get("interval_minutes") or 60) * 60.0)
             state = meta_git._load_state(meta_git.OFFICIAL_ROOT)
             last = int(state.get("last_check") or 0)
             nxt = (last + interval) if last else now

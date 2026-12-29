@@ -27,6 +27,12 @@ def git(cwd, *args):
 
 
 class MetaGitTests(unittest.TestCase):
+    def test_default_meta_interval_is_one_hour(self):
+        self.assertEqual(meta_git.DEFAULT_SETTINGS["interval_minutes"], 60)
+        self.assertEqual(meta_git.settings({})["interval_minutes"], 60)
+        self.assertEqual(meta_git.settings({"meta_sync": {"interval_minutes": ""}})["interval_minutes"], 60)
+        self.assertEqual(C.DEFAULTS["meta_sync"]["interval_minutes"], 60)
+
     def test_legacy_local_mode_is_normalized_to_official_git(self):
         with tempfile.TemporaryDirectory() as td:
             cfg_path = Path(td) / "config.json"

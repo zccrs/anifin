@@ -56,7 +56,7 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 | --- | --- | --- |
 | `follow:<work_id>` | interval | 间隔模式：按该作品 `interval_minutes`（否则全局 `engine.interval_minutes`，默认 120 分钟）到期触发该作品追番检查 |
 | `follow_daily` | daily | 每日模式：在 `engine.daily_time` / `engine.timezone` 触发一次全量追番检查，并记住 `last_daily` |
-| `meta_git_sync` | interval | 官方 Git 元数据同步：按 `meta_sync.interval_minutes` 触发，更新后发布 `meta.updated` |
+| `meta_git_sync` | interval | 官方 Git 元数据同步：按 `meta_sync.interval_minutes` 触发（默认 60 分钟），更新后发布 `meta.updated` |
 | `meta_marker_watch` | interval (60s 内部常量) | 必要兜底：检查外部进程写入的 `meta_changed.marker` mtime，发现变化发布 `meta.updated` |
 | `download_fallback` | interval (10s) | 必要兜底：仅当配置里仍有活动下载任务时触发事件检查，处理离线/本地下载进度 |
 | `follow_pending_fallback` | interval | 必要兜底：按 `timing.pending_retry_seconds`（限制在 10–60 秒）检查 `jf_follow_pending` 中的收藏转移重试 |

@@ -16,7 +16,7 @@ DEFAULTS = {
         "mode": "git",               # 元数据只通过官方 Git 仓库更新
         "enabled": True,
         "branch": "master",
-        "interval_minutes": 360,
+        "interval_minutes": 60,
         "priority": "official",      # 旧配置兼容字段；官方层固定优先于镜像基座
         "mirror": "github",
         "mirror_url": "",

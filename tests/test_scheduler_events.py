@@ -271,6 +271,16 @@ class EventCheckerTest(unittest.TestCase):
             event_checker.sync_schedules(cfg)
             self.assertEqual(scheduler.get_task("follow_pending_fallback")["every"], 60.0)
 
+    def test_meta_git_sync_task_defaults_to_one_hour(self):
+        cfg = {"engine": {"enabled": False}, "follow": [],
+               "meta_sync": {"enabled": True, "mode": "git"}}
+        with patch("meta_git.settings", return_value={"enabled": True, "mode": "git"}), \
+             patch("meta_git._load_state", return_value={"last_check": 0}):
+            event_checker.sync_schedules(cfg)
+        task = scheduler.get_task("meta_git_sync")
+        self.assertIsNotNone(task)
+        self.assertEqual(task["every"], 3600.0)
+
     def test_meta_git_sync_task_uses_configured_interval(self):
         cfg = {"engine": {"enabled": False}, "follow": [],
                "meta_sync": {"enabled": True, "mode": "git", "interval_minutes": 45}}

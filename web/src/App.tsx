@@ -3403,7 +3403,7 @@ function Settings(p: Any) {
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
-    meta_interval: (cfg.meta_sync || {}).interval_minutes || 360,
+    meta_interval: (cfg.meta_sync || {}).interval_minutes || 60,
     meta_mirror: (cfg.meta_sync || {}).mirror || 'github',
     meta_mirror_url: (cfg.meta_sync || {}).mirror_url || '',
     image_cache_ttl_days: cfg.image_cache_ttl_days ?? 90,
@@ -3563,7 +3563,7 @@ function Settings(p: Any) {
       meta_sync: {
         mode: 'git', enabled: !!f.meta_enabled,
         branch: String(f.meta_branch || '').trim() || 'master',
-        interval_minutes: Number(f.meta_interval) || 360,
+        interval_minutes: Number(f.meta_interval) || 60,
         priority: 'official',
         mirror: f.meta_mirror || 'github',
         mirror_url: f.meta_mirror === 'custom' ? String(f.meta_mirror_url || '').trim() : '',
