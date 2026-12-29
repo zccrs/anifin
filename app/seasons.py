@@ -42,7 +42,7 @@ def list_quarters(meta_dir):
             if not os.path.isdir(p) or not QNAME_RE.match(x):
                 continue
             try:
-                n = sum(1 for y in os.listdir(p) if os.path.isdir(os.path.join(p, y)))
+                n = sum(1 for y in os.listdir(p) if not y.startswith("."))
             except Exception:
                 n = 0
             out.append({"name": x, "count": n})
