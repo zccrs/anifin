@@ -1,5 +1,8 @@
+import datetime as dt
+import gzip
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -30,6 +33,43 @@ class CollectDownloadSourcesTest(unittest.TestCase):
         work = {"title": "测试作品 第二季", "year": "2026", "path": "x"}
         self.assertTrue(C.title_relevant(work, "[组] 测试作品 第二季 - 02 [1080p]", "2026-04-01"))
         self.assertFalse(C.title_relevant(work, "[组] 测试作品 第三季 - 02 [1080p]", "2026-04-01"))
+
+    def test_traditional_release_title_matches_simplified_alias(self):
+        work = {"title": "冰之城墙 第二季", "year": "2026", "path": "x"}
+        self.assertTrue(C.title_relevant(
+            work, "冰之城牆「氷の城壁」The Ramparts of Ice S02E02 1080p 日英雙語-多國字幕",
+            "2026-10-08"))
+
+    def test_sequel_absolute_episode_numbers_map_by_offset_and_date(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            base = dt.date(2026, 10, 1)
+            work = {"id": "s2", "title": "冰之城墙 第二季", "year": "2026", "path": "x",
+                    "seasons": [{"season": 2, "episodes": [
+                        {"ep": n, "aired": (base + dt.timedelta(days=7 * (n - 1))).isoformat()}
+                        for n in range(1, 14)]}]}
+            s1 = {"id": "s1", "title": "冰之城墙 第一季", "year": "2026",
+                  "path": "y", "seasons": [{"season": 1, "episodes": [{"ep": n} for n in range(1, 15)]}]}
+            (root / "catalog.json.gz").write_bytes(gzip.compress(
+                json.dumps({"works": [s1, work]}).encode()))
+            items = []
+            for n in range(1, 14):
+                absolute = n + 14
+                pub = (base + dt.timedelta(days=7 * (n - 1) + 2)).isoformat()
+                items.append({"title": f"[SweetSub][冰之城墙][{absolute}][WebRip][1080P]",
+                              "torrent": f"magnet:?xt=urn:btih:{n:040x}", "pub": pub})
+            items.append({"title": "[桜都字幕组] 冰之城墙 [02][1080P]",
+                          "torrent": "magnet:?xt=urn:btih:" + "9" * 40, "pub": "2026-04-13"})
+            items.append({"title": "冰之城牆「氷の城壁」S02E02 1080p",
+                          "torrent": "magnet:?xt=urn:btih:" + "8" * 40, "pub": "2026-10-08"})
+            with patch.object(C, "SOURCES", [{"id": "mikan_cn"}]), \
+                 patch.object(C, "search_one", return_value=items):
+                _, rec = C.collect_work(work, meta_root=root)
+            eps = rec["seasons"].get("2", {}).get("episodes", {})
+            self.assertEqual(sorted(int(k) for k in eps), list(range(1, 14)))
+            titles = [s["release_title"] for s in eps["2"]["sources"]]
+            self.assertTrue(any("冰之城牆" in t for t in titles))
+            self.assertNotIn("[桜都字幕组] 冰之城墙 [02][1080P]", titles)
 
     def test_candidate_requires_magnet_or_torrent(self):
         src = {"id": "mikan_cn"}

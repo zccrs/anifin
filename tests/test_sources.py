@@ -31,6 +31,7 @@ class SourceTest(unittest.TestCase):
             items = engine.nyaa_search("demo", base_url="https://nyaa.land")
         self.assertEqual(len(items), 1)
         self.assertTrue(seen["url"].startswith("https://nyaa.land/?page=rss&q="))
+        self.assertIn("c=1_0", seen["url"])
 
     def test_custom_rss_query_template(self):
         seen = []

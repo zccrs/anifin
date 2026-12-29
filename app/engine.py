@@ -866,7 +866,8 @@ def mikan_search(name, log=_log, base_url="https://mikanime.tv", timeout=None, r
 
 def nyaa_search(name, log=_log, base_url="https://nyaa.si", timeout=None, retries=3):
     base = (base_url or "https://nyaa.si").rstrip("/")
-    url = base + "/?page=rss&q=" + urllib.parse.quote(name) + "&c=1_2"
+    # c=1_0 = 全部动画分类；c=1_2 仅英文翻译，会漏掉中文/生肉发布。
+    url = base + "/?page=rss&q=" + urllib.parse.quote(name) + "&c=1_0"
     try:
         return _rss_items(_get(url, timeout=timeout or timing.seconds("search_seconds"), retries=retries))
     except Exception as e:                          # noqa: BLE001
