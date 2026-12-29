@@ -712,6 +712,31 @@ def serve(handler, path, query=None, redirect_url=None):
         handler.send_error(404)
         return
     cfg = C.load()
+    # A GET starts a fresh playback attempt. Remove the previous attempt's
+    # failure before status_for() can turn it into an immediate error clip.
+    # _queue_playback also clears this key before enqueueing, but it runs in a
+    # background thread and can start after this request has already rendered.
+    range_header = handler.headers.get("Range") or ""
+    range_match = re.match(r"bytes=(\d+)-", range_header.strip())
+    initial_get = handler.command == "GET" and not (
+        range_match and int(range_match.group(1)) > 0)
+    stale_playback_error = None
+    if initial_get:
+        try:
+            wait_key = "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])
+            errs = dict(cfg.get("playback_errors") or {})
+            stale_playback_error = errs.pop(wait_key, None)
+            if stale_playback_error is not None:
+                # Use the cleaned snapshot even if persistence fails, so this
+                # request cannot render an old error as its current result.
+                cfg = dict(cfg)
+                cfg["playback_errors"] = errs
+                try:
+                    C.patch({"playback_errors": errs})
+                except Exception:
+                    pass
+        except Exception:
+            pass
     try:
         info = status_for(cfg, parsed["work_id"], parsed["season"], parsed["episode"], parsed["movie"])
     except Exception as exc:
@@ -732,9 +757,8 @@ def serve(handler, path, query=None, redirect_url=None):
         return
     # 播放同一占位片段的后续 Range 请求沿用同一片段文件，避免进度文案变化
     # 导致同一个播放会话中途换成不同大小的 MP4；重新点击播放（start=0）才刷新状态。
-    rng = handler.headers.get("Range") or ""
-    rm = re.match(r"bytes=(\d+)-", rng.strip())
-    range_start = int(rm.group(1)) if rm else 0
+    rng = range_header
+    range_start = int(range_match.group(1)) if range_match else 0
     active = _ACTIVE_CLIPS.get(path)
     if range_start > 0 and active and time.time() - active[1] < 4 * 3600 and os.path.isfile(active[0]):
         clip = active[0]
@@ -792,13 +816,11 @@ def serve(handler, path, query=None, redirect_url=None):
         if wait_s > 0:
             _w = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
             wait_key = "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])
+            # The old error was cleared before the initial status lookup. Do
+            # not clear here: the queue thread may already have written a new
+            # synchronous enqueue failure while this request was starting its
+            # wait, and that new result must be allowed to end the wait.
             start_sec = int(time.time())
-            try:
-                errs = dict(C.load().get("playback_errors") or {})
-                if errs.pop(wait_key, None) is not None:
-                    C.patch({"playback_errors": errs})
-            except Exception:
-                pass
             deadline = time.time() + wait_s
             ver = video_events.version()
             while True:
@@ -814,7 +836,8 @@ def serve(handler, path, query=None, redirect_url=None):
                             err_at = int(perr.get("at") or 0)
                         except (TypeError, ValueError):
                             err_at = 0
-                        if perr.get("error") and err_at >= start_sec:
+                        if (perr.get("error") and err_at >= start_sec
+                                and perr != stale_playback_error):
                             break
                 except Exception:
                     pass

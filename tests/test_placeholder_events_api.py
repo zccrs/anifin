@@ -464,8 +464,11 @@ class PlaceholderServeTest(unittest.TestCase):
         with patch.object(placeholder.C, "load", side_effect=lambda: dict(cfg_state)), \
              patch.object(placeholder.C, "patch", side_effect=apply_patch), \
              patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "text": "waiting",
-                                        "task": {"progress": 1}, "followed": False}), \
+                          side_effect=lambda cfg, *args: {
+                              "ok": True,
+                              "text": "old error" if key in (cfg.get("playback_errors") or {}) else "waiting",
+                              "error": "old error" if key in (cfg.get("playback_errors") or {}) else None,
+                              "task": {"progress": 1}, "followed": False}), \
              patch.object(placeholder, "parse_path",
                           return_value={"work_id": WORK["id"], "season": 1,
                                         "episode": 1, "movie": False}), \
@@ -484,13 +487,16 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertNotIn(key, cfg_state.get("playback_errors") or {})
         serve_file.assert_called_once()
 
-    def test_serve_wait_loop_stops_on_playback_error_and_serves_clip(self):
+    def test_serve_wait_loop_stops_on_new_playback_error_and_serves_clip(self):
         clip = self.root / "clip.mp4"
         clip.write_bytes(b"x" * 100)
         h = FakeHandler()
-        cfg_now = {"playback_errors": {"abcdef123456:1:1": {"error": "no source",
-                                                             "at": int(time.time()) + 1}}}
-        with patch.object(placeholder.C, "load", return_value=cfg_now), \
+        key = "abcdef123456:1:1"
+        cfg_now = {"playback_errors": {}}
+        def wait_and_fail(ver, remaining):
+            cfg_now["playback_errors"][key] = {"error": "no source", "at": int(time.time()) + 1}
+            return ver
+        with patch.object(placeholder.C, "load", side_effect=lambda: cfg_now), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting",
                                         "task": {"progress": 1}, "followed": False}), \
@@ -501,7 +507,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_find_real_url", return_value=""), \
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
-             patch("video_events.wait", return_value=1), \
+             patch("video_events.wait", side_effect=wait_and_fail), \
              patch("timing.seconds", return_value=10), \
              patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
              patch.object(placeholder, "_serve_file") as serve_file:
