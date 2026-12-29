@@ -1,4 +1,5 @@
 """存量视频规范化迁移：视频/strm/nfo 改名、重复清理，幂等可重复执行。"""
+import html
 import os
 import re
 import shutil
@@ -313,13 +314,28 @@ def _cleanup_obsolete_metadata(view_season_dir, meta_season_dir, work, sn,
 
 
 def _normalize_metadata_names(meta_season_dir, work, sn, desired_stems, summary,
-                              dry_run=False, movie=False):
+                              dry_run=False, movie=False, catalog_work=None):
     if movie or not os.path.isdir(meta_season_dir):
         return
     try:
         names = sorted(os.listdir(meta_season_dir))
     except OSError:
         return
+    catalog_eps = {}
+    for season in (catalog_work or {}).get("seasons") or []:
+        try:
+            catalog_sn = int(season.get("season") or 1)
+        except (TypeError, ValueError):
+            continue
+        for episode in season.get("episodes") or season.get("eps") or []:
+            try:
+                catalog_ep = int(episode.get("ep") if episode.get("ep") is not None
+                                 else episode.get("episode"))
+            except (TypeError, ValueError):
+                continue
+            plot = str(episode.get("plot") or "").strip()
+            if len(re.findall(r"[\u4e00-\u9fff]", plot)) >= 8:
+                catalog_eps[(catalog_sn, catalog_ep)] = plot
     for nm in names:
         if nm.startswith(".wh."):
             continue
@@ -335,6 +351,41 @@ def _normalize_metadata_names(meta_season_dir, work, sn, desired_stems, summary,
         want_stem = desired_stems.get((sn, ep))
         if not want_stem:
             continue
+        # A stale user-library NFO can carry English text and be renamed over
+        # the official Chinese NFO by the overlay. Prefer the official catalog
+        # plot for empty/English NFOs before they get their canonical name.
+        catalog_plot = catalog_eps.get((int(sn), ep))
+        if catalog_plot:
+            nfo_path = os.path.join(meta_season_dir, nm)
+            try:
+                with open(nfo_path, encoding="utf-8", errors="replace") as fh:
+                    nfo_text = fh.read()
+                plot_match = re.search(r"(<plot(?:\s[^>]*)?>)(.*?)(</plot>)",
+                                       nfo_text, re.I | re.S)
+                old_plot = ""
+                if plot_match:
+                    old_plot = html.unescape(re.sub(r"<[^>]+>", "", plot_match.group(2))).strip()
+                english_plot = (len(old_plot) >= 25
+                                and len(re.findall(r"[A-Za-z]", old_plot)) >= 20
+                                and len(re.findall(r"[\u4e00-\u9fff]", old_plot)) < 8)
+                if not plot_match or not old_plot or english_plot:
+                    replacement = (plot_match.group(1) + html.escape(catalog_plot, quote=False)
+                                   + plot_match.group(3)) if plot_match else nfo_text
+                    if not plot_match:
+                        replacement, self_closing = re.subn(
+                            r"<plot\s*/>", "<plot>%s</plot>" % html.escape(catalog_plot, quote=False),
+                            nfo_text, count=1, flags=re.I)
+                        if not self_closing:
+                            replacement = re.sub(r"</(?:episodedetails|tv)>",
+                                                 "  <plot>%s</plot>\n</episodedetails>"
+                                                 % html.escape(catalog_plot, quote=False),
+                                                 nfo_text, count=1, flags=re.I)
+                    if replacement != nfo_text and not dry_run:
+                        with open(nfo_path, "w", encoding="utf-8") as fh:
+                            fh.write(nfo_text.replace(plot_match.group(0), replacement, 1)
+                                     if plot_match else replacement)
+            except OSError:
+                pass
         if stem == want_stem:
             continue
         target_name = want_stem + suffix
@@ -366,6 +417,7 @@ def normalize_work_target(cfg, work, target, adapter, root_id, dry_run=False, lo
     work_ent = _find_dir(adapter, cat_ent["id"], work_name)
     if not work_ent:
         return summary
+    catalog_work = library.catalog_entry(str(work.get("id") or "")) or {}
     typ = _target_type(cfg, target)
     meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     hist_names = _work_history_names(cfg, work)
@@ -679,7 +731,8 @@ def normalize_work_target(cfg, work, target, adapter, root_id, dry_run=False, lo
                         summary["strm_renamed"].append((strm_name, desired_strm))
         # 2) 同步分集 nfo / 缩略图命名
         _normalize_metadata_names(meta_season_dir, work, sn, desired_stems,
-                                  summary, dry_run=dry_run, movie=movie)
+                                  summary, dry_run=dry_run, movie=movie,
+                                  catalog_work=catalog_work)
         view_base = cfg.get("meta_dir") or getattr(ML, "META_ROOT", "") or meta_dir
         view_root_for_work = os.path.join(str(view_base), str(work.get("path") or ""))
         view_season_dir = (meta_season_dir if os.path.abspath(view_root_for_work)

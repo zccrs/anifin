@@ -86,7 +86,10 @@ def apply_work(w):
     tw = get_work(w.get("id"))
     if not tw:
         return w
-    if tw.get("plot"):
+    # The translation store is user writable and may contain source text from
+    # older/imported records. Never let an English source string replace the
+    # Chinese catalog text returned by the metadata layer.
+    if tw.get("plot") and not is_untranslated(tw["plot"]):
         w["plot"] = tw["plot"]
     if tw.get("title"):
         w["title"] = tw["title"]
@@ -108,7 +111,7 @@ def apply_work(w):
                 ov = eps_map.get((sn, en))
                 if not ov:
                     continue
-                if ov.get("plot"):
+                if ov.get("plot") and not is_untranslated(ov["plot"]):
                     e["plot"] = ov["plot"]
                 if ov.get("name"):
                     e["name"] = ov["name"]
@@ -159,7 +162,7 @@ def _materialize_local_nfo(wid, tw):
                 xml = open(src, encoding="utf-8", errors="replace").read()
                 if tw.get("title"):
                     xml = _replace_tag(xml, "title", tw["title"])
-                if tw.get("plot"):
+                if tw.get("plot") and not is_untranslated(tw["plot"]):
                     xml = _replace_tag(xml, "plot", tw["plot"], cdata=True)
                     xml = _replace_tag(xml, "outline", tw["plot"], cdata=True)
                 dst = os.path.join(local_root, name)
@@ -198,7 +201,7 @@ def _materialize_local_nfo(wid, tw):
                 xml = open(src2, encoding="utf-8", errors="replace").read()
                 if e.get("name"):
                     xml = _replace_tag(xml, "title", e["name"])
-                if e.get("plot"):
+                if e.get("plot") and not is_untranslated(e["plot"]):
                     xml = _replace_tag(xml, "plot", e["plot"], cdata=True)
                 os.makedirs(local_sdir, exist_ok=True)
                 with open(os.path.join(local_sdir, fname), "w", encoding="utf-8") as f:
@@ -221,7 +224,7 @@ def save_work(wid, plot=None, episodes=None, title=None, source="assistant"):
         tw = dict(works.get(wid) or {})
         if title:
             tw["title"] = str(title)
-        if plot:
+        if plot and not is_untranslated(plot):
             tw["plot"] = str(plot)
         if episodes:
             by = {}
@@ -239,7 +242,7 @@ def save_work(wid, plot=None, episodes=None, title=None, source="assistant"):
                 except Exception:
                     continue
                 item = dict(by.get((sn, ep)) or {"season": sn, "ep": ep})
-                if e.get("plot"):
+                if e.get("plot") and not is_untranslated(e["plot"]):
                     item["plot"] = str(e["plot"])
                 if e.get("name"):
                     item["name"] = str(e["name"])

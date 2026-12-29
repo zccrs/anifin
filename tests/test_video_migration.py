@@ -116,6 +116,45 @@ class VideoMigrationCloudTests(unittest.TestCase):
         self.assertEqual(res2["strm_renamed"], [])
         self.assertEqual(res2["meta_renamed"], [])
 
+    def test_metadata_rename_replaces_english_plot_from_official_catalog(self):
+        work = self._ice_work()
+        season_meta = self.meta / work["path"] / "Season 02"
+        season_meta.mkdir(parents=True)
+        old = season_meta / "冰之城墙 - S02E01.nfo"
+        old.write_text(
+            "<episodedetails><plot>Gray skies mirror the group's uneasy mood "
+            "as the story begins.</plot><dateadded>2026-12-16</dateadded></episodedetails>",
+            encoding="utf-8")
+        chinese = "烦恼再三，最终还是拒绝了阳太告白的美姬。凑担心美姬而上前搭话。"
+        summary = {"meta_renamed": [], "meta_hidden": []}
+        M._normalize_metadata_names(
+            str(season_meta), work, 2,
+            {(2, 1): "冰之城墙 第二季 - S02E01"}, summary,
+            catalog_work={"seasons": [{"season": 2,
+                                       "episodes": [{"ep": 1, "plot": chinese}]}]},
+        )
+        result = (season_meta / "冰之城墙 第二季 - S02E01.nfo").read_text(encoding="utf-8")
+        self.assertIn(chinese, result)
+        self.assertIn("<dateadded>2026-12-16</dateadded>", result)
+
+    def test_metadata_rename_fills_self_closing_plot_from_official_catalog(self):
+        work = self._ice_work()
+        work["seasons"][0]["episodes"].append({"ep": 11})
+        season_meta = self.meta / work["path"] / "Season 02"
+        season_meta.mkdir(parents=True)
+        (season_meta / "冰之城墙 - S02E11.nfo").write_text(
+            "<episodedetails><plot /></episodedetails>", encoding="utf-8")
+        chinese = "官方目录中的第十一集中文简介，迁移时应写入 NFO。"
+        M._normalize_metadata_names(
+            str(season_meta), work, 2,
+            {(2, 11): "冰之城墙 第二季 - S02E11"},
+            {"meta_renamed": [], "meta_hidden": []},
+            catalog_work={"seasons": [{"season": 2,
+                                       "episodes": [{"ep": 11, "plot": chinese}]}]},
+        )
+        result = (season_meta / "冰之城墙 第二季 - S02E11.nfo").read_text(encoding="utf-8")
+        self.assertIn("<plot>" + chinese + "</plot>", result)
+
     def test_obsolete_placeholder_strm_nfo_are_hidden_from_merged_view(self):
         work = self._ice_work()
         work["seasons"] = [{"season": 2, "episodes": [{"ep": 1}]}]
