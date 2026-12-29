@@ -145,6 +145,74 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(saved["source_prefs"]["w2"]["2"], {"source": "", "group": "GroupA"})
         self.assertEqual(start.call_args.args[1], "w2")
 
+    def test_follow_start_seed_uses_sidecar_source_as_queued(self):
+        A = self.A
+        import download_sources as DS
+        work = split_work(eps=2)
+        item = {"title": "[GroupA] 无职转生 - 01 [1080p]", "release_title": "[GroupA] 无职转生 - 01 [1080p]",
+                "ep": 1, "season": 1, "source": "mikan", "score": 80,
+                "magnet": "magnet:?xt=urn:btih:" + "b" * 40,
+                "quality": {"group": "GroupA", "resolution": "1080p"}}
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+             patch.object(A.engine, "follow_baseline_ep", return_value=0), \
+             patch.object(A.engine, "follow_baseline_seasons", return_value={1: 0}), \
+             patch.object(A, "_default_follow_source_group", return_value="GroupA"), \
+             patch.object(DS, "sources_for_work", return_value=[{"work_id": "w2"}]), \
+             patch.object(A.engine, "_items_from_sidecars", return_value=[item]), \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             patch.object(A.engine, "run_and_save",
+                          return_value={"ok": True, "queued": 2}), \
+             self.threads_inline():
+            r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
+                                                "channels": ["mikan"], "group": "GroupA"})
+            self.A.event_checker.wait_idle(2)
+        self.assertTrue(r["ok"], r)
+        hist = {x["ep"]: x for x in (A.C.load().get("history") or [])}
+        self.assertEqual(hist[1]["status"], "queued")
+        self.assertEqual(hist[1]["stage"], "已找到片源，准备下载")
+        self.assertEqual(hist[2]["status"], "searching")
+
+    def test_channels_bilibili_empty_official_reports_metadata_sources(self):
+        A = self.A
+        import download_sources as DS
+        work = {"id": "chbili1", "title": "冰之城墙 第二季",
+                "path": "动漫/2026年-秋季番/冰之城墙 第二季 (2026)",
+                "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 14)]}],
+                "series_id": "sid", "season_number": 2}
+        side = [{"source": "bilibili", "season": 2, "episode": ep, "score": 100 + ep,
+                 "release_title": "【4K简中】冰之城墙 第二季 第%d话" % ep,
+                 "direct": True, "bili_ep": {"bvid": "BV%d" % ep}}
+                for ep in range(1, 14)]
+        old_cache = dict(A._CHANNEL_CACHE)
+        old_sources = A.source_sites.BUILTIN_SOURCES
+        A._CHANNEL_CACHE.clear()
+        try:
+            with patch.object(A.source_sites, "BUILTIN_SOURCES", []), \
+                 patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=side), \
+                 patch.object(A.vbili, "find_work_episodes", return_value=({}, None)), \
+                 patch.object(A.engine, "_bili_storage_target", return_value=("", None, "")):
+                r = self.get("/api/channels?id=chbili1&season=2")
+            self.assertTrue(r["ok"], r)
+            bc = next(c for c in r["channels"] if c["id"] == "bilibili")
+            self.assertEqual(bc["note"], "B站官方番剧未匹配，元数据已有 13 集 UP/4K 来源可选")
+            self.assertNotIn("未找到可用剧集", bc["note"])
+            self.assertTrue(bc["groups"])
+            A._CHANNEL_CACHE.clear()
+            with patch.object(A.source_sites, "BUILTIN_SOURCES", []), \
+                 patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=[]), \
+                 patch.object(A.vbili, "find_work_episodes", return_value=({}, None)), \
+                 patch.object(A.engine, "_bili_storage_target", return_value=("", None, "")):
+                r2 = self.get("/api/channels?id=chbili1&season=2&x=2")
+            bc2 = next(c for c in r2["channels"] if c["id"] == "bilibili")
+            self.assertEqual(bc2["note"], "B站未找到可用剧集")
+        finally:
+            A._CHANNEL_CACHE.clear()
+            A._CHANNEL_CACHE.update(old_cache)
+            A.source_sites.BUILTIN_SOURCES = old_sources
+
     def test_follow_start_seeds_pending_and_triggers_engine(self):
         A = self.A
         work = split_work(eps=3)

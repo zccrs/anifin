@@ -654,8 +654,6 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
     fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
     # 播放路径只消费既有 sidecar；在线刷新由独立后台任务完成。
     items = E._normalize_season_items(items, work, season)
-    # 点播单集路径只处理磁力/种子；B 站直下由追番流程或在线刷新负责。
-    items = [it for it in items if not it.get("direct")]
     expected = E._season_expected_eps(work, season)
     chosen_group, _ginfo = select_source(items, expected_eps=expected)
     pool = [it for it in items if E._item_episode(it) == episode
@@ -684,6 +682,71 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
                 url = E._magnet(ih, str(batch_item.get("title") or title))
         if not batch_item:
             url = ""
+    direct_item = None
+    if not url:
+        direct_pool = [it for it in pool if it.get("direct") and it.get("bili_ep")]
+        if not direct_pool:
+            direct_pool = [it for it in items
+                           if it.get("direct") and it.get("bili_ep")
+                           and E._item_episode(it) == episode]
+        if direct_pool:
+            direct_item = max(direct_pool, key=lambda it: E._item_score(it))
+    if direct_item:
+        brole, btarget, bkind = E._bili_storage_target(cfg)
+        if not btarget:
+            return {"ok": False,
+                    "error": "B站源试看需要配置本地或 115 视频存储目录（也可加入追番等待整季下载）"}
+        job_id = f"bili-{wid}-{season}-{episode}"
+        cur_cfg = C.load()
+        existing_task = next((t for t in (cur_cfg.get("tasks") or [])
+                              if isinstance(t, dict) and t.get("bili_job") == job_id
+                              and str(t.get("status") or "queued") not in ("failed", "cancelled", "done")),
+                             None)
+        if existing_task:
+            return {"ok": True, "duplicate": True, "task": existing_task}
+        cookies = ((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies") or ""
+        extra = {"bili_kind": bkind}
+        if bkind == "local":
+            try:
+                bdest, brel = E._bili_dest_path(btarget, work, season, episode)
+            except Exception as exc:
+                return {"ok": False, "error": f"B站直下目标路径无效：{str(exc)[:120]}"}
+            if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
+                return {"ok": True, "already": True, "message": "本地目标已有视频"}
+            extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
+                          "bili_filename": os.path.basename(brel)})
+        else:
+            parts, fname = E._bili_115_plan(work, season, episode)
+            bdest = E._bili_temp_path(job_id)
+            extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
+                          "bili_mount_id": btarget.get("mount_id") or "",
+                          "bili_dir_parts": parts, "bili_filename": fname})
+        bili_ep = direct_item.get("bili_ep") or {}
+        surl = (f"https://www.bilibili.com/video/{bili_ep.get('bvid')}"
+                if bili_ep.get("bvid") else
+                f"https://www.bilibili.com/bangumi/play/ep{bili_ep.get('ep_id')}")
+        tk = {"bili": True, "bili_job": job_id, "bili_ep": bili_ep, "bili_hash": job_id,
+              "title": str(direct_item.get("title") or direct_item.get("release_title") or title),
+              "original_name": str(direct_item.get("title") or direct_item.get("release_title") or title),
+              "work": wid, "rel": rel, "library": lib, "season": season, "ep": episode,
+              "layout": VL.layout_work(work), "source_url": surl,
+              "bili_remaster": bool(direct_item.get("remaster")),
+              "trial": bool(trial), "added": int(time.time())}
+        tk.update(extra)
+        try:
+            E._bili_start_job(cfg, tk, cookies, log=log)
+        except Exception as exc:
+            return {"ok": False, "error": f"B站直下启动失败：{str(exc)[:120]}"}
+        TS.init_record(tk, "queued", now=tk.get("added"))
+        cur_tasks = list(C.load().get("tasks") or [])
+        if not any(t.get("bili_job") == job_id for t in cur_tasks if isinstance(t, dict)):
+            cur_tasks.append(tk)
+        C.patch({"tasks": cur_tasks})
+        import video_events
+        video_events.wake()
+        log(f"B站源单集{'试看' if trial else '下载'}已排队：{title} S{season:02d}E{episode:02d}")
+        return {"ok": True, "task": tk, "work": wid, "rel": rel, "library": lib,
+                "direct": True}
     if not url:
         return {"ok": False, "error": "未找到这一集的片源"}
     args = {"title": title, "url": url, "library": lib, "year": str(work.get("year") or ""),
@@ -761,11 +824,14 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
                 provider = dest.get("type") or video_store.mount_type(cfg, mid) or "115"
                 size_bytes = 0
                 last_name = ""
+                last_original_name = ""
                 for item in items:
                     fid = mid + "~" + str(item.get("pc") or item["fid"])
                     fname = item.get("n") or item.get("name") or ""
                     if fname:
                         last_name = fname
+                    if item.get("source_name") or item.get("original_name"):
+                        last_original_name = str(item.get("source_name") or item.get("original_name"))
                     try:
                         size_bytes += int(item.get("s") or item.get("size") or 0)
                     except (TypeError, ValueError):
@@ -781,7 +847,8 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
                     pass
                 result["done"] += 1
                 record(dict(task, status="done", strm=dst, size_bytes=size_bytes,
-                            name=last_name, download_type=("quark" if provider == "quark" else "115")))
+                            name=last_original_name or last_name,
+                            download_type=("quark" if provider == "quark" else "115")))
                 try:
                     notify_done(work, task,
                                 body=f"来源：{str(task.get('title') or '')[:100]}",
@@ -866,6 +933,7 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                             direct_pending.append(tk)
                             continue
                         fname = item["n"]
+                        bili_orig = str(item.get("source_name") or item.get("name") or fname)
                     except Exception as exc:
                         tk["error"] = str(exc)[:120]
                         tk["progress_text"] = "视频整理失败，等待重试"
@@ -884,6 +952,7 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                     key = secrets.token_hex(24)
                     lazy_drive.save_private(key, [tk["bili_uid"], tk["bili_dest_rel"]])
                     fname = os.path.basename(tk["bili_dest_rel"])
+                    bili_orig = str(tk.get("original_name") or tk.get("title") or fname)
                     dst = E._write_strm(cfg, work, tk.get("title", ""), key, fname, "local",
                                         tk.get("season"), tk.get("ep"))
                 if not dst:
@@ -897,7 +966,8 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                 except Exception:
                     sz = 0
                 record(dict(tk, status="done", strm=dst, size_bytes=sz,
-                            name=fname, download_type=("bili_115" if kind == "115" else "bili_local")))
+                            name=bili_orig or fname,
+                            download_type=("bili_115" if kind == "115" else "bili_local")))
                 try:
                     notify_done(work, tk,
                                 body=f"来源：{str(tk.get('title') or '')[:100]}",
@@ -951,8 +1021,12 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             task["_normalizing"] = True
             plan = VL.episode_plan(work, task, [fname for fname, _ in videos])
             last_local_name = ""
-            for (fname, key), (season, ep) in zip(videos, plan):
+            last_original_name = ""
+            originals = list(task.get("_original_names") or [])
+            for idx, ((fname, key), (season, ep)) in enumerate(zip(videos, plan)):
                 last_local_name = fname
+                if idx < len(originals):
+                    last_original_name = originals[idx]
                 dst = E._write_strm(cfg, work, task["title"], key, fname, "local", season, ep)
                 if not dst:
                     raise ValueError("无法生成播放地址")
@@ -960,9 +1034,10 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             task.pop("retrieved", None)
             lazy_drive.finish_transfer(task)
             task.pop("_normalizing", None)
+            task.pop("_original_names", None)
             record(dict(task, status="done", strm=dst,
                         size_bytes=_byte_count(task.get("size") or task.get("size_bytes")),
-                        name=last_local_name, download_type="local"))
+                        name=last_original_name or last_local_name, download_type="local"))
             local_tasks.remove(task)
             notify_done({}, task,
                         body=f"来源：{str(task.get('title') or '')[:100]} {task.get('warning', '')}".strip(),
@@ -1061,6 +1136,7 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                                         fid_info.get("pc") or fid_info["fid"], fid_info.get("name", ""), "115",
                                         tk.get("season"), tk.get("ep"))
                     log(f"已收尾 {str(tk.get('title',''))[:50]} → {'strm ok' if dst else 'strm fail'}")
+                    _legacy_orig = str(item.get("source_name") or item.get("name") or fid_info.get("name", ""))
                     result["done" if dst else "failed"] += 1
                     if dst:
                         try:
@@ -1086,7 +1162,7 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                     record({"status": "done" if dst else "strm_fail",
                             "title": tk.get("title", ""), "ep": tk.get("ep"),
                             "work": tk.get("work"), "work_name": work.get("title", ""),
-                            "name": fid_info.get("name", ""), "strm": dst or "",
+                            "name": _legacy_orig or fid_info.get("name", ""), "strm": dst or "",
                             "size_bytes": _byte_count(fid_info.get("size")),
                             "download_type": "115"})
                     continue

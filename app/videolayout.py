@@ -1,10 +1,10 @@
 """视频存储目录布局：按网盘媒体库标准建立分类/作品/季度目录和文件名。
 
 视频目录（cfg.video_dir，默认未设置）只放视频本体：
-  动漫/剧名 (年份) {tmdb-ID}/Season 01/S01E01.mkv
-  电视剧/剧名 (年份) {tmdb-ID}/Season 01/S01E01.mkv
+  动漫/剧名 (年份) {tmdb-ID}/Season 01/剧名 - S01E01.mkv
+  电视剧/剧名 (年份) {tmdb-ID}/Season 01/剧名 - S01E01.mkv
   电影/片名 (年份)/片名 (年份).mkv
-多版本同集：动漫/.../Season 01/S01E01 - 2160p.mkv、S01E01 - 1080p.mkv
+多版本同集：动漫/.../Season 01/剧名 - S01E01 - 2160p.mkv、剧名 - S01E01 - 1080p.mkv
 电影目录名不放 {tmdb-ID}（TMDB 同名/多版本会被媒体服务器拆成多条），id 写进
 保存到元数据目录的 movie.nfo。元数据（nfo/海报/字幕/弹幕/strm）仍然只放元数据目录。
 """
@@ -116,16 +116,36 @@ def version_from_title(title):
     return " - ".join(parts)
 
 
-def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
+def canonical_video_name(work, season=None, episode=None, ext=".mkv", variant=""):
+    """元数据标准视频文件名：电影 `片名 (年份).ext`；剧集 `作品名 - SxxExx[ - 版本].ext`。"""
+    cat = _category(work)
+    if cat == "电影":
+        base = movie_folder_name(work)
+    else:
+        title = _base_title(work)
+        try:
+            sn = max(1, int(season or (work or {}).get("season") or 1))
+        except (TypeError, ValueError):
+            sn = 1
+        try:
+            ep = max(1, int(episode or 1))
+        except (TypeError, ValueError):
+            ep = 1
+        base = f"{title} - S{sn:02d}E{ep:02d}"
+    variant = str(variant or "").strip()
+    if variant:
+        base += " - " + _sanitize(variant)
+    return base + _ext(ext)
+
+
+def target_path(cfg, work, season=None, episode=None, ext=".mkv", variant=""):
     """返回标准视频落盘路径（纯计算，不创建目录/文件）；未设置目录返回空串。"""
     cat = _category(work)
     wd = work_dir(cfg, work)
     if not wd:
         return ""
-    title = _base_title(work)
-    year = _year_of(work)
     if cat == "电影":
-        return os.path.join(wd, movie_folder_name(work) + _ext(ext))
+        return os.path.join(wd, canonical_video_name(work, ext=ext))
     try:
         sn = max(1, int(season or (work or {}).get("season") or 1))
     except (TypeError, ValueError):
@@ -134,11 +154,9 @@ def target_path(cfg, work, season=None, episode=None, ext=".mkv"):
         ep = max(1, int(episode or 1))
     except (TypeError, ValueError):
         ep = 1
-    fname = f"S{sn:02d}E{ep:02d}"
-    if str((work or {}).get("version") or "").strip():
-        # 同一集保留多个版本时，用质量/版本标签区分（默认单版本不带标签）
-        fname += " - " + _sanitize(work.get("version"))
-    return os.path.join(wd, f"Season {sn:02d}", fname + _ext(ext))
+    tag = variant if str(variant or "").strip() else str((work or {}).get("version") or "").strip()
+    return os.path.join(wd, f"Season {sn:02d}",
+                        canonical_video_name(work, sn, ep, ext, tag))
 
 
 def episode_plan(work, task, names):

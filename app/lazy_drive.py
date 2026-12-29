@@ -130,17 +130,14 @@ def submit(target, url):
     return {"downloader_id": r["id"], "destination": dict(target), "submitted_ns": started}
 
 
-def destination_file(target, name, task=None):
+def destination_file(target, name, task=None, variant=""):
     import videolayout as layout
     uid = target["uid"]
     if task and task.get("layout"):
         root = resolve(uid, target["path"])
         path = layout.target_path({"video_dir": str(root)}, task["layout"],
-                                  task.get("season"), task.get("ep"), Path(name).suffix)
-        # Keep the downloader's original filename inside the standard folder.
-        folder = str(Path(path).relative_to(root).parent)
-        base = Path(str(name)).name
-        rel = str(Path(folder) / base) if folder not in ("", ".") else base
+                                  task.get("season"), task.get("ep"), Path(name).suffix, variant)
+        rel = str(Path(path).relative_to(root))
         name = rel
     return resolve(uid, target["path"] + "/" + name, False)
 
@@ -178,6 +175,7 @@ def completed(task, cfg=None):
     if not task.get("layout"):
         raise ValueError("缺少作品信息，无法规范化视频目录")
     plan = layout.episode_plan(task["layout"], task, files)
+    originals = []
     for name, (season, episode) in zip(files, plan):
         if not isinstance(name, str) or not name.lower().endswith(VIDEO) or name.startswith("/"):
             continue
@@ -185,6 +183,17 @@ def completed(task, cfg=None):
         if not src.is_file() or not src.stat().st_size:
             raise ValueError("下载已完成，但未找到视频，请核对下载器保存目录")
         dst = destination_file(target, name, dict(task, season=season, ep=episode))
+        if dst.exists() and not src.samefile(dst) and not (dst.is_file() and same_content(src, dst)):
+            variant = layout.version_from_title(name)
+            tried = 0
+            while dst.exists() and not (dst.is_file() and same_content(src, dst)):
+                tried += 1
+                alt = variant if tried == 1 and variant else (
+                    f"{variant} v{tried}" if variant else f"v{tried}")
+                dst = destination_file(target, name, dict(task, season=season, ep=episode),
+                                       variant=alt)
+                if tried > 20:
+                    raise ValueError("目标目录存在同名视频文件，未覆盖")
         if dst != src and not (dst.exists() and src.samefile(dst)):
             before = src.stat()
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -206,6 +215,8 @@ def completed(task, cfg=None):
         key = secrets.token_hex(24)
         save_private(key, [uid, str(dst.relative_to(ROOT / uid))])
         videos.append((dst.name, key))
+        originals.append(name)
+    task["_original_names"] = originals
     if not videos:
         raise ValueError("任务中没有可识别的视频文件")
     task["_transfers"] = transfers

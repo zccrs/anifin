@@ -27,6 +27,10 @@ def invalidate():
         except NameError:
             pass
         try:
+            _SERIES_PRIOR_CACHE.clear()
+        except NameError:
+            pass
+        try:
             os.unlink(_cache_file(""))
         except OSError:
             pass
@@ -255,6 +259,47 @@ def structural_season_numbers(work):
         if n not in nums:
             nums.append(n)
     return nums
+
+
+_SERIES_PRIOR_CACHE = {}
+
+
+def series_prior_episode_count(work, season=None):
+    """拆分单季作品的系列前作集数（用于把连续发布编号换算为本季集号）。"""
+    work = work or {}
+    sf = series_fields(work)
+    sid = str(sf.get("series_id") or "")
+    if not sid:
+        return 0
+    real_sn = 0
+    try:
+        real_sn = int(sf.get("season_number") or 0)
+    except (TypeError, ValueError):
+        real_sn = 0
+    if real_sn <= 1:
+        return 0
+    wid = str(work.get("id") or "")
+    key = (sid, real_sn, wid)
+    cached = _SERIES_PRIOR_CACHE.get(key)
+    if cached is not None:
+        return cached
+    total = 0
+    for c in catalog():
+        if not isinstance(c, dict) or str(c.get("id") or "") == wid:
+            continue
+        csf = series_fields(c)
+        if str(csf.get("series_id") or "") != sid:
+            continue
+        try:
+            csn = int(csf.get("season_number") or 0)
+        except (TypeError, ValueError):
+            csn = 0
+        if 0 < csn < real_sn:
+            total += sum(len(s.get("episodes") or []) for s in (c.get("seasons") or []))
+    if len(_SERIES_PRIOR_CACHE) > 500:
+        _SERIES_PRIOR_CACHE.clear()
+    _SERIES_PRIOR_CACHE[key] = total
+    return total
 
 
 def resolve_season_number(work, season=None, default=None):
@@ -953,6 +998,28 @@ def _merge_episodes(local_seasons, cat_seasons):
     """把内置目录的完整分集信息与本地 strm 分集合并（本地 file/strm 字段优先保留）。"""
     if not cat_seasons:
         return local_seasons or []
+    # 目录里若误把发布组连续编号（如 SweetSub - 27）写成 E27，会形成跳号幽灵集；
+    # 本季标准集号必须是 1..N 连续序列，遇到跳号后的幽灵条目直接丢弃。
+    cat_keep = {}
+    for cs in cat_seasons:
+        try:
+            sn = int(cs.get("season") or 1)
+        except (TypeError, ValueError):
+            sn = 1
+        expect = 1
+        keep = set()
+        ordered = []
+        for ce in cs.get("episodes") or []:
+            try:
+                ep_no = int(ce.get("ep") or 0)
+            except (TypeError, ValueError):
+                continue
+            ordered.append((ep_no, ce))
+        for ep_no, _ce in sorted(ordered, key=lambda x: x[0]):
+            if ep_no == expect:
+                keep.add(ep_no)
+                expect += 1
+        cat_keep[sn] = keep
     lmap = {}
     for s in (local_seasons or []):
         for e in (s.get("episodes") or []):
@@ -960,8 +1027,18 @@ def _merge_episodes(local_seasons, cat_seasons):
     out = []
     used = set()
     for cs in cat_seasons:
+        try:
+            csn = int(cs.get("season") or 1)
+        except (TypeError, ValueError):
+            csn = 1
         eps = []
         for ce in (cs.get("episodes") or []):
+            try:
+                ep_no = int(ce.get("ep") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ep_no not in cat_keep.get(csn, set()):
+                continue
             key = (cs.get("season"), ce.get("ep"))
             ep = dict(ce)
             le = lmap.get(key)
@@ -977,8 +1054,38 @@ def _merge_episodes(local_seasons, cat_seasons):
         merged["episodes"] = eps
         out.append(merged)
     if local_seasons:
+        cat_max = {}
+        for s in out:
+            try:
+                sn = int(s.get("season") or 1)
+            except (TypeError, ValueError):
+                sn = 1
+            eps = []
+            for e in s.get("episodes") or []:
+                try:
+                    eps.append(int(e.get("ep") or 0))
+                except (TypeError, ValueError):
+                    pass
+            cat_max[sn] = max(eps) if eps else 0
         for s in local_seasons:
-            extra = [e for e in (s.get("episodes") or []) if (s.get("season"), e.get("ep")) not in used]
+            try:
+                sn = int(s.get("season") or 1)
+            except (TypeError, ValueError):
+                sn = 1
+            raw_extra = [e for e in (s.get("episodes") or [])
+                         if (s.get("season"), e.get("ep")) not in used]
+            # 目录已声明本季标准集数时，只保留紧邻标准末集的连续扩展集；
+            # 像 SweetSub 连续编号 27 被误当成本季第 27 集这种跳号幽灵集必须丢弃。
+            max_ep = cat_max.get(sn, 0)
+            extra = []
+            for e in sorted(raw_extra, key=lambda x: x.get("ep") or 0):
+                try:
+                    ep = int(e.get("ep") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if max_ep and ep > 0 and ep == max_ep + 1:
+                    extra.append(e)
+                    max_ep = ep
             if extra:
                 cur = next((x for x in out if x.get("season") == s.get("season")), None)
                 if cur:

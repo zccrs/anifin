@@ -70,7 +70,7 @@ class CloudLayout:
 
 
 def normalize(adapter, root, work, task, items):
-    """Move each file into its standard folder while retaining its original filename."""
+    """Move each file into its standard folder and canonical metadata filename."""
     names = [str(x.get("n") or x.get("name") or "") for x in items]
     plan = layout.episode_plan(work, task, names)
     out = []
@@ -79,8 +79,8 @@ def normalize(adapter, root, work, task, items):
         ext = os.path.splitext(original)[1].lower()
         if not fid or ext not in layout.VIDEO_EXTS:
             raise ValueError("视频标识或扩展名无效")
-        # target_path supplies the work/season folder; the video file itself
-        # keeps the exact name returned by the cloud/local downloader.
+        # target_path supplies canonical work/season/filename (title - SxxExx);
+        # download history keeps the release original in source_name.
         path = layout.target_path({"video_dir": "/virtual"}, work, season, episode, ext)
         parts = os.path.relpath(path, "/virtual").split(os.sep)
         parent = str(root or "")
@@ -94,12 +94,20 @@ def normalize(adapter, root, work, task, items):
             parent = dirs[0]["id"] if dirs else adapter.mkdir(parent, part)
         entries = adapter.entries(parent)
         current = next((x for x in entries if x["id"] == fid and not x["dir"]), None)
-        name = os.path.basename(original)
-        if not name:
+        if not original or not os.path.basename(original):
             raise ValueError("视频文件名无效")
         occupied = {x["name"] for x in entries if x["id"] != fid}
+        name = parts[-1]
         if name in occupied:
-            raise ValueError("目标目录已有同名视频：" + name)
+            variant = layout.version_from_title(original)
+            tried = 0
+            while name in occupied:
+                tried += 1
+                alt = variant if tried == 1 and variant else (
+                    f"{variant} v{tried}" if variant else f"v{tried}")
+                name = layout.canonical_video_name(work, season, episode, ext, alt)
+                if tried > 20:
+                    raise ValueError("目标目录已有同名视频：" + name)
         if not current:
             adapter.move(fid, parent)
             current = next((x for x in adapter.entries(parent)
@@ -111,8 +119,9 @@ def normalize(adapter, root, work, task, items):
         verified = next((x for x in adapter.entries(parent)
                          if x["id"] == fid and not x["dir"] and x["name"] == name), None)
         if not verified:
-            raise ValueError("等待网盘确认视频已按原文件名保存")
-        out.append(dict(item, n=name, name=name, season=season, ep=episode,
+            raise ValueError("等待网盘确认视频已按规范名保存")
+        out.append(dict(item, n=name, name=name, source_name=original,
+                        season=season, ep=episode,
                         std_path="/".join(parts[:-1] + [name])))
     return out
 

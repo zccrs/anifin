@@ -60,20 +60,34 @@ class CloudLayoutTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cloud_layout.normalize(d, "root", self.work, self.task, items)
         out = cloud_layout.normalize(d, "root", self.work, self.task, items)
-        self.assertEqual(out[0]["n"], "release.mkv")
-        self.assertEqual(out[0]["name"], "release.mkv")
+        self.assertEqual(out[0]["n"], "测试番 - S02E03.mkv")
+        self.assertEqual(out[0]["name"], "测试番 - S02E03.mkv")
+        self.assertEqual(out[0]["source_name"], "release.mkv")
         self.assertEqual(out[0]["pc"], "pick")
-        self.assertEqual(out[0]["std_path"], "动漫/测试番 (2026) {tmdb-123}/Season 02/release.mkv")
+        self.assertEqual(out[0]["std_path"], "动漫/测试番 (2026) {tmdb-123}/Season 02/测试番 - S02E03.mkv")
         self.assertEqual(cloud_layout.normalize(d, "root", self.work, self.task, items), out)
 
-    def test_existing_different_filename_does_not_force_standard_rename(self):
+    def test_existing_different_filename_gets_canonical_rename(self):
         d = MemoryDrive()
         d.data["root"].append({"id": "video", "name": "[G] Show - 03 [1080p].mkv", "dir": False})
         items = [{"fid": "video", "pc": "pick", "n": "[G] Show - 03 [1080p].mkv"}]
         out = cloud_layout.normalize(d, "root", self.work, self.task, items)
-        self.assertEqual(out[0]["n"], "[G] Show - 03 [1080p].mkv")
+        self.assertEqual(out[0]["n"], "测试番 - S02E03.mkv")
+        self.assertEqual(out[0]["source_name"], "[G] Show - 03 [1080p].mkv")
         self.assertEqual(out[0]["std_path"],
-                         "动漫/测试番 (2026) {tmdb-123}/Season 02/[G] Show - 03 [1080p].mkv")
+                         "动漫/测试番 (2026) {tmdb-123}/Season 02/测试番 - S02E03.mkv")
+
+    def test_multiple_versions_get_version_suffix_without_overwriting(self):
+        d = MemoryDrive()
+        d.data["root"].append({"id": "v1", "name": "[GroupA] 1080p.mkv", "dir": False})
+        first = cloud_layout.normalize(d, "root", self.work, self.task,
+                                       [{"fid": "v1", "n": "[GroupA] 1080p.mkv"}])
+        self.assertEqual(first[0]["n"], "测试番 - S02E03.mkv")
+        d.data["root"].append({"id": "v2", "name": "[GroupB] 2160p.mkv", "dir": False})
+        second = cloud_layout.normalize(d, "root", self.work, self.task,
+                                        [{"fid": "v2", "n": "[GroupB] 2160p.mkv"}])
+        self.assertNotEqual(second[0]["n"], first[0]["n"])
+        self.assertIn("S02E03", second[0]["n"])
 
     def test_season_pack_is_planned_before_any_move(self):
         d = MemoryDrive()

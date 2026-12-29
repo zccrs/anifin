@@ -449,11 +449,47 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(h.responses, [302])
         self.assertEqual(h.header("Location"), "http://x/real")
 
+    def test_serve_wait_loop_clears_stale_error_and_waits_full_timeout(self):
+        clip = self.root / "clip.mp4"
+        clip.write_bytes(b"x" * 100)
+        h = FakeHandler()
+        key = "abcdef123456:1:1"
+        cfg_state = {"playback_errors": {key: {"error": "old error", "at": 1}},
+                     "playback_trials": {key: 1}}
+        def apply_patch(values):
+            cfg_state.update(values)
+            return values
+        waits = []
+        start = time.monotonic()
+        with patch.object(placeholder.C, "load", side_effect=lambda: dict(cfg_state)), \
+             patch.object(placeholder.C, "patch", side_effect=apply_patch), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting",
+                                        "task": {"progress": 1}, "followed": False}), \
+             patch.object(placeholder, "parse_path",
+                          return_value={"work_id": WORK["id"], "season": 1,
+                                        "episode": 1, "movie": False}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch("video_events.request_playback"), \
+             patch("video_events.version", return_value=0), \
+             patch("video_events.wait", side_effect=lambda ver, rem: waits.append(rem) or min(0.05, rem)), \
+             patch("timing.seconds", return_value=0.15), \
+             patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
+             patch.object(placeholder, "_serve_file") as serve_file:
+            placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
+        self.assertGreaterEqual(time.monotonic() - start, 0.12)
+        self.assertGreaterEqual(len(waits), 2)
+        self.assertNotIn(key, cfg_state.get("playback_errors") or {})
+        serve_file.assert_called_once()
+
     def test_serve_wait_loop_stops_on_playback_error_and_serves_clip(self):
         clip = self.root / "clip.mp4"
         clip.write_bytes(b"x" * 100)
         h = FakeHandler()
-        cfg_now = {"playback_errors": {"abcdef123456:1:1": {"error": "no source"}}}
+        cfg_now = {"playback_errors": {"abcdef123456:1:1": {"error": "no source",
+                                                             "at": int(time.time()) + 1}}}
         with patch.object(placeholder.C, "load", return_value=cfg_now), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting",

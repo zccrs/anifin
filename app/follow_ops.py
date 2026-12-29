@@ -468,8 +468,15 @@ def favorite_on_jellyfin(work_id, log=None, attempts=25):
     except Exception:
         user_abs = os.path.join("/data/user-library", rel)
     meta_abs = os.path.join(ML.META_ROOT, rel)
+    users = _jf_target_users(url, key)
+    if not users:
+        if log:
+            log(f"同步 JF 收藏失败：{title}（缺少 Jellyfin 用户）")
+        return {"ok": False, "error": "缺少 Jellyfin 用户", "favorited": [], "failed": []}
     done = []
-    for u in _jf_target_users(url, key):
+    failed = []
+    refreshed = False
+    for u in users:
         uid = str((u or {}).get("Id") or "")
         if not uid:
             continue
@@ -482,22 +489,103 @@ def favorite_on_jellyfin(work_id, log=None, attempts=25):
                     ok = True
                     done.append({"user": u.get("Name") or uid, "item": user_item["Id"]})
                 break
+            if not refreshed and attempt >= 2:
+                refreshed = True
+                try:
+                    jelly.refresh_all(url, key)
+                except Exception:
+                    pass
             if attempt + 1 < attempts:
                 time.sleep(2)
-        if not ok and log:
-            log(f"同步 JF 收藏失败：{title} ({u.get('Name') or uid})")
+        if not ok:
+            failed.append({"id": uid, "user": u.get("Name") or uid})
+            if log:
+                log(f"同步 JF 收藏失败：{title} ({u.get('Name') or uid})")
     if log:
         log(f"Anifin 收藏已同步 JF：{title} {done}")
-    return {"ok": True, "favorited": done}
+    return {"ok": bool(done) and not failed, "favorited": done, "failed": failed,
+            "error": "" if done else f"未找到《{title}》的用户库条目"}
+
+
+def _queue_favorite_retries(work_id, failed, url, key, log=None):
+    try:
+        cfg = C.load()
+        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        work = library.get(meta_dir, work_id) or library.catalog_entry(work_id)
+        rel = str((work or {}).get("path") or "")
+        targets = failed or []
+        if not targets:
+            targets = [{"id": str(u.get("Id") or "?"), "user": u.get("Name") or ""}
+                       for u in _jf_target_users(url, key) if u.get("Id")]
+        if rel and targets:
+            pending = list(cfg.get("jf_follow_pending") or [])
+            changed = False
+            for t in targets:
+                entry = {"root": meta_dir, "rel": rel,
+                         "title": str((work or {}).get("title") or ""),
+                         "id": str(work_id), "user": str(t.get("id") or ""),
+                         "original": ""}
+                if entry not in pending:
+                    pending.append(entry)
+                    changed = True
+            if changed:
+                C.patch({"jf_follow_pending": pending})
+    except Exception as exc:                           # noqa: BLE001
+        if log:
+            log(f"追番收藏待重试队列写入失败：{str(exc)[:100]}")
 
 
 def sync_follow_to_jellyfin(work_id, log=None):
-    """Anifin 新增收藏/追番：先刷新用户库视图，再写入 Jellyfin 喜爱。"""
+    """Anifin 新增收藏/追番：先刷新用户库视图并触发 JF 扫描，再写入 Jellyfin 喜爱。"""
     try:
         refresh_user_library(log=log)
     except Exception:
         pass
-    return favorite_on_jellyfin(work_id, log=log)
+    jf = C.load().get("jellyfin") or {}
+    url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
+    if url and key:
+        try:
+            jelly.refresh_all(url, key)
+        except Exception:
+            pass
+    result = favorite_on_jellyfin(work_id, log=log)
+    if not result.get("ok", False):
+        if log:
+            log(f"追番收藏同步未完成：{work_id} {result.get('error') or ''}")
+        _queue_favorite_retries(work_id, result.get("failed") or [], url, key, log=log)
+    return result
+
+
+def sync_all_follows_to_jellyfin(log=None, attempts=2):
+    """启动对账：把 Anifin 现有追番同步标记到 Jellyfin 各普通账号的喜爱。"""
+    cfg = C.load()
+    jf = cfg.get("jellyfin") or {}
+    url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
+    if not (url and key):
+        return {"ok": True, "synced": [], "failed": []}
+    follows = [str(f.get("id") or "") for f in (cfg.get("follow") or [])
+               if isinstance(f, dict) and f.get("id")]
+    if not follows:
+        return {"ok": True, "synced": [], "failed": []}
+    try:
+        refresh_user_library(log=log)
+    except Exception:
+        pass
+    try:
+        jelly.refresh_all(url, key)
+    except Exception:
+        pass
+    synced, failed = [], []
+    for wid in follows:
+        res = favorite_on_jellyfin(wid, log=log, attempts=attempts)
+        if res.get("ok"):
+            synced.append(wid)
+        else:
+            failed.append(wid)
+            _queue_favorite_retries(wid, res.get("failed") or [], url, key, log=log)
+    if log and (synced or failed):
+        log(f"启动追番喜爱同步：成功 {len(synced)}，失败 {len(failed)}")
+    return {"ok": not failed, "synced": synced, "failed": failed}
 
 
 def unfavorite_from_jellyfin(work_id, log=None):

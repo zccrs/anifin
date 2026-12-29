@@ -137,6 +137,7 @@ def _follow_timeline_payload(cfg):
         except Exception:
             work = library.catalog_entry(wid) or {}
         work = dict(work)
+        _apply_poster_cache(work, meta_dir)
         qlist = library.work_quarters(work)
         by_q = {}
         for s in work.get("seasons") or []:
@@ -195,8 +196,10 @@ def _follow_timeline_payload(cfg):
                      "series_id": sf["series_id"], "season_number": sf["season_number"],
                      "season_label": sf["season_label"],
                      "episodes": ep_total, "season_episode_counts": ep_counts,
-                     "has_poster": bool(work.get("has_poster")), "poster": work.get("poster_name") or "",
-                     "poster_cache": bool(work.get("poster_cache"))},
+                     "has_poster": bool(work.get("has_poster")),
+                     "poster": work.get("poster_name") or work.get("poster") or "",
+                     "poster_cache": bool(work.get("poster_cache")),
+                     "poster_v": work.get("poster_v") or ""},
             "quarters": qs,
         })
     return {"ok": True, "current_quarter": today_q, "entries": entries}
@@ -229,11 +232,13 @@ def _default_follow_source_group(cfg, work, season):
         return ""
 
 
-def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="manual_backfill"):
+def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="manual_backfill",
+                            chosen_group=""):
     """点击「补全/下载本季」或刚开始追番时立刻落占位，避免下载页短暂空白。"""
     if not isinstance(work, dict):
         return 0
     import download_history
+    import download_sources as _DS
     hist = list(cfg.get("history") or [])
     wanted = set()
     for x in (seasons or []):
@@ -257,6 +262,34 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="ma
         elif st in ("searching", "queued", "downloading", "pending"):
             pending.add(key)
         existing.setdefault(key, h)
+    covered = {}
+    try:
+        side = _DS.sources_for_work(str(wid),
+                                    meta_dir=cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
+                                    rel_path=work.get("path"))
+        side_items = engine._items_from_sidecars(side)
+        for si, s in enumerate(work.get("seasons") or []):
+            if not isinstance(s, dict):
+                continue
+            try:
+                sn = int(s.get("season") if s.get("season") is not None else si + 1)
+            except (TypeError, ValueError):
+                sn = si + 1
+            if wanted and sn not in wanted:
+                continue
+            norm_items = engine._normalize_season_items(side_items, work, sn)
+            for it in norm_items:
+                if chosen_group and engine._norm_group_name(engine._item_group(it)) != engine._norm_group_name(chosen_group):
+                    continue
+                if engine.is_batch_item(it):
+                    for bep in engine.batch_episodes_for(it, work, sn) or []:
+                        covered.setdefault((sn, int(bep)), it)
+                    continue
+                iep = engine._item_episode(it)
+                if iep:
+                    covered.setdefault((sn, int(iep)), it)
+    except Exception:
+        covered = {}
     now = int(time.time())
     added = 0
     for si, s in enumerate(work.get("seasons") or []):
@@ -277,6 +310,7 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="ma
                 min_ep = int(raw_after or 0)
             except (TypeError, ValueError):
                 min_ep = 0
+        expected_eps = set(engine._season_expected_eps(work, sn) or [])
         eps = [e for e in (s.get("episodes") or []) if isinstance(e, dict)]
         for e in eps:
             try:
@@ -285,14 +319,29 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="ma
                 ep = 0
             if ep <= 0 or ep <= min_ep or (sn, ep) in done or (sn, ep) in pending:
                 continue
+            if expected_eps and ep not in expected_eps:
+                continue
             name = str(e.get("name") or "").strip()
-            entry = {
-                "work": str(wid), "work_name": str(work.get("title") or ""),
-                "season": sn, "ep": ep,
-                "title": name or ("%s 第%d集" % (work.get("title") or "", ep)),
-                "status": "searching", "stage": "查找片源中…",
-                "added": now, "at": now, "source": source,
-            }
+            found = covered.get((sn, ep))
+            if found:
+                found_title = str(found.get("title") or found.get("release_title") or "").strip()
+                entry = {
+                    "work": str(wid), "work_name": str(work.get("title") or ""),
+                    "season": sn, "ep": ep,
+                    "title": found_title or name or ("%s 第%d集" % (work.get("title") or "", ep)),
+                    "status": "queued", "stage": "已找到片源，准备下载",
+                    "added": now, "at": now, "source": source,
+                    "source_group": chosen_group,
+                    "source_url": str(found.get("url") or found.get("magnet") or ""),
+                }
+            else:
+                entry = {
+                    "work": str(wid), "work_name": str(work.get("title") or ""),
+                    "season": sn, "ep": ep,
+                    "title": name or ("%s 第%d集" % (work.get("title") or "", ep)),
+                    "status": "searching", "stage": "查找片源中…",
+                    "added": now, "at": now, "source": source,
+                }
             entry.update(download_history.identity_fields(work, sn))
             old = existing.get((sn, ep))
             if old is not None:
@@ -305,6 +354,48 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="ma
     if added:
         C.patch({"history": hist[-400:]})
     return added
+
+
+def _cleanup_ghost_history(cfg, work_index):
+    """清理不在当前作品标准分集内的失败/搜索幽灵记录（例如发布编号 27 被当成本季 E27）。"""
+    hist = list(cfg.get("history") or [])
+    if not hist or not hasattr(work_index, "by_id"):
+        return 0
+    keep = []
+    removed = 0
+    for h in hist:
+        if not isinstance(h, dict):
+            keep.append(h)
+            continue
+        if str(h.get("status") or "") not in ("failed", "searching"):
+            keep.append(h)
+            continue
+        wid = str(h.get("work") or "")
+        work = work_index.by_id.get(wid)
+        if not work:
+            keep.append(h)
+            continue
+        try:
+            sn = int(h.get("season") or 1)
+            ep = int(h.get("ep") or 0)
+        except (TypeError, ValueError):
+            keep.append(h)
+            continue
+        if ep <= 0:
+            keep.append(h)
+            continue
+        try:
+            allowed = set(engine._season_episode_numbers(
+                work, library.resolve_season_number(work, sn)))
+        except Exception:
+            allowed = set()
+        if allowed and ep not in allowed:
+            removed += 1
+            continue
+        keep.append(h)
+    if removed:
+        C.patch({"history": keep})
+    return removed
 
 
 def _download_work_index_key(cfg, meta_dir):
@@ -1770,11 +1861,13 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
             if path == "/api/downloads":
                 cfg = C.load()
+                import download_history
+                work_index = _download_work_index(cfg)
+                if _cleanup_ghost_history(cfg, work_index):
+                    cfg = C.load()
                 # 下载记录按真实下载任务展示，不因作品被隐藏/去重而丢记录
                 hist = list(cfg.get("history") or [])
                 hist.reverse()
-                import download_history
-                work_index = _download_work_index(cfg)
                 # 拆分后的单季作品：旧 work_id 解析到对应季的新作品，并补齐
                 # series_id / season_number / group_key 供前端按作品或系列归档。
                 hist = download_history.annotate_history(hist, work_index)
@@ -1899,6 +1992,17 @@ class H(BaseHTTPRequestHandler):
                             c["score"] = None
                             c["best_title"] = ""
                             if cid == "bilibili":
+                                _saved_bili = [x for x in (_meta_by_source.get("bilibili") or [])
+                                               if isinstance(x, dict)]
+                                _saved_eps = set()
+                                for _sb in _saved_bili:
+                                    if _sb.get("episode") not in (None, ""):
+                                        try:
+                                            _saved_eps.add((_sb.get("season") or _filter_season or 1,
+                                                            int(_sb.get("episode"))))
+                                        except (TypeError, ValueError):
+                                            pass
+                                _meta_ep_count = len(_saved_eps) or len(_saved_bili)
                                 try:
                                     eps, _sn = vbili.find_work_episodes(
                                         bb.get("cookies") or "", work, log=lambda *a: None)
@@ -1913,12 +2017,21 @@ class H(BaseHTTPRequestHandler):
                                                 len(eps), "（本地下载优先）" if _bkind == "local" else "（网盘离线时仅作备选）")
                                         else:
                                             c["note"] = "B站官方源 · 找到 %d 集（未登录画质较低，登录可下 1080p+/4K）" % len(eps)
+                                    elif _meta_ep_count:
+                                        c["score"] = max(int(x.get("score") or 0) for x in _saved_bili)
+                                        c["from_metadata"] = True
+                                        c["note"] = "B站官方番剧未匹配，元数据已有 %d 集 UP/4K 来源可选" % _meta_ep_count
                                     else:
                                         c["score"] = -1
                                         c["note"] = "B站未找到可用剧集"
                                 except Exception as exc:      # noqa: BLE001
-                                    c["score"] = -1
-                                    c["note"] = "B站探测失败：" + str(exc)[:60]
+                                    if _meta_ep_count:
+                                        c["score"] = max(int(x.get("score") or 0) for x in _saved_bili)
+                                        c["from_metadata"] = True
+                                        c["note"] = "B站官方番剧探测失败，元数据已有 %d 集 UP/4K 来源可选" % _meta_ep_count
+                                    else:
+                                        c["score"] = -1
+                                        c["note"] = "B站探测失败：" + str(exc)[:60]
                                 return
                             if cid.startswith("src:"):
                                 try:
@@ -2986,6 +3099,7 @@ class H(BaseHTTPRequestHandler):
                     f.append(_new)
                 # 追番一定带一个已选来源：用户没选时由后端按候选选默认并持久化。
                 _prefs_patch = None
+                _chosen_saved = ""
                 try:
                     _rec = next((x for x in f if str(x.get("id")) == wid), None)
                     if _rec is not None:
@@ -3007,6 +3121,7 @@ class H(BaseHTTPRequestHandler):
                         if not _chosen:
                             _chosen = _default_follow_source_group(C.load(), _w0 or {}, _sseason)
                         if _chosen:
+                            _chosen_saved = _chosen
                             _keys = library.follow_season_keys(_w0 or {}, _sseason)
                             for _k in _keys:
                                 _sg[_k] = _chosen
@@ -3031,11 +3146,12 @@ class H(BaseHTTPRequestHandler):
                 _rec_now = next((x for x in f if str(x.get("id")) == wid), None)
                 if body.get("include_history"):
                     try:
-                        _seed_pending_downloads(C.load(), _w0, wid, _all_sns)
+                        _seed_pending_downloads(C.load(), _w0, wid, _all_sns,
+                                                source="follow", chosen_group=_chosen_saved)
                     except Exception as _se:
                         log(f"预置下载记录失败 {wid}: {str(_se)[:120]}")
                 elif _rec_now is not None and not ex:
-                    # 短番默认会补历史：先给待下载的集落 searching 占位，下载页立刻有反馈。
+                    # 短番默认会补历史：按已选来源/sidecar 落 queued 占位，下载页立刻有反馈。
                     try:
                         _thr = int((cfg.get("engine") or {}).get("follow_history_threshold") or 30)
                         try:
@@ -3052,7 +3168,7 @@ class H(BaseHTTPRequestHandler):
                                 _after[str(_sn_i)] = 0
                         _seed_pending_downloads(
                             C.load(), _w0, wid, _seed_sns,
-                            after=_after, source="follow")
+                            after=_after, source="follow", chosen_group=_chosen_saved)
                     except Exception as _se:
                         log(f"预置追番下载记录失败 {wid}: {str(_se)[:120]}")
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
@@ -3136,7 +3252,13 @@ class H(BaseHTTPRequestHandler):
                 ex["season_baselines"] = sb
                 C.patch({"follow": f})
                 try:
-                    _seed_pending_downloads(C.load(), work, wid, [season])
+                    _grp = ""
+                    if isinstance(ex.get("source_groups"), dict):
+                        _grp = str(library.follow_season_value(ex["source_groups"], work, season) or "")
+                    if not _grp:
+                        _grp = str(ex.get("source_group") or "")
+                    _seed_pending_downloads(C.load(), work, wid, [season],
+                                            source="season_download", chosen_group=_grp)
                 except Exception as _se:
                     log(f"预置下载记录失败 {wid}: {str(_se)[:120]}")
                 threading.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), kwargs={"log": log}, daemon=True).start()
@@ -3796,6 +3918,14 @@ def initialize_background():
         time.sleep(2)
     _STARTUP.update(state="ready", error="")
     _LAYOUT_READY.set()
+    def _cleanup_history_bg():
+        try:
+            cfg0 = C.load()
+            n = _cleanup_ghost_history(cfg0, _download_work_index(cfg0))
+            if n:
+                log(f"启动清理幽灵下载记录：{n} 条")
+        except Exception as exc:                  # noqa: BLE001
+            log(f"清理幽灵下载记录失败：{str(exc)[:100]}")
     def _prewarm_library():
         try:
             _library_payload_cached(C.load())
@@ -3806,6 +3936,10 @@ def initialize_background():
             seasons.list_quarters(C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
         except Exception:
             pass
+    try:
+        threading.Thread(target=_cleanup_history_bg, daemon=True).start()
+    except Exception:
+        pass
     try:
         threading.Thread(target=_prewarm_library, daemon=True).start()
     except Exception:
@@ -3834,6 +3968,11 @@ def initialize_background():
     try:
         threading.Thread(target=follow_ops.refresh_user_library, kwargs={"log": log},
                          daemon=True).start()
+    except Exception:
+        pass
+    try:
+        threading.Thread(target=follow_ops.sync_all_follows_to_jellyfin,
+                         kwargs={"log": log}, daemon=True).start()
     except Exception:
         pass
     if needs_refresh:

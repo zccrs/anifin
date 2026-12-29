@@ -113,6 +113,27 @@ class SeriesFieldsApiPayloadTests(unittest.TestCase):
                          ("sid", 2, "第二季"))
         self.assertEqual(light["episodes"], 1)
 
+    def test_follow_timeline_work_resolves_poster_from_metadata_view(self):
+        with tempfile.TemporaryDirectory() as td:
+            rel = "动漫/2026年-秋季番/测试作品 第二季 (2026)"
+            root = Path(td) / rel
+            root.mkdir(parents=True)
+            (root / "poster.jpg").write_bytes(b"poster-bytes")
+            work = {
+                "id": "abcdef123456", "title": "测试作品 第二季", "year": "2026", "path": rel,
+                "seasons": [{"season": 1, "episodes": [{"ep": 1, "aired": "2026-10-01"}]}],
+            }
+            cfg = {"meta_dir": td, "follow": [{"id": "abcdef123456", "name": "测试作品 第二季",
+                                               "added": 0, "channels": ["mikan"]}]}
+            with patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.library, "catalog_entry", return_value=None):
+                payload = A._follow_timeline_payload(cfg)
+        ew = payload["entries"][0]["work"]
+        self.assertTrue(ew["has_poster"])
+        self.assertEqual(ew["poster"], "poster.jpg")
+        self.assertTrue(ew["poster_v"])
+        self.assertFalse(ew["poster_cache"])
+
     def test_follow_timeline_work_exposes_series_fields_and_counts(self):
         work = {
             "id": "w1", "title": "测试作品 第二季", "year": "2026", "path": "动漫/2026年-冬季番/测试作品",

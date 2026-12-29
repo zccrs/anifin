@@ -501,18 +501,33 @@ def _normalize_season_items(items, work, season):
     """把绝对集号（多季作品总集编号）换算为本季集号，并丢弃超出本季的条目。"""
     season = library.resolve_season_number(work or {}, season)
     seasons = work.get("seasons") or []
+    structural = []
     before = 0
     total = 0
     for sn in seasons:
+        if not isinstance(sn, dict):
+            continue
         try:
             n = int(sn.get("season") or 1)
         except (TypeError, ValueError):
             continue
+        if n not in structural:
+            structural.append(n)
         cnt = len(sn.get("episodes") or sn.get("eps") or [])
         if n < int(season):
             before += cnt
         elif n == int(season):
             total = cnt
+    if before == 0 and len(structural) == 1:
+        # 拆分后的单季作品只保留本季目录；发布组使用系列连续编号时，
+        # 需加上系列前作集数（如第二季 E13 对应发布编号 27 = 14 + 13）。
+        try:
+            before = int(library.series_prior_episode_count(work or {}, season) or 0)
+        except Exception:
+            before = 0
+    valid = set(_season_episode_numbers(work, season))
+    if not valid and total:
+        valid = set(range(1, total + 1))
     out = []
     for it in items or []:
         if not isinstance(it, dict):
@@ -523,9 +538,9 @@ def _normalize_season_items(items, work, season):
         ep = _item_episode(it)
         if not ep:
             continue
-        if total and ep > total:
+        if valid and ep not in valid:
             mapped = ep - before
-            if 1 <= mapped <= total:
+            if mapped in valid:
                 it = dict(it)
                 it["ep"] = mapped
             else:
@@ -2114,7 +2129,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                                  if _biep.get("bvid") else
                                  f"https://www.bilibili.com/bangumi/play/ep{_biep.get('ep_id')}")
                         tk = {"bili": True, "bili_job": job_id, "bili_ep": _biep, "bili_hash": job_id,
-                              "title": it.get("title", ""), "work": wid, "rel": work["path"],
+                              "title": it.get("title", ""),
+                              "original_name": str(it.get("title") or ""),
+                              "work": wid, "rel": work["path"],
                               "library": work.get("library", "动漫"), "season": season, "ep": ep,
                               "layout": {k: work.get(k) for k in ("title", "year", "tmdb", "library")},
                               "source_url": _surl, "bili_remaster": bool(it.get("remaster")),

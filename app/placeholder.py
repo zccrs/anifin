@@ -330,6 +330,12 @@ def _queue_playback(work, season, ep, movie=False):
         _trigger_engine(C.load(), work_id=wid, season=season)
         return {"ok": True, "followed": True, "whole_season": True, "season": int(season)}
     tkey = "%s:%s:%s" % (wid, season, ep)
+    try:
+        errs = dict(C.load().get("playback_errors") or {})
+        if errs.pop(tkey, None) is not None:
+            C.patch({"playback_errors": errs})
+    except Exception:
+        pass
     with _TRIGGER_LOCK:
         now = time.time()
         last = float((cfg.get("playback_trials") or {}).get(tkey) or 0)
@@ -778,6 +784,14 @@ def serve(handler, path, query=None, redirect_url=None):
             wait_s = 10
         if wait_s > 0:
             _w = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
+            wait_key = "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])
+            start_sec = int(time.time())
+            try:
+                errs = dict(C.load().get("playback_errors") or {})
+                if errs.pop(wait_key, None) is not None:
+                    C.patch({"playback_errors": errs})
+            except Exception:
+                pass
             deadline = time.time() + wait_s
             ver = video_events.version()
             while True:
@@ -788,9 +802,12 @@ def serve(handler, path, query=None, redirect_url=None):
                         real = real_now
                         break
                     if not real_now:
-                        cur_err = ((cfg_now.get("playback_errors") or {}).get(
-                            "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])) or {}).get("error")
-                        if cur_err:
+                        perr = ((cfg_now.get("playback_errors") or {}).get(wait_key) or {})
+                        try:
+                            err_at = int(perr.get("at") or 0)
+                        except (TypeError, ValueError):
+                            err_at = 0
+                        if perr.get("error") and err_at >= start_sec:
                             break
                 except Exception:
                     pass
