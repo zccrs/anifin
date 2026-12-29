@@ -636,6 +636,8 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
   </button>
 )
 
+const IMAGE_CACHE_PAGE_SIZE = 100
+
 const fmtSize = (n: any) => {
   const v = Number(n || 0)
   if (!Number.isFinite(v) || v <= 0) return ''
@@ -834,12 +836,13 @@ export default function App() {
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
   const [metaLabels, setMetaLabels] = useState<Any>({})
-  const [imageCache, setImageCache] = useState<Any>({ items: [], count: 0, total_bytes: 0 })
+  const [imageCache, setImageCache] = useState<Any>({ items: [], total: 0, count: 0, total_bytes: 0 })
   const [imageCacheSummary, setImageCacheSummary] = useState<Any>(null)
   const [imageCacheOpen, setImageCacheOpen] = useState(false)
-  const [imageCacheListLoaded, setImageCacheListLoaded] = useState(false)
+  const [imageCachePage, setImageCachePage] = useState(0)
   const [imageCacheLoading, setImageCacheLoading] = useState(false)
   const [imageCacheError, setImageCacheError] = useState('')
+  const imageCachePageCache = useRef<Record<number, Any>>({})
   const imageCacheListInFlight = useRef(false)
   const [bfStatus, setBfStatus] = useState<Any>(null)
   const [bfMissing, setBfMissing] = useState<Any>(null)
@@ -945,17 +948,24 @@ export default function App() {
     if (d && d.ok) setImageCacheSummary(d)
     else setImageCacheSummary({ count: 0, total_bytes: 0, exists: false })
   }).catch(() => setImageCacheSummary({ count: 0, total_bytes: 0, exists: false }))
-  const loadImageCacheList = async () => {
-    if (imageCacheListInFlight.current || imageCacheListLoaded) return
+  const loadImageCachePage = async (page: number) => {
+    const offset = page * IMAGE_CACHE_PAGE_SIZE
+    const cached = imageCachePageCache.current[offset]
+    if (cached) {
+      setImageCache(cached)
+      setImageCacheError('')
+      return
+    }
+    if (imageCacheListInFlight.current) return
     imageCacheListInFlight.current = true
     setImageCacheLoading(true)
     setImageCacheError('')
     try {
-      const d = await api('/api/image-cache/list')
+      const d = await api('/api/image-cache/list?offset=' + offset + '&limit=' + IMAGE_CACHE_PAGE_SIZE)
       if (d && d.ok) {
+        imageCachePageCache.current[offset] = d
         setImageCache(d)
-        setImageCacheListLoaded(true)
-        setImageCacheSummary({ count: d.count, total_bytes: d.total_bytes, exists: d.exists })
+        setImageCacheSummary({ count: Number(d.total ?? d.count ?? 0), total_bytes: d.total_bytes, exists: d.exists })
       } else setImageCacheError((d && d.error) || '加载失败')
     } catch (e) {
       setImageCacheError('加载失败')
@@ -963,6 +973,11 @@ export default function App() {
       imageCacheListInFlight.current = false
       setImageCacheLoading(false)
     }
+  }
+  const goImageCachePage = (page: number) => {
+    const next = Math.max(0, page)
+    setImageCachePage(next)
+    loadImageCachePage(next)
   }
   const refreshDownloads = async () => {
     try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
@@ -1622,6 +1637,8 @@ export default function App() {
     onTouchCancel: () => { clearTimeout(lpRef.current) },
   })
 
+  const imageCacheTotal = Number(imageCacheSummary ? imageCacheSummary.count : (imageCache.total ?? imageCache.count ?? 0)) || 0
+  const imageCachePageCount = Math.max(1, Math.ceil(imageCacheTotal / IMAGE_CACHE_PAGE_SIZE))
   const homeIsCurrent = !!quarter && quarter === (currentQuarter || quarterForDate())
   const homeWeekdayGroups = useMemo(() => {
     if (!homeIsCurrent) return []
@@ -2506,7 +2523,7 @@ export default function App() {
             <Panel className="p-4">
               <button type="button" aria-expanded={imageCacheOpen}
                 className="flex w-full items-center gap-2 text-left"
-                onClick={() => { if (!imageCacheOpen) loadImageCacheList(); setImageCacheOpen(!imageCacheOpen) }}>
+                onClick={() => { if (!imageCacheOpen) loadImageCachePage(imageCachePage); setImageCacheOpen(!imageCacheOpen) }}>
                 <span className="shrink-0 text-sm font-semibold">缓存记录</span>
                 <span className="min-w-0 flex-1 truncate text-right text-xs text-[color:var(--text-3)]">
                   {imageCacheSummary
@@ -2516,21 +2533,36 @@ export default function App() {
                 <span className="shrink-0 text-xs text-[color:var(--text-3)]">{imageCacheOpen ? '▴' : '▾'}</span>
               </button>
               {imageCacheOpen && (
-                <div className="mt-3 max-h-96 overflow-auto border-t border-current/10" aria-busy={imageCacheLoading}>
-                  {imageCacheLoading && !imageCacheListLoaded ? (
-                    <div className="py-2 text-xs text-[color:var(--text-3)]">加载中…</div>
-                  ) : imageCacheError && !imageCacheListLoaded ? (
-                    <div className="py-2 text-xs text-[color:var(--text-3)]">{imageCacheError}</div>
-                  ) : (imageCache.items || []).length ? (imageCache.items || []).map((it: Any, i: number) => (
-                    <div key={it.path || it.relative_path || i} className="border-b border-current/5 py-1.5 text-xs last:border-b-0">
-                      <div className="break-all">{it.path || it.relative_path}</div>
-                      <div className="mt-0.5 flex flex-wrap gap-x-3 text-[10px] text-[color:var(--text-3)]">
-                        <span>{fmtSize(it.size) || '0 B'}</span>
-                        <span>更新 {it.mtime ? new Date(Number(it.mtime) * 1000).toLocaleString() : '—'}</span>
-                        {it.atime ? <span>访问 {new Date(Number(it.atime) * 1000).toLocaleString()}</span> : null}
+                <div className="mt-3 border-t border-current/10" aria-busy={imageCacheLoading}>
+                  <div className="max-h-80 overflow-auto">
+                    {imageCacheLoading ? (
+                      <div className="py-2 text-xs text-[color:var(--text-3)]">加载中…</div>
+                    ) : imageCacheError ? (
+                      <div className="py-2 text-xs text-[color:var(--text-3)]">{imageCacheError}</div>
+                    ) : (imageCache.items || []).length ? (imageCache.items || []).map((it: Any, i: number) => (
+                      <div key={it.path || it.relative_path || i} className="border-b border-current/5 py-1.5 text-xs last:border-b-0">
+                        <div className="break-all">{it.path || it.relative_path}</div>
+                        <div className="mt-0.5 flex flex-wrap gap-x-3 text-[10px] text-[color:var(--text-3)]">
+                          <span>{fmtSize(it.size) || '0 B'}</span>
+                          <span>更新 {it.mtime ? new Date(Number(it.mtime) * 1000).toLocaleString() : '—'}</span>
+                          {it.atime ? <span>访问 {new Date(Number(it.atime) * 1000).toLocaleString()}</span> : null}
+                        </div>
                       </div>
+                    )) : <div className="py-2 text-xs text-[color:var(--text-3)]">暂无图片缓存记录</div>}
+                  </div>
+                  {imageCacheTotal > 0 && (
+                    <div className="flex items-center justify-between gap-2 border-t border-current/10 py-2 text-xs text-[color:var(--text-3)]">
+                      <span>第 {Math.min(imageCachePage + 1, imageCachePageCount)} / {imageCachePageCount} 页</span>
+                      <span className="flex gap-1.5">
+                        <button type="button" disabled={imageCacheLoading || imageCachePage <= 0}
+                          className="rounded-full border border-current/10 px-2.5 py-1 disabled:opacity-40"
+                          onClick={() => goImageCachePage(imageCachePage - 1)}>上一页</button>
+                        <button type="button" disabled={imageCacheLoading || imageCachePage + 1 >= imageCachePageCount}
+                          className="rounded-full border border-current/10 px-2.5 py-1 disabled:opacity-40"
+                          onClick={() => goImageCachePage(imageCachePage + 1)}>下一页</button>
+                      </span>
                     </div>
-                  )) : <div className="py-2 text-xs text-[color:var(--text-3)]">暂无图片缓存记录</div>}
+                  )}
                 </div>
               )}
             </Panel>

@@ -18,6 +18,10 @@ _cache = {"at": 0.0, "data": None}
 _CACHE_TTL = 10.0
 _image_cache_summary = {"root": "", "at": 0.0, "data": None}
 _IMAGE_CACHE_SUMMARY_TTL = 15.0
+_image_cache_list_cache = {"root": "", "at": 0.0, "data": None}
+_IMAGE_CACHE_LIST_TTL = 15.0
+IMAGE_CACHE_PAGE_SIZE = 100
+IMAGE_CACHE_MAX_PAGE_SIZE = 500
 
 
 def _official_root_path():
@@ -112,18 +116,53 @@ def image_cache_summary(force=False):
     return _store_image_cache_summary(root, exists, count, total)
 
 
-def image_cache_list():
-    """Return every cached image file by metadata-relative path, newest first."""
-    root = _image_cache_path()
+def _cached_image_cache_items(root, force=False):
+    cached = _image_cache_list_cache
+    if (not force and cached.get("root") == root and cached.get("data")
+            and time.time() - cached["at"] < _IMAGE_CACHE_LIST_TTL):
+        return cached["data"]
     exists, count, total, items = _scan_image_cache(root, collect_items=True)
     summary = _store_image_cache_summary(root, exists, count, total)
-    return {
-        "ok": True,
+    data = {
         "exists": exists,
         "count": count,
         "total_bytes": total,
         "items": items,
         "generated_at": summary["generated_at"],
+    }
+    _image_cache_list_cache.update({"root": root, "at": time.time(), "data": data})
+    return data
+
+
+def image_cache_list(offset=0, limit=IMAGE_CACHE_PAGE_SIZE, force=False):
+    """Return one page of cached image files, newest first."""
+    root = _image_cache_path()
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = IMAGE_CACHE_PAGE_SIZE
+    offset = max(0, offset)
+    if limit <= 0:
+        limit = IMAGE_CACHE_PAGE_SIZE
+    limit = min(limit, IMAGE_CACHE_MAX_PAGE_SIZE)
+    data = _cached_image_cache_items(root, force=force)
+    items = data["items"][offset:offset + limit]
+    total = data["count"]
+    return {
+        "ok": True,
+        "exists": data["exists"],
+        "count": total,
+        "total": total,
+        "total_bytes": data["total_bytes"],
+        "offset": offset,
+        "limit": limit,
+        "has_more": offset + len(items) < total,
+        "items": items,
+        "generated_at": data["generated_at"],
     }
 
 

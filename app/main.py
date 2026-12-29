@@ -1513,7 +1513,16 @@ class H(BaseHTTPRequestHandler):
                 force = (q.get("force") or [""])[0] in ("1", "true", "yes")
                 return self._send(200, meta_storage.image_cache_summary(force=force))
             if path == "/api/image-cache/list":
-                return self._send(200, meta_storage.image_cache_list())
+                def _cache_int(name, default):
+                    try:
+                        return int((q.get(name) or [""])[0])
+                    except (TypeError, ValueError):
+                        return default
+                offset = _cache_int("offset", 0)
+                limit = _cache_int("limit", meta_storage.IMAGE_CACHE_PAGE_SIZE)
+                force = (q.get("force") or [""])[0] in ("1", "true", "yes")
+                return self._send(200, meta_storage.image_cache_list(
+                    offset=offset, limit=limit, force=force))
             if path == "/api/mount/tree":
                 cfg = C.load()
                 mid = (q.get("id") or [""])[0]

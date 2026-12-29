@@ -148,6 +148,39 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(cached["count"], 1)
         self.assertEqual(cached["total_bytes"], 3)
 
+    def test_image_cache_list_pagination_route(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            cache.mkdir(parents=True)
+            for i in range(3):
+                p = cache / ("img-%d.webp" % i)
+                p.write_bytes(b"x")
+                os.utime(p, (1700000000 + i, 1700000000 + i))
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(A.meta_storage._image_cache_summary,
+                            {"root": "", "at": 0.0, "data": None}), \
+                 patch.dict(A.meta_storage._image_cache_list_cache,
+                            {"root": "", "at": 0.0, "data": None}):
+                r = self.call("/api/image-cache/list?offset=1&limit=1")
+                r2 = self.call("/api/image-cache/list?offset=2&limit=1")
+                r3 = self.call("/api/image-cache/list?offset=-5&limit=0")
+                r4 = self.call("/api/image-cache/list?offset=bad&limit=bad")
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["total"], 3)
+        self.assertEqual(r["count"], 3)
+        self.assertEqual(r["offset"], 1)
+        self.assertEqual(r["limit"], 1)
+        self.assertTrue(r["has_more"])
+        self.assertEqual([x["path"] for x in r["items"]], ["img-1.webp"])
+        self.assertFalse(r2["has_more"])
+        self.assertEqual([x["path"] for x in r2["items"]], ["img-0.webp"])
+        self.assertEqual(r3["offset"], 0)
+        self.assertEqual(r3["limit"], A.meta_storage.IMAGE_CACHE_PAGE_SIZE)
+        self.assertEqual(len(r3["items"]), 3)
+        self.assertEqual(r4["offset"], 0)
+        self.assertEqual(r4["limit"], A.meta_storage.IMAGE_CACHE_PAGE_SIZE)
+        self.assertEqual(len(r4["items"]), 3)
+
     def test_meta_sync_probe_route(self):
         fake = {"ok": True, "results": [
             {"id": "github", "label": "GitHub 官方", "ok": True, "ms": 12, "error": ""}

@@ -364,6 +364,40 @@ class ImageCacheListTest(unittest.TestCase):
         self.assertEqual(out["total_bytes"], 0)
         self.assertEqual(out["items"], [])
 
+    def test_paginated_list_default_size_and_cached_pages(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            cache.mkdir(parents=True)
+            for i in range(105):
+                p = cache / ("img-%03d.webp" % i)
+                p.write_bytes(b"x")
+                os.utime(p, (1700000000 + i, 1700000000 + i))
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(meta_storage._image_cache_summary,
+                            {"root": "", "at": 0.0, "data": None}), \
+                 patch.dict(meta_storage._image_cache_list_cache,
+                            {"root": "", "at": 0.0, "data": None}):
+                page1 = meta_storage.image_cache_list()
+                with patch.object(meta_storage.os, "walk",
+                                  side_effect=AssertionError("unexpected rescan")):
+                    page2 = meta_storage.image_cache_list(offset=100, limit=100)
+                    page3 = meta_storage.image_cache_list(offset=200, limit=100)
+                refreshed = meta_storage.image_cache_list(offset=0, limit=1, force=True)
+        self.assertTrue(page1["ok"])
+        self.assertEqual(page1["total"], 105)
+        self.assertEqual(page1["count"], 105)
+        self.assertEqual(page1["limit"], meta_storage.IMAGE_CACHE_PAGE_SIZE)
+        self.assertEqual(len(page1["items"]), 100)
+        self.assertTrue(page1["has_more"])
+        self.assertEqual(page1["items"][0]["path"], "img-104.webp")
+        self.assertEqual(page2["offset"], 100)
+        self.assertEqual(len(page2["items"]), 5)
+        self.assertFalse(page2["has_more"])
+        self.assertEqual(page3["items"], [])
+        self.assertFalse(page3["has_more"])
+        self.assertEqual(len(refreshed["items"]), 1)
+        self.assertEqual(refreshed["items"][0]["path"], "img-104.webp")
+
     def test_summary_scans_without_items_and_caches(self):
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td) / "cache"
