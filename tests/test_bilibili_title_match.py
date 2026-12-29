@@ -262,7 +262,9 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
             if page != 1:
                 return []
             return [{"bvid": "BVup", "title": "测试旧番 第二季 4K修复 第2话",
-                     "duration": 1400, "author": "UP", "play": 100}]
+                     "duration": 1400, "author": "UP", "play": 100},
+                    {"bvid": "BVtalk", "title": "测试旧番 第二季 第2话 配音后谈",
+                     "duration": 1400, "author": "UP", "play": 999}]
 
         with patch.object(vbili, "search_bangumi",
                           return_value=[{"season_id": 777, "title": "测试旧番 第二季"}]), \
@@ -276,6 +278,7 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         self.assertTrue(any(c["bili_ep"]["season_id"] == 777 for c in ep1))
         titles2 = [c["release_title"] for c in found[(2, 2)]]
         self.assertIn("测试旧番 第二季 4K修复 第2话", titles2)
+        self.assertNotIn("测试旧番 第二季 第2话 配音后谈", titles2)
         self.assertTrue(any(c.get("remaster") for c in found[(2, 2)]))
 
     def test_anonymous_search_uses_buvid_and_retries_voucher(self):
