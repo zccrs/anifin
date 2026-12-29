@@ -2,6 +2,8 @@
 
 运行在懒猫微服上的媒体追番管理工具。Anifin 管理元数据、追番任务和流地址，Jellyfin 提供媒体库浏览与播放。内置媒体服务随应用一同启动。
 
+静态动漫库展示站：[https://zccrs.github.io/anifin-site/](https://zccrs.github.io/anifin-site/)
+
 ## 界面截图
 
 ### 桌面端
