@@ -62,10 +62,8 @@ def _scan_image_cache(root, collect_items):
     total = 0
     exists = os.path.isdir(root)
     if exists:
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = [
-                d for d in dirnames
-                if not os.path.islink(os.path.join(dirpath, d))]
+        # os.walk(followlinks=False) 不会进入目录软链；文件用 lstat 判定，避免重复 stat。
+        for dirpath, _dirnames, filenames in os.walk(root, followlinks=False):
             for name in filenames:
                 if (name.startswith(".") or ".tmp-" in name or ".tmp." in name):
                     continue
@@ -74,7 +72,7 @@ def _scan_image_cache(root, collect_items):
                     st = os.lstat(fp)
                 except OSError:
                     continue
-                if not stat.S_ISREG(st.st_mode) or os.path.islink(fp):
+                if not stat.S_ISREG(st.st_mode):
                     continue
                 count += 1
                 total += int(st.st_size)
