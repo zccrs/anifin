@@ -116,6 +116,64 @@ def _find_jf_pair(url, key, title, user_abs, meta_abs, user_id, full_scan=False)
     return u, m
 
 
+def _is_user_library_path(path):
+    p = str(path or "")
+    if not p:
+        return False
+    roots = ["/media/anif/user-library/"]
+    try:
+        import jf_libraries
+        roots.append(ML.jf_visible_path(jf_libraries.USER_LIBRARY_ROOT).rstrip("/") + "/")
+    except Exception:                               # noqa: BLE001
+        pass
+    return any(p.startswith(r) for r in roots)
+
+
+def _cleanup_duplicate_favorites(url, key, uid, rel, title, keep_id="", log=None):
+    """Remove the user's favorite copies in quarter-library/meta-view for this work."""
+    removed = []
+    try:
+        q = urllib.parse.urlencode({"Recursive": "true", "IsFavorite": "true",
+                                    "IncludeItemTypes": "Series,Movie",
+                                    "Fields": "Path", "Limit": 1000})
+        _, data = jelly._req(f"{url.rstrip('/')}/Users/{uid}/Items?{q}", key)
+        items = (data or {}).get("Items") or []
+    except Exception as exc:                        # noqa: BLE001
+        if log:
+            log(f"读取账号收藏失败：{str(exc)[:80]}")
+        return removed
+    target_rel = os.path.normpath(str(rel or ""))
+    keep = str(keep_id or "")
+    title = str(title or "").strip()
+    for it in items:
+        item_id = str(it.get("Id") or "")
+        if not item_id or item_id == keep:
+            continue
+        path = str(it.get("Path") or "")
+        if _is_user_library_path(path):
+            continue
+        matched = False
+        mapped = _jf_rel_path(path)
+        if mapped and target_rel:
+            mapped_norm = os.path.normpath(mapped)
+            if mapped_norm == target_rel or mapped_norm.startswith(target_rel + "/"):
+                matched = True
+        if not matched and title:
+            name = str(it.get("Name") or "").strip()
+            if name and (name == title or name in title or title in name):
+                matched = True
+        if not matched:
+            continue
+        if jelly.favorite(url, key, uid, item_id, on=False):
+            removed.append({"item": item_id, "name": it.get("Name") or "", "path": path})
+    if removed and log:
+        try:
+            log(f"已清理 Jellyfin 重复收藏 {len(removed)} 条：{title or target_rel}")
+        except Exception:                           # noqa: BLE001
+            pass
+    return removed
+
+
 def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id="", attempts=30,
                          notify_failure=True, allow_full_scan=True):
     """Wait for the user library index, then transfer the favorite for the same user."""
@@ -143,8 +201,11 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
                 old_id = original_id or (meta_item or {}).get("Id")
                 old_removed = (not old_id or old_id == user_item["Id"] or
                                jelly.favorite(url, key, uid, old_id, on=False))
+                dups = _cleanup_duplicate_favorites(
+                    url, key, uid, rel, title, user_item["Id"], log=_log)
                 return {"ok": bool(old_removed), "unified": True, "user_item": user_item["Id"],
-                        "unfavorite_meta": bool(old_removed)}
+                        "unfavorite_meta": bool(old_removed),
+                        "unfavorite_duplicates": len(dups)}
 
             user_item, meta_item = _find_jf_pair(url, key, title, user_abs, meta_abs, uid)
             result = transfer(user_item, meta_item)
@@ -204,7 +265,11 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
                 continue
             old_id = original_id or (meta_item or {}).get("Id")
             old_removed = not old_id or old_id == user_item["Id"] or jelly.favorite(url, key, uid, old_id, on=False)
-            result = {"ok": bool(old_removed), "user_item": user_item["Id"], "unfavorite_meta": bool(old_removed)}
+            dups = _cleanup_duplicate_favorites(
+                url, key, uid, rel, title, user_item["Id"], log=_log)
+            result = {"ok": bool(old_removed), "user_item": user_item["Id"],
+                      "unfavorite_meta": bool(old_removed),
+                      "unfavorite_duplicates": len(dups)}
             _log(f"追番喜爱同步《{title}》 {result}")
             return result
         if attempt + 1 < attempts:
@@ -587,7 +652,10 @@ def favorite_on_jellyfin(work_id, log=None, attempts=25):
             if user_item:
                 if jelly.favorite(url, key, uid, user_item["Id"], on=True):
                     ok = True
-                    done.append({"user": u.get("Name") or uid, "item": user_item["Id"]})
+                    dups = _cleanup_duplicate_favorites(
+                        url, key, uid, rel, title, user_item["Id"], log=log)
+                    done.append({"user": u.get("Name") or uid, "item": user_item["Id"],
+                                 "unfavorite_duplicates": len(dups)})
                 break
             if not refreshed and attempt >= 2:
                 refreshed = True

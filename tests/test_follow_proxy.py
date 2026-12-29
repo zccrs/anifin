@@ -111,11 +111,31 @@ class FollowTests(unittest.TestCase):
              patch.object(F.jelly, "book_library"), \
              patch.object(F.jelly, "refresh_all"), \
              patch.object(F, "_find_jf_pair", side_effect=[(None, {"Id": "old"}), (user, {"Id": "old"})]), \
+             patch.object(F, "_cleanup_duplicate_favorites", return_value=[]) as cleanup, \
              patch.object(F.time, "sleep"), patch.object(F.jelly, "favorite", return_value=True) as favorite:
             result = F.jf_sync_after_follow("/data/user_meta", "动漫/x", "title", user_id="uid", original_id="old")
         self.assertTrue(result["ok"])
         self.assertEqual([c.args[-1] for c in favorite.call_args_list], ["new", "old"])
         self.assertEqual([c.kwargs["on"] for c in favorite.call_args_list], [True, False])
+        self.assertEqual(cleanup.call_args.args[5], "new")
+
+    def test_cleanup_duplicate_favorites_removes_quarter_and_meta_copies(self):
+        items = [
+            {"Id": "keep", "Name": "作品", "Path": "/media/anif/user-library/动漫/作品 (2026)"},
+            {"Id": "qdup", "Name": "作品",
+             "Path": "/media/anif/quarter-library/动漫/2026年-秋季番/作品 (2026)"},
+            {"Id": "mdup", "Name": "作品",
+             "Path": "/media/anif/meta-view/动漫/2026年-秋季番/作品 (2026)"},
+            {"Id": "other", "Name": "别的",
+             "Path": "/media/anif/quarter-library/动漫/2026年-冬季番/别的 (2026)"},
+        ]
+        with patch.object(F.jelly, "_req", return_value=(200, {"Items": items})), \
+             patch.object(F.jelly, "favorite", return_value=True) as fav:
+            removed = F._cleanup_duplicate_favorites(
+                "url", "key", "kt", "动漫/2026年-秋季番/作品 (2026)", "作品", keep_id="keep")
+        self.assertEqual([r["item"] for r in removed], ["qdup", "mdup"])
+        self.assertEqual([c.args[3] for c in fav.call_args_list], ["qdup", "mdup"])
+        self.assertTrue(all(c.kwargs["on"] is False for c in fav.call_args_list))
 
     def test_jellyfin_event_registers_only_meta(self):
         cfg = {"jellyfin": {"url": "url", "api_key": "key"}, "meta_dir": "/unused", "follow": []}

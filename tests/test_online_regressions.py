@@ -94,6 +94,24 @@ class FollowFavoriteSyncRegressionTests(unittest.TestCase):
         self.assertEqual(res["failed"], [{"id": "u1", "user": "kt"}])
         refresh.assert_called_once()
 
+    def test_favorite_on_jellyfin_cleans_duplicate_favorites(self):
+        cfg = {"meta_dir": "/tmp/meta", "jellyfin": {"url": "http://127.0.0.1:8096",
+                                                     "api_key": "k"}}
+        with patch.object(follow_ops.C, "load", return_value=cfg), \
+             patch.object(follow_ops.library, "get", return_value=self.work), \
+             patch.object(follow_ops, "_jf_target_users",
+                          return_value=[{"Id": "u1", "Name": "kt"}]), \
+             patch.object(follow_ops, "_find_jf_pair",
+                          return_value=({"Id": "keep"}, None)), \
+             patch.object(follow_ops.jelly, "favorite", return_value=True), \
+             patch.object(follow_ops, "_cleanup_duplicate_favorites",
+                          return_value=[{"item": "qdup"}]) as cleanup:
+            res = follow_ops.favorite_on_jellyfin(self.work["id"], attempts=1)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["favorited"][0]["item"], "keep")
+        self.assertEqual(res["favorited"][0]["unfavorite_duplicates"], 1)
+        self.assertEqual(cleanup.call_args.args[5], "keep")
+
     def test_sync_all_follows_refreshes_and_favorites_each_follow(self):
         cfg = {"follow": [{"id": "w1"}, {"id": "w2"}],
                "jellyfin": {"url": "http://127.0.0.1:8096", "api_key": "k"}}
