@@ -53,3 +53,73 @@
 - 调度器注册实测：临时把刷新时间设为下一分钟（23:25），`23:25:00` 应用日志出现 `Jellyfin 定时刷新已触发`；随后恢复为 `02:00`。
 - 前端静态资源 `app/static_web/assets/index-CsUs6jtX.js` 包含「Jellyfin 每日媒体库刷新」设置项；`tsc --noEmit` 通过。
 - 媒体库最终核验：59 个唯一库、无重复名、`ItemId` 全部有效、`SaveLocalMetadata` 全为 false、`EnableRealtimeMonitor` 全为 false；重装后自动初始化因元数据按需拉取超时曾产生 6 个数字后缀重复库并缺失 2011 年 4 个库，已通过 `/api/jellyfin/libraries/fix` 清理/补齐，2011 年四季库齐全。
+
+## 5. FUSE `notify_inval_*` 与 inotify 的关系
+
+结论：`fuse_lowlevel_notify_inval_entry` / `fuse_lowlevel_notify_inval_inode` 只做内核 VFS 缓存失效，不会产生 Linux inotify 的 `IN_CREATE` / `IN_MODIFY` / `IN_MOVED_TO` / `IN_DELETE` 事件。
+
+- 代码路径：`fuse_notify_inval_entry` 进入 `fuse_reverse_inval_entry`（失效 dentry / attr），`fuse_notify_inval_inode` 进入 `fuse_reverse_inval_inode`（失效 inode attr / page cache）；两者都不调用 `fsnotify_*`。它们与「文件系统内容发生变化」是两件事。
+- Jellyfin（.NET `FileSystemWatcher`）在 Linux 上依赖 inotify；只有通过被监视挂载点发生真实 VFS 创建/修改/移动/删除才会产生事件。应用写 upper 不经过 FUSE 挂载点，只读视图也不触发 `meta_fuse` 的写回调，所以 `EnableRealtimeMonitor` 仍然收不到事件。
+- 实机验证（正式容器内临时 fusepy 文件系统，`/dev/fuse` 可用）：在挂载点目录和文件上分别用 libc `inotify_add_watch` 监听 `IN_MODIFY|IN_ATTRIB|IN_CLOSE_WRITE|IN_MOVED_FROM|IN_MOVED_TO|IN_CREATE|IN_DELETE|IN_DELETE_SELF|IN_MOVE_SELF`，随后通过 `meta_fuse.FuseNotifier` 调用 `fuse_lowlevel_notify_inval_entry(parent, "a.txt")` 与 `fuse_lowlevel_notify_inval_inode(file)`。结果：`INODES {'dir': 1, 'file': 2}`、`EVENTS []`、`CHILD notify True True`。即 libfuse 通知成功，inotify 事件数为 0。
+- 因此实时监控方案不可行；改用显式局部刷新 API。
+
+## 6. 局部刷新实现（2.1.30 / 2.1.31）
+
+### 6.1 变更收集与 debounce（`app/jf_refresh.py`）
+
+- `notify_path` / `notify_paths` 记录写入 upper（或视图路径）的绝对路径；默认 2 秒 debounce 合并，`flush_now` 立即发送。
+- 发送前按变更目录去重：文件写入取父目录（`Season NN` 或作品目录），目录变更取目录本身；忽略隐藏文件、`.tmp`、`.tmp-writing`、`.sources.json`、`.anifin-stat`。
+- 映射到 Jellyfin 可见路径：
+  - 追番/用户库：`jf_libraries.user_virtual_rel(rel)` 映射到 `user-library/` 的聚合虚拟目录；
+  - 季度库：`jf_libraries.quarter_virtual_rel(rel)` 映射到 `quarter-library/` 对应季度虚拟目录；
+  - 只有目标目录在 FUSE 视图中实际存在才发送，避免把不存在路径交给 Jellyfin 后回退到库根导致整库刷新；
+  - 追番移除时旧用户库路径可能已消失，改为刷新其仍存在的父目录。
+- 每批最多 100 个路径；未配置 Jellyfin 或没有可映射路径时静默跳过。
+
+### 6.2 Jellyfin 局部刷新 API（`app/jelly.py`）
+
+- 新增 `jelly.media_updated(url, token, updates)`：`POST /Library/Media/Updated`，body `{"Updates":[{"Path":..., "UpdateType":"Created|Modified"}]}`。
+- Jellyfin 12.4 `LibraryController.PostUpdatedMedia` 对每个路径调用 `_libraryMonitor.ReportFileSystemChanged(path)`；`FileRefresher` 解析到具体 Series/Season 条目后调用 `ChangedExternally()`，只刷新该条目。`UpdateType` 实际被忽略；实测 Jellyfin `LibraryMonitorDelay` 约 60 秒，因此验证需等待约 1 分钟后看日志。
+
+### 6.3 写入路径接入
+
+以下写入 upper 后都会通知 `jf_refresh`：
+
+| 写入点 | 触发内容 |
+| --- | --- |
+| `video_manager.write_strm_text` | 下载/修复/占位回退 `.strm` |
+| `download_manager.add_video_download` | 新作品 `tvshow.nfo`/`movie.nfo` |
+| `translations._materialize_local_nfo` | 翻译覆盖作品/分集 NFO |
+| `meta_auto.sync_work` | 自动补集 NFO/STRM/缩略图 |
+| `meta_refresh.refresh_work` | 单部作品元数据刷新 NFO/海报 |
+| `backfill_history._run_job` | 历史季度补齐 NFO/剧照 |
+| `seasons.add_quarter` / `remove_quarter` | 季度库目录变化 |
+| `follow_ops`（追番加入/喜爱同步/移除/启动对账） | 用户库投影路径变化 |
+| `engine.update_user_meta_host` | 重写 `.strm` 播放地址 |
+
+替换掉的全库刷新：下载完成回调（改为 `jf_refresh.flush_now("download")`）、单部/批量元数据刷新（改为 flush 待发送路径）、追番收藏同步（改为局部刷新用户库路径）。仍保留的全库刷新：每日 `jellyfin_daily_refresh` 兜底、手动 `/api/jellyfin/refresh`、官方 Git 元数据整体更新/启动准备完成、媒体库结构本身增删改（`jf_libraries.sync` 的 `changed` 分支）。
+
+## 7. 生产环境局部刷新实测
+
+### 7.1 2.1.30 单作品/单集验证
+
+- 安装 GitHub Release `v2.1.30` 后 `GET /api/about` 返回 `version=2.1.30`。
+- 选择未追番的季度库作品「青之箱 第二季」（id `597f5fff0e3c`，路径 `动漫/2026年-秋季番/青之箱 第二季 (2026) {tmdb-207347}`），调用 `POST /api/meta/refresh_work`：
+  - 应用日志 `00:27:01 单部元数据刷新 青之箱 第二季: ok 已更新（含海报）`；
+  - 因未追番，只映射到季度库路径；Jellyfin 日志 `00:28:01 LibraryMonitor: "青之箱" ("/media/anif/quarter-library/动漫/2024年-秋季番/青之箱 (2024) {tmdb-207347}") will be refreshed.`；
+  - 触发后 75 秒窗口内 Jellyfin 日志没有 `扫描媒体库`、`Validating media library` 或其它条目刷新，只有该作品条目。
+- 追番作品「冰之城墙」（id `133c5e3f9ae4`）单部元数据刷新：应用日志 `00:20:36 Jellyfin 局部刷新 2 个路径（meta_refresh）`；Jellyfin 仅在 `00:22:55`/`00:23:07` 刷新 user-library 与 quarter-library 的「冰之城墙」系列/季目录，没有全库扫描。
+- 启动后引擎对已有视频回写 `.strm` 产生 debounce 批次（应用日志 `局部刷新 6/4/2 个路径（debounce）`）；Jellyfin 对应只刷新 `无职转生 第三季`、`愚者之夜` 等具体季目录（如 `00:21:42 ... Season 01 will be refreshed`）。
+- 容器重建启动阶段 Jellyfin 仍会执行一次启动扫描（`00:17:36` 至 `00:19:02`，属于启动兜底）；此后在局部刷新验证窗口内未再出现 `扫描媒体库` / `Validating media library`。
+
+### 7.2 2.1.31 修复
+
+- 修复追番局部刷新辅助函数误用 `library.get` 触发全量目录扫描的问题：改为 `library.catalog_entry`，追番移除直接使用已移除追番记录中的 `path` 提示，避免 `/api/follow/remove` 阻塞。
+- 回归测试：`tests.test_follow_api` 25 项通过；全量离线单元测试（排除需要运行容器的 `tests/test_smoke.py`）1561 项通过（3 项跳过）。
+
+## 8. 测试与发布核验（2.1.31）
+
+- 新增 `tests/test_jf_refresh.py`：覆盖 `/Library/Media/Updated` 请求体、upper 路径到 user/quarter 虚拟目录映射、debounce 合并、同季去重、忽略临时/未管理路径、未配置 Jellyfin 跳过。
+- 相关回归测试：`test_online_regressions`、`test_follow_proxy`、`test_series_aggregation`、`test_translations`、`test_api_paths`、`test_scheduler_events`、`test_follow_ops`、`test_download_manager*`、`test_meta_fuse`、`test_requested_changes`、`test_overlay_layout`、`test_metadata_paths`、`test_meta_auto` 全部通过。
+- 全量离线单元测试：`python3 -m unittest`（排除 `tests/test_smoke.py`）1561 tests OK (skipped=3)。
+- GitHub Release `v2.1.31` 包含 `cloud.lazycat.app.anifin-v2.1.31.lpk`（CI `Build LazyCat LPK package` 成功）；生产 `lzc-cli lpk install ... --apk n` 安装成功，`/api/about` 返回 `version=2.1.31`。
