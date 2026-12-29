@@ -1,5 +1,5 @@
 import { CommunitySettings, ContributionDialog, CorrectionTarget, ReportIssueDialog } from './Community'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Onboarding, hasSeenOnboarding } from './Onboarding'
 import { createPortal } from 'react-dom'
 import { GlassTabs, GlassCard, GlassSlideToConfirm } from './components/liquid-glass'
@@ -363,7 +363,52 @@ const Panel = ({ className = '', children, ...rest }: Any) => (
   </div>
 )
 
-function TreeNode({ mid, name, path, tag, autoPath }: Any) {
+function MiddleEllipsis({ text, maxLines = 5, className = '' }: Any) {
+  const value = String(text ?? '')
+  const ref = useRef<Any>(null)
+  const [shown, setShown] = useState(value)
+  const widthRef = useRef(0)
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const fit = () => {
+      const width = el.clientWidth
+      if (!width) return
+      widthRef.current = width
+      const lh = parseFloat(getComputedStyle(el).lineHeight) || 20
+      const fits = (s: string) => {
+        el.textContent = s
+        return Math.round(el.scrollHeight / lh) <= maxLines
+      }
+      if (fits(value)) { el.textContent = value; setShown(value); return }
+      let lo = 2, hi = Math.max(2, value.length - 1), best = '…'
+      while (lo <= hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        const headLen = Math.max(1, Math.floor(mid * 0.6))
+        const tailLen = Math.max(1, mid - headLen)
+        const cand = headLen + tailLen >= value.length
+          ? value
+          : value.slice(0, headLen) + '…' + value.slice(value.length - tailLen)
+        if (fits(cand)) { best = cand; lo = mid + 1 } else hi = mid - 1
+      }
+      el.textContent = best
+      setShown(best)
+    }
+    fit()
+    let ro: Any = null
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        const w = el.clientWidth
+        if (w && w !== widthRef.current) fit()
+      })
+      ro.observe(el)
+    }
+    return () => { if (ro) ro.disconnect() }
+  }, [value, maxLines])
+  return <span ref={ref} className={'block min-w-0 whitespace-normal break-words leading-5 [overflow-wrap:anywhere] ' + className}>{shown}</span>
+}
+
+function TreeNode({ mid, name, path, tag, autoPath, onAutoPathDone }: Any) {
   const [open, setOpen] = useState(false)
   const [items, setItems] = useState<Any[] | null>(null)
   const [err, setErr] = useState('')
@@ -386,16 +431,21 @@ function TreeNode({ mid, name, path, tag, autoPath }: Any) {
     void loadItems()
   }, [autoKey, mid, path])
   useEffect(() => {
-    if (autoKey !== null && Array.isArray(autoPath) && autoPath.length === 0 && items !== null) {
+    if (autoKey === null || items === null || !Array.isArray(autoPath)) return
+    if (autoPath.length === 0) {
       try { ref.current && ref.current.scrollIntoView({ block: 'center', behavior: 'smooth' }) } catch (e) {}
+      try { onAutoPathDone && onAutoPathDone() } catch (e) {}
+      return
     }
+    const hasMatch = items.some((it: Any) => it.dir !== false && String(it.name || '') === String(autoPath[0]))
+    if (!hasMatch) { try { onAutoPathDone && onAutoPathDone() } catch (e) {} }
   }, [autoKey, items])
   return (
     <div ref={ref} className="text-sm">
       <div className="flex items-center">
       <button className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2 py-2 text-left active:bg-current/5" onClick={toggle}>
         <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
-        <span className="truncate">{name}</span>
+        <MiddleEllipsis text={name} className="flex-1 text-left" />
         {tag ? <span className="ml-auto rounded-full bg-current/10 px-2 py-0.5 text-[10px] text-[color:var(--text-3)]">{tag}</span> : null}
       </button>
       </div>
@@ -409,7 +459,7 @@ function TreeNode({ mid, name, path, tag, autoPath }: Any) {
               return (
                 <div key={it.id || it.name} className="flex items-center gap-2 rounded-xl px-2 py-2 text-sm text-[color:var(--text-3)]">
                   <span className="size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">{it.name}</span>
+                  <MiddleEllipsis text={it.name} className="flex-1 text-[color:var(--text-3)]" />
                   {it.size ? <span className="shrink-0 text-[10px] tabular-nums">{Math.round(Number(it.size) / 1048576 * 10) / 10} MB</span> : null}
                 </div>
               )
@@ -417,7 +467,8 @@ function TreeNode({ mid, name, path, tag, autoPath }: Any) {
             const match = autoKey !== null && Array.isArray(autoPath) && autoPath.length > 0 && String(it.name || '') === String(autoPath[0])
             return (
               <TreeNode key={it.id || it.name} mid={mid} name={it.name || it.id} path={it.id}
-                autoPath={match ? autoPath.slice(1) : undefined} />
+                autoPath={match ? autoPath.slice(1) : undefined}
+                onAutoPathDone={match ? onAutoPathDone : undefined} />
             )
           })}
         </div>
@@ -528,16 +579,11 @@ function MetaStorageAnalysis({ onBack }: Any) {
   )
 }
 
-function MobileStorageBrowser({mounts, target, bare = false, title = '存储目录', hint = '选择一个存储挂载进入'}: Any) {
+function MobileStorageBrowser({mounts, target, bare = false, title = '存储目录', hint = '选择一个存储挂载进入', onTargetConsumed}: Any) {
   const [stack, setStack] = useState<Any[]>([])
   const [items, setItems] = useState<Any[] | null>(null)
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(false)
-  useEffect(() => {
-    const home = () => setStack([])
-    window.addEventListener('anifin:storage-home', home)
-    return () => window.removeEventListener('anifin:storage-home', home)
-  }, [])
   const load = async (mid: string, path: string) => {
     setLoading(true); setErr('')
     const d = await api('/api/mount/tree?id=' + encodeURIComponent(mid) + '&path=' + encodeURIComponent(path || ''))
@@ -556,8 +602,10 @@ function MobileStorageBrowser({mounts, target, bare = false, title = '存储目�
   }, [stack.length])
   useEffect(() => {
     let cancelled = false
+    const consume = () => { if (!cancelled) { try { onTargetConsumed && onTargetConsumed() } catch (e) {} } }
     const walk = async () => {
-      if (!target || !target.mid || !Array.isArray(target.segments) || !target.segments.length) return
+      if (!target || !target.mid) return
+      if (!Array.isArray(target.segments) || !target.segments.length) { consume(); return }
       let path = ''
       const st: Any[] = []
       for (const seg of target.segments) {
@@ -568,11 +616,12 @@ function MobileStorageBrowser({mounts, target, bare = false, title = '存储目�
         st.push({ mid: target.mid, name: hit.name, path: hit.id })
         path = hit.id
       }
-      if (!cancelled && st.length) setStack([{ mid: target.mid, name: (mounts.find((m: Any) => String(m.id) === String(target.mid)) || {}).name || '存储', path: '' }, ...st])
+      if (!cancelled && st.length) setStack([{ mid: target.mid, name: target.name || (mounts.find((m: Any) => String(m.id) === String(target.mid)) || {}).name || '存储', path: '' }, ...st])
+      consume()
     }
     void walk()
     return () => { cancelled = true }
-  }, [target, mounts])
+  }, [target])
   const cur = stack[stack.length - 1]
   const goBack = () => setStack((st: Any[]) => st.slice(0, -1))
   const content = (
@@ -591,7 +640,7 @@ function MobileStorageBrowser({mounts, target, bare = false, title = '存储目�
           {!!hint && <div className="mb-2 text-xs text-[color:var(--text-3)]">{hint}</div>}
           {mounts.map((m: Any) => (
             <button key={m.id} type="button" className="flex w-full items-center gap-2 border-b border-current/10 py-3 text-left text-sm last:border-b-0" onClick={() => setStack([{ mid: m.id, name: m.name, path: '' }])}>
-              <span className="min-w-0 flex-1 truncate">{m.name}</span>
+              <MiddleEllipsis text={m.name} className="flex-1" />
               <span className="text-[10px] text-[color:var(--text-3)]">{m.fixed ? '本地' : m.type}</span>
               <span className="text-base leading-none opacity-50">›</span>
             </button>
@@ -606,12 +655,12 @@ function MobileStorageBrowser({mounts, target, bare = false, title = '存储目�
           {!loading && items !== null && items.length === 0 && !err && <div className="py-2 text-xs text-[color:var(--text-3)]">（空目录）</div>}
           {(items || []).map((it: Any) => it.dir === false ? (
             <div key={it.id || it.name} className="flex items-center gap-2 border-b border-current/5 px-1 py-3 text-sm text-[color:var(--text-3)] last:border-b-0">
-              <span className="min-w-0 flex-1 truncate">{it.name}</span>
+              <MiddleEllipsis text={it.name} className="flex-1 text-[color:var(--text-3)]" />
               {it.size ? <span className="shrink-0 text-[10px] tabular-nums">{Math.round(Number(it.size) / 1048576 * 10) / 10} MB</span> : null}
             </div>
           ) : (
             <button key={it.id || it.name} type="button" className="flex w-full items-center gap-2 border-b border-current/5 px-1 py-3 text-left text-sm last:border-b-0" onClick={() => setStack((st: Any[]) => [...st, { mid: cur.mid, name: it.name, path: it.id }])}>
-              <span className="min-w-0 flex-1 truncate">{it.name}</span>
+              <MiddleEllipsis text={it.name} className="flex-1" />
               <span className="text-base leading-none opacity-50">›</span>
             </button>
           ))}
@@ -1410,7 +1459,8 @@ export default function App() {
     if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadImageCacheSummary() }
     if (p === 'help') loadAbout()
     if (p === 'home') loadRecs()
-    if (p === 'storage') { loadMounts(); try { window.dispatchEvent(new Event('anifin:storage-home')) } catch (e) {} }
+    if (p === 'storage') loadMounts()
+    else setStorageTarget(null)
     if (p === 'logs') api('/api/state').then((d) => d.ok && setLogs(d.logs || []))
     if (p === 'follow') loadFollow()
     if (p === 'settings') { loadMounts(); loadJfUsers(); loadBili() }
@@ -1431,9 +1481,8 @@ export default function App() {
     if (!mt && seg0 === '115') mt = (list || []).find((m: Any) => m.type === '115')
     if (!mt && seg0 === '夸克') mt = (list || []).find((m: Any) => m.type === 'quark')
     if (!mt) { showBanner('找不到对应的存储挂载：' + seg0); return }
-    setStorageTarget({ mid: mt.id, segments: parts.slice(1) })
+    setStorageTarget({ mid: mt.id, name: mt.name || '存储', segments: parts.slice(1) })
     goPage('storage')
-    loadMounts()
   }
   const videoDirOf = (path: Any) => String(path || '').replace(/\/[^\/]+$/, '')
   const sourceWebUrl = (label: Any) => {
@@ -1449,6 +1498,12 @@ export default function App() {
     const cs = ((cfg && cfg.sources && Array.isArray(cfg.sources.custom)) ? cfg.sources.custom : [])
       .find((x: Any) => String(x.id || '') === cid || String(x.name || '') === cid)
     return cs && cs.url ? String(cs.url).replace('{query}', '') : ''
+  }
+  const sourceLinkUrl = (label: Any, pageUrl?: Any) => {
+    if (pageUrl) return String(pageUrl)
+    const p0 = String(label || '').split('·')[0].trim().toLowerCase()
+    if (p0 === 'bilibili') return ''
+    return sourceWebUrl(label)
   }
   const startQR = async (kind: '115' | 'quark' | 'bili', app: string = 'web', after: any = null) => {
     setQr({ open: true, kind, img: '', msg: '获取二维码中…', poll: '', after })
@@ -2151,9 +2206,13 @@ export default function App() {
                       batchLabel = '整季合集'
                     }
                   }
-                  const key = sourceName + '|' + group + '|' + batchKey
-                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, batch: isBatch, batchLabel, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false }
+                  const q = (src.quality && typeof src.quality === 'object') ? src.quality : {}
+                  const up = String(q.up || (src.bili_ep && src.bili_ep.author) || '').trim()
+                  const key = sourceName + '|' + group + '|' + up + '|' + batchKey
+                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, up, pageUrl: '', batch: isBatch, batchLabel, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false }
                   const row = rowMap[key]
+                  if (!row.pageUrl && src.page_url) row.pageUrl = String(src.page_url)
+                  if (!row.up && up) row.up = up
                   if (isBatch) {
                     row.batch = true
                     row.batchLabel = batchLabel || '整季合集'
@@ -2161,7 +2220,6 @@ export default function App() {
                   } else {
                     row.eps.add(Number(e.ep) || 0)
                   }
-                  const q = (src.quality && typeof src.quality === 'object') ? src.quality : {}
                   const title = String(src.release_title || src.title || '')
                   const low = title.toLowerCase()
                   let res = String(q.resolution || '').toLowerCase()
@@ -2206,7 +2264,7 @@ export default function App() {
                   ? ((flSource && rows.find((r: any) => r.group === currentGroup && r.source === flSource)) || rows.find((r: any) => r.group === currentGroup))
                   : null
                 const currentLabel = currentRow
-                  ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : '') + (currentRow.batch ? ' · ' + (currentRow.batchLabel || '整季合集') : ''))
+                  ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : '') + (currentRow.up ? ' · UP主：' + currentRow.up : '') + (currentRow.batch ? ' · ' + (currentRow.batchLabel || '整季合集') : ''))
                   : (currentGroup ? ((usingDefault ? '默认来源：' : '当前来源：') + currentGroup)
                     : (rows.length ? ('可下载 ' + rows.length + ' 个来源') : '暂无来源记录'))
                 const platformMap: Record<string, any[]> = {}
@@ -2279,9 +2337,10 @@ export default function App() {
                               return <div key={row.key} className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs ' + (active ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-transparent bg-current/[0.04]')}>
                                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                                   <span className="flex min-w-0 flex-wrap items-center gap-1">
-                                    {sourceWebUrl(row.source)
-                                      ? <a href={sourceWebUrl(row.source)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="min-w-0 truncate font-medium text-[var(--accent)] underline underline-offset-2" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</a>
+                                    {sourceLinkUrl(row.source, row.pageUrl)
+                                      ? <a href={sourceLinkUrl(row.source, row.pageUrl)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="min-w-0 truncate font-medium text-[var(--accent)] underline underline-offset-2" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</a>
                                       : <span className="min-w-0 truncate font-medium" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</span>}
+                                    {row.up && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">UP主：{row.up}</span>}
                                     {row.batch && row.group && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">{row.batchLabel || '整季合集'}</span>}
                                     {row.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.res}</span>}
                                     {row.bit > 0 && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.bit}bit</span>}
@@ -2637,7 +2696,7 @@ export default function App() {
           ) : (typeof window !== 'undefined' && (window.matchMedia('(max-width: 640px)').matches || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''))) ? (
             <>
               <MetaStoragePanel onOpen={() => setMetaAnalysisOpen(true)} />
-              <MobileStorageBrowser mounts={mounts} target={storageTarget} />
+              <MobileStorageBrowser mounts={mounts} target={storageTarget} onTargetConsumed={() => setStorageTarget(null)} />
             </>
           ) : (
             <>
@@ -2648,7 +2707,8 @@ export default function App() {
                 {mounts.map((m: Any) => (
                   <div key={m.id} className="border-b border-current/10 py-1 last:border-b-0">
                     <TreeNode mid={m.id} name={m.name} path="" tag={m.fixed ? "本地" : m.type}
-                      autoPath={storageTarget && String(storageTarget.mid) === String(m.id) ? (storageTarget.segments || []) : undefined} />
+                      autoPath={storageTarget && String(storageTarget.mid) === String(m.id) ? (storageTarget.segments || []) : undefined}
+                      onAutoPathDone={storageTarget && String(storageTarget.mid) === String(m.id) ? () => setStorageTarget(null) : undefined} />
                   </div>
                 ))}
                 {mounts.length === 0 && <div className="py-4 text-center text-xs text-[color:var(--text-3)]">还没有挂载，去设置里添加 115 / 夸克</div>}
@@ -2825,8 +2885,8 @@ export default function App() {
                   {(videoPopup.videos || []).map((v: Any, i: number) => (
                     <tr key={i} className="border-b border-current/5 align-top last:border-b-0">
                       <td className="whitespace-normal break-words py-1.5 pr-3 align-top">{v.source_label
-                        ? ((v.source_page_url || sourceWebUrl(v.source_label))
-                          ? <a href={v.source_page_url || sourceWebUrl(v.source_label)} target="_blank" rel="noreferrer" className="break-words text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
+                        ? (sourceLinkUrl(v.source_label, v.source_page_url)
+                          ? <a href={sourceLinkUrl(v.source_label, v.source_page_url)} target="_blank" rel="noreferrer" className="break-words text-[var(--accent)] underline underline-offset-2">{v.source_label}</a>
                           : <span className="break-words">{v.source_label}</span>)
                         : '—'}</td>
                       <td className="whitespace-normal break-all py-1.5 text-[color:var(--text-3)]">{v.path || v.name

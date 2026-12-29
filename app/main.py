@@ -36,7 +36,45 @@ def _source_page_url(site, title):
     if site == "nyaa":
         return "https://nyaa.si/?q=" + q
     if site == "bilibili":
-        return "https://search.bilibili.com/all?keyword=" + q
+        # B 站来源必须直达视频/番剧页；拿不到具体页时不要退化成搜索页。
+        return ""
+    return ""
+
+
+def _sidecar_page_url(srcs, release_title="", site="", group=""):
+    """Prefer the concrete source page from sidecar candidates; B站可用 bili_ep 兜底。"""
+    cands = [s for s in (srcs or []) if isinstance(s, dict)]
+    rt = str(release_title or "").strip()
+    if rt:
+        for s in cands:
+            if str(s.get("release_title") or "").strip() == rt and s.get("page_url"):
+                return str(s.get("page_url"))
+        rt_norm = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", rt.lower())
+        if rt_norm:
+            for s in cands:
+                sr = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(s.get("release_title") or "").lower())
+                if sr == rt_norm and s.get("page_url"):
+                    return str(s.get("page_url"))
+    site_l = str(site or "").strip().lower()
+    group_s = str(group or "").strip()
+    for s in cands:
+        if not s.get("page_url"):
+            continue
+        if site_l and str(s.get("source") or "").strip().lower() != site_l:
+            continue
+        if group_s:
+            q = s.get("quality") if isinstance(s.get("quality"), dict) else {}
+            sg = str(q.get("group") or s.get("group") or "").strip()
+            if sg and sg != group_s:
+                continue
+        return str(s.get("page_url"))
+    if site_l == "bilibili":
+        for s in cands:
+            be = s.get("bili_ep") if isinstance(s.get("bili_ep"), dict) else {}
+            if be.get("bvid"):
+                return f"https://www.bilibili.com/video/{be.get('bvid')}"
+            if be.get("ep_id"):
+                return f"https://www.bilibili.com/bangumi/play/ep{int(be.get('ep_id'))}"
     return ""
 
 
@@ -1487,7 +1525,11 @@ class H(BaseHTTPRequestHandler):
                                     if _best:
                                         _v["release_title"] = _best.get("title") or ""
                                         _site0 = _best.get("site") or _v["source_label"].split(" · ")[0]
-                                        _v["source_page_url"] = _source_page_url(_site0, _best.get("title") or "")
+                                        _page0 = _sidecar_page_url(target.get("sources"), _best.get("title") or "", _site0, _best.get("group") or "")
+                                        if _page0:
+                                            _v["source_page_url"] = _page0
+                                        elif str(_site0 or "").strip().lower() != "bilibili":
+                                            _v["source_page_url"] = _source_page_url(_site0, _best.get("title") or "")
                                     if _v["source_label"]:
                                         _used.add(_v["source_label"])
                                 target["videos"] = _vids
@@ -1565,27 +1607,24 @@ class H(BaseHTTPRequestHandler):
                                 _fallback = " · ".join(x for x in (_site, _grp) if x)
                                 for _v in _vids:
                                     _lab = str(_v.get("source_label") or "").strip()
-                                    if _lab and " · " in _lab:
-                                        continue
-                                    if _lab and not _lab.startswith("第") and ".mkv" not in _lab.lower() and _lab != _site:
-                                        _newlab = " · ".join(x for x in (_site, _lab) if x)
-                                    elif _lab == _site and _grp:
-                                        _newlab = " · ".join(x for x in (_site, _grp) if x)
-                                    else:
-                                        _newlab = _fallback
-                                    _v["source_label"] = _newlab or _lab
-                                    if not _v.get("source_page_url"):
-                                        for _sx in _srcs:
-                                            if isinstance(_sx, dict) and _sx.get("page_url"):
-                                                if (not _v.get("release_title")) or _sx.get("release_title") == _v.get("release_title"):
-                                                    _v["source_page_url"] = str(_sx.get("page_url"))
-                                                    break
+                                    if not (_lab and " · " in _lab):
+                                        if _lab and not _lab.startswith("第") and ".mkv" not in _lab.lower() and _lab != _site:
+                                            _newlab = " · ".join(x for x in (_site, _lab) if x)
+                                        elif _lab == _site and _grp:
+                                            _newlab = " · ".join(x for x in (_site, _grp) if x)
+                                        else:
+                                            _newlab = _fallback
+                                        _v["source_label"] = _newlab or _lab
                                     if not _v.get("source_page_url"):
                                         _site0 = (_v["source_label"].split(" · ")[0] if _v["source_label"] else _site)
                                         _title0 = _v.get("release_title") or ""
                                         if not _title0 and isinstance(_cand, dict):
                                             _title0 = _cand.get("release_title") or _cand.get("title") or ""
-                                        _v["source_page_url"] = _source_page_url(_site0, _title0)
+                                        _page1 = _sidecar_page_url(_srcs, _title0, _site0, _grp)
+                                        if _page1:
+                                            _v["source_page_url"] = _page1
+                                        elif str(_site0 or "").strip().lower() != "bilibili":
+                                            _v["source_page_url"] = _source_page_url(_site0, _title0)
                                 _e["download_source_label"] = str(_vids[0].get("source_label") or "")
                     except Exception:
                         pass
