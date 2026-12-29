@@ -57,6 +57,16 @@ class TimingTest(unittest.TestCase):
         self.assertEqual(timing.META_MARKER_WATCH_SECONDS, 60)
         self.assertEqual(timing.DEFAULT_FOLLOW_INTERVAL_MINUTES, 120)
 
+    def test_jellyfin_refresh_validation(self):
+        timing.validate_jellyfin_refresh({"enabled": True, "time": "02:00"})
+        timing.validate_jellyfin_refresh({"enabled": False})
+        timing.validate_jellyfin_refresh({"time": "23:59"})
+        for invalid in ({"enabled": "yes"}, {"enabled": 1},
+                        {"time": "2:00"}, {"time": "24:00"},
+                        {"time": "02:60"}, {"time": None}, [], "02:00"):
+            with self.assertRaises(ValueError):
+                timing.validate_jellyfin_refresh(invalid)
+
     def test_invalidation_during_scan_discards_old_result(self):
         started=threading.Event();finish=threading.Event()
         def scan(_):

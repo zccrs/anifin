@@ -3407,6 +3407,8 @@ function Settings(p: Any) {
     follow_history_threshold: cfg.engine?.follow_history_threshold ?? 30,
     schedule_mode: cfg.engine?.schedule_mode || 'interval', daily_time: cfg.engine?.daily_time || '09:00',
     schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
+    jf_refresh_enabled: cfg.jellyfin_refresh?.enabled ?? true,
+    jf_refresh_time: cfg.jellyfin_refresh?.time || '02:00',
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
@@ -3564,6 +3566,7 @@ function Settings(p: Any) {
       engine: { enabled: !!f.engine_enabled, interval_minutes: Number(f.engine_interval),
         follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30),
         schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
+      jellyfin_refresh: { enabled: !!f.jf_refresh_enabled, time: f.jf_refresh_time || '02:00' },
       public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
@@ -3682,6 +3685,11 @@ function Settings(p: Any) {
 
       <Panel id="set-timing" className="p-4">
         <div className="mb-3 text-[17px] font-semibold">超时与计划任务</div>
+        <Toggle label="启用 Jellyfin 每日媒体库刷新" checked={!!f.jf_refresh_enabled} onChange={(v: boolean) => set('jf_refresh_enabled', v)} />
+        <div className="mt-3 max-w-sm">
+          <Field label="Jellyfin 刷新时间"><input aria-label="Jellyfin 刷新时间" type="time" value={f.jf_refresh_time} onChange={e => set('jf_refresh_time', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" /></Field>
+          <p className="mt-1 text-xs opacity-75">按追番设置中的时区执行；默认每天 02:00。</p>
+        </div>
         <Toggle label="启用自动追番" checked={!!f.engine_enabled} onChange={(v: boolean) => set('engine_enabled', v)} />
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           <Field label="追番调度模式">

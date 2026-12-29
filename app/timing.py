@@ -80,6 +80,15 @@ def validate_engine(patch):
             raise ValueError("无效的时区") from None
 
 
+def validate_jellyfin_refresh(patch):
+    if not isinstance(patch, dict):
+        raise ValueError("Jellyfin 刷新计划设置格式无效")
+    if "enabled" in patch and type(patch["enabled"]) is not bool:
+        raise ValueError("启用 Jellyfin 每日刷新必须为布尔值")
+    if "time" in patch and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", str(patch["time"])):
+        raise ValueError("Jellyfin 刷新时间应为 HH:MM")
+
+
 def daily_due(engine, now=None):
     """每日任务在指定时刻之后执行一次，停机错过时在当日恢复后补执行。"""
     try:

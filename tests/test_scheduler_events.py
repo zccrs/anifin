@@ -292,6 +292,62 @@ class EventCheckerTest(unittest.TestCase):
         self.assertIsNotNone(task)
         self.assertEqual(task["every"], 2700.0)
 
+    def test_jellyfin_daily_refresh_registration_and_callback(self):
+        base = {
+            "engine": {"enabled": False, "timezone": "Asia/Shanghai"},
+            "follow": [],
+            "jellyfin": {"url": "http://jf.local:8096", "api_key": "k"},
+            "jellyfin_refresh": {"enabled": True, "time": "02:00"},
+            "meta_sync": {"enabled": False, "mode": "local"},
+        }
+        with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}):
+            event_checker.sync_schedules(base)
+        task = scheduler.get_task("jellyfin_daily_refresh")
+        self.assertIsNotNone(task)
+        self.assertEqual(task["kind"], "daily")
+        self.assertEqual(task["daily"], "02:00")
+        self.assertEqual(task["timezone"], "Asia/Shanghai")
+        self.assertEqual(task["meta"], {"kind": "jellyfin_refresh", "mode": "daily"})
+        self.assertGreater(task["next_run"], time.time())
+        first_next = task["next_run"]
+
+        # Re-syncing the same definition keeps the scheduled time.
+        with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}):
+            event_checker.sync_schedules(base)
+        self.assertAlmostEqual(
+            scheduler.get_task("jellyfin_daily_refresh")["next_run"], first_next, places=3)
+
+        # Changing the configured time recomputes the next run.
+        changed = dict(base, jellyfin_refresh={"enabled": True, "time": "03:15"})
+        with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}):
+            event_checker.sync_schedules(changed)
+        task = scheduler.get_task("jellyfin_daily_refresh")
+        self.assertEqual(task["daily"], "03:15")
+        self.assertNotAlmostEqual(task["next_run"], first_next, places=3)
+
+        with patch.object(event_checker.C, "load", return_value=changed), \
+             patch("jelly.refresh_all", return_value={"ok": True}) as refresh:
+            event_checker._jellyfin_refresh_scheduled()
+        refresh.assert_called_once_with("http://jf.local:8096", "k")
+
+        # Disabled plan cancels the managed task.
+        disabled = dict(base, jellyfin_refresh={"enabled": False, "time": "02:00"})
+        with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}):
+            event_checker.sync_schedules(disabled)
+        self.assertIsNone(scheduler.get_task("jellyfin_daily_refresh"))
+
+        # Missing credentials never registers the task.
+        no_key = dict(base, jellyfin={"url": "http://jf.local:8096", "api_key": ""})
+        with patch("meta_git.settings", return_value={"enabled": False, "mode": "local"}):
+            event_checker.sync_schedules(no_key)
+        self.assertIsNone(scheduler.get_task("jellyfin_daily_refresh"))
+
+        # Callback respects a disabled plan even if invoked directly.
+        with patch.object(event_checker.C, "load", return_value=disabled), \
+             patch("jelly.refresh_all") as refresh:
+            event_checker._jellyfin_refresh_scheduled()
+        refresh.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

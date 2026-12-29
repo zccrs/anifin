@@ -38,6 +38,7 @@ DEFAULTS = {
     "video_fallback_target": None,     # 备用视频存储目录：主用不可达或下载失败时使用
     "video_fallback_dir": "",          # 备用目录为本地路径时的实际根目录（内部字段）
     "jellyfin": {"url": "", "api_key": "", "user_id": "", "library_root": ""},
+    "jellyfin_refresh": {"enabled": True, "time": "02:00"},
     "danmu": {"enabled": False,
               "server_url": "https://danmu-api.zccrs.heiyu.space",
               "allowed_platforms": ""},

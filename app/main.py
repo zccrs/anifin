@@ -2743,6 +2743,8 @@ class H(BaseHTTPRequestHandler):
                     if "engine" in patch:
                         timing.validate_engine(patch["engine"])
                         patch["engine"].pop("last_daily", None)
+                    if "jellyfin_refresh" in patch:
+                        timing.validate_jellyfin_refresh(patch["jellyfin_refresh"])
                 except ValueError as exc:
                     return self._send(200, {"ok": False, "error": str(exc)})
                 if "danmu" in patch:

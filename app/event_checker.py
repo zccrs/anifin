@@ -484,6 +484,21 @@ def _meta_git_scheduled():
     sync_schedules()
 
 
+def _jellyfin_refresh_scheduled():
+    """Run the configured daily Jellyfin library refresh."""
+    try:
+        import jelly
+        cfg = C.load()
+        jf = cfg.get("jellyfin") or {}
+        plan = cfg.get("jellyfin_refresh") or {}
+        if plan.get("enabled", True) and jf.get("url") and jf.get("api_key"):
+            result = jelly.refresh_all(jf["url"], jf["api_key"])
+            _log("Jellyfin 定时刷新" + ("已触发" if result.get("ok") else "失败") +
+                 ("（已合并近期刷新）" if result.get("coalesced") else ""))
+    except Exception as exc:                         # noqa: BLE001
+        _log("Jellyfin 定时刷新异常：" + str(exc)[:160])
+
+
 def _download_fallback():
     """Scheduler fallback for in-flight downloads/offline tasks (cheap check)."""
     try:
@@ -599,6 +614,23 @@ def sync_schedules(cfg=None):
         "callback": _played_guard_fallback, "every": 20.0,
         "meta": {"kind": "maintenance", "source": "played_guard"},
     }
+    jf = cfg.get("jellyfin") or {}
+    plan = cfg.get("jellyfin_refresh") if isinstance(cfg.get("jellyfin_refresh"), dict) else {}
+    if plan.get("enabled", True) and jf.get("url") and jf.get("api_key"):
+        daily = str(plan.get("time") or "02:00")
+        try:
+            timing.validate_jellyfin_refresh({"time": daily})
+        except ValueError:
+            daily = "02:00"
+        tz = str(eng.get("timezone") or "Asia/Shanghai")
+        cur = _existing_preserve_next("jellyfin_daily_refresh", now,
+                                      daily=daily, timezone=tz)
+        desired["jellyfin_daily_refresh"] = {
+            "callback": _jellyfin_refresh_scheduled, "daily": daily,
+            "timezone": tz,
+            "next_run": cur if cur is not None else scheduler.next_daily(now, daily, tz),
+            "meta": {"kind": "jellyfin_refresh", "mode": "daily"},
+        }
     try:
         import meta_git
         ms = meta_git.settings(cfg)
