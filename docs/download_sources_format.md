@@ -111,8 +111,9 @@
 
 B 站搜索接口匿名可搜：采集端会自动从 `finger/spi` 获取访客 `buvid3`/`buvid4` cookies，不需要登录。
 若某些网络触发 `v_voucher` 风控，可通过环境变量 `ANIFIN_BILI_COOKIES` 或 `BILIBILI_COOKIES`、命令行
-`--bilibili-cookies`，或 GitHub Actions Secret `BILIBILI_COOKIES` 传入登录 cookies（可在应用「设置 → 下载来源 →
-哔哩哔哩」扫码登录后查看/导出）。应用播放和直下仍需要配置 B 站登录 cookies 且追番渠道包含 `bilibili`；
+`--bilibili-cookies`，或 GitHub Actions Secret `BILIBILI_COOKIES` 传入登录 cookies（应用扫码登录后保存在
+`/data/config.json` 的 `sources.bilibili.cookies`，也可从浏览器登录后复制）。应用播放和直下仍需要配置 B 站登录
+cookies 且追番渠道包含 `bilibili`；
 未配置 cookies 时 sidecar 里的 `direct` 候选会被忽略，不会覆盖普通种子来源。
 
 一个同时含单集与合集候选的 `.sources.json` 示例：
