@@ -126,6 +126,7 @@ test('follow dialog uses configured source channels', async ({ page }) => {
   await expect(startBtn).toHaveClass(/gbtn-hero/)
   await startBtn.click()
   const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText(/总集数 < 30 集时自动下载已有历史/)).toBeVisible()
   const select = dialog.getByLabel('搜索推荐渠道')
   await expect(select.locator('option', { hasText: '哔哩哔哩' })).toBeDisabled({ timeout: 15000 })
   await select.selectOption('dmhy')
@@ -304,6 +305,7 @@ test('timing settings save daily schedule and request timeouts', async ({ page }
   await page.getByLabel('每日执行时间').fill('22:45')
   await page.getByLabel('时区', { exact: true }).fill('Asia/Shanghai')
   await page.getByLabel('追番自动下载历史阈值（集）').fill('20')
+  await expect(page.getByText(/总集数小于 20 集时追番自动下载已有历史/)).toBeVisible()
   await page.getByRole('checkbox', {name:'高级选项'}).check()
   await expect(page.getByText('季度番剧库（新番点播）')).toHaveCount(0)
   await expect(page.getByText('评分源（可选）')).toHaveCount(0)
@@ -514,6 +516,42 @@ test('detail falls back to the first season when the requested season is missing
   await page.getByRole('button', { name: /管理/ }).click()
   await page.getByRole('button', { name: '检查更新', exact: true }).click()
   await expect.poll(() => seasonDownload?.season).toBe(1)
+})
+
+test('follow dialog defaults to best complete group and follows channel changes', async ({ page }) => {
+  await mockApi(page)
+  let sent: { channels?: string[]; group?: string } | undefined
+  await page.route('**/api/channels*', route => route.fulfill({ json: { ok: true, channels: [
+    { id: 'mikan_cn', name: '蜜柑计划（国内）', available: true, recommended: true,
+      target_eps: 12, groups: [{ name: '完整低分组', count: 12, score: 80, complete: true }] },
+    { id: 'dmhy', name: '动漫花园 DMHY', available: true, target_eps: 12,
+      groups: [
+        { name: '残缺高分组', count: 1, score: 200, complete: false },
+        { name: '完整最高分组', count: 12, score: 90, complete: true },
+      ] },
+  ] } }))
+  await page.route('**/api/follow/start', route => {
+    sent = route.request().postDataJSON()
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/follow/source_pref', route => route.fulfill({ json: { ok: true } }))
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: '开始追番', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  const select = dialog.getByLabel('搜索推荐渠道')
+  await expect(select).toHaveValue('dmhy')
+  await expect(dialog.getByRole('button', { name: /完整最高分组/ })).toContainText('推荐')
+  await expect(dialog.getByRole('button', { name: /残缺高分组/ })).not.toContainText('推荐')
+  await select.selectOption('mikan_cn')
+  await expect(dialog.getByRole('button', { name: /完整低分组/ })).toContainText('推荐')
+  await dialog.getByRole('button', { name: '开始追番' }).click()
+  await expect.poll(() => sent?.channels).toEqual(['mikan_cn'])
+  expect(sent?.group).toBe('完整低分组')
 })
 
 test('follow source preference uses the work actual season', async ({ page }) => {

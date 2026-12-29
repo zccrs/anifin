@@ -188,6 +188,57 @@ function seasonMetaOf(w: Any, sn: number | null): Any | null {
   if (!w || sn == null || !Array.isArray(w.season_meta)) return null
   return w.season_meta.find((x: Any) => Number(x.season) === Number(sn)) || null
 }
+const followHistoryThreshold = (cfg: Any): number => {
+  const raw = cfg && cfg.engine ? cfg.engine.follow_history_threshold : 30
+  const n = Number(raw)
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 30
+}
+const compareRank = (a: Any[], b: Any[]): number => {
+  const n = Math.max(a.length, b.length)
+  for (let i = 0; i < n; i += 1) {
+    const x = a[i] == null ? 0 : a[i]
+    const y = b[i] == null ? 0 : b[i]
+    if (x < y) return -1
+    if (x > y) return 1
+  }
+  return 0
+}
+const groupRank = (g: Any, c: Any): Any[] => {
+  const tgt = Number((g && (g.target_eps ?? g.expected_eps)) ?? (c && (c.target_eps ?? c.expected_eps)) ?? 0)
+  const cnt = Number((g && g.count) || 0)
+  const complete = (g && typeof g.complete === 'boolean')
+    ? g.complete
+    : (tgt > 0 ? cnt >= tgt : cnt > 0)
+  const ratio = tgt > 0 ? cnt / tgt : 1
+  const score = Number((g && g.score) || 0)
+  return [complete ? 0 : 1, -Math.round(ratio * 10000) / 10000, -score, -cnt, String((g && g.name) || '')]
+}
+const bestChannelGroup = (c: Any): Any | null => {
+  const gs = Array.isArray(c && c.groups) ? c.groups.filter((g: Any) => g && typeof g === 'object') : []
+  if (!gs.length) return null
+  return [...gs].sort((a: Any, b: Any) =>
+    compareRank(groupRank(a, c), groupRank(b, c)) ||
+    (Number(!!b.recommended) - Number(!!a.recommended)) ||
+    String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN')
+  )[0]
+}
+const channelRank = (c: Any): Any[] => {
+  const g = bestChannelGroup(c)
+  if (g) return [0, ...groupRank(g, c)]
+  const raw = c && c.score
+  const n = raw == null ? NaN : Number(raw)
+  const sc = Number.isFinite(n) ? Math.floor(n) : -999
+  return [1, sc >= 0 ? 0 : 1, 0, -sc, 0, '']
+}
+const bestFollowChannel = (options: Any[], availableOnly = true): Any | null => {
+  const list = (options || []).filter((c: Any) => c && (!availableOnly || c.available))
+  if (!list.length) return null
+  return [...list].sort((a: Any, b: Any) =>
+    compareRank(channelRank(a), channelRank(b)) ||
+    (Number(!!b.recommended) - Number(!!a.recommended)) ||
+    String(a.id || '').localeCompare(String(b.id || ''))
+  )[0]
+}
 function qkey(q: string): number {
   const m = /(\d{4})年-(冬季番|春季番|夏季番|秋季番)/.exec(q || '')
   if (!m) return 0
@@ -757,6 +808,8 @@ export default function App() {
   }, [chOpen])
   const [chSel, setChSel] = useState<string[]>([])
   const [chGroup, setChGroup] = useState<string>('')
+  const [chSeason, setChSeason] = useState<number | null>(null)
+  const chReq = useRef(0)
   const [channelOptions, setChannelOptions] = useState<Any[]>([])
   const [channelLoading, setChannelLoading] = useState(false)
   const [channelError, setChannelError] = useState('')
@@ -1245,30 +1298,39 @@ export default function App() {
         return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN')
       })
   }
-  const loadChannelOptions = async (wid?: string) => {
+  const loadChannelOptions = async (wid?: string, season?: number | null) => {
+    const reqId = ++chReq.current
     setChannelLoading(true); setChannelError('')
     const qid = wid || (chTarget && chTarget.id) || ''
-    const r = await api('/api/channels' + (qid ? '?id=' + encodeURIComponent(qid) : ''))
+    let qsn = season != null ? Number(season) : (chSeason != null ? Number(chSeason) : 0)
+    if (!Number.isFinite(qsn) || qsn <= 0) qsn = 0
+    const qs = qid ? ('?id=' + encodeURIComponent(qid) + (qsn ? ('&season=' + encodeURIComponent(String(qsn))) : '')) : ''
+    const r = await api('/api/channels' + qs)
+    if (reqId !== chReq.current) return
     if (!r.ok || !Array.isArray(r.channels)) {
       setChannelError('无法加载追番渠道，请重试')
       setChannelOptions([])
     } else {
       const options = r.channels as Any[]
       setChannelOptions(options)
-      const preferred = options.find((x) => x.available && x.recommended) || options.find((x) => x.available)
+      const preferred = bestFollowChannel(options)
+      const bestG = preferred ? bestChannelGroup(preferred) : null
       setChSel(preferred ? [preferred.id] : [])
-      setChGroup((preferred && preferred.groups && preferred.groups[0] && preferred.groups[0].name) || '')
+      setChGroup(bestG ? String(bestG.name || '') : '')
     }
     setChannelLoading(false)
   }
-  const openChannel = (w: Any) => {
-    setChTarget(w); setChSel([]); setChannelOptions([]); setChOpen(true)
-    void loadChannelOptions(w.id)
+  const openChannel = (w: Any, season?: number | null) => {
+    const rawSeason = season != null ? Number(season) : Number(currentSeasonOf(w, quarter))
+    const sn = Number.isFinite(rawSeason) && rawSeason > 0 ? rawSeason : null
+    setChTarget(w); setChSeason(sn); setChSel([]); setChannelOptions([]); setChOpen(true)
+    void loadChannelOptions(w.id, sn)
   }
   const startFollow = async () => {
     if (!chTarget) return
+    const seasonSn = chSeason != null && chSeason > 0 ? chSeason : currentSeasonOf(chTarget, quarter)
     const r0 = await post('/api/follow/start', {
-      id: chTarget.id, name: chTarget.title, channels: chSel,
+      id: chTarget.id, name: chTarget.title, season: seasonSn, channels: chSel,
       group: chGroup || '', source: (chSel && chSel[0]) || '',
     })
     if (!r0 || !r0.ok) {
@@ -1276,13 +1338,14 @@ export default function App() {
       return
     }
     if (chGroup && chSel[0]) {
-      try { await post('/api/follow/source_pref', { id: chTarget.id, season: currentSeasonOf(chTarget, quarter), source: chSel[0], group: chGroup }) } catch (e) {}
+      try { await post('/api/follow/source_pref', { id: chTarget.id, season: seasonSn, source: chSel[0], group: chGroup }) } catch (e) {}
     }
     setChOpen(false)
     await loadFollow()
     await refreshDownloads()
     const at = r0 && r0.assistant_task
-    showBanner('已开始追番' + (!cfg?.video_target ? '，请选择视频存储目录后才能下载' : '') + '；默认只追新集（短番<20集自动含历史），需要旧集可点「补全所有视频」' + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
+    const thr = followHistoryThreshold(cfg)
+    showBanner('已开始追番' + (!cfg?.video_target ? '，请选择视频存储目录后才能下载' : '') + '；默认只追新集（总集数<' + thr + '集时自动含历史），需要旧集可点「补全所有视频」' + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
   const addHistory = async (w: Any) => {
     showBanner('正在提交补全视频，查找片源中…')
@@ -1962,7 +2025,7 @@ export default function App() {
                 {detailFollowed ? (
                   <span role="status" className="gbtn gbtn-hero inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11">已追番</span>
                 ) : (
-                  <button type="button" className="gbtn gbtn-hero inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11" onClick={() => openChannel(cur)}>开始追番</button>
+                  <button type="button" className="gbtn gbtn-hero inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11" onClick={() => openChannel(cur, detailSn)}>开始追番</button>
                 )}
                 {canSwitchDetailSeason ? (
                   <span className="relative inline-flex max-w-full items-center justify-center">
@@ -2855,7 +2918,9 @@ export default function App() {
             {channelLoading && <div role="status" className="text-sm opacity-70">正在查询各来源并计算选源分…</div>}
             {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions()}>重试</button></div>}
             {(() => {
-              const active = channelOptions.find((c: Any) => chSel.includes(c.id)) || channelOptions.find((c: Any) => c.recommended) || channelOptions.find((c: Any) => c.available) || channelOptions[0]
+              const recChannel = bestFollowChannel(channelOptions)
+              const active = channelOptions.find((c: Any) => chSel.includes(c.id)) || recChannel || channelOptions.find((c: Any) => c.available) || channelOptions[0]
+              const recGroup = active ? bestChannelGroup(active) : null
               const shortName = (n: Any) => String(n || '').replace(/（[^）]*）\s*$/, '')
               return <>
                 <select aria-label="搜索推荐渠道" className="gbtn h-10 w-full rounded-xl px-3 text-sm font-semibold outline-none"
@@ -2863,23 +2928,25 @@ export default function App() {
                     const v = e.target.value
                     setChSel([v])
                     const ch = channelOptions.find((x: Any) => x.id === v)
-                    setChGroup((ch && ch.groups && ch.groups[0] && ch.groups[0].name) || '')
+                    const bestG = ch ? bestChannelGroup(ch) : null
+                    setChGroup(bestG ? String(bestG.name || '') : '')
                   }}>
-                  {channelOptions.map((c: Any) => <option key={c.id} value={c.id} disabled={!c.available}>{shortName(c.name)}{c.recommended ? '（推荐）' : ''}{!c.available ? '（不可用）' : ''}</option>)}
+                  {channelOptions.map((c: Any) => <option key={c.id} value={c.id} disabled={!c.available}>{shortName(c.name)}{recChannel && c.id === recChannel.id ? '（推荐）' : ''}{!c.available ? '（不可用）' : ''}</option>)}
                 </select>
                 {active && (
                   <div className="flex flex-col gap-1.5">
                     <div className="text-xs leading-4 text-[color:var(--text-3)]">
                       {active.note || ''}
-                      {active.recommended ? <span className="ml-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">推荐</span> : null}
+                      {recChannel && active.id === recChannel.id ? <span className="ml-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">推荐</span> : null}
                     </div>
-                    {(active.groups || []).length > 0 ? (active.groups || []).map((g: Any, gi: number) => {
+                    {(active.groups || []).length > 0 ? (active.groups || []).map((g: Any) => {
                       const gsel = chGroup === g.name
+                      const gRec = !!(recGroup && recGroup.name === g.name)
                       return <button key={g.name} type="button" onClick={() => { setChSel([active.id]); setChGroup(g.name) }}
                         className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors ' + (gsel ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-current/15 bg-current/[0.04]')}>
                         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                           <span className="min-w-0 truncate font-medium" title={g.name}>{g.name || '未命名字幕组'}</span>
-                          {gi === 0 && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">推荐</span>}
+                          {gRec && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">推荐</span>}
                           {g.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.res}</span>}
                           {!!g.bit && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.bit}bit</span>}
                           {g.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
@@ -2896,11 +2963,9 @@ export default function App() {
                 )}
               </>
             })()}
-            {chTarget && seriesSiblingsOf(chTarget).length > 0 && (
-              <div className="mt-2 rounded-xl border border-current/10 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
-                默认不自动下载历史季度/旧集；追番后可在详情页点「补全所有视频」。
-              </div>
-            )}
+            <div className="mt-2 rounded-xl border border-current/10 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
+              总集数 &lt; {followHistoryThreshold(cfg)} 集时自动下载已有历史；达到或超过 {followHistoryThreshold(cfg)} 集只追新集。追番后仍可在详情页点「补全所有视频」。
+            </div>
           </div>
           <GlassDialogFooter>
             <GlassDialogClose>取消</GlassDialogClose>
@@ -3529,7 +3594,7 @@ function Settings(p: Any) {
           <Field label="追番自动下载历史阈值（集）">
             <input aria-label="追番自动下载历史阈值（集）" type="number" min={1} max={9999} value={f.follow_history_threshold}
               onChange={e => set('follow_history_threshold', e.target.value)} className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
-            <span className="text-xs leading-5 opacity-70">总集数小于此值时追番自动下载已有历史；达到或超过时只追新集（详情页可手动「补全所有视频」）。默认 30。</span>
+            <span className="text-xs leading-5 opacity-70">总集数小于 {Math.max(1, Number(f.follow_history_threshold) || 30)} 集时追番自动下载已有历史；达到或超过时只追新集（详情页可手动「补全所有视频」）。默认 30。</span>
           </Field>
         </div>
         <p className="mt-2 text-xs opacity-75">每日模式按所选时区执行，停机错过后会在当天恢复时补查。下载进度由事件与必要兜底任务触发检查。</p>

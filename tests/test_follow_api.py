@@ -531,6 +531,88 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(e["work"]["episodes"], 0)
         self.assertEqual(e["work"]["season_episode_counts"], {})
 
+    def test_channels_recommends_complete_best_group_not_first_or_highest_single(self):
+        A = self.A
+        import download_sources as DS
+        work = {
+            "id": "chrec1", "title": "测试作品", "path": "动漫/2024年-冬季番/测试作品 (2024)",
+            "seasons": [{"season": 1, "episodes": [{"ep": i} for i in range(1, 13)]}],
+        }
+        side = []
+        for ep in range(1, 13):
+            side.append({"source": "mikan_cn", "season": 1, "episode": ep, "score": 80,
+                         "release_title": "[GroupA] 测试作品 - %02d [1080p]" % ep,
+                         "quality": {"group": "GroupA", "resolution": "1080p"}})
+        side.append({"source": "mikan_cn", "season": 1, "episode": 1, "score": 200,
+                     "release_title": "[GroupZ] 测试作品 - 01 [2160p]",
+                     "quality": {"group": "GroupZ", "resolution": "2160p"}})
+        side.append({"source": "dmhy", "season": 1, "episode": 1, "score": 120,
+                     "release_title": "[GroupB] 测试作品 - 01 [1080p]",
+                     "quality": {"group": "GroupB", "resolution": "1080p"}})
+        for ep in range(1, 13):
+            side.append({"source": "mikan", "season": 1, "episode": ep, "score": 90,
+                         "release_title": "[GroupC] 测试作品 - %02d [1080p]" % ep,
+                         "quality": {"group": "GroupC", "resolution": "1080p"}})
+        old_cache = dict(A._CHANNEL_CACHE)
+        A._CHANNEL_CACHE.clear()
+        try:
+            with patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=side):
+                r = self.get("/api/channels?id=chrec1")
+        finally:
+            A._CHANNEL_CACHE.clear()
+            A._CHANNEL_CACHE.update(old_cache)
+        self.assertTrue(r["ok"], r)
+        chans = {c["id"]: c for c in r["channels"]}
+        self.assertEqual(chans["mikan_cn"]["score"], 200)
+        self.assertEqual(chans["dmhy"]["score"], 120)
+        self.assertEqual(chans["mikan"]["score"], 90)
+        rec = next(c for c in r["channels"] if c.get("recommended"))
+        self.assertEqual(rec["id"], "mikan")
+        # 组内完整集数优先于单集高分；每组只推荐最佳字幕组
+        self.assertEqual(chans["mikan_cn"]["groups"][0]["name"], "GroupA")
+        self.assertTrue(chans["mikan_cn"]["groups"][0]["recommended"])
+        self.assertFalse(chans["mikan_cn"]["groups"][1]["recommended"])
+        self.assertEqual(chans["mikan"]["groups"][0]["name"], "GroupC")
+        self.assertTrue(chans["mikan"]["groups"][0]["recommended"])
+        self.assertEqual(chans["dmhy"]["groups"][0]["name"], "GroupB")
+        self.assertFalse(chans["dmhy"]["recommended"])
+
+    def test_channels_filters_groups_by_selected_season(self):
+        A = self.A
+        import download_sources as DS
+        work = {
+            "id": "chrec2", "title": "测试作品", "path": "动漫/2024年-冬季番/测试作品 (2024)",
+            "seasons": [
+                {"season": 1, "episodes": [{"ep": i} for i in range(1, 13)]},
+                {"season": 2, "episodes": [{"ep": i} for i in range(1, 3)]},
+            ],
+        }
+        side = []
+        for ep in range(1, 13):
+            side.append({"source": "mikan_cn", "season": 1, "episode": ep, "score": 100,
+                         "release_title": "[S1Group] 测试作品 - %02d [1080p]" % ep,
+                         "quality": {"group": "S1Group", "resolution": "1080p"}})
+        for ep in range(1, 3):
+            side.append({"source": "mikan_cn", "season": 2, "episode": ep, "score": 50,
+                         "release_title": "[S2Group] 测试作品 - %02d [1080p]" % ep,
+                         "quality": {"group": "S2Group", "resolution": "1080p"}})
+        old_cache = dict(A._CHANNEL_CACHE)
+        A._CHANNEL_CACHE.clear()
+        try:
+            with patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=side):
+                r = self.get("/api/channels?id=chrec2&season=2")
+        finally:
+            A._CHANNEL_CACHE.clear()
+            A._CHANNEL_CACHE.update(old_cache)
+        self.assertTrue(r["ok"], r)
+        mikan = next(c for c in r["channels"] if c["id"] == "mikan_cn")
+        self.assertEqual([g["name"] for g in mikan["groups"]], ["S2Group"])
+        self.assertEqual(mikan["target_eps"], 2)
+        self.assertTrue(mikan["groups"][0]["complete"])
+        self.assertTrue(mikan["recommended"])
+
     def test_startup_waits_for_jellyfin_before_favorite_sync_and_refresh(self):
         A = self.A
         order = []

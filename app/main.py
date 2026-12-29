@@ -1651,11 +1651,30 @@ class H(BaseHTTPRequestHandler):
                                                              rel_path=work.get("path"))
                     except Exception:
                         _meta_sources = []
+                    _filter_season = None
+                    _raw_season = (q.get("season") or [""])[0]
+                    if _raw_season:
+                        try:
+                            _filter_season = library.resolve_season_number(work, int(_raw_season))
+                        except (TypeError, ValueError):
+                            _filter_season = None
+                    if _filter_season is not None:
+                        def _ms_same_season(ms):
+                            sv = ms.get("season")
+                            if sv in (None, ""):
+                                return True
+                            try:
+                                return int(sv) == int(_filter_season)
+                            except (TypeError, ValueError):
+                                return True
+                        _meta_sources = [ms for ms in (_meta_sources or [])
+                                         if not isinstance(ms, dict) or _ms_same_season(ms)]
                     _meta_by_source = {}
                     for _ms in _meta_sources or []:
                         if isinstance(_ms, dict) and _ms.get("source"):
                             _meta_by_source.setdefault(str(_ms.get("source")), []).append(_ms)
-                    cached = _CHANNEL_CACHE.get(wid)
+                    _chan_cache_key = wid + (("@s%d" % int(_filter_season)) if _filter_season is not None else "")
+                    cached = _CHANNEL_CACHE.get(_chan_cache_key)
                     if cached and time.time() - cached[0] < 300:
                         ranked = [dict(x) for x in cached[1]]
                     else:
@@ -1752,10 +1771,22 @@ class H(BaseHTTPRequestHandler):
                         pool.shutdown(wait=False)
                         ranked = sorted(chans, key=lambda x: (x.get("score") is not None, x.get("score") or -999,
                                                               x.get("domestic") is True), reverse=True)
-                        _CHANNEL_CACHE[wid] = (time.time(), ranked)
+                        _CHANNEL_CACHE[_chan_cache_key] = (time.time(), ranked)
                     chans = [dict(x) for x in ranked]
                     try:
                         _seasons = list(work.get("seasons") or [])
+                        if _filter_season is not None:
+                            _matched = []
+                            for _si, _se in enumerate(_seasons):
+                                if not isinstance(_se, dict):
+                                    continue
+                                try:
+                                    _snx = int(_se.get("season") if _se.get("season") is not None else _si + 1)
+                                except (TypeError, ValueError):
+                                    _snx = _si + 1
+                                if _snx == int(_filter_season):
+                                    _matched.append(_se)
+                            _seasons = _matched
                         _expected_eps = sum(len(se.get("episodes") or se.get("eps") or []) for se in _seasons)
                         _today = time.strftime("%F")
                         _aired_cnt = 0
@@ -1827,14 +1858,39 @@ class H(BaseHTTPRequestHandler):
                             return (0 if x.get("complete") else 1, -round(ratio, 4),
                                     -int(x["score"]), -int(x["count"]), str(x["name"]))
                         out.sort(key=_gkey)
+                        for _gi, _g in enumerate(out):
+                            _g["recommended"] = (_gi == 0)
                         return out
                     if chans:
                         for c in chans:
                             c["groups"] = _summarize_srcs(_meta_by_source.get(str(c.get("id"))) or [])
                             c["expected_eps"] = int(_expected_eps or 0)
                             c["target_eps"] = int(_target_eps or 0)
+                        def _chan_rank(c):
+                            gs = c.get("groups") or []
+                            if gs:
+                                g = gs[0]
+                                tgt = int(g.get("target_eps") or c.get("target_eps") or 0)
+                                cnt = int(g.get("count") or 0)
+                                ratio = (cnt / tgt) if tgt else 1.0
+                                return (0, 0 if g.get("complete") else 1, -round(ratio, 4),
+                                        -int(g.get("score") or 0), -cnt)
+                            try:
+                                sc = int(c.get("score"))
+                            except (TypeError, ValueError):
+                                sc = -999
+                            return (1, 0 if sc >= 0 else 1, 0.0, -sc, 0)
+                        for c in chans:
                             c["recommended"] = False
-                        chans[0]["recommended"] = True
+                        # 按各渠道最佳字幕组排序：完整集数优先，其次覆盖率与选源分；
+                        # 推荐第一个可用渠道，而不是固定 chans[0]。
+                        chans.sort(key=lambda c: (
+                            0 if c.get("available") else 1,
+                            _chan_rank(c),
+                            0 if c.get("domestic") is True else 1))
+                        _rec = next((c for c in chans if c.get("available")), chans[0] if chans else None)
+                        if _rec:
+                            _rec["recommended"] = True
                 else:
                     if not any(c["recommended"] for c in chans) and chans:
                         first = next((c for c in chans if c["available"]), chans[0])
