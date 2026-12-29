@@ -14,9 +14,6 @@ import video_manager
 import video_store
 import videolayout as layout
 
-MIGRATION_VERSION = 4
-
-
 class LocalVideoAdapter:
     """把懒猫网盘视频目录包装成与 CloudLayout 相同的 entries/rename/delete 接口。"""
 
@@ -834,25 +831,3 @@ def normalize_existing_videos(cfg, work_ids=None, targets=None, dry_run=False, l
     return summary
 
 
-def migrate_if_needed(cfg, log=None):
-    """启动时执行一次存量迁移；成功后写入 schema 标记，失败下次启动重试。"""
-    try:
-        if int(cfg.get("video_normalize_version") or 0) >= MIGRATION_VERSION:
-            return {"ok": True, "skipped": True}
-    except (TypeError, ValueError):
-        pass
-    ids = set()
-    for f in cfg.get("follow") or []:
-        if isinstance(f, dict) and f.get("id"):
-            ids.add(str(f["id"]))
-    for h in cfg.get("history") or []:
-        if isinstance(h, dict) and h.get("work"):
-            ids.add(str(h["work"]))
-    res = normalize_existing_videos(
-        cfg, work_ids=sorted(ids) if ids else None, log=log)
-    if not res.get("errors"):
-        try:
-            C.patch({"video_normalize_version": MIGRATION_VERSION})
-        except Exception:
-            pass
-    return res
