@@ -681,7 +681,8 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
         for c in sorted(lst, key=lambda x: (x.get("score", 0), x.get("size") or 0), reverse=True):
             # 只折叠同一站点完全相同的抓取重复；跨站同资源、不同标题/链接全部保留。
             key = (str(c.get("source") or ""), str(c.get("release_title") or ""),
-                   str(c.get("infohash") or c.get("magnet") or c.get("torrent_url") or ""))
+                   str(c.get("infohash") or c.get("magnet") or c.get("torrent_url")
+                       or c.get("page_url") or ""))
             if key in seen:
                 continue
             seen.add(key)
