@@ -349,6 +349,22 @@ class ApiPathsTest(unittest.TestCase):
         for key in ("tmdb", "omdb", "bangumi"):
             self.assertNotIn(key, cfg)
 
+    def test_jellyfin_refresh_config_validation_and_defaults(self):
+        cfg = self.call("/api/state")["config"]
+        self.assertEqual(cfg.get("jellyfin_refresh"), {"enabled": True, "time": "02:00"})
+        for invalid in ({"enabled": "yes"}, {"enabled": 1},
+                        {"time": "2:00"}, {"time": "24:00"}, {"time": ""}):
+            r = self.call("/api/config", {"jellyfin_refresh": invalid})
+            self.assertFalse(r["ok"], invalid)
+        r = self.call("/api/config", {"jellyfin_refresh": {"enabled": False, "time": "03:15"}})
+        self.assertTrue(r["ok"])
+        cfg = self.call("/api/state")["config"]
+        self.assertEqual(cfg.get("jellyfin_refresh"), {"enabled": False, "time": "03:15"})
+        r = self.call("/api/config", {"jellyfin_refresh": {"enabled": True, "time": "02:00"}})
+        self.assertTrue(r["ok"])
+        cfg = self.call("/api/state")["config"]
+        self.assertEqual(cfg.get("jellyfin_refresh"), {"enabled": True, "time": "02:00"})
+
     def test_configuration_and_validation(self):
         self.assertTrue(self.call("/api/config", {"stream_mode": "direct"})["ok"])
         self.assertEqual(self.call("/api/state")["config"]["stream_mode"], "direct")
