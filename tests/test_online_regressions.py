@@ -1,4 +1,5 @@
 """2.1.9 线上回归：幽灵集映射与清理、追番收藏同步、B站试看、规范文件名。"""
+import json
 import sys
 import tempfile
 import threading
@@ -196,6 +197,37 @@ class DirectTrialRegressionTests(unittest.TestCase):
             res = DM.enqueue_trial_episode(state, self.work["id"], 1, 1, trial=True)
         self.assertFalse(res["ok"])
         self.assertIn("B站源试看", res["error"])
+
+
+class UserLibraryManifestConcurrencyTests(unittest.TestCase):
+    def test_parallel_prepare_user_library_has_no_temp_race(self):
+        import jf_libraries
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lib_root = root / "user-library"
+            lib_root.mkdir()
+            manifest = root / "overlay" / "user-mounts.json"
+            errors = []
+            paths = [["动漫/2026年-秋季番/作品A (2026)"],
+                     ["动漫/2026年-秋季番/作品B (2026)"]]
+
+            def worker(paths_arg):
+                try:
+                    jf_libraries._prepare_user_library(paths_arg)
+                except Exception as exc:              # noqa: BLE001
+                    errors.append(exc)
+
+            with patch.object(jf_libraries, "USER_LIBRARY_ROOT", str(lib_root)), \
+                 patch.object(jf_libraries, "USER_LIB_MANIFEST", str(manifest)):
+                threads = [threading.Thread(target=worker, args=(paths[i % 2],))
+                           for i in range(12)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            self.assertEqual(errors, [])
+            self.assertIsInstance(json.loads(manifest.read_text(encoding="utf-8")), list)
+            self.assertEqual(list(manifest.parent.glob("user-mounts.json.tmp.*")), [])
 
 
 class CanonicalFilenameRegressionTests(unittest.TestCase):

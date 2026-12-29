@@ -3,6 +3,7 @@ import json
 import os
 import time
 import re
+import threading
 
 import jelly
 import meta_layout as ML
@@ -101,7 +102,7 @@ def _prepare_user_library(allowed_paths=None):
     allowed = {str(p) for p in (allowed_paths or []) if _valid_work_path(p)}
     os.makedirs(USER_LIBRARY_ROOT, exist_ok=True)
     os.makedirs(os.path.dirname(USER_LIB_MANIFEST), exist_ok=True)
-    temp = USER_LIB_MANIFEST + ".tmp"
+    temp = USER_LIB_MANIFEST + ".tmp.%d.%d" % (os.getpid(), threading.get_ident())
     with open(temp, "w", encoding="utf-8") as fh:
         json.dump(sorted(allowed), fh, ensure_ascii=False)
     os.replace(temp, USER_LIB_MANIFEST)

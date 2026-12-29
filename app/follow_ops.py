@@ -557,7 +557,11 @@ def sync_follow_to_jellyfin(work_id, log=None):
 
 
 def sync_all_follows_to_jellyfin(log=None, attempts=2):
-    """启动对账：把 Anifin 现有追番同步标记到 Jellyfin 各普通账号的喜爱。"""
+    """启动对账：刷新用户库视图，并把现有追番同步标记到 Jellyfin 各普通账号的喜爱。"""
+    try:
+        refresh_user_library(log=log)
+    except Exception:
+        pass
     cfg = C.load()
     jf = cfg.get("jellyfin") or {}
     url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
@@ -567,10 +571,6 @@ def sync_all_follows_to_jellyfin(log=None, attempts=2):
                if isinstance(f, dict) and f.get("id")]
     if not follows:
         return {"ok": True, "synced": [], "failed": []}
-    try:
-        refresh_user_library(log=log)
-    except Exception:
-        pass
     try:
         jelly.refresh_all(url, key)
     except Exception:

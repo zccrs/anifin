@@ -3966,11 +3966,6 @@ def initialize_background():
     except Exception as exc:                          # noqa: BLE001
         log(f"启动收藏对账失败：{str(exc)[:100]}")
     try:
-        threading.Thread(target=follow_ops.refresh_user_library, kwargs={"log": log},
-                         daemon=True).start()
-    except Exception:
-        pass
-    try:
         threading.Thread(target=follow_ops.sync_all_follows_to_jellyfin,
                          kwargs={"log": log}, daemon=True).start()
     except Exception:
