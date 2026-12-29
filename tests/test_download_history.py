@@ -234,6 +234,24 @@ class DownloadHistoryApiTests(unittest.TestCase):
             self.assertTrue(p4["ok"])
             self.assertEqual(len(calls), 3)
 
+    def test_library_api_primes_download_work_index(self):
+        A = self.A
+        A.C.patch({"history": [], "tasks": [], "ignored_builtin": []})
+        calls = []
+
+        def fake_merged(meta_dir, force=False):
+            calls.append(meta_dir)
+            return [dict(w, year=2026, episodes=1) for w in _split_works()], False
+
+        with patch.dict(A._DOWNLOAD_WORK_INDEX, {"key": None, "data": None}), \
+             patch.object(A.library, "merged", side_effect=fake_merged):
+            lib = self.call("/api/library")
+            self.assertTrue(lib["ok"])
+            self.assertEqual(len(calls), 1)
+            payload = self.call("/api/downloads")
+            self.assertTrue(payload["ok"])
+            self.assertEqual(len(calls), 1)
+
 
 class FrontendHistoryGroupingTests(unittest.TestCase):
     def test_frontend_groups_history_by_series_season_and_bundle_is_built(self):

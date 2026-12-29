@@ -289,6 +289,20 @@ def _download_work_index_key(cfg, meta_dir):
     )
 
 
+def _remember_download_work_index(cfg, works):
+    """以已加载的作品列表预热索引，避免下载页首次进入时再扫一遍作品库。"""
+    import download_history
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    key = _download_work_index_key(cfg, meta_dir)
+    with _DOWNLOAD_WORK_INDEX_LOCK:
+        cached = _DOWNLOAD_WORK_INDEX
+        if cached.get("key") == key and cached.get("data") is not None:
+            return cached["data"]
+        index = download_history.WorkIndex(works or [])
+        cached.update({"key": key, "data": index})
+        return index
+
+
 def _download_work_index(cfg):
     """当前作品索引：用于把旧 work_id 解析到拆分后的单季作品并补齐系列字段。"""
     import download_history
@@ -308,7 +322,9 @@ def _download_work_index(cfg):
             except Exception:
                 works = []
         index = download_history.WorkIndex(works or [])
-        cached.update({"key": key, "data": index})
+        # merged() 可能刚刚启动后台扫描，按扫描后的状态缓存，避免下一次请求立即失效。
+        key_after = _download_work_index_key(cfg, meta_dir)
+        cached.update({"key": key_after, "data": index})
         return index
 
 
@@ -1153,6 +1169,7 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load()
                 force = (q.get("force") or [""])[0] == "1"
                 works, scanning = library.merged(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, force=force)
+                _remember_download_work_index(cfg, works)
                 works = _apply_work_filter(works, cfg)
                 light = [_library_light_work(w) for w in works]
                 for _w in light:
