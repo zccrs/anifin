@@ -68,7 +68,7 @@ def _parse_nfo(path):
     out = {}
     for tag in ("title", "originaltitle", "plot", "outline", "rating", "year",
                 "tmdbid", "imdb_id", "premiered", "aired", "episode", "season", "showtitle",
-                "series_id", "seriesid", "season_number", "seasonnumber",
+                "series_id", "seriesid", "series_title", "seriestitle", "season_number", "seasonnumber",
                 "season_label", "seasonlabel"):
         el = root.find(tag)
         if el is not None and _x(el.text):
@@ -749,6 +749,7 @@ def _scan_work(root, rel, episode_detail=False):
         "fanart_v": _file_version(os.path.join(root, fanart_file)) if fanart_file else "",
         "last_ep": last_ep,
         "series_id": nfo.get("series_id") or nfo.get("seriesid") or "",
+        "series_title": nfo.get("series_title") or nfo.get("seriestitle") or "",
         "season_number": nfo.get("season_number") or nfo.get("seasonnumber") or "",
         "season_label": nfo.get("season_label") or nfo.get("seasonlabel") or "",
     }

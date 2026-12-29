@@ -361,6 +361,21 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertEqual(data["series"][0]["dir"], "动漫/冰之城墙 (2026) {tmdb-283428}")
         self.assertEqual(data["series"][0]["seasons"]["Season 03"], rel3 + "/Season 03")
 
+    def test_builder_groups_by_series_title_when_ids_are_missing(self):
+        rel3 = "动漫/2026年-冬季番/无编号同系列 (2026)"
+        rel4 = "动漫/2026年-秋季番/无编号同系列 第二季 (2026)"
+        _write_work(self.meta, rel3, "无编号同系列", 1, "", "900001", "S01E01.strm")
+        _write_work(self.meta, rel4, "无编号同系列 第二季", 2, "", "900002", "S02E01.strm")
+        for rel in (rel3, rel4):
+            fp = self.meta / rel / "tvshow.nfo"
+            raw = fp.read_text(encoding="utf-8").replace(
+                "  <series_id></series_id>\n", "")
+            raw = raw.replace("</tvshow>", "  <series_title>无编号同系列</series_title>\n</tvshow>")
+            fp.write_text(raw, encoding="utf-8")
+        data = self._build_map([rel3, rel4])
+        self.assertEqual(len(data["series"]), 1)
+        self.assertEqual(set(data["series"][0]["seasons"]), {"Season 01", "Season 02"})
+
     def test_fuse_mapped_writes_copy_up_whiteout_and_notify_virtual_paths(self):
         upper = self.base / "upper"
         upper.mkdir()

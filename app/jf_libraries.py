@@ -278,7 +278,7 @@ def _series_group_core(members, meta):
 
 
 def _collect_series_groups(work_rels, meta, by_path=None):
-    """Union works sharing explicit series_id or tmdb id within the same category."""
+    """Union works sharing series_id, tmdb id, or explicit season series_title."""
     import library as L
     entries = []
     parent = []
@@ -308,12 +308,16 @@ def _collect_series_groups(work_rels, meta, by_path=None):
             continue
         sf = L.series_fields(work)
         sid = str(sf.get("series_id") or "").strip()
+        series_title = str(work.get("series_title") or "").strip()
+        season_number = int(sf.get("season_number") or 0)
         tmdb = str(work.get("tmdb") or work.get("tmdbid") or "").strip()
         keys = []
         if sid:
             keys.append((cat, "sid", sid))
         if tmdb:
             keys.append((cat, "tmdb", tmdb))
+        if series_title and season_number > 0:
+            keys.append((cat, "series_title", series_title))
         if not keys:
             continue
         idx = len(entries)

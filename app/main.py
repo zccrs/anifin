@@ -782,7 +782,7 @@ def _library_light_work(w):
     return {"id": w["id"], "title": w["title"], "year": w["year"],
             "rating": w.get("rating", ""), "plot": (w.get("plot") or "")[:200],
             "series_id": sf["series_id"], "season_number": sf["season_number"],
-            "season_label": sf["season_label"],
+            "season_label": sf["season_label"], "series_title": w.get("series_title", ""),
             "episodes": w.get("episodes", 0), "library": w.get("library", ""),
             "updated": w.get("updated", 0), "quality": w.get("quality", []),
             "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),

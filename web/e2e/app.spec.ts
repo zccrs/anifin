@@ -695,6 +695,34 @@ test('rapid detail season switching keeps the last selected season and sibling w
   await expect(page.getByRole('button', { name: /单季第三季第一集/ })).toHaveCount(0)
 })
 
+test('detail season switch falls back to explicit series_title when series_id is missing', async ({ page }) => {
+  await mockApi(page)
+  const fourth = {
+    id: 'mortal-s4', title: '凡人修仙传 第四季', series_title: '凡人修仙传',
+    season_number: 4, season_label: '第四季', episodes: 1,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第四季第一集' }] }],
+  }
+  const fifth = {
+    id: 'mortal-s5', title: '凡人修仙传 第五季', series_title: '凡人修仙传',
+    season_number: 5, season_label: '第五季', episodes: 1,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第五季第一集' }] }],
+  }
+  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [fourth, fifth] } }))
+  await page.route('**/api/work?*', route => {
+    const id = new URL(route.request().url()).searchParams.get('id')
+    return route.fulfill({ json: { ok: true, work: id === fifth.id ? fifth : fourth } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText(fourth.title, { exact: true }).first().click()
+  const select = page.getByLabel('季度切换')
+  await expect(select).toHaveValue('c:mortal-s4:1')
+  await expect(select.locator('option')).toContainText(['凡人修仙传 第四季', '凡人修仙传 第五季'])
+  await select.selectOption('w:mortal-s5')
+  await expect(page.getByRole('button', { name: /第五季第一集/ })).toBeVisible()
+})
+
 test('home shows loading skeleton until startup and library are ready', async ({ page }) => {
   await mockApi(page)
   let startupReady = false

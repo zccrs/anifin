@@ -1380,9 +1380,16 @@ export default function App() {
   const seriesSiblingsOf = (w: Any): Any[] => {
     if (!w) return []
     const sid = String(w.series_id || '').trim()
-    if (!sid) return []
+    const seriesTitle = String(w.series_title || '').trim()
+    if (!sid && !seriesTitle) return []
     const seasonNo = (x: Any) => Number(x && x.season_number) || 0
-    return works.filter((x: Any) => String(x.id) !== String(w.id) && String(x.series_id || '').trim() === sid)
+    return works.filter((x: Any) => {
+      if (String(x.id) === String(w.id)) return false
+      const siblingSid = String(x.series_id || '').trim()
+      if (sid) return siblingSid === sid
+      return seriesTitle && String(x.series_title || '').trim() === seriesTitle
+        && seasonNo(x) > 0 && seasonNo(w) > 0 && seasonNo(x) !== seasonNo(w)
+    })
       .sort((a: Any, b: Any) => {
         const na = seasonNo(a), nb = seasonNo(b)
         if (na !== nb) return na - nb
