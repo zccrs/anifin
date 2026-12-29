@@ -149,6 +149,8 @@ class VideoMigrationCloudTests(unittest.TestCase):
             (view_season / "冰之城墙 - S02E27.strm").write_text(
                 "http://anifin-placeholder.invalid:8787/v/placeholder/w_ice/S02E27")
             (view_season / "冰之城墙 - S02E27.nfo").write_text("<tvshow/>")
+            wh = upper_season / ".wh.冰之城墙 - S02E09.nfo"
+            wh.write_text("")
             cfg = {"meta_dir": str(view), "history": []}
             target = {"type": "115", "mount_id": M0, "cid": "root"}
             with patch.object(M.C, "patch"), \
@@ -163,6 +165,7 @@ class VideoMigrationCloudTests(unittest.TestCase):
             self.assertNotIn("冰之城墙 - S02E27.nfo", remaining)
             self.assertIn(canon_stem + ".strm", remaining)
             self.assertIn(canon_stem + ".nfo", remaining)
+            self.assertTrue(wh.exists())
             self.assertGreaterEqual(len(res["meta_hidden"]), 4)
 
     def test_split_season_duplicate_original_is_deleted_and_strm_points_to_canonical(self):

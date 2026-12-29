@@ -14,7 +14,7 @@ import video_manager
 import video_store
 import videolayout as layout
 
-MIGRATION_VERSION = 2
+MIGRATION_VERSION = 3
 
 
 class LocalVideoAdapter:
@@ -229,6 +229,8 @@ def _is_placeholder_text(txt):
 
 
 def _hide_meta_file(view_season_dir, meta_season_dir, name, dry_run=False):
+    if str(name or "").startswith(".wh."):
+        return False
     view_path = os.path.join(view_season_dir, name)
     if dry_run:
         return bool(os.path.lexists(view_path))
@@ -269,6 +271,8 @@ def _cleanup_obsolete_metadata(view_season_dir, meta_season_dir, work, sn,
         nfo_names = [n for n in names if n.lower().endswith(".nfo")]
         legacy = _legacy_title_prefix(work)
         for nm in names:
+            if nm.startswith(".wh."):
+                continue
             low = nm.lower()
             if low.endswith(".strm"):
                 stem = nm[:-5]
@@ -324,6 +328,8 @@ def _normalize_metadata_names(meta_season_dir, work, sn, desired_stems, summary,
     except OSError:
         return
     for nm in names:
+        if nm.startswith(".wh."):
+            continue
         if nm.endswith(".strm") or nm.endswith(".sources.json"):
             continue
         stem, suffix = _sidecar_info(nm)
