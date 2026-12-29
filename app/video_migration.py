@@ -14,7 +14,7 @@ import video_manager
 import video_store
 import videolayout as layout
 
-MIGRATION_VERSION = 1
+MIGRATION_VERSION = 2
 
 
 class LocalVideoAdapter:
@@ -217,6 +217,104 @@ def _sidecar_info(name):
     return "", ""
 
 
+def _legacy_title_prefix(work):
+    title = str((work or {}).get("title") or (work or {}).get("name") or "").strip()
+    return re.sub(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|"
+                  r"Season\s*\d+|S\d{1,2})\s*$", "", title, flags=re.I).strip()
+
+
+def _is_placeholder_text(txt):
+    txt = str(txt or "")
+    return "/v/placeholder/" in txt or placeholder.is_placeholder_url(txt)
+
+
+def _hide_meta_file(view_season_dir, meta_season_dir, name, dry_run=False):
+    view_path = os.path.join(view_season_dir, name)
+    if dry_run:
+        return bool(os.path.lexists(view_path))
+    if os.path.lexists(view_path):
+        try:
+            os.unlink(view_path)
+            return True
+        except OSError:
+            pass
+    up = os.path.join(meta_season_dir, name)
+    if os.path.lexists(up):
+        try:
+            os.unlink(up)
+        except OSError:
+            pass
+    try:
+        os.makedirs(meta_season_dir, exist_ok=True)
+        with open(os.path.join(meta_season_dir, ".wh." + name), "ab"):
+            pass
+        return True
+    except OSError:
+        return False
+
+
+def _cleanup_obsolete_metadata(view_season_dir, meta_season_dir, work, sn,
+                              summary, dry_run=False, movie=False):
+    """隐藏下层内置/旧版遗留的非规范占位 .strm/.nfo，保留规范文件和真实多版本。"""
+    if movie:
+        return
+    for d in (view_season_dir, meta_season_dir):
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            names = sorted(os.listdir(d))
+        except OSError:
+            continue
+        strm_names = [n for n in names if n.lower().endswith(".strm")]
+        nfo_names = [n for n in names if n.lower().endswith(".nfo")]
+        legacy = _legacy_title_prefix(work)
+        for nm in names:
+            low = nm.lower()
+            if low.endswith(".strm"):
+                stem = nm[:-5]
+                parsed = video_manager._episode_from_video_name(stem, season=sn, work=work)
+                if parsed and int(parsed[0]) == int(sn):
+                    canon = os.path.splitext(
+                        layout.canonical_video_name(work, sn, int(parsed[1]), ".mkv"))[0]
+                    if stem == canon or stem.startswith(canon + " - "):
+                        continue
+                    real_canon = any(n == canon + ".strm" or n.startswith(canon + " - ")
+                                     for n in strm_names)
+                    txt = ""
+                    try:
+                        with open(os.path.join(d, nm), encoding="utf-8", errors="ignore") as fh:
+                            txt = fh.read().strip()
+                    except OSError:
+                        pass
+                    if _is_placeholder_text(txt) or real_canon:
+                        if _hide_meta_file(view_season_dir, meta_season_dir, nm, dry_run):
+                            summary["meta_hidden"].append((nm, d))
+                elif parsed is None and legacy and stem.startswith(legacy):
+                    txt = ""
+                    try:
+                        with open(os.path.join(d, nm), encoding="utf-8", errors="ignore") as fh:
+                            txt = fh.read().strip()
+                    except OSError:
+                        pass
+                    if _is_placeholder_text(txt):
+                        if _hide_meta_file(view_season_dir, meta_season_dir, nm, dry_run):
+                            summary["meta_hidden"].append((nm, d))
+            elif low.endswith(".nfo"):
+                stem = nm[:-4]
+                parsed = video_manager._episode_from_video_name(stem, season=sn, work=work)
+                if parsed and int(parsed[0]) == int(sn):
+                    canon = os.path.splitext(
+                        layout.canonical_video_name(work, sn, int(parsed[1]), ".mkv"))[0]
+                    if stem == canon or stem.startswith(canon + " - "):
+                        continue
+                    if any(n == canon + ".nfo" for n in nfo_names):
+                        if _hide_meta_file(view_season_dir, meta_season_dir, nm, dry_run):
+                            summary["meta_hidden"].append((nm, d))
+                elif parsed is None and legacy and stem.startswith(legacy) and nfo_names:
+                    if _hide_meta_file(view_season_dir, meta_season_dir, nm, dry_run):
+                        summary["meta_hidden"].append((nm, d))
+
+
 def _normalize_metadata_names(meta_season_dir, work, sn, desired_stems, summary,
                               dry_run=False, movie=False):
     if movie or not os.path.isdir(meta_season_dir):
@@ -257,7 +355,7 @@ def _normalize_metadata_names(meta_season_dir, work, sn, desired_stems, summary,
 def normalize_work_target(cfg, work, target, adapter, root_id, dry_run=False, log=None):
     """规范化一个作品在某个存储目标中的存量视频；返回操作摘要。"""
     summary = {"renamed": [], "deleted": [], "strm_updated": 0,
-               "strm_renamed": [], "meta_renamed": [], "errors": []}
+               "strm_renamed": [], "meta_renamed": [], "meta_hidden": [], "errors": []}
     if not isinstance(work, dict):
         return summary
     cat = layout._category(work)
@@ -583,6 +681,14 @@ def normalize_work_target(cfg, work, target, adapter, root_id, dry_run=False, lo
         # 2) 同步分集 nfo / 缩略图命名
         _normalize_metadata_names(meta_season_dir, work, sn, desired_stems,
                                   summary, dry_run=dry_run, movie=movie)
+        view_base = cfg.get("meta_dir") or getattr(ML, "META_ROOT", "") or meta_dir
+        view_root_for_work = os.path.join(str(view_base), str(work.get("path") or ""))
+        view_season_dir = (meta_season_dir if os.path.abspath(view_root_for_work)
+                           == os.path.abspath(os.path.dirname(meta_season_dir))
+                           else os.path.join(view_root_for_work,
+                                             os.path.basename(meta_season_dir)))
+        _cleanup_obsolete_metadata(view_season_dir, meta_season_dir, work, sn,
+                                   summary, dry_run=dry_run, movie=movie)
 
     # 3) 删除确认重复的文件（在 strm 指向更新之后）
     for old in to_delete:
@@ -616,11 +722,13 @@ def normalize_work_target(cfg, work, target, adapter, root_id, dry_run=False, lo
         except Exception:
             pass
     if log and any((summary["renamed"], summary["deleted"], summary["strm_updated"],
-                    summary["strm_renamed"], summary["meta_renamed"], summary["errors"])):
+                    summary["strm_renamed"], summary["meta_renamed"],
+                    summary["meta_hidden"], summary["errors"])):
         log(f"存量视频规范化 {work.get('title') or work.get('id')}: "
             f"改名 {len(summary['renamed'])}，删重复 {len(summary['deleted'])}，"
             f"更新 strm {summary['strm_updated']}，重命名 strm {len(summary['strm_renamed'])}，"
-            f"nfo/缩略图 {len(summary['meta_renamed'])}，错误 {len(summary['errors'])}")
+            f"nfo/缩略图 {len(summary['meta_renamed'])}，"
+            f"隐藏旧占位 {len(summary['meta_hidden'])}，错误 {len(summary['errors'])}")
     return summary
 
 
@@ -667,7 +775,7 @@ def normalize_existing_videos(cfg, work_ids=None, targets=None, dry_run=False, l
             if isinstance(raw, dict) and raw:
                 raw_targets.append(raw)
     summary = {"renamed": [], "deleted": [], "strm_updated": 0,
-               "strm_renamed": [], "meta_renamed": [], "errors": []}
+               "strm_renamed": [], "meta_renamed": [], "meta_hidden": [], "errors": []}
     for raw_target in raw_targets:
         try:
             target = video_store.resolve_target(cfg, raw_target)
@@ -702,7 +810,8 @@ def normalize_existing_videos(cfg, work_ids=None, targets=None, dry_run=False, l
                     continue
                 res = normalize_work_target(cfg, w, norm_target, adapter, root_id,
                                             dry_run=dry_run, log=log)
-                for k in ("renamed", "deleted", "strm_renamed", "meta_renamed", "errors"):
+                for k in ("renamed", "deleted", "strm_renamed", "meta_renamed",
+                          "meta_hidden", "errors"):
                     summary[k].extend(res[k])
                 summary["strm_updated"] += res["strm_updated"]
     if not dry_run:
@@ -715,7 +824,7 @@ def normalize_existing_videos(cfg, work_ids=None, targets=None, dry_run=False, l
         except Exception:
             pass
         if (summary["strm_updated"] or summary["strm_renamed"]
-                or summary["meta_renamed"]):
+                or summary["meta_renamed"] or summary["meta_hidden"]):
             try:
                 ML.request_view_reload(wait=False)
             except Exception:

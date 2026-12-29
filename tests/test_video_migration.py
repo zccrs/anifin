@@ -116,6 +116,55 @@ class VideoMigrationCloudTests(unittest.TestCase):
         self.assertEqual(res2["strm_renamed"], [])
         self.assertEqual(res2["meta_renamed"], [])
 
+    def test_obsolete_placeholder_strm_nfo_are_hidden_from_merged_view(self):
+        work = self._ice_work()
+        work["seasons"] = [{"season": 2, "episodes": [{"ep": 1}]}]
+        canonical = "冰之城墙 第二季 - S02E01.mkv"
+        tree = {
+            "root": [{"id": "cat", "name": "动漫", "dir": True, "size": 0}],
+            "cat": [{"id": "work", "name": "冰之城墙 第二季 (2026) {tmdb-283428}",
+                     "dir": True, "size": 0}],
+            "work": [{"id": "s2", "name": "Season 02", "dir": True, "size": 0}],
+            "s2": [_cloud_entry("fid1", canonical, 1000, "pc1")],
+        }
+        adapter = FakeAdapter(tree)
+        with tempfile.TemporaryDirectory() as td:
+            upper = Path(td) / "upper"
+            view = Path(td) / "view"
+            upper_season = upper / work["path"] / "Season 02"
+            view_season = view / work["path"] / "Season 02"
+            upper_season.mkdir(parents=True)
+            view_season.mkdir(parents=True)
+            canon_stem = "冰之城墙 第二季 - S02E01"
+            (upper_season / (canon_stem + ".nfo")).write_text("<tvshow/>")
+            (upper_season / (canon_stem + ".strm")).write_text(
+                "http://h:8080/v/115/%s~pc1/%s" % (
+                    M0, __import__("urllib.parse").parse.quote(canonical)))
+            (view_season / (canon_stem + ".nfo")).write_text("<tvshow/>")
+            (view_season / (canon_stem + ".strm")).write_text(
+                (upper_season / (canon_stem + ".strm")).read_text())
+            (view_season / "冰之城墙 - S02E01.strm").write_text(
+                "http://anifin-placeholder.invalid:8787/v/placeholder/w_ice/S02E01")
+            (view_season / "冰之城墙 - S02E01.nfo").write_text("<tvshow/>")
+            (view_season / "冰之城墙 - S02E27.strm").write_text(
+                "http://anifin-placeholder.invalid:8787/v/placeholder/w_ice/S02E27")
+            (view_season / "冰之城墙 - S02E27.nfo").write_text("<tvshow/>")
+            cfg = {"meta_dir": str(view), "history": []}
+            target = {"type": "115", "mount_id": M0, "cid": "root"}
+            with patch.object(M.C, "patch"), \
+                 patch.object(ML, "USER_LAYER_ROOT", str(upper)), \
+                 patch.object(ML, "META_ROOT", str(view)):
+                res = M.normalize_work_target(cfg, work, target, adapter, "root")
+            self.assertEqual(res["errors"], [])
+            remaining = set(os.listdir(view_season))
+            self.assertNotIn("冰之城墙 - S02E01.strm", remaining)
+            self.assertNotIn("冰之城墙 - S02E01.nfo", remaining)
+            self.assertNotIn("冰之城墙 - S02E27.strm", remaining)
+            self.assertNotIn("冰之城墙 - S02E27.nfo", remaining)
+            self.assertIn(canon_stem + ".strm", remaining)
+            self.assertIn(canon_stem + ".nfo", remaining)
+            self.assertGreaterEqual(len(res["meta_hidden"]), 4)
+
     def test_split_season_duplicate_original_is_deleted_and_strm_points_to_canonical(self):
         work = {
             "id": "w_mushoku", "title": "无职转生 第三季 ～到了异世界就拿出真本事～",
