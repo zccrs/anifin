@@ -77,7 +77,8 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
             uid = user_id or jf.get("user_id") or jelly.admin_user_id(url, key, jf.get("admin_user") or "anifin")
             if not uid:
                 return {"ok": False, "error": "缺少 Jellyfin 用户"}
-            user_abs = os.path.join(jf_libraries.USER_LIBRARY_ROOT, rel)
+            view_rel = jf_libraries.projected_user_rel(rel)
+            user_abs = os.path.join(jf_libraries.USER_LIBRARY_ROOT, view_rel)
             meta_abs = os.path.join(ML.META_ROOT, rel)
             def transfer(user_item, meta_item):
                 if wid and not any(str(x.get("id")) == str(wid) for x in (C.load().get("follow") or [])):
@@ -403,10 +404,12 @@ def refresh_user_library(log=None):
         cfg = C.load()
         jf = cfg.get("jellyfin") or {}
         url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
+        meta_root = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
         if url and key:
-            jf_libraries.sync(url, key, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, log=log or _log)
+            jf_libraries.sync(url, key, meta_root, log=log or _log)
         else:
-            jf_libraries._prepare_user_library(jf_libraries._followed_paths())
+            jf_libraries._prepare_user_library(jf_libraries._followed_paths(),
+                                               meta_dir=meta_root)
         return True
     except Exception as exc:                      # noqa: BLE001
         if log:
@@ -464,7 +467,8 @@ def favorite_on_jellyfin(work_id, log=None, attempts=25):
     title = str(work.get("title") or "")
     try:
         import jf_libraries
-        user_abs = os.path.join(jf_libraries.USER_LIBRARY_ROOT, rel)
+        view_rel = jf_libraries.projected_user_rel(rel)
+        user_abs = os.path.join(jf_libraries.USER_LIBRARY_ROOT, view_rel)
     except Exception:
         user_abs = os.path.join("/data/user-library", rel)
     meta_abs = os.path.join(ML.META_ROOT, rel)

@@ -18,6 +18,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -339,7 +340,8 @@ class ImageFilesystem:
                  mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT,
                  fetch=None, log=None, config_path=None, state_path=None,
                  lower_roots=None, upper=None, visible_manifest=None,
-                 mountpoint="", notifier=None):
+                 series_map=None, mountpoint="", notifier=None,
+                 mapping_poll_interval=0.5):
         self.root = os.path.abspath(str(root))
         self.lower_roots = [os.path.abspath(str(p)) for p in (lower_roots or [root])]
         self.upper = os.path.abspath(str(upper)) if upper else ""
@@ -381,6 +383,18 @@ class ImageFilesystem:
         self._verify_worker = None
         self.notifier = (notifier if notifier is not None else
                          FuseNotifier(log=self._log, mountpoint=self.mountpoint))
+        self.series_map_path = str(series_map or "")
+        self._mapping_state_key = None
+        self._mapping_snapshot = None
+        self._series_by_dir = {}
+        self._series_nfo_overrides = set()
+        self._hidden_paths = ()
+        self._mapping_stop = None
+        self._mapping_thread = None
+        self._mapping_poll_interval = max(0.05, float(mapping_poll_interval or 0.5))
+        self._refresh_mappings(notify=False)
+        if self.visible_manifest or self.series_map_path:
+            self._start_mapping_watcher()
 
     # -- path resolution ---------------------------------------------------
     def _rel(self, path):
@@ -479,16 +493,14 @@ class ImageFilesystem:
                 self._stat_cache[key] = doc
         return doc
 
-    def _resolve(self, path):
-        rel = self._rel(path)
-        if not self._is_visible(rel):
-            return None
+    def _resolve_real(self, rel):
+        rel = self._rel(rel)
         if not rel:
             try:
                 st = os.stat(self.root)
             except OSError as exc:
                 raise FuseOSError(exc.errno or errno.EIO)
-            return {"kind": "dir", "rel": "", "abs": self.root, "stat": st}
+            return {"kind": "dir", "rel": "", "real_rel": "", "abs": self.root, "stat": st}
         name = rel.rsplit("/", 1)[-1]
         if MS.is_stat_name(name):
             return None
@@ -501,7 +513,7 @@ class ImageFilesystem:
                     return None
                 st = os.lstat(up)
                 kind = "dir" if stat.S_ISDIR(st.st_mode) else "link" if stat.S_ISLNK(st.st_mode) else "real"
-                return {"kind": kind, "rel": rel, "abs": up, "stat": st}
+                return {"kind": kind, "rel": rel, "real_rel": rel, "abs": up, "stat": st}
         abs_path = ""
         for root in self.lower_roots:
             candidate = os.path.join(root, *rel.split("/"))
@@ -521,14 +533,310 @@ class ImageFilesystem:
                 raise FuseOSError(exc.errno or errno.EIO)
         if st is not None:
             if stat.S_ISDIR(st.st_mode):
-                return {"kind": "dir", "rel": rel, "abs": abs_path, "stat": st}
+                return {"kind": "dir", "rel": rel, "real_rel": rel, "abs": abs_path, "stat": st}
             if stat.S_ISLNK(st.st_mode):
-                return {"kind": "link", "rel": rel, "abs": abs_path, "stat": st}
-            return {"kind": "real", "rel": rel, "abs": abs_path, "stat": st}
+                return {"kind": "link", "rel": rel, "real_rel": rel, "abs": abs_path, "stat": st}
+            return {"kind": "real", "rel": rel, "real_rel": rel, "abs": abs_path, "stat": st}
         doc = self._read_stat(rel)
         if doc:
-            return {"kind": "virtual", "rel": rel, "abs": abs_path, "doc": doc}
+            return {"kind": "virtual", "rel": rel, "real_rel": rel, "abs": abs_path, "doc": doc}
         return None
+
+    def _series_entry_for(self, rel):
+        best = None
+        for d, entry in self._series_by_dir.items():
+            if rel == d or rel.startswith(d + "/"):
+                if best is None or len(d) > len(best[0]):
+                    best = (d, entry)
+        return best[1] if best else None
+
+    def _series_nfo_hidden(self, entry):
+        target = entry["root_path"] + "/tvshow.nfo"
+        if os.path.lexists(self._whiteout(target)):
+            return True
+        return bool(self.upper and self._is_whiteout_device(self._upper_abs(target)))
+
+    def _series_nfo_res(self, rel, entry):
+        content = str(entry.get("nfo") or "").encode("utf-8")
+        try:
+            mtime = int(os.stat(self.series_map_path).st_mtime)
+        except OSError:
+            mtime = int(entry.get("mtime") or time.time())
+        return {
+            "kind": "series_nfo", "rel": rel,
+            "real_rel": entry["root_path"] + "/tvshow.nfo",
+            "series": entry, "content": content,
+            "stat": {
+                "st_mode": stat.S_IFREG | 0o644,
+                "st_nlink": 1,
+                "st_uid": os.getuid(),
+                "st_gid": os.getgid(),
+                "st_size": len(content),
+                "st_atime": mtime,
+                "st_mtime": mtime,
+                "st_ctime": mtime,
+            },
+        }
+
+    def _map_series_virtual(self, rel):
+        entry = self._series_entry_for(rel)
+        if not entry:
+            return None
+        d = entry["dir"]
+        if rel == d:
+            return ("root", entry, None)
+        rest = rel[len(d) + 1:]
+        if rest == "tvshow.nfo":
+            return ("nfo", entry, None)
+        first, _sep, tail = rest.partition("/")
+        m = re.fullmatch(r"(?i)Season\s+0*(\d+)", first)
+        if m:
+            vname = f"Season {int(m.group(1)):02d}"
+            target = entry["seasons"].get(vname)
+            if not target:
+                return ("blocked", entry, None)
+            return ("map", entry, target + ("/" + tail if tail else ""))
+        if first.lower().startswith("season"):
+            return ("blocked", entry, None)
+        return ("map", entry, entry["root_path"] + "/" + rest)
+
+    def _read_visible_paths(self):
+        if not self.visible_manifest:
+            return None
+        try:
+            with open(self.visible_manifest, encoding="utf-8") as fh:
+                rows = json.load(fh)
+        except Exception:
+            return ()
+        if not isinstance(rows, list):
+            return ()
+        out = set()
+        for value in rows:
+            rel = self._norm_mapping_rel(value)
+            if rel:
+                out.add(rel)
+        return tuple(sorted(out))
+
+    def _read_series_map(self):
+        data = {}
+        if self.series_map_path:
+            try:
+                with open(self.series_map_path, encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                if isinstance(raw, dict):
+                    data = raw
+            except Exception:
+                data = {}
+        series = {}
+        hidden = set()
+        for row in data.get("series") or []:
+            if not isinstance(row, dict):
+                continue
+            d = self._norm_mapping_rel(row.get("dir"))
+            root = self._norm_mapping_rel(row.get("root_path"))
+            if not d or not root:
+                continue
+            seasons = {}
+            for k, v in (row.get("seasons") or {}).items():
+                m = re.fullmatch(r"(?i)season\s+0*(\d+)", str(k).strip())
+                vr = self._norm_mapping_rel(v)
+                if not m or not vr:
+                    continue
+                seasons[f"Season {int(m.group(1)):02d}"] = vr
+            if not seasons:
+                continue
+            hide_paths = []
+            for h in row.get("hide_paths") or []:
+                hr = self._norm_mapping_rel(h)
+                if hr:
+                    hide_paths.append(hr)
+                    hidden.add(hr)
+            series[d] = {
+                "dir": d, "root_path": root,
+                "seasons": dict(sorted(
+                    seasons.items(), key=lambda kv: int(kv[0].split()[-1]))),
+                "hide_paths": hide_paths,
+                "nfo": str(row.get("nfo") or ""),
+            }
+        for h in data.get("hide") or []:
+            hr = self._norm_mapping_rel(h)
+            if hr:
+                hidden.add(hr)
+        return series, hidden
+
+    def _mapping_stat_key(self):
+        key = []
+        for path in (self.visible_manifest, self.series_map_path):
+            if not path:
+                key.append(("", None, None, None))
+                continue
+            try:
+                st = os.stat(path)
+                key.append((path, st.st_ino, st.st_mtime_ns, st.st_size))
+            except OSError:
+                key.append((path, None, None, None))
+        return tuple(key)
+
+    def _mapping_notify_snapshot(self):
+        return {
+            "visible": tuple(self._visible_paths) if self.visible_manifest else None,
+            "hidden": tuple(self._hidden_paths or ()),
+            "series": tuple(
+                (d, e["root_path"], tuple(e["seasons"].items()), e["nfo"])
+                for d, e in sorted(self._series_by_dir.items())),
+        }
+
+    def _notify_mapping_diff(self, old, new):
+        old = old or {}
+        new = new or {}
+        changed = set()
+        old_vis = set(old.get("visible") or ())
+        new_vis = set(new.get("visible") or ())
+        changed |= old_vis ^ new_vis
+        changed |= set(old.get("hidden") or ()) ^ set(new.get("hidden") or ())
+        if old.get("series") != new.get("series"):
+            old_rows = {row[0]: row for row in old.get("series") or ()}
+            new_rows = {row[0]: row for row in new.get("series") or ()}
+            for d in set(old_rows) | set(new_rows):
+                changed.add(d)
+                changed.add(d + "/tvshow.nfo")
+                for row in (old_rows.get(d), new_rows.get(d)):
+                    if not row:
+                        continue
+                    for season_name, _target in row[2]:
+                        changed.add(d + "/" + season_name)
+        if not changed:
+            return
+        dirs = set()
+        entries = set()
+        for path in changed:
+            parts = path.split("/")
+            if not parts or not parts[0]:
+                continue
+            entries.add(("", parts[0]))
+            entries.add(("/".join(parts[:-1]), parts[-1]))
+            dirs.add(path)
+            for i in range(1, len(parts)):
+                dirs.add("/".join(parts[:i]))
+            if len(parts) > 1:
+                dirs.add("/".join(parts[:-1]))
+        for parent, name in sorted(entries):
+            self._notify("inval_entry", parent, name)
+        for d in sorted(dirs):
+            if d:
+                self._notify("inval_inode", d)
+
+    def _refresh_mappings(self, force=False, notify=True):
+        key = self._mapping_stat_key()
+        if not force and key == self._mapping_state_key:
+            return False
+        visible = self._read_visible_paths()
+        series, hidden = self._read_series_map()
+        old_series = self._series_by_dir
+        for d in list(self._series_nfo_overrides):
+            if d not in series or old_series.get(d, {}).get("nfo") != series[d].get("nfo"):
+                self._series_nfo_overrides.discard(d)
+        old_snapshot = self._mapping_snapshot if self._mapping_snapshot is not None else None
+        if visible is not None:
+            effective = [p for p in visible
+                         if not any(p == h or p.startswith(h + "/") for h in hidden)]
+            effective.extend(series.keys())
+            self._visible_paths = tuple(sorted(set(effective)))
+        else:
+            self._visible_paths = None
+        self._series_by_dir = series
+        self._hidden_paths = tuple(sorted(hidden))
+        self._mapping_state_key = key
+        new_snapshot = self._mapping_notify_snapshot()
+        if notify and old_snapshot is not None and old_snapshot != new_snapshot:
+            self._notify_mapping_diff(old_snapshot, new_snapshot)
+        self._mapping_snapshot = new_snapshot
+        return True
+
+    def _norm_mapping_rel(self, value):
+        try:
+            return self._rel("/" + str(value or "")) or None
+        except Exception:
+            return None
+
+    def _start_mapping_watcher(self):
+        if self._mapping_thread is not None and self._mapping_thread.is_alive():
+            return
+        self._mapping_stop = threading.Event()
+        stop = self._mapping_stop
+        interval = self._mapping_poll_interval
+
+        def _loop():
+            while not stop.wait(interval):
+                try:
+                    self._refresh_mappings(notify=True)
+                except Exception as exc:                    # noqa: BLE001
+                    self._notify_log_once("FUSE mapping watch failed: " + str(exc)[:120])
+
+        self._mapping_thread = threading.Thread(
+            target=_loop, name="fuse-mapping-watch", daemon=True)
+        self._mapping_thread.start()
+
+    def _stop_mapping_watcher(self):
+        stop = self._mapping_stop
+        if stop is not None:
+            stop.set()
+        thread = self._mapping_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+        self._mapping_thread = None
+        self._mapping_stop = None
+
+    def _resolve(self, path):
+        rel = self._rel(path)
+        if not self._is_visible(rel):
+            return None
+        if not rel:
+            return self._resolve_real("")
+        mapped = self._map_series_virtual(rel)
+        if mapped:
+            kind, entry, target = mapped
+            if kind == "blocked":
+                return None
+            if kind == "root":
+                real = self._resolve_real(entry["root_path"])
+                if real and real["kind"] == "dir":
+                    st, abs_path = real["stat"], real["abs"]
+                else:
+                    try:
+                        st = os.stat(self.root)
+                    except OSError:
+                        st = None
+                    abs_path = self._abs(entry["root_path"])
+                if st is None:
+                    return None
+                return {"kind": "series_root", "rel": rel,
+                        "real_rel": entry["root_path"], "abs": abs_path,
+                        "stat": st, "series": entry}
+            if kind == "nfo":
+                if self._series_nfo_hidden(entry):
+                    return None
+                if entry["dir"] in self._series_nfo_overrides:
+                    target_rel = entry["root_path"] + "/tvshow.nfo"
+                    real = self._resolve_real(target_rel)
+                    if real and real["kind"] != "dir":
+                        out = dict(real)
+                        out["rel"] = rel
+                        out["real_rel"] = target_rel
+                        out["mapped"] = True
+                        out["series"] = entry
+                        return out
+                return self._series_nfo_res(rel, entry)
+            res = self._resolve_real(target)
+            if not res:
+                return None
+            out = dict(res)
+            out["rel"] = rel
+            out["real_rel"] = target
+            out["mapped"] = True
+            out["series"] = entry
+            return out
+        return self._resolve_real(rel)
 
     def _notify_log_once(self, message):
         if self._notify_logged:
@@ -610,37 +918,50 @@ class ImageFilesystem:
             self._notify_log_once(f"FUSE notify close skipped: {str(exc)[:120]}")
 
     def _is_visible(self, rel):
-        """Optionally expose only selected work paths and their ancestors."""
-        if not self.visible_manifest:
-            return True
+        """Expose visible work paths, virtual series paths, and their ancestors."""
         try:
-            st = os.stat(self.visible_manifest)
-            key = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            key = None
-        if key != self._visible_cache_key:
-            try:
-                with open(self.visible_manifest, encoding="utf-8") as fh:
-                    rows = json.load(fh)
-                paths = rows if isinstance(rows, list) else []
-                self._visible_paths = tuple(sorted({self._rel(p) for p in paths if self._rel(p)}))
-            except Exception:
-                self._visible_paths = ()
-            self._visible_cache_key = key
-        return not rel or any(p == rel or p.startswith(rel + "/") or rel.startswith(p + "/")
-                              for p in (self._visible_paths or ()))
+            rel = self._rel(rel)
+        except Exception:
+            return False
+        try:
+            self._refresh_mappings(notify=True)
+        except Exception:
+            pass
+        if not rel:
+            return True
+        if self._hidden_paths:
+            for hidden in self._hidden_paths:
+                if rel == hidden or rel.startswith(hidden + "/"):
+                    return False
+        if self._visible_paths is None:
+            return True
+        return any(p == rel or p.startswith(rel + "/") or rel.startswith(p + "/")
+                   for p in self._visible_paths)
 
     # -- FUSE operations ---------------------------------------------------
     def getattr(self, path, fh=None):
         res = self._resolve(path)
         if not res:
             raise FuseOSError(errno.ENOENT)
+        if res["kind"] == "series_nfo":
+            return dict(res["stat"])
         st = res.get("stat")
-        if res["kind"] == "dir" and st is None:
+        if res["kind"] in ("dir", "series_root") and st is None:
             try:
                 st = os.stat(res["abs"])
             except OSError as exc:
                 raise FuseOSError(exc.errno or errno.EIO)
+        if res["kind"] == "series_root":
+            return {
+                "st_mode": st.st_mode,
+                "st_nlink": st.st_nlink,
+                "st_uid": st.st_uid,
+                "st_gid": st.st_gid,
+                "st_size": st.st_size,
+                "st_atime": st.st_atime,
+                "st_mtime": st.st_mtime,
+                "st_ctime": st.st_ctime,
+            }
         if res["kind"] == "virtual":
             doc = res["doc"]
             mode = doc["mode"]
@@ -670,28 +991,28 @@ class ImageFilesystem:
             "st_ctime": st.st_ctime,
         }
 
-    def readdir(self, path, fh=None):
-        res = self._resolve(path)
-        if not res:
-            raise FuseOSError(errno.ENOENT)
-        if res["kind"] != "dir":
-            raise FuseOSError(errno.ENOTDIR)
+    def _dir_names(self, base_rel, apply_visible=True):
         names = set()
         for root in self.lower_roots:
-            directory = os.path.join(root, *res["rel"].split("/")) if res["rel"] else root
-            try: names.update(os.listdir(directory))
-            except OSError: pass
+            directory = os.path.join(root, *base_rel.split("/")) if base_rel else root
+            try:
+                names.update(os.listdir(directory))
+            except OSError:
+                pass
         real = set()
         virtual = {}
-        base_rel = res["rel"]
         if self.upper:
-            try: names = set(names) | set(os.listdir(self._upper_abs(base_rel)))
-            except OSError: pass
+            try:
+                names = set(names) | set(os.listdir(self._upper_abs(base_rel)))
+            except OSError:
+                pass
         hidden = set()
         for name in names:
             if name.startswith(".wh."):
-                hidden.add(name[4:]); continue
-            if self.upper and self._is_whiteout_device(self._upper_abs((base_rel + "/" + name).strip("/"))):
+                hidden.add(name[4:])
+                continue
+            if self.upper and self._is_whiteout_device(
+                    self._upper_abs((base_rel + "/" + name).strip("/"))):
                 hidden.add(name)
                 continue
             if MS.is_stat_name(name):
@@ -709,14 +1030,138 @@ class ImageFilesystem:
         for name in sorted(virtual):
             if name not in real and name not in hidden:
                 out.append(name)
-        if self.visible_manifest:
-            prefix = base_rel + "/" if base_rel else ""
-            out = sorted({p[len(prefix):].split("/", 1)[0]
-                          for p in (self._visible_paths or ())
-                          if p.startswith(prefix) and p[len(prefix):]}) if not any(
-                              base_rel == p or base_rel.startswith(p + "/")
-                              for p in (self._visible_paths or ())) else out
+        if apply_visible:
+            if self._visible_paths is not None:
+                prefix = base_rel + "/" if base_rel else ""
+                if not any(base_rel == p or base_rel.startswith(p + "/")
+                           for p in self._visible_paths):
+                    out = sorted({p[len(prefix):].split("/", 1)[0]
+                                  for p in self._visible_paths
+                                  if p.startswith(prefix) and p[len(prefix):]})
+            if self._hidden_paths and self._visible_paths is None:
+                prefix = base_rel + "/" if base_rel else ""
+                for hidden_path in self._hidden_paths:
+                    if base_rel == hidden_path or base_rel.startswith(hidden_path + "/"):
+                        return []
+                    if hidden_path.startswith(prefix):
+                        rem = hidden_path[len(prefix):]
+                        if rem:
+                            name = rem.split("/", 1)[0]
+                            if name in out:
+                                out.remove(name)
+        for series_dir in self._series_by_dir:
+            if "/" in series_dir:
+                parent, name = series_dir.rsplit("/", 1)
+            else:
+                parent, name = "", series_dir
+            if parent != base_rel:
+                continue
+            if apply_visible and self._visible_paths is not None and not any(
+                    p == series_dir or p.startswith(series_dir + "/")
+                    for p in self._visible_paths):
+                continue
+            if name not in out:
+                out.append(name)
+        return sorted(set(out))
+
+    def readdir(self, path, fh=None):
+        res = self._resolve(path)
+        if not res:
+            raise FuseOSError(errno.ENOENT)
+        if res["kind"] not in ("dir", "series_root"):
+            raise FuseOSError(errno.ENOTDIR)
+        if res["kind"] == "series_root":
+            entry = res["series"]
+            names = self._dir_names(entry["root_path"], apply_visible=False)
+            out = {name for name in names
+                   if name not in (".", "..", "tvshow.nfo")
+                   and not re.fullmatch(r"(?i)season\s+\d+", name)}
+            for season_name, target in entry["seasons"].items():
+                real = self._resolve_real(target)
+                if real and real["kind"] == "dir":
+                    out.add(season_name)
+            if entry.get("nfo") and not self._series_nfo_hidden(entry):
+                out.add("tvshow.nfo")
+            return [".", ".."] + sorted(out)
+        base_rel = res.get("real_rel", res["rel"])
+        out = self._dir_names(base_rel, apply_visible=not res.get("mapped"))
         return [".", ".."] + out
+
+    def _series_write_target(self, rel, create=False):
+        entry = self._series_entry_for(rel)
+        if not entry:
+            return rel
+        d = entry["dir"]
+        if rel == d:
+            raise FuseOSError(errno.EEXIST if create else errno.EISDIR)
+        rest = rel[len(d) + 1:]
+        if rest == "tvshow.nfo":
+            return entry["root_path"] + "/tvshow.nfo"
+        first, _sep, tail = rest.partition("/")
+        m = re.fullmatch(r"(?i)Season\s+0*(\d+)", first)
+        if m:
+            vname = f"Season {int(m.group(1)):02d}"
+            target = entry["seasons"].get(vname)
+            if not target:
+                raise FuseOSError(errno.ENOENT)
+            return target + ("/" + tail if tail else "")
+        if first.lower().startswith("season"):
+            raise FuseOSError(errno.ENOENT)
+        return entry["root_path"] + "/" + rest
+
+    def _ensure_upper_file(self, rel, content=b""):
+        dest = self._upper_abs(rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if self._is_whiteout_device(dest):
+            os.unlink(dest)
+        try:
+            os.unlink(self._whiteout(rel))
+        except FileNotFoundError:
+            pass
+        tmp = f"{dest}.tmp-{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex[:8]}"
+        with open(tmp, "wb") as fh:
+            fh.write(content)
+        os.replace(tmp, dest)
+        return dest
+
+    def _synthetic_file(self, rel, content):
+        base = os.path.join(self.cache_dir, ".series-nfo")
+        os.makedirs(base, exist_ok=True)
+        path = os.path.join(base, hashlib.sha256(str(rel).encode("utf-8")).hexdigest() + ".nfo")
+        lock = self._lock_for(path)
+        with lock:
+            try:
+                with open(path, "rb") as fh:
+                    if fh.read() == content:
+                        return path
+            except OSError:
+                pass
+            tmp = f"{path}.tmp-{os.getpid()}-{threading.get_ident()}-{uuid.uuid4().hex[:8]}"
+            with open(tmp, "wb") as fh:
+                fh.write(content)
+            os.replace(tmp, path)
+        return path
+
+    def _materialize_series_nfo(self, rel, entry):
+        target = entry["root_path"] + "/tvshow.nfo"
+        if entry["dir"] in self._series_nfo_overrides:
+            real = self._resolve_real(target)
+            if real and real["kind"] != "dir":
+                return real
+        content = self._series_nfo_res(rel, entry)["content"]
+        self._ensure_upper_file(target, content)
+        self._series_nfo_overrides.add(entry["dir"])
+        return self._resolve_real(target)
+
+    def _mark_series_nfo_override(self, vir_rel):
+        mapped = self._map_series_virtual(vir_rel)
+        if mapped and mapped[0] == "nfo":
+            self._series_nfo_overrides.add(mapped[1]["dir"])
+
+    def _clear_series_nfo_override(self, vir_rel):
+        mapped = self._map_series_virtual(vir_rel)
+        if mapped and mapped[0] == "nfo":
+            self._series_nfo_overrides.discard(mapped[1]["dir"])
 
     def open(self, path, flags):
         res = self._resolve(path)
@@ -724,14 +1169,32 @@ class ImageFilesystem:
             raise FuseOSError(errno.ENOENT)
         writing = flags & os.O_ACCMODE != os.O_RDONLY or flags & (os.O_TRUNC | os.O_APPEND)
         if writing and not self.upper: raise FuseOSError(errno.EROFS)
-        if res["kind"] == "dir":
+        if res["kind"] in ("dir", "series_root"):
             raise FuseOSError(errno.EISDIR)
-        if writing:
-            rel = self._rel(path)
-            dest = self._copy_up(rel, res)
+        vir_rel = self._rel(path)
+        if res["kind"] == "series_nfo":
+            real_rel = res["real_rel"]
+            if writing:
+                real_res = self._materialize_series_nfo(vir_rel, res["series"])
+                dest = self._copy_up(real_rel, real_res)
+                fd = os.open(dest, flags)
+                self._series_nfo_overrides.add(res["series"]["dir"])
+            else:
+                cached = self._synthetic_file(vir_rel, res["content"])
+                fd = os.open(cached, os.O_RDONLY)
+        elif writing:
+            real_rel = res.get("real_rel", res["rel"])
+            real_res = (self._resolve_real(real_rel)
+                        if res.get("mapped") else res)
+            if not real_res:
+                raise FuseOSError(errno.ENOENT)
+            dest = self._copy_up(real_rel, real_res)
             fd = os.open(dest, flags)
         elif res["kind"] == "virtual":
-            cached = self.ensure_cached(res["rel"], res["doc"])
+            real_rel = res.get("real_rel", res["rel"])
+            cached = self.ensure_cached(
+                real_rel, res["doc"],
+                notify_rel=res["rel"] if res.get("mapped") else None)
             fd = os.open(cached, os.O_RDONLY)
         else:
             try:
@@ -811,91 +1274,126 @@ class ImageFilesystem:
         return []
 
     def write(self, path, data, offset, fh):
-        if not self._is_visible(self._rel(path)): raise FuseOSError(errno.ENOENT)
+        vir_rel = self._rel(path)
+        if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
         if not self.upper: raise FuseOSError(errno.EROFS)
         fd = self._fhs.get(fh)
         if fd is None: raise FuseOSError(errno.EBADF)
-        rel = self._rel(path)
-        os.makedirs(os.path.dirname(self._upper_abs(rel)), exist_ok=True)
+        target_rel = self._series_write_target(vir_rel)
+        os.makedirs(os.path.dirname(self._upper_abs(target_rel)), exist_ok=True)
         written = os.pwrite(fd, data, offset)
-        self._notify_inode(rel)
+        self._notify_inode(vir_rel)
         return written
 
     def create(self, path, mode, fi=None):
-        if not self._is_visible(self._rel(path)): raise FuseOSError(errno.ENOENT)
+        vir_rel = self._rel(path)
+        if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
         if not self.upper: raise FuseOSError(errno.EROFS)
-        rel=self._rel(path); dest=self._upper_abs(rel); os.makedirs(os.path.dirname(dest),exist_ok=True)
+        rel = self._series_write_target(vir_rel, create=True)
+        dest = self._upper_abs(rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
         if self._is_whiteout_device(dest): os.unlink(dest)
         try: os.unlink(self._whiteout(rel))
         except FileNotFoundError: pass
-        fd=os.open(dest,os.O_CREAT|os.O_TRUNC|os.O_RDWR,mode)
-        with self._fh_lock: fh=self._fh_next; self._fh_next+=1; self._fhs[fh]=fd
-        self._notify_entry(rel)
+        fd = os.open(dest, os.O_CREAT | os.O_TRUNC | os.O_RDWR, mode)
+        with self._fh_lock:
+            fh = self._fh_next; self._fh_next += 1; self._fhs[fh] = fd
+        self._mark_series_nfo_override(vir_rel)
+        self._notify_entry(vir_rel)
         return fh
 
     def unlink(self, path):
-        rel=self._rel(path); up=self._upper_abs(rel)
-        if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
+        vir_rel = self._rel(path); rel = self._series_write_target(vir_rel)
+        up = self._upper_abs(rel)
+        mapped = self._map_series_virtual(vir_rel)
+        if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
+        if not self.upper: raise FuseOSError(errno.EROFS)
+        lower_exists = any(os.path.lexists(os.path.join(r, *rel.split("/")))
+                           for r in self.lower_roots)
         if os.path.lexists(up): os.unlink(up)
-        os.makedirs(os.path.dirname(up),exist_ok=True)
-        if (any(os.path.lexists(os.path.join(r,*rel.split("/"))) for r in self.lower_roots)
-                or self._read_stat(rel)):
-            open(self._whiteout(rel),"ab").close()
-        self._notify_delete(rel)
+        os.makedirs(os.path.dirname(up), exist_ok=True)
+        if (lower_exists or self._read_stat(rel)
+                or (mapped and mapped[0] == "nfo")):
+            open(self._whiteout(rel), "ab").close()
+        if mapped and mapped[0] == "nfo":
+            self._clear_series_nfo_override(vir_rel)
+        self._notify_delete(vir_rel)
         return 0
 
     def mkdir(self, path, mode):
-        if not self._is_visible(self._rel(path)): raise FuseOSError(errno.ENOENT)
-        rel=self._rel(path); dest=self._upper_abs(rel)
+        vir_rel = self._rel(path)
+        if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
+        if not self.upper: raise FuseOSError(errno.EROFS)
+        rel = self._series_write_target(vir_rel, create=True)
+        dest = self._upper_abs(rel)
         if self._is_whiteout_device(dest): os.unlink(dest)
-        os.makedirs(dest,mode=mode,exist_ok=True)
+        os.makedirs(dest, mode=mode, exist_ok=True)
         try: os.unlink(self._whiteout(rel))
         except FileNotFoundError: pass
-        self._notify_entry(rel)
+        self._notify_entry(vir_rel)
         return 0
 
     def rmdir(self, path):
-        rel=self._rel(path); up=self._upper_abs(rel)
-        if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
+        vir_rel = self._rel(path)
+        if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
+        if not self.upper: raise FuseOSError(errno.EROFS)
+        rel = self._series_write_target(vir_rel)
+        up = self._upper_abs(rel)
         if os.path.isdir(up): shutil.rmtree(up)
-        os.makedirs(os.path.dirname(up),exist_ok=True); open(self._whiteout(rel),"ab").close()
-        self._notify_delete(rel)
+        os.makedirs(os.path.dirname(up), exist_ok=True)
+        open(self._whiteout(rel), "ab").close()
+        self._notify_delete(vir_rel)
         return 0
 
     def rename(self, old, new):
-        a,b=self._rel(old),self._rel(new); dst=self._upper_abs(b)
-        if not self._is_visible(a) or not self._is_visible(b): raise FuseOSError(errno.ENOENT)
+        a_v, b_v = self._rel(old), self._rel(new)
+        if not self._is_visible(a_v) or not self._is_visible(b_v):
+            raise FuseOSError(errno.ENOENT)
         if not self.upper: raise FuseOSError(errno.EROFS)
-        res=self._resolve("/"+a)
+        a = self._series_write_target(a_v)
+        b = self._series_write_target(b_v, create=True)
+        mapped_a = self._map_series_virtual(a_v)
+        res = self._resolve_real(a)
+        if mapped_a and mapped_a[0] == "nfo":
+            res = self._materialize_series_nfo(a_v, mapped_a[1])
         if not res: raise FuseOSError(errno.ENOENT)
-        src=self._copy_up(a, res, deep_dir=True)
-        os.makedirs(os.path.dirname(dst),exist_ok=True)
-        try: os.replace(src,dst)
+        dst = self._upper_abs(b)
+        src = self._copy_up(a, res, deep_dir=True)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if self._is_whiteout_device(dst): os.unlink(dst)
+        try: os.unlink(self._whiteout(b))
+        except FileNotFoundError: pass
+        try: os.replace(src, dst)
         except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
-        os.makedirs(os.path.dirname(self._whiteout(a)),exist_ok=True); open(self._whiteout(a),"ab").close()
-        self._notify_delete(a)
-        self._notify_entry(b)
+        os.makedirs(os.path.dirname(self._whiteout(a)), exist_ok=True)
+        open(self._whiteout(a), "ab").close()
+        if mapped_a and mapped_a[0] == "nfo":
+            self._clear_series_nfo_override(a_v)
+        self._mark_series_nfo_override(b_v)
+        self._notify_delete(a_v)
+        self._notify_entry(b_v)
         return 0
 
     def truncate(self, path, length, fh=None):
-        rel = self._rel(path)
-        if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
-        if not self.upper: raise FuseOSError(errno.EROFS)
-        res=self._resolve("/"+rel)
-        if not res: raise FuseOSError(errno.ENOENT)
-        dest=self._copy_up(rel, res)
-        try: os.truncate(dest,length)
+        rel, dest = self._metadata_target(path)
+        try: os.truncate(dest, length)
         except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
         self._notify_inode(rel)
         return 0
 
     def _metadata_target(self, path):
-        rel = self._rel(path)
-        if not self._is_visible(rel): raise FuseOSError(errno.ENOENT)
+        vir_rel = self._rel(path)
+        if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
         if not self.upper: raise FuseOSError(errno.EROFS)
-        res = self._resolve("/" + rel)
+        rel = self._series_write_target(vir_rel)
+        mapped = self._map_series_virtual(vir_rel)
+        if mapped and mapped[0] == "nfo":
+            res = self._materialize_series_nfo(vir_rel, mapped[1])
+            if not res: raise FuseOSError(errno.ENOENT)
+            return vir_rel, res["abs"]
+        res = self._resolve_real(rel)
         if not res: raise FuseOSError(errno.ENOENT)
-        return rel, self._copy_up(rel, res)
+        return vir_rel, self._copy_up(rel, res)
 
     def chmod(self, path, mode):
         rel, dest = self._metadata_target(path)
@@ -1075,7 +1573,7 @@ class ImageFilesystem:
                 self._locks[path] = lock
             return lock
 
-    def _download_cached(self, dest, doc, urls, rel=""):
+    def _download_cached(self, dest, doc, urls, rel="", notify_rel=""):
         parent = os.path.dirname(dest)
         os.makedirs(parent, exist_ok=True)
         errors = []
@@ -1092,7 +1590,7 @@ class ImageFilesystem:
                     raise ValueError("sha256 mismatch")
                 os.replace(tmp, dest)
                 self._mark_validated(self._validated_key(dest, doc))
-                self._notify_inode(rel or doc.get("path") or "")
+                self._notify_inode(notify_rel or rel or doc.get("path") or "")
                 return
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{url}: {str(exc)[:100]}")
@@ -1103,7 +1601,7 @@ class ImageFilesystem:
                 self._log(f"图片下载失败 {url}: {str(exc)[:120]}")
         raise FuseOSError(errno.EIO)
 
-    def ensure_cached(self, rel, doc):
+    def ensure_cached(self, rel, doc, notify_rel=None):
         state = self._load_state()
         stat_path = doc.get("path")
         catalog_roots = self._catalog_roots()
@@ -1132,7 +1630,8 @@ class ImageFilesystem:
                     pass
                 self._schedule_cache_verify(dest, rel, doc, urls)
                 return dest
-            self._download_cached(dest, doc, urls, rel=rel)
+            self._download_cached(dest, doc, urls, rel=rel,
+                                 notify_rel=notify_rel or "")
         return dest
 
     def _image_cache_ttl_days(self):
@@ -1186,6 +1685,7 @@ class ImageFilesystem:
             self._cache_sweep_lock.release()
 
     def close_all(self):
+        self._stop_mapping_watcher()
         self._close_notifier()
         self._close_verify_worker()
         with self._fh_lock:
@@ -1200,7 +1700,8 @@ class ImageFilesystem:
 
 def serve(mountpoint, root, owner=None, cache_dir=None,
           mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT, log=None,
-          state_path=None, lower_roots=None, upper=None, visible_manifest=None):
+          state_path=None, lower_roots=None, upper=None, visible_manifest=None,
+          series_map=None):
     try:
         from fuse import FUSE, Operations
     except Exception as exc:  # pragma: no cover - runtime dependency
@@ -1210,6 +1711,7 @@ def serve(mountpoint, root, owner=None, cache_dir=None,
                          timeout=timeout, log=log, state_path=state_path,
                          lower_roots=lower_roots, upper=upper,
                          visible_manifest=visible_manifest,
+                         series_map=series_map,
                          mountpoint=mountpoint)
 
     class Ops(Operations):
@@ -1295,6 +1797,7 @@ def main(argv=None):
     ap.add_argument("--lower", action="append", default=[])
     ap.add_argument("--upper", default="")
     ap.add_argument("--visible-manifest", default="")
+    ap.add_argument("--series-map", default="")
     ap.add_argument("--mount", required=True)
     ap.add_argument("--state", default="")
     ap.add_argument("--owner", default="")
@@ -1315,7 +1818,8 @@ def main(argv=None):
           cache_dir=args.cache or None, mirror=mirror, mirror_url=mirror_url,
           timeout=args.timeout, log=log, state_path=args.state or None,
           lower_roots=args.lower or None, upper=args.upper or None,
-          visible_manifest=args.visible_manifest or None)
+          visible_manifest=args.visible_manifest or None,
+          series_map=args.series_map or None)
     return 0
 
 

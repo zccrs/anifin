@@ -94,7 +94,8 @@ def _state_for_official(official):
 
 
 def _mount_fuse_layer(src, mp, cache_dir="", state_path="",
-                      lower_roots=None, upper="", visible_manifest=""):
+                      lower_roots=None, upper="", visible_manifest="",
+                      series_map=""):
     script = _fuse_script_path()
     if not os.path.isfile(script):
         raise RuntimeError("meta_fuse.py 不存在: " + script)
@@ -109,6 +110,8 @@ def _mount_fuse_layer(src, mp, cache_dir="", state_path="",
         cmd += ["--upper", str(upper)]
     if visible_manifest:
         cmd += ["--visible-manifest", str(visible_manifest)]
+    if series_map:
+        cmd += ["--series-map", str(series_map)]
     env = os.environ.copy()
     env.setdefault("PYTHONUNBUFFERED", "1")
     proc = subprocess.Popen(cmd, env=env)
@@ -236,6 +239,7 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
 
 USER_LIB = Path("/data/user-library")
 USER_LIB_MANIFEST = Path("/data/.anifin-overlay/user-mounts.json")
+USER_LIB_SERIES = Path("/data/.anifin-overlay/user-series.json")
 _USER_LIB_MOUNTED = False
 
 
@@ -266,7 +270,7 @@ def sync_user_mounts(lower=None, official=None, upper=None):
                       _state_for_official(official or os.environ.get(
                           "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")),
                       [src for _name, src in sources], upper,
-                      str(USER_LIB_MANIFEST))
+                      str(USER_LIB_MANIFEST), str(USER_LIB_SERIES))
     _USER_LIB_MOUNTED = True
 
 

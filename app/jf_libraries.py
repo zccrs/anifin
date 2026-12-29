@@ -97,8 +97,270 @@ def sync_user_work(rel):
     return _valid_work_path(rel)
 
 
-def _prepare_user_library(allowed_paths=None):
-    """Publish followed work paths for the shared, filtered FUSE view."""
+def _series_map_file():
+    parent = os.path.dirname(USER_LIB_MANIFEST) or "."
+    return os.path.join(parent, "user-series.json")
+
+
+def _series_base_title(work):
+    title = str((work or {}).get("series_title") or "").strip()
+    if title:
+        return title
+    title = str((work or {}).get("title") or (work or {}).get("name") or "").strip()
+    title = re.sub(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部期]|"
+                   r"Season\s*\d+|S\d{1,2})\s*", " ", title, flags=re.I)
+    title = re.sub(r"\s+", " ", title).strip(" -_～~")
+    return title or str((work or {}).get("title") or (work or {}).get("name") or "").strip()
+
+
+def _work_for_rel(rel, meta_dir):
+    try:
+        import library as L
+    except Exception:
+        return None
+    try:
+        w = L.work_at_path(rel, root_dir=meta_dir)
+    except TypeError:
+        w = L.work_at_path(rel)
+    except Exception:
+        w = None
+    if not isinstance(w, dict):
+        try:
+            by_path, _by_id = L._catalog_index()
+            c = by_path.get(os.path.normpath(str(rel or "")))
+            if c:
+                w = L.attach_series_fields(dict(c))
+        except Exception:
+            w = None
+    return w if isinstance(w, dict) else None
+
+
+def _real_season_dirs(meta_dir, rel):
+    root = os.path.join(str(meta_dir or ""), rel)
+    out = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return out
+    for name in names:
+        m = re.fullmatch(r"Season\s+0*(\d+)", str(name), re.I)
+        if not m:
+            continue
+        if os.path.isdir(os.path.join(root, name)):
+            out.append((int(m.group(1)), name))
+    return out
+
+
+def _insert_xml_lines(raw, lines):
+    if not lines:
+        return raw
+    m = re.search(r"(</[^<>\s]+>\s*)$", raw)
+    block = "\n".join(lines) + "\n"
+    if m:
+        return raw[:m.start()] + block + raw[m.start():]
+    return raw.rstrip() + "\n" + block
+
+
+def _series_nfo_text(meta_dir, anchor_rel, title, year, tmdb, series_id):
+    from xml.sax.saxutils import escape
+    raw = ""
+    try:
+        with open(os.path.join(str(meta_dir or ""), anchor_rel, "tvshow.nfo"),
+                  encoding="utf-8", errors="ignore") as fh:
+            raw = fh.read()
+    except OSError:
+        raw = ""
+    esc_title = escape(str(title or ""))
+    if raw.strip():
+        if re.search(r"<title(?:\s[^>]*)?>.*?</title>", raw, re.I | re.S):
+            raw = re.sub(r"<title(?:\s[^>]*)?>.*?</title>",
+                         f"<title>{esc_title}</title>", raw, count=1, flags=re.I | re.S)
+        else:
+            raw = _insert_xml_lines(raw, [f"  <title>{esc_title}</title>"])
+        raw = re.sub(r"\s*<(?:season_number|seasonnumber|season_label|seasonlabel)"
+                     r"(?:\s[^>]*)?>.*?</(?:season_number|seasonnumber|season_label|seasonlabel)>",
+                     "", raw, flags=re.I | re.S)
+        add = []
+        if series_id and not re.search(r"<series_id(?:\s[^>]*)?>", raw, re.I):
+            add.append(f"  <series_id>{escape(str(series_id))}</series_id>")
+        if tmdb and not re.search(r"<tmdbid(?:\s[^>]*)?>", raw, re.I):
+            add.append(f"  <tmdbid>{escape(str(tmdb))}</tmdbid>")
+        raw = _insert_xml_lines(raw, add)
+        return raw if raw.endswith("\n") else raw + "\n"
+    lines = [
+        '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
+        "<tvshow>",
+        f"  <title>{esc_title}</title>",
+        f"  <year>{escape(str(year or ''))}</year>",
+    ]
+    if tmdb:
+        lines.append(f"  <tmdbid>{escape(str(tmdb))}</tmdbid>")
+    if series_id:
+        lines.append(f"  <series_id>{escape(str(series_id))}</series_id>")
+    lines.append("</tvshow>")
+    return "\n".join(lines) + "\n"
+
+
+def _build_series_map(allowed, meta_dir=None):
+    """Build virtual series aggregation rows for visible multi-season works."""
+    import library as L
+    import videolayout as VL
+    try:
+        import config as C
+        meta = str(meta_dir or C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
+    except Exception:
+        meta = str(meta_dir or ML.META_ROOT)
+    entries = []
+    parent = []
+    key_owner = {}
+
+    def find(idx):
+        while parent[idx] != idx:
+            parent[idx] = parent[parent[idx]]
+            idx = parent[idx]
+        return idx
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for rel in sorted({str(p) for p in (allowed or []) if _valid_work_path(p)}):
+        cat = rel.split("/", 1)[0]
+        if cat not in ("动漫", "电视剧"):
+            continue
+        work = _work_for_rel(rel, meta)
+        if not work:
+            continue
+        sf = L.series_fields(work)
+        sid = str(sf.get("series_id") or "").strip()
+        tmdb = str(work.get("tmdb") or work.get("tmdbid") or "").strip()
+        keys = []
+        if sid:
+            keys.append((cat, "sid", sid))
+        if tmdb:
+            keys.append((cat, "tmdb", tmdb))
+        if not keys:
+            continue
+        idx = len(entries)
+        entries.append((rel, work, cat, sid, tmdb))
+        parent.append(idx)
+        for key in keys:
+            if key in key_owner:
+                union(idx, key_owner[key])
+            else:
+                key_owner[key] = idx
+    grouped = {}
+    for idx, item in enumerate(entries):
+        grouped.setdefault(find(idx), []).append(item)
+    rows = []
+    hidden = set()
+    used_dirs = set()
+    for members in sorted(grouped.values(), key=lambda mem: (mem[0][2], mem[0][0])):
+        if len(members) < 2:
+            continue
+        cat = members[0][2]
+        season_map = {}
+        valid = True
+        works_by_rel = {rel: work for rel, work, _cat, _sid, _tmdb in members}
+        for rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
+            dirs = _real_season_dirs(meta, rel)
+            if not dirs:
+                valid = False
+                break
+            sf = L.series_fields(work)
+            try:
+                real_sn = int(sf.get("season_number") or 0)
+            except (TypeError, ValueError):
+                real_sn = 0
+            if len(dirs) == 1 and real_sn > 0:
+                maps = [(real_sn, rel + "/" + dirs[0][1])]
+            else:
+                maps = [(dsn, rel + "/" + name) for dsn, name in dirs]
+            for vsn, target_rel in maps:
+                if vsn <= 0 or vsn in season_map:
+                    valid = False
+                    break
+                season_map[vsn] = target_rel
+            if not valid:
+                break
+        if not valid or len(season_map) < 2:
+            continue
+        ordered = sorted(season_map.items())
+        first_target = ordered[0][1]
+        anchor_rel = ""
+        for rel in sorted(works_by_rel):
+            if first_target == rel or first_target.startswith(rel + "/"):
+                anchor_rel = rel
+                break
+        if not anchor_rel:
+            anchor_rel = sorted(works_by_rel)[0]
+        anchor_work = works_by_rel.get(anchor_rel) or {}
+        series_title = str(anchor_work.get("series_title") or "").strip()
+        if not series_title:
+            for _rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
+                if str(work.get("series_title") or "").strip():
+                    series_title = str(work.get("series_title")).strip()
+                    break
+        if not series_title:
+            series_title = _series_base_title(anchor_work)
+        year = str(anchor_work.get("year") or "").strip()
+        if not re.fullmatch(r"\d{4}", year):
+            years = sorted(str(w.get("year") or "").strip()
+                           for _r, w, _c, _s, _t in members
+                           if re.fullmatch(r"\d{4}", str(w.get("year") or "").strip()))
+            year = years[0] if years else ""
+        tmdb = str(anchor_work.get("tmdb") or anchor_work.get("tmdbid") or "").strip()
+        if not tmdb:
+            for _rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
+                tmdb = str(work.get("tmdb") or work.get("tmdbid") or "").strip()
+                if tmdb:
+                    break
+        sid = next((str(_sid).strip() for _rel, _work, _cat, _sid, _tmdb in members
+                    if str(_sid).strip()), "")
+        folder = VL.series_folder_name({"title": series_title, "year": year, "tmdb": tmdb})
+        dir_rel = cat + "/" + folder
+        if (dir_rel in used_dirs or any(p == dir_rel or p.startswith(dir_rel + "/")
+                                        for p in allowed or ())):
+            n = 2
+            while f"{cat}/{folder} ({n})" in used_dirs or any(
+                    p == f"{cat}/{folder} ({n})" for p in allowed or ()):
+                n += 1
+            dir_rel = f"{cat}/{folder} ({n})"
+        used_dirs.add(dir_rel)
+        hide_paths = sorted(works_by_rel)
+        hidden.update(hide_paths)
+        rows.append({
+            "dir": dir_rel,
+            "category": cat,
+            "series_id": sid,
+            "tmdb": tmdb,
+            "title": series_title,
+            "year": year,
+            "root_path": anchor_rel,
+            "seasons": {f"Season {sn:02d}": season_map[sn] for sn in sorted(season_map)},
+            "hide_paths": hide_paths,
+            "nfo": _series_nfo_text(meta, anchor_rel, series_title, year, tmdb, sid),
+        })
+    return {"version": 1, "series": rows, "hide": sorted(hidden)}
+
+
+def _write_atomic_if_changed(path, text):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            if fh.read() == text:
+                return False
+    except OSError:
+        pass
+    temp = path + ".tmp.%d.%d" % (os.getpid(), threading.get_ident())
+    with open(temp, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(temp, path)
+    return True
+
+
+def _prepare_user_library(allowed_paths=None, meta_dir=None):
+    """Publish followed work paths and series aggregation map for the FUSE view."""
     allowed = {str(p) for p in (allowed_paths or []) if _valid_work_path(p)}
     os.makedirs(USER_LIBRARY_ROOT, exist_ok=True)
     os.makedirs(os.path.dirname(USER_LIB_MANIFEST), exist_ok=True)
@@ -106,29 +368,61 @@ def _prepare_user_library(allowed_paths=None):
     with open(temp, "w", encoding="utf-8") as fh:
         json.dump(sorted(allowed), fh, ensure_ascii=False)
     os.replace(temp, USER_LIB_MANIFEST)
+    try:
+        series_map = _build_series_map(sorted(allowed), meta_dir=meta_dir)
+    except Exception:
+        series_map = {"version": 1, "series": [], "hide": []}
+    _write_atomic_if_changed(_series_map_file(),
+                             json.dumps(series_map, ensure_ascii=False,
+                                        sort_keys=True, separators=(",", ":")))
+    return series_map
+
+
+def projected_user_rel(rel):
+    """Return the virtual user-library rel for a work path (aggregated when applicable)."""
+    rel = os.path.normpath(str(rel or ""))
+    if not rel or rel == ".":
+        return rel
+    path = _series_map_file()
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    cached = _SERIES_VIEW_CACHE.get("data")
+    if cached is not None and _SERIES_VIEW_CACHE.get("key") == key:
+        payload = cached
+    else:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except Exception:
+            payload = {}
+        _SERIES_VIEW_CACHE.update(key=key, data=payload)
+    for row in (payload or {}).get("series") or []:
+        if not isinstance(row, dict):
+            continue
+        for hide in row.get("hide_paths") or []:
+            h = os.path.normpath(str(hide or ""))
+            if h and (rel == h or rel.startswith(h + "/")):
+                return str(row.get("dir") or rel)
+    return rel
+
+
+_SERIES_VIEW_CACHE = {"key": None, "data": None}
 
 
 def _user_layer_category_paths(cat):
-    """返回实际含有『真实视频』作品的季度/分组目录（JF 库需要把作品直接作为一级子目录）。"""
+    """JF 用户库路径：聚合视图直接指向用户库分类根路径。"""
     base = os.path.join(USER_LIBRARY_ROOT, cat)
     if not os.path.isdir(base):
         return []
     try:
-        names = sorted(os.listdir(base))
+        visible = [n for n in os.listdir(base)
+                   if n not in (".", "..") and not n.startswith(".")]
     except OSError:
         return []
-    paths = []
-    for name in names:
-        p = os.path.join(base, name)
-        if not os.path.isdir(p):
-            continue
-        try:
-            has_work = any(os.path.isdir(os.path.join(p, x)) for x in os.listdir(p) if not x.startswith("."))
-        except OSError:
-            has_work = False
-        if has_work:
-            paths.append(ML.jf_visible_path(p))
-    return paths
+    return [ML.jf_visible_path(base)] if visible else []
 
 
 def plan(user_root):
@@ -227,7 +521,7 @@ def sync(url, key, user_root, log=print):
     url = url.rstrip("/")
     try:
         _ensure_user_metadata(log)
-        _prepare_user_library(_followed_paths())
+        _prepare_user_library(_followed_paths(), meta_dir=user_root)
     except Exception as exc:                    # noqa: BLE001
         log(f"用户层元数据补齐失败：{str(exc)[:120]}")
     desired = plan(user_root)

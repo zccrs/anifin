@@ -1030,12 +1030,12 @@ def catalog():
     return _CATALOG["data"]
 
 
-def work_at_path(rel):
+def work_at_path(rel, root_dir=None):
     """Resolve one Jellyfin path while the full library scan is still running."""
     rel = os.path.normpath(str(rel or ""))
     if rel == "." or os.path.isabs(rel) or ".." in rel.split("/"):
         return None
-    root = os.path.join(ML.META_ROOT, rel)
+    root = os.path.join(str(root_dir or ML.META_ROOT), rel)
     if not any(os.path.isfile(os.path.join(root, n)) for n in ("tvshow.nfo", "movie.nfo")):
         return None
     by_path, _ = _catalog_index()
