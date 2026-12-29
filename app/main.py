@@ -45,6 +45,12 @@ LOGS = []
 MIGRATE_STATE = {"running": False, "done": False}
 _QR = {}            # uid -> {time, sign}
 _CHANNEL_CACHE = {} # work_id -> (ts, ranked channels)
+
+
+def _clear_channel_cache():
+    _CHANNEL_CACHE.clear()
+
+
 _QKQ = {}           # query_token -> True（夸克网页扫码会话）
 _MIRROR_LOCK = threading.Lock()
 
@@ -1620,10 +1626,10 @@ class H(BaseHTTPRequestHandler):
                 bb = (cfg.get("sources") or {}).get("bilibili") or {}
                 chans = []
                 chans.append({"id": "bilibili", "name": "哔哩哔哩（大会员）",
-                              "available": bool(bb.get("cookies")),
+                              "available": True,
                               "note": ("已登录哔哩哔哩；追番会结合已启用来源查找资源" if bb.get("cookies")
-                                       else "需登录 B 站；未登录时使用蜜柑等已启用来源"),
-                              "recommended": bool(bb.get("cookies"))})
+                                       else "哔哩哔哩可匿名搜索；未登录时画质较低，登录后可下 1080p+/4K"),
+                              "recommended": False})
                 src = cfg.get("sources") or {}
                 for site in source_sites.BUILTIN_SOURCES:
                     sid = site["id"]
@@ -1684,7 +1690,9 @@ class H(BaseHTTPRequestHandler):
                     for _ms in _meta_sources or []:
                         if isinstance(_ms, dict) and _ms.get("source"):
                             _meta_by_source.setdefault(str(_ms.get("source")), []).append(_ms)
-                    _chan_cache_key = wid + (("@s%d" % int(_filter_season)) if _filter_season is not None else "")
+                    _chan_cache_key = (wid
+                                       + (("@s%d" % int(_filter_season)) if _filter_season is not None else "")
+                                       + ("@bili1" if bb.get("cookies") else "@bili0"))
                     cached = _CHANNEL_CACHE.get(_chan_cache_key)
                     if cached and time.time() - cached[0] < 300:
                         ranked = [dict(x) for x in cached[1]]
@@ -1694,19 +1702,20 @@ class H(BaseHTTPRequestHandler):
                             c["score"] = None
                             c["best_title"] = ""
                             if cid == "bilibili":
-                                if not bb.get("cookies"):
-                                    c["score"] = -2
-                                    c["note"] = "未登录，无法使用 B 站源"
-                                    return
                                 try:
-                                    eps, _sn = vbili.find_work_episodes(bb["cookies"], work, log=lambda *a: None)
+                                    eps, _sn = vbili.find_work_episodes(
+                                        bb.get("cookies") or "", work, log=lambda *a: None)
                                     _brole, _btarget, _bkind = _E._bili_storage_target(cfg)
                                     if eps:
                                         epno = max(int(k) for k in eps.keys())
                                         c["score"] = 500 if _bkind == "local" else -1
+                                        c["live_group_count"] = len(eps)
                                         c["best_title"] = "%s 第%d集" % (title, epno)
-                                        c["note"] = "B站官方源 · 找到 %d 集%s" % (
-                                            len(eps), "（本地下载优先）" if _bkind == "local" else "（网盘离线时仅作备选）")
+                                        if bb.get("cookies"):
+                                            c["note"] = "B站官方源 · 找到 %d 集%s" % (
+                                                len(eps), "（本地下载优先）" if _bkind == "local" else "（网盘离线时仅作备选）")
+                                        else:
+                                            c["note"] = "B站官方源 · 找到 %d 集（未登录画质较低，登录可下 1080p+/4K）" % len(eps)
                                     else:
                                         c["score"] = -1
                                         c["note"] = "B站未找到可用剧集"
@@ -1824,7 +1833,10 @@ class H(BaseHTTPRequestHandler):
                             q0 = s0.get("quality") if isinstance(s0.get("quality"), dict) else {}
                             t0 = str(s0.get("release_title") or s0.get("title") or "")
                             gm = re.match(r"\s*[\[【]([^\]】]{1,32})[\]】]", t0)
-                            gname = str(q0.get("group") or (gm.group(1) if gm else "") or "未命名字幕组")
+                            if str(s0.get("source") or "") == "bilibili":
+                                gname = "B站"
+                            else:
+                                gname = str(q0.get("group") or (gm.group(1) if gm else "") or "未命名字幕组")
                             row = groups.setdefault(gname, {"name": gname, "count": 0, "score": 0,
                                                            "res": "", "bit": 0, "hdr": False,
                                                            "codec": "", "best_title": t0,
@@ -1874,7 +1886,19 @@ class H(BaseHTTPRequestHandler):
                         return out
                     if chans:
                         for c in chans:
-                            c["groups"] = _summarize_srcs(_meta_by_source.get(str(c.get("id"))) or [])
+                            meta_groups = _summarize_srcs(_meta_by_source.get(str(c.get("id"))) or [])
+                            if str(c.get("id")) == "bilibili" and c.get("live_group_count"):
+                                lc = int(c.get("live_group_count") or 0)
+                                tgt = int(_target_eps or 0)
+                                c["groups"] = [{
+                                    "name": "B站", "count": lc,
+                                    "score": int(c.get("score") or 0),
+                                    "expected_eps": int(_expected_eps or 0),
+                                    "target_eps": tgt,
+                                    "complete": (not tgt) or lc >= tgt,
+                                }]
+                            else:
+                                c["groups"] = meta_groups
                             c["expected_eps"] = int(_expected_eps or 0)
                             c["target_eps"] = int(_target_eps or 0)
                         def _chan_rank(c):
@@ -2123,6 +2147,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, vbili.nav(bb["cookies"]))
             if path == "/api/bili/logout":
                 C.patch({"sources": {"bilibili": {"cookies": "", "enabled": False}}})
+                _clear_channel_cache()
                 log("哔哩哔哩 已退出登录")
                 return self._send(200, {"ok": True})
             if path == "/api/bili/qr/status":
@@ -2132,6 +2157,7 @@ class H(BaseHTTPRequestHandler):
                 r = vbili.qr_poll(key)
                 if r.get("state") == 2:
                     C.patch({"sources": {"bilibili": {"cookies": r["cookies"], "enabled": True}}})
+                    _clear_channel_cache()
                     log("哔哩哔哩 登录成功")
                     return self._send(200, {"ok": True, "state": 2})
                 return self._send(200, {"ok": True, **r})
@@ -2524,6 +2550,7 @@ class H(BaseHTTPRequestHandler):
                                           "enabled": cs.get("enabled") is not False})
                         src["custom"] = clean
                 cfg = C.patch(patch)
+                _clear_channel_cache()
                 try:
                     event_checker.config_changed()
                 except Exception:                     # noqa: BLE001

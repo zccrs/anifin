@@ -73,6 +73,7 @@ def nav(cookies):
 
 
 # ---------------- B 站直下引擎 ----------------
+import datetime as _dt
 import hashlib
 import html
 import os
@@ -311,6 +312,10 @@ def season_episodes(cookies, season_id):
     res = d.get("result") or {}
     out = []
     for idx, e in enumerate(res.get("episodes") or [], 1):
+        if e.get("section_type") not in (None, 0):
+            continue
+        if "预告" in str(e.get("badge") or ""):
+            continue
         title = _clean_title(e.get("title"))
         m = re.fullmatch(r"\d+(?:\.\d+)?", title)
         if not m:
@@ -368,69 +373,327 @@ def _dub_variant(title):
                                   "粤语", "粵語", "台配", "中配"))
 
 
-def _season_allows(title, declared, wanted_keys):
-    sn = _season_key(title)[1]
-    if declared is not None:
-        if sn is None:
-            return declared == 1
-        return sn == declared
-    if sn is None:
-        return True
-    return any(k[1] == sn for k in wanted_keys) or sn == 1
+_SPINOFF_TOKENS = ("q版", "小剧场", "特别篇", "剧场版", "番外", "迷你",
+                   "总集篇", "總集篇", "短片", "电影版", "映画")
+
+
+def _spinoff_conflict(title, titles):
+    low = _clean_title(title).lower()
+    joined = " ".join(_clean_title(t).lower() for t in titles if t)
+    for token in _SPINOFF_TOKENS:
+        if token in low and token not in joined:
+            return True
+    return False
+
+
+def _base_match_score(title, titles):
+    nb = _season_key(title)[0]
+    if not nb:
+        return 0
+    best = 0
+    for t in titles:
+        tb = _season_key(t)[0] or _norm_title(t)
+        if not tb:
+            continue
+        if nb == tb:
+            best = max(best, 100)
+        elif len(tb) >= 4 and (tb in nb or nb in tb):
+            best = max(best, 20 + min(len(tb), 10))
+    return best
+
+
+def _work_season_hint(work):
+    for key in ("season_number", "seasonNumber", "seasonnumber"):
+        raw = work.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            return n
+    for key in ("season_label", "seasonLabel", "seasonlabel"):
+        raw = work.get(key)
+        if raw:
+            n = _season_key(str(raw))[1]
+            if n:
+                return n
+    for key in ("title", "name"):
+        raw = work.get(key)
+        if raw:
+            n = _season_key(str(raw))[1]
+            if n:
+                return n
+    return None
+
+
+def _cn_num_value(text):
+    text = str(text or "").strip()
+    if text.isdigit():
+        return int(text)
+    digits = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+              "六": 6, "七": 7, "八": 8, "九": 9}
+    if text == "十":
+        return 10
+    if "十" in text:
+        a, _, b = text.partition("十")
+        return digits.get(a, 1) * 10 + digits.get(b, 0)
+    return digits.get(text)
+
+
+def _part_number(title):
+    t = _clean_title(title)
+    m = re.search(r"第\s*([0-9一二三四五六七八九十]+)\s*部分", t)
+    if m:
+        return _cn_num_value(m.group(1)) or None
+    m = re.search(r"\bPart\s*(One|Two|Three|Four|Five|Six|Seven|Eight|Nine|Ten|\d+)",
+                  t, re.I)
+    if m:
+        v = m.group(1).lower()
+        words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                 "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+        return words.get(v) or int(v) if v.isdigit() else None
+    return None
+
+
+def _fit_work_part(title, eps, expected_count):
+    if not eps or not expected_count or len(eps) == expected_count:
+        return eps
+    part = _part_number(title)
+    if not part or len(eps) < expected_count:
+        return eps
+    offset = (part - 1) * expected_count
+    if offset + expected_count > len(eps):
+        return eps
+    out = []
+    for local_ep, e in enumerate(eps[offset:offset + expected_count], 1):
+        item = dict(e)
+        item["source_ep"] = e.get("ep")
+        item["ep"] = local_ep
+        out.append(item)
+    return out
+
+
+def _cn_season(n):
+    nums = "零一二三四五六七八九"
+    if 0 < n < 10:
+        return "第" + nums[n] + "季"
+    if n == 10:
+        return "第十季"
+    if n < 100:
+        tens, ones = divmod(n, 10)
+        return "第" + (nums[tens] if tens > 1 else "") + "十" + (nums[ones] if ones else "") + "季"
+    return f"第{n}季"
+
+
+def _query_aliases(work):
+    """Build title/alias queries; include nfo season metadata and series title."""
+    raw = []
+    for key in ("title", "name", "series_title", "originaltitle",
+                "original_title", "sorttitle"):
+        value = work.get(key)
+        if value:
+            raw.append(str(value))
+    for value in (work.get("aliases") or work.get("alias") or []):
+        if value:
+            raw.append(str(value))
+    season_no = _work_season_hint(work)
+    season_label = ""
+    for key in ("season_label", "seasonLabel", "seasonlabel"):
+        if work.get(key):
+            season_label = str(work.get(key)).strip()
+            break
+    low = []
+    for t in raw:
+        if t in low:
+            continue
+        low.append(t)
+        stripped = re.sub(r"[～〜~][^～〜~]*[～〜~]", " ", t)
+        stripped = re.sub(r"\s+", " ", stripped).strip()
+        if stripped and stripped not in low:
+            low.append(stripped)
+        base = re.sub(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季期部]|Season\s*\d+|Part\s*\d+|S\s*\d+).*$",
+                      "", stripped, flags=re.I).strip()
+        if base and base not in low:
+            low.append(base)
+    qualified = []
+    if season_no:
+        labels = []
+        for lab in (season_label, _cn_season(season_no), f"第{season_no}季"):
+            lab = str(lab or "").strip()
+            if lab and lab not in labels:
+                labels.append(lab)
+        bases = []
+        for t in (work.get("title"), work.get("series_title"), raw[0] if raw else ""):
+            t = str(t or "").strip()
+            if not t or t in bases:
+                continue
+            base = re.sub(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季期部]|Season\s*\d+|Part\s*\d+|S\s*\d+).*$",
+                          "", t, flags=re.I).strip()
+            if base and base not in bases:
+                bases.append(base)
+        for base in bases:
+            for lab in labels:
+                q = f"{base} {lab}"
+                if q not in qualified:
+                    qualified.append(q)
+    main_title = str(work.get("title") or work.get("name") or "")
+    out = []
+    if _season_key(main_title)[1] is None and qualified:
+        ordered = qualified + [main_title] + low
+    else:
+        ordered = low + qualified
+    for q in ordered:
+        q = str(q or "").strip()
+        if q and q not in out:
+            out.append(q)
+    return out[:10]
+
+
+def _season_candidates(cookies, titles, declared, work_seasons=None):
+    """Collect B站 PGC rows matching the work title and season constraints."""
+    found = {}
+    explicit_found = False
+    for query in titles:
+        if not query:
+            continue
+        try:
+            rows = search_bangumi(cookies, str(query))
+        except Exception:
+            continue
+        for row in rows:
+            xt = str(row.get("title") or "")
+            sid = int(row.get("season_id") or 0)
+            if not sid:
+                continue
+            bscore = _base_match_score(xt, titles)
+            if bscore <= 0 or _spinoff_conflict(xt, titles):
+                continue
+            sn = _season_key(xt)[1]
+            if declared is not None:
+                if sn is not None and sn != declared:
+                    continue
+                seasonless = sn is None
+            else:
+                if sn is not None and work_seasons and sn not in work_seasons and sn != 1:
+                    continue
+                seasonless = sn is None
+            if sn is not None:
+                explicit_found = True
+            rank = (0 if sn is not None else 1,
+                    1 if _dub_variant(xt) else 0,
+                    -bscore, sid)
+            prev = found.get(sid)
+            if prev is None or rank < prev[0]:
+                found[sid] = (rank, row, seasonless, sn, bscore)
+        if explicit_found:
+            break
+    ordered = sorted(found.values(), key=lambda item: item[0])
+    return [(row, seasonless, sn, bscore)
+            for _rank, row, seasonless, sn, bscore in ordered]
 
 
 def match_season(cookies, titles):
     """按作品标题/别名匹配唯一 B站番剧季，并拒绝误配到其他季。"""
     declared = next((_season_key(t)[1] for t in titles
                      if _season_key(t)[1] is not None), None)
-    wanted = {_norm_title(t) for t in titles if _norm_title(t)}
-    wanted_keys = {_season_key(t) for t in titles if _season_key(t)[0]}
-    exact, fuzzy = {}, {}
-    for t in titles:
-        if not t:
+    rows = []
+    for row, seasonless, _sn, _bscore in _season_candidates(cookies, titles, declared):
+        if seasonless and declared is not None and declared > 1:
             continue
-        try:
-            rs = search_bangumi(cookies, str(t))
-        except Exception:
-            continue
-        for x in rs:
-            xt = str(x.get("title") or "")
-            if not _season_allows(xt, declared, wanted_keys):
-                continue
-            if _norm_title(xt) in wanted:
-                exact[x["season_id"]] = x
-            elif _season_key(xt) in wanted_keys:
-                fuzzy[x["season_id"]] = x
-        if exact:
-            break
-    found = exact or fuzzy
-    if not found:
+        rows.append(row)
+    if not rows:
         return None
-    rows = sorted(found.values(),
-                  key=lambda x: (1 if _dub_variant(x.get("title")) else 0,
-                                 x["season_id"]))
+    rows.sort(key=lambda x: (1 if _dub_variant(x.get("title")) else 0,
+                             int(x.get("season_id") or 0)))
     return rows[0]
 
 
-def _query_aliases(work):
-    titles = []
-    for k in ("title", "name"):
-        if work.get(k):
-            titles.append(str(work.get(k)))
-    for a in (work.get("aliases") or work.get("alias") or []):
-        if a:
-            titles.append(str(a))
-    out = []
-    for t in titles:
-        out.append(t)
-        stripped = re.sub(r"[～〜~][^～〜~]*[～〜~]", " ", t)
-        stripped = re.sub(r"\s+", " ", stripped).strip()
-        if stripped and stripped not in out:
-            out.append(stripped)
-        base = re.sub(r"\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季期部]|Season\s*\d+|Part\s*\d+|S\s*\d+).*$", "", stripped, flags=re.I).strip()
-        if base and base not in out:
-            out.append(base)
+def _work_episode_dates(work, season_no=None):
+    seasons = [s for s in (work.get("seasons") or []) if isinstance(s, dict)]
+    if not seasons:
+        return {}
+    target = None
+    if season_no is not None:
+        for s in seasons:
+            try:
+                if int(s.get("season") or 1) == int(season_no):
+                    target = s
+                    break
+            except (TypeError, ValueError):
+                continue
+    if target is None:
+        def _sn(s):
+            try:
+                return int(s.get("season") or 1)
+            except (TypeError, ValueError):
+                return 1
+        target = max(seasons, key=_sn)
+    out = {}
+    for e in target.get("episodes") or []:
+        if not isinstance(e, dict):
+            continue
+        try:
+            ep = int(e.get("ep") or 0)
+        except (TypeError, ValueError):
+            continue
+        if ep > 0:
+            out[ep] = str(e.get("aired") or "")
     return out
+
+
+def _work_expected_episodes(work):
+    return _work_episode_dates(work)
+
+
+def _day_from_text(value):
+    m = re.search(r"(20\d{2})[-/](\d{1,2})[-/](\d{1,2})", str(value or ""))
+    if not m:
+        return None
+    try:
+        return _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def _day_from_ts(value):
+    try:
+        ts = int(value or 0)
+    except (TypeError, ValueError):
+        return None
+    if ts <= 0:
+        return None
+    try:
+        return _dt.datetime.fromtimestamp(ts, _dt.timezone.utc).date()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _validate_bili_episodes(eps, expected):
+    """Return a match score for season-less titles, or None when clearly wrong."""
+    if not eps or not expected:
+        return None
+    diff_count = abs(len(eps) - len(expected))
+    if diff_count > max(1, len(expected) // 5):
+        return None
+    deltas = []
+    for e in eps:
+        ep = int(e.get("ep") or 0)
+        aired = expected.get(ep)
+        if not aired or not e.get("pub_time"):
+            continue
+        a = _day_from_text(aired)
+        p = _day_from_ts(e.get("pub_time"))
+        if a and p:
+            deltas.append(abs((p - a).days))
+    if deltas:
+        deltas.sort()
+        median = deltas[len(deltas) // 2]
+        if median > 180:
+            return None
+        return (diff_count, median)
+    return (diff_count, 999)
 
 
 def _parse_video_episode(title):
@@ -488,9 +751,10 @@ def _season_ok_for_work(title, work_title, work_seasons):
     return len(work_seasons) <= 1 or 1 in work_seasons
 
 
-def _target_season(title, work_title, work_seasons):
+def _target_season(title, work_title, work_seasons, declared=None):
     vsn = _season_key(title)[1]
-    declared = _season_key(work_title)[1]
+    if declared is None:
+        declared = _season_key(work_title)[1]
     if vsn is not None and vsn in work_seasons:
         return vsn
     if declared is not None and declared in work_seasons:
@@ -569,63 +833,64 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
         return {}, []
     qfn = quality_fn or _default_quality
     titles = []
-    for a in (aliases or _query_aliases(work)):
+    for a in _query_aliases(work):
         a = str(a or "").strip()
         if a and a not in titles:
             titles.append(a)
-    if work_title and work_title not in titles:
-        titles.insert(0, work_title)
+    for a in (aliases or []):
+        a = str(a or "").strip()
+        if a and a not in titles:
+            titles.append(a)
     if not titles:
         return {}, []
-    queries = []
-    base = _base_query(work_title)
-    stripped = re.sub(r"[～〜~][^～〜~]*[～〜~]", " ", work_title)
-    stripped = re.sub(r"\s+", " ", stripped).strip()
-    for q in (work_title, base, stripped) + tuple(titles):
-        q = str(q or "").strip()
-        if q and q not in queries:
-            queries.append(q)
-    queries = queries[:3]
+    queries = titles[:6]
+    declared = _work_season_hint(work)
     found, errors = {}, []
     official_by_key, official_durations = {}, {}
     official_target = None
     observed = set()
 
-    # 1) 官方番剧：按季匹配后取该季分集
-    matched = []
-    for q in queries:
-        try:
-            rows = search_bangumi(cookies, q)
-            if log:
-                log(f"B站番剧搜索 {q}: {len(rows)} 条")
-        except Exception as exc:                      # noqa: BLE001
-            errors.append(f"bilibili: {str(exc)[:100]}")
+    # 1) 官方番剧：按季匹配后取该季分集；无季号条目按分集/日期校验
+    candidates = _season_candidates(cookies, titles, declared, work_seasons)
+    best_official = None
+    for row, seasonless, _sn, bscore in candidates[:6]:
+        sid = int(row.get("season_id") or 0)
+        if not sid or sid in observed:
             continue
-        for x in rows:
-            xt = str(x.get("title") or "")
-            sid = int(x.get("season_id") or 0)
-            if not sid or sid in observed:
-                continue
-            if not _season_ok_for_work(xt, work_title, work_seasons):
-                continue
-            if not _title_base_matches(xt, titles):
-                continue
-            observed.add(sid)
-            target = _target_season(xt, work_title, work_seasons)
-            if target is not None:
-                matched.append((1 if _dub_variant(xt) else 0, sid, x, target))
-        if matched:
-            break
-    matched.sort(key=lambda row: (row[0], row[1]))
-    if matched:
-        _, sid, season, target = matched[0]
-        official_target = target
-        season_title = str(season.get("title") or work_title)
+        target = _target_season(str(row.get("title") or ""), work_title,
+                                work_seasons, declared=declared)
+        if target is None:
+            continue
+        expected = _work_episode_dates(work, target)
         try:
             eps = season_episodes(cookies, sid)
         except Exception as exc:                      # noqa: BLE001
             errors.append(f"bilibili: {str(exc)[:100]}")
-            eps = []
+            continue
+        if not eps:
+            continue
+        if seasonless and expected:
+            match_score = _validate_bili_episodes(eps, expected)
+            if match_score is None:
+                continue
+        elif seasonless and declared is not None and declared > 1:
+            continue
+        else:
+            match_score = (0, 0)
+        observed.add(sid)
+        rank = (0 if not seasonless else 1,
+                match_score,
+                1 if _dub_variant(row.get("title")) else 0,
+                -bscore, sid)
+        if best_official is None or rank < best_official[0]:
+            best_official = (rank, sid, row, target, eps)
+    if best_official:
+        _rank, sid, season, target, eps = best_official
+        official_target = target
+        expected_for_part = _work_episode_dates(work, target)
+        if expected_for_part:
+            eps = _fit_work_part(work_title, eps, len(expected_for_part))
+        season_title = str(season.get("title") or work_title)
         for e in eps:
             ep = int(e.get("ep") or 0)
             key = (target, ep)
@@ -636,7 +901,8 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
                 official_durations[ep] = dur
             long_title = str(e.get("long_title") or "").strip()
             title = f"{season_title} 第{ep}话" + (f" {long_title}" if long_title else "")
-            q = {"platform": "bilibili", "official": True, "subtitles": "中文"}
+            q = {"platform": "bilibili", "official": True, "subtitles": "中文",
+                 "group": "B站"}
             if dur:
                 q["duration_ms"] = dur
             official_by_key[key] = {
@@ -688,6 +954,8 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
         vt = _clean_title(v.get("title"))
         if not vt or _UGC_REJECT.search(vt):
             continue
+        if _spinoff_conflict(vt, titles):
+            continue
         if not _season_ok_for_work(vt, work_title, work_seasons):
             continue
         if not _title_base_matches(vt, titles):
@@ -724,6 +992,7 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
             sc, q = res, {}
         q = dict(q or {})
         q["platform"] = "bilibili"
+        q["group"] = "B站"
         q["up"] = str(v.get("author") or "")
         q["play"] = int(v.get("play") or 0)
         if duration:
@@ -789,14 +1058,58 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
 
 
 def find_work_episodes(cookies, work, log=None):
-    """给作品找 B站番剧并返回 {ep: epinfo}；找不到返回 {}。"""
+    """给作品找 B站番剧并返回 {ep: epinfo}；找不到返回 {}。
+
+    标题别名与 nfo season_number/season_label 一并参与检索；无季号的 B 站条目
+    只有在分集数/播出日期与作品本季吻合时才作为兜底匹配，避免误配到其他季。
+    """
     titles = _query_aliases(work)
-    season = match_season(cookies, titles)
-    if not season:
+    declared = _work_season_hint(work)
+    work_seasons = set()
+    for s in (work.get("seasons") or []):
+        if not isinstance(s, dict):
+            continue
+        try:
+            work_seasons.add(int(s.get("season") or 1))
+        except (TypeError, ValueError):
+            continue
+    expected = _work_expected_episodes(work)
+    candidates = _season_candidates(cookies, titles, declared, work_seasons)
+    best = None
+    work_title = str(work.get("title") or work.get("name") or "")
+    for row, seasonless, sn, bscore in candidates[:8]:
+        sid = int(row.get("season_id") or 0)
+        if not sid:
+            continue
+        try:
+            eps = season_episodes(cookies, sid)
+        except Exception:
+            continue
+        if not eps:
+            continue
+        if expected:
+            eps = _fit_work_part(work_title, eps, len(expected))
+            match_score = _validate_bili_episodes(eps, expected)
+            if match_score is None:
+                continue
+        elif seasonless and declared is not None and declared > 1:
+            continue
+        else:
+            match_score = (0, 0)
+        rank = (0 if not seasonless else 1,
+                match_score,
+                1 if _dub_variant(row.get("title")) else 0,
+                -bscore,
+                sid)
+        if best is None or rank < best[0]:
+            best = (rank, row, eps)
+    if not best:
         if log:
             log(f"B站直下：未匹配到《{work.get('title') or ''}》的番剧")
         return {}, None
-    eps = season_episodes(cookies, season["season_id"])
+    _rank, season, eps = best
+    if expected:
+        eps = _fit_work_part(work_title, eps, len(expected))
     if log:
         log(f"B站直下：匹配《{season['title']}》 season_id={season['season_id']}（{len(eps)} 集）")
     return {e["ep"]: e for e in eps}, season

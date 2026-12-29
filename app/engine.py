@@ -283,6 +283,8 @@ def _item_episode(it):
 
 
 def _item_group(it) -> str:
+    if str(it.get("source") or "") == "bilibili":
+        return "B站"
     q = it.get("quality")
     g = q.get("group") if isinstance(q, dict) else ""
     if not g:
@@ -1805,7 +1807,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
             chans = f.get("channels") or []
             bb = ((cfg.get("sources") or {}).get("bilibili") or {})
             if chans and "bilibili" in chans and not bb.get("cookies"):
-                log(f"追番 {name}: 未登录哔哩哔哩，改用蜜柑源")
+                log(f"追番 {name}: 未登录哔哩哔哩，B站源使用匿名搜索/较低画质，登录可下 1080p+/4K")
             season_nums = []
             for si, s in enumerate(work.get("seasons") or []):
                 try:
@@ -1848,7 +1850,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                 have = have_map.get(season, set())
                 base_ep = _follow_base_ep(f, work, season, baselines)
                 items = _items_from_sidecars(side_all, season_filter=season)
-                if not (bb.get("cookies") and (not chans or "bilibili" in chans)):
+                if not (chans and "bilibili" in chans):
                     items = [x for x in items if not x.get("direct")]
                 # 元数据 sidecar 缺失/不完整时不能只依赖它，运行时也自行搜索补齐
                 _side_eps = set()
@@ -1878,9 +1880,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     elif not items:
                         items = []
                 items = list(items or [])
-                if chans and "bilibili" in chans and bb.get("cookies") and season == season_main:
+                if chans and "bilibili" in chans and season == season_main:
+                    _bili_ck = bb.get("cookies") or ""
                     try:
-                        bili_eps, _biseason = vbili.find_work_episodes(bb["cookies"], work, log=log)
+                        bili_eps, _biseason = vbili.find_work_episodes(_bili_ck, work, log=log)
                     except Exception as exc:
                         log(f"追番 {name}: B站直下探测失败：{str(exc)[:120]}")
                         bili_eps = {}
@@ -1892,7 +1895,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         try:
                             _durs = {int(k): int(v.get("duration_ms") or 0)
                                      for k, v in bili_eps.items() if int(k) not in have}
-                            _remaster = vbili.find_remaster_videos(bb["cookies"], name, _durs, log=log)
+                            _remaster = vbili.find_remaster_videos(_bili_ck, name, _durs, log=log)
                         except Exception as exc:
                             log(f"追番 {name}: B站4K重制探测失败：{str(exc)[:100]}")
                     if not _bili_primary and not _remaster and bili_eps:

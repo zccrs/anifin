@@ -1,3 +1,4 @@
+import datetime as dt
 import sys
 import unittest
 from pathlib import Path
@@ -72,6 +73,118 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         with patch.object(vbili.urllib.request, "urlopen", fake_open):
             vbili._get_json(vbili.SEARCH + "?x=1", "ck")
         self.assertEqual(seen.get("referer"), "https://search.bilibili.com/")
+
+    def test_nfo_season_queries_prefer_correct_season_and_reject_spinoff(self):
+        work = {
+            "id": "全职法师", "title": "全职法师",
+            "season_number": 7, "season_label": "第七季",
+            "seasons": [{"season": 7, "episodes": [
+                {"ep": i, "aired": (dt.date(2026, 5, 13) + dt.timedelta(days=7 * (i - 1))).isoformat()}
+                for i in range(1, 13)]}],
+        }
+        self.assertIn("全职法师 第七季", vbili._query_aliases(work))
+        self.assertIn("全职法师 第7季", vbili._query_aliases(work))
+
+        def fake_search(cookies, keyword):
+            if "全职法师" not in keyword:
+                return []
+            return [
+                {"season_id": 5864, "title": "全职法师Q版小剧场", "index_show": "全12话"},
+                {"season_id": 9999, "title": "全职法师 第七季", "index_show": "全12话"},
+            ]
+
+        def fake_eps(cookies, sid):
+            base = dt.datetime(2026, 5, 13, tzinfo=dt.timezone.utc)
+            return [{"ep": i, "ep_id": i, "cid": i, "bvid": f"BV{i}",
+                     "title": str(i), "long_title": "", "duration_ms": 1400000,
+                     "pub_time": int((base + dt.timedelta(days=7 * (i - 1))).timestamp())}
+                    for i in range(1, 13)]
+
+        with patch.object(vbili, "search_bangumi", side_effect=fake_search), \
+                patch.object(vbili, "season_episodes", side_effect=fake_eps) as se:
+            eps, season = vbili.find_work_episodes("cookies", work, log=lambda *_: None)
+        self.assertEqual(season["season_id"], 9999)
+        self.assertEqual(len(eps), 12)
+        self.assertEqual(se.call_count, 1)
+
+    def test_season_episodes_skips_preview_sections_and_duplicates(self):
+        payload = {"code": 0, "result": {"episodes": [
+            {"ep_id": 11, "cid": 21, "bvid": "BV1", "title": "1",
+             "long_title": "正片1", "duration": 1400000, "pub_time": 1,
+             "section_type": 0, "badge": ""},
+            {"ep_id": 12, "cid": 22, "bvid": "BV2", "title": "2",
+             "long_title": "正片2", "duration": 1400000, "pub_time": 2,
+             "section_type": 0, "badge": "会员"},
+            {"ep_id": 92, "cid": 92, "bvid": "BVP2", "title": "2",
+             "long_title": "预告2", "duration": 30000, "pub_time": 3,
+             "section_type": 1, "badge": "预告"},
+        ]}}
+        with patch.object(vbili, "_get_json", return_value=payload):
+            eps = vbili.season_episodes("", 1)
+        self.assertEqual([e["ep"] for e in eps], [1, 2])
+        self.assertEqual([e["ep_id"] for e in eps], [11, 12])
+        self.assertEqual(eps[1]["duration_ms"], 1400000)
+
+    def test_part_split_work_slices_bilibili_season_episodes(self):
+        work = {"title": "非人哉 第三季 第二部分", "season_number": 3,
+                "season_label": "第三季",
+                "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 13)]}]}
+
+        def fake_eps(cookies, sid):
+            return [{"ep": i, "ep_id": 1000 + i, "cid": 2000 + i, "bvid": f"BV{i}",
+                     "title": str(i), "long_title": "", "duration_ms": 1400000,
+                     "pub_time": 1790000000 + i} for i in range(1, 25)]
+
+        with patch.object(vbili, "search_bangumi",
+                          return_value=[{"season_id": 101854, "title": "非人哉 第三季"}]), \
+                patch.object(vbili, "season_episodes", side_effect=fake_eps):
+            eps, season = vbili.find_work_episodes("", work, log=lambda *_: None)
+        self.assertEqual(season["season_id"], 101854)
+        self.assertEqual(list(eps), list(range(1, 13)))
+        self.assertEqual(eps[1]["source_ep"], 13)
+        self.assertEqual(eps[1]["ep_id"], 1013)
+
+    def test_spinoff_only_result_is_rejected(self):
+        work = {"title": "全职法师", "season_number": 7, "season_label": "第七季",
+                "seasons": [{"season": 7, "episodes": [{"ep": i} for i in range(1, 13)]}]}
+        with patch.object(vbili, "search_bangumi",
+                          return_value=[{"season_id": 5864, "title": "全职法师Q版小剧场"}]), \
+                patch.object(vbili, "season_episodes",
+                             side_effect=AssertionError("spinoff must not be fetched")):
+            eps, season = vbili.find_work_episodes("cookies", work, log=lambda *_: None)
+        self.assertEqual(eps, {})
+        self.assertIsNone(season)
+
+    def test_seasonless_title_requires_matching_dates(self):
+        work = {
+            "title": "一人之下", "season_number": 6, "season_label": "第六季",
+            "seasons": [{"season": 6, "episodes": [
+                {"ep": i, "aired": (dt.date(2026, 1, 2) + dt.timedelta(days=7 * (i - 1))).isoformat()}
+                for i in range(1, 27)]}],
+        }
+
+        def old_eps(cookies, sid):
+            base = dt.datetime(2016, 7, 8, tzinfo=dt.timezone.utc)
+            return [{"ep": i, "ep_id": i, "cid": i, "bvid": f"OLD{i}",
+                     "title": str(i), "long_title": "", "duration_ms": 1400000,
+                     "pub_time": int((base + dt.timedelta(days=7 * (i - 1))).timestamp())}
+                    for i in range(1, 27)]
+
+        def new_eps(cookies, sid):
+            base = dt.datetime(2026, 1, 2, tzinfo=dt.timezone.utc)
+            return [{"ep": i, "ep_id": i, "cid": i, "bvid": f"NEW{i}",
+                     "title": str(i), "long_title": "", "duration_ms": 1400000,
+                     "pub_time": int((base + dt.timedelta(days=7 * (i - 1))).timestamp())}
+                    for i in range(1, 27)]
+
+        rows = [{"season_id": 5050, "title": "一人之下"},
+                {"season_id": 6060, "title": "一人之下"}]
+        with patch.object(vbili, "search_bangumi", return_value=rows), \
+                patch.object(vbili, "season_episodes",
+                             side_effect=lambda c, sid: old_eps(c, sid) if sid == 5050 else new_eps(c, sid)):
+            eps, season = vbili.find_work_episodes("cookies", work, log=lambda *_: None)
+        self.assertEqual(season["season_id"], 6060)
+        self.assertEqual(len(eps), 26)
 
     def test_anonymous_search_uses_buvid_and_retries_voucher(self):
         calls = []

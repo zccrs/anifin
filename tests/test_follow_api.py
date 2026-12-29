@@ -578,6 +578,53 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(chans["dmhy"]["groups"][0]["name"], "GroupB")
         self.assertFalse(chans["dmhy"]["recommended"])
 
+    def test_bilibili_channel_logged_in_has_usable_live_group_for_real_work(self):
+        A = self.A
+        import download_sources as DS
+        work = A.library.catalog_entry("2471d88021fb")
+        self.assertIsNotNone(work, "real 全职法师 第七季 work missing from catalog")
+        A.C.patch({"sources": {"bilibili": {"cookies": "SESSDATA=test; bili_jct=x",
+                                            "enabled": True}}})
+        eps = {i: {"ep": i, "ep_id": 100 + i, "cid": 200 + i, "bvid": f"BV{i}",
+                   "title": str(i), "long_title": "", "duration_ms": 1400000}
+               for i in range(1, 13)}
+        old_cache = dict(A._CHANNEL_CACHE)
+        A._CHANNEL_CACHE.clear()
+        try:
+            with patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=[]), \
+                 patch.object(A.engine, "search_site", return_value=[]), \
+                 patch.object(A.engine, "_bili_storage_target",
+                              return_value=("primary", {}, "local")), \
+                 patch.object(A.vbili, "find_work_episodes",
+                              return_value=(eps, {"season_id": 9999, "title": "全职法师 第七季"})):
+                r = self.get("/api/channels?id=2471d88021fb")
+        finally:
+            A._CHANNEL_CACHE.clear()
+            A._CHANNEL_CACHE.update(old_cache)
+        self.assertTrue(r["ok"], r)
+        bc = next(c for c in r["channels"] if c["id"] == "bilibili")
+        self.assertTrue(bc["available"])
+        self.assertTrue(bc["groups"], bc)
+        self.assertEqual(bc["groups"][0]["name"], "B站")
+        self.assertEqual(bc["groups"][0]["count"], 12)
+        self.assertIn("找到 12 集", bc["note"])
+
+    def test_bilibili_login_clears_channel_cache(self):
+        A = self.A
+        A.C.patch({"sources": {"bilibili": {"cookies": "", "enabled": False}}})
+        A._CHANNEL_CACHE["stale-key"] = (time.time(), [{"id": "bilibili", "available": False}])
+        try:
+            with patch.object(A.vbili, "qr_poll",
+                              return_value={"state": 2, "cookies": "SESSDATA=x; bili_jct=y"}):
+                r = self.get("/api/bili/qr/status?key=k")
+            self.assertTrue(r["ok"])
+            self.assertEqual(r["state"], 2)
+            self.assertTrue(A.C.load()["sources"]["bilibili"]["cookies"].startswith("SESSDATA="))
+            self.assertNotIn("stale-key", A._CHANNEL_CACHE)
+        finally:
+            A._CHANNEL_CACHE.pop("stale-key", None)
+
     def test_channels_filters_groups_by_selected_season(self):
         A = self.A
         import download_sources as DS
