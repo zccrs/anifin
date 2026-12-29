@@ -33,6 +33,8 @@ class CollectDownloadSourcesTest(unittest.TestCase):
         work = {"title": "测试作品 第二季", "year": "2026", "path": "x"}
         self.assertTrue(C.title_relevant(work, "[组] 测试作品 第二季 - 02 [1080p]", "2026-04-01"))
         self.assertFalse(C.title_relevant(work, "[组] 测试作品 第三季 - 02 [1080p]", "2026-04-01"))
+        # 不按发布时间做时效过滤：标题/季号匹配即保留。
+        self.assertTrue(C.title_relevant(work, "[组] 测试作品 第二季 - 02 [1080p]", "2018-04-01"))
 
     def test_traditional_release_title_matches_simplified_alias(self):
         work = {"title": "冰之城墙 第二季", "year": "2026", "path": "x"}
@@ -62,6 +64,8 @@ class CollectDownloadSourcesTest(unittest.TestCase):
                           "torrent": "magnet:?xt=urn:btih:" + "9" * 40, "pub": "2026-04-13"})
             items.append({"title": "冰之城牆「氷の城壁」S02E02 1080p",
                           "torrent": "magnet:?xt=urn:btih:" + "8" * 40, "pub": "2026-10-08"})
+            items.append({"title": "[CamRip] 冰之城墙 [16] [720p]",
+                          "torrent": "magnet:?xt=urn:btih:" + "7" * 40, "pub": "2018-04-01"})
             with patch.object(C, "SOURCES", [{"id": "mikan_cn"}]), \
                  patch.object(C, "search_one", return_value=items):
                 _, rec = C.collect_work(work, meta_root=root)
@@ -69,7 +73,11 @@ class CollectDownloadSourcesTest(unittest.TestCase):
             self.assertEqual(sorted(int(k) for k in eps), list(range(1, 14)))
             titles = [s["release_title"] for s in eps["2"]["sources"]]
             self.assertTrue(any("冰之城牆" in t for t in titles))
-            self.assertNotIn("[桜都字幕组] 冰之城墙 [02][1080P]", titles)
+            # 不做质量/时效/数量截断：旧季、CAM、同资源等匹配项全部收录。
+            self.assertIn("[桜都字幕组] 冰之城墙 [02][1080P]", titles)
+            self.assertIn("[CamRip] 冰之城墙 [16] [720p]", titles)
+            self.assertGreaterEqual(len(titles), 4)
+            self.assertEqual(engine.parse_ep("[组] 冰之城墙 OVA - 01 [1080p]"), 1)
 
     def test_candidate_requires_magnet_or_torrent(self):
         src = {"id": "mikan_cn"}

@@ -140,7 +140,6 @@ def _bencode(v):
 
 
 # ---------------- 解析标题 ----------------
-BAD_TOKENS = ("剧场版", "OVA", "OAD", "SP", "特典", "Movie", "映画")
 BATCH_TOKENS = ("合集", "全集", "总集篇", "總集篇", "Fin")
 
 
@@ -215,7 +214,7 @@ def _as_batch_item(it):
 
 def parse_ep(title: str):
     """从发布标题里猜集号；仅用于单集匹配，合集标题在此路径一律拒绝。"""
-    if is_batch_title(title) or any(b.lower() in title.lower() for b in BAD_TOKENS):
+    if is_batch_title(title):
         return None
     m = re.search(r"S\d+E(\d+)", title, re.I)
     if m:

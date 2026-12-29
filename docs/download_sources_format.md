@@ -163,13 +163,12 @@ cookies 且追番渠道包含 `bilibili`；
 
 ## 默认下载规则
 
-`tools/collect_download_sources.py` 按如下顺序计算质量分并选择默认来源：
+`tools/collect_download_sources.py` 对匹配标题/季号/集号的所有候选全部收录，不按质量/时效/重复过滤；质量分仅用于排序与选择默认来源（`default_index=0`）：
 
-1. 排除 CAM/TS/枪版/广告/水印、仅有 VOSTFR 的发布。
-2. 4K/2160p 优先，4K 修复/重制额外加分；动漫 10bit 优先。
-3. 中文字幕、双语优先；可信字幕组优先。
-4. 其次 BDRip 高于 WEB-DL/WebRip，HEVC/x265 优先。
-5. 同分时按发布大小（码率/体量）及来源顺序选择。
+1. 4K/2160p 优先，4K 修复/重制额外加分；动漫 10bit 优先。
+2. 中文字幕、双语优先；可信字幕组优先。
+3. 其次 BDRip 高于 WEB-DL/WebRip，HEVC/x265 优先。
+4. 同分时按发布大小（码率/体量）及来源顺序选择。
 
 应用在追番检查时，会先在作品元数据目录里读取每集 `.sources.json` 的默认来源；
 如果该来源只有 `torrent_url`，会自动下载 `.torrent` 计算 infohash 后交给离线下载器。

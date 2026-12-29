@@ -49,12 +49,7 @@ TRUSTED_GROUPS = (
     "记录", "loli", "7³acg", "xy-sub", "comicat", "sakurato", "subsplease",
 )
 
-BAD_TOKENS = (
-    "预告", "pv", "cm ", "ncop", "nced", "menu", "ost", "ova", "oad",
-    "特典", "sp", "剧场版", "劇場版", "广告", "广告片段",
-)
 BATCH_BAD_TOKENS = ("合集", "全集", "总集篇", "總集篇", "Fin")
-REJECT_QUALITY = ("cam", "ts版", "枪版", "槍版", "广告", "watermark", "水印")
 QUALITY_POLICY = {
     "preference": [
         "clean_4k_restoration",
@@ -64,8 +59,8 @@ QUALITY_POLICY = {
         "resolution",
         "bitrate",
     ],
-    "reject": ["CAM/TS/枪版/广告/水印", "VOSTFR-only"],
-    "notes": "4K 修复/重制优先且需干净；动漫优先 10bit；中文字幕优先；可信字幕组优先；再按分辨率、码率/大小排序。",
+    "reject": [],
+    "notes": "所有标题/季号/集号匹配的候选均收录，不按质量/时效/重复过滤；质量分仅决定默认来源与排序：4K 修复/重制、动漫 10bit、中文字幕、可信字幕组、分辨率、码率/大小。",
 }
 
 
@@ -187,11 +182,6 @@ def season_of(title):
     return int(m.group(1)) if m else None
 
 
-def pub_year(pub):
-    m = re.search(r"(20\d{2})", str(pub or ""))
-    return int(m.group(1)) if m else None
-
-
 def title_relevant(work, release_title, pub="", meta_root=None):
     rel = str(release_title or "")
     nrel = norm_title(rel)
@@ -204,19 +194,6 @@ def title_relevant(work, release_title, pub="", meta_root=None):
     ws = season_of(work.get("title") or "")
     rs = season_of(rel)
     if ws is not None and rs is not None and ws != rs:
-        return False
-    wy = work.get("year")
-    ry = pub_year(pub)
-    if ws is not None and rs is None and ry and wy:
-        try:
-            # Season-less titles from an older year are usually the previous
-            # season of a long-running show; never attach them to a sequel.
-            min_year = int(wy) if int(ws) > 1 else int(wy) - 1
-        except (TypeError, ValueError):
-            min_year = int(wy) - 1
-        if ry < min_year or ry > int(wy) + 1:
-            return False
-    if wy and wy.isdigit() and ry and ry < int(wy) - 1:
         return False
     best = 0.0
     for a in aliases:
@@ -234,7 +211,6 @@ def title_relevant(work, release_title, pub="", meta_root=None):
     return best >= 0.52
 
 
-SEASONLESS_DATE_DAYS = 30
 _CATALOG_CACHE = {}
 
 
@@ -406,7 +382,6 @@ def resolve_release(work, title, seasons, ep, pub=None, offset=0):
     declared = season_of(work.get("title") or "") or internal
     if declared > 1:
         info = _season_episode_info(work, internal)
-        max_ep = max(info) if info else 300
         candidates = []
         if offset > 0:
             mapped = ep - offset
@@ -427,19 +402,12 @@ def resolve_release(work, title, seasons, ep, pub=None, offset=0):
                 scored.append((abs((pub_date - aired).days), candidate))
             if scored:
                 scored.sort(key=lambda x: (x[0], x[1]))
-                if scored[0][0] > SEASONLESS_DATE_DAYS:
-                    return None
                 return internal, scored[0][1]
         if offset > 0:
-            if ep > max_ep:
-                mapped = ep - offset
-                if mapped >= 1 and (not info or mapped in info):
-                    return internal, mapped
-                return None
-            if pub_date is None:
-                return None
-            return internal, candidates[0] if len(candidates) == 1 else None
-        return None
+            mapped = ep - offset
+            if mapped in candidates:
+                return internal, mapped
+        return internal, candidates[0]
     return internal, ep
 
 
@@ -464,24 +432,6 @@ def is_batch(title):
     if parse_range(t):
         return True
     return any(x in t for x in BATCH_BAD_TOKENS)
-
-
-def reject_release(title, batch=False):
-    low = str(title or "").lower()
-    t = str(title or "")
-    if any(x in low for x in REJECT_QUALITY):
-        return True
-    for b in BAD_TOKENS:
-        if b == "sp":
-            if re.search(r"(?<![a-z])sp(?![a-z])", low):
-                return True
-        elif b in low:
-            return True
-    # batch markers stay in BAD_TOKENS only for the single-episode matcher;
-    # callers pass batch=True so season packs are not rejected here.
-    if "vostfr" in low and not any(x in t for x in ("简", "繁", "中字", "中文字幕", "内嵌", "内封", "双语")):
-        return True
-    return False
 
 
 def quality_info(title):
@@ -549,7 +499,7 @@ def quality_info(title):
 
 def candidate_from_item(source, item, ep, batch=False, ep_range=None, season=1):
     title = str(item.get("title") or "").strip()
-    if not title or reject_release(title):
+    if not title:
         return None
     torrent = str(item.get("torrent") or "").strip()
     infohash = str(item.get("infohash") or "").strip()
@@ -689,8 +639,6 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
             if not title_relevant(work, rt, it.get("pub") or "", meta_root=meta_root):
                 continue
             batch_release = is_batch(rt)
-            if reject_release(rt, batch=batch_release):
-                continue
             if batch_release:
                 rg = parse_range(rt)
                 ws0 = season_of(title)
@@ -702,7 +650,7 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
                     kept += 1
                 continue
             ep = engine.parse_ep(rt)
-            if not ep or ep < 1 or ep > 300:
+            if not ep or ep < 1:
                 continue
             resolved = resolve_release(work, rt, season_numbers, ep,
                                        pub=it.get("pub") or "", offset=offset)
@@ -727,30 +675,30 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
     if bili_active:
         source_stats["bilibili"] = kept_bili
 
-    def dedupe(lst, limit=3):
+    def dedupe(lst):
         seen = set()
         out = []
         for c in sorted(lst, key=lambda x: (x.get("score", 0), x.get("size") or 0), reverse=True):
-            key = (c.get("source"), norm_title(c.get("release_title"))) or c.get("release_title")
+            # 只折叠同一站点完全相同的抓取重复；跨站同资源、不同标题/链接全部保留。
+            key = (str(c.get("source") or ""), str(c.get("release_title") or ""),
+                   str(c.get("infohash") or c.get("magnet") or c.get("torrent_url") or ""))
             if key in seen:
                 continue
             seen.add(key)
             out.append(c)
-            if len(out) >= limit:
-                break
         return out
 
     out_seasons = {}
     for s_key, eps_map in episodes.items():
         out_eps = {}
         for ep, cands in eps_map.items():
-            cands = dedupe(cands, limit=3)
+            cands = dedupe(cands)
             if not cands:
                 continue
             out_eps[ep] = {"default_index": 0, "sources": cands}
         if out_eps:
             out_seasons[s_key] = {"episodes": out_eps}
-    batches = dedupe(batches, limit=5)
+    batches = dedupe(batches)
     ep_count = sum(len(x.get("episodes") or {}) for x in out_seasons.values())
     return wid, {
         "title": title,
