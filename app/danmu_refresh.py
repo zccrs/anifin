@@ -13,6 +13,7 @@ source yet), and lets Jellyfin's ItemUpdated event drive the plugin download.
 import json
 import re
 import threading
+import unicodedata
 import urllib.parse
 
 import config
@@ -125,7 +126,8 @@ def clean_candidate_title(name):
 
 
 def _title_key(name):
-    return re.sub(r"\s+", "", str(name or "")).casefold()
+    text = unicodedata.normalize("NFKC", str(name or "")).casefold()
+    return re.sub(r"[\W_]+", "", text)
 
 
 def _year(value):

@@ -154,6 +154,38 @@ class DanmuRefreshTest(unittest.TestCase):
         ranked = danmu_refresh.rank_candidates(candidates, SERIES_NAME, 2024)
         self.assertEqual([c["id"] for c in ranked], ["49302"])
 
+    def test_candidate_title_matches_chinese_punctuation_and_resolves_episode(self):
+        series = "你好，我是受心上人所托来做恋爱药的魔女。"
+        candidates = [
+            {"id": "60411", "site_id": "danmuapi",
+             "name": "你好、我是受心上人所托来做恋爱药的魔女。(2026)【动画】from renren",
+             "year": "2026", "episode_size": 12, "site": "弹幕API"},
+            {"id": "60411", "site_id": "renren",
+             "name": "你好、我是受心上人所托来做恋爱药的魔女。",
+             "year": "2026", "episode_size": 0, "site": "人人视频"},
+        ]
+        ranked = danmu_refresh.rank_candidates(candidates, series, 2026)
+        self.assertEqual([c["site_id"] for c in ranked], ["danmuapi", "renren"])
+
+        season = _season_item()
+        season["SeriesName"] = series
+        season["ProductionYear"] = 2026
+        episode = _episode_item()
+        episode["SeriesName"] = series
+        source_episodes = [
+            {"id": str(13664 + i), "commentId": str(13664 + i), "number": i}
+            for i in range(1, 13)
+        ]
+        fake = FakeJelly(season, candidates, renren_episodes=source_episodes,
+                         episode=episode,
+                         episodes=_episodes(12))
+        result = danmu_refresh.refresh_episode(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["provider"], "danmuapi:13665")
+        self.assertEqual(fake.posted_ids, [EPISODE_ID])
+        self.assertEqual(fake.posted[0]["ProviderIds"]["DanmuID"], "danmuapi:13665")
+
     def test_refresh_season_writes_danmuapi_provider_and_preserves_fields(self):
         fake = FakeJelly(_season_item({"Tmdb": "244377", "DanmuID": "renren:51062"}), [
             {"id": "49302", "site_id": "danmuapi",
