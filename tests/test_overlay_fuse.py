@@ -98,6 +98,7 @@ class OverlayFuseTest(unittest.TestCase):
             self.assertEqual(mounts, [])
             self.assertEqual(mount_fuse.call_args.args[0], str(lower))
             self.assertEqual(mount_fuse.call_args.args[4], [str(lower)])
+            self.assertTrue(mount_fuse.call_args.kwargs["read_only"])
             self.assertEqual(mount_fuse.call_args.args[5], str(upper))
 
     def test_fuse_mount_failure_falls_back_to_raw_lowers(self):

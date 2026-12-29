@@ -95,7 +95,7 @@ def _state_for_official(official):
 
 def _mount_fuse_layer(src, mp, cache_dir="", state_path="",
                       lower_roots=None, upper="", visible_manifest="",
-                      series_map=""):
+                      series_map="", read_only=False):
     script = _fuse_script_path()
     if not os.path.isfile(script):
         raise RuntimeError("meta_fuse.py 不存在: " + script)
@@ -112,6 +112,8 @@ def _mount_fuse_layer(src, mp, cache_dir="", state_path="",
         cmd += ["--visible-manifest", str(visible_manifest)]
     if series_map:
         cmd += ["--series-map", str(series_map)]
+    if read_only:
+        cmd.append("--read-only")
     env = os.environ.copy()
     env.setdefault("PYTHONUNBUFFERED", "1")
     proc = subprocess.Popen(cmd, env=env)
@@ -206,7 +208,8 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
         except FileNotFoundError:
             pass
         _mount_fuse_layer(sources[-1][1], view, cache_dir, state_path,
-                          [src for _name, src in sources], upper)
+                          [src for _name, src in sources], upper,
+                          read_only=True)
         return [view]
     layer_root = Path(work).parent / "lower-layers" / f"{time.time_ns()}-{uuid.uuid4().hex[:6]}"
     boundary = []
@@ -284,7 +287,7 @@ def sync_quarter_mounts(lower=None, official=None, upper=None):
                       os.environ.get("ANIFIN_META_IMAGE_CACHE", ""),
                       _state_for_official(official_root),
                       [src for _name, src in sources], upper,
-                      "", str(QUARTER_SERIES))
+                      "", str(QUARTER_SERIES), read_only=True)
     _QUARTER_LIB_MOUNTED = True
 
 
@@ -303,7 +306,8 @@ def sync_user_mounts(lower=None, official=None, upper=None):
                       _state_for_official(official or os.environ.get(
                           "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")),
                       [src for _name, src in sources], upper,
-                      str(USER_LIB_MANIFEST), str(USER_LIB_SERIES))
+                      str(USER_LIB_MANIFEST), str(USER_LIB_SERIES),
+                      read_only=True)
     _USER_LIB_MOUNTED = True
 
 

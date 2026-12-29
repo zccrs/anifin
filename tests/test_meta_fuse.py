@@ -454,6 +454,29 @@ class MetaFuseTest(unittest.TestCase):
             self.fs.open("/" + REL, os.O_RDWR)
         self.assertEqual(ctx.exception.errno, errno.EROFS)
 
+    def test_read_only_mode_keeps_upper_visible_but_rejects_mutations(self):
+        upper = self.base / "upper"
+        upper.mkdir()
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=str(upper),
+            cache_dir=str(self.cache), fetch=self.fetch, read_only=True)
+        path = "/动漫/2024年-冬季番/作品 (2024)/tvshow.nfo"
+        with self.assertRaises(OSError) as ctx:
+            fs.open(path, os.O_WRONLY)
+        self.assertEqual(ctx.exception.errno, errno.EROFS)
+        for operation in (
+                lambda: fs.create("/new.txt", 0o644),
+                lambda: fs.mkdir("/new-dir", 0o755),
+                lambda: fs.unlink(path),
+                lambda: fs.rename(path, path + ".renamed"),
+                lambda: fs.truncate(path, 0),
+                lambda: fs.chmod(path, 0o600),
+                lambda: fs.chown(path, -1, -1),
+                lambda: fs.utimens(path, None)):
+            with self.assertRaises(OSError) as ctx:
+                operation()
+            self.assertEqual(ctx.exception.errno, errno.EROFS)
+
     def test_download_failure_is_reported_without_breaking_getattr(self):
         rel = "动漫/2024年-冬季番/作品 (2024)/broken.webp"
         write_sidecar(self.root, rel, b"broken")

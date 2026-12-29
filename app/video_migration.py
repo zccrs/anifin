@@ -188,16 +188,12 @@ def _work_history_names(cfg, work):
 
 def _meta_work_root(meta_dir, work):
     rel = str(work.get("path") or "").strip("/")
-    bases = []
-    for base in (getattr(ML, "USER_LAYER_ROOT", ""), meta_dir,
-                 getattr(ML, "META_ROOT", ""), "/data/user-library"):
-        if base and base not in bases:
-            bases.append(base)
-    for base in bases:
-        root = os.path.join(base, rel)
-        if os.path.isdir(root):
-            return root
-    return os.path.join(str(meta_dir or getattr(ML, "USER_LAYER_ROOT", ML.DEFAULT_USER_ROOT)), rel)
+    # Prefer an existing real upper directory. If meta_dir is a public FUSE
+    # view, its upper path is the mutation target even before it exists.
+    upper = os.path.join(ML.USER_LAYER_ROOT, rel)
+    if os.path.isdir(upper) or ML.writable_meta_root(meta_dir) == ML.USER_LAYER_ROOT:
+        return upper
+    return os.path.join(ML.writable_meta_root(meta_dir), rel)
 
 
 def _meta_season_dir(meta_dir, work, sn, movie=False):
@@ -232,7 +228,7 @@ def _hide_meta_file(view_season_dir, meta_season_dir, name, dry_run=False):
     view_path = os.path.join(view_season_dir, name)
     if dry_run:
         return bool(os.path.lexists(view_path))
-    if os.path.lexists(view_path):
+    if not ML.is_fuse_view_path(view_path) and os.path.lexists(view_path):
         try:
             os.unlink(view_path)
             return True

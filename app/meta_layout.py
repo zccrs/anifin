@@ -36,6 +36,30 @@ def local_work_root(rel, create=False):
     return p
 
 
+def writable_meta_root(meta_dir=None):
+    """Return the physical directory for metadata mutations.
+
+    The three public FUSE libraries are read-only projections of upper. Keep
+    custom, non-FUSE metadata directories usable by tests and local setups.
+    """
+    root = str(meta_dir or DEFAULT_USER_ROOT)
+    if is_fuse_view_path(root):
+        return USER_LAYER_ROOT
+    return root
+
+
+def is_fuse_view_path(path):
+    """Whether a path is at or below one of the public read-only FUSE views."""
+    candidate = os.path.normpath(os.path.abspath(str(path or "")))
+    for mountpoint in ("/data/meta-view", "/data/user-library", "/data/quarter-library"):
+        try:
+            if os.path.commonpath((candidate, mountpoint)) == mountpoint:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def local_layer_path(rel=""):
     return os.path.join(local_root(), str(rel or "").strip("/"))
 
@@ -255,12 +279,15 @@ def ensure_layout(cfg=None, log=None):
                     except Exception as e:              # noqa: BLE001
                         info["meta_error"] = str(e)[:160]
                         return info
-        try:
-            for cat in CATS:
-                os.makedirs(os.path.join(META_ROOT, cat), exist_ok=True)
-        except OSError as e:
-            info["meta_error"] = str(e)[:160]
-            return info
+        # The merged root is already populated by its layers. Once mounted it
+        # is a read-only FUSE projection, so never try to create directories in it.
+        if not os.path.ismount(META_ROOT):
+            try:
+                for cat in CATS:
+                    os.makedirs(os.path.join(META_ROOT, cat), exist_ok=True)
+            except OSError as e:
+                info["meta_error"] = str(e)[:160]
+                return info
     for base in (user_root,):
         if os.path.realpath(base) == os.path.realpath(META_ROOT):
             continue

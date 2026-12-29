@@ -592,6 +592,7 @@ class SeriesAggregationTest(unittest.TestCase):
         cmd = recorded["cmd"]
         self.assertIn("--series-map", cmd)
         self.assertIn(str(qmap), cmd)
+        self.assertIn("--read-only", cmd)
         self.assertNotIn("--visible-manifest", cmd)
 
     def test_overlay_supervisor_passes_series_map_to_user_fuse(self):
@@ -610,11 +611,12 @@ class SeriesAggregationTest(unittest.TestCase):
             supervisor._mount_fuse_layer(
                 str(self.meta), str(self.base / "mnt"),
                 visible_manifest=str(self.manifest),
-                series_map=str(self.series_map))
+                series_map=str(self.series_map), read_only=True)
         cmd = recorded["cmd"]
         self.assertIn("--visible-manifest", cmd)
         self.assertIn("--series-map", cmd)
         self.assertIn(str(self.series_map), cmd)
+        self.assertIn("--read-only", cmd)
 
 
 def mod_noent():

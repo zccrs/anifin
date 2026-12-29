@@ -340,11 +340,12 @@ class ImageFilesystem:
                  mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT,
                  fetch=None, log=None, config_path=None, state_path=None,
                  lower_roots=None, upper=None, visible_manifest=None,
-                 series_map=None, mountpoint="", notifier=None,
+                 series_map=None, mountpoint="", notifier=None, read_only=False,
                  mapping_poll_interval=0.5):
         self.root = os.path.abspath(str(root))
         self.lower_roots = [os.path.abspath(str(p)) for p in (lower_roots or [root])]
         self.upper = os.path.abspath(str(upper)) if upper else ""
+        self.read_only = bool(read_only)
         self.visible_manifest = str(visible_manifest or "")
         self.mountpoint = os.path.abspath(str(mountpoint)) if mountpoint else ""
         self._notify_logged = False
@@ -1165,7 +1166,7 @@ class ImageFilesystem:
         if not res:
             raise FuseOSError(errno.ENOENT)
         writing = flags & os.O_ACCMODE != os.O_RDONLY or flags & (os.O_TRUNC | os.O_APPEND)
-        if writing and not self.upper: raise FuseOSError(errno.EROFS)
+        if writing and (self.read_only or not self.upper): raise FuseOSError(errno.EROFS)
         if res["kind"] in ("dir", "series_root"):
             raise FuseOSError(errno.EISDIR)
         vir_rel = self._rel(path)
@@ -1271,9 +1272,10 @@ class ImageFilesystem:
         return []
 
     def write(self, path, data, offset, fh):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         vir_rel = self._rel(path)
         if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
-        if not self.upper: raise FuseOSError(errno.EROFS)
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         fd = self._fhs.get(fh)
         if fd is None: raise FuseOSError(errno.EBADF)
         target_rel = self._series_write_target(vir_rel)
@@ -1283,9 +1285,10 @@ class ImageFilesystem:
         return written
 
     def create(self, path, mode, fi=None):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         vir_rel = self._rel(path)
         if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
-        if not self.upper: raise FuseOSError(errno.EROFS)
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         rel = self._series_write_target(vir_rel, create=True)
         dest = self._upper_abs(rel)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -1300,11 +1303,12 @@ class ImageFilesystem:
         return fh
 
     def unlink(self, path):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         vir_rel = self._rel(path); rel = self._series_write_target(vir_rel)
         up = self._upper_abs(rel)
         mapped = self._map_series_virtual(vir_rel)
         if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
-        if not self.upper: raise FuseOSError(errno.EROFS)
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         lower_exists = any(os.path.lexists(os.path.join(r, *rel.split("/")))
                            for r in self.lower_roots)
         if os.path.lexists(up): os.unlink(up)
@@ -1318,9 +1322,10 @@ class ImageFilesystem:
         return 0
 
     def mkdir(self, path, mode):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         vir_rel = self._rel(path)
         if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
-        if not self.upper: raise FuseOSError(errno.EROFS)
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         rel = self._series_write_target(vir_rel, create=True)
         dest = self._upper_abs(rel)
         if self._is_whiteout_device(dest): os.unlink(dest)
@@ -1331,9 +1336,10 @@ class ImageFilesystem:
         return 0
 
     def rmdir(self, path):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         vir_rel = self._rel(path)
         if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
-        if not self.upper: raise FuseOSError(errno.EROFS)
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         rel = self._series_write_target(vir_rel)
         up = self._upper_abs(rel)
         if os.path.isdir(up): shutil.rmtree(up)
@@ -1343,10 +1349,11 @@ class ImageFilesystem:
         return 0
 
     def rename(self, old, new):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         a_v, b_v = self._rel(old), self._rel(new)
         if not self._is_visible(a_v) or not self._is_visible(b_v):
             raise FuseOSError(errno.ENOENT)
-        if not self.upper: raise FuseOSError(errno.EROFS)
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         a = self._series_write_target(a_v)
         b = self._series_write_target(b_v, create=True)
         mapped_a = self._map_series_virtual(a_v)
@@ -1372,6 +1379,7 @@ class ImageFilesystem:
         return 0
 
     def truncate(self, path, length, fh=None):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         rel, dest = self._metadata_target(path)
         try: os.truncate(dest, length)
         except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
@@ -1381,7 +1389,7 @@ class ImageFilesystem:
     def _metadata_target(self, path):
         vir_rel = self._rel(path)
         if not self._is_visible(vir_rel): raise FuseOSError(errno.ENOENT)
-        if not self.upper: raise FuseOSError(errno.EROFS)
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         rel = self._series_write_target(vir_rel)
         mapped = self._map_series_virtual(vir_rel)
         if mapped and mapped[0] == "nfo":
@@ -1393,6 +1401,7 @@ class ImageFilesystem:
         return vir_rel, self._copy_up(rel, res)
 
     def chmod(self, path, mode):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         rel, dest = self._metadata_target(path)
         try: os.chmod(dest, stat.S_IMODE(mode))
         except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
@@ -1400,6 +1409,7 @@ class ImageFilesystem:
         return 0
 
     def chown(self, path, uid, gid):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         rel, dest = self._metadata_target(path)
         try: os.chown(dest, uid, gid)
         except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
@@ -1407,6 +1417,7 @@ class ImageFilesystem:
         return 0
 
     def utimens(self, path, times=None):
+        if self.read_only or not self.upper: raise FuseOSError(errno.EROFS)
         rel, dest = self._metadata_target(path)
         try: os.utime(dest, times)
         except OSError as exc: raise FuseOSError(exc.errno or errno.EIO)
@@ -1698,7 +1709,7 @@ class ImageFilesystem:
 def serve(mountpoint, root, owner=None, cache_dir=None,
           mirror="github", mirror_url="", timeout=DEFAULT_TIMEOUT, log=None,
           state_path=None, lower_roots=None, upper=None, visible_manifest=None,
-          series_map=None):
+          series_map=None, read_only=False):
     try:
         from fuse import FUSE, Operations
     except Exception as exc:  # pragma: no cover - runtime dependency
@@ -1709,7 +1720,7 @@ def serve(mountpoint, root, owner=None, cache_dir=None,
                          lower_roots=lower_roots, upper=upper,
                          visible_manifest=visible_manifest,
                          series_map=series_map,
-                         mountpoint=mountpoint)
+                         mountpoint=mountpoint, read_only=read_only)
 
     class Ops(Operations):
         def init(self, path):
@@ -1783,7 +1794,7 @@ def serve(mountpoint, root, owner=None, cache_dir=None,
     try:
         os.makedirs(mountpoint, exist_ok=True)
         FUSE(Ops(), mountpoint, foreground=True, fsname="anifin-meta",
-             allow_other=True)
+             allow_other=True, ro=fs.read_only)
     finally:
         fs.close_all()
 
@@ -1793,6 +1804,7 @@ def main(argv=None):
     ap.add_argument("--src", required=True)
     ap.add_argument("--lower", action="append", default=[])
     ap.add_argument("--upper", default="")
+    ap.add_argument("--read-only", action="store_true")
     ap.add_argument("--visible-manifest", default="")
     ap.add_argument("--series-map", default="")
     ap.add_argument("--mount", required=True)
@@ -1816,7 +1828,7 @@ def main(argv=None):
           timeout=args.timeout, log=log, state_path=args.state or None,
           lower_roots=args.lower or None, upper=args.upper or None,
           visible_manifest=args.visible_manifest or None,
-          series_map=args.series_map or None)
+          series_map=args.series_map or None, read_only=args.read_only)
     return 0
 
 

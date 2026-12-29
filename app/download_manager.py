@@ -305,7 +305,8 @@ def add_video_download(cfg, args, log=None):
             grp = "其他"
         folder = f"{title} ({year})" if year else title
         rel = f"{lib}/{grp}/{folder}"
-        root = os.path.join(meta_dir, rel)
+        # FUSE paths are read-only projections; persist new work metadata in upper.
+        root = os.path.join(ML.writable_meta_root(meta_dir), rel)
         os.makedirs(root, exist_ok=True)
         if lib != "电影":
             os.makedirs(os.path.join(root, f"Season {season:02d}"), exist_ok=True)
@@ -430,7 +431,8 @@ def _persist_live_sources(meta_dir, rel, season, items):
             continue
         grouped.setdefault(ep, []).append(item)
     for ep, candidates in grouped.items():
-        directory = os.path.join(meta_dir, rel, f"Season {int(season):02d}")
+        directory = os.path.join(ML.writable_meta_root(meta_dir), rel,
+                                 f"Season {int(season):02d}")
         os.makedirs(directory, exist_ok=True)
         path = os.path.join(directory, f"S{int(season):02d}E{ep:02d}.sources.json")
         payload = {"season": int(season), "episode": ep, "default_index": 0,

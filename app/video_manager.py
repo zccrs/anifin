@@ -1141,11 +1141,9 @@ class VideoManager:
         followed = bool(wid) and any(str(f.get("id") or "") == wid
                                      for f in (cfg.get("follow") or []))
         _user_view = False
-        if followed:
-            root = os.path.join(ML.USER_LAYER_ROOT, work["path"])
-            _user_view = True
-        else:
-            root = os.path.join(meta_dir, work["path"])
+        write_root = ML.USER_LAYER_ROOT if followed else ML.writable_meta_root(meta_dir)
+        root = os.path.join(write_root, work["path"])
+        _user_view = followed
         movie = str(work.get("library") or "") == "电影"
         if movie:
             sdir = root
