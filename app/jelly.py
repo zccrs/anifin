@@ -1,6 +1,10 @@
 """Jellyfin 极简客户端：连通性测试 / 全库刷新 / 按名刷新"""
 import timing
-import json, os, time, urllib.error, urllib.parse, urllib.request
+import json, os, threading, time, urllib.error, urllib.parse, urllib.request
+
+_refresh_lock = threading.Lock()
+_refresh_last = {}
+_REFRESH_COALESCE_SECONDS = 60
 
 
 def _req(url, token, method="GET", body=None, timeout=None):
@@ -50,8 +54,15 @@ def libraries(url, token, user_id=""):
 
 def refresh_all(url, token):
     base = url.rstrip("/")
-    c, _ = _req(base + "/Library/Refresh", token, method="POST", body={})
-    return {"ok": c in (200, 204), "code": c}
+    now = time.monotonic()
+    with _refresh_lock:
+        last = _refresh_last.get(base, 0)
+        if now - last < _REFRESH_COALESCE_SECONDS:
+            return {"ok": True, "coalesced": True}
+        c, _ = _req(base + "/Library/Refresh", token, method="POST", body={})
+        if c in (200, 204):
+            _refresh_last[base] = time.monotonic()
+        return {"ok": c in (200, 204), "code": c}
 
 
 # ---------------- 片头片尾（媒体分段） ----------------

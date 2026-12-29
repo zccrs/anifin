@@ -306,7 +306,8 @@ def queue_favorite_transfer(root, rel, title, wid, uid, original):
              "user": uid, "original": original}
     with _queue_lock:
         pending = C.load().get("jf_follow_pending") or []
-        if entry not in pending:
+        if not any(str(x.get("id")) == str(wid) and str(x.get("user")) == str(uid)
+                   for x in pending if isinstance(x, dict)):
             C.patch({"jf_follow_pending": pending + [entry]})
     def run():
         result = jf_sync_after_follow(root, rel, title, str(wid), uid, original,
@@ -321,6 +322,12 @@ def queue_favorite_transfer(root, rel, title, wid, uid, original):
 def cancel_favorite_transfer(wid):
     with _queue_lock:
         pending = C.load().get("jf_follow_pending") or []
+        unique = {}
+        for entry in pending:
+            if isinstance(entry, dict):
+                unique.setdefault((str(entry.get("id") or ""),
+                                   str(entry.get("user") or "")), entry)
+        pending = list(unique.values())
         C.patch({"jf_follow_pending": [x for x in pending if str(x.get("id")) != str(wid)]})
 
 
@@ -331,6 +338,12 @@ def process_pending(force=False):
         return
     try:
         pending = C.load().get("jf_follow_pending") or []
+        unique = {}
+        for entry in pending:
+            if isinstance(entry, dict):
+                unique.setdefault((str(entry.get("id") or ""),
+                                   str(entry.get("user") or "")), entry)
+        pending = list(unique.values())
         if not pending:
             return
         _last_pending_attempt = time.time()
@@ -544,7 +557,9 @@ def _queue_favorite_retries(work_id, failed, url, key, log=None):
                          "title": str((work or {}).get("title") or ""),
                          "id": str(work_id), "user": str(t.get("id") or ""),
                          "original": ""}
-                if entry not in pending:
+                if not any(str(x.get("id")) == str(work_id) and
+                           str(x.get("user")) == str(t.get("id") or "")
+                           for x in pending if isinstance(x, dict)):
                     pending.append(entry)
                     changed = True
             if changed:

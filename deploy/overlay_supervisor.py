@@ -521,8 +521,13 @@ def main():
     env["PYTHONHOME"] = str(runtime / "python")
     env["LD_LIBRARY_PATH"] = str(runtime / "python/lib")
     env["PYTHONUNBUFFERED"] = "1"
-    if (runtime / "meta_git" / "base.git").is_dir():
-        env["ANIFIN_META_GIT_BASE"] = str(runtime / "meta_git")
+    meta_git_root = runtime / "meta_git"
+    if not (meta_git_root / "base.git").is_dir():
+        nested = sorted(meta_git_root.glob("**/base.git"), key=lambda p: len(p.parts))
+        if nested:
+            meta_git_root = nested[0].parent
+    if (meta_git_root / "base.git").is_dir():
+        env["ANIFIN_META_GIT_BASE"] = str(meta_git_root)
     try:
         children.append(subprocess.Popen(
             [str(runtime / "python/bin/python"), str(runtime / "app/main.py")], env=env))

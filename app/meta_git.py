@@ -372,6 +372,11 @@ _TOKEN_CACHE = []
 
 def _base_paths(base_root):
     root = Path(base_root)
+    if not (root / "base.git").is_dir():
+        # Accept old package layouts that nested the whole directory.
+        candidates = sorted(root.glob("**/base.git"), key=lambda p: len(p.parts))
+        if candidates:
+            root = candidates[0].parent
     return root / "base.git", root / "BASE_COMMIT"
 
 
@@ -438,7 +443,8 @@ def _refresh_state_for_base(official_root, base, log, base_root=None):
         if root_repo.exists():
             shutil.rmtree(root_repo)
         official_root.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(Path(base_root or BASE_ROOT) / "base.git", root_repo, symlinks=True)
+        base_repo, _ = _base_paths(base_root or BASE_ROOT)
+        shutil.copytree(base_repo, root_repo, symlinks=True)
         versions = official_root / "versions"
         if versions.exists():
             shutil.rmtree(versions)
@@ -1458,7 +1464,8 @@ def status(cfg=None):
     s = settings(cfg)
     official_root = Path(OFFICIAL_ROOT)
     state = _load_state(official_root)
-    repo_ok = (Path(BASE_ROOT) / "base.git").is_dir()
+    base_repo, _ = _base_paths(BASE_ROOT)
+    repo_ok = base_repo.is_dir()
     return {
         "ok": True,
         "settings": {k: s.get(k) for k in ("mode", "enabled", "branch", "interval_minutes", "priority",

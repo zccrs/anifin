@@ -30,7 +30,17 @@ RUN pip install --no-cache-dir p115client==0.0.9.6.5.1 python-concurrenttools==0
 COPY app /app/app
 COPY skills /app/skills
 COPY deploy /app/deploy
-COPY meta_git /app/meta_git
+# Normalize the generated metadata base in the image. The build context may
+# contain either the standard layout or an older recursively nested package.
+COPY meta_git /tmp/meta_git-build
+RUN mkdir -p /app/meta_git \
+    && BASE=$(find /tmp/meta_git-build -type d -name base.git -print -quit) \
+    && if [ -n "$BASE" ]; then \
+         cp -a "$BASE" /app/meta_git/base.git; \
+         COMMIT_FILE="$(dirname "$BASE")/BASE_COMMIT"; \
+         if [ -f "$COMMIT_FILE" ]; then cp "$COMMIT_FILE" /app/meta_git/BASE_COMMIT; fi; \
+       fi \
+    && rm -rf /tmp/meta_git-build
 
 VOLUME ["/data"]
 EXPOSE 8787

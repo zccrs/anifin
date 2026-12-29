@@ -16,6 +16,7 @@ import engine
 import follow_ops
 import lazy_drive
 import library
+import jelly
 import main as A
 import video_manager
 import videolayout as VL
@@ -129,6 +130,26 @@ class FollowFavoriteSyncRegressionTests(unittest.TestCase):
         pending = next(v["jf_follow_pending"] for v in saved if "jf_follow_pending" in v)
         self.assertEqual(pending[0]["user"], "u1")
         self.assertEqual(pending[0]["id"], self.work["id"])
+
+    def test_pending_retry_deduplicates_same_work_and_user(self):
+        entry = {"root": "/tmp/meta", "rel": "动漫/a", "title": "a",
+                 "id": "w1", "user": "u1", "original": ""}
+        with patch.object(follow_ops.C, "load", return_value={"jf_follow_pending": [
+                entry, dict(entry, title="duplicate")]}), \
+             patch.object(follow_ops, "jf_sync_after_follow", return_value={"ok": False}) as sync, \
+             patch.object(follow_ops, "_last_pending_attempt", 0):
+            follow_ops.process_pending(force=True)
+        sync.assert_called_once()
+
+
+class JellyRefreshCoalescingTests(unittest.TestCase):
+    def test_refresh_all_coalesces_requests_for_same_server(self):
+        with patch.object(jelly, "_req", return_value=(204, None)) as req, \
+             patch.dict(jelly._refresh_last, {}, clear=True):
+            self.assertTrue(jelly.refresh_all("http://jf.test", "k")["ok"])
+            result = jelly.refresh_all("http://jf.test/", "k")
+        self.assertTrue(result["coalesced"])
+        req.assert_called_once()
 
 
 class DirectTrialRegressionTests(unittest.TestCase):

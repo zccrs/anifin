@@ -109,6 +109,18 @@ class MetaGitTests(unittest.TestCase):
                 with self.assertRaises(meta_git.GitError):
                     meta_git.base_commit()
 
+    def test_status_finds_base_git_in_legacy_nested_package_layout(self):
+        commit = "b" * 40
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "meta_git"
+            nested = root / "meta_git" / "meta_git" / "meta_git"
+            (nested / "base.git").mkdir(parents=True)
+            (nested / "BASE_COMMIT").write_text(commit, encoding="utf-8")
+            with patch.object(meta_git, "BASE_ROOT", str(root)):
+                status = meta_git.status({"meta_sync": {}})
+                self.assertTrue(status["has_git_base"])
+                self.assertEqual(meta_git.base_commit(), commit)
+
     def test_settings_repo_env_owner_and_custom_meta_repo(self):
         clean = {key: "" for key in ("ANIFIN_GITHUB_OWNER", "ANIFIN_GITHUB_REPO",
                                      "ANIFIN_META_REPO", "ANIFIN_META_OWNER",
