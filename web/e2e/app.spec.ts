@@ -669,6 +669,36 @@ test('rapid detail season switching keeps the last selected season and sibling w
   await expect(page.getByRole('button', { name: /单季第三季第一集/ })).toHaveCount(0)
 })
 
+test('home shows loading skeleton until startup and library are ready', async ({ page }) => {
+  await mockApi(page)
+  let startupReady = false
+  let libraryReleased = false
+  const libraryGate = Promise.withResolvers<void>()
+  await page.route('**/api/startup', route => route.fulfill({ json: {
+    ok: true, state: startupReady ? 'ready' : 'initializing',
+  } }))
+  await page.route('**/api/library*', async route => {
+    if (!libraryReleased) await libraryGate.promise
+    await route.fulfill({ json: { ok: true, works: [], scanning: false } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  const loading = page.getByRole('status', { name: '正在加载番剧' })
+  const emptyText = page.getByText('还没有番剧。请检查元数据是否已完成同步。')
+  await expect(loading).toBeVisible()
+  expect(await loading.locator('.skeleton-shimmer').count()).toBeGreaterThan(10)
+  await expect(emptyText).toHaveCount(0)
+  libraryReleased = true
+  libraryGate.resolve()
+  await page.waitForTimeout(300)
+  await expect(loading).toBeVisible()
+  await expect(emptyText).toHaveCount(0)
+  startupReady = true
+  await expect(emptyText).toBeVisible({ timeout: 7000 })
+  await expect(loading).toHaveCount(0)
+})
+
 test('image cache header uses summary and list pages load lazily', async ({ page }) => {
   await mockApi(page)
   const all = Array.from({ length: 205 }, (_, i) => ({

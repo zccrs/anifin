@@ -156,6 +156,20 @@ html[data-theme="dark"] .dockglass {
 }
 
 
+/* 首页加载骨架：与作品卡片/轮播同布局的轻微流光占位 */
+@keyframes skeletonShimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+.skeleton-shimmer {
+  background: linear-gradient(90deg, rgba(120, 130, 150, .10) 25%, rgba(120, 130, 150, .20) 50%, rgba(120, 130, 150, .10) 75%);
+  background-size: 200% 100%;
+  animation: skeletonShimmer 1.5s ease-in-out infinite;
+}
+html[data-theme="dark"] .skeleton-shimmer {
+  background: linear-gradient(90deg, rgba(255, 255, 255, .06) 25%, rgba(255, 255, 255, .14) 50%, rgba(255, 255, 255, .06) 75%);
+  background-size: 200% 100%;
+}
+@media (prefers-reduced-motion: reduce) { .skeleton-shimmer { animation: none; } }
+
+
 /* 底栏页面切换动画：相邻 tab 方向滑动，其他页面淡入 */
 @keyframes pageInLeft { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
 @keyframes pageInRight { from { opacity: 0; transform: translateX(-18px); } to { opacity: 1; transform: none; } }

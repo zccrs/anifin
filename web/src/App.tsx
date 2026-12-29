@@ -252,6 +252,35 @@ function posterUrl(w: Any): string {
   return '/api/img?path=' + encodeURIComponent(w.path + '/' + (w.poster || 'poster.jpg')) + v
 }
 
+const HomeLoadingSkeleton = () => (
+  <div role="status" aria-busy="true" aria-label="正在加载番剧">
+    <span className="sr-only">正在加载番剧…</span>
+    <div className="relative left-1/2 mb-4 h-[calc(var(--heroH)+env(safe-area-inset-top,0px))] w-screen -translate-x-1/2 overflow-hidden [--heroH:min(46vh,400px)] md:mb-6 md:[--heroH:520px]">
+      <div className="skeleton-shimmer absolute inset-0" />
+      <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-2 px-4">
+        <div className="skeleton-shimmer h-7 w-52 max-w-[70vw] rounded-full" />
+        <div className="skeleton-shimmer h-3 w-24 rounded-full" />
+      </div>
+    </div>
+    <div className="flex flex-col gap-4" aria-hidden="true">
+      <div className="flex items-center gap-2">
+        <div className="skeleton-shimmer h-6 w-16 rounded-full" />
+        <div className="skeleton-shimmer h-3 w-10 rounded-full" />
+      </div>
+      <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
+        {Array.from({ length: 12 }).map((_, i) => (
+          <div key={i} className="overflow-hidden rounded-[18px] border border-[color:var(--hairline)] bg-white shadow-[0_1px_2px_rgba(0,0,0,.03),0_4px_14px_rgba(0,0,0,.04)] dark:bg-[#141927]">
+            <div className="skeleton-shimmer aspect-[2/3] w-full" />
+            <div className="px-2 py-2">
+              <div className="skeleton-shimmer h-3.5 w-4/5 rounded-full" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  </div>
+)
+
 const Panel = ({ className = '', children, ...rest }: Any) => (
   <div
     className={
@@ -783,6 +812,9 @@ export default function App() {
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
+  const [libraryLoaded, setLibraryLoaded] = useState(false)
+  const [libraryScanning, setLibraryScanning] = useState(false)
+  const [startupReady, setStartupReady] = useState(false)
   const [recs, setRecs] = useState<Any[]>([])
   const [recView, setRecView] = useState<Any>(null)
   const [quarter, setQuarterState] = useState<string | null>(() => {
@@ -933,7 +965,13 @@ export default function App() {
   const loadAbout = () => api('/api/about').then((d) => { if (d && d.ok) setAbout(d) })
   const loadNotes = () => api('/api/notifications').then((d) => { if (d.ok) { setNotes(d.items || []); setUnread(d.unread || 0) } })
   const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => {
-    if (d && d.ok) { setWorks(d.works || []); return !!d.scanning }
+    if (d && d.ok) {
+      setWorks(d.works || [])
+      const scanning = !!d.scanning
+      setLibraryScanning(scanning)
+      setLibraryLoaded(true)
+      return scanning
+    }
     return false
   })
   const loadRecs = () => api('/api/recommendations').then((d) => {
@@ -1091,10 +1129,15 @@ export default function App() {
       const st = await api('/api/startup')
       if (!active) return
       if (st && st.state === 'ready') {
+        setStartupReady(true)
         const [scanning] = await Promise.all([loadLibrary(true), loadQList()])
         if (active && scanning) timer = setTimeout(checkScan, 3000)
-      } else if (!st || st.state === 'initializing' || st.state === 'retrying') {
+      } else if (st && st.ok && !st.state) {
+        setStartupReady(true)
+      } else if (!st || !st.ok || st.state === 'initializing' || st.state === 'retrying') {
         timer = setTimeout(check, 3000)
+      } else {
+        setStartupReady(true)
       }
     }
     const checkScan = async () => {
@@ -1637,6 +1680,7 @@ export default function App() {
     onTouchCancel: () => { clearTimeout(lpRef.current) },
   })
 
+  const homeLoading = !libraryLoaded || !startupReady || libraryScanning
   const imageCacheTotal = Number(imageCacheSummary ? imageCacheSummary.count : (imageCache.total ?? imageCache.count ?? 0)) || 0
   const imageCachePageCount = Math.max(1, Math.ceil(imageCacheTotal / IMAGE_CACHE_PAGE_SIZE))
   const homeIsCurrent = !!quarter && quarter === (currentQuarter || quarterForDate())
@@ -2005,7 +2049,10 @@ export default function App() {
                 </div>
               </div>
             )}
-            {list.length === 0 && recWorks.length === 0 && (
+            {homeLoading && list.length === 0 && recWorks.length === 0 && (
+              <HomeLoadingSkeleton />
+            )}
+            {!homeLoading && list.length === 0 && recWorks.length === 0 && (
               <div className="flex min-h-[68vh] items-center justify-center px-4">
                 <Panel className="w-full max-w-md p-8 text-center text-sm text-[color:var(--text-3)]">还没有番剧。请检查元数据是否已完成同步。</Panel>
               </div>
