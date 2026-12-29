@@ -3,7 +3,7 @@ import sys
 import unittest
 import urllib.error
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import engine
@@ -38,7 +38,8 @@ class Stale115TaskTest(unittest.TestCase):
         self.assertEqual(result["cloud_destination"]["task_cid"], "222")
         client.clouddownload_task_del.assert_called_once_with(HASH)
         self.assertEqual(client.clouddownload_task_add_url.call_count, 2)
-        client.fs_delete.assert_called_once_with("111")
+        self.assertIn(call("111"), client.fs_delete.call_args_list)
+        self.assertIn(call("333333"), client.fs_delete.call_args_list)
 
     def test_reused_completed_task_recovers_existing_standard_video(self):
         client = Mock()

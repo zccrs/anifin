@@ -357,8 +357,12 @@ def _submit_115(cfg, dest, url):
         cid = str(made.get("cid") or "")
         if not made.get("state") or not cid.isdigit() or cid == "0":
             raise ValueError("无法创建任务目录")
-        response = v115.call(cookie, client, "clouddownload_task_add_url",
-                             {"url": url, "wp_path_id": cid})
+        try:
+            response = v115.call(cookie, client, "clouddownload_task_add_url",
+                                 {"url": url, "wp_path_id": cid})
+        except Exception:
+            _safe_delete_115(cookie, client, cid)
+            raise
         return response, cid
 
     r, cid = _add_new_task()
@@ -392,6 +396,7 @@ def _submit_115(cfg, dest, url):
                         v115.call(cookie, client, "clouddownload_task_del", ih)
                     except Exception:
                         pass
+                    _safe_delete_115(cookie, client, row_cid)
                     r2, cid2 = _add_new_task()
                     if r2.get("state"):
                         return {"cloud_destination": dict(dest, task_cid=cid2, temp_root_cid=temp_root),
@@ -420,6 +425,7 @@ def _submit_115(cfg, dest, url):
                             raise ValueError(str(deleted.get("error_msg") or "删除旧离线任务失败"))
                     except Exception as exc:
                         raise ValueError("115 已有完成的离线任务但临时目录为空，清理旧任务失败：" + str(exc)[:100])
+                    _safe_delete_115(cookie, client, row_cid)
                     r2, cid2 = _add_new_task()
                     if r2.get("state"):
                         return {"cloud_destination": dict(dest, task_cid=cid2, temp_root_cid=temp_root),
@@ -449,19 +455,26 @@ def _submit_quark(cfg, dest, url):
     import secrets
     temp_root = quark_offline.ensure_dir(cookie, root, TEMP_ROOT_NAME)
     pdir = quark_offline.mkdir(cookie, temp_root, "Anifin-" + secrets.token_hex(8))
-    parsed = quark_offline.parse_url(cookie, url, title=str(dest.get("title") or ""))
-    files = parsed.get("files") or []
-    if not files:
-        raise ValueError("夸克离线解析未返回可下载文件")
-    selected = quark_offline.selected_file_nos(files)
-    if not selected:
-        raise ValueError("夸克离线解析未返回有效文件编号")
-    result = quark_offline.submit(cookie, parsed.get("token") or "", pdir,
-                                  title=parsed.get("title") or str(dest.get("title") or ""),
-                                  selected_files=selected)
-    task_id = str(result.get("task_id") or "")
-    if not task_id:
-        raise ValueError("夸克离线提交未返回任务编号")
+    try:
+        parsed = quark_offline.parse_url(cookie, url, title=str(dest.get("title") or ""))
+        files = parsed.get("files") or []
+        if not files:
+            raise ValueError("夸克离线解析未返回可下载文件")
+        selected = quark_offline.selected_file_nos(files)
+        if not selected:
+            raise ValueError("夸克离线解析未返回有效文件编号")
+        result = quark_offline.submit(cookie, parsed.get("token") or "", pdir,
+                                      title=parsed.get("title") or str(dest.get("title") or ""),
+                                      selected_files=selected)
+        task_id = str(result.get("task_id") or "")
+        if not task_id:
+            raise ValueError("夸克离线提交未返回任务编号")
+    except Exception:
+        try:
+            quark_offline.delete_items(cookie, [pdir])
+        except Exception:
+            pass
+        raise
     saved = dict(dest, type="quark", task_id=task_id, parse_fid=pdir,
                  task_pdir_fid=pdir, temp_root_fid=temp_root,
                  submit_dir_fid=str(result.get("dir_fid") or ""),
@@ -727,41 +740,254 @@ def recover_115_directory(cfg, mount_id, identifier):
     return ""
 
 
-def cleanup_cloud_temp(cfg, task):
-    """Delete a completed cloud task's temporary folder when it is empty."""
+def _safe_delete_115(cookie, client, cid):
+    cid = str(cid or "")
+    if not cid.isdigit() or cid == "0":
+        return False
+    try:
+        r = v115.call(cookie, client, "fs_delete", cid)
+        return not (isinstance(r, dict) and r.get("state") is False)
+    except Exception:
+        return False
+
+
+def _safe_delete_115_many(cookie, client, cids):
+    ids = [str(x) for x in (cids or []) if str(x or "").isdigit() and str(x) != "0"]
+    removed = 0
+    for i in range(0, len(ids), 100):
+        chunk = ids[i:i + 100]
+        try:
+            r = v115.call(cookie, client, "fs_delete", ",".join(chunk))
+            if not (isinstance(r, dict) and r.get("state") is False):
+                removed += len(chunk)
+        except Exception:
+            continue
+    return removed
+
+
+def _temp_entry_age_115(entry, now):
+    for key in ("t", "te"):
+        try:
+            ts = float((entry or {}).get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if ts > 0:
+            return max(0.0, float(now) - ts)
+    return 0.0
+
+
+def _temp_entry_age_quark(entry, now):
+    raw = (entry or {}).get("raw") or {}
+    for key in ("l_updated_at", "l_created_at", "updated_at", "created_at", "operated_at"):
+        try:
+            ts = float(raw.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+        if ts > 0:
+            if ts > 1e11:
+                ts /= 1000.0
+            return max(0.0, float(now) - ts)
+    return 0.0
+
+
+def _dest_ref_ids(dest, keys):
+    out = set()
+    for key in keys:
+        value = str((dest or {}).get(key) or "").strip()
+        if value:
+            out.add(value)
+    return out
+
+
+_CLOUD_SWEEP_KEYS = ("task_cid", "task_pdir_fid", "parse_fid", "temp_root_fid",
+                     "temp_root_cid", "submit_dir_fid", "submit_fid")
+_CLOUD_SWEEP_STATE = {"last": 0.0}
+CLOUD_SWEEP_MIN_AGE = int(os.environ.get("ANIFIN_CLOUD_TEMP_MIN_AGE", str(24 * 3600)))
+CLOUD_SWEEP_INTERVAL = int(os.environ.get("ANIFIN_CLOUD_SWEEP_INTERVAL", str(6 * 3600)))
+
+
+def _collect_cloud_roots(cfg, tasks=None):
+    roots = {}
+    sources = []
+    for key in ("video_target", "video_fallback_target"):
+        target = cfg.get(key)
+        if isinstance(target, dict) and target:
+            sources.append(target)
+    for task in list(tasks if tasks is not None else (cfg.get("tasks") or [])) + list(cfg.get("history") or []):
+        if isinstance(task, dict) and isinstance(task.get("cloud_destination"), dict):
+            sources.append(task["cloud_destination"])
+    for dest in sources:
+        typ = dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")
+        if typ not in ("115", "quark"):
+            continue
+        mid = str(dest.get("mount_id") or "")
+        root = str(dest.get("cid") or "")
+        if not mid or not root:
+            continue
+        troot = str(dest.get("temp_root_cid" if typ == "115" else "temp_root_fid") or "")
+        key = (typ, mid, root)
+        if troot:
+            roots[key] = troot
+        else:
+            roots.setdefault(key, "")
+    return roots
+
+
+def sweep_cloud_temp(cfg, tasks=None, now=None, min_age=None, log=None, force=False):
+    """Remove unreferenced Anifin-* temp folders older than min_age.
+
+    Only folders inside the dedicated Anifin临时下载 root are touched.  A
+    folder is protected when any current task references its id, or (115) when
+    an in-progress offline task still writes into it.  ``force`` skips the age
+    check for explicit/manual cleanups.
+    """
+    cfg = cfg or {}
+    if now is None:
+        now = time.time()
+    if min_age is None:
+        min_age = CLOUD_SWEEP_MIN_AGE
+    tasks = list(tasks if tasks is not None else (cfg.get("tasks") or []))
+    protected = {"115": set(), "quark": set()}
+    for task in tasks:
+        if not isinstance(task, dict):
+            continue
+        dest = task.get("cloud_destination")
+        if not isinstance(dest, dict):
+            continue
+        typ = dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")
+        if typ in protected:
+            protected[typ] |= _dest_ref_ids(dest, _CLOUD_SWEEP_KEYS)
+    stats = {"115": 0, "quark": 0, "kept": 0, "errors": 0}
+    for (typ, mid, root), known_troot in _collect_cloud_roots(cfg, tasks).items():
+        try:
+            if typ == "115":
+                cookie = cookies(cfg, mid)
+                client = v115.client(cookie)
+                temp_root = known_troot
+                if not temp_root:
+                    for entry in v115.list_dir(cookie, root):
+                        if str(entry.get("n") or "") == TEMP_ROOT_NAME:
+                            temp_root = str(entry.get("cid") or "")
+                            break
+                if not temp_root:
+                    continue
+                prot = set(protected["115"])
+                try:
+                    for row in offline_rows(client, cookies=cookie):
+                        wp = str(row.get("wp_path_id") or "")
+                        if wp and str(row.get("status")) not in ("-1", "2"):
+                            prot.add(wp)
+                except Exception:
+                    stats["errors"] += 1
+                    continue
+                doomed = []
+                for entry in v115.list_dir(cookie, temp_root):
+                    name = str(entry.get("n") or "")
+                    cid = str(entry.get("cid") or "")
+                    if not name.startswith("Anifin-") or not cid.isdigit() or cid == "0":
+                        continue
+                    if cid in prot:
+                        stats["kept"] += 1
+                        continue
+                    if not force and _temp_entry_age_115(entry, now) < min_age:
+                        stats["kept"] += 1
+                        continue
+                    doomed.append(cid)
+                if doomed:
+                    stats["115"] += _safe_delete_115_many(cookie, client, doomed)
+            else:
+                cookie = quark_cookie(cfg, mid)
+                if not cookie:
+                    continue
+                temp_root = known_troot
+                if not temp_root:
+                    for entry in quark_offline.list_dir(cookie, root).get("files") or []:
+                        if entry.get("is_dir") and entry.get("name") == TEMP_ROOT_NAME:
+                            temp_root = str(entry.get("fid") or "")
+                            break
+                if not temp_root:
+                    continue
+                doomed = []
+                for entry in quark_offline.list_dir(cookie, temp_root).get("files") or []:
+                    name = str(entry.get("name") or "")
+                    fid = str(entry.get("fid") or "")
+                    if not entry.get("is_dir") or not name.startswith("Anifin-") or not fid:
+                        continue
+                    if fid in protected["quark"]:
+                        stats["kept"] += 1
+                        continue
+                    if not force and _temp_entry_age_quark(entry, now) < min_age:
+                        stats["kept"] += 1
+                        continue
+                    doomed.append(fid)
+                if doomed and quark_offline.delete_items(cookie, doomed):
+                    stats["quark"] += len(doomed)
+        except Exception as exc:
+            stats["errors"] += 1
+            if log:
+                try:
+                    log("清扫网盘临时目录失败：" + str(exc)[:120])
+                except Exception:
+                    pass
+    return stats
+
+
+def sweep_cloud_temp_if_due(cfg, log=None):
+    now = time.time()
+    if _CLOUD_SWEEP_STATE["last"] and now - _CLOUD_SWEEP_STATE["last"] < CLOUD_SWEEP_INTERVAL:
+        return None
+    _CLOUD_SWEEP_STATE["last"] = now
+    return sweep_cloud_temp(cfg, log=log)
+
+
+def cleanup_cloud_temp(cfg, task, force=False):
+    """Delete a cloud task's temporary folder.
+
+    ``force`` removes the 115 task folder even when files/subfolders remain
+    (terminal failures and post-normalize leftovers); without it the legacy
+    empty-only guard is kept.
+    """
     dest = task.get("cloud_destination") or {}
     typ = dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")
     if typ == "quark":
-        pdir = str(dest.get("task_pdir_fid") or "")
-        if not pdir:
+        pdir = str(dest.get("task_pdir_fid") or dest.get("parse_fid") or "")
+        root = str(dest.get("cid") or "")
+        temp_root = str(dest.get("temp_root_fid") or "")
+        if not pdir or pdir in (root, temp_root):
             return False
+        fids = [pdir]
+        parse_fid = str(dest.get("parse_fid") or "")
+        if parse_fid and parse_fid not in fids and parse_fid not in (root, temp_root):
+            fids.append(parse_fid)
         try:
             cookie = quark_cookie(cfg, dest.get("mount_id"))
             if not cookie:
                 return False
             # The task folder only holds downloaded videos (already moved out
             # by normalize); remove it from the dedicated temp tree.
-            return quark_offline.delete_items(cookie, [pdir])
+            return quark_offline.delete_items(cookie, fids)
         except Exception:
             return False
     if typ != "115":
         return False
     cid = str(dest.get("task_cid") or "")
-    if not cid.isdigit() or cid == "0":
+    root = str(dest.get("cid") or "")
+    temp_root = str(dest.get("temp_root_cid") or "")
+    if not cid.isdigit() or cid == "0" or cid in (root, temp_root):
         return False
     try:
         cookie = cookies(cfg, dest.get("mount_id"))
         client = v115.client(cookie)
-        if _list_115_files(client, cid, cookies=cookie):
-            return False
-        detail = v115.call(cookie, client, "fs_file", cid).get("data") or {}
-        if isinstance(detail, list):
-            detail = detail[0] if detail else {}
-        fc = detail.get("fc")
-        if fc is not None and str(fc) != "0":
-            return False
-        r = v115.call(cookie, client, "fs_delete", cid)
-        return not (isinstance(r, dict) and r.get("state") is False)
+        if not force:
+            if _list_115_files(client, cid, cookies=cookie):
+                return False
+            detail = v115.call(cookie, client, "fs_file", cid).get("data") or {}
+            if isinstance(detail, list):
+                detail = detail[0] if detail else {}
+            fc = detail.get("fc")
+            if fc is not None and str(fc) != "0":
+                return False
+        return _safe_delete_115(cookie, client, cid)
     except Exception:
         return False
 

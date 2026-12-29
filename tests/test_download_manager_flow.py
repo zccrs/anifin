@@ -968,7 +968,7 @@ class CompletionProcessingTest(unittest.TestCase):
         self.assertEqual(result["done"], 1)
         self.assertNotIn("error", task)
         ready.assert_called_once_with(task, "ck", ["p"])
-        cleanup.assert_called_once_with(cfg, task)
+        cleanup.assert_called_once_with(cfg, task, force=True)
         write.assert_called_once()
         self.assertEqual(write.call_args.args[3], "m~p")
         self.assertEqual(records[-1]["status"], "done")
@@ -1060,6 +1060,7 @@ class CompletionProcessingTest(unittest.TestCase):
                 "source_url": MAGNET}
         with patch.object(video_store, "completed",
                           side_effect=video_store.CloudTaskFailed("primary boom")), \
+             patch.object(video_store, "cleanup_cloud_temp") as cleanup, \
              patch.object(engine, "_submit_video_fallback", return_value="cloud") as fb:
             pending, requeued = DM.process_cloud_tasks(cfg, [task], str(self.meta),
                                                        result, records.append,
@@ -1067,6 +1068,7 @@ class CompletionProcessingTest(unittest.TestCase):
         self.assertEqual(pending, [task])
         self.assertEqual(requeued, [])
         self.assertEqual(task["primary_error"], "primary boom")
+        cleanup.assert_called_once_with(cfg, task, force=True)
         fb.assert_called_once()
 
         task2 = dict(task)

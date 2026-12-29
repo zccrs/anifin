@@ -1729,6 +1729,10 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
         except Exception:
             pass
         try:
+            video_store.sweep_cloud_temp_if_due(cfg, log=log)
+        except Exception:
+            pass
+        try:
             TS.load(cfg)
         except Exception:
             pass

@@ -55,6 +55,16 @@ def _byte_count(value):
         return 0
 
 
+def _cleanup_task_temp(cfg, task, force=True):
+    """Best-effort removal of a cloud task's temporary folder before it is abandoned."""
+    if not isinstance(task, dict) or not isinstance(task.get("cloud_destination"), dict):
+        return
+    try:
+        video_store.cleanup_cloud_temp(cfg, task, force=force)
+    except Exception:
+        pass
+
+
 def _failure_error(task, error):
     """把主用失败原因和备用目录失败原因合并进最终错误，避免回退后信息丢失。"""
     error = str(error or "")
@@ -842,7 +852,7 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
                         raise ValueError("无法生成播放地址")
                 task.pop("_staged_items", None)
                 try:
-                    video_store.cleanup_cloud_temp(cfg, task)
+                    video_store.cleanup_cloud_temp(cfg, task, force=True)
                 except Exception:
                     pass
                 result["done"] += 1
@@ -861,6 +871,7 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
             err = str(exc)
             if not task.get("using_fallback"):
                 task["primary_error"] = err[:240]
+            _cleanup_task_temp(cfg, task, force=True)
             kind = E._submit_video_fallback(cfg, task, log=log,
                                             primary_error=task.get("primary_error") or err)
             if kind == "cloud":
@@ -1001,6 +1012,7 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             if task.get("status") != "error":
                 task.pop("error", None)
             if task.get("status") == "error":
+                _cleanup_task_temp(cfg, task, force=True)
                 kind = E._submit_video_fallback(cfg, task, log=log,
                                                 primary_error=task.get("error") or "")
                 if kind == "cloud":
@@ -1051,6 +1063,7 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             task.pop("_transfers", None)
             task["error"] = str(exc)[:140]
             log("懒猫下载器：" + task["error"])
+            _cleanup_task_temp(cfg, task, force=True)
             kind = E._submit_video_fallback(cfg, task, log=log,
                                             primary_error=task.get("error") or "")
             if kind == "cloud":
