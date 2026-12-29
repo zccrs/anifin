@@ -2048,9 +2048,9 @@ export default function App() {
               <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.45) 58%, rgba(0,0,0,.88) 100%)' }} />
               <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
                 {detailFollowed ? (
-                  <span role="status" className="gbtn gbtn-hero inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11">已追番</span>
+                  <span role="status" className="gbtn inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11">已追番</span>
                 ) : (
-                  <button type="button" className="gbtn gbtn-hero inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11" onClick={() => openChannel(cur, detailSn)}>开始追番</button>
+                  <button type="button" className="gbtn inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11" onClick={() => openChannel(cur, detailSn)}>开始追番</button>
                 )}
                 {canSwitchDetailSeason ? (
                   <span className="relative inline-flex max-w-full items-center justify-center">

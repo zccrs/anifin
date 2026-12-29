@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Locator, type Page } from '@playwright/test'
 
 const work = {
   id: 'demo1', title: '测试作品', path: '动漫/2024年-冬季番/测试作品',
@@ -123,7 +123,7 @@ test('follow dialog uses configured source channels', async ({ page }) => {
   await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
   await page.getByRole('button', { name: /测试作品/ }).last().click()
   const startBtn = page.getByRole('button', { name: '开始追番', exact: true })
-  await expect(startBtn).toHaveClass(/gbtn-hero/)
+  await expect(startBtn).toHaveClass(/\bgbtn\b/)
   await startBtn.click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText(/总集数 < 30 集时自动下载已有历史/)).toBeVisible()
@@ -265,11 +265,37 @@ test('detail follow entry sits above title outside management menu', async ({pag
   await page.getByText('测试作品', {exact:true}).first().click()
   const startBtn = page.getByRole('button',{name:'开始追番',exact:true})
   await expect(startBtn).toBeVisible()
-  await expect(startBtn).toHaveClass(/gbtn-hero/)
+  await expect(startBtn).toHaveClass(/\bgbtn\b/)
+  const manageBtn = page.getByRole('button',{name:/管理/})
+  const pillStyle = (loc: Locator) => loc.evaluate(el => {
+    const s = getComputedStyle(el)
+    return {
+      color: s.color,
+      background: s.backgroundColor,
+      borderColor: s.borderTopColor,
+      borderWidth: s.borderTopWidth,
+      boxShadow: s.boxShadow,
+      backdropFilter: s.backdropFilter || (s as any).webkitBackdropFilter,
+    }
+  })
+  const lightFollow = await pillStyle(startBtn)
+  expect(lightFollow).toEqual(await pillStyle(manageBtn))
+  expect(lightFollow.background).toBe('rgba(255, 255, 255, 0.62)')
+  expect(lightFollow.backdropFilter).toContain('blur(18px)')
+  expect(lightFollow.boxShadow).toContain('inset')
+  await page.getByRole('button',{name:'切换主题'}).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  const darkFollow = await pillStyle(startBtn)
+  expect(darkFollow).toEqual(await pillStyle(manageBtn))
+  expect(darkFollow.background).toBe('rgba(24, 26, 34, 0.38)')
+  expect(darkFollow.backdropFilter).toContain('blur(18px)')
+  expect(darkFollow.boxShadow).toContain('inset')
+  await page.getByRole('button',{name:'切换主题'}).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   const title = page.getByRole('heading',{name:'测试作品',exact:true})
   const [btnBox, titleBox] = await Promise.all([startBtn.boundingBox(), title.boundingBox()])
   expect(btnBox!.y).toBeLessThan(titleBox!.y)
-  await page.getByRole('button',{name:/管理/}).click()
+  await manageBtn.click()
   await expect(page.getByRole('button',{name:'开始追番',exact:true})).toHaveCount(1)
   followed = true
   await page.reload()
