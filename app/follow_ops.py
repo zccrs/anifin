@@ -349,6 +349,20 @@ def process_pending(force=False):
 def _jf_rel_path(path):
     """把 Jellyfin 看到的元数据路径转成 meta 相对路径（兼容旧前缀）。"""
     raw = str(path or "")
+    try:
+        import jf_libraries as _jf
+        qroot = ML.jf_visible_path(_jf.QUARTER_LIBRARY_ROOT).rstrip("/") + "/"
+        qprefixes = [qroot, "/media/anif/quarter-library/"]
+    except Exception:
+        qprefixes = ["/media/anif/quarter-library/"]
+    for prefix in dict.fromkeys(qprefixes):
+        if raw.startswith(prefix):
+            rel = raw[len(prefix):]
+            try:
+                import jf_libraries as _jf
+                return _jf.quarter_rel_to_real(rel)
+            except Exception:
+                return rel
     prefixes = []
     for root in (ML.META_ROOT, "/data/meta-view", "/data/meta", "/data/user_meta"):
         try:
@@ -441,7 +455,8 @@ def is_meta_view_item(item_id, user_id=""):
         _, item = jelly._req(f"{url}/Items/{item_id}?userId={user_id}", key)
         if isinstance(item, dict) and not item.get("Path"):
             item = jelly.item_with_path(url, key, item_id, user_id)
-        return "/meta-view/" in str((item or {}).get("Path") or "").replace("\\", "/")
+        p = str((item or {}).get("Path") or "").replace("\\", "/")
+        return "/meta-view/" in p or "/quarter-library/" in p
     except Exception:
         return False
 
@@ -722,7 +737,9 @@ def follow_from_jellyfin(item_id, user_id):
                                               "source": "jellyfin"})
             queue_favorite_transfer(user_root, rel, title, wid, user_id, item_id)
             return {"ok": True, "copied": bool(copied.get("copied")), "unified": True,
-                    "work": work, "rel": rel, "transfer_async": "/meta-view/" in path.replace("\\", "/")}
+                    "work": work, "rel": rel,
+                    "transfer_async": ("/meta-view/" in path.replace("\\", "/") or
+                                       "/quarter-library/" in path.replace("\\", "/"))}
         result = ensure_meta_reference(user_root, wid, title=title, follow_existing=follows)
         if not result.get("ok"):
             return result

@@ -12,6 +12,7 @@ USER_CATEGORIES = ("动漫", "电视剧", "电影")
 USER_LIBRARY_NAMES = {cat: cat for cat in USER_CATEGORIES}
 USER_LIBRARY_ROOT = os.environ.get("ANIFIN_USER_LIBRARY_ROOT", "/data/user-library")
 USER_LIB_MANIFEST = os.environ.get("ANIFIN_USER_MOUNT_MANIFEST", "/data/.anifin-overlay/user-mounts.json")
+QUARTER_LIBRARY_ROOT = os.environ.get("ANIFIN_QUARTER_LIBRARY_ROOT", "/data/quarter-library")
 QUARTER = re.compile(r"^\d{4}年-(冬季番|春季番|夏季番|秋季番)$")
 QUARTER_SUFFIX = re.compile(r"^(\d{4}年-(?:冬季番|春季番|夏季番|秋季番))(\d+)$")
 SEASON_TO_MONTH = {"冬季番": "一月", "春季番": "四月", "夏季番": "七月", "秋季番": "十月"}
@@ -100,6 +101,11 @@ def sync_user_work(rel):
 def _series_map_file():
     parent = os.path.dirname(USER_LIB_MANIFEST) or "."
     return os.path.join(parent, "user-series.json")
+
+
+def _quarter_series_file():
+    parent = os.path.dirname(USER_LIB_MANIFEST) or "."
+    return os.environ.get("ANIFIN_QUARTER_SERIES_MAP") or os.path.join(parent, "quarter-series.json")
 
 
 def _series_base_title(work):
@@ -201,15 +207,79 @@ def _series_nfo_text(meta_dir, anchor_rel, title, year, tmdb, series_id):
     return "\n".join(lines) + "\n"
 
 
-def _build_series_map(allowed, meta_dir=None):
-    """Build virtual series aggregation rows for visible multi-season works."""
+def _series_group_core(members, meta):
+    """Shared series identity + full-season map for one aggregated group."""
     import library as L
     import videolayout as VL
-    try:
-        import config as C
-        meta = str(meta_dir or C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
-    except Exception:
-        meta = str(meta_dir or ML.META_ROOT)
+    works_by_rel = {rel: work for rel, work, _cat, _sid, _tmdb in members}
+    season_map = {}
+    for rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
+        dirs = _real_season_dirs(meta, rel)
+        if not dirs:
+            return None
+        sf = L.series_fields(work)
+        try:
+            real_sn = int(sf.get("season_number") or 0)
+        except (TypeError, ValueError):
+            real_sn = 0
+        if len(dirs) == 1 and real_sn > 0:
+            maps = [(real_sn, rel + "/" + dirs[0][1])]
+        else:
+            maps = [(dsn, rel + "/" + name) for dsn, name in dirs]
+        for vsn, target_rel in maps:
+            if vsn <= 0 or vsn in season_map:
+                return None
+            season_map[vsn] = target_rel
+    if len(season_map) < 2:
+        return None
+    ordered = sorted(season_map.items())
+    first_target = ordered[0][1]
+    anchor_rel = ""
+    for rel in sorted(works_by_rel):
+        if first_target == rel or first_target.startswith(rel + "/"):
+            anchor_rel = rel
+            break
+    if not anchor_rel:
+        anchor_rel = sorted(works_by_rel)[0]
+    anchor_work = works_by_rel.get(anchor_rel) or {}
+    series_title = str(anchor_work.get("series_title") or "").strip()
+    if not series_title:
+        for _rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
+            if str(work.get("series_title") or "").strip():
+                series_title = str(work.get("series_title")).strip()
+                break
+    if not series_title:
+        series_title = _series_base_title(anchor_work)
+    year = str(anchor_work.get("year") or "").strip()
+    if not re.fullmatch(r"\d{4}", year):
+        years = sorted(str(w.get("year") or "").strip()
+                       for _r, w, _c, _s, _t in members
+                       if re.fullmatch(r"\d{4}", str(w.get("year") or "").strip()))
+        year = years[0] if years else ""
+    tmdb = str(anchor_work.get("tmdb") or anchor_work.get("tmdbid") or "").strip()
+    if not tmdb:
+        for _rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
+            tmdb = str(work.get("tmdb") or work.get("tmdbid") or "").strip()
+            if tmdb:
+                break
+    sid = next((str(_sid).strip() for _rel, _work, _cat, _sid, _tmdb in members
+                if str(_sid).strip()), "")
+    return {
+        "works_by_rel": works_by_rel,
+        "season_map": season_map,
+        "anchor_rel": anchor_rel,
+        "series_title": series_title,
+        "year": year,
+        "tmdb": tmdb,
+        "sid": sid,
+        "folder": VL.series_folder_name({"title": series_title, "year": year, "tmdb": tmdb}),
+        "nfo": _series_nfo_text(meta, anchor_rel, series_title, year, tmdb, sid),
+    }
+
+
+def _collect_series_groups(work_rels, meta, by_path=None):
+    """Union works sharing explicit series_id or tmdb id within the same category."""
+    import library as L
     entries = []
     parent = []
     key_owner = {}
@@ -225,11 +295,15 @@ def _build_series_map(allowed, meta_dir=None):
         if ra != rb:
             parent[rb] = ra
 
-    for rel in sorted({str(p) for p in (allowed or []) if _valid_work_path(p)}):
+    for rel in sorted({str(p) for p in (work_rels or []) if _valid_work_path(p)}):
         cat = rel.split("/", 1)[0]
         if cat not in ("动漫", "电视剧"):
             continue
-        work = _work_for_rel(rel, meta)
+        work = None
+        if by_path is not None and rel in by_path:
+            work = dict(by_path[rel])
+        else:
+            work = _work_for_rel(rel, meta)
         if not work:
             continue
         sf = L.series_fields(work)
@@ -253,72 +327,37 @@ def _build_series_map(allowed, meta_dir=None):
     grouped = {}
     for idx, item in enumerate(entries):
         grouped.setdefault(find(idx), []).append(item)
+    return sorted(grouped.values(), key=lambda mem: (mem[0][2], mem[0][0]))
+
+
+def _series_rows_base(members, meta):
+    if len(members) < 2:
+        return None
+    core = _series_group_core(members, meta)
+    if not core:
+        return None
+    core["cat"] = members[0][2]
+    return core
+
+
+def _build_series_map(allowed, meta_dir=None):
+    """Build virtual series aggregation rows for visible multi-season works."""
+    try:
+        import config as C
+        meta = str(meta_dir or C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
+    except Exception:
+        meta = str(meta_dir or ML.META_ROOT)
+    groups = _collect_series_groups(allowed, meta)
     rows = []
     hidden = set()
     used_dirs = set()
-    for members in sorted(grouped.values(), key=lambda mem: (mem[0][2], mem[0][0])):
-        if len(members) < 2:
+    for members in groups:
+        core = _series_rows_base(members, meta)
+        if not core:
             continue
-        cat = members[0][2]
-        season_map = {}
-        valid = True
-        works_by_rel = {rel: work for rel, work, _cat, _sid, _tmdb in members}
-        for rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
-            dirs = _real_season_dirs(meta, rel)
-            if not dirs:
-                valid = False
-                break
-            sf = L.series_fields(work)
-            try:
-                real_sn = int(sf.get("season_number") or 0)
-            except (TypeError, ValueError):
-                real_sn = 0
-            if len(dirs) == 1 and real_sn > 0:
-                maps = [(real_sn, rel + "/" + dirs[0][1])]
-            else:
-                maps = [(dsn, rel + "/" + name) for dsn, name in dirs]
-            for vsn, target_rel in maps:
-                if vsn <= 0 or vsn in season_map:
-                    valid = False
-                    break
-                season_map[vsn] = target_rel
-            if not valid:
-                break
-        if not valid or len(season_map) < 2:
-            continue
-        ordered = sorted(season_map.items())
-        first_target = ordered[0][1]
-        anchor_rel = ""
-        for rel in sorted(works_by_rel):
-            if first_target == rel or first_target.startswith(rel + "/"):
-                anchor_rel = rel
-                break
-        if not anchor_rel:
-            anchor_rel = sorted(works_by_rel)[0]
-        anchor_work = works_by_rel.get(anchor_rel) or {}
-        series_title = str(anchor_work.get("series_title") or "").strip()
-        if not series_title:
-            for _rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
-                if str(work.get("series_title") or "").strip():
-                    series_title = str(work.get("series_title")).strip()
-                    break
-        if not series_title:
-            series_title = _series_base_title(anchor_work)
-        year = str(anchor_work.get("year") or "").strip()
-        if not re.fullmatch(r"\d{4}", year):
-            years = sorted(str(w.get("year") or "").strip()
-                           for _r, w, _c, _s, _t in members
-                           if re.fullmatch(r"\d{4}", str(w.get("year") or "").strip()))
-            year = years[0] if years else ""
-        tmdb = str(anchor_work.get("tmdb") or anchor_work.get("tmdbid") or "").strip()
-        if not tmdb:
-            for _rel, work, _cat, _sid, _tmdb in sorted(members, key=lambda x: x[0]):
-                tmdb = str(work.get("tmdb") or work.get("tmdbid") or "").strip()
-                if tmdb:
-                    break
-        sid = next((str(_sid).strip() for _rel, _work, _cat, _sid, _tmdb in members
-                    if str(_sid).strip()), "")
-        folder = VL.series_folder_name({"title": series_title, "year": year, "tmdb": tmdb})
+        cat = core["cat"]
+        folder = core["folder"]
+        season_map = core["season_map"]
         dir_rel = cat + "/" + folder
         if (dir_rel in used_dirs or any(p == dir_rel or p.startswith(dir_rel + "/")
                                         for p in allowed or ())):
@@ -328,21 +367,189 @@ def _build_series_map(allowed, meta_dir=None):
                 n += 1
             dir_rel = f"{cat}/{folder} ({n})"
         used_dirs.add(dir_rel)
-        hide_paths = sorted(works_by_rel)
+        hide_paths = sorted(core["works_by_rel"])
         hidden.update(hide_paths)
         rows.append({
             "dir": dir_rel,
             "category": cat,
-            "series_id": sid,
-            "tmdb": tmdb,
-            "title": series_title,
-            "year": year,
-            "root_path": anchor_rel,
+            "series_id": core["sid"],
+            "tmdb": core["tmdb"],
+            "title": core["series_title"],
+            "year": core["year"],
+            "root_path": core["anchor_rel"],
             "seasons": {f"Season {sn:02d}": season_map[sn] for sn in sorted(season_map)},
             "hide_paths": hide_paths,
-            "nfo": _series_nfo_text(meta, anchor_rel, series_title, year, tmdb, sid),
+            "nfo": core["nfo"],
         })
     return {"version": 1, "series": rows, "hide": sorted(hidden)}
+
+
+def _quarter_work_rels(meta):
+    out = []
+    for cat in ("动漫", "电视剧"):
+        base = os.path.join(meta, cat)
+        try:
+            quarters = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for q in quarters:
+            if not QUARTER.fullmatch(q):
+                continue
+            qdir = os.path.join(base, q)
+            if not os.path.isdir(qdir):
+                continue
+            try:
+                names = sorted(os.listdir(qdir))
+            except OSError:
+                continue
+            for name in names:
+                if name.startswith("."):
+                    continue
+                p = os.path.join(qdir, name)
+                if os.path.isdir(p):
+                    out.append(cat + "/" + q + "/" + name)
+    return out
+
+
+def _build_quarter_series_map(meta_dir=None, allowed=None):
+    """Build per-quarter virtual series entries referencing all real season dirs."""
+    import library as L
+    try:
+        import config as C
+        meta = str(meta_dir or C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
+    except Exception:
+        meta = str(meta_dir or ML.META_ROOT)
+    work_rels = (sorted({str(p) for p in allowed if _valid_work_path(p)})
+                 if allowed is not None else _quarter_work_rels(meta))
+    all_work_rels = set(work_rels)
+    by_path = None
+    try:
+        by_path, _ = L._catalog_index()
+    except Exception:
+        by_path = {}
+    groups = _collect_series_groups(work_rels, meta, by_path=by_path)
+    rows = []
+    hidden = set()
+    used_dirs = set()
+    for members in groups:
+        core = _series_rows_base(members, meta)
+        if not core:
+            continue
+        cat = core["cat"]
+        folder = core["folder"]
+        works = core["works_by_rel"]
+        quarters = {}
+        for rel in sorted(works):
+            parts = rel.split("/")
+            if len(parts) >= 3 and parts[0] in ("动漫", "电视剧") and QUARTER.fullmatch(parts[1]):
+                quarters.setdefault(parts[0] + "/" + parts[1], []).append(rel)
+        if not quarters:
+            continue
+        plans = []
+        virtual_dirs = []
+        for q in sorted(quarters):
+            q_members = quarters[q]
+            own = set(q_members)
+            desired = q + "/" + folder
+            if (desired in used_dirs or
+                    (desired in all_work_rels and desired not in own) or
+                    any(p.startswith(desired + "/") for p in all_work_rels)):
+                n = 2
+                base = q + "/" + folder
+                while (f"{base} ({n})" in used_dirs or
+                       (f"{base} ({n})" in all_work_rels and f"{base} ({n})" not in own)):
+                    n += 1
+                desired = f"{base} ({n})"
+            used_dirs.add(desired)
+            virtual_dirs.append(desired)
+            plans.append((q, desired, q_members))
+        group_hidden = set(works) - set(virtual_dirs)
+        hidden.update(group_hidden)
+        for q, desired, q_members in plans:
+            if desired in q_members:
+                anchor_rel = desired
+            else:
+                qset = set(q_members)
+                anchor_rel = ""
+                for _vsn, target in sorted(core["season_map"].items()):
+                    for rel in sorted(qset):
+                        if target == rel or target.startswith(rel + "/"):
+                            anchor_rel = rel
+                            break
+                    if anchor_rel:
+                        break
+                if not anchor_rel:
+                    anchor_rel = sorted(q_members)[0]
+            rows.append({
+                "dir": desired,
+                "category": cat,
+                "series_id": core["sid"],
+                "tmdb": core["tmdb"],
+                "title": core["series_title"],
+                "year": core["year"],
+                "root_path": anchor_rel,
+                "seasons": {f"Season {sn:02d}": core["season_map"][sn]
+                            for sn in sorted(core["season_map"])},
+                "hide_paths": sorted(group_hidden),
+                "nfo": core["nfo"],
+            })
+    return {"version": 1, "view": "quarter", "series": rows, "hide": sorted(hidden)}
+
+
+_QUARTER_VIEW_CACHE = {"key": None, "data": None}
+
+
+def _quarter_rows_payload():
+    path = _quarter_series_file()
+    try:
+        st = os.stat(path)
+        key = (path, st.st_ino, st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    cached = _QUARTER_VIEW_CACHE.get("data")
+    if cached is not None and _QUARTER_VIEW_CACHE.get("key") == key:
+        return cached
+    try:
+        with open(path, encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except Exception:
+        payload = {}
+    _QUARTER_VIEW_CACHE.update(key=key, data=payload)
+    return payload
+
+
+def quarter_rel_to_real(rel):
+    """Map a quarter-library virtual rel to the real metadata rel it exposes."""
+    rel = os.path.normpath(str(rel or ""))
+    if not rel or rel == ".":
+        return rel
+    payload = _quarter_rows_payload()
+    best = None
+    for row in (payload or {}).get("series") or []:
+        if not isinstance(row, dict):
+            continue
+        d = os.path.normpath(str(row.get("dir") or ""))
+        if d and (rel == d or rel.startswith(d + "/")):
+            if best is None or len(d) > len(best[0]):
+                best = (d, row)
+    if not best:
+        return rel
+    d, row = best
+    root = os.path.normpath(str(row.get("root_path") or ""))
+    if rel == d:
+        return root or rel
+    rest = rel[len(d) + 1:]
+    first, _sep, tail = rest.partition("/")
+    m = re.fullmatch(r"(?i)Season\s+0*(\d+)", first)
+    if m:
+        vname = f"Season {int(m.group(1)):02d}"
+        target = str((row.get("seasons") or {}).get(vname) or "")
+        if target:
+            return target + ("/" + tail if tail else "")
+        return rel
+    if first.lower().startswith("season"):
+        return rel
+    return (root or "") + "/" + rest if root else rel
 
 
 def _write_atomic_if_changed(path, text):
@@ -375,6 +582,13 @@ def _prepare_user_library(allowed_paths=None, meta_dir=None):
     _write_atomic_if_changed(_series_map_file(),
                              json.dumps(series_map, ensure_ascii=False,
                                         sort_keys=True, separators=(",", ":")))
+    try:
+        quarter_map = _build_quarter_series_map(meta_dir=meta_dir)
+    except Exception:
+        quarter_map = {"version": 1, "view": "quarter", "series": [], "hide": []}
+    _write_atomic_if_changed(_quarter_series_file(),
+                             json.dumps(quarter_map, ensure_ascii=False,
+                                        sort_keys=True, separators=(",", ":")))
     return series_map
 
 
@@ -386,7 +600,7 @@ def projected_user_rel(rel):
     path = _series_map_file()
     try:
         st = os.stat(path)
-        key = (path, st.st_mtime_ns, st.st_size)
+        key = (path, st.st_ino, st.st_mtime_ns, st.st_size)
     except OSError:
         key = None
     cached = _SERIES_VIEW_CACHE.get("data")
@@ -444,7 +658,9 @@ def plan(user_root):
     quarters = [n for n in ML.meta_quarters("动漫") if QUARTER.fullmatch(n)]
     for name in sorted(quarters, key=lambda n: (int(n[:4]), seasons[n[6:]]), reverse=True):
         if QUARTER.fullmatch(name):
-            result.append((quarter_display_name(name), [ML.jf_visible_path(os.path.join(ML.META_ROOT, "动漫", name))], "tvshows"))
+            result.append((quarter_display_name(name),
+                           [ML.jf_visible_path(os.path.join(QUARTER_LIBRARY_ROOT, "动漫", name))],
+                           "tvshows"))
     return result
 
 
@@ -570,28 +786,50 @@ def sync(url, key, user_root, log=print):
             raise ValueError("用户媒体库创建失败：" + name)
         by_name[name] = {"Name": name, "Locations": paths}
         changed = True
-    # 季度库：按路径找现有库，旧名称/重名库就重命名，已有正确名称的绝不重复创建
+    # 季度库：指向季度 FUSE 聚合视图，并平滑迁移旧 meta-view 路径
+    quarter_base = ML.jf_visible_path(QUARTER_LIBRARY_ROOT)
+    meta_anime = os.path.normpath(os.path.join(meta_base, "动漫"))
+    quarter_anime = os.path.normpath(os.path.join(quarter_base, "动漫"))
     for name, paths, kind in desired:
         if name in USER_CATEGORIES or name in USER_LIBRARY_NAMES.values():
             continue
         want = sorted(os.path.normpath(p) for p in paths)
-        matching = [x for x in by_name.values()
-                    if sorted(os.path.normpath(p) for p in (x.get("Locations") or [])) == want]
-        if any(x.get("Name") == name for x in matching):
+        path_options = {tuple(want)}
+        for p in want:
+            bn = os.path.basename(p)
+            if QUARTER.fullmatch(bn):
+                path_options.add(tuple(sorted([os.path.join(meta_anime, bn)])))
+        lib = by_name.get(name)
+        if lib is None:
+            matching = [x for x in by_name.values()
+                        if tuple(sorted(os.path.normpath(p) for p in (x.get("Locations") or [])))
+                        in path_options]
+            candidate = next((x for x in matching
+                              if QUARTER_ANY.match(str(x.get("Name") or ""))), None)
+            if candidate:
+                old_name = candidate.get("Name")
+                if old_name != name:
+                    r = jelly.rename_library(url, key, old_name, name)
+                    if not r.get("ok"):
+                        raise ValueError("季度媒体库改名失败：" + str(old_name))
+                    by_name[name] = candidate
+                    by_name.pop(old_name, None)
+                    candidate["Name"] = name
+                    changed = True
+                lib = candidate
+            elif matching:
+                raise ValueError("同名媒体库路径冲突：" + name)
+        if lib is not None:
+            old = [os.path.normpath(p) for p in (lib.get("Locations") or [])]
+            if set(old) != set(want):
+                r = jelly.book_library(url, key, name, paths, kind,
+                                       owned_root=[quarter_anime, meta_anime])
+                if not r.get("ok"):
+                    raise ValueError("季度媒体库路径更新失败：" + name)
+                lib["Locations"] = paths
+                by_name[name] = lib
+                changed = True
             continue
-        candidate = next((x for x in matching if QUARTER_ANY.match(str(x.get("Name") or ""))), None)
-        if candidate:
-            old_name = candidate.get("Name")
-            r = jelly.rename_library(url, key, old_name, name)
-            if not r.get("ok"):
-                raise ValueError("季度媒体库改名失败：" + str(old_name))
-            by_name[name] = candidate
-            by_name.pop(old_name, None)
-            candidate["Name"] = name
-            changed = True
-            continue
-        if matching:
-            raise ValueError("同名媒体库路径冲突：" + name)
         pairs = [("name", name), ("collectionType", kind), ("refreshLibrary", "false")]
         pairs.extend(("paths", p) for p in paths)
         import urllib.parse
@@ -607,8 +845,9 @@ def sync(url, key, user_root, log=print):
     legacy_base = ML.jf_visible_path("/data/user_meta")
     def _is_meta_quarter_lib(lib):
         locs = [os.path.normpath(p) for p in (lib.get("Locations") or [])]
-        return bool(locs) and all(os.path.dirname(p) == meta_anime and QUARTER.fullmatch(os.path.basename(p))
-                                  for p in locs)
+        return bool(locs) and all(
+            (os.path.dirname(p) in (meta_anime, quarter_anime))
+            and QUARTER.fullmatch(os.path.basename(p)) for p in locs)
     for name, lib in list(by_name.items()):
         if name in desired_names:
             continue

@@ -43,7 +43,8 @@ def _source_file(cfg, item_path):
         return ""
     path = os.path.realpath("/data/" + item_path[len("/media/anif/"):])
     roots = [os.path.realpath(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
-             os.path.realpath("/data/meta-view")]
+             os.path.realpath("/data/meta-view"),
+             os.path.realpath("/data/quarter-library")]
     if not any(path.startswith(root + os.sep) for root in roots) or not path.lower().endswith(".strm"):
         return ""
     with open(path, encoding="utf-8") as f:

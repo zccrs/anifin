@@ -258,9 +258,16 @@ def on_playback(item_id, user_id=""):
         return {"ok": False}
     path = str(item.get("Path") or "")
     rel = ""
-    for prefix in ("/media/anif/meta-view/", "/media/anif/meta/", "/media/anif/user_meta/", "/media/anif/builtin_meta/"):
+    for prefix in ("/media/anif/meta-view/", "/media/anif/meta/", "/media/anif/user_meta/",
+                   "/media/anif/builtin_meta/", "/media/anif/quarter-library/"):
         if path.startswith(prefix):
             rel = path[len(prefix):]
+            if "quarter-library" in prefix:
+                try:
+                    import jf_libraries
+                    rel = jf_libraries.quarter_rel_to_real(rel)
+                except Exception:
+                    pass
             break
     if not rel:
         return {"ok": True, "ignored": True}

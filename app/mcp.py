@@ -83,10 +83,12 @@ def _translation_stats(works):
 # ---------------- 观看历史 / 小龙猫推荐 ----------------
 _WATCH_TTL_SECONDS = 300
 # 注意顺序：/media/anif/user-library/ 这类具体层必须先于通用的 /media/anif/
-_WATCH_PATH_PREFIXES = ("/media/anif/meta-view/", "/media/anif/meta/", "/media/anif/user_meta/",
+_WATCH_PATH_PREFIXES = ("/media/anif/meta-view/", "/media/anif/quarter-library/",
+                        "/media/anif/meta/", "/media/anif/user_meta/",
                         "/media/anif/user-meta/", "/media/anif/user-library/",
                         "/media/anif/builtin_meta/", "/media/anif/", "/data/meta-view/",
-                        "/data/meta/", "/data/user-library/", "/data/user_meta/", "/data/")
+                        "/data/quarter-library/", "/data/meta/", "/data/user-library/",
+                        "/data/user_meta/", "/data/")
 _WATCH_TICKS_PER_MINUTE = 600000000.0
 _WATCH_RUNTIME_BUDGET = 24
 _WATCH_RUNTIME_WORKERS = 6
@@ -141,9 +143,23 @@ def _watch_rel_path(path):
     p = str(path or "").replace("\\", "/")
     for pref in _WATCH_PATH_PREFIXES:
         if p.startswith(pref):
-            return p[len(pref):].strip("/")
+            rel = p[len(pref):].strip("/")
+            if "quarter-library" in pref:
+                try:
+                    import jf_libraries
+                    rel = jf_libraries.quarter_rel_to_real(rel)
+                except Exception:
+                    pass
+            return rel
     if "/media/anif/" in p:
-        return p.split("/media/anif/", 1)[1].strip("/")
+        rel = p.split("/media/anif/", 1)[1].strip("/")
+        if rel.startswith("quarter-library/"):
+            try:
+                import jf_libraries
+                rel = jf_libraries.quarter_rel_to_real(rel[len("quarter-library/"):])
+            except Exception:
+                pass
+        return rel
     return ""
 
 

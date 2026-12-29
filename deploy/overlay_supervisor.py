@@ -241,6 +241,9 @@ USER_LIB = Path("/data/user-library")
 USER_LIB_MANIFEST = Path("/data/.anifin-overlay/user-mounts.json")
 USER_LIB_SERIES = Path("/data/.anifin-overlay/user-series.json")
 _USER_LIB_MOUNTED = False
+QUARTER_LIB = Path("/data/quarter-library")
+QUARTER_SERIES = Path("/data/.anifin-overlay/quarter-series.json")
+_QUARTER_LIB_MOUNTED = False
 
 
 def unmount_all_user_mounts():
@@ -253,6 +256,36 @@ def unmount_all_user_mounts():
             pass
         _stop_fuse_layer(str(USER_LIB))
         _USER_LIB_MOUNTED = False
+
+
+def unmount_all_quarter_mounts():
+    global _QUARTER_LIB_MOUNTED
+    if _QUARTER_LIB_MOUNTED:
+        try:
+            unmount(str(QUARTER_LIB), lazy=True)
+        except OSError:
+            pass
+        _stop_fuse_layer(str(QUARTER_LIB))
+        _QUARTER_LIB_MOUNTED = False
+
+
+def sync_quarter_mounts(lower=None, official=None, upper=None):
+    """Expose quarterly anime libraries through a series-aggregated FUSE view."""
+    global _QUARTER_LIB_MOUNTED
+    QUARTER_LIB.mkdir(parents=True, exist_ok=True)
+    if _QUARTER_LIB_MOUNTED or not _fuse_usable():
+        return
+    lower = str(lower or os.environ.get("ANIFIN_BUILTIN_ROOT", "/app/builtin_meta"))
+    upper = str(upper or "/data/.anifin-overlay/upper")
+    official_root = official or os.environ.get(
+        "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")
+    sources = _layer_sources(lower, None, official_root, "official")
+    _mount_fuse_layer(sources[-1][1], str(QUARTER_LIB),
+                      os.environ.get("ANIFIN_META_IMAGE_CACHE", ""),
+                      _state_for_official(official_root),
+                      [src for _name, src in sources], upper,
+                      "", str(QUARTER_SERIES))
+    _QUARTER_LIB_MOUNTED = True
 
 
 def sync_user_mounts(lower=None, official=None, upper=None):
@@ -447,6 +480,7 @@ def main():
                                        official=official, priority=priority)
         mounted = True
         sync_user_mounts(lower, official, storage / "upper")
+        sync_quarter_mounts(lower, official, storage / "upper")
         last_reload_mtime = _file_mtime(reload_file)
         _write_mount_marker(mount_marker, official, lower)
 
@@ -454,6 +488,7 @@ def main():
         """Recompose the read-only Git/base layers."""
         nonlocal mounted, mounted_lowers
         unmount_all_user_mounts()
+        unmount_all_quarter_mounts()
         old_lowers = list(mounted_lowers)
         try:
             unmount(view, lazy=True)
@@ -594,6 +629,7 @@ def main():
                 child.wait()
         paths = ([view] + list(mounted_lowers)) if mounted else []
         unmount_all_user_mounts()
+        unmount_all_quarter_mounts()
         for path in paths:
             try:
                 unmount(path, lazy=True)

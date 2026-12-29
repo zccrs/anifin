@@ -17,6 +17,7 @@ import library
 import meta_fuse
 import meta_layout as ML
 import overlay_supervisor as supervisor
+import follow_ops
 
 
 REL1 = "动漫/2026年-春季番/冰之城墙 第一季 (2026) {tmdb-283428}"
@@ -140,12 +141,158 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertEqual(jf.projected_user_rel(REL1), "动漫/冰之城墙 (2026) {tmdb-283428}")
         self.assertEqual(jf.projected_user_rel(REL2), "动漫/冰之城墙 (2026) {tmdb-283428}")
         self.assertEqual(jf.projected_user_rel(REL_SINGLE), REL_SINGLE)
+        qm = json.loads(Path(jf._quarter_series_file()).read_text())
+        self.assertEqual(qm["view"], "quarter")
+        self.assertIn("动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}",
+                      {r["dir"] for r in qm["series"]})
+
+    def test_quarter_builder_and_path_projection(self):
+        data = jf._build_quarter_series_map(meta_dir=str(self.meta))
+        self.assertEqual(data["view"], "quarter")
+        rows = {r["dir"]: r for r in data["series"]}
+        spring = "动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}"
+        autumn = "动漫/2026年-秋季番/冰之城墙 (2026) {tmdb-283428}"
+        self.assertEqual(set(rows), {spring, autumn})
+        expected_seasons = {
+            "Season 01": REL1 + "/Season 01",
+            "Season 02": REL2 + "/Season 02",
+        }
+        self.assertEqual(rows[spring]["seasons"], expected_seasons)
+        self.assertEqual(rows[autumn]["seasons"], expected_seasons)
+        self.assertEqual(rows[spring]["root_path"], REL1)
+        self.assertEqual(rows[autumn]["root_path"], REL2)
+        for row in rows.values():
+            self.assertEqual(row["hide_paths"], sorted([REL1, REL2]))
+            self.assertIn("<title>冰之城墙</title>", row["nfo"])
+            self.assertIn("<series_id>133c5e3f9ae4</series_id>", row["nfo"])
+            self.assertNotIn("season_number", row["nfo"])
+        self.assertEqual(data["hide"], sorted([REL1, REL2]))
+        self.assertNotIn(REL_SINGLE, data["hide"])
+        # Persist the quarter map and verify virtual -> real relation mapping.
+        Path(jf._quarter_series_file()).write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(jf.quarter_rel_to_real(spring), REL1)
+        self.assertEqual(jf.quarter_rel_to_real(autumn), REL2)
+        self.assertEqual(jf.quarter_rel_to_real(spring + "/Season 02/ep.strm"),
+                         REL2 + "/Season 02/ep.strm")
+        self.assertEqual(jf.quarter_rel_to_real(REL_SINGLE), REL_SINGLE)
+        self.assertEqual(
+            follow_ops._jf_rel_path("/media/anif/quarter-library/" + spring +
+                                    "/Season 02/ep.strm"),
+            REL2 + "/Season 02/ep.strm")
+        self.assertEqual(
+            follow_ops._jf_rel_path("/media/anif/quarter-library/" + autumn),
+            REL2)
+
+    def test_quarter_builder_keeps_work_path_when_entry_name_matches(self):
+        rel_a = "动漫/2024年-冬季番/作品 (2024) {tmdb-777777}"
+        rel_b = "动漫/2024年-春季番/作品 第二季 (2024) {tmdb-777777}"
+        _write_work(self.meta, rel_a, "作品 第一季", 1, "series777", "777777", "作品 - S01E01.strm")
+        _write_work(self.meta, rel_b, "作品 第二季", 2, "series777", "777777", "作品 - S02E01.strm")
+        data = jf._build_quarter_series_map(meta_dir=str(self.meta), allowed=[rel_a, rel_b])
+        rows = {r["dir"]: r for r in data["series"]}
+        winter = "动漫/2024年-冬季番/作品 (2024) {tmdb-777777}"
+        spring = "动漫/2024年-春季番/作品 (2024) {tmdb-777777}"
+        self.assertEqual(rows[winter]["dir"], rel_a)
+        self.assertIn(spring, rows)
+        self.assertNotIn(rel_a, data["hide"])
+        self.assertIn(rel_b, data["hide"])
+        self.assertEqual(rows[winter]["root_path"], rel_a)
+        self.assertEqual(rows[spring]["seasons"]["Season 02"], rel_b + "/Season 02")
+        # Virtual dir sharing the real work path still behaves as a series root.
+        Path(jf._quarter_series_file()).write_text(json.dumps(data), encoding="utf-8")
+        upper = self.base / "upper_same"
+        upper.mkdir()
+        fs = meta_fuse.ImageFilesystem(
+            self.meta, lower_roots=[self.meta], upper=upper,
+            series_map=Path(jf._quarter_series_file()),
+            cache_dir=self.base / "cache_same", fetch=lambda *_: None)
+        self.addCleanup(fs.close_all)
+        winter_names = fs.readdir("/动漫/2024年-冬季番")
+        self.assertEqual(winter_names.count("作品 (2024) {tmdb-777777}"), 1)
+        self.assertTrue(stat.S_ISDIR(fs.getattr("/" + rel_a)["st_mode"]))
+        root_names = fs.readdir("/" + rel_a)
+        self.assertIn("Season 01", root_names)
+        self.assertIn("Season 02", root_names)
+        with self.assertRaises(meta_fuse.FuseOSError):
+            fs.getattr("/" + rel_b)
+
+    def test_quarter_fuse_view_aggregates_each_quarter_with_cross_quarter_seasons(self):
+        upper = self.base / "upper_quarter"
+        upper.mkdir()
+        data = jf._build_quarter_series_map(meta_dir=str(self.meta))
+        qmap = Path(jf._quarter_series_file())
+        qmap.write_text(json.dumps(data), encoding="utf-8")
+        rec = RecordingNotifier()
+        fs = meta_fuse.ImageFilesystem(
+            self.meta, lower_roots=[self.meta], upper=upper,
+            series_map=qmap, cache_dir=self.base / "cache_q",
+            fetch=lambda *_: None, notifier=rec, mapping_poll_interval=0.05)
+        self.addCleanup(fs.close_all)
+        self.assertIn("2026年-春季番", fs.readdir("/动漫"))
+        self.assertIn("2026年-秋季番", fs.readdir("/动漫"))
+        spring_q = fs.readdir("/动漫/2026年-春季番")
+        autumn_q = fs.readdir("/动漫/2026年-秋季番")
+        sdir_name = "冰之城墙 (2026) {tmdb-283428}"
+        self.assertIn(sdir_name, spring_q)
+        self.assertNotIn("冰之城墙 第一季 (2026) {tmdb-283428}", spring_q)
+        self.assertIn(sdir_name, autumn_q)
+        self.assertNotIn("冰之城墙 第二季 (2026) {tmdb-283428}", autumn_q)
+        for qdir in ("/动漫/2026年-春季番/" + sdir_name,
+                     "/动漫/2026年-秋季番/" + sdir_name):
+            self.assertTrue(stat.S_ISDIR(fs.getattr(qdir)["st_mode"]))
+            names = fs.readdir(qdir)
+            self.assertIn("Season 01", names)
+            self.assertIn("Season 02", names)
+            self.assertIn("tvshow.nfo", names)
+            self.assertNotIn("冰之城墙 第一季 (2026) {tmdb-283428}", names)
+            self.assertNotIn("冰之城墙 第二季 (2026) {tmdb-283428}", names)
+            nfo = qdir + "/tvshow.nfo"
+            st = fs.getattr(nfo)
+            fh = fs.open(nfo, os.O_RDONLY)
+            raw = fs.read(nfo, st["st_size"], 0, fh)
+            fs.release(nfo, fh)
+            self.assertIn(b"<title>\xe5\x86\xb0\xe4\xb9\x8b\xe5\x9f\x8e\xe5\xa2\x99</title>", raw)
+        # Season dirs point to each work's real season, regardless of entry quarter.
+        season2 = "/动漫/2026年-春季番/" + sdir_name + "/Season 02/冰之城墙 第二季 - S02E01.strm"
+        fh = fs.open(season2, os.O_RDONLY)
+        self.assertEqual(fs.read(season2, 100, 0, fh), b"http://real.example/stream")
+        fs.release(season2, fh)
+        season1 = "/动漫/2026年-秋季番/" + sdir_name + "/Season 01/冰之城墙 第一季 - S01E01.strm"
+        fh = fs.open(season1, os.O_RDONLY)
+        self.assertEqual(fs.read(season1, 100, 0, fh), b"http://real.example/stream")
+        fs.release(season1, fh)
+        for hidden in ("/" + REL1, "/" + REL2):
+            with self.assertRaises(meta_fuse.FuseOSError) as cm:
+                fs.getattr(hidden)
+            self.assertEqual(cm.exception.errno, mod_noent())
+        # Writes inside a virtual quarter season map to the real member work path.
+        new_v = "/动漫/2026年-秋季番/" + sdir_name + "/Season 01/new.mkv"
+        fh = fs.create(new_v, 0o644)
+        fs.write(new_v, b"quarter-data", 0, fh)
+        fs.release(new_v, fh)
+        self.assertEqual((upper / REL1 / "Season 01" / "new.mkv").read_bytes(), b"quarter-data")
+        self.assertFalse((upper / "动漫/2026年-秋季番" / sdir_name).exists())
+        self.assertIn(("entry", "动漫/2026年-秋季番/" + sdir_name + "/Season 01", "new.mkv"),
+                      rec.events)
+        # Updating the quarter map notifies the quarter FUSE view.
+        rec.events.clear()
+        data["series"][0]["nfo"] = data["series"][0]["nfo"].replace("冰之城墙", "冰之城墙改")
+        qmap.write_text(json.dumps(data), encoding="utf-8")
+        deadline = time.time() + 2.0
+        while time.time() < deadline and not rec.events:
+            time.sleep(0.05)
+        self.assertTrue(any(e[0] == "entry" and e[1] == "动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}"
+                            for e in rec.events))
 
     def test_plan_points_user_category_library_to_category_root(self):
         (self.user_lib / "动漫" / "冰之城墙 (2026) {tmdb-283428}" / "Season 02").mkdir(parents=True)
         with patch.object(ML, "meta_quarters", return_value=[]):
             result = jf.plan(str(self.meta))
         self.assertEqual(result, [("动漫", [ML.jf_visible_path(str(self.user_lib / "动漫"))], "tvshows")])
+        with patch.object(ML, "meta_quarters", return_value=["2026年-春季番", "2026年-秋季番"]):
+            result = jf.plan(str(self.meta))
+        self.assertIn(("2026年-四月", ["/media/anif/quarter-library/动漫/2026年-春季番"], "tvshows"), result)
+        self.assertIn(("2026年-十月", ["/media/anif/quarter-library/动漫/2026年-秋季番"], "tvshows"), result)
 
     def test_fuse_view_aggregates_visible_series_and_keeps_single_season(self):
         upper = self.base / "upper"
@@ -367,6 +514,70 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertTrue(any(e == ("inode", "动漫") for e in rec.events))
         self.assertTrue(any(e == ("inode", "动漫/冰之城墙 (2026) {tmdb-283428}/tvshow.nfo")
                             for e in rec.events))
+
+    def test_sync_migrates_existing_quarter_library_to_quarter_view(self):
+        (self.user_lib / "动漫").mkdir(parents=True, exist_ok=True)
+        libs = [
+            {"Name": "动漫", "Locations": ["/media/anif/user-library/动漫"], "ItemId": "u1"},
+            {"Name": "2026年-十月",
+             "Locations": ["/media/anif/meta-view/动漫/2026年-秋季番"], "ItemId": "q1"},
+        ]
+        book_calls = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        def fake_book(url, token, name, paths, kind, owned_root=None):
+            book_calls.append((name, paths, owned_root))
+            for lib in libs:
+                if lib.get("Name") == name:
+                    lib["Locations"] = paths
+            return {"ok": True}
+
+        with patch.object(ML, "meta_quarters",
+                          return_value=["2026年-秋季番"]), \
+             patch.object(jf, "_prepare_user_library", return_value={}), \
+             patch.object(jf.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf.jelly, "book_library", side_effect=fake_book), \
+             patch.object(jf, "order_views", return_value={"ok": True}):
+            result = jf.sync("http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result["ok"])
+        self.assertIn("2026年-十月", result["names"])
+        call = next(c for c in book_calls if c[0] == "2026年-十月")
+        self.assertEqual(call[1], ["/media/anif/quarter-library/动漫/2026年-秋季番"])
+        owned = [os.path.normpath(x) for x in call[2]]
+        self.assertIn(os.path.normpath(ML.jf_visible_path(ML.META_ROOT) + "/动漫"), owned)
+        self.assertIn("/media/anif/quarter-library/动漫", owned)
+        qlib = next(x for x in libs if x["Name"] == "2026年-十月")
+        self.assertEqual(qlib["Locations"], ["/media/anif/quarter-library/动漫/2026年-秋季番"])
+
+    def test_overlay_supervisor_mounts_quarter_view_with_series_map(self):
+        recorded = {}
+
+        class FakeProc:
+            def poll(self):
+                return None
+
+        def fake_popen(cmd, env=None):
+            recorded["cmd"] = cmd
+            return FakeProc()
+
+        qlib = self.base / "quarter-mount"
+        qmap = self.base / "quarter-series.json"
+        with patch.object(supervisor, "QUARTER_LIB", qlib), \
+             patch.object(supervisor, "QUARTER_SERIES", qmap), \
+             patch.object(supervisor, "_QUARTER_LIB_MOUNTED", False), \
+             patch.object(supervisor, "_fuse_usable", return_value=True), \
+             patch.object(supervisor.subprocess, "Popen", side_effect=fake_popen), \
+             patch.object(supervisor.os.path, "ismount", return_value=True):
+            supervisor.sync_quarter_mounts(
+                lower=str(self.meta), official=None, upper=str(self.base / "upper"))
+        cmd = recorded["cmd"]
+        self.assertIn("--series-map", cmd)
+        self.assertIn(str(qmap), cmd)
+        self.assertNotIn("--visible-manifest", cmd)
 
     def test_overlay_supervisor_passes_series_map_to_user_fuse(self):
         recorded = {}

@@ -1039,16 +1039,13 @@ class ImageFilesystem:
                                   for p in self._visible_paths
                                   if p.startswith(prefix) and p[len(prefix):]})
             if self._hidden_paths and self._visible_paths is None:
-                prefix = base_rel + "/" if base_rel else ""
                 for hidden_path in self._hidden_paths:
-                    if base_rel == hidden_path or base_rel.startswith(hidden_path + "/"):
-                        return []
-                    if hidden_path.startswith(prefix):
-                        rem = hidden_path[len(prefix):]
-                        if rem:
-                            name = rem.split("/", 1)[0]
-                            if name in out:
-                                out.remove(name)
+                    if "/" in hidden_path:
+                        parent, name = hidden_path.rsplit("/", 1)
+                    else:
+                        parent, name = "", hidden_path
+                    if base_rel == parent and name in out:
+                        out.remove(name)
         for series_dir in self._series_by_dir:
             if "/" in series_dir:
                 parent, name = series_dir.rsplit("/", 1)

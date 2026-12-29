@@ -2571,7 +2571,7 @@ export default function App() {
                     return (
                       <div key={i} className="flex items-start gap-2 py-1 text-xs opacity-75">
                         <span className="min-w-0 flex-1">
-                          <span className="block truncate">{metaLabels[j.kind] || j.kind} {j.target_display || j.target_title || j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
+                          <span className="block whitespace-normal break-words">{metaLabels[j.kind] || j.kind} {j.target_display || j.target_title || j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
                           {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
                           {j.kind === 'backfill_history' && j.running && (j.total || 0) > 0 ? (
                             <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
