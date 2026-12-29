@@ -80,10 +80,12 @@ def _normalize_range(value):
 
 
 def source_key(cand):
+    bili = cand.get("bili_ep") if isinstance(cand.get("bili_ep"), dict) else {}
     return (str(cand.get("source") or ""),
             str(cand.get("release_title") or cand.get("title") or ""),
             str(cand.get("magnet") or cand.get("torrent_url") or cand.get("infohash") or ""),
-            bool(cand.get("batch")))
+            bool(cand.get("batch")),
+            str(cand.get("page_url") or bili.get("bvid") or bili.get("ep_id") or ""))
 
 
 def normalize_candidate(cand, ep=None):
@@ -179,13 +181,14 @@ def write_sidecar(work, slot, sources, meta_root=None):
 
 
 def define_work(work, meta_root=None, repair_keys=None, only_empty=False, mikan_base_url="",
-                search_timeout=None, search_retries=3, skip_sources=()):
+                search_timeout=None, search_retries=3, skip_sources=(),
+                bilibili_cookies=""):
     slots = missing_slots(work, meta_root, repair_keys, only_empty=only_empty)
     if not slots:
         return {"title": work.get("title"), "slots": 0, "written": 0, "missing": 0}
     _, rec = C.collect_work(work, mikan_base_url=mikan_base_url, timeout=search_timeout,
                             retries=search_retries, skip_sources=skip_sources,
-                            meta_root=meta_root)
+                            meta_root=meta_root, bilibili_cookies=bilibili_cookies)
     ep_count = sum(len((season or {}).get("episodes") or [])
                    for season in (rec.get("seasons") or {}).values())
     stats = rec.get("stats") or {}
@@ -243,6 +246,10 @@ def main():
     ap.add_argument("--search-retries", type=int, default=3)
     ap.add_argument("--skip-source", action="append", default=[],
                     help="skip a confirmed unavailable source id; may be repeated")
+    ap.add_argument("--bilibili-cookies",
+                    default=(os.environ.get("ANIFIN_BILI_COOKIES")
+                             or os.environ.get("BILIBILI_COOKIES") or ""),
+                    help="optional Bilibili login cookies; anonymous buvid is used by default")
     ap.add_argument("--report", help="atomically update a JSON progress report after each work")
     a = ap.parse_args()
     meta = Path(a.meta)
@@ -281,7 +288,8 @@ def main():
     write_report(a.report, report)
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, a.workers)) as ex:
         futs = {ex.submit(define_work, w, meta, keys, a.only_empty, a.mikan_base_url,
-                          a.search_timeout, a.search_retries, tuple(a.skip_source)): (n, w)
+                          a.search_timeout, a.search_retries, tuple(a.skip_source),
+                          a.bilibili_cookies): (n, w)
                 for n, w, keys in todo}
         for fut in concurrent.futures.as_completed(futs):
             n, w = futs[fut]

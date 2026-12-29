@@ -58,7 +58,7 @@
 
 - `default_index`：默认下载在 `sources` 中的下标；`sources` 已按质量分从高到低排序，当前默认固定为 `0`。
 - `sources`：每集最多保留 3 条不同来源/发布标题的高分候选。
-- `source`：`mikan_cn` / `dmhy` / `acg_rip` / `nyaa` 等来源 id。
+- `source`：`mikan_cn` / `dmhy` / `acg_rip` / `nyaa` / `anime_garden` / `anibt` / `bilibili` 等来源 id。
 - `release_title`：发布组原始标题。
 - `magnet`：磁力链接；能直接拿到磁力时填写。
 - `torrent_url`：种子下载地址；Mikan/ACG 等只提供种子链接时填写。
@@ -67,13 +67,53 @@
 - `infohash`：已知的 40 位十六进制 infohash。
 - `size`：发布大小（字节），未知为 0。
 - `score`：按质量规则计算的综合分。
-- `quality`：分辨率/位深/编码/介质/字幕/字幕组标签。
+- `quality`：分辨率/位深/编码/介质/字幕/字幕组标签；B 站候选另含 `platform: "bilibili"`、`up`（UP 主）、`play`（播放量）、`official` 或 `duration_ms`。
+- `page_url`：来源页面链接；B 站候选指向 `bilibili.com/bangumi/play/ep<id>` 或 `bilibili.com/video/<bvid>`。
+- `direct`：可选布尔值；`true` 表示该来源是应用可直下的 B 站来源，`magnet` / `torrent_url` / `infohash` 为空。
+- `remaster`：可选布尔值；`true` 表示已核对官方分集时长的 4K 修复/重制 UP 主视频。
+- `bili_ep`：`direct: true` 时必填，保存 B 站直下所需的分集信息：`ep`、`ep_id`、`cid`、`bvid`、`title`、`long_title`、`duration_ms`；UP 主视频另带 `author`/`play`。
 - `batch`：可选布尔值；`true` 表示这是一条整季/合集候选，与单集候选区分。单集候选不写该字段（或写 `false`）。
 - `episode_range`：仅合集候选使用；`[a, b]` 表示该合集覆盖第 a 到第 b 集，`null` 表示整季。合集候选不写 `episode` 字段，
   单集候选仍保留 `episode`。`schema` 维持 `1`，旧读取路径会忽略未知字段。
 - `sources` 中单集候选始终排在合集候选之前。点播/按来源下载优先使用单集候选，某个已播出集没有单集候选时才回退到覆盖该集的合集候选；
   追番选源在遇到覆盖整季且画质达标的合集候选时，优先推荐并一次性下载整季合集，而不是先逐集下载单集。
   合集按 `episode_range`（`null` 为整季集数）确定范围，同一合集只提交一次，不按集重复下载。
+
+## B 站直下来源
+
+官方番剧分集与 UP 主单集/4K 修复视频统一写成 `source: "bilibili"` 候选，种子字段保持为空以兼容现有格式，
+应用通过 `direct` + `bili_ep` 走 B 站直下。官方分集默认分 500；时长与官方分集吻合的 4K 修复/重制视频分 20000；
+没有官方分集时按片名质量标签计分。每集最多保留最佳 4K 重制、官方分集和最佳其他 UP 主视频，合集/解说/片段会被过滤。
+
+```json
+{
+  "source": "bilibili",
+  "season": 2,
+  "release_title": "测试作品 第二季 4K修复 第2话",
+  "magnet": "",
+  "infohash": "",
+  "torrent_url": "",
+  "size": 0,
+  "pub": "",
+  "page_url": "https://www.bilibili.com/video/BV1xxxxxxxxx",
+  "score": 20000,
+  "quality": {"resolution": "2160p", "platform": "bilibili", "up": "UP 主", "play": 99},
+  "episode": 2,
+  "direct": true,
+  "remaster": true,
+  "bili_ep": {
+    "ep": 2, "ep_id": 0, "cid": 0, "bvid": "BV1xxxxxxxxx",
+    "title": "测试作品 第二季 4K修复 第2话", "long_title": "",
+    "duration_ms": 1400000, "author": "UP 主", "play": 99
+  }
+}
+```
+
+B 站搜索接口匿名可搜：采集端会自动从 `finger/spi` 获取访客 `buvid3`/`buvid4` cookies，不需要登录。
+若某些网络触发 `v_voucher` 风控，可通过环境变量 `ANIFIN_BILI_COOKIES` 或 `BILIBILI_COOKIES`、命令行
+`--bilibili-cookies`，或 GitHub Actions Secret `BILIBILI_COOKIES` 传入登录 cookies（可在应用「设置 → 下载来源 →
+哔哩哔哩」扫码登录后查看/导出）。应用播放和直下仍需要配置 B 站登录 cookies 且追番渠道包含 `bilibili`；
+未配置 cookies 时 sidecar 里的 `direct` 候选会被忽略，不会覆盖普通种子来源。
 
 一个同时含单集与合集候选的 `.sources.json` 示例：
 
@@ -133,3 +173,4 @@
 应用在追番检查时，会先在作品元数据目录里读取每集 `.sources.json` 的默认来源；
 如果该来源只有 `torrent_url`，会自动下载 `.torrent` 计算 infohash 后交给离线下载器。
 没有对应 `.sources.json` 时才回退到实时搜索来源站点。
+`source: "bilibili"` 且 `direct: true` 的候选由 B 站直下处理；未登录 B 站或未选择 `bilibili` 渠道时会被忽略。

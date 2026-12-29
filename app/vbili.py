@@ -87,11 +87,14 @@ import urllib.error
 SEARCH = "https://api.bilibili.com/x/web-interface/wbi/search/type"
 SEASON = "https://api.bilibili.com/pgc/view/web/season"
 PLAYURL = "https://api.bilibili.com/pgc/player/web/playurl"
+SPI = "https://api.bilibili.com/x/frontend/finger/spi"
 MIXIN = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
          33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40, 61,
          26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36,
          20, 34, 44, 52]
 _WBI = {"at": 0, "key": ""}
+_BUVID = {"at": 0, "cookies": ""}
+_BUVID_LOCK = threading.Lock()
 _JOBS = {}
 _JOBS_LOCK = threading.Lock()
 
@@ -104,7 +107,11 @@ def _hdrs(cookies=None):
 
 
 def _get_json(url, cookies=None, timeout=20):
-    rq = urllib.request.Request(url, headers=_hdrs(cookies))
+    h = _hdrs(cookies)
+    if url.startswith(SEARCH):
+        # 搜索接口对 Referer 敏感：www 页会触发 v_voucher 风控，搜索页可用。
+        h["Referer"] = "https://search.bilibili.com/"
+    rq = urllib.request.Request(url, headers=h)
     try:
         raw = urllib.request.urlopen(rq, timeout=timeout).read()
     except urllib.error.HTTPError as exc:
@@ -116,6 +123,27 @@ def _get_json(url, cookies=None, timeout=20):
     except Exception:
         raise RuntimeError("B站接口返回不是 JSON（可能触发风控）") from None
 
+
+def anonymous_cookies(force=False):
+    """匿名访客 buvid cookies：搜索接口风控所需，不依赖登录态。"""
+    with _BUVID_LOCK:
+        if not force and _BUVID["cookies"] and time.time() - _BUVID["at"] < 1800:
+            return _BUVID["cookies"]
+    try:
+        d = _get_json(SPI, "")
+        data = d.get("data") or {}
+        pairs = []
+        if data.get("b_3"):
+            pairs.append("buvid3=" + str(data["b_3"]))
+        if data.get("b_4"):
+            pairs.append("buvid4=" + str(data["b_4"]))
+        ck = "; ".join(pairs)
+        if ck:
+            with _BUVID_LOCK:
+                _BUVID.update(at=time.time(), cookies=ck)
+        return ck
+    except Exception:
+        return ""
 
 def _wbi_key(cookies):
     if _WBI["key"] and time.time() - _WBI["at"] < 1800:
@@ -149,14 +177,52 @@ def _norm_title(t):
     return re.sub(r"\W+", "", _clean_title(t).lower())
 
 
+def _search_result(cookies, search_type, keyword, page=1):
+    """搜索接口统一处理：匿名默认带 buvid cookies，风控时刷新重试。"""
+    base_ck = str(cookies or "")
+    ck = base_ck or anonymous_cookies()
+    last = None
+    for attempt in range(3):
+        try:
+            d = _get_json(SEARCH + "?" + _signed(
+                {"search_type": search_type, "keyword": keyword, "page": int(page)},
+                _wbi_key(ck)), ck)
+        except Exception as exc:                      # noqa: BLE001
+            last = exc
+            if attempt < 2:
+                time.sleep(0.35 * (attempt + 1))
+                if not base_ck:
+                    ck = anonymous_cookies(force=True)
+                continue
+            raise
+        code = d.get("code")
+        if code not in (0, None):
+            if code in (-412, -352, -509) and attempt < 2:
+                time.sleep(0.45 * (attempt + 1))
+                if not base_ck:
+                    ck = anonymous_cookies(force=True)
+                continue
+            raise RuntimeError(d.get("message") or "B站搜索失败")
+        data = d.get("data") or {}
+        if "result" in data:
+            return data.get("result") or []
+        if attempt < 2 and (data.get("v_voucher") or not data):
+            time.sleep(0.35 * (attempt + 1))
+            if not base_ck:
+                ck = anonymous_cookies(force=True)
+            continue
+        if data.get("v_voucher"):
+            raise RuntimeError("B站搜索触发风控(v_voucher)，可配置 cookies 后重试")
+        return []
+    if last is not None:
+        raise last
+    return []
+
+
 def search_bangumi(cookies, keyword):
     """返回番剧搜索结果 [{season_id,title,...}]。"""
-    d = _get_json(SEARCH + "?" + _signed(
-        {"search_type": "media_bangumi", "keyword": keyword, "page": 1}, _wbi_key(cookies)), cookies)
-    if d.get("code") not in (0, None):
-        raise RuntimeError(d.get("message") or "B站搜索失败")
     out = []
-    for x in ((d.get("data") or {}).get("result") or []):
+    for x in _search_result(cookies, "media_bangumi", keyword):
         try:
             sid = int(x.get("season_id") or 0)
         except (TypeError, ValueError):
@@ -184,14 +250,10 @@ def _duration_seconds(value):
         return 0
 
 
-def search_videos(cookies, keyword):
+def search_videos(cookies, keyword, page=1):
     """搜索 UGC 视频（用于侦查 UP 主 4K 重制版）。"""
-    d = _get_json(SEARCH + "?" + _signed(
-        {"search_type": "video", "keyword": keyword, "page": 1}, _wbi_key(cookies)), cookies)
-    if d.get("code") not in (0, None):
-        raise RuntimeError(d.get("message") or "B站视频搜索失败")
     out = []
-    for x in ((d.get("data") or {}).get("result") or []):
+    for x in _search_result(cookies, "video", keyword, page=page):
         if not x.get("bvid"):
             continue
         out.append({"bvid": str(x.get("bvid")), "title": _clean_title(x.get("title")),
@@ -261,7 +323,8 @@ def season_episodes(cookies, season_id):
         out.append({"ep": ep, "ep_id": int(ep_id), "cid": int(cid),
                     "bvid": e.get("bvid") or "", "title": title,
                     "long_title": _clean_title(e.get("long_title")),
-                    "duration_ms": e.get("duration") or 0})
+                    "duration_ms": e.get("duration") or 0,
+                    "pub_time": int(e.get("pub_time") or 0)})
     out.sort(key=lambda x: x["ep"])
     return out
 
@@ -299,8 +362,27 @@ def _season_key(title):
     return _norm_title(base), sn
 
 
+def _dub_variant(title):
+    low = str(title or "").lower()
+    return any(x in low for x in ("中配版", "国配", "國語", "普通话", "普通話",
+                                  "粤语", "粵語", "台配", "中配"))
+
+
+def _season_allows(title, declared, wanted_keys):
+    sn = _season_key(title)[1]
+    if declared is not None:
+        if sn is None:
+            return declared == 1
+        return sn == declared
+    if sn is None:
+        return True
+    return any(k[1] == sn for k in wanted_keys) or sn == 1
+
+
 def match_season(cookies, titles):
-    """按作品标题/别名匹配唯一 B站番剧季：先严格全等，失败后按基础名+季号兜底。"""
+    """按作品标题/别名匹配唯一 B站番剧季，并拒绝误配到其他季。"""
+    declared = next((_season_key(t)[1] for t in titles
+                     if _season_key(t)[1] is not None), None)
     wanted = {_norm_title(t) for t in titles if _norm_title(t)}
     wanted_keys = {_season_key(t) for t in titles if _season_key(t)[0]}
     exact, fuzzy = {}, {}
@@ -313,6 +395,8 @@ def match_season(cookies, titles):
             continue
         for x in rs:
             xt = str(x.get("title") or "")
+            if not _season_allows(xt, declared, wanted_keys):
+                continue
             if _norm_title(xt) in wanted:
                 exact[x["season_id"]] = x
             elif _season_key(xt) in wanted_keys:
@@ -322,7 +406,10 @@ def match_season(cookies, titles):
     found = exact or fuzzy
     if not found:
         return None
-    return sorted(found.values(), key=lambda x: x["season_id"])[0]
+    rows = sorted(found.values(),
+                  key=lambda x: (1 if _dub_variant(x.get("title")) else 0,
+                                 x["season_id"]))
+    return rows[0]
 
 
 def _query_aliases(work):
@@ -344,6 +431,361 @@ def _query_aliases(work):
         if base and base not in out:
             out.append(base)
     return out
+
+
+def _parse_video_episode(title):
+    t = _clean_title(title)
+    m = re.search(r"\bS\d{1,2}E(\d{1,4})\b", t, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"第\s*(\d{1,4})\s*[话話集回]", t)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"\b(?:EP?|E)\s*(\d{1,4})\b", t, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"[\[【](\d{1,3})[\]】]", t)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(?:^|[\s\-–—_])(\d{1,3})\s*$", t)
+    return int(m.group(1)) if m else None
+
+
+_UGC_REJECT = re.compile(
+    r"(?:全集|合集|總集篇|总集篇|全\s*\d+\s*[话話集回]|全[两兩三四五六七八九十\d]+[季集]|"
+    r"一口气|一口氣|解说|解說|混剪|切片|reaction|预告|預告|"
+    r"(?<![a-z])pv(?![a-z])|(?<![a-z])op(?![a-z])|(?<![a-z])ed(?![a-z])|"
+    r"ost|主题曲|主題曲|片头|片頭|片尾|ncop|nced|(?<![a-z])menu(?![a-z])|"
+    r"特典|剧场版|劇場版|电影版|电影|電影|(?<![a-z])mad(?![a-z])|"
+    r"(?<![a-z])amv(?![a-z])|片段|速看|(?<![a-z])cut(?![a-z])|"
+    r"第?\d{1,3}\s*[-~–]\s*\d{1,3}\s*[话話集回])", re.I)
+
+
+def _title_base_matches(title, titles):
+    nb = _season_key(title)[0]
+    for t in titles:
+        tb = _season_key(t)[0] or _norm_title(t)
+        if not tb or not nb:
+            continue
+        if tb == nb:
+            return True
+        if len(tb) >= 4 and (tb in nb or nb in tb):
+            return True
+    return False
+
+
+def _season_ok_for_work(title, work_title, work_seasons):
+    vsn = _season_key(title)[1]
+    declared = _season_key(work_title)[1]
+    if declared is not None:
+        if vsn == declared:
+            return True
+        if vsn is None:
+            return declared == 1
+        return False
+    if vsn is not None:
+        return vsn in work_seasons or (vsn == 1 and 1 in work_seasons)
+    return len(work_seasons) <= 1 or 1 in work_seasons
+
+
+def _target_season(title, work_title, work_seasons):
+    vsn = _season_key(title)[1]
+    declared = _season_key(work_title)[1]
+    if vsn is not None and vsn in work_seasons:
+        return vsn
+    if declared is not None and declared in work_seasons:
+        return declared
+    if len(work_seasons) == 1:
+        return work_seasons[0]
+    if 1 in work_seasons:
+        return 1
+    return None
+
+
+def _default_quality(title):
+    low = str(title or "").lower()
+    sc, q = 0, {}
+    if "4k" in low or "2160p" in low:
+        sc += 1000
+        q["resolution"] = "2160p"
+    elif "1080p" in low or "1080" in low:
+        sc += 500
+        q["resolution"] = "1080p"
+    elif "720p" in low:
+        sc += 150
+        q["resolution"] = "720p"
+    if ("4k" in low or "2160p" in low) and any(
+            x in title for x in ("修复", "修復", "重制", "重製", "remaster")):
+        sc += 300
+    if any(x in title for x in ("中字", "字幕", "简中", "繁中", "双语", "雙語")):
+        sc += 70
+        q["subtitles"] = "中文"
+    return sc, q, []
+
+
+def _base_query(title):
+    return re.sub(
+        r"\s*(?:第\s*[0-9一二三四五六七八九十百]+\s*[季部期]|Season\s*\d+|S\d+|Part\s*\d+).*$",
+        "", str(title or ""), flags=re.I).strip()
+
+
+def _iso_from_ts(value):
+    try:
+        ts = int(value or 0)
+    except (TypeError, ValueError):
+        return ""
+    return time.strftime("%Y-%m-%d", time.gmtime(ts)) if ts > 0 else ""
+
+
+def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=None,
+                     log=None):
+    """采集单部作品的 B 站来源（官方番剧集数 + UP 主单集/4K 视频）。
+
+    返回 ({(season, ep): [candidate,...]}, errors)。候选字段与现有来源兼容，
+    并附带 direct/bili_ep 供应用按 B 站直下使用。
+    """
+    work_title = str(work.get("title") or work.get("name") or "")
+    work_seasons = []
+    allowed = set()
+    for s in (work.get("seasons") or []):
+        if not isinstance(s, dict):
+            continue
+        try:
+            sn = int(s.get("season") or 1)
+        except (TypeError, ValueError):
+            continue
+        if sn not in work_seasons:
+            work_seasons.append(sn)
+        for e in s.get("episodes") or []:
+            try:
+                allowed.add((sn, int(e.get("ep") or 0)))
+            except (TypeError, ValueError):
+                continue
+    if wanted is not None:
+        allowed = {(int(sn), int(ep)) for sn, ep in wanted}
+    if not work_seasons:
+        work_seasons = sorted({s for s, _ in allowed}) or [1]
+    if not allowed:
+        return {}, []
+    qfn = quality_fn or _default_quality
+    titles = []
+    for a in (aliases or _query_aliases(work)):
+        a = str(a or "").strip()
+        if a and a not in titles:
+            titles.append(a)
+    if work_title and work_title not in titles:
+        titles.insert(0, work_title)
+    if not titles:
+        return {}, []
+    queries = []
+    base = _base_query(work_title)
+    stripped = re.sub(r"[～〜~][^～〜~]*[～〜~]", " ", work_title)
+    stripped = re.sub(r"\s+", " ", stripped).strip()
+    for q in (work_title, base, stripped) + tuple(titles):
+        q = str(q or "").strip()
+        if q and q not in queries:
+            queries.append(q)
+    queries = queries[:3]
+    found, errors = {}, []
+    official_by_key, official_durations = {}, {}
+    official_target = None
+    observed = set()
+
+    # 1) 官方番剧：按季匹配后取该季分集
+    matched = []
+    for q in queries:
+        try:
+            rows = search_bangumi(cookies, q)
+            if log:
+                log(f"B站番剧搜索 {q}: {len(rows)} 条")
+        except Exception as exc:                      # noqa: BLE001
+            errors.append(f"bilibili: {str(exc)[:100]}")
+            continue
+        for x in rows:
+            xt = str(x.get("title") or "")
+            sid = int(x.get("season_id") or 0)
+            if not sid or sid in observed:
+                continue
+            if not _season_ok_for_work(xt, work_title, work_seasons):
+                continue
+            if not _title_base_matches(xt, titles):
+                continue
+            observed.add(sid)
+            target = _target_season(xt, work_title, work_seasons)
+            if target is not None:
+                matched.append((1 if _dub_variant(xt) else 0, sid, x, target))
+        if matched:
+            break
+    matched.sort(key=lambda row: (row[0], row[1]))
+    if matched:
+        _, sid, season, target = matched[0]
+        official_target = target
+        season_title = str(season.get("title") or work_title)
+        try:
+            eps = season_episodes(cookies, sid)
+        except Exception as exc:                      # noqa: BLE001
+            errors.append(f"bilibili: {str(exc)[:100]}")
+            eps = []
+        for e in eps:
+            ep = int(e.get("ep") or 0)
+            key = (target, ep)
+            if key not in allowed:
+                continue
+            dur = int(e.get("duration_ms") or 0)
+            if dur:
+                official_durations[ep] = dur
+            long_title = str(e.get("long_title") or "").strip()
+            title = f"{season_title} 第{ep}话" + (f" {long_title}" if long_title else "")
+            q = {"platform": "bilibili", "official": True, "subtitles": "中文"}
+            if dur:
+                q["duration_ms"] = dur
+            official_by_key[key] = {
+                "source": "bilibili",
+                "season": int(target),
+                "release_title": title,
+                "magnet": "",
+                "infohash": "",
+                "torrent_url": "",
+                "size": 0,
+                "pub": _iso_from_ts(e.get("pub_time")),
+                "page_url": f"https://www.bilibili.com/bangumi/play/ep{int(e.get('ep_id') or 0)}",
+                "score": 500,
+                "quality": q,
+                "episode": int(ep),
+                "direct": True,
+                "remaster": False,
+                "bili_ep": {
+                    "ep": int(ep),
+                    "ep_id": int(e.get("ep_id") or 0),
+                    "cid": int(e.get("cid") or 0),
+                    "bvid": str(e.get("bvid") or ""),
+                    "season_id": int(sid),
+                    "title": str(e.get("title") or str(ep)),
+                    "long_title": long_title,
+                    "duration_ms": dur,
+                },
+            }
+
+    # 2) UP 主视频：搜单集/4K 重制，过滤合集、解说、片段与错误时长
+    vids = {}
+    for q in queries:
+        for page in (1, 2):
+            try:
+                rows = search_videos(cookies, q, page=page)
+                if log:
+                    log(f"B站视频搜索 {q} p{page}: {len(rows)} 条")
+            except Exception as exc:                  # noqa: BLE001
+                errors.append(f"bilibili: {str(exc)[:100]}")
+                break
+            for v in rows:
+                bvid = str(v.get("bvid") or "")
+                if bvid and bvid not in vids:
+                    vids[bvid] = v
+            if not rows:
+                break
+    remasters, ups = {}, {}
+    for bvid, v in vids.items():
+        vt = _clean_title(v.get("title"))
+        if not vt or _UGC_REJECT.search(vt):
+            continue
+        if not _season_ok_for_work(vt, work_title, work_seasons):
+            continue
+        if not _title_base_matches(vt, titles):
+            continue
+        target = _target_season(vt, work_title, work_seasons)
+        if target is None:
+            continue
+        ep = _parse_video_episode(vt)
+        if not ep:
+            continue
+        key = (target, ep)
+        if key not in allowed:
+            continue
+        try:
+            duration = int(v.get("duration") or 0)
+        except (TypeError, ValueError):
+            duration = 0
+        off_ms = official_durations.get(ep) if target == official_target else 0
+        if off_ms:
+            if not duration or abs(duration * 1000 - off_ms) > max(90000, off_ms * 0.02):
+                continue
+        else:
+            short = any(x in work_title for x in ("迷你", "迷你动画", "短", "ショート"))
+            if duration < (30 if short else 60) or duration > 10800:
+                continue
+        title = vt
+        low = title.lower()
+        is4k = ("4k" in low or "2160p" in low or "uhd" in low)
+        remaster = bool(is4k and off_ms)
+        res = qfn(title)
+        if isinstance(res, tuple) and len(res) >= 2:
+            sc, q = res[0], res[1]
+        else:
+            sc, q = res, {}
+        q = dict(q or {})
+        q["platform"] = "bilibili"
+        q["up"] = str(v.get("author") or "")
+        q["play"] = int(v.get("play") or 0)
+        if duration:
+            q["duration_ms"] = duration * 1000
+        if remaster:
+            sc = 20000
+            q["resolution"] = "2160p"
+            q["remaster"] = True
+        cand = {
+            "source": "bilibili",
+            "season": int(target),
+            "release_title": title,
+            "magnet": "",
+            "infohash": "",
+            "torrent_url": "",
+            "size": 0,
+            "pub": "",
+            "page_url": f"https://www.bilibili.com/video/{bvid}",
+            "score": int(sc or 0),
+            "quality": q,
+            "episode": int(ep),
+            "direct": True,
+            "remaster": bool(remaster),
+            "bili_ep": {
+                "ep": int(ep),
+                "ep_id": 0,
+                "cid": 0,
+                "bvid": bvid,
+                "title": title,
+                "long_title": "",
+                "duration_ms": duration * 1000,
+                "author": str(v.get("author") or ""),
+                "play": int(v.get("play") or 0),
+            },
+        }
+        bucket = remasters if remaster else ups
+        prev = bucket.get(key)
+        if prev is None or (cand["score"], cand["bili_ep"]["play"]) > (
+                prev["score"], prev["bili_ep"]["play"]):
+            bucket[key] = cand
+
+    # 3) 每集最多保留：最佳 4K 重制（若有）、官方集、最佳其他 UP 视频
+    for key in set(official_by_key) | set(remasters) | set(ups):
+        picked = []
+        if key in remasters:
+            picked.append(remasters[key])
+        if key in official_by_key:
+            picked.append(official_by_key[key])
+        if key not in remasters and key in ups:
+            picked.append(ups[key])
+        if picked:
+            seen, unique = set(), []
+            for cand in picked:
+                bili = cand.get("bili_ep") or {}
+                ident = (cand.get("release_title"), cand.get("page_url"),
+                         bili.get("bvid"), bili.get("ep_id"))
+                if ident in seen:
+                    continue
+                seen.add(ident)
+                unique.append(cand)
+            found[key] = unique
+    return found, sorted(set(errors))
 
 
 def find_work_episodes(cookies, work, log=None):

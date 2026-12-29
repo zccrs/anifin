@@ -213,7 +213,8 @@ def episode_sources(root):
                 out[key] = {"sources": [{
                     k: s.get(k) for k in
                     ("source", "release_title", "title", "score", "size", "quality",
-                     "page_url", "batch", "episode_range", "episode")
+                     "page_url", "batch", "episode_range", "episode",
+                     "direct", "remaster", "bili_ep")
                     if k in s and (s.get(k) is not None or k in ("batch", "episode_range"))
                 } for s in sources if isinstance(s, dict)],
                     "default_index": obj.get("default_index", 0)}

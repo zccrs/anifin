@@ -126,6 +126,25 @@ class SidecarFilterTests(unittest.TestCase):
         items = engine._items_from_sidecars(side, season_filter=1)
         self.assertEqual([(x["ep"], x["season"]) for x in items], [(2, None), (3, "bad")])
 
+    def test_sidecar_keeps_bilibili_direct_fields(self):
+        bili_ep = {"ep": 2, "ep_id": 0, "cid": 0, "bvid": "BV1test",
+                   "title": "作品 第二话", "long_title": "", "duration_ms": 1400000}
+        side = [{
+            "season": 1, "episode": 2, "source": "bilibili",
+            "release_title": "作品 第二话", "magnet": "", "torrent_url": "",
+            "infohash": "", "score": 20000, "direct": True, "remaster": True,
+            "page_url": "https://www.bilibili.com/video/BV1test", "bili_ep": bili_ep,
+            "quality": {"platform": "bilibili", "resolution": "2160p"},
+        }]
+        items = engine._items_from_sidecars(side, season_filter=1)
+        self.assertEqual(len(items), 1)
+        it = items[0]
+        self.assertTrue(it["direct"])
+        self.assertTrue(it["remaster"])
+        self.assertEqual(it["bili_ep"], bili_ep)
+        self.assertEqual(it["page_url"], "https://www.bilibili.com/video/BV1test")
+        self.assertEqual(it["source"], "bilibili")
+
 
 class NormalizeSeasonItemsTests(unittest.TestCase):
     def test_s2_absolute_episodes_become_relative(self):

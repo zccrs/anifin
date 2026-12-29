@@ -729,6 +729,10 @@ def _items_from_sidecars(side, season_filter=None):
             "quality": src.get("quality"),
             "score": src.get("score"),
             "pub": src.get("pub") or src.get("published") or src.get("updated") or "",
+            "page_url": src.get("page_url") or "",
+            "direct": bool(src.get("direct")),
+            "remaster": bool(src.get("remaster")),
+            "bili_ep": src.get("bili_ep") if isinstance(src.get("bili_ep"), dict) else None,
         })
     return out
 
@@ -1845,6 +1849,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                 have = have_map.get(season, set())
                 base_ep = _follow_base_ep(f, work, season, baselines)
                 items = _items_from_sidecars(side_all, season_filter=season)
+                if not (bb.get("cookies") and (not chans or "bilibili" in chans)):
+                    items = [x for x in items if not x.get("direct")]
                 # 元数据 sidecar 缺失/不完整时不能只依赖它，运行时也自行搜索补齐
                 _side_eps = set()
                 for _it in (items or []):

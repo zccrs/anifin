@@ -108,6 +108,55 @@ class CollectDownloadSourcesTest(unittest.TestCase):
         self.assertEqual(eps["2"]["sources"][0]["release_title"], fake_item["title"])
         self.assertEqual(rec["stats"]["episode_count"], 1)
 
+    def test_collect_work_includes_bilibili_official_and_up_sources(self):
+        work = {"id": "w1", "title": "测试作品 第二季", "year": "2026", "path": "x",
+                "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 4)]}]}
+
+        def fake_bangumi(cookies, keyword):
+            return [{"season_id": 42, "title": "测试作品 第二季", "index_show": "全3话"}]
+
+        def fake_episodes(cookies, season_id):
+            return [{"ep": n, "ep_id": 100 + n, "cid": 200 + n, "bvid": f"BV{n}",
+                     "title": str(n), "long_title": f"标题{n}", "duration_ms": 1400000,
+                     "pub_time": 1790000000} for n in (1, 2, 3)]
+
+        def fake_videos(cookies, keyword, page=1):
+            if page != 1:
+                return []
+            return [
+                {"bvid": "BVup", "title": "测试作品 第二季 4K修复 第2话",
+                 "duration": 1400, "author": "UP", "play": 99},
+                {"bvid": "BVclip", "title": "测试作品 第二季 第2话 片段",
+                 "duration": 1400, "author": "UP", "play": 999},
+                {"bvid": "BVfull", "title": "测试作品 第二季 全3话 4K",
+                 "duration": 50000, "author": "UP", "play": 999},
+                {"bvid": "BVs1", "title": "测试作品 第一季 第2话",
+                 "duration": 1400, "author": "UP", "play": 999},
+            ]
+
+        with patch.object(C, "SOURCES", [{"id": "bilibili"}]), \
+             patch.object(C.vbili, "search_bangumi", side_effect=fake_bangumi), \
+             patch.object(C.vbili, "search_videos", side_effect=fake_videos), \
+             patch.object(C.vbili, "season_episodes", side_effect=fake_episodes):
+            _, rec = C.collect_work(work)
+        eps = rec["seasons"]["2"]["episodes"]
+        self.assertEqual(sorted(int(k) for k in eps), [1, 2, 3])
+        self.assertEqual(rec["stats"]["sources"]["bilibili"], 4)
+        first = eps["1"]["sources"][0]
+        self.assertEqual(first["source"], "bilibili")
+        self.assertTrue(first["direct"])
+        self.assertEqual(first["magnet"], "")
+        self.assertEqual(first["bili_ep"]["ep_id"], 101)
+        self.assertEqual(first["page_url"], "https://www.bilibili.com/bangumi/play/ep101")
+        ep2 = eps["2"]["sources"]
+        titles = [s["release_title"] for s in ep2]
+        self.assertIn("测试作品 第二季 4K修复 第2话", titles)
+        self.assertNotIn("测试作品 第二季 第2话 片段", titles)
+        self.assertNotIn("测试作品 第二季 全3话 4K", titles)
+        self.assertNotIn("测试作品 第一季 第2话", titles)
+        self.assertTrue(any(s.get("remaster") for s in ep2))
+        self.assertTrue(all(s["source"] == "bilibili" for s in ep2))
+
 
 if __name__ == "__main__":
     unittest.main()

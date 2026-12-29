@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "app"))
 import engine  # noqa: E402
+import vbili  # noqa: E402
 
 META = ROOT / "builtin_meta"
 CATALOG = META / "catalog.json.gz"
@@ -36,6 +37,7 @@ SOURCES = [
     {"id": "dmhy", "name": "动漫花园 DMHY", "url": "https://www.dmhy.org"},
     {"id": "acg_rip", "name": "ACG.RIP", "url": "https://acg.rip"},
     {"id": "nyaa", "name": "Nyaa.si", "url": "https://nyaa.si"},
+    {"id": "bilibili", "name": "哔哩哔哩", "url": "https://www.bilibili.com"},
 ]
 SOURCE_BY_ID = {s["id"]: s for s in SOURCES}
 
@@ -603,7 +605,7 @@ def search_one(source, title, mikan_base_url="", timeout=None, retries=3):
 
 
 def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=() ,
-                 meta_root=None):
+                 meta_root=None, bilibili_cookies=""):
     wid = str(work.get("id") or "")
     title = str(work.get("title") or "")
     episodes = {}
@@ -621,6 +623,22 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
     root = Path(meta_root or META)
     season_numbers = set(expected)
     offset = episode_offset(root, work)
+    wanted_bili = set()
+    for sn in (work.get("seasons") or []):
+        if not isinstance(sn, dict):
+            continue
+        try:
+            sn_num = int(sn.get("season") or 1)
+        except (TypeError, ValueError):
+            sn_num = 1
+        for e in sn.get("episodes") or []:
+            try:
+                wanted_bili.add((sn_num, int(e.get("ep") or 0)))
+            except (TypeError, ValueError):
+                continue
+    bili_active = (any(s.get("id") == "bilibili" for s in SOURCES)
+                   and "bilibili" not in skip_sources)
+    rss_sources = [s for s in SOURCES if s.get("id") != "bilibili"]
 
     def query_src(src):
         if src["id"] in skip_sources:
@@ -644,8 +662,24 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
                 collected.append(item)
         return src, collected, "; ".join(errors)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(SOURCES)) as qpool:
-        results = list(qpool.map(query_src, SOURCES))
+    def collect_bili():
+        if not bili_active or not wanted_bili:
+            return {}, ""
+        try:
+            got, errs = vbili.collect_for_work(
+                work, aliases=queries, wanted=wanted_bili,
+                cookies=bilibili_cookies or "", quality_fn=quality_info,
+                log=lambda m: None)
+            return got, "; ".join(errs)
+        except Exception as exc:                      # noqa: BLE001
+            return {}, f"bilibili: {str(exc)[:80]}"
+
+    with concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, len(rss_sources) + 1)) as qpool:
+        rss_futs = [qpool.submit(query_src, src) for src in rss_sources]
+        bili_fut = qpool.submit(collect_bili) if bili_active else None
+        results = [fut.result() for fut in rss_futs]
+        bili_found, bili_err = bili_fut.result() if bili_fut else ({}, "")
     for src, items, err in results:
         if err:
             errors.append(err)
@@ -683,6 +717,15 @@ def collect_work(work, mikan_base_url="", timeout=None, retries=3, skip_sources=
             episodes.setdefault(str(season), {}).setdefault(str(ep), []).append(c)
             kept += 1
         source_stats[src["id"]] = kept
+    if bili_err:
+        errors.append(bili_err)
+    kept_bili = 0
+    for (b_sn, b_ep), cands in sorted((bili_found or {}).items()):
+        for cand in cands or []:
+            episodes.setdefault(str(b_sn), {}).setdefault(str(b_ep), []).append(cand)
+            kept_bili += 1
+    if bili_active:
+        source_stats["bilibili"] = kept_bili
 
     def dedupe(lst, limit=3):
         seen = set()
@@ -727,6 +770,10 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--bilibili-cookies",
+                    default=(os.environ.get("ANIFIN_BILI_COOKIES")
+                             or os.environ.get("BILIBILI_COOKIES") or ""),
+                    help="optional Bilibili login cookies; anonymous buvid is used by default")
     args = ap.parse_args()
     cat = json.loads(gzip.open(CATALOG, "rb").read())["works"]
     if args.limit:
@@ -747,7 +794,8 @@ def main():
     t0 = time.time()
     completed = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futs = {pool.submit(collect_work, w): w for w in todo}
+        futs = {pool.submit(collect_work, w,
+                            bilibili_cookies=args.bilibili_cookies): w for w in todo}
         for fut in concurrent.futures.as_completed(futs):
             w = futs[fut]
             try:

@@ -655,6 +655,8 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
     fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
     # 播放路径只消费既有 sidecar；在线刷新由独立后台任务完成。
     items = E._normalize_season_items(items, work, season)
+    # 点播单集路径只处理磁力/种子；B 站直下由追番流程或在线刷新负责。
+    items = [it for it in items if not it.get("direct")]
     expected = E._season_expected_eps(work, season)
     chosen_group, _ginfo = select_source(items, expected_eps=expected)
     pool = [it for it in items if E._item_episode(it) == episode

@@ -166,6 +166,8 @@ def _default_follow_source_group(cfg, work, season):
         side = _DS.sources_for_work(str(work.get("id") or ""), meta_dir=meta_dir,
                                     rel_path=work.get("path"))
         items = engine._items_from_sidecars(side, season_filter=season)
+        if not (((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies")):
+            items = [it for it in items if not it.get("direct")]
         items = engine._normalize_season_items(items, work, season)
         expected = engine._season_expected_eps(work, season)
         group, info = engine.choose_follow_source_group(

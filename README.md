@@ -136,6 +136,8 @@ python3 -B -m unittest discover -s tests -v
 
 分集标题补齐（B 站番剧缓存）：`python3 tools/backfill_episode_titles_bili.py --root builtin_meta [--search N] [--apply] [--json]`（默认 dry-run）。用 `builtin_meta/bili_matches.json` 里每集的 `long_title` 补 catalog 中占位/空白的 `name`：只处理单季作品，要求 B 站标题与作品标题（去 `<em>`、去版本后缀后）规范化全等、集数相等、`long_title` 为中文非占位标题，已有真实标题绝不覆盖；`--apply` 写 catalog `name`、分集 NFO `<title>` 与 `provenance/bili_episode_titles.json`。`--search N` 才会联 B 站搜索接口（仅命中项写入缓存）。
 
+下载来源采集含 B 站：`python3 tools/collect_download_sources.py`（及 `tools/backfill_download_sources.py`）除蜜柑/DMHY/ACG.RIP/Nyaa 外，还调用 `app/vbili.py` 采集 B 站官方番剧分集与 UP 主单集/4K 修复视频，写入 `.sources.json` 的 `source: "bilibili"`、`direct: true`、`bili_ep` 字段（格式见 `docs/download_sources_format.md`）。搜索默认匿名：采集端自动获取访客 `buvid3`/`buvid4`（`finger/spi`），不要求登录；触发风控时可设环境变量 `ANIFIN_BILI_COOKIES` / `BILIBILI_COOKIES` 或 `--bilibili-cookies` 传入登录 cookies。应用内 B 站直下播放仍需在「设置 → 下载来源 → 哔哩哔哩」扫码登录。
+
 跨作品分集复制修复：`TMDB_API_KEY=<key> python3 tools/fix_cross_work_episode_copy.py --root builtin_meta [--apply]`（也可用 `--config` 指向含 `tmdb.api_key` 的凭据 JSON；默认 dry-run，`--json`、`--limit N`、`--min-votes`）。仅在以下条件同时成立时动手：两条作品同一 TMDB id、年份不同、当前分集签名完全相同，且 TMDB 全集池按年份切片后各自集数与自身分集数一致、两侧切片不重叠、当前内容正是对方那一年的切片。`--apply` 会先备份 catalog 与受影响目录，再写 catalog 分集 `name`/`aired`/`plot`/`rating`/`thumb`、分集 NFO 对应标签与 `provenance/cross_work_episode_copy_fixes.json`。
 
 界面测试使用模拟 API，覆盖桌面和移动视口。真实网盘、媒体库与通知需在懒猫上另行验证。
