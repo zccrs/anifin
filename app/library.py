@@ -713,16 +713,27 @@ def _file_version(path):
         return ""
 
 
+def _sig_key(raw):
+    if isinstance(raw, str):
+        return raw
+    if isinstance(raw, (list, tuple)) and len(raw) == 4 and isinstance(raw[2], (list, tuple)):
+        raw = [raw[0], raw[1], list(raw[2]), raw[3]]
+    try:
+        return json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return ""
+
+
 def _cache_signature(meta_dir):
-    """缓存所属元数据版本：内置镜像版本 + 当前 catalog 文件签名。"""
+    """缓存所属元数据版本：内置镜像版本 + 当前 catalog 文件签名（JSON 字符串，落盘后可直接比较）。"""
     try:
         cf = _catalog_file()
         st = os.stat(cf)
-        cat = (cf, st.st_mtime_ns, st.st_size)
+        cat = [cf, st.st_mtime_ns, st.st_size]
     except OSError:
-        cat = ("", 0, 0)
-    return (_CACHE_SCHEMA, str(meta_dir), cat,
-            os.environ.get("ANIFIN_BUILTIN_VERSION", ""))
+        cat = ["", 0, 0]
+    return _sig_key([_CACHE_SCHEMA, str(meta_dir), cat,
+                     os.environ.get("ANIFIN_BUILTIN_VERSION", "")])
 
 
 def revalidate(meta_dir=None):
@@ -810,9 +821,9 @@ def ensure(meta_dir, force=False):
             d = json.load(open(_cache_file(meta_dir), encoding="utf-8"))
             if d.get("works"):
                 sig_now = _cache_signature(meta_dir)
-                sig_ok = bool(d.get("sig")) and d.get("sig") == sig_now
+                sig_ok = bool(d.get("sig")) and _sig_key(d.get("sig")) == sig_now
                 _CACHE.update(ts=d.get("ts") or 0, data=d["works"],
-                              sig=d.get("sig"), stale=not sig_ok)
+                              sig=sig_now, stale=not sig_ok)
                 if sig_ok:
                     return _CACHE["data"], False
                 _start_scan(meta_dir, now)

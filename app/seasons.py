@@ -20,8 +20,21 @@ def _quarter_dir(meta_dir, name):
     return os.path.join(META_ROOT, META_CAT, name)
 
 
+_QUARTERS_CACHE = {"key": None, "data": None, "at": 0.0}
+
+
 def list_quarters(meta_dir):
     base = os.path.join(META_ROOT, META_CAT)
+    try:
+        st = os.stat(base)
+        base_key = (base, st.st_mtime_ns)
+    except OSError:
+        base_key = (base, 0)
+    now = time.time()
+    cached = _QUARTERS_CACHE
+    if (cached.get("key") == base_key and cached.get("data") is not None
+            and now - cached.get("at", 0.0) < 30):
+        return cached["data"]
     out = []
     if os.path.isdir(base):
         for x in sorted(os.listdir(base)):
@@ -33,6 +46,7 @@ def list_quarters(meta_dir):
             except Exception:
                 n = 0
             out.append({"name": x, "count": n})
+    cached.update(key=base_key, data=out, at=now)
     return out
 
 

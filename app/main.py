@@ -3754,7 +3754,7 @@ def initialize_background():
     needs_refresh = not os.path.isfile(marker)
     while not sync_builtin_meta_visible():
         _STARTUP.update(state="retrying", error="元数据准备失败，正在重试")
-        time.sleep(10)
+        time.sleep(2)
     _STARTUP.update(state="ready", error="")
     _LAYOUT_READY.set()
     def _prewarm_library():
@@ -3762,8 +3762,17 @@ def initialize_background():
             _library_payload_cached(C.load())
         except Exception:
             pass
+    def _prewarm_quarters():
+        try:
+            seasons.list_quarters(C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
+        except Exception:
+            pass
     try:
         threading.Thread(target=_prewarm_library, daemon=True).start()
+    except Exception:
+        pass
+    try:
+        threading.Thread(target=_prewarm_quarters, daemon=True).start()
     except Exception:
         pass
     try:

@@ -93,6 +93,14 @@ class ApiPathsTest(unittest.TestCase):
             self.assertEqual(body, b"meta-poster-bytes")
             self.assertEqual(ct, "image/jpeg")
 
+    def test_library_cache_signature_survives_json_roundtrip(self):
+        sig = A.library._cache_signature("/tmp/meta")
+        self.assertIsInstance(sig, str)
+        self.assertEqual(A.library._sig_key(json.loads(json.dumps(sig))), sig)
+        legacy = [2, "/tmp/meta", ["/tmp/catalog", 1, 2], "meta-key"]
+        loaded = json.loads(json.dumps(legacy))
+        self.assertEqual(A.library._sig_key(loaded), A.library._sig_key(legacy))
+
     def test_library_api_reuses_cached_payload(self):
         with tempfile.TemporaryDirectory() as td:
             meta = Path(td)

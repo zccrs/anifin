@@ -1122,7 +1122,7 @@ export default function App() {
       } else if (st && st.ok && !st.state) {
         setStartupReady(true)
       } else if (!st || !st.ok || st.state === 'initializing' || st.state === 'retrying') {
-        timer = setTimeout(check, 3000)
+        timer = setTimeout(check, 800)
       } else {
         setStartupReady(true)
       }
