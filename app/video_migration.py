@@ -14,7 +14,7 @@ import video_manager
 import video_store
 import videolayout as layout
 
-MIGRATION_VERSION = 3
+MIGRATION_VERSION = 4
 
 
 class LocalVideoAdapter:
@@ -294,13 +294,9 @@ def _cleanup_obsolete_metadata(view_season_dir, meta_season_dir, work, sn,
                         if _hide_meta_file(view_season_dir, meta_season_dir, nm, dry_run):
                             summary["meta_hidden"].append((nm, d))
                 elif parsed is None and legacy and stem.startswith(legacy):
-                    txt = ""
-                    try:
-                        with open(os.path.join(d, nm), encoding="utf-8", errors="ignore") as fh:
-                            txt = fh.read().strip()
-                    except OSError:
-                        pass
-                    if _is_placeholder_text(txt):
+                    # 已有规范分集文件时，旧标题前缀的幽灵占位（如 S02E27）直接隐藏；
+                    # 即使下层文件不可读也按文件名清理，避免 Jellyfin 出现幽灵集。
+                    if strm_names or nfo_names:
                         if _hide_meta_file(view_season_dir, meta_season_dir, nm, dry_run):
                             summary["meta_hidden"].append((nm, d))
             elif low.endswith(".nfo"):
