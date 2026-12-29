@@ -717,6 +717,8 @@ def serve(handler, path, query=None, redirect_url=None):
     # _queue_playback also clears this key before enqueueing, but it runs in a
     # background thread and can start after this request has already rendered.
     range_header = handler.headers.get("Range") or ""
+    if not isinstance(range_header, str):
+        range_header = ""
     range_match = re.match(r"bytes=(\d+)-", range_header.strip())
     initial_get = handler.command == "GET" and not (
         range_match and int(range_match.group(1)) > 0)
