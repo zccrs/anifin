@@ -123,3 +123,26 @@
 - 相关回归测试：`test_online_regressions`、`test_follow_proxy`、`test_series_aggregation`、`test_translations`、`test_api_paths`、`test_scheduler_events`、`test_follow_ops`、`test_download_manager*`、`test_meta_fuse`、`test_requested_changes`、`test_overlay_layout`、`test_metadata_paths`、`test_meta_auto` 全部通过。
 - 全量离线单元测试：`python3 -m unittest`（排除 `tests/test_smoke.py`）1561 tests OK (skipped=3)。
 - GitHub Release `v2.1.31` 包含 `cloud.lazycat.app.anifin-v2.1.31.lpk`（CI `Build LazyCat LPK package` 成功）；生产 `lzc-cli lpk install ... --apk n` 安装成功，`/api/about` 返回 `version=2.1.31`。
+
+## 9. 用户库扁平化与 pending 重试（2.1.32）
+
+### 9.1 根因
+
+- 用户库 FUSE 视图中，未聚合的非多季作品仍保留 `动漫/<季度>/<作品>` 层级；Jellyfin TV 库把第一层目录当 Series，导致 `愚者之夜`、`恋爱药的魔女`、`无职转生 第三季` 在「动漫」用户库只被索引成 `2026年-秋季番` 之类的假 Series，`_find_jf_pair` 匹配不到 `user-library` 路径，pending 30 次等待失败。
+- `process_pending` 每轮 `attempts=1`，而 `jf_sync_after_follow` 的 `attempts == 1` 会强制 `full_scan=True`，每轮分页扫描全部 Jellyfin Series/Movie 条目；3 条 pending 各扫一遍，一轮约 5–6 分钟，形成空转。
+
+### 9.2 修复
+
+- `jf_libraries._build_series_map`：聚合作品继续生成系列虚拟目录；非聚合的 `动漫`/`电视剧` 作品也生成顶层扁平虚拟行 `动漫/<作品目录>`（或 `电视剧/<作品目录>`），`seasons` 映射到真实季目录，`hide_paths` 隐藏原始季度路径；季度库 `_build_quarter_series_map` 保持不变，仍按季度分层。
+- `deploy/overlay_supervisor.py`：在 Jellyfin 启动前调用 `jf_libraries.prepare_user_library_early()`（使用 follow 记录与 `jf_follow_pending` 的 `rel` 路径），确保 Jellyfin 启动扫描看到新的扁平投影。
+- `jf_libraries._prepare_user_library`：系列投影文件变化且处于 FUSE 用户库路径时，通知用户库分类目录做局部刷新；`user_virtual_to_real` 支持把用户库虚拟路径反查回真实元数据路径，供收藏/取消收藏匹配使用。
+- `follow_ops.process_pending`：调用 `jf_sync_after_follow(..., allow_full_scan=False)`；`attempts=1` 时只做标题/目录名定向搜索，不再分页全库。`_find_jf_pair` 额外用去掉年份/TMDB 后缀的目录名作为搜索词。
+- 回归测试：`tests/test_series_aggregation.py` 覆盖扁平投影、FUSE 顶层视图与虚拟/真实路径互转；`tests/test_online_regressions.py` 覆盖 pending 重试禁用 full_scan、扁平用户库路径匹配。
+
+### 9.3 生产核验（2.1.32）
+
+- 安装 `v2.1.32` 后 `GET /api/about` 返回 `version=2.1.32`。
+- 用户库顶层已扁平化：`/data/user-library/动漫` 仅见 `冰之城墙 (2026) {tmdb-283428}`、`愚者之夜 (2026)`、`你好，我是受心上人所托来做恋爱药的魔女。 (2026)`、`无职转生 第三季 ～到了异世界就拿出真本事～ (2026)`，不再出现 `2026年-秋季番` 等季度目录。
+- `user-series.json` 中 3 部作品均为顶层扁平行（`root_path` 指向真实季度路径，`seasons` 指向真实季目录）。
+- Jellyfin 已索引出用户库条目：`愚者之夜 | /media/anif/user-library/动漫/愚者之夜 (2026)`、`你好，我是受心上人所托来做恋爱药的魔女。 | /media/anif/user-library/动漫/你好，我是受心上人所托来做恋爱药的魔女。 (2026)`、`无职转生 第三季 ～到了异世界就拿出真本事～ | /media/anif/user-library/动漫/无职转生 第三季 ～到了异世界就拿出真本事～ (2026)`。
+- `jf_follow_pending` 在下一轮重试后清零（3 → 0）；未出现全量分页扫描日志。
