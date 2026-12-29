@@ -550,6 +550,7 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
     if not roots:
         return 0
     added = 0
+    made_files = []
     prov_rows = []
     # 按源顺序确定目标本地季号/集号
     all_src = sorted(src, key=lambda x: (x["season"], x["ep"]))
@@ -584,6 +585,7 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
         for rp in roots:
             made_any.extend(_write_episode(rp, work, sn, ep, x, cfg, save_thumb=save_thumb))
         if made_any:
+            made_files.extend(made_any)
             added += 1
             nfo_made = next((x for x in made_any if str(x).endswith(".nfo")), "")
             if nfo_made:
@@ -622,6 +624,11 @@ def sync_work(work, cfg, today=None, log=None, save_thumb=True):
             _local_episode_provenance(
                 prov_rows, src_kind,
                 "TMDB API Terms of Use" if src_kind == "tmdb" else "CC BY-SA 3.0")
+        try:
+            import jf_refresh
+            jf_refresh.notify_paths(made_files, reason="meta_auto")
+        except Exception:                           # noqa: BLE001
+            pass
         notify_event("episodes_added", internal=True,
                      work_id=str(work.get("id") or ""),
                      title=str(work.get("title") or ""), added=added)

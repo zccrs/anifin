@@ -88,7 +88,7 @@ class FollowFavoriteSyncRegressionTests(unittest.TestCase):
                           return_value=[{"Id": "u1", "Name": "kt"}]), \
              patch.object(follow_ops, "_find_jf_pair", return_value=(None, None)), \
              patch.object(follow_ops.time, "sleep"), \
-             patch.object(follow_ops.jelly, "refresh_all") as refresh:
+             patch.object(follow_ops, "_notify_jf_path") as refresh:
             res = follow_ops.favorite_on_jellyfin(self.work["id"], attempts=3)
         self.assertFalse(res["ok"])
         self.assertEqual(res["failed"], [{"id": "u1", "user": "kt"}])
@@ -99,12 +99,12 @@ class FollowFavoriteSyncRegressionTests(unittest.TestCase):
                "jellyfin": {"url": "http://127.0.0.1:8096", "api_key": "k"}}
         with patch.object(follow_ops.C, "load", return_value=cfg), \
              patch.object(follow_ops, "refresh_user_library"), \
-             patch.object(follow_ops.jelly, "refresh_all") as refresh_all, \
+             patch.object(follow_ops, "_notify_follow_work", return_value=True) as notify_work, \
              patch.object(follow_ops, "favorite_on_jellyfin", return_value={"ok": True}) as fav:
             res = follow_ops.sync_all_follows_to_jellyfin()
         self.assertTrue(res["ok"])
         self.assertEqual(res["synced"], ["w1", "w2"])
-        refresh_all.assert_called_once()
+        self.assertEqual([c.args[0] for c in notify_work.call_args_list], ["w1", "w2"])
         self.assertEqual([c.args[0] for c in fav.call_args_list], ["w1", "w2"])
 
     def test_sync_follow_refreshes_jf_and_queues_retry_on_failure(self):
@@ -119,14 +119,15 @@ class FollowFavoriteSyncRegressionTests(unittest.TestCase):
         with patch.object(follow_ops.C, "load", side_effect=lambda: dict(cfg)), \
              patch.object(follow_ops.C, "patch", side_effect=patch_cfg), \
              patch.object(follow_ops, "refresh_user_library") as refresh_lib, \
-             patch.object(follow_ops.jelly, "refresh_all") as refresh_all, \
+             patch.object(follow_ops, "_notify_follow_work") as notify_work, \
              patch.object(follow_ops, "favorite_on_jellyfin",
                           return_value={"ok": False, "failed": [{"id": "u1", "user": "kt"}]}), \
              patch.object(follow_ops.library, "get", return_value=self.work):
             res = follow_ops.sync_follow_to_jellyfin(self.work["id"])
         self.assertFalse(res["ok"])
         refresh_lib.assert_called_once()
-        refresh_all.assert_called_once_with("http://127.0.0.1:8096", "k")
+        notify_work.assert_called_once_with(self.work["id"], log=None,
+                                            reason="follow", flush=True)
         pending = next(v["jf_follow_pending"] for v in saved if "jf_follow_pending" in v)
         self.assertEqual(pending[0]["user"], "u1")
         self.assertEqual(pending[0]["id"], self.work["id"])

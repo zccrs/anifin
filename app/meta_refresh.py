@@ -169,9 +169,11 @@ def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
     lines.append(f"  <bangumiid>{best.get('id')}</bangumiid>")
     lines.append(f"  <dateadded>{time.strftime('%F %T')}</dateadded>")
     lines.append("</tvshow>")
+    changed = []
     try:
         with open(nfo_path, "w", encoding="utf-8") as nfo_file:
             nfo_file.write("\n".join(lines) + "\n")
+        changed.append(nfo_path)
     except Exception as e:                      # noqa: BLE001
         return "fail", f"写 nfo 失败: {str(e)[:50]}"
 
@@ -183,6 +185,7 @@ def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
         dst = os.path.join(root, "poster." + ext)
         poster_ok = _grab(url, dst)
         if poster_ok:
+            changed.append(dst)
             for other in ("jpg", "png", "webp"):
                 if other != ext:
                     op = os.path.join(root, "poster." + other)
@@ -192,6 +195,11 @@ def refresh_work(meta_dir, work_dir_rel, log=print, fallback_dir=None):
                     except Exception:
                         pass
     note = f"已更新（{'含海报' if poster_ok else '无新海报'}）"
+    try:
+        import jf_refresh
+        jf_refresh.notify_paths(changed, reason="meta_refresh", meta_dir=meta_dir)
+    except Exception:                           # noqa: BLE001
+        pass
     try:
         import events
         events.publish("meta.updated", {"source": "meta_refresh",

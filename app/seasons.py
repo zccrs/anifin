@@ -168,6 +168,11 @@ def add_quarter(meta_dir, year, season, log=print, progress=None, check=None):
         log(f"  + {safe}")
         if progress:
             progress({"title": safe, "status": "ok", "note": "已创建"})
+    try:
+        import jf_refresh
+        jf_refresh.notify_path(qdir, reason="quarter_added")
+    except Exception:                           # noqa: BLE001
+        pass
     return {"quarter": qname, "created": created, "skipped": skipped,
             "noposter": noposter, "total": len(items)}
 
@@ -191,5 +196,10 @@ def remove_quarter(meta_dir, name, log=print):
         os.unlink(qdir)
     else:
         shutil.rmtree(qdir)
+    try:
+        import jf_refresh
+        jf_refresh.notify_path(qdir, reason="quarter_removed")
+    except Exception:                           # noqa: BLE001
+        pass
     log(f"已删除季度库 {name}（{n} 部）")
     return {"name": name, "removed": n, "was_symlink": was_link}

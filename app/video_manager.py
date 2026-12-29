@@ -1121,11 +1121,16 @@ class VideoManager:
         return out
 
     # ---------------- 写入/更新 .strm ----------------
-    def write_strm_text(self, path, text):
+    def write_strm_text(self, path, text, meta_dir=None):
         tmp = path + ".tmp-writing"
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(text)
         os.replace(tmp, path)
+        try:
+            import jf_refresh
+            jf_refresh.notify_path(path, reason="strm", meta_dir=meta_dir)
+        except Exception:                           # noqa: BLE001
+            pass
         return path
 
     def write_strm(self, work, title, fid, fname="", provider="115",
@@ -1250,7 +1255,7 @@ class VideoManager:
             was_placeholder = False
         if consume:
             was_placeholder = True
-        self.write_strm_text(dst, url)
+        self.write_strm_text(dst, url, meta_dir=meta_dir)
         if consume:
             try:
                 os.remove(consume)
@@ -1323,7 +1328,9 @@ class VideoManager:
                     try:
                         info = self.parse_strm_file(fp)
                         if not info.get("is_placeholder"):
-                            self.write_strm_text(fp, ph_url)
+                            self.write_strm_text(
+                                fp, ph_url,
+                                meta_dir=self.cfg.get("meta_dir") or None)
                             count += 1
                     except OSError:
                         pass
@@ -1461,7 +1468,8 @@ class VideoManager:
         if not target:
             target = self.placeholder_route(parsed)
         try:
-            self.write_strm_text(fp, target)
+            self.write_strm_text(fp, target,
+                                 meta_dir=self.cfg.get("meta_dir") or None)
             return True
         except OSError:
             return False

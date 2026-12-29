@@ -152,6 +152,7 @@ def _materialize_local_nfo(wid, tw):
         rel = str(work.get("path")).strip("/")
         view_root = os.path.join(ML.META_ROOT, rel)
         local_root = ML.local_work_root(rel, create=True)
+        written = []
         # 作品 NFO
         name = "movie.nfo" if rel.startswith("电影/") else "tvshow.nfo"
         src = os.path.join(local_root, name)
@@ -169,11 +170,18 @@ def _materialize_local_nfo(wid, tw):
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 with open(dst, "w", encoding="utf-8") as f:
                     f.write(xml)
+                written.append(dst)
             except OSError:
                 pass
         # 分集 NFO
         eps = tw.get("episodes") or []
         if not eps:
+            if written:
+                try:
+                    import jf_refresh
+                    jf_refresh.notify_paths(written, reason="translation")
+                except Exception:               # noqa: BLE001
+                    pass
             return
         for e in eps:
             try:
@@ -204,10 +212,18 @@ def _materialize_local_nfo(wid, tw):
                 if e.get("plot") and not is_untranslated(e["plot"]):
                     xml = _replace_tag(xml, "plot", e["plot"], cdata=True)
                 os.makedirs(local_sdir, exist_ok=True)
-                with open(os.path.join(local_sdir, fname), "w", encoding="utf-8") as f:
+                dst = os.path.join(local_sdir, fname)
+                with open(dst, "w", encoding="utf-8") as f:
                     f.write(xml)
+                written.append(dst)
             except OSError:
                 continue
+        if written:
+            try:
+                import jf_refresh
+                jf_refresh.notify_paths(written, reason="translation")
+            except Exception:                   # noqa: BLE001
+                pass
     except Exception:
         pass
 

@@ -65,6 +65,35 @@ def refresh_all(url, token):
         return {"ok": c in (200, 204), "code": c}
 
 
+def media_updated(url, token, updates, update_type="Modified"):
+    """Report changed media paths so Jellyfin refreshes only those directories.
+
+    Jellyfin ignores UpdateType and re-reads each path; the important part is
+    sending the specific directory/file instead of /Library/Refresh.
+    """
+    base = url.rstrip("/")
+    items = []
+    for update in updates or []:
+        if isinstance(update, dict):
+            path = str(update.get("Path") or update.get("path") or "").strip()
+            utype = str(update.get("UpdateType") or update.get("update_type")
+                        or update_type)
+        else:
+            path = str(update or "").strip()
+            utype = str(update_type)
+        if not path:
+            continue
+        items.append({"Path": path, "UpdateType": utype})
+    if not items:
+        return {"ok": True, "code": 204, "count": 0}
+    try:
+        c, _ = _req(base + "/Library/Media/Updated", token, method="POST",
+                    body={"Updates": items})
+        return {"ok": c in (200, 204), "code": c, "count": len(items)}
+    except Exception as e:                          # noqa: BLE001
+        return {"ok": False, "error": str(e)[:120], "count": len(items)}
+
+
 # ---------------- 片头片尾（媒体分段） ----------------
 def find_series(url, token, title, year=""):
     """按标题在 Jellyfin 里找 Series"""

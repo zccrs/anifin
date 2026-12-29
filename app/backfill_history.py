@@ -1351,6 +1351,19 @@ def _run_job(job_id, cfg, *, meta_dir=None, upper_root=None, works=None, log=Non
                 status, source, note, created = _fill_item(item, work, upper_root, log=log)
                 if created:
                     worked += int(created)
+                    try:
+                        import jf_refresh
+                        rel = _safe_rel(item.get("path") or (work or {}).get("path") or "")
+                        sn = int(item.get("target_season") or item.get("season") or 0)
+                        if rel and sn > 0:
+                            upper_work = os.path.join(_safe_upper_root(upper_root),
+                                                      *rel.split("/"))
+                            dst_season = os.path.join(upper_work, _season_dir_name(sn))
+                            jf_refresh.notify_paths([upper_work, dst_season],
+                                                    reason="backfill",
+                                                    meta_dir=meta_dir)
+                    except Exception:               # noqa: BLE001
+                        pass
             except Exception as exc:                # noqa: BLE001
                 status, source, note, created = "failed", "", f"补全失败: {str(exc)[:140]}", 0
             with _LOCK:

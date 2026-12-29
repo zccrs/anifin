@@ -23,6 +23,60 @@ def _log(msg):
         print(msg, flush=True)
 
 
+def _notify_jf_path(path, reason="follow", flush=False):
+    try:
+        import jf_refresh
+        if not jf_refresh.notify_path(path, reason=reason):
+            return False
+        if flush:
+            jf_refresh.flush_now(reason)
+        return True
+    except Exception:                               # noqa: BLE001
+        return False
+
+
+def notify_follow_removed(work_id, log=None):
+    """Refresh the old user-library path after a follow is removed."""
+    try:
+        import jf_libraries
+        cfg = C.load()
+        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        work = library.get(meta_dir, str(work_id)) or library.catalog_entry(str(work_id))
+        rel = str((work or {}).get("path") or "")
+        if not rel:
+            return False
+        view_rel = jf_libraries.projected_user_rel(rel)
+        user_abs = os.path.join(jf_libraries.USER_LIBRARY_ROOT, view_rel)
+        return _notify_jf_path(user_abs, reason="follow_remove", flush=True)
+    except Exception as exc:                        # noqa: BLE001
+        if log:
+            log(f"取消追番局部刷新失败：{str(exc)[:120]}")
+        return False
+
+
+def _notify_follow_work(work_id, log=None, reason="follow", flush=True):
+    try:
+        import jf_refresh
+        import jf_libraries
+        cfg = C.load()
+        meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+        work = library.get(meta_dir, str(work_id)) or library.catalog_entry(str(work_id))
+        rel = str((work or {}).get("path") or "")
+        if not rel:
+            return False
+        view_rel = jf_libraries.projected_user_rel(rel)
+        user_abs = os.path.join(jf_libraries.USER_LIBRARY_ROOT, view_rel)
+        if not jf_refresh.notify_path(user_abs, reason=reason):
+            return False
+        if flush:
+            jf_refresh.flush_now(reason)
+        return True
+    except Exception as exc:                        # noqa: BLE001
+        if log:
+            log(f"追番局部刷新请求失败：{str(exc)[:120]}")
+        return False
+
+
 def _path_match(item_path, target, item_type=""):
     p = os.path.normpath(str(item_path or ""))
     t = os.path.normpath(str(target or ""))
@@ -99,10 +153,7 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
                 jf_libraries.sync(url, key, user_root, log=_log)
             except Exception as exc:
                 _log("用户媒体库同步请求失败，继续检查索引：" + type(exc).__name__)
-            try:
-                jelly.refresh_all(url, key)
-            except Exception as exc:
-                _log("媒体库刷新请求失败，继续检查索引：" + type(exc).__name__)
+            _notify_jf_path(user_abs, reason="follow", flush=True)
             for attempt in range(attempts):
                 user_item, meta_item = _find_jf_pair(url, key, title, user_abs, meta_abs, uid,
                                                      full_scan=attempt in (3, 10, attempts - 1) or attempts == 1)
@@ -139,7 +190,7 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
                 jelly.book_library(url, key, library_name, paths,
                                    "movies" if category == "电影" else "tvshows",
                                    owned_root=ML.jf_visible_path(os.path.join(user_root, category)))
-        jelly.refresh_all(url, key)
+        _notify_jf_path(user_abs, reason="follow", flush=True)
     except Exception as e:
         _log(f"Jellyfin 扫描请求失败 {str(e)[:100]}")
     for attempt in range(attempts):
@@ -523,10 +574,7 @@ def favorite_on_jellyfin(work_id, log=None, attempts=25):
                 break
             if not refreshed and attempt >= 2:
                 refreshed = True
-                try:
-                    jelly.refresh_all(url, key)
-                except Exception:
-                    pass
+                _notify_jf_path(user_abs, reason="favorite", flush=True)
             if attempt + 1 < attempts:
                 time.sleep(2)
         if not ok:
@@ -578,10 +626,7 @@ def sync_follow_to_jellyfin(work_id, log=None):
     jf = C.load().get("jellyfin") or {}
     url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
     if url and key:
-        try:
-            jelly.refresh_all(url, key)
-        except Exception:
-            pass
+        _notify_follow_work(work_id, log=log, reason="follow", flush=True)
     result = favorite_on_jellyfin(work_id, log=log)
     if not result.get("ok", False):
         if log:
@@ -605,10 +650,16 @@ def sync_all_follows_to_jellyfin(log=None, attempts=2):
                if isinstance(f, dict) and f.get("id")]
     if not follows:
         return {"ok": True, "synced": [], "failed": []}
-    try:
-        jelly.refresh_all(url, key)
-    except Exception:
-        pass
+    notified = False
+    for wid in follows:
+        if _notify_follow_work(wid, log=log, reason="follow", flush=False):
+            notified = True
+    if notified:
+        try:
+            import jf_refresh
+            jf_refresh.flush_now("follow_startup")
+        except Exception:
+            pass
     synced, failed = [], []
     for wid in follows:
         res = favorite_on_jellyfin(wid, log=log, attempts=attempts)

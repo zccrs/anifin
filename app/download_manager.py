@@ -323,6 +323,11 @@ def add_video_download(cfg, args, log=None):
                     + f"</{tag}>\n")
             with open(nfo_path, "w", encoding="utf-8") as output:
                 output.write(body)
+        try:
+            import jf_refresh
+            jf_refresh.notify_path(root, reason="work_created", meta_dir=meta_dir)
+        except Exception:                           # noqa: BLE001
+            pass
         wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
         try:
             VL.ensure_work_dir(cfg, VL.work_for(title, lib, year,

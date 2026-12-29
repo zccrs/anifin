@@ -1412,6 +1412,11 @@ def update_user_meta_host(cfg, log=_log, roots=None):
                         os.chmod(tmp, mode)
                         os.replace(tmp, path)
                         count += 1
+                        try:
+                            import jf_refresh
+                            jf_refresh.notify_path(path, reason="strm_host")
+                        except Exception:           # noqa: BLE001
+                            pass
                     except OSError as e:
                         log(f"用户元数据 Host 更新失败 {str(e)[:100]}")
                     finally:

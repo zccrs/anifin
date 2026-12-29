@@ -988,8 +988,8 @@ def _after_meta_git_update(res):
 def _jf_after_download(jf):
     """下载（strm）完成后刷新 Jellyfin 媒体库，并延迟自动触发片头片尾扫描。
 
-    同一轮或紧邻的多个下载完成会合并成一次媒体库刷新（AutoBangumi 式
-    debounce），避免连续任务反复触发全库扫描；片头片尾扫描保持原来的延迟。
+    写入 upper 的 strm/nfo 已由 jf_refresh 记录并 debounce；这里强制把待发送的
+    局部路径刷新出去（只刷新变更目录，不做全库扫描），再延迟触发片头片尾扫描。
     """
     url = (jf or {}).get("url") or ""
     key = (jf or {}).get("api_key") or ""
@@ -999,10 +999,12 @@ def _jf_after_download(jf):
 
     def _run():
         try:
-            r = jelly.refresh_all(url, key)
-            log(f"下载后刷新媒体库 → {r}")
+            import jf_refresh
+            r = jf_refresh.flush_now("download")
+            if r.get("sent"):
+                log(f"下载后局部刷新媒体库 → {r}")
         except Exception as e:                      # noqa: BLE001
-            log(f"下载后刷新媒体库失败: {str(e)[:120]}")
+            log(f"下载后局部刷新媒体库失败: {str(e)[:120]}")
 
         def _seg():
             # 等 JF 把新的 strm 扫进库后再触发分段探测
@@ -3453,6 +3455,10 @@ class H(BaseHTTPRequestHandler):
                     except Exception as exc:              # noqa: BLE001
                         log(f"移除追番时取消 JF 收藏失败：{str(exc)[:120]}")
                         unfav = {"ok": False, "removed": 0, "error": str(exc)[:120]}
+                    try:
+                        follow_ops.notify_follow_removed(wid, log=log)
+                    except Exception as exc:              # noqa: BLE001
+                        log(f"移除追番局部刷新失败：{str(exc)[:120]}")
                 threading.Thread(target=follow_ops.refresh_user_library, kwargs={"log": log}, daemon=True).start()
                 return self._send(200, {"ok": True, "follow": f,
                                         "unfavorited": int(unfav.get("removed") or 0),
@@ -3574,6 +3580,11 @@ class H(BaseHTTPRequestHandler):
                             library.invalidate()
                         except Exception:
                             pass
+                        try:
+                            import jf_refresh
+                            jf_refresh.flush_now("meta_refresh_batch")
+                        except Exception:
+                            pass
                     except Exception as e:          # noqa: BLE001
                         metajobs.finish(jid, error=str(e)[:200])
 
@@ -3672,10 +3683,10 @@ class H(BaseHTTPRequestHandler):
                             library.invalidate()
                         except Exception:
                             pass
-                        jf = (C.load().get("jellyfin") or {})
-                        if st == "ok" and jf.get("url") and jf.get("api_key"):
+                        if st == "ok":
                             try:
-                                jelly.refresh_all(jf["url"], jf["api_key"])
+                                import jf_refresh
+                                jf_refresh.flush_now("meta_refresh")
                             except Exception:
                                 pass
                         log(f"单部元数据刷新 {w.get('title')}: {st} {note}")

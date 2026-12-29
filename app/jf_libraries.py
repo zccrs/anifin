@@ -596,11 +596,7 @@ def _prepare_user_library(allowed_paths=None, meta_dir=None):
     return series_map
 
 
-def projected_user_rel(rel):
-    """Return the virtual user-library rel for a work path (aggregated when applicable)."""
-    rel = os.path.normpath(str(rel or ""))
-    if not rel or rel == ".":
-        return rel
+def _series_rows_payload():
     path = _series_map_file()
     try:
         st = os.stat(path)
@@ -609,22 +605,57 @@ def projected_user_rel(rel):
         key = None
     cached = _SERIES_VIEW_CACHE.get("data")
     if cached is not None and _SERIES_VIEW_CACHE.get("key") == key:
-        payload = cached
-    else:
-        try:
-            with open(path, encoding="utf-8") as fh:
-                payload = json.load(fh)
-        except Exception:
-            payload = {}
-        _SERIES_VIEW_CACHE.update(key=key, data=payload)
-    for row in (payload or {}).get("series") or []:
+        return cached
+    try:
+        with open(path, encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except Exception:
+        payload = {}
+    _SERIES_VIEW_CACHE.update(key=key, data=payload)
+    return payload
+
+
+def _virtual_rel_from_rows(rel, rows):
+    rel = os.path.normpath(str(rel or ""))
+    if not rel or rel == ".":
+        return rel
+    best = None
+    for row in rows or []:
         if not isinstance(row, dict):
             continue
-        for hide in row.get("hide_paths") or []:
+        d = os.path.normpath(str(row.get("dir") or ""))
+        if not d:
+            continue
+        for season_name, target in (row.get("seasons") or {}).items():
+            t = os.path.normpath(str(target or ""))
+            if t and (rel == t or rel.startswith(t + "/")):
+                cand = d + "/" + str(season_name) + rel[len(t):]
+                if best is None or len(t) > best[0]:
+                    best = (len(t), cand)
+        for hide in list(row.get("hide_paths") or []) + [row.get("root_path")]:
             h = os.path.normpath(str(hide or ""))
             if h and (rel == h or rel.startswith(h + "/")):
-                return str(row.get("dir") or rel)
-    return rel
+                cand = d + rel[len(h):]
+                if best is None or len(h) > best[0]:
+                    best = (len(h), cand)
+    return best[1] if best else rel
+
+
+def user_virtual_rel(rel):
+    """Map a real work/season/file path to the user-library virtual path."""
+    payload = _series_rows_payload()
+    return _virtual_rel_from_rows(rel, (payload or {}).get("series") or [])
+
+
+def quarter_virtual_rel(rel):
+    """Map a real work/season/file path to the quarter-library virtual path."""
+    payload = _quarter_rows_payload()
+    return _virtual_rel_from_rows(rel, (payload or {}).get("series") or [])
+
+
+def projected_user_rel(rel):
+    """Return the virtual user-library rel for a work path (aggregated when applicable)."""
+    return user_virtual_rel(rel)
 
 
 _SERIES_VIEW_CACHE = {"key": None, "data": None}
