@@ -5,8 +5,10 @@ cache layer, then the read-only git layer), so the UI can render the deepest
 layer at the bottom.
 Only metadata layers are counted; network drives / video files are excluded.
 """
+import json
 import os
 import stat
+import threading
 import time
 
 import meta_fuse as MF
@@ -18,6 +20,8 @@ _cache = {"at": 0.0, "data": None}
 _CACHE_TTL = 10.0
 _image_cache_summary = {"root": "", "at": 0.0, "data": None}
 _IMAGE_CACHE_SUMMARY_TTL = 15.0
+_IMAGE_CACHE_SUMMARY_REFRESH_LOCK = threading.Lock()
+_IMAGE_CACHE_SUMMARY_REFRESH = {"on": False}
 _image_cache_list_cache = {"root": "", "at": 0.0, "data": None}
 _IMAGE_CACHE_LIST_TTL = 15.0
 IMAGE_CACHE_PAGE_SIZE = 100
@@ -91,6 +95,27 @@ def _scan_image_cache(root, collect_items):
     return exists, count, total, items
 
 
+def _image_cache_summary_file(root):
+    return root.rstrip(os.sep) + ".summary.json"
+
+
+def _read_image_cache_summary_file(root):
+    try:
+        with open(_image_cache_summary_file(root), encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not data.get("ok"):
+            return None
+        return {
+            "ok": True,
+            "exists": bool(data.get("exists")),
+            "count": int(data.get("count") or 0),
+            "total_bytes": int(data.get("total_bytes") or 0),
+            "generated_at": int(data.get("generated_at") or 0),
+        }
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def _store_image_cache_summary(root, exists, count, total):
     data = {
         "ok": True,
@@ -100,7 +125,36 @@ def _store_image_cache_summary(root, exists, count, total):
         "generated_at": int(time.time()),
     }
     _image_cache_summary.update({"root": root, "at": time.time(), "data": data})
+    try:
+        path = _image_cache_summary_file(root)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        pass
     return data
+
+
+def _start_image_cache_summary_refresh(root):
+    with _IMAGE_CACHE_SUMMARY_REFRESH_LOCK:
+        if _IMAGE_CACHE_SUMMARY_REFRESH["on"]:
+            return
+        _IMAGE_CACHE_SUMMARY_REFRESH["on"] = True
+
+    def run():
+        try:
+            exists, count, total, _items = _scan_image_cache(root, collect_items=False)
+            _store_image_cache_summary(root, exists, count, total)
+        finally:
+            with _IMAGE_CACHE_SUMMARY_REFRESH_LOCK:
+                _IMAGE_CACHE_SUMMARY_REFRESH["on"] = False
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except Exception:
+        with _IMAGE_CACHE_SUMMARY_REFRESH_LOCK:
+            _IMAGE_CACHE_SUMMARY_REFRESH["on"] = False
 
 
 def image_cache_summary(force=False):
@@ -110,6 +164,12 @@ def image_cache_summary(force=False):
     if (not force and cached.get("root") == root and cached.get("data")
             and time.time() - cached["at"] < _IMAGE_CACHE_SUMMARY_TTL):
         return dict(cached["data"])
+    if not force:
+        persisted = _read_image_cache_summary_file(root)
+        if persisted:
+            # 首页/下载页进入不等待全量遍历：先返回上次摘要，后台刷新最新计数。
+            _start_image_cache_summary_refresh(root)
+            return persisted
     exists, count, total, _items = _scan_image_cache(root, collect_items=False)
     return _store_image_cache_summary(root, exists, count, total)
 

@@ -398,6 +398,31 @@ class ImageCacheListTest(unittest.TestCase):
         self.assertEqual(len(refreshed["items"]), 1)
         self.assertEqual(refreshed["items"][0]["path"], "img-104.webp")
 
+    def test_summary_persists_and_serves_stale_while_refreshing(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            cache.mkdir(parents=True)
+            (cache / "a.webp").write_bytes(b"abc")
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(meta_storage._image_cache_summary,
+                            {"root": "", "at": 0.0, "data": None}):
+                first = meta_storage.image_cache_summary(force=True)
+                self.assertEqual(first["count"], 1)
+                self.assertEqual(first["total_bytes"], 3)
+                self.assertTrue((Path(td) / "cache.summary.json").is_file())
+                with patch.dict(meta_storage._image_cache_summary,
+                                {"root": "", "at": 0.0, "data": None}):
+                    (cache / "b.webp").write_bytes(b"12345")
+                    with patch.object(meta_storage,
+                                      "_start_image_cache_summary_refresh") as refresh:
+                        stale = meta_storage.image_cache_summary()
+                    self.assertEqual(stale["count"], 1)
+                    self.assertEqual(stale["total_bytes"], 3)
+                    refresh.assert_called_once_with(str(cache))
+                    fresh = meta_storage.image_cache_summary(force=True)
+                    self.assertEqual(fresh["count"], 2)
+                    self.assertEqual(fresh["total_bytes"], 8)
+
     def test_summary_scans_without_items_and_caches(self):
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td) / "cache"

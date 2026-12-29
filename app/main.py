@@ -3650,6 +3650,10 @@ def initialize_background():
     _STARTUP.update(state="ready", error="")
     _LAYOUT_READY.set()
     try:
+        threading.Thread(target=meta_storage.image_cache_summary, daemon=True).start()
+    except Exception:
+        pass
+    try:
         event_checker.start(log=log)
     except Exception as exc:                          # noqa: BLE001
         log(f"事件检查器启动失败：{str(exc)[:120]}")
