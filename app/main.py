@@ -3936,6 +3936,20 @@ def initialize_background():
             seasons.list_quarters(C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
         except Exception:
             pass
+    def _normalize_videos_bg():
+        try:
+            import video_migration
+            res = video_migration.migrate_if_needed(C.load(), log=log)
+            if res.get("skipped"):
+                return
+            if res.get("errors"):
+                log("存量视频规范化存在错误，将下次启动重试：" + str(len(res["errors"])) + " 项")
+        except Exception as exc:                  # noqa: BLE001
+            log(f"存量视频规范化失败：{str(exc)[:100]}")
+    try:
+        threading.Thread(target=_normalize_videos_bg, daemon=True).start()
+    except Exception:
+        pass
     try:
         threading.Thread(target=_cleanup_history_bg, daemon=True).start()
     except Exception:

@@ -288,7 +288,19 @@ def series_prior_episode_count(work, season=None):
         if not isinstance(c, dict) or str(c.get("id") or "") == wid:
             continue
         csf = series_fields(c)
-        if str(csf.get("series_id") or "") != sid:
+        same_series = str(csf.get("series_id") or "") == sid
+        parent_work = str(c.get("id") or "") == sid
+        if not same_series and not parent_work:
+            continue
+        if parent_work and not same_series:
+            # 新拆分的单季作品把旧合集作品 id 存成 series_id；直接取合集里更早季集数。
+            for s in c.get("seasons") or []:
+                try:
+                    csn = int(s.get("season") or 1)
+                except (TypeError, ValueError):
+                    csn = 1
+                if 0 < csn < real_sn:
+                    total += len(s.get("episodes") or [])
             continue
         try:
             csn = int(csf.get("season_number") or 0)
@@ -300,6 +312,59 @@ def series_prior_episode_count(work, season=None):
         _SERIES_PRIOR_CACHE.clear()
     _SERIES_PRIOR_CACHE[key] = total
     return total
+
+
+def standard_episode_number(work, season, raw_ep, allow_offset=True):
+    """把发布组连续编号/绝对集号换算到当前结构季的标准集号；无效返回 None。"""
+    try:
+        raw = int(raw_ep)
+    except (TypeError, ValueError):
+        return None
+    if raw <= 0:
+        return None
+    work = work or {}
+    sn = resolve_season_number(work, season)
+    eps = []
+    for s in work.get("seasons") or []:
+        if not isinstance(s, dict):
+            continue
+        try:
+            s_sn = int(s.get("season") or 1)
+        except (TypeError, ValueError):
+            continue
+        if s_sn != int(sn):
+            continue
+        for e in s.get("episodes") or s.get("eps") or []:
+            if not isinstance(e, dict):
+                continue
+            try:
+                ep = int(e.get("ep") or 0)
+            except (TypeError, ValueError):
+                continue
+            if ep > 0:
+                eps.append(ep)
+    if not eps:
+        return raw
+    valid = set(eps)
+    if raw in valid:
+        return raw
+    if not allow_offset:
+        return None
+    structural = structural_season_numbers(work)
+    before = 0
+    for s in work.get("seasons") or []:
+        if not isinstance(s, dict):
+            continue
+        try:
+            s_sn = int(s.get("season") or 1)
+        except (TypeError, ValueError):
+            continue
+        if s_sn < int(sn):
+            before += len(s.get("episodes") or s.get("eps") or [])
+    if before == 0 and len(structural) == 1:
+        before = series_prior_episode_count(work, sn)
+    mapped = raw - before
+    return mapped if mapped in valid else None
 
 
 def resolve_season_number(work, season=None, default=None):

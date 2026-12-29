@@ -123,20 +123,50 @@ def _video_names_match(names, movie, season, episode):
     return False
 
 
-def _episode_from_video_name(name, movie=False, season=None):
+def _episode_from_video_name(name, movie=False, season=None, work=None):
     if not movie:
         m = re.search(r"(?i)S(\d{1,2})E(\d{1,4})", str(name or ""))
         if m:
             try:
-                return int(m.group(1)), int(m.group(2))
+                ps, pe = int(m.group(1)), int(m.group(2))
             except (TypeError, ValueError):
                 return None
+            if work is not None:
+                import library as _L
+                structural = _L.structural_season_numbers(work)
+                sf = _L.series_fields(work)
+                real_sn = int(sf.get("season_number") or 0)
+                title_sn = _L._season_from_title(
+                    str(work.get("title") or work.get("name") or "")) or 0
+                expected_real = real_sn
+                if expected_real <= 1 and title_sn > 1 and len(structural) == 1:
+                    expected_real = title_sn
+                if (len(structural) == 1 and expected_real > 0 and ps == expected_real
+                        and structural[0] != ps):
+                    ps = structural[0]
+                elif season is not None and ps != int(season):
+                    return None
+                if season is not None:
+                    mapped = _L.standard_episode_number(
+                        work, season, pe, allow_offset=False)
+                    if mapped is None:
+                        return None
+                    pe = mapped
+            elif season is not None and ps != int(season):
+                return None
+            return ps, pe
         # Preserve-original-name downloads often use release names such as
         # "[Group] Title - 12.mkv" without SxxExx; parse those as well.
         try:
             from placeholder import episode_from_name
             ep = episode_from_name(name, season)
             if ep:
+                if work is not None and season is not None:
+                    import library as _L
+                    mapped = _L.standard_episode_number(work, season, ep)
+                    if mapped is None:
+                        return None
+                    ep = mapped
                 return (int(season or 1), int(ep))
         except Exception:
             pass
@@ -437,7 +467,7 @@ class VideoManager:
             for x in self._list_115(cookie, scid):
                 if not is_valid_video_entry("115", x):
                     continue
-                parsed = _episode_from_video_name(_entry_name(x), season=sn)
+                parsed = _episode_from_video_name(_entry_name(x), season=sn, work=work)
                 if not parsed or int(parsed[0]) != sn:
                     continue
                 yield self._record(target, "115", x, sn, parsed[1], vdir)
@@ -478,7 +508,7 @@ class VideoManager:
             for x in self._list_quark(cookie, scid):
                 if not is_valid_video_entry("quark", x):
                     continue
-                parsed = _episode_from_video_name(_entry_name(x), season=sn)
+                parsed = _episode_from_video_name(_entry_name(x), season=sn, work=work)
                 if not parsed or int(parsed[0]) != sn:
                     continue
                 yield self._record(target, "quark", x, sn, parsed[1], vdir)
@@ -533,7 +563,7 @@ class VideoManager:
                 name = p.name
                 if not _video_ext_ok(name) or _sample_name(name):
                     continue
-                parsed = _episode_from_video_name(name, season=sn)
+                parsed = _episode_from_video_name(name, season=sn, work=work)
                 if not parsed or int(parsed[0]) != sn:
                     continue
                 try:

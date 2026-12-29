@@ -345,6 +345,17 @@ def _infohash_from_url(url):
     return m.group(1).lower() if m else ""
 
 
+def _submit_115_delete_task(cookie, client, info_hash):
+    h = str(info_hash or "").strip().lower()
+    if not h:
+        return False
+    try:
+        r = v115.call(cookie, client, "clouddownload_task_del", h)
+        return not (isinstance(r, dict) and r.get("state") is False)
+    except Exception:
+        return False
+
+
 def _submit_115(cfg, dest, url):
     cookie = cookies(cfg, dest["mount_id"])
     client = v115.client(cookie)
@@ -380,22 +391,33 @@ def _submit_115(cfg, dest, url):
             except Exception:
                 row = None
             row_cid = str((row or {}).get("wp_path_id") or "")
+            row_fid = str((row or {}).get("file_id") or "")
+            row_hash = str((row or {}).get("info_hash") or "").lower()
             try:
                 v115.call(cookie, client, "fs_delete", cid)
             except Exception:
                 pass
-            if row and (not row_cid or row_cid == "0") and row.get("file_id"):
-                # 115 的“任务已存在”记录可能没有 wp_path_id，但带已完成文件 ID/提取码
-                return {"cloud_destination": dict(dest, task_cid=row_cid),
-                        "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
+            if row and (not row_cid or row_cid == "0") and row_fid:
+                # 115 的“任务已存在”记录可能没有 wp_path_id，但带已完成文件 ID/提取码，
+                # 完成阶段按 info_hash / file_id 定位，不再依赖空的 task_cid 干等超时。
+                if str(row.get("status")) == "-1":
+                    _submit_115_delete_task(cookie, client, row_hash or ih)
+                    r2, cid2 = _add_new_task()
+                    if r2.get("state"):
+                        return {"cloud_destination": dict(dest, task_cid=cid2, temp_root_cid=temp_root),
+                                "cloud_hash": r2.get("info_hash") or ih}
+                    try:
+                        v115.call(cookie, client, "fs_delete", cid2)
+                    except Exception:
+                        pass
+                    raise ValueError("115 旧的复用离线任务失败，重新提交失败：" + msg[:100])
+                return {"cloud_destination": dict(dest, task_cid=row_cid, cloud_file_id=row_fid),
+                        "cloud_hash": row_hash or ih, "reused_existing": True}
             if row and row_cid.isdigit() and row_cid != "0":
                 status = str(row.get("status"))
                 if status == "-1":
                     # 旧的失败任务：删除旧任务后重试一次。
-                    try:
-                        v115.call(cookie, client, "clouddownload_task_del", ih)
-                    except Exception:
-                        pass
+                    _submit_115_delete_task(cookie, client, row_hash or ih)
                     _safe_delete_115(cookie, client, row_cid)
                     r2, cid2 = _add_new_task()
                     if r2.get("state"):
@@ -412,11 +434,12 @@ def _submit_115(cfg, dest, url):
                         # 列目录暂时失败时仍交给完成阶段重试，不贸然删任务重下。
                         existing_files = None
                     if existing_files is None or existing_files:
-                        return {"cloud_destination": dict(dest, task_cid=row_cid),
-                                "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
+                        return {"cloud_destination": dict(dest, task_cid=row_cid,
+                                                          cloud_file_id=row_fid or None),
+                                "cloud_hash": row_hash or ih, "reused_existing": True}
                     # 旧任务已完成但临时目录为空（通常文件已被 move/rename 整理到标准目录）。
                     # 清掉旧任务记录并重新提交；不能复用这个空目录等 30 分钟超时后静默回退。
-                    old_hash = ih or str(row.get("info_hash") or "").lower()
+                    old_hash = ih or row_hash
                     if not old_hash:
                         raise ValueError("115 已有完成的离线任务但临时目录为空，且无法确定 info_hash 重试")
                     try:
@@ -436,8 +459,23 @@ def _submit_115(cfg, dest, url):
                         pass
                     raise ValueError("115 已有完成的离线任务但临时目录为空，重新提交失败：" + msg[:100])
                 else:
-                    return {"cloud_destination": dict(dest, task_cid=row_cid),
-                            "cloud_hash": str(row.get("info_hash") or ih), "reused_existing": True}
+                    return {"cloud_destination": dict(dest, task_cid=row_cid,
+                                                      cloud_file_id=row_fid or None),
+                            "cloud_hash": row_hash or ih, "reused_existing": True}
+            # 没有 wp_path_id 也没有 file_id：无法定位旧任务目录，删旧任务重提。
+            old_hash = (row_hash or ih)
+            if old_hash:
+                _submit_115_delete_task(cookie, client, old_hash)
+            _safe_delete_115(cookie, client, row_cid)
+            r2, cid2 = _add_new_task()
+            if r2.get("state"):
+                return {"cloud_destination": dict(dest, task_cid=cid2, temp_root_cid=temp_root),
+                        "cloud_hash": r2.get("info_hash") or old_hash}
+            try:
+                v115.call(cookie, client, "fs_delete", cid2)
+            except Exception:
+                pass
+            raise ValueError("115 已有离线任务但缺少 wp_path_id，删除旧任务后重新提交失败：" + msg[:100])
         try:
             v115.call(cookie, client, "fs_delete", cid)
         except Exception:
@@ -496,8 +534,39 @@ def _completed_115(cfg, task):
     cookie = cookies(cfg, dest["mount_id"])
     client = v115.client(cookie)
     rows = offline_rows(client, cookies=cookie)
-    row = next((r for r in rows if str(r.get("wp_path_id")) == dest["task_cid"] and
-                (not task.get("cloud_hash") or r.get("info_hash") == task["cloud_hash"])), None)
+    want_cid = str(dest.get("task_cid") or "")
+    want_hash = str(task.get("cloud_hash") or "").lower()
+    want_file_id = str(dest.get("cloud_file_id") or "")
+
+    def _row_match(r):
+        rid = str(r.get("wp_path_id") or "")
+        rhash = str(r.get("info_hash") or "").lower()
+        rfile = str(r.get("file_id") or "")
+        if want_cid and want_cid != "0" and rid == want_cid and (
+                not want_hash or not rhash or rhash == want_hash):
+            return True
+        if want_hash and rhash == want_hash:
+            return True
+        if want_file_id and rfile == want_file_id:
+            return True
+        return False
+
+    row = next((r for r in rows if _row_match(r)), None)
+    if not row and want_cid in ("", "0"):
+        weak = [r for r in rows if str(r.get("wp_path_id") or "") == want_cid]
+        if len(weak) == 1:
+            row = weak[0]
+    if not row and (not want_cid or want_cid == "0") and want_file_id:
+        # 旧记录可能已从离线任务列表消失，但已完成文件 ID 仍可直接查询。
+        try:
+            detail = v115.call(cookie, client, "fs_file", want_file_id).get("data") or {}
+            if isinstance(detail, list):
+                detail = detail[0] if detail else {}
+            if detail and (detail.get("fid") or str(detail.get("fc")) in ("0", "1")):
+                row = {"file_id": want_file_id, "status": "2",
+                       "info_hash": want_hash, "wp_path_id": want_cid}
+        except Exception:
+            row = None
     if row:
         try:
             pct = max(0, min(100, int(row.get("percentDone") or 0)))
@@ -511,12 +580,18 @@ def _completed_115(cfg, task):
     if row and str(row.get("status")) == "-1":
         detail = str(row.get("status_text") or "").strip()
         raise CloudTaskFailed("115 离线任务失败" + (("：" + detail) if detail else ""))
-    if not row or str(row.get("status")) != "2":
+    if not row:
+        if not want_cid or want_cid == "0":
+            raise CloudTaskFailed("115 复用离线任务无法定位 wp_path_id/file_id（任务记录已失效）")
+        return None
+    if str(row.get("status")) != "2":
         return None
     task["progress"] = 99
     task["progress_text"] = "115 离线已完成，等待定位视频"
     client = v115.client(cookie)
-    task_cid = str(dest.get("task_cid") or "")
+    task_cid = str(dest.get("task_cid") or row.get("wp_path_id") or "")
+    if task_cid and task_cid != str(dest.get("task_cid") or ""):
+        dest["task_cid"] = task_cid
     if (not task_cid or task_cid == "0") and row.get("file_id"):
         detail = v115.call(cookie, client, "fs_file", str(row["file_id"])).get("data") or {}
         if isinstance(detail, list):

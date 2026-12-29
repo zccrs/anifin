@@ -26,10 +26,16 @@ class CloudLayout:
         if self.provider == "115":
             import v115
             return [{"id": str(x.get("fid") or x.get("cid") or ""),
-                     "name": str(x.get("n") or ""), "dir": not bool(x.get("fid"))}
+                     "fid": str(x.get("fid") or ""),
+                     "pc": str(x.get("pc") or x.get("pick_code") or ""),
+                     "name": str(x.get("n") or ""), "dir": not bool(x.get("fid")),
+                     "size": int(x.get("s") or x.get("size") or 0)}
                     for x in v115.list_dir(self.cookie, parent)]
         import quark_offline as q
-        return [{"id": str(x["fid"]), "name": x["name"], "dir": x["is_dir"]}
+        return [{"id": str(x["fid"]), "fid": str(x["fid"]),
+                 "pc": str(x.get("pc") or x.get("pick_code") or ""),
+                 "name": x["name"], "dir": x["is_dir"],
+                 "size": int(x.get("size") or 0)}
                 for x in q.list_dir(self.cookie, parent)["files"]]
 
     def mkdir(self, parent, name):
@@ -67,6 +73,19 @@ class CloudLayout:
         if isinstance(r, dict) and (r.get("state") is False or
                                      r.get("code") not in (None, 0, "0")):
             raise ValueError("重命名视频失败")
+        return str(fid)
+
+    def delete(self, fid):
+        if self.provider == "115":
+            import v115
+            r = v115.call(self.cookie, self.client, "fs_delete", fid)
+            if isinstance(r, dict) and r.get("state") is False:
+                raise ValueError("删除重复视频失败")
+            return True
+        import quark_offline as q
+        if not q.delete_items(self.cookie, [fid]):
+            raise ValueError("删除重复视频失败")
+        return True
 
 
 def normalize(adapter, root, work, task, items):
