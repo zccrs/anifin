@@ -1,6 +1,7 @@
 """追番(meta -> user meta)复制 + JF 喜爱/追番库隐藏联动。"""
 import timing
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -96,7 +97,10 @@ def _find_jf_pair(url, key, title, user_abs, meta_abs, user_id, full_scan=False)
             elif _path_match(p, want_m, it.get("Type")):
                 m = it
 
-    for term in dict.fromkeys((title, os.path.basename(user_abs.rstrip("/")))):
+    base = os.path.basename(user_abs.rstrip("/"))
+    clean = re.sub(r"\s*\{tmdb-\d+\}\s*", "", base)
+    clean = re.sub(r"\s*\(\d{4}\)\s*", " ", clean).strip()
+    for term in dict.fromkeys((title, base, clean)):
         if not term:
             continue
         items = jelly.find_items(url, key, term, types="Series,Movie", limit=50)
@@ -112,7 +116,8 @@ def _find_jf_pair(url, key, title, user_abs, meta_abs, user_id, full_scan=False)
     return u, m
 
 
-def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id="", attempts=30, notify_failure=True):
+def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id="", attempts=30,
+                         notify_failure=True, allow_full_scan=True):
     """Wait for the user library index, then transfer the favorite for the same user."""
     # 统一元数据视图：只有一份条目，不存在 meta -> user 的收藏转移。
     if os.path.realpath(user_root) == os.path.realpath(ML.META_ROOT):
@@ -151,8 +156,9 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
                 _log("用户媒体库同步请求失败，继续检查索引：" + type(exc).__name__)
             _notify_jf_path(user_abs, reason="follow", flush=True)
             for attempt in range(attempts):
-                user_item, meta_item = _find_jf_pair(url, key, title, user_abs, meta_abs, uid,
-                                                     full_scan=attempt in (3, 10, attempts - 1) or attempts == 1)
+                user_item, meta_item = _find_jf_pair(
+                    url, key, title, user_abs, meta_abs, uid,
+                    full_scan=allow_full_scan and attempt in (3, 10, attempts - 1))
                 result = transfer(user_item, meta_item)
                 if result:
                     return result
@@ -190,8 +196,9 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
     except Exception as e:
         _log(f"Jellyfin 扫描请求失败 {str(e)[:100]}")
     for attempt in range(attempts):
-        user_item, meta_item = _find_jf_pair(url, key, title, user_abs, os.path.join(ML.META_ROOT, rel), uid,
-                                             full_scan=attempt in (5, 15, 29) or attempts == 1)
+        user_item, meta_item = _find_jf_pair(
+            url, key, title, user_abs, os.path.join(ML.META_ROOT, rel), uid,
+            full_scan=allow_full_scan and attempt in (5, 15, 29))
         if user_item:
             if not jelly.favorite(url, key, uid, user_item["Id"], on=True):
                 continue
@@ -397,7 +404,8 @@ def process_pending(force=False):
         for entry in pending:
             result = jf_sync_after_follow(entry["root"], entry["rel"], entry["title"],
                                          entry["id"], entry["user"], entry["original"],
-                                         attempts=1, notify_failure=False)
+                                         attempts=1, notify_failure=False,
+                                         allow_full_scan=False)
             if result.get("ok") or result.get("cancelled"):
                 with _queue_lock:
                     current = C.load().get("jf_follow_pending") or []
@@ -429,8 +437,21 @@ def _jf_rel_path(path):
             prefixes.append(ML.jf_visible_path(root).rstrip("/") + "/")
         except Exception:
             pass
-    prefixes += ["/media/anif/meta-view/", "/media/anif/meta/", "/media/anif/user_meta/",
-                 "/media/anif/user-library/"]
+    try:
+        import jf_libraries as _jf
+        ulib_prefixes = [ML.jf_visible_path(_jf.USER_LIBRARY_ROOT).rstrip("/") + "/",
+                         "/media/anif/user-library/"]
+    except Exception:
+        ulib_prefixes = ["/media/anif/user-library/"]
+    for prefix in dict.fromkeys(ulib_prefixes):
+        if raw.startswith(prefix):
+            rel = raw[len(prefix):]
+            try:
+                import jf_libraries as _jf
+                return _jf.user_virtual_to_real(rel)
+            except Exception:
+                return rel
+    prefixes += ["/media/anif/meta-view/", "/media/anif/meta/", "/media/anif/user_meta/"]
     for prefix in dict.fromkeys(prefixes):
         if raw.startswith(prefix):
             return raw[len(prefix):]

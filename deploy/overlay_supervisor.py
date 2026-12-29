@@ -549,6 +549,12 @@ def main():
         # The plugin files live in Jellyfin's persistent data volume, not in the
         # staged executable runtime under /data/.anifin-jellyfin-runtime.
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "app"))
+        try:
+            import jf_libraries
+            jf_libraries.prepare_user_library_early(log=print)
+        except Exception as exc:                # noqa: BLE001
+            print("启动前用户库投影刷新失败：%s" % str(exc)[:160],
+                  file=sys.stderr, flush=True)
         danmu_restart_file = data / ".anifin-overlay" / "danmu-restart"
         try:
             import danmu_plugin

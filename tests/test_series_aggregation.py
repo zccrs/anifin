@@ -107,12 +107,16 @@ class SeriesAggregationTest(unittest.TestCase):
         allowed = allowed or [REL1, REL2, REL_SINGLE, REL_NO_SERIES]
         return jf._build_series_map(allowed, meta_dir=str(self.meta))
 
-    def test_builder_aggregates_only_visible_multi_season_series(self):
+    def test_builder_aggregates_series_and_flattens_single_works(self):
         data = self._build_map()
         self.assertEqual(data["version"], 1)
-        self.assertEqual(len(data["series"]), 1)
-        row = data["series"][0]
-        self.assertEqual(row["dir"], "动漫/冰之城墙 (2026) {tmdb-283428}")
+        rows = {r["dir"]: r for r in data["series"]}
+        self.assertEqual(set(rows), {
+            "动漫/冰之城墙 (2026) {tmdb-283428}",
+            "动漫/单季作品 (2026) {tmdb-999999}",
+            "动漫/无系列 (2026)",
+        })
+        row = rows["动漫/冰之城墙 (2026) {tmdb-283428}"]
         self.assertEqual(row["title"], "冰之城墙")
         self.assertEqual(row["tmdb"], "283428")
         self.assertEqual(row["series_id"], "133c5e3f9ae4")
@@ -122,15 +126,23 @@ class SeriesAggregationTest(unittest.TestCase):
             "Season 02": REL2 + "/Season 02",
         })
         self.assertEqual(row["hide_paths"], sorted([REL1, REL2]))
-        self.assertEqual(data["hide"], sorted([REL1, REL2]))
+        self.assertEqual(data["hide"], sorted([REL1, REL2, REL_SINGLE, REL_NO_SERIES]))
         self.assertIn("<title>冰之城墙</title>", row["nfo"])
         self.assertNotIn("season_number", row["nfo"])
         self.assertNotIn("season_label", row["nfo"])
         self.assertIn("<series_id>133c5e3f9ae4</series_id>", row["nfo"])
         self.assertIn("<plot>系列简介</plot>", row["nfo"])
-        # Single-season work and work without series identity remain original.
-        self.assertNotIn(REL_SINGLE, data["hide"])
-        self.assertNotIn(REL_NO_SERIES, data["hide"])
+        # Single-season work and work without series identity are flattened to
+        # top-level 动漫/<work folder> and their real quarter paths are hidden.
+        for rel, dir_rel in (
+                (REL_SINGLE, "动漫/单季作品 (2026) {tmdb-999999}"),
+                (REL_NO_SERIES, "动漫/无系列 (2026)")):
+            flat = rows[dir_rel]
+            self.assertTrue(flat.get("flat"))
+            self.assertEqual(flat["root_path"], rel)
+            self.assertEqual(flat["seasons"], {"Season 01": rel + "/Season 01"})
+            self.assertEqual(flat["hide_paths"], [rel])
+            self.assertIn("<title>", flat["nfo"])
 
     def test_prepare_user_library_publishes_projection_map_and_helper(self):
         allowed = [REL1, REL2, REL_SINGLE]
@@ -140,7 +152,13 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertEqual(data["series"][0]["dir"], "动漫/冰之城墙 (2026) {tmdb-283428}")
         self.assertEqual(jf.projected_user_rel(REL1), "动漫/冰之城墙 (2026) {tmdb-283428}")
         self.assertEqual(jf.projected_user_rel(REL2), "动漫/冰之城墙 (2026) {tmdb-283428}")
-        self.assertEqual(jf.projected_user_rel(REL_SINGLE), REL_SINGLE)
+        self.assertEqual(jf.projected_user_rel(REL_SINGLE),
+                         "动漫/单季作品 (2026) {tmdb-999999}")
+        self.assertEqual(
+            jf.user_virtual_to_real("动漫/单季作品 (2026) {tmdb-999999}/Season 01/ep.strm"),
+            REL_SINGLE + "/Season 01/ep.strm")
+        self.assertEqual(
+            jf.user_virtual_to_real("动漫/单季作品 (2026) {tmdb-999999}"), REL_SINGLE)
         qm = json.loads(Path(jf._quarter_series_file()).read_text())
         self.assertEqual(qm["view"], "quarter")
         self.assertIn("动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}",
@@ -308,12 +326,19 @@ class SeriesAggregationTest(unittest.TestCase):
             mapping_poll_interval=0.05)
         self.addCleanup(fs.close_all)
         sdir = "/动漫/冰之城墙 (2026) {tmdb-283428}"
-        self.assertEqual(fs.readdir("/动漫"), [".", "..", "2026年-春季番",
-                                               "冰之城墙 (2026) {tmdb-283428}"])
-        self.assertIn("2026年-春季番", fs.readdir("/动漫"))
-        quarter = fs.readdir("/动漫/2026年-春季番")
-        self.assertIn("单季作品 (2026) {tmdb-999999}", quarter)
-        self.assertNotIn("冰之城墙 第一季 (2026) {tmdb-283428}", quarter)
+        self.assertEqual(fs.readdir("/动漫"),
+                         [".", "..", "冰之城墙 (2026) {tmdb-283428}",
+                          "单季作品 (2026) {tmdb-999999}"])
+        flat = "/动漫/单季作品 (2026) {tmdb-999999}"
+        self.assertIn("Season 01", fs.readdir(flat))
+        self.assertIn("tvshow.nfo", fs.readdir(flat))
+        self.assertTrue(stat.S_ISDIR(fs.getattr(flat + "/Season 01")["st_mode"]))
+        with self.assertRaises(meta_fuse.FuseOSError) as cm:
+            fs.getattr("/" + REL_SINGLE)
+        self.assertEqual(cm.exception.errno, mod_noent())
+        with self.assertRaises(meta_fuse.FuseOSError) as cm:
+            fs.getattr("/动漫/2026年-春季番")
+        self.assertEqual(cm.exception.errno, mod_noent())
         self.assertIn("Season 01", fs.readdir(sdir))
         self.assertIn("Season 02", fs.readdir(sdir))
         self.assertIn("tvshow.nfo", fs.readdir(sdir))

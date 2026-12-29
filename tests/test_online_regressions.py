@@ -141,6 +141,23 @@ class FollowFavoriteSyncRegressionTests(unittest.TestCase):
              patch.object(follow_ops, "_last_pending_attempt", 0):
             follow_ops.process_pending(force=True)
         sync.assert_called_once()
+        self.assertFalse(sync.call_args.kwargs["allow_full_scan"])
+
+
+class FollowPairPathTests(unittest.TestCase):
+    def test_find_jf_pair_matches_flattened_user_library_path(self):
+        user_abs = "/data/user-library/动漫/愚者之夜 (2026)"
+        items = [
+            {"Id": "q", "Path": "/media/anif/quarter-library/动漫/2026年-秋季番/愚者之夜 (2026)",
+             "Type": "Series"},
+            {"Id": "u", "Path": "/media/anif/user-library/动漫/愚者之夜 (2026)",
+             "Type": "Series"},
+        ]
+        with patch.object(follow_ops.jelly, "find_items", return_value=items):
+            user_item, _meta = follow_ops._find_jf_pair(
+                "url", "key", "愚者之夜", user_abs,
+                "/data/meta-view/动漫/2026年-秋季番/愚者之夜 (2026)", "uid")
+        self.assertEqual(user_item["Id"], "u")
 
 
 class JellyRefreshCoalescingTests(unittest.TestCase):

@@ -344,13 +344,85 @@ def _series_rows_base(members, meta):
     return core
 
 
+def _read_work_nfo(meta, rel):
+    try:
+        with open(os.path.join(str(meta or ""), rel, "tvshow.nfo"),
+                  encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def _unique_user_dir(cat, name, used_dirs, allowed, own_rel=""):
+    base = f"{cat}/{name}"
+    cand = base
+    n = 2
+    while (cand in used_dirs or
+           any(p != own_rel and (p == cand or p.startswith(cand + "/"))
+               for p in allowed or ())):
+        cand = f"{base} ({n})"
+        n += 1
+    used_dirs.add(cand)
+    return cand
+
+
+def _flat_series_row(rel, meta, cat, used_dirs, allowed):
+    """Expose a non-aggregated TV work directly under its category root."""
+    season_dirs = _real_season_dirs(meta, rel)
+    if not season_dirs:
+        return None
+    name = os.path.basename(str(rel).rstrip("/"))
+    if not name:
+        return None
+    work = _work_for_rel(rel, meta) or {}
+    seasons = {}
+    try:
+        import library as L
+        real_sn = int((L.series_fields(work) or {}).get("season_number") or 0)
+    except Exception:                               # noqa: BLE001
+        real_sn = 0
+    if len(season_dirs) == 1 and real_sn > 0 and season_dirs[0][0] > 0:
+        seasons[f"Season {real_sn:02d}"] = rel + "/" + season_dirs[0][1]
+    else:
+        for sn, sname in season_dirs:
+            if sn <= 0:
+                continue
+            key = f"Season {sn:02d}"
+            if key not in seasons:
+                seasons[key] = rel + "/" + sname
+    if not seasons:
+        return None
+    title = str(work.get("title") or name)
+    year = str(work.get("year") or "")
+    tmdb = str(work.get("tmdb") or work.get("tmdbid") or "")
+    sid = str(work.get("series_id") or "")
+    nfo = _read_work_nfo(meta, rel)
+    if not nfo:
+        nfo = _series_nfo_text(meta, rel, title, year, tmdb, sid)
+    dir_rel = _unique_user_dir(cat, name, used_dirs, allowed, own_rel=rel)
+    return {
+        "dir": dir_rel,
+        "category": cat,
+        "series_id": sid,
+        "tmdb": tmdb,
+        "title": title,
+        "year": year,
+        "root_path": rel,
+        "seasons": seasons,
+        "hide_paths": [rel],
+        "nfo": nfo,
+        "flat": True,
+    }
+
+
 def _build_series_map(allowed, meta_dir=None):
-    """Build virtual series aggregation rows for visible multi-season works."""
+    """Build user-library virtual rows: aggregated series plus flattened single works."""
     try:
         import config as C
         meta = str(meta_dir or C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
     except Exception:
         meta = str(meta_dir or ML.META_ROOT)
+    allowed = {str(p) for p in (allowed or []) if _valid_work_path(p)}
     groups = _collect_series_groups(allowed, meta)
     rows = []
     hidden = set()
@@ -362,15 +434,7 @@ def _build_series_map(allowed, meta_dir=None):
         cat = core["cat"]
         folder = core["folder"]
         season_map = core["season_map"]
-        dir_rel = cat + "/" + folder
-        if (dir_rel in used_dirs or any(p == dir_rel or p.startswith(dir_rel + "/")
-                                        for p in allowed or ())):
-            n = 2
-            while f"{cat}/{folder} ({n})" in used_dirs or any(
-                    p == f"{cat}/{folder} ({n})" for p in allowed or ()):
-                n += 1
-            dir_rel = f"{cat}/{folder} ({n})"
-        used_dirs.add(dir_rel)
+        dir_rel = _unique_user_dir(cat, folder, used_dirs, allowed)
         hide_paths = sorted(core["works_by_rel"])
         hidden.update(hide_paths)
         rows.append({
@@ -385,6 +449,20 @@ def _build_series_map(allowed, meta_dir=None):
             "hide_paths": hide_paths,
             "nfo": core["nfo"],
         })
+    # Non-aggregated TV works are flattened to 动漫/<work folder> (or 电视剧/<work folder>)
+    # so Jellyfin's TV library sees the work folder as the first-level Series item.
+    # Quarter libraries keep their layered layout via _build_quarter_series_map.
+    for rel in sorted(allowed):
+        if rel in hidden:
+            continue
+        cat = rel.split("/", 1)[0]
+        if cat not in ("动漫", "电视剧"):
+            continue
+        row = _flat_series_row(rel, meta, cat, used_dirs, allowed)
+        if not row:
+            continue
+        rows.append(row)
+        hidden.add(rel)
     return {"version": 1, "series": rows, "hide": sorted(hidden)}
 
 
@@ -570,8 +648,8 @@ def _write_atomic_if_changed(path, text):
     return True
 
 
-def _prepare_user_library(allowed_paths=None, meta_dir=None):
-    """Publish followed work paths and series aggregation map for the FUSE view."""
+def _prepare_user_library(allowed_paths=None, meta_dir=None, update_quarter=True, notify=True):
+    """Publish followed work paths and virtual projection map for the FUSE view."""
     allowed = {str(p) for p in (allowed_paths or []) if _valid_work_path(p)}
     os.makedirs(USER_LIBRARY_ROOT, exist_ok=True)
     os.makedirs(os.path.dirname(USER_LIB_MANIFEST), exist_ok=True)
@@ -583,17 +661,60 @@ def _prepare_user_library(allowed_paths=None, meta_dir=None):
         series_map = _build_series_map(sorted(allowed), meta_dir=meta_dir)
     except Exception:
         series_map = {"version": 1, "series": [], "hide": []}
-    _write_atomic_if_changed(_series_map_file(),
-                             json.dumps(series_map, ensure_ascii=False,
-                                        sort_keys=True, separators=(",", ":")))
-    try:
-        quarter_map = _build_quarter_series_map(meta_dir=meta_dir)
-    except Exception:
-        quarter_map = {"version": 1, "view": "quarter", "series": [], "hide": []}
-    _write_atomic_if_changed(_quarter_series_file(),
-                             json.dumps(quarter_map, ensure_ascii=False,
-                                        sort_keys=True, separators=(",", ":")))
+    series_changed = _write_atomic_if_changed(
+        _series_map_file(),
+        json.dumps(series_map, ensure_ascii=False,
+                   sort_keys=True, separators=(",", ":")))
+    if update_quarter:
+        try:
+            quarter_map = _build_quarter_series_map(meta_dir=meta_dir)
+        except Exception:
+            quarter_map = {"version": 1, "view": "quarter", "series": [], "hide": []}
+        _write_atomic_if_changed(_quarter_series_file(),
+                                 json.dumps(quarter_map, ensure_ascii=False,
+                                            sort_keys=True, separators=(",", ":")))
+    if notify and series_changed and ML.is_fuse_view_path(USER_LIBRARY_ROOT):
+        try:
+            import jf_refresh
+            for cat in USER_CATEGORIES:
+                path = os.path.join(USER_LIBRARY_ROOT, cat)
+                if os.path.isdir(path):
+                    jf_refresh.notify_path(path, reason="user_projection")
+        except Exception:                           # noqa: BLE001
+            pass
     return series_map
+
+
+def prepare_user_library_early(log=None):
+    """Refresh the user projection before Jellyfin starts its startup scan."""
+    try:
+        import config as C
+        cfg = C.load()
+    except Exception:
+        return False
+    meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    allowed = set()
+    for item in (cfg.get("follow") or []):
+        if not isinstance(item, dict):
+            continue
+        rel = os.path.normpath(str(item.get("path") or ""))
+        if rel and _valid_work_path(rel):
+            allowed.add(rel)
+    for item in (cfg.get("jf_follow_pending") or []):
+        if not isinstance(item, dict):
+            continue
+        rel = os.path.normpath(str(item.get("rel") or ""))
+        if rel and _valid_work_path(rel):
+            allowed.add(rel)
+    if not allowed:
+        return False
+    _prepare_user_library(sorted(allowed), meta_dir=meta, update_quarter=False, notify=False)
+    if log:
+        try:
+            log(f"启动前用户库投影已刷新：{len(allowed)} 部")
+        except Exception:                           # noqa: BLE001
+            pass
+    return True
 
 
 def _series_rows_payload():
@@ -651,6 +772,39 @@ def quarter_virtual_rel(rel):
     """Map a real work/season/file path to the quarter-library virtual path."""
     payload = _quarter_rows_payload()
     return _virtual_rel_from_rows(rel, (payload or {}).get("series") or [])
+
+
+def user_virtual_to_real(rel):
+    """Map a user-library virtual path back to the real metadata work path."""
+    rel = os.path.normpath(str(rel or ""))
+    if not rel or rel == ".":
+        return rel
+    payload = _series_rows_payload()
+    best = None
+    for row in (payload or {}).get("series") or []:
+        if not isinstance(row, dict):
+            continue
+        d = os.path.normpath(str(row.get("dir") or ""))
+        root = os.path.normpath(str(row.get("root_path") or ""))
+        if not d or not root or not (rel == d or rel.startswith(d + "/")):
+            continue
+        if rel == d:
+            cand = root
+        else:
+            rest = rel[len(d) + 1:]
+            first, _sep, tail = rest.partition("/")
+            m = re.fullmatch(r"(?i)Season\s+0*(\d+)", first)
+            target = ""
+            if m:
+                target = str((row.get("seasons") or {}).get(
+                    f"Season {int(m.group(1)):02d}") or "")
+            if target:
+                cand = target + ("/" + tail if tail else "")
+            else:
+                cand = root + "/" + rest
+        if best is None or len(d) > best[0]:
+            best = (len(d), cand)
+    return best[1] if best else rel
 
 
 def projected_user_rel(rel):
