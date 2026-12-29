@@ -45,6 +45,8 @@ LOGS = []
 MIGRATE_STATE = {"running": False, "done": False}
 _DOWNLOAD_WORK_INDEX = {"key": None, "data": None}
 _DOWNLOAD_WORK_INDEX_LOCK = threading.Lock()
+_LIBRARY_API_CACHE = {"key": None, "body": None}
+_LIBRARY_API_CACHE_LOCK = threading.Lock()
 _QR = {}            # uid -> {time, sign}
 _CHANNEL_CACHE = {} # work_id -> (ts, ranked channels)
 
@@ -307,6 +309,8 @@ def _download_work_index(cfg):
     """当前作品索引：用于把旧 work_id 解析到拆分后的单季作品并补齐系列字段。"""
     import download_history
     meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    if not _LAYOUT_READY.is_set():
+        return download_history.WorkIndex([])
     key = _download_work_index_key(cfg, meta_dir)
     cached = _DOWNLOAD_WORK_INDEX
     if cached.get("key") == key and cached.get("data") is not None:
@@ -326,6 +330,50 @@ def _download_work_index(cfg):
         key_after = _download_work_index_key(cfg, meta_dir)
         cached.update({"key": key_after, "data": index})
         return index
+
+
+def _library_api_cache_key(cfg, works, scanning, meta_dir):
+    try:
+        ignored = tuple(sorted(str(x) for x in (cfg.get("ignored_builtin") or [])))
+    except Exception:
+        ignored = ()
+    f = cfg.get("filter") or {}
+    fkey = (str(f.get("min_rating") or ""), bool(f.get("filter_kids", True)),
+            bool(f.get("filter_r18", True)))
+    return (id(works), str(meta_dir), bool(scanning), fkey, ignored,
+            getattr(library, "_GENERATION", 0),
+            library._CACHE.get("ts") or 0,
+            library._CACHE.get("sig"),
+            bool(library._CACHE.get("stale")),
+            id(library._CACHE.get("data")))
+
+
+def _library_payload_bytes(cfg, force=False):
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    works, scanning = library.merged(meta_dir, force=force)
+    cache_key = _library_api_cache_key(cfg, works, scanning, meta_dir)
+    cached = _LIBRARY_API_CACHE
+    if cached.get("key") == cache_key and cached.get("body") is not None:
+        return cached["body"]
+    _remember_download_work_index(cfg, works)
+    filtered = _apply_work_filter(works, cfg)
+    light = [_library_light_work(w) for w in filtered]
+    cache_ts = library._CACHE.get("ts") or 0
+    fallback_v = ("cache-%x" % int(cache_ts)) if cache_ts else ""
+    for _w in light:
+        if fallback_v and _w.get("has_poster") and _w.get("poster") and not _w.get("poster_v"):
+            _w["poster_v"] = fallback_v
+        _apply_poster_cache(_w, meta_dir)
+    payload = {"ok": True, "works": light, "scanning": scanning,
+               "meta_dir": cfg.get("meta_dir")}
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    cached.update(key=cache_key, body=body)
+    return body
+
+
+def _library_payload_cached(cfg, force=False):
+    with _LIBRARY_API_CACHE_LOCK:
+        return _library_payload_bytes(cfg, force=force)
 
 
 def _app_version():
@@ -554,15 +602,19 @@ def _apply_poster_cache(w, meta_dir=None):
         return w
     found = ""
     found_name = ""
-    for ext in (".jpg", ".png", ".webp"):
-        cand = f"/data/posters/{wid}{ext}"
-        if os.path.isfile(cand):
-            w["has_poster"] = True
-            w["poster_cache"] = True
-            found = cand
-            found_name = os.path.basename(cand)
-            break
+    if os.path.isdir("/data/posters"):
+        for ext in (".jpg", ".png", ".webp"):
+            cand = f"/data/posters/{wid}{ext}"
+            if os.path.isfile(cand):
+                w["has_poster"] = True
+                w["poster_cache"] = True
+                found = cand
+                found_name = os.path.basename(cand)
+                break
     if not found:
+        # 扫描缓存已带受版本控制的海报信息，避免每部作品在 FUSE 上反复 stat。
+        if w.get("has_poster") and w.get("poster") and w.get("poster_v"):
+            return w
         # 目录条目可能缺少 has_poster/poster 字段（如年度增量 catalog），
         # 仍需在 metadata view 中探测标准 poster 文件；FUSE 图片可能只有 sidecar。
         bpath = str(w.get("path") or "")
@@ -606,6 +658,7 @@ def _library_light_work(w):
             "updated": w.get("updated", 0), "quality": w.get("quality", []),
             "groups": w.get("groups", []), "has_poster": w.get("has_poster", False),
             "has_fanart": w.get("has_fanart", False), "tmdb": w.get("tmdb", ""),
+            "fanart": w.get("fanart", ""), "fanart_v": w.get("fanart_v", ""),
             "last_ep": w.get("last_ep"),
             "poster": w.get("poster_name", ""), "poster_cache": w.get("poster_cache", False),
             "poster_v": w.get("poster_v", ""),
@@ -1223,14 +1276,7 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, "works": [], "scanning": True})
                 cfg = C.load()
                 force = (q.get("force") or [""])[0] == "1"
-                works, scanning = library.merged(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, force=force)
-                _remember_download_work_index(cfg, works)
-                works = _apply_work_filter(works, cfg)
-                light = [_library_light_work(w) for w in works]
-                for _w in light:
-                    _apply_poster_cache(_w, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
-                return self._send(200, {"ok": True, "works": light, "scanning": scanning,
-                                        "meta_dir": cfg.get("meta_dir")})
+                return self._send(200, _library_payload_cached(cfg, force=force))
             if path == "/api/work/cast":
                 wid = (q.get("id") or [""])[0]
                 cfg = C.load()
@@ -1577,6 +1623,10 @@ class H(BaseHTTPRequestHandler):
                                         _e["thumb_v"] = _file_version(_tp)
                 except Exception:
                     pass
+                for _s in w.get("seasons") or []:
+                    for _e in (_s.get("episodes") or _s.get("eps") or []):
+                        if isinstance(_e, dict) and _e.get("thumb") and not _e.get("thumb_v"):
+                            _e["thumb_v"] = str(w.get("poster_v") or "0")
                 return self._send(200, {"ok": True, "work": w})
             if path == "/api/img":
                 cfg = C.load()
@@ -3682,7 +3732,7 @@ def sync_builtin_meta_visible():
         cfg = C.load()
         r = ML.ensure_layout(cfg, log=log)
         vl = VL.ensure_video_layout(cfg, log=log)
-        library.invalidate()
+        library.revalidate(r.get("user_root") or (cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT))
         log(f"元数据目录布局就绪 user_meta={r.get('user_root')} builtin={r.get('builtin')} meta={r.get('meta_error') or 'ok'}")
         log(f"视频存储目录布局 {'未设置' if not vl.get('configured') else ('就绪' if vl.get('ok') else '失败')} root={vl.get('root') or '(未设置)'} cats={','.join(vl.get('categories') or [])}")
         return bool(r.get("builtin", {}).get("ok") and not r.get("meta_error"))
@@ -3707,6 +3757,15 @@ def initialize_background():
         time.sleep(10)
     _STARTUP.update(state="ready", error="")
     _LAYOUT_READY.set()
+    def _prewarm_library():
+        try:
+            _library_payload_cached(C.load())
+        except Exception:
+            pass
+    try:
+        threading.Thread(target=_prewarm_library, daemon=True).start()
+    except Exception:
+        pass
     try:
         threading.Thread(target=meta_storage.image_cache_summary, daemon=True).start()
     except Exception:

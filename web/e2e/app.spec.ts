@@ -699,6 +699,53 @@ test('home shows loading skeleton until startup and library are ready', async ({
   await expect(loading).toHaveCount(0)
 })
 
+test('home card keeps shimmer until poster img loads', async ({ page }) => {
+  await mockApi(page)
+  const posterWork = { ...work, has_poster: true, poster: 'poster.jpg', poster_v: 'pv1' }
+  await page.route('**/api/library*', route => route.fulfill({ json: { ok: true, works: [posterWork], scanning: false } }))
+  const imgGate = Promise.withResolvers<void>()
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+  await page.route('**/api/img*', async route => {
+    await imgGate.promise
+    await route.fulfill({ status: 200, contentType: 'image/png', body: png })
+  })
+  await page.goto('/', { waitUntil: 'domcontentloaded' })
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  const card = page.locator('.card-lift').first()
+  await expect(card).toBeVisible()
+  await card.scrollIntoViewIfNeeded()
+  await expect(card.locator('.skeleton-shimmer')).toBeVisible()
+  expect(await card.getByText('测', { exact: true }).count()).toBe(0)
+  const img = card.locator('img')
+  await expect(img).toHaveAttribute('src', /poster\.jpg&v=pv1/)
+  await expect(img).toHaveCSS('opacity', '0')
+  imgGate.resolve()
+  await expect(img).toHaveCSS('opacity', '1')
+  expect(await img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)).toBe(true)
+  await expect(card.locator('.skeleton-shimmer')).toHaveCount(0)
+})
+
+test('detail page shows layout-matched skeleton until work loads', async ({ page }) => {
+  await mockApi(page)
+  const workGate = Promise.withResolvers<void>()
+  await page.route('**/api/work?*', async route => {
+    await workGate.promise
+    await route.fulfill({ json: { ok: true, work } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品', { exact: true }).first().click()
+  const skeleton = page.getByRole('status', { name: '正在加载作品详情' })
+  await expect(skeleton).toBeVisible()
+  expect(await skeleton.locator('.skeleton-shimmer').count()).toBeGreaterThan(8)
+  await expect(skeleton).toContainText('正在加载作品详情')
+  workGate.resolve()
+  await expect(page.getByRole('heading', { name: '测试作品', exact: true })).toBeVisible()
+  await expect(skeleton).toHaveCount(0)
+})
+
 test('image cache header uses summary and list pages load lazily', async ({ page }) => {
   await mockApi(page)
   const all = Array.from({ length: 205 }, (_, i) => ({

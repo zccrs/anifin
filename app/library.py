@@ -6,17 +6,20 @@ import meta_layout as ML
 import meta_stat as MS
 import xml.etree.ElementTree as ET
 
-_CACHE = {"ts": 0, "data": None, "dir": "", "stale": False}
+_CACHE = {"ts": 0, "data": None, "dir": "", "stale": False, "sig": None}
 _SCAN = {"on": False, "t0": 0}
 _LOCK = threading.Lock()
 _GENERATION = 0
+_CACHE_SCHEMA = 2
+_MERGED_CACHE = {"key": None, "data": None}
 # 不再按时间自动重扫本地库（太折腾 FUSE）：缓存常驻，只有事件（写完 strm / 手动刷新 /
 # 首次无缓存）才失效重扫
 def invalidate():
     global _GENERATION
     with _LOCK:
         _GENERATION += 1
-        _CACHE.update(ts=0, data=None, stale=True)
+        _CACHE.update(ts=0, data=None, stale=True, sig=None)
+        _MERGED_CACHE.update(key=None, data=None)
         # 元数据目录/内置 catalog 被更新或删除后，重新读取目录文件
         try:
             _CATALOG["data"] = None
@@ -563,15 +566,17 @@ def _scan_work(root, rel, episode_detail=False):
                 if os.path.exists(p):
                     en = _parse_nfo(p)
                 thumb = ""
+                thumb_v = ""
                 for suf in ("-thumb.jpg", "-thumb.jpeg", "-thumb.png", "-thumb.webp"):
                     if os.path.exists(os.path.join(sp, base + suf)):
                         thumb = os.path.join(e, base + suf)      # 相对作品目录
+                        thumb_v = _file_version(os.path.join(root, thumb))
                         break
                 episodes.append({"ep": ep, "name": en.get("title") or base,
                                  "plot": en.get("plot") or "", "aired": en.get("aired") or "",
                                  "rating": en.get("rating") or "", "groups": g[:3],
                                  "quality": q, "file": "" if ph else f, "thumb": thumb,
-                                 "placeholder": ph})
+                                 "thumb_v": thumb_v, "placeholder": ph})
             else:
                 episodes.append({"ep": ep, "name": base, "groups": g[:3], "quality": q})
         episodes.sort(key=lambda x: x["ep"])
@@ -616,6 +621,8 @@ def _scan_work(root, rel, episode_detail=False):
             break
 
     wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
+    poster_name = _poster_name(root)
+    fanart_file = "fanart.jpg" if os.path.exists(os.path.join(root, "fanart.jpg")) else ""
     rec = {
         "id": wid, "path": rel, "title": disp, "year": year,
         "original_title": nfo.get("originaltitle") or "",
@@ -626,8 +633,10 @@ def _scan_work(root, rel, episode_detail=False):
         "seasons": seasons, "episodes": eps_total,
         "groups": sorted(groups)[:8], "quality": sorted(quals)[:3],
         "updated": latest,
-        "has_poster": bool(_poster_name(root)), "poster_name": _poster_name(root),
-        "has_fanart": os.path.exists(os.path.join(root, "fanart.jpg")),
+        "has_poster": bool(poster_name), "poster_name": poster_name,
+        "poster_v": _file_version(os.path.join(root, poster_name)) if poster_name else "",
+        "has_fanart": bool(fanart_file), "fanart": fanart_file,
+        "fanart_v": _file_version(os.path.join(root, fanart_file)) if fanart_file else "",
         "last_ep": last_ep,
         "series_id": nfo.get("series_id") or nfo.get("seriesid") or "",
         "season_number": nfo.get("season_number") or nfo.get("seasonnumber") or "",
@@ -696,6 +705,40 @@ def _scan_all(meta_dir):
     return works
 
 
+def _file_version(path):
+    try:
+        st = os.stat(path)
+        return "%x-%x" % (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+
+
+def _cache_signature(meta_dir):
+    """缓存所属元数据版本：内置镜像版本 + 当前 catalog 文件签名。"""
+    try:
+        cf = _catalog_file()
+        st = os.stat(cf)
+        cat = (cf, st.st_mtime_ns, st.st_size)
+    except OSError:
+        cat = ("", 0, 0)
+    return (_CACHE_SCHEMA, str(meta_dir), cat,
+            os.environ.get("ANIFIN_BUILTIN_VERSION", ""))
+
+
+def revalidate(meta_dir=None):
+    """布局就绪/重挂载后清 catalog 视图缓存；元数据签名变化时保留旧数据并后台重扫。"""
+    with _LOCK:
+        _CATALOG["data"] = None
+        _CAT_IDX["data"] = None
+        _MERGED_CACHE.update(key=None, data=None)
+        if _CACHE.get("data") is not None:
+            target = meta_dir or _CACHE.get("dir") or ""
+            if target and _CACHE.get("dir") == target:
+                sig = _cache_signature(target)
+                if _CACHE.get("sig") != sig:
+                    _CACHE.update(sig=sig, stale=True)
+
+
 def _cache_file(meta_dir):
     """缓存放应用自己的数据目录，不往用户媒体库写文件"""
     cfg = os.environ.get("CHASEANIME_CFG", "/data/config.json")
@@ -730,10 +773,12 @@ def _worker(meta_dir, generation):
         with _LOCK:
             if generation != _GENERATION or _CACHE.get("dir") != meta_dir:
                 return
-            _CACHE.update(ts=time.time(), data=works, dir=meta_dir, stale=False)
+            sig = _cache_signature(meta_dir)
+            _CACHE.update(ts=time.time(), data=works, dir=meta_dir, stale=False, sig=sig)
             try:
                 with open(_cache_file(meta_dir), "w", encoding="utf-8") as out:
-                    json.dump({"ts": _CACHE["ts"], "works": works}, out, ensure_ascii=False)
+                    json.dump({"ts": _CACHE["ts"], "works": works, "sig": sig},
+                              out, ensure_ascii=False)
             except OSError:
                 pass
     except Exception as exc:
@@ -743,25 +788,38 @@ def _worker(meta_dir, generation):
             _SCAN["on"] = False
 
 
+def _start_scan(meta_dir, now):
+    with _LOCK:
+        if not _SCAN["on"]:
+            _SCAN.update(on=True, t0=now)
+            threading.Thread(target=_worker, args=(meta_dir, _GENERATION), daemon=True).start()
+
+
 def ensure(meta_dir, force=False):
-    """返回 (works, scanning)。缓存过期/为空时后台扫描。"""
+    """返回 (works, scanning)。缓存过期/为空时后台扫描；元数据签名不匹配时保留旧数据后台刷新。"""
     now = time.time()
     if _CACHE.get("dir") != meta_dir:
-        _CACHE.update(ts=0, data=None, dir=meta_dir, stale=False)
+        _CACHE.update(ts=0, data=None, dir=meta_dir, stale=False, sig=None)
     if not force and _CACHE["data"] is not None:
+        if _CACHE.get("stale") and not _SCAN["on"]:
+            _start_scan(meta_dir, now)
+            return _CACHE["data"], True
         return _CACHE["data"], _SCAN["on"]
     if not force and _CACHE["data"] is None and not _CACHE.get("stale"):
         try:
             d = json.load(open(_cache_file(meta_dir), encoding="utf-8"))
             if d.get("works"):
-                _CACHE.update(ts=d.get("ts") or 0, data=d["works"])
-                return _CACHE["data"], False
+                sig_now = _cache_signature(meta_dir)
+                sig_ok = bool(d.get("sig")) and d.get("sig") == sig_now
+                _CACHE.update(ts=d.get("ts") or 0, data=d["works"],
+                              sig=d.get("sig"), stale=not sig_ok)
+                if sig_ok:
+                    return _CACHE["data"], False
+                _start_scan(meta_dir, now)
+                return _CACHE["data"], True
         except Exception:
             pass
-    with _LOCK:
-        if not _SCAN["on"]:
-            _SCAN.update(on=True, t0=now)
-            threading.Thread(target=_worker, args=(meta_dir, _GENERATION), daemon=True).start()
+    _start_scan(meta_dir, now)
     return (_CACHE["data"] or []), True
 
 
@@ -1053,6 +1111,13 @@ def merged(meta_dir, force=False):
         _ignored = set(str(x) for x in (_C.load().get("ignored_builtin") or []))
     except Exception:
         _ignored = set()
+    cat_list = catalog()
+    cache_key = (meta_dir, _GENERATION, id(_CACHE.get("data")), _CACHE.get("ts") or 0,
+                 _CACHE.get("sig"), bool(_CACHE.get("stale")), bool(_SCAN.get("on")),
+                 (_CATALOG.get("key"), id(cat_list)), tuple(sorted(_ignored)))
+    cached = _MERGED_CACHE
+    if cached.get("key") == cache_key and cached.get("data") is not None:
+        return cached["data"], scanning
     out = []
     ids = set()
     paths = set()
@@ -1088,6 +1153,7 @@ def merged(meta_dir, force=False):
     except Exception:
         _cfg_now = {}
     out.sort(key=lambda w: (w.get("updated") or 0), reverse=True)
+    _MERGED_CACHE.update(key=cache_key, data=out)
     return out, scanning
 
 

@@ -93,6 +93,64 @@ class ApiPathsTest(unittest.TestCase):
             self.assertEqual(body, b"meta-poster-bytes")
             self.assertEqual(ct, "image/jpeg")
 
+    def test_library_api_reuses_cached_payload(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "动漫/2026年-秋季番/缓存示例 (2026)"
+            poster = meta / rel / "poster.jpg"
+            poster.parent.mkdir(parents=True)
+            poster.write_bytes(b"poster-bytes")
+            work = {
+                "id": "7a0df88b94b8", "title": "缓存示例", "path": rel,
+                "year": "2026", "seasons": [{"season": 1, "episodes": []}],
+                "episodes": 0, "local": True,
+            }
+            calls = []
+            original_light = A._library_light_work
+
+            def fake_light(w):
+                calls.append(w["id"])
+                return original_light(w)
+
+            with patch.dict(A._LIBRARY_API_CACHE, {"key": None, "body": None}), \
+                 patch.object(A.C, "load", return_value={"meta_dir": str(meta)}), \
+                 patch.object(A.library, "merged", return_value=([work], False)), \
+                 patch.object(A, "_library_light_work", side_effect=fake_light):
+                r1 = self.call("/api/library")
+                r2 = self.call("/api/library")
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["works"], r2["works"])
+            self.assertEqual(len(calls), 1)
+
+    def test_poster_metadata_fast_path_skips_fuse_probe(self):
+        w = {"id": "7a0df88b94b8", "path": "动漫/2026年-秋季番/罗梅莉亚战记 (2026)",
+             "has_poster": True, "poster": "poster.jpg", "poster_v": "abc-1"}
+        with patch.object(A.os.path, "isdir", return_value=False), \
+             patch.object(A, "_find_metadata_poster") as find:
+            out = A._apply_poster_cache(dict(w), "/tmp/meta")
+        self.assertEqual(out["poster_v"], "abc-1")
+        self.assertEqual(out["poster"], "poster.jpg")
+        find.assert_not_called()
+
+    def test_scan_work_records_poster_fanart_and_thumb_versions(self):
+        with tempfile.TemporaryDirectory() as td:
+            rel = "动漫/2026年-秋季番/版本示例 (2026)"
+            root = Path(td) / rel
+            (root / "Season 01").mkdir(parents=True)
+            (root / "poster.jpg").write_bytes(b"poster")
+            (root / "fanart.jpg").write_bytes(b"fanart")
+            (root / "Season 01" / "S01E01.strm").write_text("x", encoding="utf-8")
+            (root / "Season 01" / "S01E01-thumb.jpg").write_bytes(b"thumb")
+            w = A.library._scan_work(str(root), rel, episode_detail=True)
+            self.assertTrue(w["has_poster"])
+            self.assertTrue(w["poster_v"])
+            self.assertTrue(w["fanart_v"])
+            ep = w["seasons"][0]["episodes"][0]
+            self.assertTrue(ep["thumb_v"])
+            light = A._library_light_work(w)
+            self.assertTrue(light["poster_v"])
+            self.assertTrue(light["fanart_v"])
+
     def test_poster_api_resolves_metadata_view_for_catalog_entry(self):
         with tempfile.TemporaryDirectory() as td:
             meta = Path(td)

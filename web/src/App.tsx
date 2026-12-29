@@ -245,12 +245,82 @@ function qkey(q: string): number {
   const sm: Any = { 冬季番: 1, 春季番: 4, 夏季番: 7, 秋季番: 10 }
   return parseInt(m[1], 10) * 100 + (sm[m[2]] || 0)
 }
+function imgUrl(rel: Any, version?: Any): string {
+  const v = version ? ('&v=' + encodeURIComponent(String(version))) : ''
+  return '/api/img?path=' + encodeURIComponent(String(rel || '')) + v
+}
 function posterUrl(w: Any): string {
   const v = w.poster_v ? ('&v=' + encodeURIComponent(w.poster_v)) : ''
   if (w.poster_cache) return '/api/poster?id=' + encodeURIComponent(w.id) + v
   if (!w.path) return ''
-  return '/api/img?path=' + encodeURIComponent(w.path + '/' + (w.poster || 'poster.jpg')) + v
+  return imgUrl(w.path + '/' + (w.poster || 'poster.jpg'), w.poster_v)
 }
+
+const PosterArt = ({ w, title, imgClass = 'size-full object-cover', style, fallbackClass, loading = 'lazy', draggable }: Any) => {
+  const url = posterUrl(w)
+  const [loadedUrl, setLoadedUrl] = useState('')
+  const [failedUrl, setFailedUrl] = useState('')
+  const hasPoster = !!(w && (w.has_poster || w.poster) && url)
+  if (!hasPoster || failedUrl === url) {
+    return (
+      <div className={'flex size-full items-center justify-center font-bold ' + (fallbackClass || 'text-lg text-[color:var(--text-3)]')}>
+        {(String(title || (w && w.title) || '?')).slice(0, 1)}
+      </div>
+    )
+  }
+  const loaded = loadedUrl === url
+  return (
+    <>
+      {!loaded && <div className="skeleton-shimmer absolute inset-0" aria-hidden="true" />}
+      <img src={url} loading={loading} alt="" draggable={draggable}
+        className={imgClass + ' transition-opacity duration-200 ' + (loaded ? 'opacity-100' : 'opacity-0')}
+        style={style} onLoad={() => setLoadedUrl(url)} onError={() => setFailedUrl(url)} />
+    </>
+  )
+}
+
+const DetailLoadingSkeleton = () => (
+  <div role="status" aria-busy="true" aria-label="正在加载作品详情" className="flex flex-col gap-3">
+    <span className="sr-only">正在加载作品详情…</span>
+    <div className="relative left-1/2 -mt-[calc(68px+env(safe-area-inset-top,0px))] mb-4 h-[calc(var(--heroH)+env(safe-area-inset-top,0px))] w-screen -translate-x-1/2 overflow-hidden [--heroH:min(46vh,400px)] md:mb-6 md:[--heroH:520px]">
+      <div className="skeleton-shimmer absolute inset-0" aria-hidden="true" />
+      <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.16) 58%, rgba(0,0,0,.34) 100%)' }} />
+      <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
+        <div className="skeleton-shimmer h-10 w-28 rounded-full" aria-hidden="true" />
+        <div className="skeleton-shimmer h-8 w-52 max-w-[70vw] rounded-full" aria-hidden="true" />
+        <div className="flex flex-wrap items-center justify-center gap-2" aria-hidden="true">
+          <div className="skeleton-shimmer h-3 w-10 rounded-full" />
+          <div className="skeleton-shimmer h-3 w-8 rounded-full" />
+          <div className="skeleton-shimmer h-3 w-14 rounded-full" />
+        </div>
+      </div>
+    </div>
+    <div className="flex flex-col gap-3">
+      <Panel className="p-4">
+        <div className="skeleton-shimmer h-4 w-20 rounded-full" aria-hidden="true" />
+        <div className="mt-3 space-y-2" aria-hidden="true">
+          <div className="skeleton-shimmer h-3 w-full rounded-full" />
+          <div className="skeleton-shimmer h-3 w-[91%] rounded-full" />
+          <div className="skeleton-shimmer h-3 w-[76%] rounded-full" />
+        </div>
+      </Panel>
+      <Panel className="p-4">
+        <div className="skeleton-shimmer h-4 w-24 rounded-full" aria-hidden="true" />
+        <div className="mt-3 flex flex-col gap-2" aria-hidden="true">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="flex items-center gap-3">
+              <div className="skeleton-shimmer size-9 shrink-0 rounded-full" />
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <div className="skeleton-shimmer h-3 w-1/3 rounded-full" />
+                <div className="skeleton-shimmer h-2.5 w-1/2 rounded-full" />
+              </div>
+            </div>
+          ))}
+        </div>
+      </Panel>
+    </div>
+  </div>
+)
 
 const HomeLoadingSkeleton = () => (
   <div role="status" aria-busy="true" aria-label="正在加载番剧">
@@ -1047,7 +1117,7 @@ export default function App() {
       if (!active) return
       if (st && st.state === 'ready') {
         setStartupReady(true)
-        const [scanning] = await Promise.all([loadLibrary(true), loadQList()])
+        const [scanning] = await Promise.all([loadLibrary(), loadQList()])
         if (active && scanning) timer = setTimeout(checkScan, 3000)
       } else if (st && st.ok && !st.state) {
         setStartupReady(true)
@@ -1587,7 +1657,7 @@ export default function App() {
     onTouchCancel: () => { clearTimeout(lpRef.current) },
   })
 
-  const homeLoading = !libraryLoaded || !startupReady || libraryScanning
+  const homeLoading = !libraryLoaded || !startupReady || (libraryScanning && works.length === 0)
   const imageCacheTotal = Number(imageCacheSummary ? imageCacheSummary.count : (imageCache.total ?? imageCache.count ?? 0)) || 0
   const imageCachePageCount = Math.max(1, Math.ceil(imageCacheTotal / IMAGE_CACHE_PAGE_SIZE))
   const homeIsCurrent = !!quarter && quarter === (currentQuarter || quarterForDate())
@@ -1678,7 +1748,7 @@ export default function App() {
     return (
     <Panel key={w.id} className="card-lift relative cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(w.id, sqSn) }}>
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-white/5">
-        {w.has_poster ? <img src={posterUrl(w)} loading="lazy" alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(cardTitle || '?').slice(0, 1)}</div>}
+        <PosterArt w={w} title={cardTitle} />
         {seasonTag && (
           <span className="absolute left-1.5 top-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{seasonTag}</span>
         )}
@@ -1863,13 +1933,7 @@ export default function App() {
         className={"mx-auto w-full overflow-x-clip px-4 pb-[calc(128px+env(safe-area-inset-bottom,0px))] md:px-6 " + (page === 'home' ? 'max-w-[1600px] pt-0' : 'max-w-[1080px] pt-[calc(68px+env(safe-area-inset-top,0px))]')}
       >
         <div key={page} className={'page-anim page-anim-' + navDir}>
-        {page === 'detail' && !cur && (
-          <div className="flex flex-col gap-3" aria-busy="true">
-            <div className="h-9 w-24 rounded-full bg-current/10" />
-            <div className="h-6 w-48 rounded-full bg-current/10" />
-            <div className="h-64 w-full rounded-[22px] bg-current/5" />
-          </div>
-        )}
+        {page === 'detail' && !cur && <DetailLoadingSkeleton />}
         {page === 'home' && (
           <>
             {hero && (
@@ -1918,9 +1982,9 @@ export default function App() {
                       className="relative h-full w-full shrink-0 cursor-pointer"
                       onClick={(e) => { if (heroTouch.current.moved) { e.preventDefault(); return } if (h._rec) { setRecView({ rec: h._rec, work: h }); return } openDetail(h.id, seasonForQuarter(h, quarter)) }}
                     >
-                      {(h.has_poster || h.poster)
-                        ? <img src={posterUrl(h)} alt={h.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} draggable={false} />
-                        : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-[96px] font-bold text-white/50">{(h.title || '?').slice(0, 1)}</div>}
+                      <PosterArt w={h} title={h._rec ? displayTitle(h.title) : titleForQuarter(h)}
+                        imgClass="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }}
+                        fallbackClass="absolute inset-0 bg-white/10 text-[96px] text-white/50" draggable={false} loading="eager" />
                       <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                       <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-2 px-4 text-center">
                         {h._rec && (
@@ -1980,7 +2044,7 @@ export default function App() {
           <div className="flex flex-col gap-3">
           <div className="relative left-1/2 -mt-[calc(68px+env(safe-area-inset-top,0px))] mb-4 w-screen -translate-x-1/2 overflow-hidden md:mb-6 [--heroH:min(46vh,400px)] md:[--heroH:520px]" style={{ height: 'calc(var(--heroH) + env(safe-area-inset-top, 0px) + ' + pagePull.toFixed(1) + 'px)', transition: pagePull ? 'none' : 'height .5s cubic-bezier(.23,1,.32,1)' }}>
             <div className="absolute inset-0">
-              {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + ep0.thumb) + (ep0.thumb_v ? ('&v=' + encodeURIComponent(ep0.thumb_v)) : '')) : ''); return img ? <img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
+              {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? imgUrl((cur.path || '') + '/' + ep0.thumb, ep0.thumb_v) : ''); return img ? <img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
               <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.45) 58%, rgba(0,0,0,.88) 100%)' }} />
               <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
                 {detailFollowed ? (
@@ -2254,7 +2318,7 @@ export default function App() {
                       const segs = skip[key] || []
                       const fmt = (t: number) => Math.floor(t / 60) + ':' + String(Math.round(t % 60)).padStart(2, '0')
                       const open = epOpen === key
-                      const thumbUrl = e.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + e.thumb) + (e.thumb_v ? ('&v=' + encodeURIComponent(e.thumb_v)) : '')) : ''
+                      const thumbUrl = e.thumb ? imgUrl((cur.path || '') + '/' + e.thumb, e.thumb_v) : ''
                       const epVideos = (Array.isArray(e.videos) && e.videos.length)
                         ? e.videos
                         : (e.video_path ? [{ path: e.video_path, name: e.video_name || '', size: e.video_size || 0, source_label: e.download_source_label || '' }] : [])
@@ -2335,7 +2399,7 @@ export default function App() {
                       return (
                         <Panel key={'added-' + e.id} className="card-lift relative w-[124px] shrink-0 cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(e.id) }}>
                           <div className="relative aspect-[2/3] overflow-hidden bg-white/5">
-                            {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                            <PosterArt w={w} title={w.title} />
                             {(() => { const sn = Number(w && w.season_number) || 0; return sn > 1 && w.library !== '电影' ? <span className="absolute left-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{seasonBadgeText(sn)}</span> : null })()}
                             {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
                             {workEpisodeCount(w) > 0 && <span className="absolute bottom-1.5 right-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{workEpisodeCount(w)} 集</span>}
@@ -2363,7 +2427,7 @@ export default function App() {
                         return (
                           <Panel key={q + '-' + e.id + '-' + (seasons || []).join('_')} className="card-lift relative w-[124px] cursor-pointer overflow-hidden !rounded-[18px] p-0 active:scale-[0.98]" {...ctxHandlers(w)} onClick={() => { if (ctxRef.current) { closeCtx(); return } openDetail(e.id, (seasons && seasons.length) ? seasons[0] : null) }}>
                             <div className="relative aspect-[2/3] overflow-hidden bg-white/5">
-                              {w.has_poster ? <img src={posterUrl(w)} alt="" className="size-full object-cover" /> : <div className="flex size-full items-center justify-center text-lg font-bold text-[color:var(--text-3)]">{(w.title || '?').slice(0, 1)}</div>}
+                              <PosterArt w={w} title={w.title} />
                               {snTag && <span className="absolute left-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm backdrop-blur-sm">{snTag}</span>}
                               {parseFloat(w.rating) > 0 && <span className="absolute right-1.5 top-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[11px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{'★ ' + w.rating}</span>}
                               {workEpisodeCount(w, seasons) > 0 && <span className="absolute bottom-1.5 right-1.5 z-20 rounded-full bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums text-white shadow-sm backdrop-blur-sm">{workEpisodeCount(w, seasons)} 集</span>}
