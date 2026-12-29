@@ -1606,6 +1606,7 @@ export default function App() {
   const detailSeasonObj = curSeasonSorted.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonSorted[0] || null
   const detailMeta = seasonMetaOf(cur, detailSn)
   const detailTitle = seasonDisplayTitle(cur, (detailMeta && detailMeta.title) || (cur && cur.title) || '')
+  const detailFollowed = !!(cur && follow.some((f: Any) => String(f.id) === String(cur.id)))
   const curSeasonNums = new Set(curSeasonList.length > 1 ? curSeasonList.map((s: Any) => Number(s.season) || 1) : [])
   const detailSeriesSiblings: Any[] = cur
     ? seriesSiblingsOf(cur).filter((x: Any) => {
@@ -1777,7 +1778,6 @@ export default function App() {
                         const act = (fn: () => void) => () => { setDetailMenuOpen(false); fn() }
                         const itemCls = 'block w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-current/[0.06]'
                         return <>
-                          {!isFollowed && <button className={itemCls + ' font-semibold text-[var(--accent)]'} onClick={act(() => openChannel(cur))}>开始追番</button>}
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(async () => { showBanner('正在核对本季视频文件…'); const r = await post('/api/work/complete_season', { id: cur.id, season: dsn0 }); showBanner(r.ok ? ('已检查本季：现有 ' + (r.exist || 0) + ' 集，已排队下载 ' + (r.queued || 0) + ' 集' + (r.errors && r.errors.length ? ('；部分失败：' + r.errors.join(', ')) : '')) : ('补全本季视频失败：' + (r.error || ''))); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} })}>补全本季视频</button>}
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
@@ -1959,6 +1959,11 @@ export default function App() {
               {(() => { const ep0 = (((detailSeasonObj && (detailSeasonObj.episodes || detailSeasonObj.eps)) || []) as Any[]).find((e0: Any) => e0 && e0.thumb); const img = cur.has_poster ? posterUrl(cur) : (ep0 && ep0.thumb ? ('/api/img?path=' + encodeURIComponent((cur.path || '') + '/' + ep0.thumb) + (ep0.thumb_v ? ('&v=' + encodeURIComponent(ep0.thumb_v)) : '')) : ''); return img ? <img src={img} alt={cur.title || ''} className="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }} /> : <div className="absolute inset-0 flex items-center justify-center bg-white/10 text-6xl font-bold text-white/50">{(cur.title || '?').slice(0, 1)}</div> })()}
               <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 28%, rgba(0,0,0,.45) 58%, rgba(0,0,0,.88) 100%)' }} />
               <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-1.5 px-4 text-center">
+                {detailFollowed ? (
+                  <span role="status" className="gbtn gbtn-hero inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11">已追番</span>
+                ) : (
+                  <button type="button" className="gbtn gbtn-hero inline-flex h-10 shrink-0 items-center justify-center rounded-full px-4 text-[13px] font-semibold md:h-11" onClick={() => openChannel(cur)}>开始追番</button>
+                )}
                 {canSwitchDetailSeason ? (
                   <span className="relative inline-flex max-w-full items-center justify-center">
                   <span className="relative inline-flex w-full max-w-full items-center justify-center">

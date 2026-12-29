@@ -116,6 +116,23 @@ button.gbtn:active { transform: scale(0.96); }
 .gbtn option { color: #161d2b; background: #ffffff; }
 html[data-theme="dark"] .gbtn option { color: #eef2fa; background: #151a28; }
 
+/* Hero 图上与顶栏同款控件：深色半透明玻璃胶囊 + 白字，亮暗海报上都可读 */
+.gbtn.gbtn-hero {
+  color: #fff;
+  background: rgba(16, 18, 24, 0.34);
+  border: 0.5px solid rgba(255, 255, 255, 0.42);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+}
+html[data-theme="dark"] .gbtn.gbtn-hero {
+  color: #fff;
+  background: rgba(18, 20, 28, 0.46);
+  border: 0.5px solid rgba(255, 255, 255, 0.38);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.32), inset 0 -1px 0 rgba(0, 0, 0, 0.2);
+}
+
 
 /* 底部悬浮玻璃胶囊：真实像素 backdrop-filter 玻璃；浅色白雾玻璃，深色中性暗玻璃，避免高饱和海报串色发脏 */
 .dockglass {

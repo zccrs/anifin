@@ -122,8 +122,9 @@ test('follow dialog uses configured source channels', async ({ page }) => {
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
   await page.getByRole('button', { name: /测试作品/ }).last().click()
-  await page.getByRole('button', { name: /管理/ }).click()
-  await page.getByRole('button', { name: '开始追番' }).click()
+  const startBtn = page.getByRole('button', { name: '开始追番', exact: true })
+  await expect(startBtn).toHaveClass(/gbtn-hero/)
+  await startBtn.click()
   const dialog = page.getByRole('dialog')
   const select = dialog.getByLabel('搜索推荐渠道')
   await expect(select.locator('option', { hasText: '哔哩哔哩' })).toBeDisabled({ timeout: 15000 })
@@ -163,8 +164,7 @@ test('follow dialog reports errors and supports retry', async ({ page }) => {
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
   await page.getByRole('button', { name: /测试作品/ }).last().click()
-  await page.getByRole('button', { name: /管理/ }).click()
-  await page.getByRole('button', { name: '开始追番' }).click()
+  await page.getByRole('button', { name: '开始追番', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '开始追番' }).click()
   await expect(page.getByText('追番失败：用户库已存在')).toBeVisible()
   await expect(page.getByRole('dialog')).toBeVisible()
@@ -251,6 +251,30 @@ test('segment scan appears only on followed detail and in follow menu', async ({
   await page.getByRole('radio',{name:'追番',exact:true}).click()
   await page.getByText('测试作品', {exact:true}).first().click({button:'right'})
   await expect(page.getByText('扫描片头片尾')).toBeVisible()
+})
+
+test('detail follow entry sits above title outside management menu', async ({page}) => {
+  await mockApi(page)
+  let followed = false
+  await page.route('**/api/follow', route => route.fulfill({
+    json: {ok:true, follow: followed ? [{id:work.id,name:work.title,channels:['mikan_cn'],work}] : []}
+  }))
+  await page.goto('/')
+  await page.getByRole('button',{name:'跳过指南'}).click()
+  await page.getByText('测试作品', {exact:true}).first().click()
+  const startBtn = page.getByRole('button',{name:'开始追番',exact:true})
+  await expect(startBtn).toBeVisible()
+  await expect(startBtn).toHaveClass(/gbtn-hero/)
+  const title = page.getByRole('heading',{name:'测试作品',exact:true})
+  const [btnBox, titleBox] = await Promise.all([startBtn.boundingBox(), title.boundingBox()])
+  expect(btnBox!.y).toBeLessThan(titleBox!.y)
+  await page.getByRole('button',{name:/管理/}).click()
+  await expect(page.getByRole('button',{name:'开始追番',exact:true})).toHaveCount(1)
+  followed = true
+  await page.reload()
+  await page.getByText('测试作品', {exact:true}).first().click()
+  await expect(page.getByText('已追番', {exact:true})).toBeVisible()
+  await expect(page.getByRole('button',{name:'开始追番',exact:true})).toHaveCount(0)
 })
 
 test('copy built-in media service address', async ({page}) => {
@@ -506,7 +530,6 @@ test('follow source preference uses the work actual season', async ({ page }) =>
   const skip = page.getByRole('button', { name: '跳过指南' })
   if (await skip.isVisible()) await skip.click()
   await page.getByText('测试作品', { exact: true }).first().click()
-  await page.getByRole('button', { name: /管理/ }).click()
   await page.getByRole('button', { name: '开始追番', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: /开始追番/ }).click()
