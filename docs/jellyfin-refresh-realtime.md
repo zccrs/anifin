@@ -146,3 +146,9 @@
 - `user-series.json` 中 3 部作品均为顶层扁平行（`root_path` 指向真实季度路径，`seasons` 指向真实季目录）。
 - Jellyfin 已索引出用户库条目：`愚者之夜 | /media/anif/user-library/动漫/愚者之夜 (2026)`、`你好，我是受心上人所托来做恋爱药的魔女。 | /media/anif/user-library/动漫/你好，我是受心上人所托来做恋爱药的魔女。 (2026)`、`无职转生 第三季 ～到了异世界就拿出真本事～ | /media/anif/user-library/动漫/无职转生 第三季 ～到了异世界就拿出真本事～ (2026)`。
 - `jf_follow_pending` 在下一轮重试后清零（3 → 0）；未出现全量分页扫描日志。
+
+## 10. 重复收藏清理（2.1.33）
+
+- `follow_ops._cleanup_duplicate_favorites`：在收藏 user-library 条目后，读取该用户全部 Series/Movie 收藏，跳过 user-library 路径，按真实作品路径（`_jf_rel_path`）或标题匹配 quarter-library / meta-view 残留条目并取消收藏。
+- 接入点：`jf_sync_after_follow` 的统一/非统一转移、`favorite_on_jellyfin`（启动与追番同步）；不再只依赖 `original_id`。
+- 生产核验（2.1.33）：`/api/about` 返回 `version=2.1.33`；`jf_follow_pending=0`；启动同步日志清理「恋爱药的魔女」「无职转生 第三季」各 1 条 quarter 收藏；普通用户 `kt` 收藏数 6 → 4，全部为 user-library 条目（冰之城墙、愚者之夜、恋爱药的魔女、无职转生第三季），管理员 `anifin` 0 条。
