@@ -47,6 +47,13 @@ class ApiPathsTest(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return {"http": e.code}
 
+    def raw_get(self, path):
+        try:
+            with urllib.request.urlopen(self.url + path, timeout=10) as r:
+                return r.status, r.headers.get("content-type", ""), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, "", b""
+
     def setUp(self):
         Path(A.C.CFG_PATH).unlink(missing_ok=True)
         A.C.load()
@@ -58,6 +65,48 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(r["stats"]["works"], len(A.library.catalog()))
         self.assertGreater(r["stats"]["episodes"], 0)
         self.assertIn("avatars", r["stats"])
+
+    def test_catalog_work_without_poster_fields_resolves_metadata_view(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "动漫/2026年-秋季番/罗梅莉亚战记 (2026)"
+            poster = meta / rel / "poster.jpg"
+            poster.parent.mkdir(parents=True)
+            poster.write_bytes(b"meta-poster-bytes")
+            work = {
+                "id": "7a0df88b94b8", "title": "罗梅莉亚战记", "path": rel,
+                "year": "2026", "seasons": [{"season": 1, "episodes": []}],
+                "episodes": 0, "local": True,
+            }
+            with patch.object(A.C, "load", return_value={"meta_dir": str(meta)}), \
+                 patch.object(A.library, "merged", return_value=([work], False)):
+                r = self.call("/api/library")
+            self.assertTrue(r["ok"])
+            got = r["works"][0]
+            self.assertTrue(got["has_poster"])
+            self.assertEqual(got["poster"], "poster.jpg")
+            self.assertFalse(got["poster_cache"])
+            self.assertTrue(got["poster_v"])
+            with patch.object(A.C, "load", return_value={"meta_dir": str(meta)}):
+                st, ct, body = self.raw_get("/api/img?path=" + urllib.parse.quote(rel + "/poster.jpg"))
+            self.assertEqual(st, 200)
+            self.assertEqual(body, b"meta-poster-bytes")
+            self.assertEqual(ct, "image/jpeg")
+
+    def test_poster_api_resolves_metadata_view_for_catalog_entry(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "动漫/2026年-秋季番/萤火虫的出嫁 (2026)"
+            poster = meta / rel / "poster.webp"
+            poster.parent.mkdir(parents=True)
+            poster.write_bytes(b"webp-poster-bytes")
+            entry = {"id": "02356d06b501", "title": "萤火虫的出嫁", "path": rel}
+            with patch.object(A.C, "load", return_value={"meta_dir": str(meta)}), \
+                 patch.object(A.library, "catalog_entry", return_value=entry):
+                st, ct, body = self.raw_get("/api/poster?id=02356d06b501&v=1")
+            self.assertEqual(st, 200)
+            self.assertEqual(body, b"webp-poster-bytes")
+            self.assertEqual(ct, "image/webp")
 
     def test_about_project_links_follow_git_owner_env(self):
         env = {

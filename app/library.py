@@ -639,7 +639,11 @@ def _scan_work(root, rel, episode_detail=False):
 def _scan_root(root):
     works = []
     if os.path.isdir(root):
-        for lib in sorted(os.listdir(root)):
+        try:
+            libraries = sorted(os.listdir(root))
+        except OSError:
+            return works
+        for lib in libraries:
             lp = os.path.join(root, lib)
             if not os.path.isdir(lp) or lib.startswith("."):
                 continue
@@ -721,6 +725,8 @@ def _canonicalize_ids(works):
 def _worker(meta_dir, generation):
     try:
         works = _canonicalize_ids(_scan_all(meta_dir))
+        if not works:
+            raise RuntimeError("library scan returned no works")
         with _LOCK:
             if generation != _GENERATION or _CACHE.get("dir") != meta_dir:
                 return
@@ -730,8 +736,8 @@ def _worker(meta_dir, generation):
                     json.dump({"ts": _CACHE["ts"], "works": works}, out, ensure_ascii=False)
             except OSError:
                 pass
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[library] scan failed: {str(exc)[:200]}", flush=True)
     finally:
         with _LOCK:
             _SCAN["on"] = False

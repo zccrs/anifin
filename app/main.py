@@ -489,6 +489,46 @@ def _file_version(path):
         return ""
 
 
+_POSTER_BASENAMES = ("poster.webp", "poster.jpg", "poster.png", "folder.jpg", "folder.png")
+
+
+def _poster_names(w=None):
+    names = []
+    for key in ("poster", "poster_name"):
+        value = str((w or {}).get(key) or "").strip()
+        if value and "/" not in value and "\\" not in value and value not in (".", "..") and value not in names:
+            names.append(value)
+    for name in _POSTER_BASENAMES:
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _find_metadata_poster(meta_dir, rel, work=None):
+    """在 metadata view（及配置根/旧根）中查找封面，包括 FUSE 虚拟图片（.anifin-stat 映射）。"""
+    rel = str(rel or "").strip("/")
+    if not rel:
+        return "", ""
+    bases = []
+    for base in (meta_dir, ML.META_ROOT, "/data/meta"):
+        text = str(base or "").strip()
+        if not text:
+            continue
+        path = os.path.abspath(text)
+        if path not in bases:
+            bases.append(path)
+    names = _poster_names(work)
+    for base in bases:
+        directory = os.path.abspath(os.path.join(base, rel))
+        if not directory.startswith(base + os.sep):
+            continue
+        for name in names:
+            fp = os.path.join(directory, name)
+            if os.path.isfile(fp):
+                return fp, name
+    return "", ""
+
+
 def _builtin_poster_file(wid, prefix=""):
     """内置只读元数据里的海报文件：内置树 <dir>/<path>/poster.jpg，或 dev 目录 posters/<id>.jpg"""
     if not re.match(r"^[0-9a-fA-F]{6,24}$", str(wid or "")):
@@ -506,40 +546,51 @@ def _builtin_poster_file(wid, prefix=""):
 
 
 def _apply_poster_cache(w, meta_dir=None):
-    """内置目录/无目录作品：封面缓存在 /data/posters/<id>.(jpg|png)，或内置元数据作品目录 poster.jpg，标记可用并写入 poster_v 版本"""
+    """补全封面可用标记与版本：/data/posters 缓存、metadata view 作品目录（含 FUSE 虚拟图片），或内置目录 poster 文件"""
     if not isinstance(w, dict):
         return w
     wid = str(w.get("id") or "")
     if not re.match(r"^[0-9a-fA-F]{6,24}$", wid):
         return w
     found = ""
+    found_name = ""
     for ext in (".jpg", ".png", ".webp"):
         cand = f"/data/posters/{wid}{ext}"
         if os.path.isfile(cand):
             w["has_poster"] = True
             w["poster_cache"] = True
             found = cand
+            found_name = os.path.basename(cand)
             break
-    if not found and w.get("has_poster") and meta_dir:
-        rel = os.path.join(str(w.get("path") or ""), str(w.get("poster") or w.get("poster_name") or "poster.jpg"))
-        cand = os.path.abspath(os.path.join(meta_dir, rel))
-        if os.path.isfile(cand):
-            found = cand
+    if not found:
+        # 目录条目可能缺少 has_poster/poster 字段（如年度增量 catalog），
+        # 仍需在 metadata view 中探测标准 poster 文件；FUSE 图片可能只有 sidecar。
+        bpath = str(w.get("path") or "")
+        fp, name = _find_metadata_poster(meta_dir, bpath, w)
+        if fp:
+            found, found_name = fp, name
+            w["has_poster"] = True
+            w["poster_cache"] = False
     if not found:
         bpath = str(w.get("path") or "")
         if bpath:
             cand = _builtin_poster_file(wid, os.path.join(library.builtin_dir(), bpath))
             if cand:
                 found = cand
+                found_name = os.path.basename(cand)
                 w["has_poster"] = True
                 w["poster_cache"] = True
         if not found:
             cand = _builtin_poster_file(wid)
             if cand:
                 found = cand
+                found_name = os.path.basename(cand)
                 w["has_poster"] = True
                 w["poster_cache"] = True
     if found:
+        if found_name:
+            w["poster"] = found_name
+            w["poster_name"] = found_name
         w["poster_v"] = _file_version(found)
     return w
 
@@ -589,7 +640,7 @@ def _recommendations_payload(cfg=None):
         if not w:
             continue
         try:
-            work = _apply_poster_cache(_library_light_work(w))
+            work = _apply_poster_cache(_library_light_work(w), meta)
         except Exception:
             continue
         items.append({"id": str(rec.get("id") or ("rec_" + wid)),
@@ -938,6 +989,8 @@ class H(BaseHTTPRequestHandler):
                 wid = (q.get("id") or [""])[0]
                 if not re.match(r"^[0-9a-fA-F]{6,24}$", wid or ""):
                     return self._send(404, {"ok": False, "error": "bad id"})
+                cfg = C.load()
+                meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
                 fp = ""
                 for ext in (".webp", ".jpg", ".png"):
                     cand = f"/data/posters/{wid}{ext}"
@@ -947,7 +1000,9 @@ class H(BaseHTTPRequestHandler):
                     ce = library.catalog_entry(wid) or {}
                     bpath = str(ce.get("path") or "")
                     if bpath:
-                        for fn in ("poster.webp", "poster.jpg", "poster.png"):
+                        fp, _name = _find_metadata_poster(meta_dir, bpath, ce)
+                    if not fp and bpath:
+                        for fn in _poster_names(ce):
                             cand = os.path.join(library.builtin_dir(), bpath, fn)
                             if os.path.isfile(cand):
                                 fp = cand; break
@@ -1528,9 +1583,12 @@ class H(BaseHTTPRequestHandler):
                 rel = (q.get("path") or [""])[0]
                 if os.path.splitext(rel)[1].lower() not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
                     return self._send(404, {"ok": False, "error": "not found"})
-                roots = [os.path.abspath(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
-                         "/data/meta",
-                         os.path.abspath(library.builtin_dir())]
+                roots = []
+                for base in (cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
+                             ML.META_ROOT, "/data/meta", library.builtin_dir()):
+                    root = os.path.abspath(base)
+                    if root not in roots:
+                        roots.append(root)
                 for root in roots:
                     fp = os.path.abspath(os.path.join(root, rel))
                     if not fp.startswith(root + os.sep):
