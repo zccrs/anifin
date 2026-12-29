@@ -1,4 +1,5 @@
 """分集季过滤、绝对集号归一化、追番基线与按季身份 helper（单季拆分路径）。"""
+import datetime
 import sys
 import time
 import unittest
@@ -67,10 +68,21 @@ class SeasonExpectedEpsTests(unittest.TestCase):
         self.assertEqual(engine._season_expected_eps(split, 2), {1, 2, 3})
 
     def test_ongoing_excludes_future_and_undated_when_any_future(self):
-        work = split_work(3, dates=["2026-12-01", "2026-12-29", ""])
-        self.assertEqual(engine._season_expected_eps(work, 1), {1})
-        all_past = split_work(3, dates=["2026-12-01", "2026-12-08", ""])
-        self.assertEqual(engine._season_expected_eps(all_past, 1), {1, 2, 3})
+        today = datetime.date.today()
+        work = split_work(4, dates=[
+            (today - datetime.timedelta(days=1)).isoformat(),
+            today.isoformat(),
+            (today + datetime.timedelta(days=1)).isoformat(),
+            "",
+        ])
+        self.assertEqual(engine._season_expected_eps(work, 1), {1, 2})
+        all_past = split_work(4, dates=[
+            (today - datetime.timedelta(days=3)).isoformat(),
+            (today - datetime.timedelta(days=2)).isoformat(),
+            (today - datetime.timedelta(days=1)).isoformat(),
+            "",
+        ])
+        self.assertEqual(engine._season_expected_eps(all_past, 1), {1, 2, 3, 4})
 
     def test_no_dates_returns_all_episodes(self):
         work = split_work(4)
