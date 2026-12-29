@@ -364,6 +364,41 @@ class ImageCacheListTest(unittest.TestCase):
         self.assertEqual(out["total_bytes"], 0)
         self.assertEqual(out["items"], [])
 
+    def test_summary_scans_without_items_and_caches(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            a = cache / "动漫" / "作品" / "poster.webp"
+            b = cache / "动漫" / "作品" / "fanart.jpg"
+            tmp = cache / "动漫" / "作品" / "poster.webp.tmp-1"
+            hidden = cache / ".cache-meta"
+            for p, data in ((a, b"abc"), (b, b"12345"), (tmp, b"xx"), (hidden, b"zz")):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(meta_storage._image_cache_summary,
+                            {"root": "", "at": 0.0, "data": None}):
+                first = meta_storage.image_cache_summary()
+                self.assertTrue(first["ok"])
+                self.assertTrue(first["exists"])
+                self.assertEqual(first["count"], 2)
+                self.assertEqual(first["total_bytes"], 8)
+                self.assertNotIn("items", first)
+                with patch.object(meta_storage.os, "walk",
+                                  side_effect=AssertionError("unexpected rescan")):
+                    cached = meta_storage.image_cache_summary()
+                self.assertEqual(cached["count"], 2)
+                self.assertEqual(cached["total_bytes"], 8)
+                listed = meta_storage.image_cache_list()
+                with patch.object(meta_storage.os, "walk",
+                                  side_effect=AssertionError("unexpected rescan")):
+                    primed = meta_storage.image_cache_summary()
+                self.assertEqual(primed["count"], listed["count"])
+                self.assertEqual(primed["total_bytes"], listed["total_bytes"])
+                (cache / "new.webp").write_bytes(b"1234")
+                refreshed = meta_storage.image_cache_summary(force=True)
+                self.assertEqual(refreshed["count"], 3)
+                self.assertEqual(refreshed["total_bytes"], 12)
+
 
 if __name__ == "__main__":
     unittest.main()

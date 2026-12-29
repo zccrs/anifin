@@ -608,6 +608,48 @@ test('rapid detail season switching keeps the last selected season and sibling w
   await expect(page.getByRole('button', { name: /单季第三季第一集/ })).toHaveCount(0)
 })
 
+test('image cache header uses summary and list loads lazily once', async ({ page }) => {
+  await mockApi(page)
+  let listCalls = 0
+  const { promise: listGate, resolve: releaseList } = Promise.withResolvers<void>()
+  await page.route('**/api/image-cache/summary', route => route.fulfill({ json: {
+    ok: true, exists: true, count: 2, total_bytes: 1572864, generated_at: 1700000000,
+  } }))
+  await page.route('**/api/image-cache/list', async route => {
+    listCalls++
+    await listGate
+    await route.fulfill({ json: {
+      ok: true, exists: true, count: 2, total_bytes: 1572864, generated_at: 1700000001,
+      items: [
+        { path: '动漫/作品/poster.webp', relative_path: '动漫/作品/poster.webp', size: 1048576, mtime: 1700000100, atime: 1700000200 },
+        { path: '动漫/作品/fanart.jpg', relative_path: '动漫/作品/fanart.jpg', size: 524288, mtime: 1700000050, atime: null },
+      ],
+    } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  await expect(page.getByText('2 条 · 1.5 MB')).toBeVisible()
+  await expect.poll(() => listCalls).toBe(0)
+  const cacheBtn = page.getByRole('button', { name: /缓存记录/ })
+  await expect(cacheBtn).toHaveAttribute('aria-expanded', 'false')
+  await cacheBtn.click()
+  await expect(cacheBtn).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('[aria-busy="true"]')).toContainText('加载中…')
+  expect(listCalls).toBe(1)
+  releaseList()
+  await expect(page.getByText('动漫/作品/poster.webp')).toBeVisible()
+  await expect(page.getByText('动漫/作品/fanart.jpg')).toBeVisible()
+  await cacheBtn.click()
+  await page.getByRole('radio', { name: '存储', exact: true }).click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  await expect(page.getByText('2 条 · 1.5 MB')).toBeVisible()
+  await cacheBtn.click()
+  await expect(page.getByText('动漫/作品/poster.webp')).toBeVisible()
+  expect(listCalls).toBe(1)
+})
+
 test('failed download retry button only appears on the downloads page', async ({ page }) => {
   await mockApi(page)
   const retried: any[] = []

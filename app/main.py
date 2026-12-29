@@ -1509,6 +1509,9 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/meta/storage":
                 force = (q.get("force") or [""])[0] in ("1", "true", "yes")
                 return self._send(200, meta_storage.analysis(C.load(), force=force))
+            if path == "/api/image-cache/summary":
+                force = (q.get("force") or [""])[0] in ("1", "true", "yes")
+                return self._send(200, meta_storage.image_cache_summary(force=force))
             if path == "/api/image-cache/list":
                 return self._send(200, meta_storage.image_cache_list())
             if path == "/api/mount/tree":

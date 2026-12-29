@@ -126,6 +126,28 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(r["items"][0]["relative_path"], "动漫/作品/poster.webp")
         self.assertIn("mtime", r["items"][0])
 
+    def test_image_cache_summary_route_is_light_and_cached(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            target = cache / "动漫" / "作品" / "poster.webp"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"abc")
+            (cache / ".hidden").write_bytes(b"zz")
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(A.meta_storage._image_cache_summary,
+                            {"root": "", "at": 0.0, "data": None}):
+                r = self.call("/api/image-cache/summary")
+                with patch.object(A.meta_storage.os, "walk",
+                                  side_effect=AssertionError("unexpected rescan")):
+                    cached = self.call("/api/image-cache/summary")
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["exists"])
+        self.assertEqual(r["count"], 1)
+        self.assertEqual(r["total_bytes"], 3)
+        self.assertNotIn("items", r)
+        self.assertEqual(cached["count"], 1)
+        self.assertEqual(cached["total_bytes"], 3)
+
     def test_meta_sync_probe_route(self):
         fake = {"ok": True, "results": [
             {"id": "github", "label": "GitHub 官方", "ok": True, "ms": 12, "error": ""}

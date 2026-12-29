@@ -16,6 +16,8 @@ import meta_stat as MS
 
 _cache = {"at": 0.0, "data": None}
 _CACHE_TTL = 10.0
+_image_cache_summary = {"root": "", "at": 0.0, "data": None}
+_IMAGE_CACHE_SUMMARY_TTL = 15.0
 
 
 def _official_root_path():
@@ -49,18 +51,18 @@ def layers(cfg=None):
     ]
 
 
-def image_cache_list():
-    """Return every cached image file by metadata-relative path, newest first."""
-    root = _image_cache_path()
-    items = []
+def _scan_image_cache(root, collect_items):
+    """Walk the cache once; build item rows only when the list view asks."""
+    items = [] if collect_items else None
+    count = 0
     total = 0
     exists = os.path.isdir(root)
     if exists:
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = sorted(
+            dirnames[:] = [
                 d for d in dirnames
-                if not os.path.islink(os.path.join(dirpath, d)))
-            for name in sorted(filenames):
+                if not os.path.islink(os.path.join(dirpath, d))]
+            for name in filenames:
                 if (name.startswith(".") or ".tmp-" in name or ".tmp." in name):
                     continue
                 fp = os.path.join(dirpath, name)
@@ -70,24 +72,58 @@ def image_cache_list():
                     continue
                 if not stat.S_ISREG(st.st_mode) or os.path.islink(fp):
                     continue
-                rel = os.path.relpath(fp, root).replace(os.sep, "/")
-                atime = int(st.st_atime) if st.st_atime and st.st_atime > 0 else None
-                items.append({
-                    "path": rel,
-                    "relative_path": rel,
-                    "size": int(st.st_size),
-                    "mtime": int(st.st_mtime),
-                    "atime": atime,
-                })
+                count += 1
                 total += int(st.st_size)
-    items.sort(key=lambda x: (-x["mtime"], x["path"]))
+                if collect_items:
+                    rel = os.path.relpath(fp, root).replace(os.sep, "/")
+                    atime = int(st.st_atime) if st.st_atime and st.st_atime > 0 else None
+                    items.append({
+                        "path": rel,
+                        "relative_path": rel,
+                        "size": int(st.st_size),
+                        "mtime": int(st.st_mtime),
+                        "atime": atime,
+                    })
+    if collect_items:
+        items.sort(key=lambda x: (-x["mtime"], x["path"]))
+    return exists, count, total, items
+
+
+def _store_image_cache_summary(root, exists, count, total):
+    data = {
+        "ok": True,
+        "exists": exists,
+        "count": count,
+        "total_bytes": total,
+        "generated_at": int(time.time()),
+    }
+    _image_cache_summary.update({"root": root, "at": time.time(), "data": data})
+    return data
+
+
+def image_cache_summary(force=False):
+    """Return lightweight cache counts for the collapsed header row."""
+    root = _image_cache_path()
+    cached = _image_cache_summary
+    if (not force and cached.get("root") == root and cached.get("data")
+            and time.time() - cached["at"] < _IMAGE_CACHE_SUMMARY_TTL):
+        return dict(cached["data"])
+    exists, count, total, _items = _scan_image_cache(root, collect_items=False)
+    return _store_image_cache_summary(root, exists, count, total)
+
+
+def image_cache_list():
+    """Return every cached image file by metadata-relative path, newest first."""
+    root = _image_cache_path()
+    exists, count, total, items = _scan_image_cache(root, collect_items=True)
+    summary = _store_image_cache_summary(root, exists, count, total)
     return {
         "ok": True,
         "exists": exists,
-        "count": len(items),
+        "count": count,
         "total_bytes": total,
         "items": items,
-        "generated_at": int(time.time()),
+        "generated_at": summary["generated_at"],
     }
 
 
