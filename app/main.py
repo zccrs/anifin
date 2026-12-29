@@ -43,6 +43,8 @@ def _source_page_url(site, title):
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOGS = []
 MIGRATE_STATE = {"running": False, "done": False}
+_DOWNLOAD_WORK_INDEX = {"key": None, "data": None}
+_DOWNLOAD_WORK_INDEX_LOCK = threading.Lock()
 _QR = {}            # uid -> {time, sign}
 _CHANNEL_CACHE = {} # work_id -> (ts, ranked channels)
 
@@ -265,18 +267,49 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="ma
     return added
 
 
+def _download_work_index_key(cfg, meta_dir):
+    try:
+        cat_path = library._catalog_file()
+        cat_stat = os.stat(cat_path)
+        catalog_key = (cat_path, cat_stat.st_mtime_ns, cat_stat.st_size)
+    except OSError:
+        catalog_key = ("", 0, 0)
+    ignored = tuple(sorted(str(x) for x in (cfg.get("ignored_builtin") or [])))
+    cache = getattr(library, "_CACHE", {}) or {}
+    scan = getattr(library, "_SCAN", {}) or {}
+    return (
+        meta_dir,
+        getattr(library, "_GENERATION", 0),
+        ignored,
+        catalog_key,
+        cache.get("dir"),
+        cache.get("ts") or 0,
+        bool(cache.get("stale")),
+        bool(scan.get("on")),
+    )
+
+
 def _download_work_index(cfg):
     """当前作品索引：用于把旧 work_id 解析到拆分后的单季作品并补齐系列字段。"""
     import download_history
     meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-    try:
-        works, _scanning = library.merged(meta_dir)
-    except Exception:
+    key = _download_work_index_key(cfg, meta_dir)
+    cached = _DOWNLOAD_WORK_INDEX
+    if cached.get("key") == key and cached.get("data") is not None:
+        return cached["data"]
+    with _DOWNLOAD_WORK_INDEX_LOCK:
+        if cached.get("key") == key and cached.get("data") is not None:
+            return cached["data"]
         try:
-            works = library.scan(meta_dir) or []
+            works, _scanning = library.merged(meta_dir)
         except Exception:
-            works = []
-    return download_history.WorkIndex(works or [])
+            try:
+                works = library.scan(meta_dir) or []
+            except Exception:
+                works = []
+        index = download_history.WorkIndex(works or [])
+        cached.update({"key": key, "data": index})
+        return index
 
 
 def _app_version():

@@ -209,6 +209,31 @@ class DownloadHistoryApiTests(unittest.TestCase):
         self.assertEqual(task["season_number"], 2)
         self.assertEqual(task["group_key"], "series:sid-1:S2")
 
+    def test_downloads_api_caches_work_index_until_library_or_config_changes(self):
+        A = self.A
+        A.C.patch({"history": [], "tasks": [], "ignored_builtin": []})
+        calls = []
+
+        def fake_merged(meta_dir, force=False):
+            calls.append(meta_dir)
+            return _split_works(), False
+
+        with patch.dict(A._DOWNLOAD_WORK_INDEX, {"key": None, "data": None}), \
+             patch.object(A.library, "merged", side_effect=fake_merged):
+            p1 = self.call("/api/downloads")
+            p2 = self.call("/api/downloads")
+            self.assertTrue(p1["ok"])
+            self.assertTrue(p2["ok"])
+            self.assertEqual(len(calls), 1)
+            A.library.invalidate()
+            p3 = self.call("/api/downloads")
+            self.assertTrue(p3["ok"])
+            self.assertEqual(len(calls), 2)
+            A.C.patch({"ignored_builtin": ["ignored-1"]})
+            p4 = self.call("/api/downloads")
+            self.assertTrue(p4["ok"])
+            self.assertEqual(len(calls), 3)
+
 
 class FrontendHistoryGroupingTests(unittest.TestCase):
     def test_frontend_groups_history_by_series_season_and_bundle_is_built(self):
