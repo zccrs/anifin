@@ -876,11 +876,6 @@ export default function App() {
   const [imageCacheError, setImageCacheError] = useState('')
   const imageCachePageCache = useRef<Record<number, Any>>({})
   const imageCacheListInFlight = useRef(false)
-  const [bfStatus, setBfStatus] = useState<Any>(null)
-  const [bfMissing, setBfMissing] = useState<Any>(null)
-  const [bfBusy, setBfBusy] = useState(false)
-  const [bfShowItems, setBfShowItems] = useState(false)
-  const bfPrevRunning = useRef(false)
   const [skip, setSkip] = useState<Any>({})
   const [epOpen, setEpOpen] = useState<string>('')
   const [wiz, setWiz] = useState<Any>({ open: false })
@@ -1020,84 +1015,6 @@ export default function App() {
   const refreshDownloads = async () => {
     try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
   }
-  const loadBackfill = () => api('/api/meta/backfill_history/status').then((d) => { if (d && d.ok) setBfStatus(d) })
-  const scanBackfill = async () => {
-    if (bfBusy) return
-    setBfBusy(true)
-    try {
-      const d = await api('/api/meta/backfill_history/missing')
-      if (d && d.ok) {
-        setBfMissing(d)
-        showBanner(d.total ? ('缺失历史季度元数据：' + d.total + ' 季（' + (d.works_with_missing || 0) + ' 部）') : '历史季度元数据完整，无缺失')
-      } else showBanner('扫描失败：' + ((d && d.error) || '请求失败'))
-    } finally { setBfBusy(false) }
-  }
-  const startBackfill = async (workId?: string) => {
-    if (bfBusy) return
-    setBfBusy(true)
-    try {
-      const body: Any = workId ? { work_id: String(workId) } : {}
-      const r = await post('/api/meta/backfill_history/start', body)
-      if (r && r.ok) {
-        const btotal = Number((r.job && r.job.total) || 0)
-        const target = String((r.job && (r.job.target_display || r.job.target_title)) || '')
-        showBanner(r.deduped ? '已有历史季度补全任务在运行'
-          : (btotal > 0 ? ((target ? target + '：' : '') + '已开始补全历史季度元数据（仅写入用户层）')
-            : (target ? (target + ' 没有缺失的历史季度元数据') : '没有缺失的历史季度元数据')))
-        setBfMissing(null)
-        await loadBackfill()
-        loadMetaJob()
-      } else showBanner('启动失败：' + ((r && r.error) || '请求失败'))
-    } finally { setBfBusy(false) }
-  }
-  const retryBackfill = async () => {
-    if (bfBusy) return
-    const bid = (bfStatus && bfStatus.job && bfStatus.job.id) || ''
-    setBfBusy(true)
-    try {
-      const r = await post('/api/meta/backfill_history/retry', bid ? { job_id: bid } : {})
-      if (r && r.ok) { showBanner(r.deduped ? '已有历史季度补全任务在运行' : '已重试未完成的历史季度'); await loadBackfill() }
-      else showBanner('重试失败：' + ((r && r.error) || '请求失败'))
-    } finally { setBfBusy(false) }
-  }
-  const bfJob = bfStatus && bfStatus.job ? bfStatus.job : null
-  const bfRunning = !!(bfStatus && (bfStatus.running || (bfJob && (bfJob.status === 'running' || bfJob.status === 'queued'))))
-  const bfLast = !!(bfJob && (bfJob.ended || 0) > 0)
-  const bfItemLabel = (it: Any) => {
-    if (!it) return ''
-    const disp = String(it.display_title || '').trim()
-    if (disp) return disp
-    const title = String(it.title || it.work_title || it.work_id || '').trim()
-    const sn = Number(it.season || it.season_number || 0)
-    if (title) {
-      if (sn > 0 && !/第\s*[0-9一二三四五六七八九十]+\s*季/.test(title)) return title + ' ' + seasonBadgeText(sn)
-      return title
-    }
-    return seasonBadgeText(sn)
-  }
-  const bfCurrentLabel = bfJob
-    ? (bfRunning
-      ? (bfJob.current_display || bfJob.current || bfItemLabel({
-          title: bfJob.current_title, season: bfJob.current_season,
-          work_id: bfJob.current_work_id,
-        }))
-      : (bfItemLabel(bfJob.last_item) || ((bfJob.items || [])[0] ? bfItemLabel((bfJob.items || [])[0]) : '')))
-    : ''
-  useEffect(() => {
-    if (!bfRunning) return
-    const t = setInterval(() => { loadBackfill() }, 1500)
-    return () => clearInterval(t)
-  }, [bfRunning])
-  useEffect(() => {
-    if (bfPrevRunning.current && !bfRunning) {
-      if (bfJob) {
-        showBanner('历史季度补全' + (bfJob.error ? ('结束：' + bfJob.error) : ('完成：已补齐 ' + (bfJob.filled || 0) + '/' + (bfJob.total || 0))))
-        loadLibrary(true)
-        loadMetaJob()
-      }
-    }
-    bfPrevRunning.current = bfRunning
-  }, [bfRunning])
 
   useEffect(() => {
     const check = async () => {
@@ -1154,7 +1071,6 @@ export default function App() {
       if (page === 'downloads') {
         api('/api/downloads').then((d: Any) => { if (d && d.ok) setDl(d) })
         loadMetaJob()
-        loadBackfill()
         loadImageCacheSummary()
       } else if (page === 'home') {
         loadLibrary()
@@ -1317,7 +1233,7 @@ export default function App() {
   }
   const openDetail = async (id: string, season?: number | null) => {
     const reqId = ++detailReq.current
-    setPage('detail'); setCur(null); loadBackfill()
+    setPage('detail'); setCur(null)
     api('/api/downloads').then((d: Any) => { if (d && d.ok && reqId === detailReq.current) setDl(d) }).catch(() => {})
     setDetailSeason(season == null ? null : Number(season))
     const d = await api('/api/work?id=' + encodeURIComponent(id))
@@ -1405,15 +1321,6 @@ export default function App() {
     const thr = followHistoryThreshold(cfg)
     showBanner('已开始追番' + (!cfg?.video_target ? '，请选择视频存储目录后才能下载' : '') + '；默认只追新集（总集数<' + thr + '集时自动含历史），需要旧集可点「补全所有视频」' + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
   }
-  const addHistory = async (w: Any) => {
-    showBanner('正在提交补全视频，查找片源中…')
-    const r0 = await post('/api/follow/start', { id: w.id, name: w.title, channels: ['mikan'], include_history: true })
-    if (!r0 || !r0.ok) { showBanner('补全视频失败：' + ((r0 && r0.error) || '请求失败')); return }
-    await loadFollow()
-    try { await post('/api/engine/run', {}) } catch (e) {}
-    try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
-    showBanner('已补全本季视频，正在检查可下载剧集')
-  }
   const downloadSeason = async (id: string, season: number) => {
     showBanner('正在检查第' + season + '季更新…')
     const r = await post('/api/follow/season_download', { id, season })
@@ -1430,7 +1337,7 @@ export default function App() {
     setNavDir(fi >= 0 && ti >= 0 && fi !== ti ? (ti > fi ? 'left' : 'right') : 'fade')
     if (p !== page) { try { window.scrollTo(0, 0) } catch (e) {} }
     setPage(p)
-    if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadBackfill(); loadImageCacheSummary() }
+    if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadImageCacheSummary() }
     if (p === 'help') loadAbout()
     if (p === 'home') loadRecs()
     if (p === 'storage') { loadMounts(); try { window.dispatchEvent(new Event('anifin:storage-home')) } catch (e) {} }
@@ -1895,8 +1802,6 @@ export default function App() {
                     <div className="absolute left-1/2 top-full z-50 mt-1 max-h-[70vh] w-60 -translate-x-1/2 overflow-y-auto rounded-2xl border border-[color:var(--hairline)] bg-[color:var(--surface)] p-1.5 text-sm shadow-[0_12px_32px_rgba(0,0,0,.22)]">
                       {(() => {
                         const isFollowed = follow.some(f => String(f.id) === String(cur.id))
-                        const allEps = ((cur.seasons || []) as Any[]).flatMap((x: Any) => ((x.episodes || x.eps || []) as Any[]))
-                        const missingAll = allEps.length ? allEps.some((e: Any) => e && !e.file) : true
                         const dsn0 = Number(detailSn || 1)
                         const so0 = (cur.seasons || []).find((x: Any) => Number(x.season) === dsn0) || detailSeasonObj || null
                         const act = (fn: () => void) => () => { setDetailMenuOpen(false); fn() }
@@ -1907,14 +1812,6 @@ export default function App() {
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品详情' }, communityMode: 'issue' }))}>纠错</button>
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品资料' }, communityMode: 'pr' }))}>贡献元数据</button>
-                          <button className={itemCls} onClick={act(() => post('/api/meta/refresh_work', { id: cur.id }).then((r) => { showBanner(r.ok ? '已提交刷新元数据' : '失败：' + (r.error || '')); setTimeout(loadMetaJob, 600) }))}>刷新元数据</button>
-                          <div className="my-1 border-t border-current/10" />
-                          <div className="px-3 pt-1 text-[11px] opacity-60">历史季度元数据补全</div>
-                          <button className={itemCls + ((bfBusy || bfRunning) ? ' opacity-50' : '')} disabled={bfBusy || bfRunning} onClick={act(() => startBackfill(cur.id))}>{bfRunning ? '补全中…' : '补全历史季度元数据'}</button>
-                          {bfJob && !bfRunning && ((bfJob.failed || 0) + (bfJob.unfillable || 0) > 0) && <button className={itemCls} disabled={bfBusy} onClick={act(retryBackfill)}>重试未完成的元数据</button>}
-                          {bfMissing && <div className="px-3 py-1 text-[11px] leading-5 text-[color:var(--text-3)]">{bfMissing.total ? ('历史季度缺失 ' + bfMissing.total + ' 季 / ' + (bfMissing.works_with_missing || 0) + ' 部') : '历史季度元数据完整'}</div>}
-                          {bfRunning && bfJob && <div className="px-3 py-1 text-[11px] text-[color:var(--text-3)]">补全中 {bfJob.done || 0}/{bfJob.total || 0}{bfCurrentLabel ? (' · ' + bfCurrentLabel) : ''}</div>}
-                          {cur.library !== '电影' && <button className={itemCls} onClick={act(() => addHistory(cur))}>补全所有季度的视频</button>}
                         </>
                       })()}
                     </div>
@@ -2979,7 +2876,6 @@ export default function App() {
               ...(follow.some(f => String(f.id) === String(ctx.w.id))
                 ? [['扫描片头片尾', scanSegments], ['移除追番', () => removeFollow(ctx.w.id)]]
                 : [['开始追番…', () => openChannel(ctx.w)]]),
-              ['追加历史季度', () => addHistory(ctx.w)],
               ...(ctx.w && ctx.w.local === false ? [['忽略内置番剧（不再显示）', () => post('/api/builtin/ignore', { id: ctx.w.id, ignore: true }).then(() => { showBanner('已忽略《' + (ctx.w.title || ctx.w.id) + '》'); loadLibrary(true) })]] : []),
             ] as Any[]).map((it) => (
               <button key={it[0]} className="block w-full rounded-[10px] px-3 py-2.5 text-left text-sm text-[color:var(--fg,#161d2b)] hover:bg-black/[0.05] active:bg-black/[0.08] dark:text-white dark:hover:bg-white/[0.08]" onClick={() => { closeCtx(); it[1]() }}>{it[0]}</button>
