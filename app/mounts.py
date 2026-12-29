@@ -26,6 +26,14 @@ def masked(m):
                 out["client"] = v115.client_from_cookies(_ck)
         except Exception:
             pass
+    if m.get("type") == "quark":
+        try:
+            _qm = _fill(m)
+            _qc = quark_offline.client_for_record(_qm)
+            if _qc.get("app"):
+                out["client"] = _qc
+        except Exception:
+            pass
     out["ok"] = True
     return out
 
@@ -72,13 +80,16 @@ def _fill(m):
     return m
 
 
-def quark_login_patch(cfg, cookies):
+def quark_login_patch(cfg, cookies, client=None):
     """网页扫码成功后更新全局夸克登录态，并把依赖全局的旧 TV 挂载切到网页 Cookie。
 
     保留各自单独保存网页 Cookie 的夸克挂载（多账号）；没有独立网页 Cookie 的
     挂载清除旧 TV access_token/refresh_token/device_id，回落到全局网页 Cookie，
     这样重新扫码即可修复“TV 端登录无法离线下载”的挂载。
     """
+    patch_client = dict(client) if isinstance(client, dict) else {}
+    if not patch_client.get("app") and cookies:
+        patch_client = quark_offline.client_from_cookies(cookies)
     mounts = [dict(m) for m in (cfg or {}).get("mounts") or []]
     for m in mounts:
         if m.get("type") != "quark":
@@ -88,9 +99,13 @@ def quark_login_patch(cfg, cookies):
             continue
         for k in ("access_token", "refresh_token", "device_id", "cookies"):
             m.pop(k, None)
-    return {"mounts": mounts, "storage": {"quark": {
-        "cookies": cookies, "access_token": "", "refresh_token": "",
-        "device_id": "", "enabled": True}}}
+        if patch_client.get("app"):
+            m["client"] = dict(patch_client)
+    st = {"cookies": cookies, "access_token": "", "refresh_token": "",
+          "device_id": "", "enabled": True}
+    if patch_client.get("app"):
+        st["client"] = patch_client
+    return {"mounts": mounts, "storage": {"quark": st}}
 
 
 def test_conn(m):
@@ -102,19 +117,21 @@ def test_conn(m):
             items = v115.list_dir(m.get("cookies", ""), m.get("root") or "0")
             return {"ok": True, "count": len(items)}
         if t == "quark":
+            client = quark_offline.client_for_record(m)
             if m.get("cookies"):
                 r = quark_offline.list_dir(m.get("cookies", ""), m.get("root") or "0", page_size=5)
                 return {"ok": True, "count": r.get("total", 0),
-                        "login_mode": "web", "offline_supported": True}
+                        "login_mode": "web", "offline_supported": True, "client": client}
             if m.get("access_token") or m.get("refresh_token"):
                 r = vquark.list_dir(m.get("access_token", ""), m.get("device_id", ""),
                                     m.get("root") or "0", page_size=5)
                 return {"ok": False, "error": quark_offline.TV_ONLY_ERROR,
                         "offline_supported": False, "login_mode": "tv",
                         "total": r.get("total", 0),
-                        "sample": [f.get("filename") for f in r.get("files") or []]}
+                        "sample": [f.get("filename") for f in r.get("files") or []],
+                        "client": client}
             return {"ok": False, "error": quark_offline.NO_COOKIE_ERROR,
-                    "offline_supported": False, "login_mode": ""}
+                    "offline_supported": False, "login_mode": "", "client": client}
         return {"ok": False, "error": "未知类型"}
     except Exception as e:                          # noqa: BLE001
         return {"ok": False, "error": str(e)[:140]}
@@ -208,6 +225,10 @@ def add(cfg, data):
             return {"ok": False, "error": "夸克未登录：请先扫码登录（网页 Cookie）"}
     if t == "115":
         m = _fill(m)
+    if t == "quark":
+        _qc = quark_offline.client_from_account(_fill(m))
+        if _qc.get("app"):
+            m["client"] = _qc
     ms = cfg.get("mounts") or []
     ms.append(m)
     return {"ok": True, "mount": m, "mounts": ms}

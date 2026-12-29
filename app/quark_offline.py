@@ -102,6 +102,59 @@ def login_mode(account):
     return ""
 
 
+# 夸克登录实际端：网页扫码换取网页 Cookie；TV 端扫码换取 access_token/refresh_token。
+# 网页 Cookie 的 __pus/__puus 是网页登录态标记；TV 令牌来自 QuarkTV open API。
+QUARK_CLIENT_LABELS = {"web": "夸克网页端", "tv": "夸克TV端"}
+QUARK_TV_CLIENT_ID = "d3194e61504e493eb6222857bccfed94"
+
+
+def client_from_cookies(cookies):
+    """识别夸克网页 Cookie 对应的实际登录端（网页端）。"""
+    text = str(cookies or "").strip()
+    if not text:
+        return {"app": "", "label": "未知客户端", "client_id": "", "source": ""}
+    source = "__pus/__puus" if ("__pus=" in text or "__puus=" in text) else "cookie"
+    return {"app": "web", "label": QUARK_CLIENT_LABELS["web"],
+            "client_id": LOGIN_CLIENT_ID, "source": source}
+
+
+def client_from_account(account):
+    """从夸克登录态识别实际登录端，保留登录时记录的所选端匹配信息。"""
+    account = account or {}
+    if str(account.get("cookies") or "").strip():
+        client = client_from_cookies(account["cookies"])
+    elif account.get("access_token") or account.get("refresh_token"):
+        client = {"app": "tv", "label": QUARK_CLIENT_LABELS["tv"],
+                  "client_id": QUARK_TV_CLIENT_ID, "source": "token"}
+    else:
+        client = {"app": "", "label": "未知客户端", "client_id": "", "source": ""}
+    prev = account.get("client")
+    if isinstance(prev, dict) and client.get("app") and prev.get("app") == client.get("app"):
+        for key in ("requested_app", "matched"):
+            if key in prev:
+                client[key] = prev[key]
+    return client
+
+
+def mark_requested(client, requested_app):
+    """记录登录时用户所选端，并与实际登录端比较。"""
+    out = dict(client or {})
+    requested = str(requested_app or "")
+    if requested:
+        out["requested_app"] = requested
+        out["matched"] = bool(out.get("app") and out.get("app") == requested)
+    return out
+
+
+def client_for_record(account):
+    """优先使用已记录的登录端（含所选端匹配信息），否则按凭据重新解析。"""
+    account = account or {}
+    stored = account.get("client")
+    if isinstance(stored, dict) and stored.get("app"):
+        return dict(stored)
+    return client_from_account(account)
+
+
 def require_cookie(cookie, account=None):
     """离线下载前校验网页 Cookie；TV 令牌给出明确、可操作的错误提示。"""
     cookie = str(cookie or "").strip()

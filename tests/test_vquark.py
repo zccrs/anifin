@@ -29,6 +29,31 @@ class QuarkAuthUnitTest(unittest.TestCase):
         # 两种都有时以网页 Cookie 为准（可用离线）
         self.assertEqual(qo.login_mode({"cookies": "c=1", "access_token": "tv"}), "web")
 
+    def test_client_from_account_distinguishes_web_and_tv(self):
+        web = qo.client_from_cookies("__pus=1; __puus=2")
+        self.assertEqual(web["app"], "web")
+        self.assertEqual(web["label"], "夸克网页端")
+        self.assertEqual(web["client_id"], qo.LOGIN_CLIENT_ID)
+        self.assertEqual(web["source"], "__pus/__puus")
+        tv = qo.client_from_account({"access_token": "at", "refresh_token": "rt",
+                                     "device_id": "dev"})
+        self.assertEqual(tv["app"], "tv")
+        self.assertEqual(tv["label"], "夸克TV端")
+        self.assertEqual(tv["client_id"], qo.QUARK_TV_CLIENT_ID)
+        self.assertEqual(tv["source"], "token")
+        # 网页 Cookie 与 TV 令牌并存时优先网页登录态
+        both = qo.client_from_account({"cookies": "c=1", "access_token": "at"})
+        self.assertEqual(both["app"], "web")
+        unknown = qo.client_from_account({})
+        self.assertEqual(unknown["app"], "")
+        self.assertEqual(unknown["label"], "未知客户端")
+        mismatched = qo.mark_requested(web, "tv")
+        self.assertEqual(mismatched["requested_app"], "tv")
+        self.assertFalse(mismatched["matched"])
+        self.assertTrue(qo.mark_requested(web, "web")["matched"])
+        self.assertEqual(qo.client_for_record({"cookies": "c=1", "client": mismatched}),
+                         mismatched)
+
     def test_require_cookie_gives_actionable_tv_error(self):
         with self.assertRaises(ValueError) as ctx:
             qo.require_cookie("", {"access_token": "tv-token"})
@@ -101,6 +126,9 @@ class QuarkAuthUnitTest(unittest.TestCase):
         self.assertEqual(q["refresh_token"], "")
         self.assertEqual(q["device_id"], "")
         self.assertTrue(q["enabled"])
+        self.assertEqual(q["client"]["app"], "web")
+        self.assertEqual(q["client"]["label"], "夸克网页端")
+        self.assertEqual(by_id["tv"]["client"]["label"], "夸克网页端")
 
     def test_mount_test_conn_rejects_tv_only_login(self):
         with patch.object(mounts.C, "load", return_value={}), \
@@ -181,13 +209,27 @@ class QuarkRoutesTest(unittest.TestCase):
         self.assertEqual(st["state"], 2)
         self.assertEqual(st["login_mode"], "web")
         self.assertTrue(st["offline_supported"])
+        self.assertEqual(st["client"]["app"], "web")
+        self.assertEqual(st["client"]["label"], "夸克网页端")
+        self.assertEqual(st["client"]["requested_app"], "web")
+        self.assertTrue(st["client"]["matched"])
+        self.assertEqual(st["requested_app"], "web")
+        self.assertTrue(st["matched"])
         cfg = A.C.load()
         self.assertEqual(cfg["storage"]["quark"]["cookies"], "__pus=web; __puus=web2")
         self.assertEqual(cfg["storage"]["quark"]["access_token"], "")
         self.assertEqual(cfg["storage"]["quark"]["device_id"], "")
+        self.assertEqual(cfg["storage"]["quark"]["client"]["label"], "夸克网页端")
+        self.assertEqual(cfg["storage"]["quark"]["client"]["requested_app"], "web")
+        self.assertTrue(cfg["storage"]["quark"]["client"]["matched"])
         m = next(x for x in cfg["mounts"] if x["id"] == "mq")
         self.assertNotIn("access_token", m)
         self.assertNotIn("device_id", m)
+        self.assertEqual(m["client"]["label"], "夸克网页端")
+        state = self.call("/api/state")["config"]
+        self.assertEqual(state["storage"]["quark"]["client"]["label"], "夸克网页端")
+        masked_m = next(x for x in state["mounts"] if x["id"] == "mq")
+        self.assertEqual(masked_m["client"]["label"], "夸克网页端")
 
     def test_qr_tv_method_stores_token_and_reports_offline_unsupported(self):
         with patch.object(A.vquark, "new_device_id", return_value="dev-tv"), \
@@ -207,11 +249,21 @@ class QuarkRoutesTest(unittest.TestCase):
         self.assertEqual(st["login_mode"], "tv")
         self.assertFalse(st["offline_supported"])
         self.assertEqual(st["msg"], qo.TV_ONLY_ERROR)
+        self.assertEqual(st["client"]["app"], "tv")
+        self.assertEqual(st["client"]["label"], "夸克TV端")
+        self.assertTrue(st["matched"])
         q = A.C.load()["storage"]["quark"]
         self.assertEqual(q["access_token"], "at")
         self.assertEqual(q["refresh_token"], "rt")
         self.assertEqual(q["device_id"], "dev-tv")
         self.assertEqual(q["cookies"], "")
+        self.assertEqual(q["client"]["label"], "夸克TV端")
+        self.assertEqual(q["client"]["requested_app"], "tv")
+        self.assertTrue(q["client"]["matched"])
+        status = self.call("/api/quark/status")
+        self.assertEqual(status["client"]["label"], "夸克TV端")
+        masked = self.call("/api/state")["config"]["storage"]["quark"]
+        self.assertEqual(masked["client"]["label"], "夸克TV端")
 
     def test_quark_test_and_status_report_login_mode(self):
         A.C.patch({"storage": {"quark": {"access_token": "tv", "device_id": "d"}}})
@@ -222,10 +274,12 @@ class QuarkRoutesTest(unittest.TestCase):
         self.assertEqual(r["error"], qo.TV_ONLY_ERROR)
         self.assertEqual(r["login_mode"], "tv")
         self.assertFalse(r["offline_supported"])
+        self.assertEqual(r["client"]["label"], "夸克TV端")
         status = self.call("/api/quark/status")
         self.assertEqual(status["login_mode"], "tv")
         self.assertFalse(status["offline_supported"])
         self.assertEqual(status["error"], qo.TV_ONLY_ERROR)
+        self.assertEqual(status["client"]["label"], "夸克TV端")
 
         A.C.patch({"storage": {"quark": {"cookies": "web=1"}}})
         with patch.object(A.quark_offline, "list_entries",
@@ -234,11 +288,14 @@ class QuarkRoutesTest(unittest.TestCase):
         self.assertTrue(r2["ok"])
         self.assertEqual(r2["login_mode"], "web")
         self.assertTrue(r2["offline_supported"])
+        self.assertEqual(r2["client"]["label"], "夸克网页端")
         status2 = self.call("/api/quark/status")
         self.assertTrue(status2["offline_supported"])
+        self.assertEqual(status2["client"]["label"], "夸克网页端")
         masked = self.call("/api/state")["config"]["storage"]["quark"]
         self.assertEqual(masked["login_mode"], "web")
         self.assertTrue(masked["offline_supported"])
+        self.assertEqual(masked["client"]["label"], "夸克网页端")
 
     def test_mount_test_uses_global_web_cookie_to_heal_tv_mount(self):
         A.C.patch({"storage": {"quark": {"access_token": "tv", "device_id": "d"}},
@@ -257,6 +314,61 @@ class QuarkRoutesTest(unittest.TestCase):
         self.assertTrue(r2["ok"])
         self.assertEqual(r2["login_mode"], "web")
         self.assertTrue(r2["offline_supported"])
+
+    def test_legacy_state_populates_quark_client_and_mount_client(self):
+        A.C.patch({"storage": {"quark": {"cookies": "__pus=1; __puus=2",
+                                         "access_token": "", "refresh_token": "",
+                                         "device_id": ""}},
+                   "mounts": [{"id": "mq", "type": "quark", "name": "夸克"}]})
+        state = self.call("/api/state")["config"]
+        self.assertEqual(state["storage"]["quark"]["client"]["label"], "夸克网页端")
+        masked = next(x for x in state["mounts"] if x["id"] == "mq")
+        self.assertEqual(masked["client"]["label"], "夸克网页端")
+        A.C.patch({"storage": {"quark": {"cookies": "", "access_token": "tv",
+                                         "refresh_token": "rt", "device_id": "d"}}})
+        state2 = self.call("/api/state")["config"]
+        self.assertEqual(state2["storage"]["quark"]["client"]["label"], "夸克TV端")
+        masked2 = next(x for x in state2["mounts"] if x["id"] == "mq")
+        self.assertEqual(masked2["client"]["label"], "夸克TV端")
+
+    def test_quark_qr_status_reports_client_mismatch(self):
+        A.C.patch({"mounts": [{"id": "mq", "type": "quark", "name": "夸克",
+                               "access_token": "old", "device_id": "d"}]})
+        with patch.object(A.quark_offline, "web_qr_start",
+                          return_value={"token": "qt-web", "query_token": "qt-web",
+                                        "url": "https://su.quark.cn/x", "qr_data": "d",
+                                        "qr_png": "png"}):
+            qr = self.call("/api/quark/qr", {})
+        self.assertTrue(qr["ok"])
+        fake_tv = {"app": "tv", "label": "夸克TV端", "client_id": qo.QUARK_TV_CLIENT_ID,
+                   "source": "token"}
+        with patch.object(A.quark_offline, "web_qr_poll",
+                          return_value={"state": 2, "cookies": "__pus=web; __puus=web2"}), \
+             patch.object(A.quark_offline, "client_from_account", return_value=fake_tv):
+            st = self.call("/api/quark/qr/status?query_token=qt-web")
+        self.assertTrue(st["ok"])
+        self.assertEqual(st["client"]["app"], "tv")
+        self.assertEqual(st["requested_app"], "web")
+        self.assertFalse(st["matched"])
+        q = A.C.load()["storage"]["quark"]
+        self.assertEqual(q["client"]["requested_app"], "web")
+        self.assertFalse(q["client"]["matched"])
+        state = self.call("/api/state")["config"]
+        self.assertEqual(state["storage"]["quark"]["client"]["app"], "tv")
+        self.assertEqual(state["storage"]["quark"]["client"]["requested_app"], "web")
+        self.assertFalse(state["storage"]["quark"]["client"]["matched"])
+        masked_m = next(x for x in state["mounts"] if x["id"] == "mq")
+        self.assertEqual(masked_m["client"]["app"], "tv")
+        self.assertFalse(masked_m["client"]["matched"])
+
+    def test_mount_add_records_quark_client(self):
+        A.C.patch({"storage": {"quark": {"cookies": "__pus=1; __puus=2"}}})
+        r = self.call("/api/mount/add", {"type": "quark", "name": "夸克挂载"})
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["mount"]["client"]["label"], "夸克网页端")
+        cfg = A.C.load()
+        m = next(x for x in cfg["mounts"] if x["name"] == "夸克挂载")
+        self.assertEqual(m["client"]["label"], "夸克网页端")
 
 
 if __name__ == "__main__":

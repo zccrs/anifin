@@ -3553,7 +3553,13 @@ function Settings(p: Any) {
         {!p.mounts.some((m: Any) => !m.fixed && m.type === '115') && cfg.storage?.['115']?.has_cookies && (
           <div className="mb-2 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs text-[color:var(--text-3)]">
             115 已登录
-            {cfg.storage['115'].client?.label ? (' · 实际登录端：' + cfg.storage['115'].client.label + (cfg.storage['115'].client.ssoent ? '（' + cfg.storage['115'].client.ssoent + '）' : '')) : ' · 实际登录端未知'}
+            {cfg.storage['115'].client?.label ? (' · 实际登录端：' + cfg.storage['115'].client.label + (cfg.storage['115'].client.ssoent ? '（' + cfg.storage['115'].client.ssoent + '）' : '') + (cfg.storage['115'].client.matched === false ? '（与所选端不一致）' : '')) : ' · 实际登录端未知'}
+          </div>
+        )}
+        {cfg.storage?.['quark'] && (cfg.storage.quark.has_cookies || cfg.storage.quark.has_token || cfg.storage.quark.login_mode) && (
+          <div className="mb-2 rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs text-[color:var(--text-3)]">
+            夸克已登录
+            {cfg.storage.quark.client?.label ? (' · 实际登录端：' + cfg.storage.quark.client.label + (cfg.storage.quark.client.matched === false ? '（与所选端不一致）' : '')) : ' · 实际登录端未知'}
           </div>
         )}
         {!cfg.storage?.['quark']?.has_cookies && (cfg.storage?.['quark']?.has_token || cfg.storage?.['quark']?.login_mode === 'tv') && (
@@ -3567,8 +3573,12 @@ function Settings(p: Any) {
             <span className="font-medium">{m.name}</span>
             <span className="text-xs text-[color:var(--text-3)]">{m.type}</span>
             {m.type === '115' && m.client?.label ? (
-              <span className="text-xs text-[color:var(--text-3)]">· 实际登录端：{m.client.label}{m.client.ssoent ? '（' + m.client.ssoent + '）' : ''}</span>
+              <span className="text-xs text-[color:var(--text-3)]">· 实际登录端：{m.client.label}{m.client.ssoent ? '（' + m.client.ssoent + '）' : ''}{m.client.matched === false ? '（与所选端不一致）' : ''}</span>
             ) : m.type === '115' && m.client === undefined && cfg.storage?.['115']?.has_cookies ? (
+              <span className="text-xs text-[color:var(--text-3)]">· 实际登录端未知</span>
+            ) : m.type === 'quark' && m.client?.label ? (
+              <span className="text-xs text-[color:var(--text-3)]">· 实际登录端：{m.client.label}{m.client.matched === false ? '（与所选端不一致）' : ''}</span>
+            ) : m.type === 'quark' && m.client === undefined && (cfg.storage?.['quark']?.has_cookies || cfg.storage?.['quark']?.has_token || cfg.storage?.['quark']?.login_mode) ? (
               <span className="text-xs text-[color:var(--text-3)]">· 实际登录端未知</span>
             ) : null}
             <div className="ml-auto flex gap-1">
@@ -3887,8 +3897,10 @@ function MountWizard({ p }: Any) {
     const a = await post('/api/mount/add', payload)
     if (!a.ok) { set({ msg: '创建失败：' + (a.error || ''), step: 4 }); return }
     const name = wiz.name || (a.mount && a.mount.name) || ''
+    const cl = t.client || (a.mount && a.mount.client) || {}
+    const actual = cl.label ? (' · 实际登录端：' + cl.label + (cl.matched === false ? '，与所选端不一致' : '')) : ''
     set({ open: false, mountId: '', msg: '' })
-    showBanner('已添加挂载' + (name ? '：' + name : '') + (tvQuark ? '（TV 端登录仅浏览/播放，不支持离线下载；需要离线下载请在挂载向导中重新选择网页扫码）' : ''))
+    showBanner('已添加挂载' + (name ? '：' + name : '') + actual + (tvQuark ? '（TV 端登录仅浏览/播放，不支持离线下载；需要离线下载请在挂载向导中重新选择网页扫码）' : ''))
     if (p.loadMounts) p.loadMounts()
   }
   const back = async () => {
