@@ -145,7 +145,8 @@ class FollowFavoriteSyncRegressionTests(unittest.TestCase):
 class JellyRefreshCoalescingTests(unittest.TestCase):
     def test_refresh_all_coalesces_requests_for_same_server(self):
         with patch.object(jelly, "_req", return_value=(204, None)) as req, \
-             patch.dict(jelly._refresh_last, {}, clear=True):
+             patch.dict(jelly._refresh_last, {}, clear=True), \
+             patch.object(jelly.time, "monotonic", return_value=10):
             self.assertTrue(jelly.refresh_all("http://jf.test", "k")["ok"])
             result = jelly.refresh_all("http://jf.test/", "k")
         self.assertTrue(result["coalesced"])

@@ -57,7 +57,7 @@ def refresh_all(url, token):
     now = time.monotonic()
     with _refresh_lock:
         last = _refresh_last.get(base, 0)
-        if now - last < _REFRESH_COALESCE_SECONDS:
+        if last and now - last < _REFRESH_COALESCE_SECONDS:
             return {"ok": True, "coalesced": True}
         c, _ = _req(base + "/Library/Refresh", token, method="POST", body={})
         if c in (200, 204):
