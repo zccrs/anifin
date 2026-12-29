@@ -101,5 +101,66 @@ class CloudLayoutTest(unittest.TestCase):
         write.assert_not_called()
 
 
+class EpisodePlanSeriesSeasonTests(unittest.TestCase):
+    work = {
+        "title": "无职转生 第三季 ～到了异世界就拿出真本事～",
+        "name": "无职转生 第三季 ～到了异世界就拿出真本事～",
+        "library": "动漫",
+        "year": "2026",
+        "season_number": 3,
+        "season_label": "第三季",
+        "seasons": [{"season": 1, "episodes": [{"ep": i} for i in range(1, 15)]}],
+    }
+    task = {"season": 1, "ep": 14}
+    release = ("[Feibanyama] Mushoku Tensei Jobless Reincarnation S03E14 "
+               "[IQIYI WebRip 2160p H265 Veryslow AAC Multi-Subs]")
+
+    def test_series_season_filename_maps_to_single_structural_season(self):
+        self.assertEqual(videolayout.episode_plan(self.work, self.task, [self.release]),
+                         [(1, 14)])
+        layout = videolayout.layout_work(self.work)
+        self.assertEqual(layout.get("structural_seasons"), [1])
+        self.assertEqual(layout.get("season_number"), 3)
+        self.assertEqual(layout.get("season_label"), "第三季")
+        self.assertEqual(videolayout.episode_plan(layout, self.task, [self.release]),
+                         [(1, 14)])
+
+    def test_series_season_falls_back_to_title_or_label(self):
+        title_only = dict(self.work)
+        title_only.pop("season_number")
+        title_only.pop("season_label")
+        self.assertEqual(videolayout.episode_plan(title_only, self.task, [self.release]),
+                         [(1, 14)])
+        label_only = dict(title_only, title="无职转生", name="无职转生",
+                          season_label="第三季")
+        self.assertEqual(videolayout.episode_plan(label_only, self.task, [self.release]),
+                         [(1, 14)])
+
+    def test_wrong_series_season_is_still_rejected(self):
+        for name in ("[组] Show S04E14 [1080p]", "[组] Show S02E14 [1080p]"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    ValueError, "视频季集与下载任务不一致"):
+                videolayout.episode_plan(self.work, self.task, [name])
+
+    def test_wrong_episode_is_still_rejected(self):
+        with self.assertRaisesRegex(ValueError, "视频季集与下载任务不一致"):
+            videolayout.episode_plan(self.work, self.task,
+                                     ["[G] Show S03E13 [1080p]"])
+
+    def test_multi_season_work_keeps_strict_season_check(self):
+        multi = dict(self.work, seasons=[
+            {"season": 1, "episodes": [{"ep": i} for i in range(1, 15)]},
+            {"season": 2, "episodes": [{"ep": i} for i in range(1, 14)]},
+        ])
+        with self.assertRaisesRegex(ValueError, "视频季集与下载任务不一致"):
+            videolayout.episode_plan(multi, self.task, [self.release])
+
+    def test_unrelated_season_filename_without_series_marker_is_rejected(self):
+        work = dict(self.work, title="普通番", name="普通番",
+                    season_number="", season_label="")
+        with self.assertRaisesRegex(ValueError, "视频季集与下载任务不一致"):
+            videolayout.episode_plan(work, self.task, ["[G] Show S03E14 [1080p]"])
+
+
 if __name__ == "__main__":
     unittest.main()

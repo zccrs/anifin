@@ -155,6 +155,13 @@ def episode_plan(work, task, names):
         match = re.search(r"S(\d{1,2})E(\d{1,4})", str(name), re.I)
         if match:
             season, episode = map(int, match.groups())
+            structural = _structural_seasons(work)
+            series_season = _series_season_number(work)
+            if (len(structural) == 1 and series_season > 0
+                    and season == series_season and structural[0] != season):
+                # 拆分后的单季作品（结构季=1）仍按系列季号命名发布文件，
+                # 文件季号与作品系列季号一致时映射回唯一结构季。
+                season = structural[0]
         elif len(names) == 1 and task.get("ep"):
             season, episode = int(task.get("season") or 1), int(task["ep"])
         else:
@@ -222,3 +229,111 @@ def work_for(title, library="电影", year="", tmdb=""):
     """把下载参数转成布局所需的最小 work 字典。"""
     return {"title": title or "", "library": library or "电影",
             "year": str(year or ""), "tmdb": str(tmdb or "")}
+
+
+_LAYOUT_WORK_KEYS = (
+    "title", "name", "year", "tmdb", "library", "season_number", "seasonNumber",
+    "seasonnumber", "season_label", "seasonLabel", "seasonlabel",
+    "series_id", "series_title",
+)
+
+
+def _structural_seasons(work):
+    nums = []
+    for si, s in enumerate((work or {}).get("seasons") or []):
+        if not isinstance(s, dict):
+            continue
+        raw = s.get("season") if s.get("season") is not None else si + 1
+        try:
+            n = int(raw)
+        except (TypeError, ValueError):
+            n = si + 1
+        if n not in nums:
+            nums.append(n)
+    if not nums:
+        for key in ("structural_seasons", "season_numbers"):
+            vals = (work or {}).get(key)
+            if not isinstance(vals, (list, tuple)):
+                continue
+            for raw in vals:
+                try:
+                    n = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if n > 0 and n not in nums:
+                    nums.append(n)
+            if nums:
+                break
+    return nums
+
+
+def _cn_number(text):
+    s = str(text or "").strip()
+    if s.isdigit():
+        return int(s)
+    digits = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3,
+              "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+    total = section = current = 0
+    seen = False
+    for ch in s:
+        if ch in digits:
+            current = digits[ch]; seen = True
+        elif ch == "十":
+            if current == 0:
+                current = 1
+            section += current * 10; current = 0; seen = True
+        elif ch == "百":
+            current = current or 1
+            section += current * 100; current = 0; seen = True
+        else:
+            return None
+    return total + section + current if seen else None
+
+
+def _season_from_text(text):
+    s = str(text or "")
+    m = re.search(r"第\s*([0-9一二三四五六七八九十百零〇两]+)\s*[季部期]", s)
+    if m:
+        n = _cn_number(m.group(1))
+        if n and n > 0:
+            return n
+    m = re.search(r"(?:Season|\bS)\s*(\d{1,2})\b", s, re.I)
+    if m:
+        n = int(m.group(1))
+        if n > 0:
+            return n
+    return None
+
+
+def _series_season_number(work):
+    work = work or {}
+    for key in ("season_number", "seasonNumber", "seasonnumber"):
+        raw = work.get(key)
+        if raw in (None, ""):
+            continue
+        try:
+            n = int(float(raw))
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            return n
+    for key in ("title", "name"):
+        n = _season_from_text(work.get(key))
+        if n:
+            return n
+    for key in ("season_label", "seasonLabel", "seasonlabel"):
+        n = _season_from_text(work.get(key))
+        if n:
+            return n
+    return 0
+
+
+def layout_work(work):
+    """Compact work metadata stored on tasks for later episode_plan calls."""
+    work = work or {}
+    out = {k: work.get(k) for k in _LAYOUT_WORK_KEYS
+           if work.get(k) not in (None, "")}
+    nums = _structural_seasons(work)
+    if nums:
+        out["structural_seasons"] = nums
+    return out

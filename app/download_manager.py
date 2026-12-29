@@ -350,9 +350,8 @@ def add_video_download(cfg, args, log=None):
         tk["episode_range"] = (args or {}).get("episode_range")
         if (args or {}).get("batch_episodes") is not None:
             tk["batch_episodes"] = list(args.get("batch_episodes") or [])
-    tk["layout"] = {k: (found or VL.work_for(title, lib, year,
-                       str((args or {}).get("tmdb") or ""))).get(k)
-                    for k in ("title", "year", "tmdb", "library")}
+    tk["layout"] = VL.layout_work(found or VL.work_for(
+        title, lib, year, str((args or {}).get("tmdb") or "")))
     tk.update(local)
     if not ih:
         tk["match_name"] = name
@@ -927,7 +926,7 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             task.pop("_normalizing", None)
             work = library.get(meta_dir, task.get("work"))
             if work:
-                task["layout"] = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+                task["layout"] = VL.layout_work(work)
             videos = lazy_drive.completed(task, cfg)
             if task.get("status") != "error":
                 task.pop("error", None)
