@@ -17,5 +17,5 @@ export default defineConfig({
     { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
     { name: 'mobile', use: { ...devices['iPhone 13'], defaultBrowserType: 'chromium' } },
   ],
-  webServer: { command: 'npm run dev -- --host 127.0.0.1 --port ' + port, url: baseURL, reuseExistingServer: false },
+  webServer: { command: process.execPath + ' node_modules/vite/bin/vite.js --host 127.0.0.1 --port ' + port, url: baseURL, reuseExistingServer: false },
 })
