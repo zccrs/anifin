@@ -52,3 +52,4 @@
 - `POST /api/config`：非法 `time="2:00"` 返回 `{"ok":false,"error":"Jellyfin 刷新时间应为 HH:MM"}`；合法值保存成功。
 - 调度器注册实测：临时把刷新时间设为下一分钟（23:25），`23:25:00` 应用日志出现 `Jellyfin 定时刷新已触发`；随后恢复为 `02:00`。
 - 前端静态资源 `app/static_web/assets/index-CsUs6jtX.js` 包含「Jellyfin 每日媒体库刷新」设置项；`tsc --noEmit` 通过。
+- 媒体库最终核验：59 个唯一库、无重复名、`ItemId` 全部有效、`SaveLocalMetadata` 全为 false、`EnableRealtimeMonitor` 全为 false；重装后自动初始化因元数据按需拉取超时曾产生 6 个数字后缀重复库并缺失 2011 年 4 个库，已通过 `/api/jellyfin/libraries/fix` 清理/补齐，2011 年四季库齐全。
