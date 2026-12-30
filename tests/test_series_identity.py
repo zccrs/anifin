@@ -16,6 +16,14 @@ import main as A
 
 
 class SeriesFieldsLibraryTests(unittest.TestCase):
+    def test_work_quarter_uses_directory_and_ignores_episode_air_dates(self):
+        work = {
+            "path": "动漫/2026年-春季番/冰之城墙 第一季 (2026)",
+            "quarters": ["2026年-春季番", "2026年-夏季番"],
+            "seasons": [{"season": 1, "episodes": [{"ep": 14, "aired": "2026-07-02"}]}],
+        }
+        self.assertEqual(library.work_quarters(work), ["2026年-春季番"])
+
     def test_explicit_fields_pass_through_and_do_not_guess_from_title(self):
         work = {
             "title": "测试作品 第二季",
