@@ -119,8 +119,8 @@ class BiliSourceLinkTests(unittest.TestCase):
                      patch.object(A.ML, "BUILTIN_ROOT", str(Path(td) / "builtin")), \
                      patch.object(A.library, "BUILTIN_DIR", str(Path(td) / "builtin")), \
                      patch("platforms.for_work", return_value=[]), \
-                     patch.object(A.video_manager.VideoManager, "existing_video_map",
-                                  return_value=video_map), \
+                     patch.object(A.video_manager.VideoManager, "_scan_strm_existing_videos",
+                                  side_effect=lambda _work, out: out.update(video_map)), \
                      patch.object(A.library, "_work_root", return_value=str(meta / rel)):
                     with urllib.request.urlopen(
                             f"http://127.0.0.1:{server.server_port}/api/work?id=w1",
@@ -144,40 +144,28 @@ class BiliSourceLinkTests(unittest.TestCase):
             self.assertEqual(ep["videos"][0]["source_page_url"],
                              "https://www.bilibili.com/video/BV1test")
 
-    def test_work_detail_expands_stale_ugc_sidecar_into_per_page_sources(self):
+    def test_work_detail_is_local_only_and_does_not_expand_stale_ugc_sidecar(self):
         with tempfile.TemporaryDirectory() as td:
             meta = Path(td) / "meta"
             rel = "动漫/2026年-秋季番/分P作品 (2026)"
             season_dir = meta / rel / "Season 01"
             season_dir.mkdir(parents=True)
+            old_source = {
+                "source": "bilibili", "episode": 1,
+                "release_title": "[4K] 第1集 分P合集", "direct": True,
+                "page_url": "https://www.bilibili.com/video/BVmultipart",
+                "quality": {"group": "B站", "up": "测试UP"},
+                "bili_ep": {"ep": 1, "ep_id": 0, "cid": 0, "bvid": "BVmultipart"},
+            }
             (season_dir / "分P作品 - S01E01.sources.json").write_text(json.dumps({
                 "schema": 1, "season": 1, "episode": 1, "default_index": 0,
-                "sources": [{
-                    "source": "bilibili", "episode": 1,
-                    "release_title": "[4K] 第1集 分P合集", "direct": True,
-                    "page_url": "https://www.bilibili.com/video/BVmultipart",
-                    "quality": {"group": "B站", "up": "测试UP"},
-                    "bili_ep": {"ep": 1, "ep_id": 0, "cid": 0,
-                                "bvid": "BVmultipart"},
-                }],
+                "sources": [old_source],
             }, ensure_ascii=False), encoding="utf-8")
             work = {
                 "id": "multipart-work", "title": "分P作品", "path": rel,
                 "library": "动漫", "year": "2026", "local": True,
                 "seasons": [{"season": 1, "episodes": [{"ep": i} for i in range(1, 11)]}],
             }
-            found = {}
-            for ep in range(1, 11):
-                found[(1, ep)] = [{
-                    "source": "bilibili", "season": 1, "episode": ep,
-                    "release_title": f"[4K] 分P作品 第{ep}集 P{ep}",
-                    "page_url": f"https://www.bilibili.com/video/BVmultipart?p={ep}",
-                    "score": 1000, "direct": True,
-                    "quality": {"group": "B站", "up": "测试UP"},
-                    "bili_ep": {"ep": ep, "ep_id": 0, "cid": 8000 + ep,
-                                "page": ep, "bvid": "BVmultipart",
-                                "author": "测试UP"},
-                }]
             server = A.ThreadingHTTPServer(("127.0.0.1", 0), A.H)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
@@ -195,39 +183,28 @@ class BiliSourceLinkTests(unittest.TestCase):
                      patch.object(A.ML, "BUILTIN_ROOT", str(Path(td) / "builtin")), \
                      patch.object(A.library, "BUILTIN_DIR", str(Path(td) / "builtin")), \
                      patch("platforms.for_work", return_value=[]), \
-                     patch.object(A.video_manager.VideoManager, "existing_video_map", return_value={}), \
-                     patch.object(A.library, "_work_root", return_value=str(meta / rel)), \
-                     patch.object(A.vbili, "collect_for_work", return_value=(found, [])) as collect:
-                    url = f"http://127.0.0.1:{server.server_port}/api/work?id=multipart-work"
-                    with urllib.request.urlopen(url, timeout=5) as resp:
+                     patch.object(A.video_manager.VideoManager, "_iter_target_records",
+                                  side_effect=AssertionError("detail must not list cloud directories")), \
+                     patch.object(A.bili_ugc_sources, "expand_and_persist",
+                                  side_effect=AssertionError("detail must not refresh Bilibili")) as expand, \
+                     patch.object(A.vbili, "collect_for_work",
+                                  side_effect=AssertionError("detail must not collect Bilibili")) as collect, \
+                     patch.object(A.library, "_work_root", return_value=str(meta / rel)):
+                    with urllib.request.urlopen(
+                            f"http://127.0.0.1:{server.server_port}/api/work?id=multipart-work",
+                            timeout=5) as resp:
                         payload = json.load(resp)
-                    payload2 = payload
-                    deadline = time.time() + 3
-                    while time.time() < deadline:
-                        with urllib.request.urlopen(url, timeout=5) as resp:
-                            payload2 = json.load(resp)
-                        eps0 = payload2["work"]["seasons"][0]["episodes"]
-                        _bili_count = sum(1 for e in eps0 for s in e.get("sources", [])
-                                          if s.get("source") == "bilibili")
-                        if _bili_count == 10:
-                            break
-                        time.sleep(0.02)
             finally:
                 server.shutdown()
                 server.server_close()
                 thread.join()
                 A.bili_ugc_sources.clear_cache()
-            eps = payload2["work"]["seasons"][0]["episodes"]
+            eps = payload["work"]["seasons"][0]["episodes"]
             self.assertEqual(len(eps), 10)
-            bili_rows = [(e["ep"], s) for e in eps for s in e.get("sources", [])
-                         if s.get("source") == "bilibili"]
-            self.assertEqual(len(bili_rows), 10)
-            self.assertEqual({ep for ep, _src in bili_rows}, set(range(1, 11)))
-            for ep, src in bili_rows:
-                self.assertEqual(src["bili_ep"]["page"], ep)
-                self.assertEqual(src["bili_ep"]["cid"], 8000 + ep)
-            self.assertEqual(collect.call_count, 1)
-            self.assertEqual(len(payload2["work"]["seasons"][0]["episodes"]), 10)
+            self.assertEqual(eps[0]["sources"][0]["bili_ep"]["cid"], 0)
+            self.assertTrue(all("videos" not in ep for ep in eps))
+            expand.assert_not_called()
+            collect.assert_not_called()
 
 
 if __name__ == "__main__":

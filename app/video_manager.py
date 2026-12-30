@@ -1061,6 +1061,7 @@ class VideoManager:
         movie = layout._category(work) == "电影"
         title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
         records = []
+        seen_sources = set()
         patterns = "*.strm" if movie else os.path.join("Season *", "*.strm")
         for root in roots:
             for fp in glob.glob(os.path.join(root, patterns)):
@@ -1086,6 +1087,16 @@ class VideoManager:
                         ep = 0
                     if not ep:
                         continue
+                # Overlay upper/meta roots can expose the same .strm more than
+                # once. A duplicate reference to one cloud fid is one video;
+                # numbering it as a second version creates a phantom "v2" row.
+                provider = str(info.get("provider") or "")
+                fid = str(info.get("fid") or "")
+                source_key = ((sn, ep, provider, fid) if fid else
+                              (sn, ep, "url", str(info.get("url") or text).strip()))
+                if source_key in seen_sources:
+                    continue
+                seen_sources.add(source_key)
                 stem = os.path.splitext(os.path.basename(fp))[0]
                 tag = ""
                 if not movie:
@@ -1130,17 +1141,8 @@ class VideoManager:
             return out
         try:
             self._scan_strm_existing_videos(work, out)
-            if out:
-                return out
         except Exception:
-            out = {}
-        for tgt in self.targets():
-            try:
-                for rec in self._iter_target_records(tgt, work):
-                    _add_existing_video(out, (rec["season"], rec["episode"]),
-                                        rec["name"], rec["size"], rec["path"])
-            except Exception:
-                continue
+            pass
         return out
 
     # ---------------- 写入/更新 .strm ----------------

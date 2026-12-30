@@ -125,19 +125,13 @@ class VideoManagerTest(unittest.TestCase):
 
         with patch.object(video_store, "cookies", return_value="ck"), \
              patch.object(video_store.v115, "list_dir",
-                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+                          side_effect=AssertionError("detail map must not list cloud directories")):
             vm = video_manager.VideoManager(cfg)
             result = vm.existing_video_map(WORK)
-            info = result[(1, 1)]
-            names = [v["name"] for v in info["videos"]]
-            self.assertEqual(sorted(names),
-                             ["Test - S01E01 - 1080p.mkv",
-                              "Test - S01E01 - 2160p.mkv", "Test - S01E01.mkv"])
-            self.assertEqual(len({v["path"] for v in info["videos"]}), 3)
-            self.assertEqual(info["size"], 200)
-            self.assertTrue(all(v["path"].startswith(
-                "/115网盘/视频/动漫/Test (2026) {tmdb-1}/Season 01/")
-                for v in info["videos"]))
+        self.assertEqual(result, {})
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             self.assertEqual(len(vm.list_videos(WORK, 1, 1)), 3)
             linked = vm.find_existing_video(self.target, WORK, 1, 1)
             self.assertIsNotNone(linked)
@@ -270,10 +264,10 @@ class VideoManagerTest(unittest.TestCase):
                     detail = vm.existing_video_map(WORK)
                     exists, _linked = DM.check_existing_video(
                         cfg, WORK, 1, 1, source_size=(100 if expected else 0))
-                    self.assertEqual(bool(detail.get((1, 1))), expected, label)
+                    self.assertFalse(bool(detail.get((1, 1))), label)
                     self.assertEqual(exists, expected, label)
                     self.assertEqual(vm.has_video(WORK, 1, 1), expected, label)
-                    self.assertEqual(bool(video_store.existing_video_map(cfg, WORK)), expected, label)
+                    self.assertFalse(bool(video_store.existing_video_map(cfg, WORK)), label)
 
     def test_quark_validity_rejects_zero_and_directory(self):
         work = {"id": "q1234567890", "title": "番", "library": "动漫", "year": "2025"}

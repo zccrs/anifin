@@ -10,7 +10,7 @@ import videolayout as VL
 
 
 class ExistingVideoPathTests(unittest.TestCase):
-    def test_local_target_maps_video_to_virtual_path(self):
+    def test_detail_map_does_not_scan_local_storage_directories(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             work = {"title": "冰之城墙", "year": "2026", "library": "动漫"}
@@ -19,17 +19,13 @@ class ExistingVideoPathTests(unittest.TestCase):
             f = folder / "Season 01" / "冰之城墙 - S01E03.mkv"
             f.write_bytes(b"x" * 1234)
             cfg = {"video_target": {"path": "/videos", "uid": "u1"}}
-            with mock.patch.object(VS.drive, "resolve", return_value=folder) as resolve:
+            with mock.patch.object(VS.drive, "resolve",
+                                   side_effect=AssertionError("detail must not inspect target")) as resolve:
                 result = VS.existing_video_map(cfg, work)
-            self.assertIn((1, 3), result)
-            info = result[(1, 3)]
-            self.assertEqual(info["name"], "冰之城墙 - S01E03.mkv")
-            self.assertEqual(info["size"], 1234)
-            self.assertTrue(info["path"].startswith("/懒猫网盘/videos/动漫/"))
-            self.assertTrue(info["path"].endswith("/Season 01/冰之城墙 - S01E03.mkv"))
-            resolve.assert_called()
+            self.assertEqual(result, {})
+            resolve.assert_not_called()
 
-    def test_115_target_maps_virtual_path_and_size(self):
+    def test_detail_map_does_not_list_115_target_directories(self):
         work = {"title": "冰之城墙", "year": "2026", "library": "动漫", "tmdb": "283428"}
         cfg = {"video_target": {"mount_id": "m1", "type": "115", "cid": "10",
                                 "virtual": "/115网盘/视频"}}
@@ -41,12 +37,11 @@ class ExistingVideoPathTests(unittest.TestCase):
             "13": [{"n": "冰之城墙 - S02E10.mkv", "fid": "f1", "s": 4567}],
         }
         with mock.patch.object(VS, "cookies", return_value="ck"), \
-             mock.patch.object(VS.v115, "list_dir", side_effect=lambda c, cid: tree[cid]):
+             mock.patch.object(VS.v115, "list_dir",
+                               side_effect=AssertionError("detail must not list cloud directories")) as ls:
             result = VS.existing_video_map(cfg, work)
-        self.assertIn((2, 10), result)
-        self.assertEqual(result[(2, 10)]["path"],
-                         f"/115网盘/视频/动漫/{series}/Season 02/冰之城墙 - S02E10.mkv")
-        self.assertEqual(result[(2, 10)]["size"], 4567)
+        self.assertEqual(result, {})
+        ls.assert_not_called()
 
     def test_no_target_returns_empty(self):
         self.assertEqual(VS.existing_video_map({}, {"title": "x"}), {})

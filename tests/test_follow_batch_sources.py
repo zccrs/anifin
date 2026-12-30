@@ -155,6 +155,44 @@ class FollowEngineBatchTests(unittest.TestCase):
         self.assertEqual(len(cfg["tasks"]), 3)
         self.assertTrue(all(not t.get("batch") for t in cfg["tasks"]))
 
+    def test_bilibili_channel_can_queue_direct_episode_without_name_error(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = make_work(1)
+        cfg = {
+            "meta_dir": tmp.name, "tasks": [], "history": [],
+            "follow": [{"id": work["id"], "name": work["title"], "seasons": [1],
+                        "channels": ["bilibili"], "last_check": 0}],
+            "storage": {"115": {"cookies": "ck"}},
+            "sources": {"bilibili": {"cookies": "ck"}},
+        }
+        with patch.object(video_store, "rebind_targets"), \
+             patch.object(engine, "cleanup_stale_tmp"), \
+             patch.object(engine.TS, "load"), \
+             patch.object(engine.TS, "cleanup"), \
+             patch.object(engine.video_store, "target_error", return_value=""), \
+             patch.object(engine, "_have_by_season", return_value=({1: set()}, work)), \
+             patch.object(engine, "follow_baseline_seasons", return_value={1: 0}), \
+             patch.object(engine, "_follow_base_ep", return_value=0), \
+             patch.object(engine, "_season_expected_eps", return_value=[1]), \
+             patch.object(engine.DS, "sources_for_work", return_value=[]), \
+             patch.object(engine, "collect_sources", return_value=[]), \
+             patch.object(engine, "_cookies_for", return_value="ck"), \
+             patch.object(engine.vbili, "find_work_episodes", return_value=({
+                 1: {"bvid": "BVtest", "cid": 123, "page": 1, "duration_ms": 60000}
+             }, 1)), \
+             patch.object(engine, "_bili_storage_target",
+                          return_value=("video_target", {"uid": "u", "path": tmp.name}, "local")), \
+             patch.object(engine, "_bili_dest_path",
+                          return_value=(str(Path(tmp.name) / "episode.mp4"), "episode.mp4")), \
+             patch.object(engine, "_bili_start_job") as start_job, \
+             patch.object(engine, "notify_push", create=True):
+            logs = []
+            result = engine.run(cfg, log=logs.append, force=True)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(start_job.called, "\n".join(logs))
+        self.assertEqual(result["queued"], 1, "\n".join(logs))
+
 
 class FrontendAndApiSourcesTests(unittest.TestCase):
     def test_episode_sources_keeps_batch_fields(self):

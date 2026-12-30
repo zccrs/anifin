@@ -729,7 +729,8 @@ class FollowApiTests(unittest.TestCase):
         A._CHANNEL_CACHE.clear()
         try:
             with patch.object(A.library, "catalog_entry", return_value=work), \
-                 patch.object(DS, "sources_for_work", return_value=side):
+                 patch.object(DS, "sources_for_work", return_value=side), \
+                 patch.object(A.vbili, "find_work_episodes", return_value=({}, 0)):
                 r = self.get("/api/channels?id=chrec2&season=2")
         finally:
             A._CHANNEL_CACHE.clear()
