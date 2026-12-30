@@ -517,7 +517,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         collect.assert_called_once()
         self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "c" * 40))
 
-    def test_download_source_season_queues_direct_bili_episodes(self):
+    def test_download_source_season_does_not_queue_direct_bili_episodes(self):
         side = [{"source": "bilibili", "episode": ep, "season": 1,
                  "release_title": f"[4K] 第{ep}集", "direct": True,
                  "quality": {"group": "B站"},
@@ -534,9 +534,8 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
             result = DM.download_source_season(self.cfg, self.work["id"], season=1,
                                                source="bilibili", group="B站",
                                                log=lambda *a: None)
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(queued, [1, 2])
-        self.assertEqual(result["episodes"], [1, 2])
+        self.assertFalse(result["ok"])
+        self.assertEqual(queued, [])
 
     def test_download_source_season_sidecar_season_is_preserved(self):
         # sidecar 只在顶层写 season/episode，源条目自身没有；不能把第二季混进第一季。
@@ -702,7 +701,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "1" * 40))
         self.assertFalse(added[0].get("batch"))
 
-    def test_enqueue_trial_episode_passes_selected_ugc_page_and_cid(self):
+    def test_enqueue_trial_episode_ignores_bilibili_direct_source(self):
         side = [{"source": "bilibili", "episode": 2, "season": 1,
                  "release_title": "[4K] 第2集 P2", "direct": True,
                  "quality": {"group": "B站"},
@@ -725,10 +724,9 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
              patch("video_events.wake"):
             result = DM.enqueue_trial_episode(self.cfg, self.work["id"], season=1, episode=2,
                                               log=lambda *a: None, trial=False, _refresh=False)
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(len(started), 1)
-        self.assertEqual(started[0]["bili_ep"]["page"], 2)
-        self.assertEqual(started[0]["bili_ep"]["cid"], 9002)
+        self.assertFalse(result["ok"])
+        self.assertIn("未找到", result["error"])
+        self.assertEqual(started, [])
 
     def test_enqueue_trial_episode_falls_back_to_covering_batch(self):
         self.work["seasons"] = [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}]}]

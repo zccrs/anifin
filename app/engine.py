@@ -353,6 +353,9 @@ def choose_series_source(items, preferred="", expected_eps=None):
     exp = set(int(x) for x in (expected_eps or []) if str(x).strip())
     all_eps = set(exp)
     for it in items:
+        # B站官方直下 is a follow fallback, not an offlineable default source.
+        if str(it.get("source") or "").lower() == "bilibili" or it.get("direct"):
+            continue
         ep = _item_episode(it)
         if not ep:
             continue
@@ -1459,12 +1462,15 @@ def _bili_local_target(cfg):
     return "", None
 
 
-def _bili_dest_path(target, work, season, ep):
+def _bili_dest_path(target, work, season, ep, source_title=""):
     import lazy_drive
     import videolayout as VL
     root = lazy_drive.resolve(target["uid"], target["path"])
     layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
-    path = VL.target_path({"video_dir": str(root)}, layout, season, ep, ".mp4")
+    variant = VL.version_from_title(source_title) if source_title else ""
+    if not variant:
+        variant = "B站"
+    path = VL.target_path({"video_dir": str(root)}, layout, season, ep, ".mp4", variant=variant)
     rel = os.path.relpath(path, root)
     return path, rel
 
@@ -1481,10 +1487,15 @@ def _bili_storage_target(cfg):
     return "", None, ""
 
 
-def _bili_115_plan(work, season, ep):
+def _bili_115_plan(work, season, ep, source_title=""):
     import videolayout as VL
     layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
-    path = VL.target_path({"video_dir": "/virtual"}, layout, season, ep, ".mp4")
+    # Keep B站 direct downloads consistent with torrent downloads: the source tag
+    # prevents different encodes from colliding in the same episode slot.
+    variant = VL.version_from_title(source_title) if source_title else "B站"
+    if not variant:
+        variant = "B站"
+    path = VL.target_path({"video_dir": "/virtual"}, layout, season, ep, ".mp4", variant=variant)
     rel = os.path.relpath(path, "/virtual").replace(os.sep, "/")
     parts = rel.split("/")
     return parts[:-1], parts[-1]
@@ -1514,8 +1525,10 @@ def _bili_upload_115(cfg, mount_id, root_cid, parts, local_path, filename, log=_
             cid = str(made.get("cid") or "")
         if not cid.isdigit() or cid == "0":
             raise ValueError("115 目录无效")
+    # -1 asks the client to upload the whole file as one request. Use a bounded
+    # multipart size so larger B站 encodes don't sit in a single opaque upload.
     r = v115.call(cookie, client, "upload_file",
-                  local_path, pid=cid, filename=filename, partsize=-1)
+                  local_path, pid=cid, filename=filename, partsize=10 * 1024 * 1024)
     data = (r.get("data") or {}) if isinstance(r, dict) else {}
     fid = str(data.get("file_id") or data.get("fid") or data.get("id") or "")
     if not (isinstance(r, dict) and r.get("state")) or not fid:
@@ -1913,7 +1926,6 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         bili_eps = {}
                     # 网盘离线优先；本地目录时 B 站官方源可提高优先级
                     _brole, _btarget, _bkind = _bili_storage_target(cfg)
-                    _bili_primary = (_bkind == "local")
                     _remaster = {}
                     if bili_eps:
                         try:
@@ -1928,14 +1940,15 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         if _bep in have:
                             continue
                         items.append({"title": f"{name} 4K - S{season:02d}E{int(_bep):02d}", "ep": _bep,
-                                      "season": season, "direct": True, "bili_ep": _binfo, "score": 20000,
+                                      "season": season, "direct": True, "bili_ep": _binfo, "score": -1,
                                       "remaster": True, "source": "bilibili"})
                     for _bep, _binfo in (bili_eps or {}).items():
                         if _bep in have or _bep in _remaster:
                             continue
                         items.append({"title": f"{name} - S{season:02d}E{int(_bep):02d}", "ep": _bep,
                                       "season": season, "direct": True, "bili_ep": _binfo,
-                                      "score": 500 if _bili_primary else -1,
+                                      # B站不能离线，始终低于网盘来源；只作为追番兜底。
+                                      "score": -1,
                                       "remaster": False, "source": "bilibili"})
                 if not items:
                     log(f"追番 {name}: 第{season}季没找到发布源")
@@ -2059,6 +2072,20 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                             continue
                         _picked_batch.add(_bih)
                         batch_queue.append((_ep, _bc))
+                    # Direct B站 is considered only after all offline single
+                    # and batch candidates have failed to cover the episode.
+                    _batch_eps = set()
+                    for _anchor, _bc in batch_queue:
+                        _batch_eps.update(batch_episodes_for(_bc, work, season) or [_anchor])
+                    for _ep in _uncovered:
+                        if _ep in _batch_eps:
+                            continue
+                        _direct = [it for it in items if it.get("direct")
+                                   and str(it.get("source") or "").lower() == "bilibili"
+                                   and _item_episode(it) == _ep]
+                        if _direct:
+                            _picked = max(_direct, key=_item_score)
+                            best[_ep] = (_picked, _item_score(_picked))
                 if not best and not batch_queue:
                     log(f"追番 {name}: 第{season}季没有新集")
                     _fail_searching(wid, season, "未找到片源")
@@ -2117,7 +2144,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         extra = {"bili_kind": bkind}
                         if bkind == "local":
                             try:
-                                bdest, brel = _bili_dest_path(btarget, work, season, ep)
+                                bdest, brel = _bili_dest_path(btarget, work, season, ep, it.get("title") or "")
                             except Exception as exc:
                                 log(f"追番 {name}: B站直下目标路径无效：{str(exc)[:120]}")
                                 result["failed"] += 1
@@ -2128,7 +2155,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                             extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
                                           "bili_filename": os.path.basename(brel)})
                         else:
-                            parts, fname = _bili_115_plan(work, season, ep)
+                            parts, fname = _bili_115_plan(work, season, ep, it.get("title") or "")
                             bdest = _bili_temp_path(job_id)
                             extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
                                           "bili_mount_id": btarget.get("mount_id") or "",

@@ -135,7 +135,7 @@ class DirectTrialRegressionTests(unittest.TestCase):
         }
         (self.meta / self.work["path"]).mkdir(parents=True)
 
-    def test_direct_bilibili_source_is_queued_for_trial(self):
+    def test_direct_bilibili_source_is_ignored_for_trial(self):
         state = {"meta_dir": str(self.meta), "tasks": [], "follow": [],
                  "sources": {"bilibili": {"cookies": ""}}}
 
@@ -164,17 +164,11 @@ class DirectTrialRegressionTests(unittest.TestCase):
              patch.object(DM.C, "patch", side_effect=patch_cfg), \
              patch("video_events.wake"):
             res = DM.enqueue_trial_episode(state, self.work["id"], 1, 1, trial=True)
-        self.assertTrue(res["ok"], res)
-        self.assertTrue(res["direct"])
-        tk = res["task"]
-        self.assertTrue(tk["bili"])
-        self.assertTrue(tk["trial"])
-        self.assertEqual(tk["bili_job"], f"bili-{self.work['id']}-1-1")
-        self.assertEqual(tk["bili_ep"]["bvid"], "BVtest")
-        start_job.assert_called_once()
-        self.assertTrue(any(t.get("bili_job") == tk["bili_job"] for t in state["tasks"]))
+        self.assertFalse(res["ok"])
+        self.assertIn("未找到", res["error"])
+        start_job.assert_not_called()
 
-    def test_direct_source_without_target_reports_actionable_error(self):
+    def test_direct_source_without_target_is_ignored_for_trial(self):
         state = {"meta_dir": str(self.meta), "tasks": [], "follow": [], "sources": {}}
         direct = {"title": "三体 第1话", "ep": 1, "season": 1, "source": "bilibili",
                   "direct": True, "bili_ep": {"bvid": "BVtest"}}
@@ -188,7 +182,7 @@ class DirectTrialRegressionTests(unittest.TestCase):
              patch.object(DM.C, "load", side_effect=lambda: dict(state)):
             res = DM.enqueue_trial_episode(state, self.work["id"], 1, 1, trial=True)
         self.assertFalse(res["ok"])
-        self.assertIn("B站源试看", res["error"])
+        self.assertIn("未找到", res["error"])
 
 
 class UserLibraryManifestConcurrencyTests(unittest.TestCase):

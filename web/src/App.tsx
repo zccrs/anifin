@@ -2228,8 +2228,11 @@ export default function App() {
                   const q = (src.quality && typeof src.quality === 'object') ? src.quality : {}
                   const up = String(q.up || (src.bili_ep && src.bili_ep.author) || '').trim()
                   const key = sourceName + '|' + group + '|' + up + '|' + batchKey
-                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, up, pageUrl: '', batch: isBatch, batchLabel, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false }
+                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, up, pageUrl: '', batch: isBatch, batchLabel, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false, score: null }
                   const row = rowMap[key]
+                  if (src.score !== undefined && src.score !== null && Number.isFinite(Number(src.score))) {
+                    row.score = row.score === null ? Number(src.score) : Math.max(row.score, Number(src.score))
+                  }
                   if (!row.pageUrl && src.page_url) row.pageUrl = String(src.page_url)
                   if (!row.up && up) row.up = up
                   if (isBatch) {
@@ -2365,7 +2368,7 @@ export default function App() {
                                     {row.bit > 0 && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.bit}bit</span>}
                                     {row.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}
                                   </span>
-                                  <span className="text-[10px] opacity-60">{row.batch ? '合集来源 · 一次下载' : (row.count + ' 个视频')}</span>
+                                  <span className="text-[10px] opacity-60">{row.batch ? '合集来源 · 一次下载' : (row.count + ' 个视频')}{row.score !== null ? ' · 来源评分 ' + row.score : ''}</span>
                                 </span>
                                 {!active && <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>}
                                 <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>

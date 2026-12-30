@@ -1,5 +1,6 @@
 """Normalize cloud videos before publishing their playback addresses."""
 import os
+import re
 
 import videolayout as layout
 
@@ -119,6 +120,19 @@ def normalize(adapter, root, work, task, items):
         name = parts[-1]
         if name in occupied:
             variant = layout.version_from_title(original)
+            # B站 upload names are already canonical and carry their variant
+            # after the episode token, so version_from_title (which parses
+            # release titles) cannot infer it from those names.
+            if not variant:
+                stem = os.path.splitext(os.path.basename(original))[0]
+                prefix = layout.canonical_video_name(work, season, episode, "")
+                prefix = os.path.splitext(prefix)[0]
+                if stem.startswith(prefix + " - "):
+                    variant = stem[len(prefix) + 3:].strip()
+                else:
+                    match = re.search(r"S\d{1,2}E\d{1,4}\s+-\s+(.+)$", stem, re.I)
+                    if match:
+                        variant = match.group(1).strip()
             tried = 0
             while name in occupied:
                 tried += 1

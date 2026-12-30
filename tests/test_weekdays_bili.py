@@ -13,6 +13,18 @@ import lazy_drive
 
 
 class WeekdayAndBiliTests(unittest.TestCase):
+    def test_bilibili_direct_does_not_win_default_source_selection(self):
+        items = [
+            {"source": "bilibili", "direct": True, "ep": ep, "score": 500}
+            for ep in (1, 2, 3)
+        ] + [
+            {"source": "nyaa", "ep": 1, "score": 1050,
+             "title": "[Doomdos 4K] Show S01E01"}
+        ]
+        chosen, info = engine.choose_series_source(items, expected_eps={1, 2, 3})
+        self.assertEqual(chosen, "Doomdos 4K")
+        self.assertEqual(info["coverage"], 1)
+
     def test_work_weekdays_picks_most_common_weekday_per_quarter(self):
         work = {"seasons": [{"season": 1, "episodes": [
             {"ep": 1, "aired": "2026-10-05"},  # 周一
@@ -70,14 +82,14 @@ class WeekdayAndBiliTests(unittest.TestCase):
                 self.assertEqual(role, "primary")
                 dest, rel = engine._bili_dest_path(
                     target, {"title": "金牌得主", "year": "2025", "library": "动漫"}, 1, 1)
-                self.assertTrue(dest.endswith("Season 01/金牌得主 - S01E01.mp4"))
+                self.assertTrue(dest.endswith("Season 01/金牌得主 - S01E01 - B站.mp4"))
                 self.assertTrue(rel.startswith("动漫/"))
 
     def test_bili_115_plan(self):
         parts, fname = engine._bili_115_plan(
             {"title": "金牌得主", "year": "2025", "library": "动漫"}, 1, 1)
         self.assertEqual(parts, ["动漫", "金牌得主 (2025)", "Season 01"])
-        self.assertEqual(fname, "金牌得主 - S01E01.mp4")
+        self.assertEqual(fname, "金牌得主 - S01E01 - B站.mp4")
 
     def test_search_videos_parses_mmss_duration(self):
         data = {"code": 0, "data": {"result": [

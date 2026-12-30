@@ -560,14 +560,12 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             if (not source or str(it.get("source") or "") == str(source))
             and (not group or E._item_group(it) == str(group))]
     by_ep = {}
-    direct_by_ep = {}
     for it in pool:
         if E.is_batch_item(it):
             continue
         ep = E._item_episode(it)
         if it.get("direct") and isinstance(it.get("bili_ep"), dict) and it["bili_ep"].get("bvid"):
-            if ep:
-                direct_by_ep[ep] = it
+            # Direct B站 is not an offlineable playback/source download.
             continue
         ih = E._resolve_infohash(it)
         if not ep or not ih:
@@ -592,7 +590,7 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
                 continue
             picked.add(ih)
             batch_plan.append((ep, cand, ih))
-    if not by_ep and not batch_plan and not direct_by_ep:
+    if not by_ep and not batch_plan:
         return {"ok": False, "error": "该来源没有可用片源"}
     added = []
     errors = []
@@ -628,14 +626,6 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             added.extend(covered)
         else:
             errors.append(f"batch:{r.get('error') or '失败'}")
-    for ep in sorted(direct_by_ep):
-        result = enqueue_trial_episode(cfg, wid, season=season, episode=ep,
-                                       log=log, trial=False, _refresh=False)
-        if result.get("ok"):
-            tasks_added += 1
-            added.append(ep)
-        else:
-            errors.append(f"E{ep}:{result.get('error') or 'B站直下失败'}")
     episodes = sorted(set(added))
     if tasks_added:
         try:
@@ -689,6 +679,10 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
     if BUS.expand_and_persist(work, bili_cfg.get("cookies") or "", side_all, meta_dir, rel):
         side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
+    # Point-and-play requires an offlineable release. B站 direct jobs are for
+    # follow automation only because they must download and upload the whole file.
+    items = [it for it in items if not (it.get("direct") or
+             str(it.get("source") or "").lower() == "bilibili")]
     fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
     # 播放路径只消费既有 sidecar；在线刷新由独立后台任务完成。
     items = E._normalize_season_items(items, work, season)
@@ -769,7 +763,9 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         extra = {"bili_kind": bkind}
         if bkind == "local":
             try:
-                bdest, brel = E._bili_dest_path(btarget, work, season, episode)
+                bdest, brel = E._bili_dest_path(
+                    btarget, work, season, episode,
+                    direct_item.get("title") or direct_item.get("release_title") or "")
             except Exception as exc:
                 return {"ok": False, "error": f"B站直下目标路径无效：{str(exc)[:120]}"}
             if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
@@ -777,7 +773,9 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
             extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
                           "bili_filename": os.path.basename(brel)})
         else:
-            parts, fname = E._bili_115_plan(work, season, episode)
+            parts, fname = E._bili_115_plan(
+                work, season, episode,
+                direct_item.get("title") or direct_item.get("release_title") or "")
             bdest = E._bili_temp_path(job_id)
             extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
                           "bili_mount_id": btarget.get("mount_id") or "",
