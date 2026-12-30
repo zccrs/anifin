@@ -149,7 +149,7 @@ function pathQuarterOf(w: Any): string {
 function quarterListOf(w: Any): string[] {
   const qs = Array.isArray(w && w.quarters) ? (w.quarters as Any[]).filter((x) => /^\d{4}年-(冬季番|春季番|夏季番|秋季番)$/.test(String(x || ''))) : []
   const pq = pathQuarterOf(w)
-  if (pq && !qs.includes(pq)) qs.push(pq)
+  if (pq) return [pq]
   if (qs.length) return qs.map(String)
   return []
 }
@@ -1312,9 +1312,11 @@ export default function App() {
   const quarterGroups = useMemo(() => {
     const map = new Map<string, Any[]>()
     timelineEntries.forEach((e) => {
+      const directoryQuarter = pathQuarterOf(e.work || {})
       const seen = new Set<string>()
       ;((e.quarters || []) as Any[]).forEach((q) => {
         if (!q || !q.quarter || seen.has(q.quarter)) return
+        if (directoryQuarter && q.quarter !== directoryQuarter) return
         if (quarterSet.size && !quarterSet.has(q.quarter)) return
         seen.add(q.quarter)
         const arr = map.get(q.quarter) || []
