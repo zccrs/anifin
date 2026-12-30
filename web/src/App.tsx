@@ -14,6 +14,7 @@ import { sweepPage } from './components/liquid-glass/glass-sweep'
 import { Checkbox } from './components/liquid-glass/controls/Checkbox'
 import { Switch } from './components/liquid-glass/controls/Switch'
 import { pinyin } from 'pinyin-pro'
+import { fmtSize } from './formatSize'
 
 type Any = any
 
@@ -460,7 +461,7 @@ function TreeNode({ mid, name, path, tag, autoPath, onAutoPathDone }: Any) {
                 <div key={it.id || it.name} className="flex items-center gap-2 rounded-xl px-2 py-2 text-sm text-[color:var(--text-3)]">
                   <span className="size-3.5 shrink-0" />
                   <MiddleEllipsis text={it.name} className="flex-1 text-[color:var(--text-3)]" />
-                  {it.size ? <span className="shrink-0 text-[10px] tabular-nums">{Math.round(Number(it.size) / 1048576 * 10) / 10} MB</span> : null}
+                  {it.size ? <span className="shrink-0 text-[10px] tabular-nums">{fmtSize(it.size)}</span> : null}
                 </div>
               )
             }
@@ -656,7 +657,7 @@ function MobileStorageBrowser({mounts, target, bare = false, title = '存储目�
           {(items || []).map((it: Any) => it.dir === false ? (
             <div key={it.id || it.name} className="flex items-center gap-2 border-b border-current/5 px-1 py-3 text-sm text-[color:var(--text-3)] last:border-b-0">
               <MiddleEllipsis text={it.name} className="flex-1 text-[color:var(--text-3)]" />
-              {it.size ? <span className="shrink-0 text-[10px] tabular-nums">{Math.round(Number(it.size) / 1048576 * 10) / 10} MB</span> : null}
+              {it.size ? <span className="shrink-0 text-[10px] tabular-nums">{fmtSize(it.size)}</span> : null}
             </div>
           ) : (
             <button key={it.id || it.name} type="button" className="flex w-full items-center gap-2 border-b border-current/5 px-1 py-3 text-left text-sm last:border-b-0" onClick={() => setStack((st: Any[]) => [...st, { mid: cur.mid, name: it.name, path: it.id }])}>
@@ -785,15 +786,6 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
 )
 
 const IMAGE_CACHE_RECENT_LIMIT = 30
-
-const fmtSize = (n: any) => {
-  const v = Number(n || 0)
-  if (!Number.isFinite(v) || v <= 0) return ''
-  if (v >= 1024 ** 3) return (v / 1024 ** 3).toFixed(2).replace(/\.?0+$/, '') + ' GB'
-  if (v >= 1024 ** 2) return (v / 1024 ** 2).toFixed(1).replace(/\.?0+$/, '') + ' MB'
-  if (v >= 1024) return Math.round(v / 1024) + ' KB'
-  return Math.round(v) + ' B'
-}
 
 const cnSeasonNum = (n: any) => {
   const v = Number(n || 1)
@@ -2615,7 +2607,7 @@ export default function App() {
                             </div>
                           ) : null}
                         </span>
-                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? ((j.freed_bytes / 1048576).toFixed(1) + ' MB') : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
+                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? fmtSize(j.freed_bytes) : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
                         <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
                       </div>
                     )
