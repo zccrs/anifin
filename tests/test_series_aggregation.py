@@ -588,19 +588,24 @@ class SeriesAggregationTest(unittest.TestCase):
     def test_sync_migrates_existing_quarter_library_to_quarter_view(self):
         (self.user_lib / "动漫").mkdir(parents=True, exist_ok=True)
         libs = [
-            {"Name": "动漫", "Locations": ["/media/anif/user-library/动漫"], "ItemId": "u1"},
+            {"Name": "动漫", "Locations": ["/media/anif/user-library/动漫"], "ItemId": "u1",
+             "LibraryOptions": {"EnableAutomaticSeriesGrouping": True,
+                                "EnableRealtimeMonitor": True}},
             {"Name": "2026年-十月",
              "Locations": ["/media/anif/meta-view/动漫/2026年-秋季番"], "ItemId": "q1"},
         ]
         book_calls = []
         options_calls = []
+        folder_reads = 0
 
         def fake_req(url, token, method="GET", body=None, timeout=None):
             if url.endswith("/Library/VirtualFolders"):
+                nonlocal folder_reads
+                folder_reads += 1
                 return 200, libs
             if "/LibraryOptions?" in url:
                 options_calls.append((method, body))
-                return 204 if method == "POST" else 200, {}
+                return 204, {}
             return 200, {}
 
         def fake_book(url, token, name, paths, kind, owned_root=None):
@@ -629,8 +634,10 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertIn("/media/anif/quarter-library/动漫", owned)
         qlib = next(x for x in libs if x["Name"] == "2026年-十月")
         self.assertEqual(qlib["Locations"], ["/media/anif/quarter-library/动漫/2026年-秋季番"])
-        self.assertEqual([call[0] for call in options_calls], ["GET", "POST"])
-        self.assertIs(options_calls[1][1]["EnableAutomaticSeriesGrouping"], False)
+        self.assertEqual(folder_reads, 2)
+        self.assertEqual([call[0] for call in options_calls], ["POST"])
+        self.assertIs(options_calls[0][1]["EnableAutomaticSeriesGrouping"], False)
+        self.assertIs(options_calls[0][1]["EnableRealtimeMonitor"], True)
 
     def test_overlay_supervisor_mounts_quarter_view_with_series_map(self):
         recorded = {}

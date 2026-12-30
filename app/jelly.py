@@ -410,9 +410,14 @@ def disable_automatic_series_grouping(url, token, name):
     query = urllib.parse.urlencode({"name": name})
     endpoint = base + "/Library/VirtualFolders/LibraryOptions?" + query
     try:
-        code, options = _req(endpoint, token)
-        if code != 200 or not isinstance(options, dict):
+        code, folders = _req(base + "/Library/VirtualFolders", token)
+        if code != 200 or not isinstance(folders, list):
             return {"ok": False, "error": "无法读取媒体库选项"}
+        folder = next((item for item in folders
+                       if isinstance(item, dict) and item.get("Name") == name), None)
+        options = (folder or {}).get("LibraryOptions")
+        if not isinstance(options, dict):
+            return {"ok": False, "error": "找不到媒体库选项：" + str(name)}
         if options.get("EnableAutomaticSeriesGrouping") is False:
             return {"ok": True, "changed": False, "options": options}
         options["EnableAutomaticSeriesGrouping"] = False
