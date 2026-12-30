@@ -489,6 +489,94 @@ def _copy_tree(src, dst, *, reuse_links=False):
     shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
 
 
+def _merge_git_objects(source, dest):
+    """Copy objects available in a packaged bare repo into a persistent repo.
+
+    ``git fetch --filter=blob:none`` fails when the local upload-pack does not
+    advertise filtering, which is the case for the bare clones prepared by the
+    image build. Object files are content-addressed, so copying packs/loose
+    objects is safe and keeps any commits already fetched into ``dest``.
+    """
+    source, dest = Path(source), Path(dest)
+    src_objects = source / "objects"
+    dst_objects = dest / "objects"
+    if not src_objects.is_dir():
+        return
+    for pack in sorted((src_objects / "pack").glob("*")) if (src_objects / "pack").is_dir() else []:
+        target_dir = dst_objects / "pack"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / pack.name
+        if not target.exists():
+            try:
+                shutil.copy2(pack, target)
+            except OSError:
+                pass
+    for entry in src_objects.iterdir():
+        if len(entry.name) != 2 or not entry.is_dir():
+            continue
+        target_dir = dst_objects / entry.name
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for item in entry.iterdir():
+            target = target_dir / item.name
+            if not target.exists():
+                try:
+                    shutil.copy2(item, target)
+                except OSError:
+                    pass
+
+
+def _merge_packaged_year_repos(base_root, repos):
+    packaged = Path(base_root or BASE_ROOT) / "years"
+    if not packaged.is_dir():
+        return
+    repos = Path(repos)
+    repos.mkdir(parents=True, exist_ok=True)
+    for source in packaged.glob("*.git"):
+        dest = repos / source.name
+        if not dest.exists():
+            shutil.copytree(source, dest, symlinks=True)
+        else:
+            _merge_git_objects(source, dest)
+
+
+def _fill_year_media_commits(entries, meta_root, log, legacy_years=None):
+    """Fill media repo/commit for year entries from local gitlinks only."""
+    changed = False
+    legacy_years = legacy_years or {}
+    for key, entry in (entries or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("media_commit") or "").strip():
+            continue
+        old = legacy_years.get(key) if isinstance(legacy_years, dict) else None
+        if (isinstance(old, dict)
+                and str(old.get("meta_commit") or "") == str(entry.get("meta_commit") or "")
+                and str(old.get("media_commit") or "")):
+            entry["media_repo"] = str(old.get("media_repo") or entry.get("media_repo") or "")
+            entry["media_commit"] = str(old.get("media_commit") or "")
+            changed = True
+            continue
+        if not meta_root:
+            continue
+        commit = str(entry.get("meta_commit") or "").strip()
+        if not commit:
+            continue
+        y_repo = _year_repo(meta_root, key)
+        if not _has_commit(y_repo, commit):
+            continue
+        try:
+            y_entries = _target_entries(y_repo, commit)
+            media_repo, media_commit = _media_pair_from_meta_repo(
+                y_repo, commit, y_entries, key, log, fetch=False)
+            if media_commit:
+                entry["media_repo"] = media_repo or entry.get("media_repo") or ""
+                entry["media_commit"] = media_commit
+                changed = True
+        except Exception as exc:  # noqa: BLE001
+            log(f"读取基座年度 {key} media gitlink 失败: {str(exc)[:120]}")
+    return changed
+
+
 def _point_worktree(meta_root, target, log):
     """Atomically point the single lower symlink at a complete tree."""
     meta_root = Path(meta_root)
@@ -517,6 +605,9 @@ def _refresh_state_for_base(official_root, base, log, base_root=None, builtin_ro
                    and _has_commit(root_repo, base)
                    and worktree.is_dir())
     if initialized:
+        _merge_packaged_year_repos(base_root, official_root / "repos")
+        if _fill_year_media_commits(state.get("years") or {}, official_root, log):
+            _write_json(state_file, state)
         return state
     log(f"元数据 git 基座初始化 commit={base[:12]}")
     official_root.mkdir(parents=True, exist_ok=True)
@@ -537,15 +628,7 @@ def _refresh_state_for_base(official_root, base, log, base_root=None, builtin_ro
             dest = repos / source.name
             if not dest.exists():
                 shutil.copytree(source, dest, symlinks=True)
-    packaged_year_repos = Path(base_root or BASE_ROOT) / "years"
-    if packaged_year_repos.is_dir():
-        for source in packaged_year_repos.glob("*.git"):
-            dest = repos / source.name
-            if not dest.exists():
-                shutil.copytree(source, dest, symlinks=True)
-            else:
-                _git(dest, ["fetch", "--no-tags", "--filter=blob:none",
-                            str(source), "HEAD"], check=False)
+    _merge_packaged_year_repos(base_root, repos)
     state = {"base_commit": base, "active_commit": base,
              "version": base[:12], "updated_at": int(time.time()),
              "layout": "git-worktree"}
@@ -740,31 +823,7 @@ def _seed_state_from_base_submodules(state, base, root_repo, legacy_state=None,
     except Exception as exc:  # noqa: BLE001
         entries = {}
         state["last_error"] = "读取基座元数据 submodule 失败: " + str(exc)[:160]
-    for key, entry in entries.items():
-        old = legacy_years.get(key) if isinstance(legacy_years, dict) else None
-        if (isinstance(old, dict)
-                and str(old.get("meta_commit") or "") == entry.get("meta_commit")
-                and str(old.get("media_commit") or "")):
-            entry["media_repo"] = str(old.get("media_repo") or entry.get("media_repo") or "")
-            entry["media_commit"] = str(old.get("media_commit") or "")
-            continue
-        if not meta_root:
-            continue
-        commit = str(entry.get("meta_commit") or "").strip()
-        if not commit:
-            continue
-        y_repo = _year_repo(meta_root, key)
-        if not _has_commit(y_repo, commit):
-            continue
-        try:
-            y_entries = _target_entries(y_repo, commit)
-            media_repo, media_commit = _media_pair_from_meta_repo(
-                y_repo, commit, y_entries, key, log, fetch=False)
-            if media_commit:
-                entry["media_repo"] = media_repo or entry.get("media_repo") or ""
-                entry["media_commit"] = media_commit
-        except Exception as exc:  # noqa: BLE001
-            log(f"读取基座年度 {key} media gitlink 失败: {str(exc)[:120]}")
+    _fill_year_media_commits(entries, meta_root, log, legacy_years=legacy_years)
     if entries:
         state["years"] = entries
         state["layout"] = "git-worktree"

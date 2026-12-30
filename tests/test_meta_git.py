@@ -576,12 +576,15 @@ class SplitMetaSyncTests(unittest.TestCase):
             years.mkdir()
             for key, src in (("2024", fx["y2024"]), ("2026", fx["y2026"]),
                              ("common", fx["common"])):
-                subprocess.run(["git", "clone", "--bare", str(src),
-                                str(years / (key + ".git"))],
+                dest = years / (key + ".git")
+                subprocess.run(["git", "clone", "--bare", str(src), str(dest)],
                                check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                git(dest, "config", "uploadpack.allowFilter", "false")
             official = fx["official"]
             (official / "repos").mkdir(parents=True)
             shutil.copytree(fx["base_root"] / "base.git", official / "repos/root.git")
+            subprocess.run(["git", "init", "--bare", str(official / "repos/2024.git")],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             stale = official / "worktrees/bdcab-partial"
             stale.mkdir(parents=True)
             (stale / "partial").write_text("old", encoding="utf-8")
@@ -602,6 +605,15 @@ class SplitMetaSyncTests(unittest.TestCase):
             self.assertEqual(state["years"]["2024"]["meta_commit"], fx["c24_1"])
             self.assertEqual(state["years"]["2024"]["media_commit"], self.M24_1)
             self.assertEqual(state["years"]["common"]["media_commit"], self.MC_1)
+            state["years"]["2024"]["media_commit"] = ""
+            (official / "state.json").write_text(json.dumps(state), encoding="utf-8")
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}):
+                again = meta_git.ensure_image_base(
+                    base_root=str(fx["base_root"]), official_root=str(official),
+                    log=lambda *_: None)
+            self.assertTrue(again["ok"], again)
+            state = json.loads((official / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["years"]["2024"]["media_commit"], self.M24_1)
 
     def test_offline_sync_failure_keeps_image_lower_readable(self):
         with tempfile.TemporaryDirectory() as td:
