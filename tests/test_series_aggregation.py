@@ -603,7 +603,7 @@ class SeriesAggregationTest(unittest.TestCase):
                 nonlocal folder_reads
                 folder_reads += 1
                 return 200, libs
-            if "/LibraryOptions?" in url:
+            if url.endswith("/Library/VirtualFolders/LibraryOptions"):
                 options_calls.append((method, body))
                 return 204, {}
             return 200, {}
@@ -636,8 +636,10 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertEqual(qlib["Locations"], ["/media/anif/quarter-library/动漫/2026年-秋季番"])
         self.assertEqual(folder_reads, 2)
         self.assertEqual([call[0] for call in options_calls], ["POST"])
-        self.assertIs(options_calls[0][1]["EnableAutomaticSeriesGrouping"], False)
-        self.assertIs(options_calls[0][1]["EnableRealtimeMonitor"], True)
+        posted = options_calls[0][1]
+        self.assertEqual(posted["Id"], "u1")
+        self.assertIs(posted["LibraryOptions"]["EnableAutomaticSeriesGrouping"], False)
+        self.assertIs(posted["LibraryOptions"]["EnableRealtimeMonitor"], True)
 
     def test_overlay_supervisor_mounts_quarter_view_with_series_map(self):
         recorded = {}

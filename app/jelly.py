@@ -407,8 +407,7 @@ def book_library(url, token, name, path, collection_type="tvshows", owned_root=N
 def disable_automatic_series_grouping(url, token, name):
     """Disable cross-folder series merging for one library, preserving its other options."""
     base = url.rstrip("/")
-    query = urllib.parse.urlencode({"name": name})
-    endpoint = base + "/Library/VirtualFolders/LibraryOptions?" + query
+    endpoint = base + "/Library/VirtualFolders/LibraryOptions"
     try:
         code, folders = _req(base + "/Library/VirtualFolders", token)
         if code != 200 or not isinstance(folders, list):
@@ -418,10 +417,14 @@ def disable_automatic_series_grouping(url, token, name):
         options = (folder or {}).get("LibraryOptions")
         if not isinstance(options, dict):
             return {"ok": False, "error": "找不到媒体库选项：" + str(name)}
+        library_id = str((folder or {}).get("ItemId") or (folder or {}).get("Id") or "")
+        if not library_id:
+            return {"ok": False, "error": "媒体库缺少 ItemId：" + str(name)}
         if options.get("EnableAutomaticSeriesGrouping") is False:
             return {"ok": True, "changed": False, "options": options}
         options["EnableAutomaticSeriesGrouping"] = False
-        code, _ = _req(endpoint, token, method="POST", body=options)
+        code, _ = _req(endpoint, token, method="POST",
+                       body={"Id": library_id, "LibraryOptions": options})
         return {"ok": code in (200, 204), "changed": code in (200, 204),
                 "options": options, "code": code}
     except Exception as exc:  # noqa: BLE001
