@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,6 +28,35 @@ def git(cwd, *args):
 
 
 class MetaGitTests(unittest.TestCase):
+    def test_repairs_only_pillar_training_whiteouts_with_builtin_counterparts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            rel = Path("动漫/2024年-春季番/鬼灭之刃 柱训练篇 (2024)/Season 01")
+            official = root / "official"
+            current = official / "current"
+            current.mkdir(parents=True)
+            builtin = root / "builtin"
+            (builtin / rel).mkdir(parents=True)
+            (builtin / rel / "鬼灭之刃 柱训练篇 - S01E07.strm").write_text("stream")
+            stale = current / rel / "鬼灭之刃 柱训练篇 - S01E07.strm"
+            other = current / rel / "鬼灭之刃 柱训练篇 - S05E07.strm"
+            stale.parent.mkdir(parents=True)
+            stale.touch()
+            other.touch()
+            real_lstat = Path.lstat
+            def fake_lstat(path):
+                if path in (stale, other):
+                    return SimpleNamespace(st_mode=0o20000, st_rdev=os.makedev(0, 0))
+                return real_lstat(path)
+
+            with patch.object(Path, "lstat", fake_lstat):
+                repaired = meta_git._repair_pillar_training_whiteouts(
+                    official, builtin, lambda *_: None)
+
+            self.assertEqual(repaired, 1)
+            self.assertFalse(stale.exists())
+            self.assertTrue(other.exists())
+
     def test_default_meta_interval_is_one_hour(self):
         self.assertEqual(meta_git.DEFAULT_SETTINGS["interval_minutes"], 60)
         self.assertEqual(meta_git.settings({})["interval_minutes"], 60)
