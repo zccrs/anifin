@@ -292,7 +292,8 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(r["total_bytes"], 3)
         self.assertEqual(r["items"][0]["path"], "动漫/作品/poster.webp")
         self.assertEqual(r["items"][0]["relative_path"], "动漫/作品/poster.webp")
-        self.assertIn("mtime", r["items"][0])
+        self.assertIn("downloaded_at", r["items"][0])
+        self.assertNotIn("atime", r["items"][0])
 
     def test_image_cache_summary_route_is_light_and_cached(self):
         with tempfile.TemporaryDirectory() as td:

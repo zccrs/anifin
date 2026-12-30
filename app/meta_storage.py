@@ -79,16 +79,14 @@ def _scan_image_cache(root, collect_items):
                 total += int(st.st_size)
                 if collect_items:
                     rel = os.path.relpath(fp, root).replace(os.sep, "/")
-                    atime = int(st.st_atime) if st.st_atime and st.st_atime > 0 else None
                     items.append({
                         "path": rel,
                         "relative_path": rel,
                         "size": int(st.st_size),
-                        "mtime": int(st.st_mtime),
-                        "atime": atime,
+                        "downloaded_at": int(st.st_mtime),
                     })
     if collect_items:
-        items.sort(key=lambda x: (-x["mtime"], x["path"]))
+        items.sort(key=lambda x: (-x["downloaded_at"], x["path"]))
     return exists, count, total, items
 
 

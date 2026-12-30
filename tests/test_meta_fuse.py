@@ -201,7 +201,8 @@ class MetaFuseTest(unittest.TestCase):
         os.utime(cache, (old, old))
         self.fs._cache_last_sweep = time.time()
         self.fs.ensure_cached(REL, doc)
-        self.assertGreater(cache.stat().st_mtime, old)
+        self.assertEqual(cache.stat().st_mtime, old)
+        self.assertGreater(cache.stat().st_atime, old)
         fs = meta_fuse.ImageFilesystem(self.root, cache_dir=str(self.cache),
                                        config_path=str(self.base / "missing-config"), fetch=self.fetch)
         fs._maybe_clean_image_cache(force=True)

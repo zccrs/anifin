@@ -1766,7 +1766,8 @@ class ImageFilesystem:
         self._maybe_clean_image_cache()
         if self._cache_size_ok(dest, doc):
             try:
-                os.utime(dest, None)
+                st = os.stat(dest)
+                os.utime(dest, (time.time(), st.st_mtime))
             except OSError:
                 pass
             self._schedule_cache_verify(dest, rel, doc, urls)
@@ -1778,7 +1779,8 @@ class ImageFilesystem:
         with lock:
             if self._cache_size_ok(dest, doc):
                 try:
-                    os.utime(dest, None)
+                    st = os.stat(dest)
+                    os.utime(dest, (time.time(), st.st_mtime))
                 except OSError:
                     pass
                 self._schedule_cache_verify(dest, rel, doc, urls)
@@ -1823,7 +1825,7 @@ class ImageFilesystem:
                     try:
                         if os.path.commonpath((root, os.path.realpath(path))) != root:
                             continue
-                        if os.stat(path).st_mtime < cutoff:
+                        if os.stat(path).st_atime < cutoff:
                             os.unlink(path)
                             changed = True
                     except OSError:

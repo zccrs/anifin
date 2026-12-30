@@ -2635,8 +2635,7 @@ export default function App() {
                         <div className="break-all">{it.path || it.relative_path}</div>
                         <div className="mt-0.5 flex flex-wrap gap-x-3 text-[10px] text-[color:var(--text-3)]">
                           <span>{fmtSize(it.size) || '0 B'}</span>
-                          <span>更新 {it.mtime ? new Date(Number(it.mtime) * 1000).toLocaleString() : '—'}</span>
-                          {it.atime ? <span>访问 {new Date(Number(it.atime) * 1000).toLocaleString()}</span> : null}
+                          <span>下载 {it.downloaded_at ? new Date(Number(it.downloaded_at) * 1000).toLocaleString() : '—'}</span>
                         </div>
                       </div>
                     )) : <div className="py-2 text-xs text-[color:var(--text-3)]">暂无图片缓存记录</div>}
