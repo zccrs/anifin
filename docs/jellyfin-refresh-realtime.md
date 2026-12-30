@@ -152,3 +152,29 @@
 - `follow_ops._cleanup_duplicate_favorites`：在收藏 user-library 条目后，读取该用户全部 Series/Movie 收藏，跳过 user-library 路径，按真实作品路径（`_jf_rel_path`）或标题匹配 quarter-library / meta-view 残留条目并取消收藏。
 - 接入点：`jf_sync_after_follow` 的统一/非统一转移、`favorite_on_jellyfin`（启动与追番同步）；不再只依赖 `original_id`。
 - 生产核验（2.1.33）：`/api/about` 返回 `version=2.1.33`；`jf_follow_pending=0`；启动同步日志清理「恋爱药的魔女」「无职转生 第三季」各 1 条 quarter 收藏；普通用户 `kt` 收藏数 6 → 4，全部为 user-library 条目（冰之城墙、愚者之夜、恋爱药的魔女、无职转生第三季），管理员 `anifin` 0 条。
+
+## 11. 下载页实时更新与缓存记录上限（2.1.35）
+
+### 11.1 实现
+
+- 「缓存记录」改为只请求最近 30 条（`/api/image-cache/list?offset=0&limit=30`，沿用 newest-first 排序），移除前端分页缓存与翻页控件；汇总条数与总大小继续来自 `/api/image-cache/summary`（或列表响应的 `count/total/total_bytes`）。
+- `/api/events` 快照新增：图片缓存目录、`.rev` 版本标记、`.summary.json` 与 `engine.STATE` 运行标记/最近完成时间；保留 `config.json`、`meta_jobs.json`、`library_cache.json`。
+- FUSE 图片下载成功与缓存过期清理会更新 `.rev`；`meta_storage` 的内存列表/摘要缓存与版本绑定，版本变化立即失效，摘要后台刷新写盘后再次触发 SSE。
+- `metajobs.update` / `add_result` 落盘 `meta_jobs.json`，元数据任务进度变化可触发 SSE；下载任务进度由 `download_fallback`（10 秒）经引擎轮次保存到 `config.json`，同样触发 SSE。
+- 前端下载页收到 `change` 后节流（400ms）刷新 `/api/downloads`、`/api/meta/job`、`/api/image-cache/summary`，缓存记录展开时重拉最近 30 条；页面可见时保留 15 秒轮询兜底。进入下载页立即刷新上述全部数据源。
+
+### 11.2 自动化验证
+
+- Python 相关套件：`python3.12 -B -m unittest tests.test_api_paths tests.test_meta_fuse tests.test_meta_stat tests.test_scheduler_events -v` → 93 项通过（新增快照数据源、元数据任务进度落盘、FUSE 缓存版本、版本变化缓存失效用例）。
+- 全量离线 Python（排除需容器的 `tests/test_smoke.py`）：1576 项运行，OK（3 项跳过）。
+- 前端：`tsc --noEmit` 通过；`vite build` 成功。
+- Playwright 定向用例（桌面/移动）`image cache header uses summary and shows only the latest 30 entries`、`downloads page refreshes all panels from SSE change events` → 4 项通过。
+- Playwright 全量：64 项通过、4 项失败；失败均为与本改动无关的既有用例（`settings explain timers and send assistant test` 断言已在 `241b79b` 移除的调度说明文字；`follow source preference uses the work actual season` 期望季号 2 实际 1，涉及详情季选择逻辑），桌面/移动各 2 项。
+
+### 11.3 发布与生产核验（2.1.35）
+
+- 提交 `3f6c2f6` / `f8d199c`，tag `v2.1.35`；GitHub Actions `Build LazyCat LPK package`（52645632090）成功，Release `v2.1.35` 包含 `cloud.lazycat.app.anifin-v2.1.35.lpk`（111134720 B）。
+- LightOS 终端部署：`lzc-cli lpk install cloud.lazycat.app.anifin-v2.1.35.lpk --apk n` 安装成功，容器重建。
+- 容器内只读核验：`GET /api/about` 返回 `version=2.1.35`；`GET /` 引用 `assets/index-CFnjRm2A.js`，bundle 含「仅显示最近」与 `offset=0&limit=`；`GET /api/image-cache/list?offset=0&limit=30` 返回 `count=19940, total_bytes=2306340588, items=30, limit=30`。
+- SSE 核验：连接 `/api/events` 返回 `text/event-stream; charset=utf-8` 与 `: connected`；请求 `/api/image-cache/summary?force=1` 写入摘要缓存后，同一连接收到 `event: change`。
+- 生产页面浏览器交互未执行：公网入口跳转到 LazyCat 登录页，当前自动化浏览器无生产登录态；页面行为由 Playwright mock-API 用例覆盖，部署侧核验了实际 bundle 与 API/SSE。
