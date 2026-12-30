@@ -91,6 +91,12 @@ class WeekdayAndBiliTests(unittest.TestCase):
         self.assertEqual(parts, ["动漫", "金牌得主 (2025)", "Season 01"])
         self.assertEqual(fname, "金牌得主 - S01E01 - B站.mp4")
 
+    def test_bili_variant_uses_measured_resolution_codec_and_bit_depth(self):
+        variant = vbili.stream_variant(
+            {"height": 1080, "codecs": "avc1.640032"},
+            {"codec_name": "h264", "height": 1080, "pix_fmt": "yuv420p"})
+        self.assertEqual(variant, "B站官方 中字 1080p 8bit AVC")
+
     def test_search_videos_parses_mmss_duration(self):
         data = {"code": 0, "data": {"result": [
             {"bvid": "BV1x", "title": "作品 4K 修复", "duration": "23:00",

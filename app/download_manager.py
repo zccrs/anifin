@@ -986,6 +986,11 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                     fid = str(st.get("fid") or tk.get("bili_fid") or "")
                     if not fid:
                         raise ValueError("B站上传后未返回文件 id")
+                    variant = str(st.get("variant") or tk.get("bili_variant") or "")
+                    if variant:
+                        tk["bili_variant"] = variant
+                        tk["bili_filename"] = E._bili_final_filename(
+                            work, tk.get("season"), tk.get("ep"), variant)
                     fname = tk.get("bili_filename") or os.path.basename(dest)
                     try:
                         vm = video_manager.VideoManager(cfg, log=log)

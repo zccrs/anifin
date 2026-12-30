@@ -1501,6 +1501,84 @@ def _bili_115_plan(work, season, ep, source_title=""):
     return parts[:-1], parts[-1]
 
 
+def _bili_final_filename(work, season, ep, variant):
+    layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+    path = VL.target_path({"video_dir": "/virtual"}, layout, season, ep,
+                          ".mp4", variant=variant or "B站官方")
+    return os.path.basename(path)
+
+
+def repair_bili_history_name(cfg, work_id, season, episode, log=_log):
+    """Recompute and apply the tagged name for one completed B站 115 record."""
+    history = cfg.get("history") if isinstance(cfg.get("history"), list) else []
+    record = next((h for h in reversed(history)
+                   if isinstance(h, dict) and str(h.get("work") or "") == str(work_id)
+                   and int(h.get("season") or 1) == int(season or 1)
+                   and int(h.get("ep") or 0) == int(episode or 0)
+                   and h.get("status") == "done"
+                   and (h.get("bili_job") or h.get("download_type") == "bili_115")), None)
+    if not record:
+        raise ValueError("找不到已完成的 B站 115 下载记录")
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    work = library.get(meta_dir, work_id)
+    if not work:
+        raise ValueError("找不到作品元数据")
+    vm = video_manager.VideoManager(cfg, log=log)
+    strm_path = str(record.get("strm") or "")
+    stream_ref = vm.parse_strm_file(strm_path) if strm_path else {}
+    full_fid = str(stream_ref.get("fid") or record.get("bili_fid") or "")
+    if stream_ref.get("provider") != "115" or not full_fid:
+        raise ValueError("完成记录没有指向有效的 115 STRM")
+    mount_id = str(record.get("bili_mount_id") or
+                   (full_fid.split("~", 1)[0] if "~" in full_fid else ""))
+    fid = full_fid.split("~", 1)[-1]
+    root_cid = str(record.get("bili_cid") or "")
+    parts = record.get("bili_dir_parts") or []
+    if not mount_id or not root_cid:
+        raise ValueError("完成记录缺少 115 挂载/目录信息")
+    cookies = ((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies") or ""
+    epinfo = record.get("bili_ep") if isinstance(record.get("bili_ep"), dict) else {}
+    if not epinfo:
+        eps, _season_info = vbili.find_work_episodes(cookies, work, log=log)
+        epinfo = eps.get(int(episode or 0)) or {}
+    if not epinfo:
+        raise ValueError("完成记录缺少 B站分集信息")
+    stream = vbili.playurl(cookies, epinfo.get("ep_id") or 0,
+                           epinfo.get("cid") or 0, bvid=epinfo.get("bvid") or "",
+                           page=epinfo.get("page") or 1)
+    variant = vbili.stream_variant(stream)
+    wanted = _bili_final_filename(work, season, episode, variant)
+    target = {"mount_id": mount_id, "cid": root_cid}
+    adapter = vm.cloud_adapter(target, "115")
+    parent = root_cid
+    for part in parts:
+        entry = next((x for x in adapter.entries(parent)
+                      if x.get("dir") and x.get("name") == str(part)), None)
+        if not entry:
+            raise ValueError("115 视频目录不存在：" + str(part))
+        parent = str(entry.get("id") or "")
+    entries = adapter.entries(parent)
+    current = next((x for x in entries if str(x.get("id") or "") == fid and not x.get("dir")), None)
+    if not current:
+        raise ValueError("115 目录中找不到 STRM 指向的 fid")
+    if any(x.get("name") == wanted and str(x.get("id") or "") != fid for x in entries):
+        base, ext = os.path.splitext(wanted)
+        n = 2
+        while any(x.get("name") == f"{base} v{n}{ext}" and str(x.get("id") or "") != fid
+                  for x in entries):
+            n += 1
+        wanted = f"{base} v{n}{ext}"
+    if current.get("name") != wanted:
+        adapter.rename(fid, wanted)
+    dst = _write_strm(cfg, work, record.get("title") or work.get("title") or "",
+                      mount_id + "~" + fid, wanted, "115", season, episode)
+    record.update({"bili_filename": wanted, "bili_variant": variant,
+                   "strm": dst or strm_path, "name": wanted})
+    C.save(cfg)
+    return {"ok": True, "filename": wanted, "variant": variant,
+            "fid": fid, "strm": dst or strm_path}
+
+
 def _bili_temp_path(job_id):
     import tempfile
     base = "/data/.anifin-bili-tmp" if os.path.isdir("/data") else tempfile.gettempdir()
@@ -1546,11 +1624,17 @@ def _bili_start_job(cfg, tk, cookies, log=_log):
         return
     kind = tk.get("bili_kind") or "local"
     if kind == "115":
-        def _upload(path, _tk=tk):
+        def _upload(path, stream=None, variant="", _tk=tk):
+            work = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, _tk.get("work")) or _tk.get("layout") or {}
+            # Use the actual downloaded stream's measured resolution/codec/bit
+            # depth. The plan-time title often has no quality fields for B站.
+            variant = variant or "B站官方 中字"
+            fname = _bili_final_filename(work, _tk.get("season"), _tk.get("ep"), variant)
+            _tk["bili_filename"] = fname
+            _tk["bili_variant"] = variant
             return _bili_upload_115(cfg, _tk["bili_mount_id"], _tk["bili_cid"],
                                     _tk.get("bili_dir_parts") or [], path,
-                                    _tk.get("bili_filename") or os.path.basename(str(_tk.get("bili_dest") or "")),
-                                    log=log)
+                                    fname, log=log)
         vbili.start_job(jid, cookies, epinfo, dest, log=log, upload=_upload)
     else:
         vbili.start_job(jid, cookies, epinfo, dest, log=log)

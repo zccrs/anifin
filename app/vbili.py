@@ -1332,9 +1332,70 @@ def download_episode(cookies, epinfo, dest_path, progress=None):
         os.replace(out_tmp, dest_path)
         if progress:
             progress(100)
-        return {"path": dest_path, "size": os.path.getsize(dest_path), "stream": stream}
+        media = _probe_media(dest_path)
+        variant = stream_variant(stream, media)
+        return {"path": dest_path, "size": os.path.getsize(dest_path),
+                "stream": stream, "media": media, "variant": variant}
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _probe_media(path):
+    """Read the merged file's actual codec, dimensions and pixel bit depth."""
+    import shutil
+    import subprocess
+    import placeholder as PH
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        try:
+            ffprobe = os.path.join(os.path.dirname(PH._find_ffmpeg()), "ffprobe")
+            if not os.path.isfile(ffprobe):
+                ffprobe = ""
+        except Exception:
+            ffprobe = ""
+    if not ffprobe:
+        return {}
+    try:
+        cp = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0",
+                             "-show_entries", "stream=codec_name,width,height,bits_per_raw_sample,pix_fmt",
+                             "-of", "json", str(path)], capture_output=True, timeout=15)
+        if cp.returncode != 0:
+            return {}
+        data = json.loads(cp.stdout or b"{}")
+        rows = data.get("streams") or []
+        return rows[0] if rows and isinstance(rows[0], dict) else {}
+    except Exception:
+        return {}
+
+
+def stream_variant(stream, media=None):
+    """Compact official B站 source, resolution, bit depth and codec label."""
+    stream = stream if isinstance(stream, dict) else {}
+    media = media if isinstance(media, dict) else {}
+    height = int(media.get("height") or stream.get("height") or 0)
+    resolution = f"{height}p" if height else ""
+    codec_raw = str(media.get("codec_name") or stream.get("codecs") or "").lower()
+    codec = ("AVC" if "h264" in codec_raw or "avc" in codec_raw else
+             "HEVC" if "hevc" in codec_raw or "h265" in codec_raw or "hev" in codec_raw else
+             "AV1" if "av1" in codec_raw else "")
+    bits = 0
+    try:
+        bits = int(media.get("bits_per_raw_sample") or 0)
+    except (TypeError, ValueError):
+        bits = 0
+    pix_fmt = str(media.get("pix_fmt") or "").lower()
+    if not bits:
+        match = re.search(r"p(9|10|12|14|16)(?:le|be)?$", pix_fmt)
+        if match:
+            bits = int(match.group(1))
+        elif pix_fmt:
+            bits = 8
+        elif codec == "AVC":
+            # B站's AVC representations are 8-bit; use the codec profile from
+            # ffprobe whenever available, otherwise retain this known default.
+            bits = 8
+    tags = ["B站官方", "中字", resolution, f"{bits}bit" if bits else "", codec]
+    return " ".join(x for x in tags if x)
 
 
 def start_job(job_id, cookies, epinfo, dest_path, log=None, upload=None):
@@ -1343,7 +1404,8 @@ def start_job(job_id, cookies, epinfo, dest_path, log=None, upload=None):
         cur = _JOBS.get(job_id)
         if cur and cur.get("state") == "running":
             return
-        _JOBS[job_id] = {"state": "running", "progress": 0, "dest": str(dest_path), "error": "", "fid": ""}
+        _JOBS[job_id] = {"state": "running", "progress": 0, "dest": str(dest_path),
+                         "error": "", "fid": "", "variant": ""}
 
     def run():
         try:
@@ -1353,7 +1415,9 @@ def start_job(job_id, cookies, epinfo, dest_path, log=None, upload=None):
             if upload:
                 with _JOBS_LOCK:
                     _JOBS[job_id].update(progress=99)
-                fid = str(upload(r.get("path") or dest_path) or "")
+                    _JOBS[job_id]["variant"] = str(r.get("variant") or "")
+                fid = str(upload(r.get("path") or dest_path,
+                                 r.get("stream") or {}, r.get("variant") or "") or "")
                 if not fid:
                     raise RuntimeError("上传网盘后未返回文件 id")
                 try:

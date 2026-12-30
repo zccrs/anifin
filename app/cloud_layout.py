@@ -118,8 +118,14 @@ def normalize(adapter, root, work, task, items):
             raise ValueError("视频文件名无效")
         occupied = {x["name"] for x in entries if x["id"] != fid}
         name = parts[-1]
+        # Direct B站 jobs probe the merged file before uploading and persist
+        # its measured quality tag. Keep that tag even when no filename clash
+        # exists; the generic downloader path still uses the canonical base.
+        task_variant = str(task.get("bili_variant") or "").strip()
+        if task_variant:
+            name = layout.canonical_video_name(work, season, episode, ext, task_variant)
         if name in occupied:
-            variant = layout.version_from_title(original)
+            variant = task_variant or layout.version_from_title(original)
             # B站 upload names are already canonical and carry their variant
             # after the episode token, so version_from_title (which parses
             # release titles) cannot infer it from those names.

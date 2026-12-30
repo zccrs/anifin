@@ -104,6 +104,15 @@ class CloudLayoutTest(unittest.TestCase):
             [{"fid": "bili", "n": "S02E03 - B站.mp4"}])
         self.assertEqual(out[0]["n"], "测试番 - S02E03 - B站 v2.mp4")
 
+    def test_bilibili_measured_quality_tag_is_kept_without_collision(self):
+        d = MemoryDrive()
+        d.data["root"].append({"id": "bili", "name": "S02E03.mp4", "dir": False})
+        task = dict(self.task, bili_variant="B站官方 中字 1080p 8bit AVC")
+        out = cloud_layout.normalize(d, "root", self.work, task,
+                                     [{"fid": "bili", "n": "S02E03.mp4"}])
+        self.assertEqual(out[0]["n"],
+                         "测试番 - S02E03 - B站官方 中字 1080p 8bit AVC.mp4")
+
     def test_season_pack_is_planned_before_any_move(self):
         d = MemoryDrive()
         items = [{"fid": "1", "n": "S02E01.mkv"}, {"fid": "2", "n": "unknown.mkv"}]
