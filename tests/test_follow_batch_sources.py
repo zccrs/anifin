@@ -3,6 +3,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -223,6 +224,16 @@ class FrontendAndApiSourcesTests(unittest.TestCase):
                             f"http://127.0.0.1:{server.server_port}/api/work?id=w1",
                             timeout=5) as resp:
                         payload = json.load(resp)
+                    deadline = time.time() + 3
+                    while time.time() < deadline:
+                        eps0 = payload["work"]["seasons"][0]["episodes"]
+                        if len(eps0[0].get("sources", [])) >= 2:
+                            break
+                        with urllib.request.urlopen(
+                                f"http://127.0.0.1:{server.server_port}/api/work?id=w1",
+                                timeout=5) as resp:
+                            payload = json.load(resp)
+                        time.sleep(0.02)
             finally:
                 server.shutdown()
                 server.server_close()

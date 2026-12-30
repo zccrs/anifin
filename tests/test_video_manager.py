@@ -143,8 +143,8 @@ class VideoManagerTest(unittest.TestCase):
             self.assertIsNotNone(linked)
             self.assertIn(linked["fid"], ("f0", "f1", "f2"))
             exists, linked2 = DM.check_existing_video(cfg, WORK, 1, 1)
-            self.assertTrue(exists)
-            self.assertIsNotNone(linked2)
+            self.assertFalse(exists)  # 无来源 size 时不按同季同集误跳过
+            self.assertIsNone(linked2)
 
     def test_precheck_matches_group_resolution_bitdepth_and_hdr(self):
         tree = make_tree([
@@ -167,6 +167,29 @@ class VideoManagerTest(unittest.TestCase):
                                                     "[GroupA] Test 01 [1080p] [10bit] HDR")[0])
             self.assertFalse(vm.check_existing_video(WORK, 1, 1,
                                                      "[GroupA] Test 01 [1080p] [DV]")[0])
+
+    def test_unversioned_precheck_requires_known_equal_size(self):
+        tree = make_tree([
+            {"n": "Test - S01E01.mkv", "fid": "same", "fc": 1, "s": 100},
+            {"n": "Test - S01E01 - 1080p.mkv", "fid": "other", "fc": 1, "s": 200},
+        ])
+        cfg = self._cfg()
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+            vm = video_manager.VideoManager(cfg)
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 100)[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1, "", 101)[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1, "", 0)[0])
+
+    def test_bilibili_descriptor_version_uses_up_bvid_and_quality(self):
+        descriptor = {"title": "Test S01E01", "size": 0, "direct": True,
+                      "quality": {"resolution": "2160p", "up": "Creator"},
+                      "bili_ep": {"bvid": "BV1Abcdefghi", "author": "Creator"}}
+        version = video_manager.VideoManager(self._cfg()).version_from_title(descriptor)
+        self.assertIn("UP Creator", version)
+        self.assertIn("BV1Abcdefghi", version)
+        self.assertIn("2160p", version)
 
     def test_movie_existence_ignores_episode_version(self):
         movie = {"title": "Film", "library": "电影", "year": "2024"}
@@ -245,7 +268,8 @@ class VideoManagerTest(unittest.TestCase):
                                   return_value=Fake115Client(tree)):
                     vm = video_manager.VideoManager(cfg)
                     detail = vm.existing_video_map(WORK)
-                    exists, _linked = DM.check_existing_video(cfg, WORK, 1, 1)
+                    exists, _linked = DM.check_existing_video(
+                        cfg, WORK, 1, 1, source_size=(100 if expected else 0))
                     self.assertEqual(bool(detail.get((1, 1))), expected, label)
                     self.assertEqual(exists, expected, label)
                     self.assertEqual(vm.has_video(WORK, 1, 1), expected, label)

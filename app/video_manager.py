@@ -621,28 +621,35 @@ class VideoManager:
     def episode_videos(self, work, season=None, episode=None, target=None, cleanup=False):
         return self.list_videos(work, season, episode, target=target, cleanup=cleanup)
 
-    def _record_matches_version(self, rec, work, version=None):
+    def _record_matches_version(self, rec, work, version=None, source_size=None):
         if layout._category(work) == "电影":
             return True
         if version is None:
             return True
-        wanted = _norm_variant_tag(version)
+        wanted = _norm_variant_tag(self.version_from_title(version)) if version is not None else ""
         got = _norm_variant_tag(self.variant_from_fname(rec.get("name"), movie=False))
+        if not wanted:
+            try:
+                source_size = int(source_size or 0)
+                target_size = int(rec.get("size") or 0)
+            except (TypeError, ValueError, OverflowError):
+                return False
+            return source_size > 0 and target_size > 0 and source_size == target_size
         return got == wanted
 
-    def _target_has_video(self, target, work, season=None, episode=None, source_title=None):
+    def _target_has_video(self, target, work, season=None, episode=None, source_title=None, source_size=None):
         sn, ep = int(season or 1), int(episode or 1)
         movie = layout._category(work) == "电影"
-        version = self.version_from_title(source_title) if source_title is not None else None
+        version = source_title if source_title is not None else None
         for rec in self._iter_target_records(target, work):
             if movie:
                 return True
             if (int(rec["season"]) == sn and int(rec["episode"]) == ep
-                    and self._record_matches_version(rec, work, version)):
+                    and self._record_matches_version(rec, work, version, source_size)):
                 return True
         return False
 
-    def has_video(self, work, season=None, episode=None, target=None, source_title=None):
+    def has_video(self, work, season=None, episode=None, target=None, source_title=None, source_size=None):
         """目标存储是否已存在有效视频（空目录/0 字节/占位 strm 不算）。"""
         targets = [target] if target is not None else [
             self.cfg.get("video_target"), self.cfg.get("video_fallback_target")]
@@ -651,7 +658,7 @@ class VideoManager:
             if not isinstance(item, dict) or not item:
                 continue
             try:
-                if self._target_has_video(item, work, season, episode, source_title):
+                if self._target_has_video(item, work, season, episode, source_title, source_size):
                     return True
             except (ValueError, OSError, RuntimeError) as exc:
                 last_error = exc
@@ -662,10 +669,10 @@ class VideoManager:
             raise last_error
         return False
 
-    def _has_video_one(self, target, work, season=None, episode=None, source_title=None):
-        return self._target_has_video(target, work, season, episode, source_title)
+    def _has_video_one(self, target, work, season=None, episode=None, source_title=None, source_size=None):
+        return self._target_has_video(target, work, season, episode, source_title, source_size)
 
-    def find_existing_video(self, target, work, season=None, episode=None, source_title=None):
+    def find_existing_video(self, target, work, season=None, episode=None, source_title=None, source_size=None):
         """已存在目标目录的视频时返回文件信息以便补写真实 .strm。"""
         target = self.resolve_target(target)
         if not isinstance(target, dict) or not target.get("mount_id"):
@@ -675,12 +682,12 @@ class VideoManager:
             return None
         sn, ep = int(season or 1), int(episode or 1)
         movie = layout._category(work) == "电影"
-        version = self.version_from_title(source_title) if source_title is not None else None
+        version = source_title if source_title is not None else None
         records = (self._iter_115_records(target, work) if typ == "115"
                    else self._iter_quark_records(target, work))
         for rec in records:
             if movie or (int(rec["season"]) == sn and int(rec["episode"]) == ep
-                         and self._record_matches_version(rec, work, version)):
+                         and self._record_matches_version(rec, work, version, source_size)):
                 return {"name": rec["name"], "fid": rec["fid"], "pc": rec["pc"],
                         "size": rec["size"],
                         "mount_id": str(target.get("mount_id") or ""),
@@ -690,7 +697,7 @@ class VideoManager:
     def real_video_present(self, work, season=None, episode=None):
         return self.has_video(work, season, episode)
 
-    def check_existing_video(self, work, season, ep, source_title=None):
+    def check_existing_video(self, work, season, ep, source_title=None, source_size=None):
         """下载预检：先清理无副作用的假视频，再判断是否已有真实视频。"""
         try:
             self.cleanup_invalid_entries(work, season, ep)
@@ -699,12 +706,12 @@ class VideoManager:
         # A download precheck always compares one requested canonical variant;
         # an untagged source targets the untagged canonical filename.
         source_title = source_title or ""
-        if not self.has_video(work, season, ep, source_title=source_title):
+        if not self.has_video(work, season, ep, source_title=source_title, source_size=source_size):
             return False, None
         linked = None
         for tgt in self.targets():
             try:
-                hit = self.find_existing_video(tgt, work, season, ep, source_title)
+                hit = self.find_existing_video(tgt, work, season, ep, source_title, source_size)
             except Exception:
                 hit = None
             if hit:
@@ -1572,21 +1579,21 @@ def existing_video_map(cfg, work):
     return VideoManager(cfg).existing_video_map(work)
 
 
-def has_video(cfg, work, season=None, episode=None, target=None, source_title=None):
+def has_video(cfg, work, season=None, episode=None, target=None, source_title=None, source_size=None):
     return VideoManager(cfg).has_video(work, season, episode, target=target,
-                                       source_title=source_title)
+                                       source_title=source_title, source_size=source_size)
 
 
-def find_existing_video(cfg, target, work, season=None, episode=None, source_title=None):
-    return VideoManager(cfg).find_existing_video(target, work, season, episode, source_title)
+def find_existing_video(cfg, target, work, season=None, episode=None, source_title=None, source_size=None):
+    return VideoManager(cfg).find_existing_video(target, work, season, episode, source_title, source_size)
 
 
 def find_real_url(cfg, work, season=1, ep=1, movie=False):
     return VideoManager(cfg).find_real_url(work, season, ep, movie=movie)
 
 
-def check_existing_video(cfg, work, season, ep, source_title=None):
-    return VideoManager(cfg).check_existing_video(work, season, ep, source_title)
+def check_existing_video(cfg, work, season, ep, source_title=None, source_size=None):
+    return VideoManager(cfg).check_existing_video(work, season, ep, source_title, source_size)
 
 
 def cleanup_invalid_entries(cfg, work, season=None, episode=None):

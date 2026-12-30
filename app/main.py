@@ -22,6 +22,64 @@ import assistant as AST
 import source_sites
 import videolayout as VL
 
+_WORK_DETAIL_LOCK = threading.Lock()
+_WORK_DETAIL_CACHE = {}
+_WORK_DETAIL_PENDING = set()
+
+
+def _work_detail_cache_key(wid, cfg, work):
+    return "|".join((str(wid), os.path.abspath(str(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)),
+                     str((work or {}).get("path") or "")))
+
+
+def _refresh_work_detail_cache(wid, cfg, work, root, sources):
+    """Refresh slow remote/storage enrichment off the /api/work response path."""
+    try:
+        try:
+            bili_cfg = ((cfg.get("sources") or {}).get("bilibili") or {})
+            side = []
+            for (season, episode), entry in (sources or {}).items():
+                for src in (entry.get("sources") or []):
+                    if isinstance(src, dict):
+                        row = dict(src)
+                        row.setdefault("season", season)
+                        row.setdefault("episode", episode)
+                        side.append(row)
+            bili_ugc_sources.expand_and_persist(
+                work, bili_cfg.get("cookies") or "", side,
+                cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, work.get("path") or "")
+            import download_sources as _DS
+            fresh = _DS.episode_sources(root)
+            upper = os.path.join(
+                ML.writable_meta_root(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
+                str(work.get("path") or ""))
+            fresh.update(_DS.episode_sources(upper))
+            if fresh:
+                sources = fresh
+        except Exception as exc:
+            log("B站分P来源后台补齐失败：" + str(exc)[:100])
+        try:
+            video_map = video_manager.VideoManager(cfg).existing_video_map(work)
+        except Exception:
+            video_map = {}
+        with _WORK_DETAIL_LOCK:
+            _WORK_DETAIL_CACHE[str(wid)] = {"sources": sources or {}, "videos": video_map or {},
+                                            "at": time.monotonic()}
+    finally:
+        with _WORK_DETAIL_LOCK:
+            _WORK_DETAIL_PENDING.discard(str(wid))
+
+
+def _queue_work_detail_refresh(wid, cfg, work, root, sources):
+    key = _work_detail_cache_key(wid, cfg, work)
+    with _WORK_DETAIL_LOCK:
+        cached = _WORK_DETAIL_CACHE.get(key) or {}
+        if key in _WORK_DETAIL_PENDING or time.monotonic() - cached.get("at", 0) < 600:
+            return
+        _WORK_DETAIL_PENDING.add(key)
+    threading.Thread(target=_refresh_work_detail_cache,
+                     args=(key, cfg, work, root, sources), daemon=True).start()
+
 def _source_page_url(site, title):
     q = urllib.parse.quote(str(title or "").strip())
     site = str(site or "").strip().lower()
@@ -1549,36 +1607,15 @@ class H(BaseHTTPRequestHandler):
                     import download_sources as _DS
                     root = _work_metadata_root(cfg, w)
                     sources = _DS.episode_sources(root)
-                    try:
-                        _bili_side = []
-                        for (_ssn, _sep), _entry in (sources or {}).items():
-                            for _src in (_entry.get("sources") or []):
-                                if isinstance(_src, dict):
-                                    _row = dict(_src)
-                                    _row.setdefault("season", _ssn)
-                                    _row.setdefault("episode", _sep)
-                                    _bili_side.append(_row)
-                        _bili_cfg = ((cfg.get("sources") or {}).get("bilibili") or {})
-                        _persisted = bili_ugc_sources.expand_and_persist(
-                            w, _bili_cfg.get("cookies") or "", _bili_side,
-                            cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, w.get("path") or "")
-                        if _persisted:
-                            # Read the physical writable layer directly: FUSE may
-                            # not expose newly written upper files immediately.
-                            _upper_work = os.path.join(
-                                ML.writable_meta_root(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
-                                str(w.get("path") or ""))
-                            for _key, _value in _DS.episode_sources(_upper_work).items():
-                                sources[_key] = _value
-                    except Exception as _exc:            # noqa: BLE001
-                        log(f"B站分P来源补齐失败：{str(_exc)[:100]}")
+                    with _WORK_DETAIL_LOCK:
+                        _detail_key = _work_detail_cache_key(wid, cfg, w)
+                        _cached_detail = _WORK_DETAIL_CACHE.get(_detail_key) or {}
+                    if _cached_detail.get("sources"):
+                        sources.update(_cached_detail["sources"])
                     import danmaku
                     danmaku_files = danmaku.files(root)
-                    try:
-                        import video_manager
-                        video_map = video_manager.VideoManager(cfg).existing_video_map(w)
-                    except Exception:
-                        video_map = {}
+                    video_map = _cached_detail.get("videos") or {}
+                    _queue_work_detail_refresh(wid, cfg, w, root, sources)
                     _dl_src_map = {}
                     try:
                         for _h in reversed(cfg.get("history") or []):

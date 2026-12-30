@@ -340,8 +340,8 @@ class ImageCacheListTest(unittest.TestCase):
         })
         self.assertNotIn("动漫/poster.webp.tmp-1", by_path)
         self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["size"], 3)
-        self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["mtime"], 1700000100)
-        self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["atime"], 1700000200)
+        self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["downloaded_at"], 1700000100)
+        self.assertNotIn("atime", by_path["动漫/2026年-秋季番/作品/poster.webp"])
         self.assertEqual(out["items"][0]["path"], "动漫/2026年-秋季番/作品/fanart.jpg")
 
     def test_revision_change_invalidates_cached_list(self):

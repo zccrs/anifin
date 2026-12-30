@@ -166,12 +166,14 @@ def cleanup_invalid_video_entries(cfg, work, season=None, episode=None):
     return video_manager.VideoManager(cfg).cleanup_invalid_entries(work, season, episode)
 
 
-def check_existing_video(cfg, work, season, ep, source_title=None):
+def check_existing_video(cfg, work, season, ep, source_title=None, source_size=None):
     """兼容 wrapper：单集存在性与可补写 .strm 的视频信息统一委托 VideoManager。"""
     vm = video_manager.VideoManager(cfg)
-    if source_title is None:
+    if source_title is None and source_size is None:
         return vm.check_existing_video(work, season, ep)
-    return vm.check_existing_video(work, season, ep, source_title)
+    if source_size is None:
+        return vm.check_existing_video(work, season, ep, source_title)
+    return vm.check_existing_video(work, season, ep, source_title, source_size)
 
 
 # ---------------- 写 .strm / 完成收尾原语 ----------------
@@ -264,7 +266,7 @@ def add_video_download(cfg, args, log=None):
             exists, linked = video_manager.VideoManager(cfg, log=log).check_existing_video(
                 layout_work, season, episode,
                 (args or {}).get("source_title") or (args or {}).get("name")
-                or (args or {}).get("title"))
+                or (args or {}).get("title"), source_size=(args or {}).get("size"))
             if exists:
                 repaired = ""
                 provider = "115"
@@ -729,16 +731,17 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         selected_source_title = str(
             batch_item.get("release_title") or batch_item.get("title") or title)
     elif direct_item:
-        selected_source_title = str(
-            direct_item.get("release_title") or direct_item.get("title") or title)
+        selected_source_title = direct_item
     else:
         selected_source_title = ""
     if selected_source_title:
         try:
             if vm.find_real_url(work, season, episode,
                                 movie=(work.get("library") == "电影")):
-                if vm.has_video(work, season, episode,
-                                source_title=selected_source_title):
+                _source_size = (selected_source_title.get("size")
+                                if isinstance(selected_source_title, dict) else None)
+                if vm.has_video(work, season, episode, source_title=selected_source_title,
+                                **({"source_size": _source_size} if _source_size is not None else {})):
                     return {"ok": True, "already": True}
                 # A different valid variant is not a match and must be kept. Only
                 # repair the real .strm when the target contains no valid video.

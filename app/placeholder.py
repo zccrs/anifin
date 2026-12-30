@@ -186,6 +186,7 @@ def status_for(cfg, wid, season=1, ep=1, movie=False):
             state += "（" + str(task.get("error"))[:60] + "）"
         lines = ["《%s》%s" % (title, ep_label), state,
                  "播放历史季度将下载第 %d 季整季" % int(season or 1) if followed else "正在为你试看下载这一集",
+                 "当前是动态生成的视频流提示；下载完成后重新点击播放即可播放正片",
                  "本画面是下载前提示，并非正片；下载完成后请退出并重新点击本集播放（重新进入会直接播放已下载正片）",
                  "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"]
         if followed:
@@ -215,7 +216,8 @@ def status_for(cfg, wid, season=1, ep=1, movie=False):
     if perr.get("error"):
         lines = ["《%s》%s" % (title, ep_label),
                  "试看下载未能开始：" + str(perr.get("error"))[:80],
-                 "请稍后重新点击播放，也可把视频标记为喜爱（或在 Anifin 加入追番）"]
+                 "当前播放的是动态生成的视频流提示，不是正片；请稍后重新点击播放",
+                 "也可把视频标记为喜爱，或在 Anifin 加入追番"]
         return {"ok": True, "text": "\n".join(lines), "followed": False, "error": str(perr.get("error"))[:120]}
     elif started:
         lines = ["《%s》%s" % (title, ep_label),
@@ -802,6 +804,7 @@ def serve(handler, path, query=None, redirect_url=None):
                             "《%s》%s" % (title, ep_label),
                             "已提交单集试看下载任务，等待开始下载（0%%）",
                             "本次只会下载当前这一集用于试看",
+                            "等待超时后会显示动态生成的视频流提示",
                             "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"])
         except Exception as exc:                    # noqa: BLE001
             print("[placeholder] 播放触发下载失败: %s" % str(exc)[:120], flush=True)

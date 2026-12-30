@@ -2111,7 +2111,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         try:
                             _exists, linked = vm.check_existing_video(
                                 work, season, ep,
-                                str(it.get("release_title") or it.get("title") or ""))
+                                it, source_size=it.get("size"))
                             if _exists:
                                 log(f"追番 {name} S{season}E{ep}：目标目录已有视频，跳过下载")
                                 if linked:
@@ -2144,18 +2144,28 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         extra = {"bili_kind": bkind}
                         if bkind == "local":
                             try:
-                                bdest, brel = _bili_dest_path(btarget, work, season, ep, it.get("title") or "")
+                                bdest, brel = _bili_dest_path(btarget, work, season, ep, it)
                             except Exception as exc:
                                 log(f"追番 {name}: B站直下目标路径无效：{str(exc)[:120]}")
                                 result["failed"] += 1
                                 continue
                             if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
-                                log(f"追番 {name} S{season}E{ep}：本地目标已有视频，跳过")
-                                continue
+                                import videolayout as _VL
+                                _base_variant = _VL.version_from_title(it) or "B站"
+                                _layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+                                _suffix = 2
+                                while os.path.isfile(bdest):
+                                    _variant = f"{_base_variant} v{_suffix}"
+                                    bdest = _VL.target_path(
+                                        {"video_dir": str(btarget.get("path") or "")}, _layout,
+                                        season, ep, ".mp4", variant=_variant)
+                                    _suffix += 1
+                                brel = os.path.relpath(bdest, str(btarget.get("path") or ""))
+                                log(f"追番 {name} S{season}E{ep}：来源大小不匹配，保留已有文件并下载到新版本名")
                             extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
                                           "bili_filename": os.path.basename(brel)})
                         else:
-                            parts, fname = _bili_115_plan(work, season, ep, it.get("title") or "")
+                            parts, fname = _bili_115_plan(work, season, ep, it)
                             bdest = _bili_temp_path(job_id)
                             extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
                                           "bili_mount_id": btarget.get("mount_id") or "",

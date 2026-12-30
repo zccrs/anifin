@@ -2284,7 +2284,7 @@ export default function App() {
                 const flSource = (fl ? String((fl.source_platforms && fl.source_platforms[String(dsn0)]) || '') : '') || (_pref && _pref.source ? String(_pref.source) : '')
                 const currentRow = currentGroup
                   ? ((flSource && rows.find((r: any) => r.group === currentGroup && r.source === flSource)) || rows.find((r: any) => r.group === currentGroup))
-                  : null
+                  : (flSource ? rows.find((r: any) => r.source === flSource) : null)
                 const currentLabel = currentRow
                   ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : '') + (currentRow.up ? ' · UP主：' + currentRow.up : '') + (currentRow.batch ? ' · ' + (currentRow.batchLabel || '整季合集') : ''))
                   : (currentGroup ? ((usingDefault ? '默认来源：' : '当前来源：') + currentGroup)

@@ -94,19 +94,38 @@ def work_dir(cfg, work):
 
 def version_from_title(title):
     """从发布名提取多版本标签：字幕组 + 分辨率(+位深)，避免同分辨率不同字幕组撞名。"""
+    if isinstance(title, dict):
+        item = title
+        be = item.get("bili_ep") if isinstance(item.get("bili_ep"), dict) else {}
+        quality = item.get("quality") if isinstance(item.get("quality"), dict) else {}
+        pieces = [item.get("release_title"), item.get("title"), be.get("title"),
+                  be.get("long_title"),
+                  ("UP主：" + str(be.get("author") or quality.get("up") or "")),
+                  be.get("bvid"), quality.get("resolution"), quality.get("quality"),
+                  quality.get("bit")]
+        title = " ".join(str(x) for x in pieces if x)
     s = str(title or "")
     low = s.lower()
     res = ""
-    for tag, words in (("2160p", ("2160p", "4k")), ("1080p", ("1080p",)),
+    for tag, words in (("4320p", ("4320p", "8k")), ("2160p", ("2160p", "4k")),
+                       ("1440p", ("1440p",)), ("1080p", ("1080p",)),
                        ("720p", ("720p",)), ("480p", ("480p",))):
         if any(w in low for w in words):
             res = tag
             break
     group = ""
+    up = re.search(r"(?i)(?:UP主|UP|作者)\s*[:：]\s*([^\s\]】]+)", s)
+    if up:
+        group = "UP " + _sanitize(up.group(1))[:24]
+    bvid = re.search(r"(?i)\bBV[0-9A-Za-z]{4,20}\b", s)
+    if bvid:
+        group = (group + " " if group else "") + bvid.group(0)
     for m in re.finditer(r"[\[【]([^\]】]{1,24})[\]】]", s):
+        if group:
+            break
         g = _sanitize(m.group(1)).strip()
         gl = g.lower()
-        if not g or any(k in gl for k in ("1080p", "2160p", "720p", "480p", "4k", "hevc",
+        if not g or any(k in gl for k in ("4320p", "2160p", "1440p", "1080p", "720p", "480p", "8k", "4k", "hevc",
                                          "avc", "10bit", "8bit", "web", "bd", "简", "繁", "内封", "字幕",
                                          "hdr", "dolby", "vision")) or re.fullmatch(r"dv", gl):
             continue

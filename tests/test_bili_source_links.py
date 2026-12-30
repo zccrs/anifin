@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -125,6 +126,15 @@ class BiliSourceLinkTests(unittest.TestCase):
                             f"http://127.0.0.1:{server.server_port}/api/work?id=w1",
                             timeout=5) as resp:
                         payload = json.load(resp)
+                    deadline = time.time() + 3
+                    while time.time() < deadline:
+                        with urllib.request.urlopen(
+                                f"http://127.0.0.1:{server.server_port}/api/work?id=w1",
+                                timeout=5) as resp:
+                            payload = json.load(resp)
+                        if payload["work"]["seasons"][0]["episodes"][0].get("videos"):
+                            break
+                        time.sleep(0.02)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -191,14 +201,23 @@ class BiliSourceLinkTests(unittest.TestCase):
                     url = f"http://127.0.0.1:{server.server_port}/api/work?id=multipart-work"
                     with urllib.request.urlopen(url, timeout=5) as resp:
                         payload = json.load(resp)
-                    with urllib.request.urlopen(url, timeout=5) as resp:
-                        payload2 = json.load(resp)
+                    payload2 = payload
+                    deadline = time.time() + 3
+                    while time.time() < deadline:
+                        with urllib.request.urlopen(url, timeout=5) as resp:
+                            payload2 = json.load(resp)
+                        eps0 = payload2["work"]["seasons"][0]["episodes"]
+                        _bili_count = sum(1 for e in eps0 for s in e.get("sources", [])
+                                          if s.get("source") == "bilibili")
+                        if _bili_count == 10:
+                            break
+                        time.sleep(0.02)
             finally:
                 server.shutdown()
                 server.server_close()
                 thread.join()
                 A.bili_ugc_sources.clear_cache()
-            eps = payload["work"]["seasons"][0]["episodes"]
+            eps = payload2["work"]["seasons"][0]["episodes"]
             self.assertEqual(len(eps), 10)
             bili_rows = [(e["ep"], s) for e in eps for s in e.get("sources", [])
                          if s.get("source") == "bilibili"]
