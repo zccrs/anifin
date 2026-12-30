@@ -391,7 +391,7 @@ test('settings explain timers and send assistant test', async ({ page }) => {
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', { name: '设置', exact: true }).click()
   await page.getByRole('checkbox', {name:'高级选项'}).check()
-  await expect(page.getByText('后台多久检查一次是否有到期的追番或下载任务。')).toBeVisible()
+  await expect(page.getByText('每日模式按所选时区执行，停机错过后会在当天恢复时补查。下载进度由事件与必要兜底任务触发检查。')).toBeVisible()
   await page.getByRole('button', { name: '测试小龙猫联动' }).click()
   await expect.poll(() => sent).toBe(true)
   await expect(page.getByText(/消息已加入 MCP 待办/)).toBeVisible()
@@ -580,7 +580,7 @@ test('follow dialog defaults to best complete group and follows channel changes'
   expect(sent?.group).toBe('完整低分组')
 })
 
-test('follow source preference uses the work actual season', async ({ page }) => {
+test('follow source preference uses the selected detail season', async ({ page }) => {
   await mockApi(page)
   let pref: any
   await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
@@ -594,6 +594,7 @@ test('follow source preference uses the work actual season', async ({ page }) =>
   const skip = page.getByRole('button', { name: '跳过指南' })
   if (await skip.isVisible()) await skip.click()
   await page.getByText('测试作品', { exact: true }).first().click()
+  await page.getByLabel('季度切换').selectOption('c:demo1:2')
   await page.getByRole('button', { name: '开始追番', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: /开始追番/ }).click()
