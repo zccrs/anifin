@@ -534,18 +534,30 @@ def _build_quarter_series_map(meta_dir=None, allowed=None):
                         break
                 if not anchor_rel:
                     anchor_rel = sorted(q_members)[0]
+            # Each quarter is a separate Jellyfin library entry. Keep only the
+            # seasons physically present in that quarter so Jellyfin cannot
+            # choose an earlier season as the default when opening a later one.
+            q_seasons = {
+                f"Season {sn:02d}": target
+                for sn, target in sorted(core["season_map"].items())
+                if any(target == rel or target.startswith(rel + "/")
+                       for rel in q_members)
+            }
+            q_work = works.get(anchor_rel) or {}
+            q_title = str(q_work.get("title") or core["series_title"])
+            q_nfo = _series_nfo_text(
+                meta, anchor_rel, q_title, core["year"], core["tmdb"], core["sid"])
             rows.append({
                 "dir": desired,
                 "category": cat,
                 "series_id": core["sid"],
                 "tmdb": core["tmdb"],
-                "title": core["series_title"],
+                "title": q_title,
                 "year": core["year"],
                 "root_path": anchor_rel,
-                "seasons": {f"Season {sn:02d}": core["season_map"][sn]
-                            for sn in sorted(core["season_map"])},
+                "seasons": q_seasons,
                 "hide_paths": sorted(group_hidden),
-                "nfo": core["nfo"],
+                "nfo": q_nfo,
             })
     return {"version": 1, "view": "quarter", "series": rows, "hide": sorted(hidden)}
 
