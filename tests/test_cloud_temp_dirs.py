@@ -233,7 +233,34 @@ class CloudTempDirTests(unittest.TestCase):
                           return_value=[{"wp_path_id": "1004", "status": "1"}]):
             stats = video_store.sweep_cloud_temp(cfg)
         self.assertEqual(stats["115"], 3)
-        self.assertEqual(deleted, ["1002,1003,1006"])
+        self.assertEqual(deleted, ["1002", "1003", "1006"])
+
+    def test_sweep_cloud_temp_115_deletes_one_by_one_and_tolerates_already_deleted(self):
+        cfg = {"video_target": {"mount_id": "m", "type": "115", "cid": "root"}}
+        entries = [
+            {"cid": "1001", "n": "Anifin-a"},
+            {"cid": "1002", "n": "Anifin-b"},
+            {"cid": "1003", "n": "Anifin-c"},
+        ]
+        calls = []
+        def fake_call(cookie, client, method, *args, **kwargs):
+            if method == "fs_delete":
+                self.assertEqual(len(args), 1)
+                self.assertNotIn(",", args[0])
+                calls.append(args[0])
+                if args[0] == "1002":
+                    return {"state": False, "errno": 231011,
+                            "error": "文件已删除，请勿重复操作"}
+                return {"state": True}
+            return {}
+        with patch.object(video_store, "cookies", return_value="cookie"), \
+             patch.object(video_store.v115, "client", return_value=Mock()), \
+             patch.object(video_store.v115, "list_dir", return_value=entries), \
+             patch.object(video_store.v115, "call", side_effect=fake_call), \
+             patch.object(video_store, "offline_rows", return_value=[]):
+            stats = video_store.sweep_cloud_temp(cfg)
+        self.assertEqual(calls, ["1001", "1002", "1003"])
+        self.assertEqual(stats["115"], 3)
 
     def test_sweep_cloud_temp_quark_deletes_all_unreferenced_anifin_dirs(self):
         cfg = {
@@ -296,7 +323,7 @@ class CloudTempDirTests(unittest.TestCase):
              patch.object(video_store, "offline_rows", return_value=[]):
             stats = video_store.sweep_cloud_temp(cfg)
         self.assertEqual(stats["115"], 2)
-        self.assertEqual(deleted, ["1001,1002"])
+        self.assertEqual(deleted, ["1001", "1002"])
 
     def test_failure_scenario_failed_task_residue_removed(self):
         cfg = {
@@ -325,7 +352,7 @@ class CloudTempDirTests(unittest.TestCase):
              patch.object(video_store, "offline_rows", return_value=[]):
             stats = video_store.sweep_cloud_temp(cfg)
         self.assertEqual(stats["115"], 2)
-        self.assertEqual(deleted, ["1001,1002"])
+        self.assertEqual(deleted, ["1001", "1002"])
 
     def test_cancel_scenario_cancelled_quark_task_cleaned(self):
         cfg = {"storage": {"quark": {"cookies": "cookie"}}}
@@ -429,7 +456,7 @@ class CloudTempDirTests(unittest.TestCase):
              patch.object(video_store, "offline_rows", return_value=[]):
             stats = video_store.sweep_cloud_temp(cfg)
         self.assertEqual(stats["115"], 4)
-        self.assertEqual(deleted, ["1003,1004,1005,1006"])
+        self.assertEqual(deleted, ["1003", "1004", "1005", "1006"])
 
     def test_pending_temp_ref_protects_new_dir_until_forgotten(self):
         cfg = {"video_target": {"mount_id": "m", "type": "115", "cid": "root"}}

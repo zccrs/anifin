@@ -824,26 +824,50 @@ def recover_115_directory(cfg, mount_id, identifier):
     return ""
 
 
+def _115_delete_ok(r):
+    """Treat state=True or 115's 'already deleted' as success."""
+    if not isinstance(r, dict):
+        return True
+    if r.get("state") is not False:
+        return True
+    try:
+        errno = int(r.get("errno") or r.get("errcode") or 0)
+    except (TypeError, ValueError):
+        errno = 0
+    if errno == _115_ALREADY_DELETED_ERRNO:
+        return True
+    return "已删除" in str(r.get("error") or r.get("error_msg") or "")
+
+
 def _safe_delete_115(cookie, client, cid):
     cid = str(cid or "")
     if not cid.isdigit() or cid == "0":
         return False
     try:
         r = v115.call(cookie, client, "fs_delete", cid)
-        return not (isinstance(r, dict) and r.get("state") is False)
+        return _115_delete_ok(r)
     except Exception:
         return False
 
 
+_115_ALREADY_DELETED_ERRNO = 231011
+
+
 def _safe_delete_115_many(cookie, client, cids):
+    """Delete 115 dirs one by one.
+
+    Comma-joined ``fs_delete`` calls are unreliable for temp dirs (115 returns
+    ``state: False`` / errno 231011 "文件已删除，请勿重复操作" while leaving
+    siblings behind), so each id is deleted individually and a failed batch is
+    never counted as removed.
+    """
     ids = [str(x) for x in (cids or []) if str(x or "").isdigit() and str(x) != "0"]
     removed = 0
-    for i in range(0, len(ids), 100):
-        chunk = ids[i:i + 100]
+    for cid in ids:
         try:
-            r = v115.call(cookie, client, "fs_delete", ",".join(chunk))
-            if not (isinstance(r, dict) and r.get("state") is False):
-                removed += len(chunk)
+            r = v115.call(cookie, client, "fs_delete", cid)
+            if _115_delete_ok(r):
+                removed += 1
         except Exception:
             continue
     return removed
