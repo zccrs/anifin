@@ -197,6 +197,45 @@ class RequestedChanges(unittest.TestCase):
         self.assertEqual(u2["OrderedViews"],
                          ["id-anime", "id-tv", "id-movie", "id-q4", "id-q3"])
 
+    def test_order_views_sorts_all_existing_quarters_newest_first_after_categories(self):
+        """Regression for ee905fa: order_views canonically sorts categories, all existing quarters newest-first, then others."""
+        calls = []
+
+        def fake_req(url, key, method="GET", body=None, timeout=None):
+            calls.append((method, url, body))
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, [
+                    {"Name": "自定义库", "ItemId": "id-custom"},
+                    {"Name": "2025年-秋季番", "ItemId": "id-2025-q4"},
+                    {"Name": "2026年-一月", "ItemId": "id-2026-q1"},
+                    {"Name": "电影", "ItemId": "id-movie"},
+                    {"Name": "2026年-十月", "ItemId": "id-2026-q4"},
+                    {"Name": "动漫", "ItemId": "id-anime"},
+                    {"Name": "2026年-七月", "ItemId": "id-2026-q3"},
+                    {"Name": "电视剧", "ItemId": "id-tv"},
+                ]
+            if url.endswith("/Users"):
+                return 200, [{"Name": "admin", "Id": "u1"}]
+            if url.endswith("/Users/u1/Views"):
+                return 200, {"Items": [{"Name": "自定义库", "Id": "id-custom"}]}
+            if url.endswith("/Users/u1"):
+                return 200, {"Configuration": {"OrderedViews": []}}
+            if method == "POST" and url.endswith("/Users/u1/Configuration"):
+                return 200, {}
+            raise AssertionError((method, url))
+
+        # Only a partial/scrambled subset is passed in names; existing quarters must still be ordered newest-first.
+        with patch.object(jelly, "_req", side_effect=fake_req):
+            result = jf_libraries.order_views("http://jf", "key", ["2025年-秋季番", "自定义库"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["updated"], 1)
+        posted = next(c[2] for c in calls if c[0] == "POST")
+        self.assertEqual(
+            posted["OrderedViews"],
+            ["id-anime", "id-tv", "id-movie",
+             "id-2026-q4", "id-2026-q3", "id-2026-q1", "id-2025-q4", "id-custom"],
+        )
+
     def test_jellyfin_plan_uses_exact_quarter_names_and_order(self):
         for cat in jf_libraries.USER_CATEGORIES:
             (self.root / "user" / cat).mkdir(parents=True)

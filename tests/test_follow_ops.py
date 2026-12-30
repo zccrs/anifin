@@ -186,5 +186,29 @@ class JellyfinFollowEventTests(unittest.TestCase):
         save.assert_not_called()
 
 
+class FollowLocalRefreshRegressionTests(unittest.TestCase):
+    def test_notify_follow_local_refresh_uses_catalog_without_library_get(self):
+        """Regression for 9f43695 (v2.1.31): follow local refresh must use catalog/rel hint, not library.get."""
+        import jf_libraries
+        import jf_refresh
+
+        catalog_work = {"id": "w2", "path": "动漫/2026年-春季番/作品 (2026)"}
+        with patch.object(library, "get", side_effect=AssertionError("must not call library.get")), \
+             patch.object(library, "catalog_entry", return_value=catalog_work), \
+             patch.object(jf_libraries, "projected_user_rel", side_effect=lambda rel: rel), \
+             patch.object(jf_refresh, "notify_path", return_value=True) as notify_path, \
+             patch.object(jf_refresh, "flush_now") as flush_now:
+            ok_removed = F.notify_follow_removed("w2", rel="动漫/2026年-春季番/已移除 (2026)")
+            ok_follow = F._notify_follow_work("w2")
+        self.assertTrue(ok_removed)
+        self.assertTrue(ok_follow)
+        self.assertEqual(notify_path.call_count, 2)
+        self.assertTrue(notify_path.call_args_list[0].args[0].endswith("动漫/2026年-春季番/已移除 (2026)"))
+        self.assertEqual(notify_path.call_args_list[0].kwargs["reason"], "follow_remove")
+        self.assertTrue(notify_path.call_args_list[1].args[0].endswith("动漫/2026年-春季番/作品 (2026)"))
+        self.assertEqual(notify_path.call_args_list[1].kwargs["reason"], "follow")
+        self.assertEqual(flush_now.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

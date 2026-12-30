@@ -167,6 +167,30 @@ class CollectDownloadSourcesTest(unittest.TestCase):
         self.assertTrue(any(s.get("remaster") for s in ep2))
         self.assertTrue(all(s["source"] == "bilibili" for s in ep2))
 
+    def test_collect_work_dedupe_keeps_distinct_page_url_candidates(self):
+        """Regression for 6b3216e: candidates without magnet/infohash/torrent_url deduplicate by page_url."""
+        work = {"id": "w1", "title": "测试作品 第二季", "year": "2026", "path": "x",
+                "seasons": [{"season": 2, "episodes": [{"ep": 1}]}]}
+        found = {
+            (2, 1): [
+                {"source": "bilibili", "release_title": "测试作品 第二季 第1话",
+                 "page_url": "https://www.bilibili.com/video/BV1AAA?p=1", "score": 600},
+                {"source": "bilibili", "release_title": "测试作品 第二季 第1话",
+                 "page_url": "https://www.bilibili.com/video/BV1BBB?p=1", "score": 550},
+                {"source": "bilibili", "release_title": "测试作品 第二季 第1话",
+                 "page_url": "https://www.bilibili.com/video/BV1AAA?p=1", "score": 500},
+            ]
+        }
+        with patch.object(C, "SOURCES", [{"id": "bilibili"}]), \
+             patch.object(C.vbili, "collect_for_work", return_value=(found, [])):
+            _, rec = C.collect_work(work)
+        ep1 = rec["seasons"]["2"]["episodes"]["1"]["sources"]
+        self.assertEqual(
+            [c["page_url"] for c in ep1],
+            ["https://www.bilibili.com/video/BV1AAA?p=1",
+             "https://www.bilibili.com/video/BV1BBB?p=1"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

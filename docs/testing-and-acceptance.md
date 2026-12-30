@@ -107,7 +107,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 **硬规则：没有新增或更新的测试用例，卡片不得移 Review/Done；业务代码与对应测试必须在同一个提交里，CI 会直接拦截。**
 
 - **提交级强绑定**（`scripts/check_test_pairing.py`，`.github/workflows/quality-gate.yml` 的 `test-pairing` job）：任一提交改动 `app/`（除 `app/changelog.json`、`app/static_web/` 构建产物、`app/VERSION`）或 `web/src/`，同一提交必须包含 `tests/test_*.py` 或 `web/e2e/*.spec.ts`。无豁免、无 `continue-on-error`；合并提交与纯文档/测试/构建提交跳过。
-- **缺陷修复**：必须新增能复现原 bug 的回归用例（修复前失败、修复后通过；至少在提交说明/证据中写明用例名与断言点）。测试必须断言用户可见行为/边界结果，不能只断言“不抛异常”或重复实现细节；用例注释或 docstring 写明来源 bug/卡片/commit，并在 `docs/bug-regression-matrix.md` 登记 bug → 用例映射。
+- **缺陷修复**：必须新增能复现原 bug 的回归用例（修复前失败、修复后通过；至少在提交说明/证据中写明用例名与断言点）。测试必须断言用户可见行为/边界结果，不能只断言“不抛异常”或重复实现细节；用例注释或 docstring 写明来源 bug/卡片/commit，并在 [docs/bug-regression-matrix.md](bug-regression-matrix.md) 登记 bug → 用例映射。
 - **功能新增**：必须覆盖正常路径、至少一个边界/错误路径、以及与该功能交互的既有契约（例如追番改动要覆盖来源偏好/预置下载/用户库投影；下载改动要覆盖预检/去重/收尾/strm；选源改动要覆盖评分/默认源/字幕组/合集）。
 - **修改既有行为**：更新所有受影响的既有断言与调用方测试；不得为了过测试删除或放宽既有断言（除非需求明确改变契约，并在卡片写明）。
 - **测试位置**：优先放在对应模块既有 `tests/test_*.py`；跨模块完整流程放 `tests/test_acceptance_flows.py`；真实凭证放 `tests/test_real_credentials.py`（默认跳过）；前端交互放 `web/e2e/*.spec.ts`。新增测试文件不得与并发任务争用同一路径。
@@ -239,8 +239,8 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 - 一键入口：`scripts/test_all.sh`
 - 提交级测试绑定门禁：`scripts/check_test_pairing.py`
 - CI 质量门禁：`.github/workflows/quality-gate.yml`
-- 全功能覆盖矩阵：`docs/coverage-matrix.md`
-- 历史 bug 回归对照：`docs/bug-regression-matrix.md`
+- 全功能覆盖矩阵：[docs/bug-regression-matrix.md#1-全功能测试覆盖矩阵](bug-regression-matrix.md#1-全功能测试覆盖矩阵)
+- 历史 bug 回归对照：[docs/bug-regression-matrix.md](bug-regression-matrix.md)
 - 验收流程用例：`tests/test_acceptance_flows.py`
 - 真实凭证冒烟：`tests/test_real_credentials.py`
 

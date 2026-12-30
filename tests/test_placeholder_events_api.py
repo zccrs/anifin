@@ -399,6 +399,27 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(h3.responses, [302])
         self.assertEqual(h3.header("Location"), "signed:http://x/real")
 
+    def test_serve_ignores_non_string_range_header(self):
+        """Regression for ccaeae7 (v2.1.26): non-string/mocked Range header must not crash serve()."""
+        key = "abcdef123456:1:1"
+        cfg_state = {"playback_errors": {key: {"error": "stale", "at": 1}}}
+        handler = Mock(command="GET")
+        handler.headers = Mock()
+        handler.headers.get.return_value = Mock()  # non-str Range header
+
+        def apply_patch(values):
+            cfg_state.update(values)
+            return values
+
+        with patch.object(placeholder.C, "load", side_effect=lambda: dict(cfg_state)), \
+             patch.object(placeholder.C, "patch", side_effect=apply_patch), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "real_url": "http://x/real"}):
+            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
+        handler.send_response.assert_called_once_with(302)
+        handler.send_header.assert_any_call("Location", "http://x/real")
+        self.assertNotIn(key, cfg_state.get("playback_errors") or {})
+
     def test_serve_no_real_triggers_queue_and_serves_clip(self):
         clip = self.root / "clip.mp4"
         clip.write_bytes(b"x" * 100)

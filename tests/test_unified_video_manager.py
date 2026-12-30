@@ -128,6 +128,51 @@ class UnifiedVideoManagerEntryTest(unittest.TestCase):
         # 一次作品目录遍历即可服务本季所有集，而不是每集重复请求 115。
         self.assertLessEqual(len(calls), 4, calls)
 
+    def test_engine_run_clears_cloud_list_cache_before_follow_precheck(self):
+        """Regression for 3c3a900: engine.run drops cloud listing cache after task completion before follow prechecks."""
+        order = []
+        cfg = {
+            "meta_dir": str(self.root / "meta"),
+            "tasks": [],
+            "follow": [{"id": WORK["id"], "name": WORK["title"], "seasons": [1]}],
+            "video_target": self.target,
+        }
+
+        class SpyVM:
+            def __init__(self, _cfg, log=None):
+                pass
+
+            def process_cloud_tasks(self, *args, **kwargs):
+                order.append("process_cloud_tasks")
+                return [], []
+
+            def process_direct_tasks(self, *args, **kwargs):
+                return []
+
+            def process_local_tasks(self, *args, **kwargs):
+                return [], []
+
+            def process_legacy_tasks(self, *args, **kwargs):
+                return []
+
+            def clear_cloud_list_cache(self):
+                order.append("clear_cloud_list_cache")
+
+        def fake_have_by_season(_meta_dir, _wid):
+            order.append("follow_precheck")
+            return {}, None
+
+        with patch.object(engine.video_manager, "VideoManager", SpyVM), \
+             patch.object(engine.video_store, "target_error", return_value=""), \
+             patch.object(engine, "_have_by_season", side_effect=fake_have_by_season), \
+             patch.object(engine.C, "patch"):
+            engine.run(cfg, log=lambda *a, **k: None, force=True, follow_check=True)
+
+        self.assertIn("clear_cloud_list_cache", order)
+        self.assertIn("follow_precheck", order)
+        self.assertLess(order.index("process_cloud_tasks"), order.index("clear_cloud_list_cache"))
+        self.assertLess(order.index("clear_cloud_list_cache"), order.index("follow_precheck"))
+
     def test_unified_trial_entry_delegates_to_orchestration_layer(self):
         cfg = {"meta_dir": str(self.root / "meta"), "tasks": [], "follow": []}
         vm = video_manager.VideoManager(cfg)

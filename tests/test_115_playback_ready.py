@@ -67,6 +67,34 @@ class PlaybackReadyTest(unittest.TestCase):
             self.assertEqual(V._completed_115({}, task), [{"fid": "20"}])
         ls.assert_called_once_with(client, "10")
 
+    def test_completed_115_reused_existing_passes_requested_variant(self):
+        """Regression for 1ecc518 (v2.1.47): reused 115 lookup must pass requested variant."""
+        client = Mock()
+        client.clouddownload_task_list.return_value = {
+            "tasks": [{"wp_path_id": "10", "file_id": "", "status": 2}]}
+        task = {
+            "reused_existing": True,
+            "work": "w1",
+            "rel": "动漫/2026年-春季番/Test (2026)",
+            "library": "动漫",
+            "season": 1,
+            "ep": 2,
+            "source_title": "[GroupB] Test - 02 [1080p 10bit].mkv",
+            "cloud_destination": {"mount_id": "m", "task_cid": "10", "root_cid": "0"},
+        }
+        fake_hit = {"fid": "99", "pc": "pc99", "name": "Test - S01E02 - GroupB 1080p 10bit.mkv", "size": 1234}
+        with patch.object(V, "cookies", return_value="cookie"), \
+             patch.object(V.v115, "client", return_value=client), \
+             patch.object(V, "_list_115_files", return_value=[]), \
+             patch("video_manager.VideoManager.find_existing_video", return_value=fake_hit) as find_ex:
+            files = V._completed_115({}, task)
+        self.assertEqual(files, [{"fid": "99", "pc": "pc99", "n": fake_hit["name"], "s": 1234}])
+        find_ex.assert_called_once()
+        args = find_ex.call_args.args
+        self.assertEqual(args[2], 1)
+        self.assertEqual(args[3], 2)
+        self.assertEqual(args[4], "[GroupB] Test - 02 [1080p 10bit].mkv")
+
     def test_ready_requires_actual_bytes_and_retries(self):
         task = {}
         bad = Mock()
