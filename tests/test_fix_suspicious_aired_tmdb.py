@@ -109,7 +109,7 @@ class SuspiciousAiredFixTest(unittest.TestCase):
         saved = F.load_catalog(meta)
         eps = saved["works"][0]["seasons"][0]["episodes"]
         self.assertEqual([e["aired"] for e in eps], ["2024-07-04", "2024-07-11"])
-        nfo = next((meta / "动漫" / "2024年-冬季番" / "测试作品 (2024)" / "Season 01").glob("*.nfo"))
+        nfo = meta / "动漫" / "2024年-冬季番" / "测试作品 (2024)" / "Season 01" / "Test - S01E01.nfo"
         text = nfo.read_text(encoding="utf-8")
         self.assertIn("<aired>2024-07-04</aired>", text)
         self.assertNotIn("2019-07-04", text)
