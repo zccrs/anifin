@@ -143,6 +143,18 @@ class SeriesAggregationTest(unittest.TestCase):
             self.assertEqual(flat["hide_paths"], [rel])
             self.assertIn("<title>", flat["nfo"])
 
+    def test_user_work_with_duplicate_season_folders_only_exposes_real_season(self):
+        # Stale/duplicated Season 01 content must not create a second season
+        # under a followed work whose NFO identifies it as Season 02.
+        duplicate = self.meta / REL2 / "Season 01"
+        duplicate.mkdir()
+        (duplicate / "冰之城墙 第二季 - S01E01.strm").write_text(
+            "http://stale.example/stream", encoding="utf-8")
+        data = self._build_map([REL2])
+        self.assertEqual(len(data["series"]), 1)
+        self.assertEqual(data["series"][0]["seasons"], {
+            "Season 02": REL2 + "/Season 02"})
+
     def test_prepare_user_library_publishes_projection_map_and_helper(self):
         allowed = [REL1, REL2, REL_SINGLE]
         jf._prepare_user_library(allowed, meta_dir=str(self.meta))

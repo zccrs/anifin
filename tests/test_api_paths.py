@@ -130,6 +130,20 @@ class ApiPathsTest(unittest.TestCase):
             self.assertEqual(r1["works"], r2["works"])
             self.assertEqual(len(calls), 1)
 
+    def test_library_api_keeps_works_hidden_by_display_preferences(self):
+        works = [
+            {"id": "kids", "title": "熊熊帮帮团", "year": "2026", "path": "动漫/儿童作品",
+             "plot": "帮助孩子成长", "genres": ["子供向"],
+             "seasons": [{"season": 1, "episodes": []}], "episodes": 0},
+            {"id": "adult", "title": "成人作品", "year": "2026", "path": "动漫/成人作品",
+             "genres": ["成人"], "seasons": [{"season": 1, "episodes": []}], "episodes": 0},
+        ]
+        with patch.dict(A._LIBRARY_API_CACHE, {"key": None, "body": None}), \
+             patch.object(A.library, "merged", return_value=(works, False)):
+            payload = json.loads(A._library_payload_cached({"filter": {
+                "min_rating": 9, "filter_kids": True, "filter_r18": True}}))
+        self.assertEqual({w["id"] for w in payload["works"]}, {"kids", "adult"})
+
     def test_poster_metadata_fast_path_skips_fuse_probe(self):
         w = {"id": "7a0df88b94b8", "path": "动漫/2026年-秋季番/罗梅莉亚战记 (2026)",
              "has_poster": True, "poster": "poster.jpg", "poster_v": "abc-1"}

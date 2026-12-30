@@ -381,15 +381,21 @@ def _flat_series_row(rel, meta, cat, used_dirs, allowed):
         real_sn = int((L.series_fields(work) or {}).get("season_number") or 0)
     except Exception:                               # noqa: BLE001
         real_sn = 0
-    if len(season_dirs) == 1 and real_sn > 0 and season_dirs[0][0] > 0:
-        seasons[f"Season {real_sn:02d}"] = rel + "/" + season_dirs[0][1]
+    if real_sn > 0:
+        # A followed work is one user-library entry. Its NFO season number is
+        # authoritative: do not expose other physical season folders that may
+        # be stale/copied into this work directory.
+        matching = next(((sn, name) for sn, name in season_dirs if sn == real_sn), None)
+        if matching is None and len(season_dirs) == 1:
+            matching = season_dirs[0]
+        if matching:
+            seasons[f"Season {real_sn:02d}"] = rel + "/" + matching[1]
     else:
+        # Legacy works without a season number can still expose their physical
+        # seasons, but normalize names and keep only one directory per number.
         for sn, sname in season_dirs:
-            if sn <= 0:
-                continue
-            key = f"Season {sn:02d}"
-            if key not in seasons:
-                seasons[key] = rel + "/" + sname
+            if sn > 0:
+                seasons.setdefault(f"Season {sn:02d}", rel + "/" + sname)
     if not seasons:
         return None
     title = str(work.get("title") or name)
@@ -425,8 +431,8 @@ def _build_series_map(allowed, meta_dir=None):
     allowed = {str(p) for p in (allowed or []) if _valid_work_path(p)}
     rows = []
     used_dirs = set()
-    # User library rows stay scoped to the metadata work directory. The quarter
-    # library has its own series map and retains cross-quarter aggregation.
+    # User-library follows stay scoped to individual work paths. Cross-work
+    # series aggregation belongs exclusively to quarter-library.
     for rel in sorted(allowed):
         cat = rel.split("/", 1)[0]
         if cat not in ("动漫", "电视剧"):

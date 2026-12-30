@@ -505,8 +505,9 @@ def _library_payload_bytes(cfg, force=False):
     if cached.get("key") == cache_key and cached.get("body") is not None:
         return cached["body"]
     _remember_download_work_index(cfg, works)
-    filtered = _apply_work_filter(works, cfg)
-    light = [_library_light_work(w) for w in filtered]
+    # /api/library is the authoritative catalog/index used to open works and
+    # their seasons. Display preferences must not make catalog paths disappear.
+    light = [_library_light_work(w) for w in works]
     cache_ts = library._CACHE.get("ts") or 0
     fallback_v = ("cache-%x" % int(cache_ts)) if cache_ts else ""
     for _w in light:
