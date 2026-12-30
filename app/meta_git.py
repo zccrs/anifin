@@ -395,12 +395,16 @@ def _load_state(official_root):
         data = json.loads(p.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        legacy = Path("/data/meta-official") / STATE_FILE
-        try:
-            data = json.loads(legacy.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        return {}
+
+
+def _legacy_state():
+    """Read the retired snapshot store's state only during migration."""
+    try:
+        data = json.loads((Path("/data/meta-official") / STATE_FILE).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _write_json(path, data):
@@ -444,7 +448,9 @@ def ensure_image_base(base_root=None, official_root=None, log=None):
         base = base_commit(base_root)
         official_root = Path(official_root or OFFICIAL_ROOT)
         before = _load_state(official_root).get("base_commit")
-        _refresh_state_for_base(official_root, base, log, base_root=base_root)
+        _refresh_state_for_base(
+            official_root, base, log, base_root=base_root,
+            builtin_root=os.environ.get("ANIFIN_BUILTIN_ROOT") or ML.BUILTIN_ROOT)
         changed = before != base
         if changed and os.path.isdir("/data/.anifin-overlay"):
             ML.request_view_reload(wait=False, log=log)
@@ -453,47 +459,113 @@ def ensure_image_base(base_root=None, official_root=None, log=None):
         return {"ok": False, "error": str(exc)[:200]}
 
 
-def _refresh_state_for_base(official_root, base, log, base_root=None):
+def _link_or_copy(src, dst):
+    """Hard-link inside /data, falling back to a copy across filesystems."""
+    try:
+        os.link(src, dst)
+        return dst
+    except OSError:
+        return shutil.copy2(src, dst, follow_symlinks=False)
+
+
+def _copy_tree(src, dst, *, reuse_links=False):
+    """Copy a metadata tree into a generation.
+
+    Reusing a previous generation on the same filesystem hard-links files;
+    seeding from the image tree copies them once. ``cp -a`` avoids Python's
+    per-file overhead for the large image tree.
+    """
+    src, dst = Path(src), Path(dst)
+    if reuse_links:
+        shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True,
+                        copy_function=_link_or_copy)
+        return
+    cp = shutil.which("cp")
+    if cp:
+        proc = subprocess.run([cp, "-a", "--reflink=auto", str(src) + "/.", str(dst)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if proc.returncode == 0:
+            return
+    shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
+
+
+def _point_worktree(meta_root, target, log):
+    """Atomically point the single lower symlink at a complete tree."""
+    meta_root = Path(meta_root)
+    link = meta_root / "worktree"
+    target = Path(target)
+    if link.is_symlink() and os.path.realpath(link) == os.path.realpath(target):
+        return
+    if link.exists() and not link.is_symlink():
+        legacy = meta_root / ("legacy-worktree-" + uuid.uuid4().hex[:8])
+        os.replace(link, legacy)
+    temp = meta_root / (".worktree-" + uuid.uuid4().hex[:8])
+    temp.symlink_to(str(target))
+    os.replace(temp, link)
+    log(f"Git 元数据 lower 指向 {target}")
+
+
+def _refresh_state_for_base(official_root, base, log, base_root=None, builtin_root=None):
     official_root = Path(official_root)
     root_repo = official_root / "repos" / "root.git"
+    state_file = _state_path(official_root)
     state = _load_state(official_root)
-    if state.get("base_commit") != base or not root_repo.is_dir():
-        log(f"元数据 git 基座初始化 commit={base[:12]}")
-        official_root.mkdir(parents=True, exist_ok=True)
-        repos = official_root / "repos"
-        repos.mkdir(parents=True, exist_ok=True)
-        base_repo, _ = _base_paths(base_root or BASE_ROOT)
-        legacy_root = Path("/data/meta-official")
-        old_repo = legacy_root / "repo.git"
-        base_changed = ((bool(state.get("base_commit"))
-                        and state.get("base_commit") != base)
-                        or (root_repo.exists() and not _has_commit(root_repo, base)))
-        if root_repo.exists() and base_changed:
-            shutil.rmtree(root_repo)
-        if not root_repo.exists():
-            seed = old_repo if old_repo.is_dir() and not base_changed else base_repo
-            shutil.copytree(seed, root_repo, symlinks=True)
-        old_year_repos = legacy_root / "repos"
-        if old_year_repos.is_dir():
-            for source in old_year_repos.glob("*.git"):
-                dest = repos / source.name
-                if not dest.exists():
-                    shutil.copytree(source, dest, symlinks=True)
-        packaged_year_repos = Path(base_root or BASE_ROOT) / "years"
-        if packaged_year_repos.is_dir():
-            for source in packaged_year_repos.glob("*.git"):
-                dest = repos / source.name
-                if not dest.exists():
-                    shutil.copytree(source, dest, symlinks=True)
-        state = {"base_commit": base, "active_commit": base,
-                 "version": base[:12], "updated_at": int(time.time()),
-                 "layout": "git-worktree"}
-        _seed_state_from_base_submodules(state, base, root_repo)
+    worktree = official_root / "worktree"
+    initialized = (state_file.is_file()
+                   and state.get("base_commit") == base
+                   and root_repo.is_dir()
+                   and _has_commit(root_repo, base)
+                   and worktree.is_dir())
+    if initialized:
+        return state
+    log(f"元数据 git 基座初始化 commit={base[:12]}")
+    official_root.mkdir(parents=True, exist_ok=True)
+    repos = official_root / "repos"
+    repos.mkdir(parents=True, exist_ok=True)
+    base_repo, _ = _base_paths(base_root or BASE_ROOT)
+    legacy_root = Path("/data/meta-official")
+    old_repo = legacy_root / "repo.git"
+    legacy_state = _legacy_state()
+    if root_repo.exists() and not _has_commit(root_repo, base):
+        shutil.rmtree(root_repo)
+    if not root_repo.exists():
+        seed = old_repo if old_repo.is_dir() and _has_commit(old_repo, base) else base_repo
+        shutil.copytree(seed, root_repo, symlinks=True)
+    old_year_repos = legacy_root / "repos"
+    if old_year_repos.is_dir():
+        for source in old_year_repos.glob("*.git"):
+            dest = repos / source.name
+            if not dest.exists():
+                shutil.copytree(source, dest, symlinks=True)
+    packaged_year_repos = Path(base_root or BASE_ROOT) / "years"
+    if packaged_year_repos.is_dir():
+        for source in packaged_year_repos.glob("*.git"):
+            dest = repos / source.name
+            if not dest.exists():
+                shutil.copytree(source, dest, symlinks=True)
+            else:
+                _git(dest, ["fetch", "--no-tags", "--filter=blob:none",
+                            str(source), "HEAD"], check=False)
+    state = {"base_commit": base, "active_commit": base,
+             "version": base[:12], "updated_at": int(time.time()),
+             "layout": "git-worktree"}
+    _seed_state_from_base_submodules(state, base, root_repo,
+                                     legacy_state=legacy_state,
+                                     meta_root=official_root, log=log)
+    builtin_root = builtin_root or os.environ.get("ANIFIN_BUILTIN_ROOT") or ML.BUILTIN_ROOT
+    builtin_path = Path(builtin_root) if builtin_root else None
+    if builtin_path and builtin_path.is_dir() and any(builtin_path.iterdir()):
+        # The image tree already is the base commit's worktree. Point the one
+        # lower at it immediately; the first online sync materializes a real
+        # generation from this tree plus the Git diff.
+        _point_worktree(official_root, builtin_path.resolve(), log)
+        _write_json(state_file, state)
+    else:
         _publish_generation(official_root, root_repo, base, state, log,
-                            trigger_reload=False, builtin_root=os.environ.get("ANIFIN_BUILTIN_ROOT") or ML.BUILTIN_ROOT,
+                            trigger_reload=False, builtin_root=builtin_root,
                             year_entries=state.get("years") or {})
-        _write_json(_state_path(official_root), state)
-        _archive_legacy_root(official_root, log)
+        _write_json(state_file, state)
+    _archive_legacy_root(official_root, log)
     return state
 
 
@@ -578,12 +650,15 @@ def _publish_generation(meta_root, root_repo, target, state, log,
                      and _has_commit(root_repo, str(previous_state.get("active_commit") or "")))
         if can_reuse:
             old_tree = Path(os.path.realpath(current_link))
-            shutil.copytree(old_tree, final, dirs_exist_ok=True, symlinks=True,
-                            copy_function=os.link)
+            try:
+                same_fs = os.stat(old_tree).st_dev == os.stat(final).st_dev
+            except OSError:
+                same_fs = False
+            _copy_tree(old_tree, final, reuse_links=same_fs)
         else:
             previous_state = {}
             if builtin_root and Path(builtin_root).is_dir():
-                shutil.copytree(builtin_root, final, dirs_exist_ok=True, symlinks=True)
+                _copy_tree(builtin_root, final)
         _checkout_tree(root_repo, target, final, log, index=index_dir / "root.index",
                        previous=str(previous_state.get("active_commit") or ""), skip_meta=True)
         live_years = set((year_entries or {}).keys())
@@ -599,6 +674,9 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             commit = str(entry.get("meta_commit") or "").strip()
             if not commit:
                 continue
+            previous = str((previous_state.get("years", {}).get(key) or {}).get("meta_commit") or "")
+            if previous and previous == commit and can_reuse:
+                continue
             y_repo = _year_repo(meta_root, key)
             if not _has_commit(y_repo, commit):
                 log(f"镜像未内置年度 {key} Git 对象，保留当前 base 文件并等待在线同步")
@@ -606,7 +684,7 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             year_dir = final
             _checkout_tree(y_repo, commit, year_dir, log,
                            index=index_dir / (str(key) + ".index"),
-                           previous=str((previous_state.get("years", {}).get(key) or {}).get("meta_commit") or ""),
+                           previous=previous,
                            skip_images=True, skip_catalog=True)
         if catalog_updates:
             previous_works = _find_previous_catalog(meta_root, builtin_root)
@@ -635,7 +713,10 @@ def _publish_generation(meta_root, root_repo, target, state, log,
                 _reload_overlay(log) if wait_reload else _reload_overlay(log, wait=2)
                 raise GitError("FUSE 未确认重挂载，已回滚到上一棵 Git 工作树")
             if old_target:
-                old_generation = (meta_root / old_target).resolve()
+                old_path = Path(old_target)
+                if not old_path.is_absolute():
+                    old_path = meta_root / old_path
+                old_generation = old_path.resolve()
                 if worktrees.resolve() in old_generation.parents and old_generation != final:
                     shutil.rmtree(old_generation, ignore_errors=True)
         return final
@@ -647,15 +728,43 @@ def _publish_generation(meta_root, root_repo, target, state, log,
         shutil.rmtree(index_dir, ignore_errors=True)
 
 
-def _seed_state_from_base_submodules(state, base, root_repo):
-    """Seed year keys from the base root commit's meta/* submodule gitlinks."""
+def _seed_state_from_base_submodules(state, base, root_repo, legacy_state=None,
+                                     meta_root=None, log=None):
+    """Seed year keys and media commits from the base commit's gitlinks."""
+    log = log or (lambda *_: None)
+    legacy_years = ((legacy_state or {}).get("years") or {})
     try:
         root_entries = _target_entries(root_repo, base)
-        entries = _root_year_entries(root_repo, base, root_entries,
-                                     lambda *_: None, read_gitmodules=False)
+        entries = _root_year_entries(root_repo, base, root_entries, log,
+                                     read_gitmodules=True, fetch=False)
     except Exception as exc:  # noqa: BLE001
         entries = {}
         state["last_error"] = "读取基座元数据 submodule 失败: " + str(exc)[:160]
+    for key, entry in entries.items():
+        old = legacy_years.get(key) if isinstance(legacy_years, dict) else None
+        if (isinstance(old, dict)
+                and str(old.get("meta_commit") or "") == entry.get("meta_commit")
+                and str(old.get("media_commit") or "")):
+            entry["media_repo"] = str(old.get("media_repo") or entry.get("media_repo") or "")
+            entry["media_commit"] = str(old.get("media_commit") or "")
+            continue
+        if not meta_root:
+            continue
+        commit = str(entry.get("meta_commit") or "").strip()
+        if not commit:
+            continue
+        y_repo = _year_repo(meta_root, key)
+        if not _has_commit(y_repo, commit):
+            continue
+        try:
+            y_entries = _target_entries(y_repo, commit)
+            media_repo, media_commit = _media_pair_from_meta_repo(
+                y_repo, commit, y_entries, key, log, fetch=False)
+            if media_commit:
+                entry["media_repo"] = media_repo or entry.get("media_repo") or ""
+                entry["media_commit"] = media_commit
+        except Exception as exc:  # noqa: BLE001
+            log(f"读取基座年度 {key} media gitlink 失败: {str(exc)[:120]}")
     if entries:
         state["years"] = entries
         state["layout"] = "git-worktree"
@@ -718,11 +827,12 @@ def _reload_overlay(log, wait=15):
     return False
 
 
-def _blob_text(repo_git, entries, rel, log, target=None):
+def _blob_text(repo_git, entries, rel, log, target=None, fetch=True):
     entry = entries.get(rel)
     if not entry or entry[1] != "blob" or entry[0] == "160000":
         return ""
-    _prefetch_blobs(repo_git, [entry[2]], log, target=target)
+    if fetch:
+        _prefetch_blobs(repo_git, [entry[2]], log, target=target)
     with _blob_reader(repo_git) as read_blob:
         return read_blob(entry[2]).decode("utf-8", "replace")
 
@@ -770,13 +880,15 @@ def _repo_name_from_url(url, default=""):
     return name or default
 
 
-def _root_year_entries(root_repo, commit, root_entries, log, read_gitmodules=True):
+def _root_year_entries(root_repo, commit, root_entries, log, read_gitmodules=True,
+                       fetch=True):
     """Year entries from root meta/* submodule gitlinks only."""
     gitmodules = {}
     if read_gitmodules:
         try:
             gitmodules = _parse_gitmodules(
-                _blob_text(root_repo, root_entries, ".gitmodules", log, target=commit))
+                _blob_text(root_repo, root_entries, ".gitmodules", log,
+                           target=commit, fetch=fetch))
         except Exception as exc:  # noqa: BLE001
             log("无法读取根仓库 .gitmodules，按仓库名约定处理: " + str(exc)[:120])
     out = {}
@@ -799,7 +911,7 @@ def _root_year_entries(root_repo, commit, root_entries, log, read_gitmodules=Tru
     return out
 
 
-def _media_pair_from_meta_repo(repo_git, commit, entries, key, log):
+def _media_pair_from_meta_repo(repo_git, commit, entries, key, log, fetch=True):
     """Return (media_repo, media_commit) from a year repo's media submodule."""
     media_entry = entries.get("media")
     if not media_entry or media_entry[0] != "160000":
@@ -808,7 +920,8 @@ def _media_pair_from_meta_repo(repo_git, commit, entries, key, log):
     media_repo = "anifin-media-common" if key == "common" else f"anifin-media-{key}"
     try:
         gitmodules = _parse_gitmodules(
-            _blob_text(repo_git, entries, ".gitmodules", log, target=commit))
+            _blob_text(repo_git, entries, ".gitmodules", log, target=commit,
+                       fetch=fetch))
         section = gitmodules.get("media") or {}
         media_repo = _repo_name_from_url(section.get("url"), media_repo)
     except Exception as exc:  # noqa: BLE001
@@ -999,7 +1112,8 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
     try:
         builtin_root = builtin_root or os.environ.get("ANIFIN_BUILTIN_ROOT") or ML.BUILTIN_ROOT
         base = base_commit(base_root)
-        state = _refresh_state_for_base(meta_root, base, log, base_root=base_root)
+        state = _refresh_state_for_base(meta_root, base, log, base_root=base_root,
+                                        builtin_root=builtin_root)
         root_repo = meta_root / "repos" / "root.git"
         candidates = repo_urls(s["repo"], s.get("token") or "", s.get("mirror") or "github", s.get("mirror_url") or "")
         target = None

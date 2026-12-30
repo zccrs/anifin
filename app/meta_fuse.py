@@ -44,6 +44,7 @@ import meta_stat as MS
 FuseOSError = _FuseOSError
 DEFAULT_CACHE_DIR = "/data/.anifin-image-cache"
 DEFAULT_TIMEOUT = 30.0
+WORK_CATEGORIES = ("动漫", "电视剧", "电影")
 
 
 class FuseNotifier:
@@ -425,6 +426,56 @@ class ImageFilesystem:
         """Read marker files written by the first FUSE prototype."""
         return self._upper_abs(".wh." + rel)
 
+    def _work_dir_rel(self, rel):
+        """Return the work directory (category/quarter/work) containing rel."""
+        rel = self._rel(rel)
+        parts = rel.split("/") if rel else []
+        if len(parts) >= 3 and parts[0] in WORK_CATEGORIES:
+            return "/".join(parts[:3])
+        return ""
+
+    def _upper_path_exists(self, rel):
+        if not self.upper or not rel:
+            return False
+        try:
+            return os.path.lexists(self._upper_abs(rel))
+        except OSError:
+            return False
+
+    def _lower_dir_exists(self, rel):
+        for root in self.lower_roots:
+            candidate = os.path.join(root, *rel.split("/")) if rel else root
+            try:
+                if self._is_whiteout_device(candidate):
+                    continue
+                if os.path.isdir(candidate):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def _work_dir_visible(self, rel):
+        """Upper content is exposed only when the work dir exists in lower.
+
+        A work deleted from the Git lower must not reappear from stale upper
+        files. Upper data itself is never removed. Parent category/quarter
+        directories are not gated here.
+        """
+        work = self._work_dir_rel(rel)
+        if not work:
+            return True
+        if self._lower_dir_exists(work):
+            return True
+        return not self._upper_path_exists(work)
+
+    def _series_root_visible(self, entry):
+        root = str(entry.get("root_path") or "")
+        if self._lower_dir_exists(root):
+            return True
+        if self._upper_path_exists(root) or self._upper_path_exists(entry.get("dir") or ""):
+            return False
+        return True
+
     def _copy_up(self, rel, res, deep_dir=False):
         """Materialize an upper copy before writing content or metadata."""
         dest = self._upper_abs(rel)
@@ -504,6 +555,8 @@ class ImageFilesystem:
             return {"kind": "dir", "rel": "", "real_rel": "", "abs": self.root, "stat": st}
         name = rel.rsplit("/", 1)[-1]
         if MS.is_stat_name(name):
+            return None
+        if not self._work_dir_visible(rel):
             return None
         if self.upper:
             up = self._upper_abs(rel)
@@ -805,6 +858,8 @@ class ImageFilesystem:
             if kind == "blocked":
                 return None
             if kind == "root":
+                if not self._series_root_visible(entry):
+                    return None
                 real = self._resolve_real(entry["root_path"])
                 if real and real["kind"] == "dir":
                     st, abs_path = real["stat"], real["abs"]
@@ -820,6 +875,8 @@ class ImageFilesystem:
                         "real_rel": entry["root_path"], "abs": abs_path,
                         "stat": st, "series": entry}
             if kind == "nfo":
+                if not self._series_root_visible(entry):
+                    return None
                 if self._series_nfo_hidden(entry):
                     return None
                 if entry["dir"] in self._series_nfo_overrides:
@@ -998,6 +1055,8 @@ class ImageFilesystem:
         }
 
     def _dir_names(self, base_rel, apply_visible=True):
+        if base_rel and not self._work_dir_visible(base_rel):
+            return []
         names = set()
         for root in self.lower_roots:
             directory = os.path.join(root, *base_rel.split("/")) if base_rel else root
@@ -1024,6 +1083,9 @@ class ImageFilesystem:
             rel = (base_rel + "/" + name).strip("/")
             if any(self._is_whiteout_device(os.path.join(root, *rel.split("/")))
                    for root in self.lower_roots):
+                hidden.add(name)
+                continue
+            if not self._work_dir_visible(rel):
                 hidden.add(name)
                 continue
             if MS.is_stat_name(name):
@@ -1057,12 +1119,14 @@ class ImageFilesystem:
                         parent, name = "", hidden_path
                     if base_rel == parent and name in out:
                         out.remove(name)
-        for series_dir in self._series_by_dir:
+        for series_dir, series_entry in self._series_by_dir.items():
             if "/" in series_dir:
                 parent, name = series_dir.rsplit("/", 1)
             else:
                 parent, name = "", series_dir
             if parent != base_rel:
+                continue
+            if not self._series_root_visible(series_entry):
                 continue
             if apply_visible and self._visible_paths is not None and not any(
                     p == series_dir or p.startswith(series_dir + "/")
@@ -1112,6 +1176,13 @@ class ImageFilesystem:
         rel = self._rel(rel)
         if rel in cache:
             return cache[rel]
+        if not self._work_dir_visible(rel):
+            cache[rel] = False
+            return False
+        series_entry = self._series_by_dir.get(rel)
+        if series_entry is not None and not self._series_root_visible(series_entry):
+            cache[rel] = False
+            return False
         if self._visible_paths is not None and any(
                 path == rel or path.startswith(rel + "/")
                 for path in self._visible_paths):
@@ -1128,6 +1199,9 @@ class ImageFilesystem:
             return True
         if res["kind"] == "series_root":
             entry = res["series"]
+            if not self._series_root_visible(entry):
+                cache[rel] = False
+                return False
             if entry.get("nfo") and not self._series_nfo_hidden(entry):
                 cache[rel] = True
                 return True

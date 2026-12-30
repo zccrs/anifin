@@ -25,9 +25,14 @@ image objects continue to download only after an image stat is requested.
 
 On first startup, the supervisor runs `ensure_image_base` before mounting FUSE.
 The embedded root base and annual blobless repositories seed `/data/meta-git`.
-If an older image did not contain annual Git bases, the packaged `builtin_meta`
-tree remains the offline base while the first successful online sync fetches
-annual commits and publishes a complete generation.
+The image's `builtin_meta` tree already is the base commit's worktree, so the
+initial `/data/meta-git/worktree` symlink points at it directly without copying
+or fetching blobs. The first successful online sync copies that tree into a
+generation and checks out only the Git diff from the base commit; if it fails,
+the image lower stays active. If an older image did not contain annual Git
+bases, the packaged `builtin_meta` tree remains the offline base while the
+first successful online sync fetches annual commits and publishes a complete
+generation.
 
 When old `/data/meta-official` exists, the new runtime reuses its root and
 annual Git object stores where they contain the required commits. It never
@@ -72,9 +77,14 @@ second remount to it.
 - FUSE gets one lower plus upper for the main, current-quarter, and followed
   views. Series aggregation, quarter switching, and upper copy-up/deletion
   behavior remain covered by their existing tests.
+- FUSE hides a work directory (category/quarter/work) and top-level series
+  directory when the work is absent from the Git lower, even if upper still
+  contains stale files; upper data is never deleted, and additions inside a
+  lower-present work remain visible.
 - Fault injection at checkout and FUSE remount keeps the prior generation
   readable. Migration tests preserve upper and archive legacy metadata.
-- CI LPK and Docker builds include root and annual blobless base repositories.
+- CI LPK and Docker builds include root and annual blobless base repositories
+  under `/app/meta_git/base.git` and `/app/meta_git/years/`.
 - On production, verify `/api/meta/sync` reports the active root and annual
   commits, `/api/meta/storage/layers` shows one Git lower, and no
   `meta-official/versions/current` path is active.

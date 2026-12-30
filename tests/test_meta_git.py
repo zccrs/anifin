@@ -519,6 +519,11 @@ class SplitMetaSyncTests(unittest.TestCase):
             {"title": "2024旧", "year": "2024", "path": rel24},
             {"title": "2026旧", "year": "2026", "path": rel26},
         ]))
+        ignore = shutil.ignore_patterns("*.webp")
+        shutil.copytree(w24, builtin / rel24, dirs_exist_ok=True, ignore=ignore)
+        shutil.copytree(w26, builtin / rel26, dirs_exist_ok=True, ignore=ignore)
+        shutil.copytree(common / "cast", builtin / "cast",
+                        dirs_exist_ok=True, ignore=ignore)
         return {
             "root": root, "y2024": y2024, "y2026": y2026, "common": common,
             "base_root": base_root, "builtin": builtin,
@@ -563,6 +568,107 @@ class SplitMetaSyncTests(unittest.TestCase):
             self.assertIn("2026旧", titles)
             self.assertNotIn("2024旧", titles)
 
+
+    def test_ensure_image_base_reuses_builtin_tree_without_copy_or_fetch(self):
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            years = fx["base_root"] / "years"
+            years.mkdir()
+            for key, src in (("2024", fx["y2024"]), ("2026", fx["y2026"]),
+                             ("common", fx["common"])):
+                subprocess.run(["git", "clone", "--bare", str(src),
+                                str(years / (key + ".git"))],
+                               check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            official = fx["official"]
+            (official / "repos").mkdir(parents=True)
+            shutil.copytree(fx["base_root"] / "base.git", official / "repos/root.git")
+            stale = official / "worktrees/bdcab-partial"
+            stale.mkdir(parents=True)
+            (stale / "partial").write_text("old", encoding="utf-8")
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}), \
+                 patch.object(meta_git, "_prefetch_blobs",
+                              side_effect=AssertionError("startup must not fetch blobs")):
+                result = meta_git.ensure_image_base(
+                    base_root=str(fx["base_root"]), official_root=str(official),
+                    log=lambda *_: None)
+            self.assertTrue(result["ok"], result)
+            self.assertTrue((official / "worktree").is_symlink())
+            self.assertEqual(os.path.realpath(official / "worktree"),
+                             os.path.realpath(fx["builtin"]))
+            self.assertTrue(stale.exists())
+            state = json.loads((official / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["base_commit"], fx["r1"])
+            self.assertEqual(state["active_commit"], fx["r1"])
+            self.assertEqual(state["years"]["2024"]["meta_commit"], fx["c24_1"])
+            self.assertEqual(state["years"]["2024"]["media_commit"], self.M24_1)
+            self.assertEqual(state["years"]["common"]["media_commit"], self.MC_1)
+
+    def test_offline_sync_failure_keeps_image_lower_readable(self):
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}):
+                init = meta_git.ensure_image_base(
+                    base_root=str(fx["base_root"]), official_root=str(fx["official"]),
+                    log=lambda *_: None)
+            self.assertTrue(init["ok"], init)
+            lower = fx["official"] / "worktree"
+            real_settings = meta_git.settings
+
+            def offline(cfg):
+                out = real_settings(cfg)
+                out.update({"repo": f"file://{Path(td) / 'missing-remote'}",
+                            "token": "", "mirror": "github", "mirror_url": ""})
+                return out
+
+            with patch.object(meta_git, "settings", side_effect=offline):
+                failed = meta_git.check_once(
+                    {"meta_sync": {"branch": "master"}}, log=lambda *_: None,
+                    base_root=str(fx["base_root"]), official_root=str(fx["official"]),
+                    trigger_reload=False, builtin_root=str(fx["builtin"]))
+            self.assertFalse(failed.get("ok"))
+            self.assertEqual((lower / fx["rel24"] / "tvshow.nfo").read_text(),
+                             "<tvshow><title>旧</title></tvshow>")
+            state = json.loads((fx["official"] / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(state["active_commit"], fx["r1"])
+
+    def test_changed_year_updates_only_that_year_generation(self):
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            cfg = {"meta_sync": {"branch": "master"}}
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}), \
+                 self._settings_patch(fx):
+                first = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(first.get("ok"), first)
+                shutil.rmtree(fx["y2024"] / fx["rel24"])
+                new_rel, new_dir = self._work_dir(fx["y2024"], 2024, "新作品")
+                (new_dir / "tvshow.nfo").write_text("new", encoding="utf-8")
+                (fx["y2024"] / "catalog.json.gz").write_bytes(self._catalog([
+                    {"title": "新作品", "year": "2024", "path": new_rel}]))
+                c24_2 = self._commit(fx["y2024"], "replace deleted work")
+                self._gitlink(fx["root"], "meta/2024", c24_2)
+                self._commit(fx["root"], "update annual gitlink")
+                checked = []
+                original = meta_git._checkout_tree
+
+                def record(repo, commit, path, log, **kw):
+                    checked.append(Path(repo).name)
+                    return original(repo, commit, path, log, **kw)
+
+                with patch.object(meta_git, "_checkout_tree", side_effect=record):
+                    second = meta_git.check_once(
+                        cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                        official_root=str(fx["official"]), trigger_reload=False,
+                        builtin_root=str(fx["builtin"]))
+            self.assertTrue(second.get("ok"), second)
+            self.assertIn("2024.git", checked)
+            self.assertNotIn("2026.git", checked)
+            self.assertNotIn("common.git", checked)
+            lower = fx["official"] / "worktree"
+            self.assertFalse((lower / fx["rel24"]).exists())
+            self.assertEqual((lower / new_rel / "tvshow.nfo").read_text(), "new")
 
     def test_year_repo_spec_preserves_custom_repo_and_mirror(self):
         self.assertEqual(meta_git._year_repo_spec("zccrs/anifin-meta", "anifin-meta-2024"),

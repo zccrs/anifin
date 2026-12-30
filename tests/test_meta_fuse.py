@@ -330,6 +330,91 @@ class MetaFuseTest(unittest.TestCase):
         self.assertEqual(ctx.exception.errno, errno.ENOENT)
         self.assertEqual(self.fetched, [])
 
+    def test_upper_files_in_existing_lower_work_are_visible(self):
+        upper = self.base / "upper-existing"
+        work = "动漫/2024年-冬季番/作品 (2024)"
+        rel = work + "/Season 01/download.strm"
+        (upper / rel).parent.mkdir(parents=True)
+        (upper / rel).write_text("http://upper.example/stream", encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=upper,
+            cache_dir=self.cache, fetch=self.fetch)
+        self.assertIn("作品 (2024)", fs.readdir("/动漫/2024年-冬季番"))
+        self.assertIn("Season 01", fs.readdir("/" + work))
+        self.assertIn("download.strm", fs.readdir("/" + work + "/Season 01"))
+        fh = fs.open("/" + rel, os.O_RDONLY)
+        self.assertEqual(fs.read("/" + rel, 100, 0, fh),
+                         b"http://upper.example/stream")
+        fs.release("/" + rel, fh)
+
+    def test_upper_work_directory_missing_from_lower_is_hidden(self):
+        upper = self.base / "upper-deleted"
+        deleted = "动漫/2024年-冬季番/已删除作品 (2024)"
+        (upper / deleted / "Season 01").mkdir(parents=True)
+        (upper / deleted / "tvshow.nfo").write_text("<tvshow/>", encoding="utf-8")
+        (upper / deleted / "Season 01/ep.strm").write_text(
+            "http://stale.example/stream", encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=upper,
+            cache_dir=self.cache, fetch=self.fetch)
+        self.assertIn("动漫", fs.readdir("/"))
+        self.assertIn("2024年-冬季番", fs.readdir("/动漫"))
+        self.assertIn("作品 (2024)", fs.readdir("/动漫/2024年-冬季番"))
+        self.assertNotIn("已删除作品 (2024)", fs.readdir("/动漫/2024年-冬季番"))
+        for path in ("/" + deleted, "/" + deleted + "/tvshow.nfo",
+                     "/" + deleted + "/Season 01/ep.strm"):
+            with self.assertRaises(meta_fuse.FuseOSError) as ctx:
+                fs.getattr(path)
+            self.assertEqual(ctx.exception.errno, errno.ENOENT)
+        with self.assertRaises(meta_fuse.FuseOSError) as ctx:
+            fs.readdir("/" + deleted)
+        self.assertEqual(ctx.exception.errno, errno.ENOENT)
+        self.assertTrue((upper / deleted / "Season 01/ep.strm").is_file())
+        self.assertTrue((upper / deleted / "tvshow.nfo").is_file())
+
+    def test_upper_series_root_hidden_when_lower_work_deleted(self):
+        virtual = "动漫/已删除番剧 (2024)"
+        real = "动漫/2024年-冬季番/已删除番剧 (2024)"
+        upper = self.base / "upper-series"
+        (upper / real / "Season 01").mkdir(parents=True)
+        (upper / real / "Season 01/ep.strm").write_text("http://upper/ep", encoding="utf-8")
+        (upper / virtual).mkdir(parents=True)
+        (upper / virtual / "stale.strm").write_text("http://upper/stale", encoding="utf-8")
+        series_map = self.base / "series.json"
+        series_map.write_text(json.dumps({
+            "version": 1,
+            "series": [{
+                "dir": virtual, "root_path": real,
+                "seasons": {"Season 01": real + "/Season 01"},
+                "nfo": "<tvshow><title>已删除番剧</title></tvshow>",
+                "hide_paths": [real],
+            }],
+            "hide": [real],
+        }, ensure_ascii=False), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=upper,
+            series_map=series_map, cache_dir=self.cache, fetch=self.fetch)
+        self.addCleanup(fs.close_all)
+        self.assertNotIn("已删除番剧 (2024)", fs.readdir("/动漫"))
+        for path in ("/" + virtual, "/" + virtual + "/stale.strm",
+                     "/" + real + "/Season 01/ep.strm"):
+            with self.assertRaises(meta_fuse.FuseOSError) as ctx:
+                fs.getattr(path)
+            self.assertEqual(ctx.exception.errno, errno.ENOENT)
+        self.assertTrue((upper / real / "Season 01/ep.strm").is_file())
+
+        (self.root / real / "Season 01").mkdir(parents=True)
+        (self.root / real / "Season 01/base.strm").write_text("base", encoding="utf-8")
+        fs2 = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=upper,
+            series_map=series_map, cache_dir=self.cache, fetch=self.fetch)
+        self.addCleanup(fs2.close_all)
+        self.assertIn("已删除番剧 (2024)", fs2.readdir("/动漫"))
+        fh = fs2.open("/" + virtual + "/Season 01/ep.strm", os.O_RDONLY)
+        self.assertEqual(fs2.read("/" + virtual + "/Season 01/ep.strm", 100, 0, fh),
+                         b"http://upper/ep")
+        fs2.release("/" + virtual + "/Season 01/ep.strm", fh)
+
     def test_lower_layer_whiteout_device_is_hidden(self):
         lower = self.base / "official-whiteout"
         lower.mkdir()

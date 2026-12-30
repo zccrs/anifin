@@ -37,8 +37,10 @@ COPY meta_git /tmp/meta_git-build
 RUN mkdir -p /app/meta_git \
     && BASE=$(find /tmp/meta_git-build -type d -name base.git -print -quit) \
     && if [ -n "$BASE" ]; then \
+         ROOT="$(dirname "$BASE")"; \
          cp -a "$BASE" /app/meta_git/base.git; \
-         COMMIT_FILE="$(dirname "$BASE")/BASE_COMMIT"; \
+         if [ -d "$ROOT/years" ]; then cp -a "$ROOT/years" /app/meta_git/years; fi; \
+         COMMIT_FILE="$ROOT/BASE_COMMIT"; \
          if [ -f "$COMMIT_FILE" ]; then cp "$COMMIT_FILE" /app/meta_git/BASE_COMMIT; fi; \
        fi \
     && rm -rf /tmp/meta_git-build
