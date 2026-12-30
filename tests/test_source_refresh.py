@@ -1,0 +1,267 @@
+"""后台来源刷新任务：立即返回、落盘、并发去重、SSE 进度。"""
+import http.client
+import json
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+import main as A
+import download_sources as DS
+import source_refresh as SR
+
+
+def make_work():
+    return {
+        "id": "w1",
+        "title": "测试作品",
+        "path": "动漫/2026年-秋季番/测试作品 (2026)",
+        "year": "2026",
+        "library": "动漫",
+        "tmdb": "1",
+        "seasons": [{"season": 1, "episodes": [
+            {"ep": i, "aired": f"2026-10-{i:02d}"} for i in range(1, 4)]}],
+    }
+
+
+def bili_ugc(ep=1):
+    return {(1, ep): [{
+        "source": "bilibili",
+        "release_title": f"[B站] 测试作品 第{ep}话",
+        "direct": True,
+        "quality": {"group": "B站", "up": "测试UP"},
+        "bili_ep": {"bvid": "BVrefresh", "page": ep, "cid": 900 + ep,
+                    "ep_id": 0, "author": "测试UP"},
+    }]}
+
+
+class SourceRefreshTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.patch_cfg = patch.object(A.C, "CFG_PATH", cls.tmp.name + "/config.json")
+        cls.patch_cfg.start()
+        cls.ready = A._LAYOUT_READY.is_set()
+        A._LAYOUT_READY.set()
+        cls.server = A.ThreadingHTTPServer(("127.0.0.1", 0), A.H)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.port = cls.server.server_port
+        cls.url = "http://127.0.0.1:%d" % cls.port
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join()
+        cls.patch_cfg.stop()
+        if not cls.ready:
+            A._LAYOUT_READY.clear()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        A.event_checker.reset()
+        Path(A.C.CFG_PATH).unlink(missing_ok=True)
+        A.C.load()
+        SR.reset_state()
+
+    def tearDown(self):
+        A.event_checker.wait_idle(2)
+        A.event_checker.reset()
+        SR.reset_state()
+
+    def call(self, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.url + path, data=data,
+                                     headers={"Content-Type": "application/json"} if data else {})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.load(r)
+
+    def get(self, path):
+        return self.call(path)
+
+    def post(self, path, body):
+        return self.call(path, body)
+
+    def wait_task(self, task_id, timeout=8):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            r = self.get("/api/work/sources/task?task_id=" + task_id)
+            if r.get("ok") and not r["task"].get("running"):
+                return r["task"]
+            time.sleep(0.02)
+        raise AssertionError("source refresh task did not finish")
+
+    def _meta(self, td, create=True):
+        meta = Path(td) / "meta"
+        work = make_work()
+        if create:
+            (meta / work["path"] / "Season 01").mkdir(parents=True, exist_ok=True)
+        A.C.patch({"meta_dir": str(meta),
+                   "sources": {"bilibili": {"cookies": "ck"}}})
+        return meta, work
+
+    def test_trigger_returns_immediately_and_background_persists_sources(self):
+        gate = threading.Event()
+        with tempfile.TemporaryDirectory() as td:
+            meta, work = self._meta(td)
+            d = meta / work["path"] / "Season 01"
+            (d / "S01E01.sources.json").write_text(json.dumps({
+                "schema": 1, "season": 1, "episode": 1, "default_index": 0,
+                "sources": [{"source": "legacy", "release_title": "旧来源",
+                             "magnet": "magnet:?xt=urn:btih:" + "a" * 40}],
+            }, ensure_ascii=False), encoding="utf-8")
+
+            def slow_bili(work, cookies="", log=None):
+                gate.wait(3)
+                return bili_ugc(1), []
+
+            def fake_search(cfg, src, query, log):
+                if src.get("id") == "dmhy" and query == "测试作品":
+                    return [
+                        {"title": "[GroupA] 测试作品 - 01 [1080p]",
+                         "torrent": "https://example.test/1.torrent", "size": 100},
+                        {"title": "[GroupA] 测试作品 - 02 [1080p]",
+                         "torrent": "https://example.test/2.torrent", "size": 100},
+                    ]
+                return []
+
+            with patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.library, "catalog_entry", return_value=None), \
+                 patch.object(A.vbili, "collect_for_work", side_effect=slow_bili), \
+                 patch.object(SR, "_search_source", side_effect=fake_search):
+                t0 = time.time()
+                r = self.post("/api/work/sources/refresh", {"id": "w1", "season": 1})
+                elapsed = time.time() - t0
+                self.assertTrue(r.get("ok"), r)
+                self.assertTrue(r.get("task_id"))
+                self.assertEqual(r["task"]["status"], "running")
+                self.assertLess(elapsed, 1.0, "trigger must not wait for source fetching")
+                gate.set()
+                task = self.wait_task(r["task_id"])
+
+            self.assertEqual(task["status"], "done")
+            self.assertGreaterEqual(task["total"], 2)
+            self.assertEqual(task["done"], task["total"])
+            self.assertGreaterEqual(task["updated"], 3)
+            sources = []
+            for fp in d.glob("*.sources.json"):
+                try:
+                    obj = json.loads(fp.read_text(encoding="utf-8"))
+                except ValueError:
+                    continue
+                if int(obj.get("season") or 1) == 1 and int(obj.get("episode") or 0) == 1:
+                    sources.extend(obj.get("sources") or [])
+            self.assertTrue(any(s.get("source") == "legacy" for s in sources))
+            self.assertTrue(any(s.get("source") == "dmhy" for s in sources))
+            bili = [s for s in sources if s.get("source") == "bilibili"]
+            self.assertTrue(bili)
+            self.assertEqual(bili[0]["bili_ep"]["cid"], 901)
+            ep2 = json.loads((d / "S01E02.sources.json").read_text(encoding="utf-8"))
+            self.assertTrue(any(s.get("source") == "dmhy" and s.get("episode") == 2
+                                for s in ep2["sources"]))
+
+    def test_duplicate_trigger_reuses_running_task(self):
+        gate = threading.Event()
+        calls = {"n": 0}
+        with tempfile.TemporaryDirectory() as td:
+            _, work = self._meta(td)
+
+            def slow_bili(work, cookies="", log=None):
+                calls["n"] += 1
+                gate.wait(3)
+                return {}, []
+
+            with patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.library, "catalog_entry", return_value=None), \
+                 patch.object(A.vbili, "collect_for_work", side_effect=slow_bili), \
+                 patch.object(SR, "_search_source", return_value=[]):
+                first = self.post("/api/work/sources/refresh", {"id": "w1"})
+                second = self.post("/api/work/sources/refresh", {"id": "w1"})
+                self.assertTrue(first.get("ok"))
+                self.assertTrue(second.get("ok"))
+                self.assertEqual(second["task_id"], first["task_id"])
+                self.assertTrue(second.get("reused"))
+                self.assertEqual(calls["n"], 1)
+                gate.set()
+                task = self.wait_task(first["task_id"])
+            self.assertEqual(task["status"], "done")
+            self.assertEqual(calls["n"], 1)
+
+    def test_sse_emits_progress_and_completion_events(self):
+        gate = threading.Event()
+        with tempfile.TemporaryDirectory() as td:
+            _, work = self._meta(td)
+
+            def slow_bili(work, cookies="", log=None):
+                gate.wait(3)
+                return bili_ugc(1), []
+
+            with patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.library, "catalog_entry", return_value=None), \
+                 patch.object(A.vbili, "collect_for_work", side_effect=slow_bili), \
+                 patch.object(SR, "_search_source", return_value=[]):
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                conn.request("GET", "/api/events")
+                resp = conn.getresponse()
+                try:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn(b"connected", resp.fp.readline())
+                    trigger = self.post("/api/work/sources/refresh", {"id": "w1"})
+                    task_id = trigger["task_id"]
+                    events = []
+                    current_event = ""
+                    deadline = time.time() + 8
+                    released = False
+                    while time.time() < deadline:
+                        raw = resp.fp.readline()
+                        if not raw:
+                            break
+                        line = raw.decode("utf-8", "ignore").strip()
+                        if line.startswith("event:"):
+                            current_event = line.split(":", 1)[1].strip()
+                        elif line.startswith("data:") and current_event == "source-refresh":
+                            payload = json.loads(line.split(":", 1)[1].strip())
+                            if payload.get("work_id") != "w1":
+                                continue
+                            events.append(payload)
+                            if not released:
+                                released = True
+                                gate.set()
+                            if payload.get("status") == "done":
+                                break
+                    gate.set()
+                    self.assertTrue(events, "expected source-refresh SSE events")
+                    self.assertTrue(any(e.get("status") == "running" for e in events))
+                    self.assertEqual(events[-1].get("task_id"), task_id)
+                    self.assertEqual(events[-1].get("status"), "done")
+                    self.assertGreaterEqual(int(events[-1].get("updated") or 0), 1)
+                finally:
+                    conn.close()
+            task = self.wait_task(task_id)
+            self.assertEqual(task["status"], "done")
+
+    def test_local_channels_mode_does_not_probe_network(self):
+        with tempfile.TemporaryDirectory() as td:
+            _, work = self._meta(td)
+            with patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=[]), \
+                 patch.object(A.vbili, "find_work_episodes",
+                              side_effect=AssertionError("local mode must not probe Bilibili")), \
+                 patch.object(A.engine, "search_site",
+                              side_effect=AssertionError("local mode must not search sites")):
+                r = self.get("/api/channels?id=w1&local=1")
+            self.assertTrue(r.get("ok"), r)
+            self.assertTrue(r.get("channels"))
+            bc = next(c for c in r["channels"] if c["id"] == "bilibili")
+            self.assertEqual(bc["note"], "本地暂无来源，后台刷新中…")
+
+
+if __name__ == "__main__":
+    unittest.main()

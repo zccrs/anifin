@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -105,8 +106,12 @@ class FollowApiTests(unittest.TestCase):
     def post(self, path, body):
         return self.call(path, body)
 
-    def threads_inline(self):
-        return patch.object(self.A.threading, "Thread", _InlineThread)
+    def threads_inline(self, run_follow_sources=False):
+        stack = ExitStack()
+        stack.enter_context(patch.object(self.A.threading, "Thread", _InlineThread))
+        if not run_follow_sources:
+            stack.enter_context(patch.object(self.A, "_queue_follow_source_refresh"))
+        return stack
 
     def test_follow_get_and_post_upsert(self):
         r = self.get("/api/follow")
@@ -144,6 +149,41 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(saved["source_prefs"]["w2"]["1"], {"source": "", "group": "GroupA"})
         self.assertEqual(saved["source_prefs"]["w2"]["2"], {"source": "", "group": "GroupA"})
         self.assertEqual(start.call_args.args[1], "w2")
+
+    def test_follow_start_refreshes_bilibili_and_persists_sidecar(self):
+        A = self.A
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td) / "meta"
+            work = split_work(eps=1)
+            d = meta / work["path"] / "Season 01"
+            d.mkdir(parents=True)
+            A.C.patch({"meta_dir": str(meta), "sources": {"bilibili": {"cookies": "ck"}}})
+            found = {(1, 1): [{
+                "source": "bilibili", "release_title": "[B站] 无职转生 第1话",
+                "direct": True, "quality": {"group": "B站", "up": "测试UP"},
+                "bili_ep": {"bvid": "BVfollowtest", "page": 1, "cid": 321,
+                            "ep_id": 0, "author": "测试UP"},
+            }]}
+            with patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.follow_ops, "start_follow", return_value={"ok": True}), \
+                 patch.object(A.engine, "follow_baseline_ep", return_value=0), \
+                 patch.object(A, "_default_follow_source_group", return_value="GroupA"), \
+                 patch.object(A, "_seed_pending_downloads", return_value=0), \
+                 patch.object(A.follow_ops, "schedule_user_library_refresh"), \
+                 patch.object(A.follow_ops, "sync_follow_to_jellyfin"), \
+                 patch.object(A.event_checker, "follow_changed"), \
+                 patch.object(A.vbili, "collect_for_work", return_value=(found, [])) as collect, \
+                 patch.object(A.source_refresh, "_search_source", return_value=[]), \
+                 self.threads_inline(run_follow_sources=True):
+                response = self.post("/api/follow/start", {
+                    "id": work["id"], "name": work["title"], "channels": ["bilibili"]})
+            self.assertTrue(response["ok"], response)
+            collect.assert_called_once()
+            sidecar = d / "S01E01.ugc.sources.json"
+            self.assertTrue(sidecar.is_file())
+            saved = json.loads(sidecar.read_text(encoding="utf-8"))
+            self.assertEqual(saved["sources"][0]["bili_ep"]["cid"], 321)
+            self.assertEqual(saved["sources"][0]["quality"]["up"], "测试UP")
 
     def test_follow_start_seed_uses_sidecar_source_as_queued(self):
         A = self.A
@@ -490,9 +530,10 @@ class FollowApiTests(unittest.TestCase):
 
         with patch.object(A.library, "get", return_value=work), \
              patch.object(A, "_seed_pending_downloads", return_value=0) as seed, \
+             patch.object(A, "_queue_follow_source_refresh") as refresh, \
              patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
              patch.object(A.engine, "run_and_save", side_effect=run_engine), \
-             self.threads_inline():
+             self.threads_inline(run_follow_sources=True):
             r = self.post("/api/follow/season_download", {"id": "w2", "season": 2})
             self.A.event_checker.wait_idle(2)
         self.assertTrue(r["ok"])
@@ -506,6 +547,7 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(calls[0]["only_work"], "w2")
         self.assertEqual(calls[0]["only_season"], 1)
         self.assertTrue(calls[0]["force"])
+        refresh.assert_called_once_with("w2", work)
 
     def test_follow_season_download_creates_follow_with_structural_season(self):
         A = self.A

@@ -21,6 +21,17 @@ import event_checker
 import assistant as AST
 import source_sites
 import videolayout as VL
+import source_refresh
+
+
+def _queue_follow_source_refresh(wid, work=None, season=None):
+    """Queue the shared background source refresh task; returns its task info."""
+    try:
+        return source_refresh.start_refresh(str(wid), season=season, log=log)
+    except Exception as exc:                                  # noqa: BLE001
+        log(f"启动追番来源后台刷新失败 {wid}: {str(exc)[:160]}")
+        return {"ok": False, "error": str(exc)[:160]}
+
 
 def _source_page_url(site, title):
     q = urllib.parse.quote(str(title or "").strip())
@@ -1218,13 +1229,36 @@ class H(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self.end_headers()
                 _snap = _events_snapshot
+                _sr_seq = source_refresh.latest_seq()
+                _sr_last = source_refresh.latest_event()
                 try:
                     self.wfile.write(b": connected\n\n")
+                    if _sr_last:
+                        self.wfile.write(
+                            ("event: source-refresh\ndata: " +
+                             json.dumps(_sr_last, ensure_ascii=False, separators=(",", ":")) +
+                             "\n\n").encode("utf-8"))
                     self.wfile.flush()
                     last = _snap()
                     ping = _time.time() + 15
                     while True:
                         _time.sleep(0.4)
+                        wrote = False
+                        for _ev in source_refresh.events_after(_sr_seq):
+                            try:
+                                _ev_seq = int(_ev.get("seq") or 0)
+                            except (TypeError, ValueError):
+                                _ev_seq = 0
+                            if _ev_seq > _sr_seq:
+                                _sr_seq = _ev_seq
+                            self.wfile.write(
+                                ("event: source-refresh\ndata: " +
+                                 json.dumps(_ev, ensure_ascii=False, separators=(",", ":")) +
+                                 "\n\n").encode("utf-8"))
+                            wrote = True
+                        if wrote:
+                            self.wfile.flush()
+                            ping = _time.time() + 15
                         cur = _snap()
                         if cur != last:
                             last = cur
@@ -1559,6 +1593,36 @@ class H(BaseHTTPRequestHandler):
                 root = _work_metadata_root(cfg, w)
                 data = danmaku.read(root, wid, season, episode)
                 return self._send(200 if data else 404, {"ok": bool(data), "danmaku": data})
+            if path == "/api/work/sources":
+                wid = (q.get("id") or [""])[0]
+                cfg = C.load()
+                meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+                w = library.get(meta_dir, wid) or library.catalog_entry(wid)
+                if not w:
+                    return self._send(200, {"ok": False, "error": "找不到作品"})
+                import download_sources as _DS
+                sources = _DS.sources_for_work(str(wid), meta_dir=meta_dir,
+                                               rel_path=w.get("path"))
+                raw_season = (q.get("season") or [""])[0]
+                if raw_season:
+                    try:
+                        want = library.resolve_season_number(w, int(raw_season))
+                    except (TypeError, ValueError):
+                        want = None
+                    if want is not None:
+                        sources = [s for s in (sources or [])
+                                   if s.get("season") in (None, "") or
+                                   int(s.get("season") or 1) == int(want)]
+                return self._send(200, {"ok": True, "work_id": str(wid),
+                                        "sources": sources or [],
+                                        "count": len(sources or [])})
+            if path == "/api/work/sources/task":
+                tid = (q.get("task_id") or [""])[0]
+                wid = (q.get("id") or [""])[0]
+                task = source_refresh.get_task(tid) if tid else source_refresh.task_for_work(wid)
+                if not task:
+                    return self._send(200, {"ok": False, "error": "没有来源刷新任务"})
+                return self._send(200, {"ok": True, "task": task})
             if path == "/api/work":
                 wid = (q.get("id") or [""])[0]
                 cfg = C.load()
@@ -2019,6 +2083,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, _follow_timeline_payload(cfg))
             if path == "/api/channels":
                 cfg = C.load()
+                _local_channels = (q.get("local") or [""])[0] in ("1", "true", "yes")
                 bb = (cfg.get("sources") or {}).get("bilibili") or {}
                 chans = []
                 chans.append({"id": "bilibili", "name": "哔哩哔哩（大会员）",
@@ -2088,8 +2153,9 @@ class H(BaseHTTPRequestHandler):
                             _meta_by_source.setdefault(str(_ms.get("source")), []).append(_ms)
                     _chan_cache_key = (wid
                                        + (("@s%d" % int(_filter_season)) if _filter_season is not None else "")
-                                       + ("@bili1" if bb.get("cookies") else "@bili0"))
-                    cached = _CHANNEL_CACHE.get(_chan_cache_key)
+                                       + ("@bili1" if bb.get("cookies") else "@bili0")
+                                       + ("@local1" if _local_channels else ""))
+                    cached = None if _local_channels else _CHANNEL_CACHE.get(_chan_cache_key)
                     if cached and time.time() - cached[0] < 300:
                         ranked = [dict(x) for x in cached[1]]
                     else:
@@ -2109,6 +2175,15 @@ class H(BaseHTTPRequestHandler):
                                         except (TypeError, ValueError):
                                             pass
                                 _meta_ep_count = len(_saved_eps) or len(_saved_bili)
+                                if _local_channels:
+                                    if _meta_ep_count:
+                                        c["score"] = max(int(x.get("score") or 0) for x in _saved_bili)
+                                        c["from_metadata"] = True
+                                        c["note"] = "本地已有 %d 条 B站来源" % _meta_ep_count
+                                    else:
+                                        c["score"] = -1
+                                        c["note"] = "本地暂无来源，后台刷新中…"
+                                    return
                                 try:
                                     eps, _sn = vbili.find_work_episodes(
                                         bb.get("cookies") or "", work, log=lambda *a: None)
@@ -2140,6 +2215,18 @@ class H(BaseHTTPRequestHandler):
                                         c["note"] = "B站探测失败：" + str(exc)[:60]
                                 return
                             if cid.startswith("src:"):
+                                _saved = _meta_by_source.get(cid) or []
+                                if _saved:
+                                    _best = max(_saved, key=lambda x: (int(x.get("score") or 0), len(str(x.get("release_title") or ""))))
+                                    c["score"] = int(_best.get("score") or 0)
+                                    c["best_title"] = str(_best.get("release_title") or _best.get("title") or "")
+                                    c["note"] = "元数据已有 %d 条来源" % len(_saved)
+                                    c["from_metadata"] = True
+                                    return
+                                if _local_channels:
+                                    c["score"] = -1
+                                    c["note"] = "本地暂无来源，后台刷新中…"
+                                    return
                                 try:
                                     cs = next((x for x in (src.get("custom") or [])
                                                if isinstance(x, dict) and ("src:" + str(x.get("id") or "")) == cid), {})
@@ -2154,6 +2241,10 @@ class H(BaseHTTPRequestHandler):
                                     c["best_title"] = str(_best.get("release_title") or _best.get("title") or "")
                                     c["note"] = "元数据已有 %d 条来源" % len(_saved)
                                     c["from_metadata"] = True
+                                    return
+                                if _local_channels:
+                                    c["score"] = -1
+                                    c["note"] = "本地暂无来源，后台刷新中…"
                                     return
                                 if _meta_sources:
                                     c["score"] = -1
@@ -2207,7 +2298,8 @@ class H(BaseHTTPRequestHandler):
                         pool.shutdown(wait=False)
                         ranked = sorted(chans, key=lambda x: (x.get("score") is not None, x.get("score") or -999,
                                                               x.get("domestic") is True), reverse=True)
-                        _CHANNEL_CACHE[_chan_cache_key] = (time.time(), ranked)
+                        if not _local_channels:
+                            _CHANNEL_CACHE[_chan_cache_key] = (time.time(), ranked)
                     chans = [dict(x) for x in ranked]
                     try:
                         _seasons = list(work.get("seasons") or [])
@@ -3251,6 +3343,7 @@ class H(BaseHTTPRequestHandler):
                     C.patch({"follow": f, "source_prefs": _prefs_patch})
                 else:
                     C.patch({"follow": f})
+                _sr_task = _queue_follow_source_refresh(wid, _w0)
                 follow_ops.schedule_user_library_refresh(log=log)
                 _rec_now = next((x for x in f if str(x.get("id")) == wid), None)
                 if body.get("include_history"):
@@ -3314,7 +3407,11 @@ class H(BaseHTTPRequestHandler):
                                 {"work_id": wid, "name": nm})
                 except Exception as _te:
                     log(f"translation enqueue err {str(_te)[:120]}")
-                return self._send(200, {"ok": True, "follow": f, "assistant_task": atask})
+                _sr_payload = {"ok": True, "follow": f, "assistant_task": atask}
+                if isinstance(_sr_task, dict) and _sr_task.get("task_id"):
+                    _sr_payload["source_refresh"] = _sr_task
+                    _sr_payload["source_task_id"] = _sr_task.get("task_id")
+                return self._send(200, _sr_payload)
             if path == "/api/follow/season_download":
                 cfg = C.load()
                 f = cfg.get("follow") or []
@@ -3359,6 +3456,7 @@ class H(BaseHTTPRequestHandler):
                     sb[_k] = 0
                 ex["season_baselines"] = sb
                 C.patch({"follow": f})
+                _sr_task = _queue_follow_source_refresh(wid, work)
                 follow_ops.schedule_user_library_refresh(log=log)
                 try:
                     _grp = ""
@@ -3372,7 +3470,11 @@ class H(BaseHTTPRequestHandler):
                     log(f"预置下载记录失败 {wid}: {str(_se)[:120]}")
                 event_checker.follow_changed("season_download", wid, season=season)
                 log(f"检查本季更新：{work.get('title') or wid} 第{season}季")
-                return self._send(200, {"ok": True, "id": wid, "season": season})
+                _sr_payload = {"ok": True, "id": wid, "season": season}
+                if isinstance(_sr_task, dict) and _sr_task.get("task_id"):
+                    _sr_payload["source_refresh"] = _sr_task
+                    _sr_payload["source_task_id"] = _sr_task.get("task_id")
+                return self._send(200, _sr_payload)
             if path == "/api/follow/source_pref":
                 cfg = C.load()
                 f = cfg.get("follow") or []
@@ -3690,6 +3792,17 @@ class H(BaseHTTPRequestHandler):
 
                 threading.Thread(target=_bbg, daemon=True).start()
                 return self._send(200, {"ok": True, "started": True})
+            if path == "/api/work/sources/refresh":
+                wid = str(body.get("id") or body.get("work_id") or "")
+                if not wid:
+                    return self._send(200, {"ok": False, "error": "缺 id"})
+                season = body.get("season")
+                try:
+                    season = int(season) if season not in (None, "") else None
+                except (TypeError, ValueError):
+                    season = None
+                r = source_refresh.start_refresh(wid, season=season, log=log)
+                return self._send(200, r)
             if path == "/api/work/download_source":
                 cfg = C.load()
                 wid = str(body.get("id") or "")

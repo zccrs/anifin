@@ -126,6 +126,30 @@ async function api(path: string, opt?: Any): Promise<Any> {
 }
 const post = (path: string, body: Any) => api(path, { method: 'POST', body: JSON.stringify(body || {}) })
 
+const summarizeLocalSources = (list: Any[]): Any[] => {
+  const map = new Map<string, Any>()
+  for (const s of list || []) {
+    if (!s || typeof s !== 'object') continue
+    const source = String(s.source || '未知来源')
+    const q = (s.quality && typeof s.quality === 'object') ? s.quality : {}
+    const group = String(q.group || s.group || '').trim()
+    const up = String(q.up || (s.bili_ep && s.bili_ep.author) || '').trim()
+    const batch = s.batch === true || (s.episode == null && s.ep == null && Array.isArray(s.episode_range))
+    const key = source + '|' + group + '|' + up + '|' + (batch ? 'b' : 's')
+    const row = map.get(key) || { key, source, group, up, batch, eps: new Set<number>(), count: 0, title: '' }
+    if (batch) row.batch = true
+    else {
+      const ep = Number(s.episode != null ? s.episode : s.ep)
+      if (Number.isFinite(ep) && ep > 0) row.eps.add((Number(s.season) || 1) * 1000 + ep)
+    }
+    if (!row.title) row.title = String(s.release_title || s.title || '')
+    map.set(key, row)
+  }
+  return Array.from(map.values())
+    .map((r: Any) => ({ ...r, count: r.batch ? 1 : r.eps.size }))
+    .sort((a: Any, b: Any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
+}
+
 const I = {
   search: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>,
   bell: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>,
@@ -975,6 +999,12 @@ export default function App() {
   const [detailMenuOpen, setDetailMenuOpen] = useState(false)
   const [srcOpen, setSrcOpen] = useState(false)
   const [srcPlatform, setSrcPlatform] = useState('')
+  const [srcRefresh, setSrcRefresh] = useState<Any>(null)
+  const [srcSources, setSrcSources] = useState<Any[]>([])
+  const [chStarted, setChStarted] = useState(false)
+  const srcRefreshPoll = useRef<Any>(null)
+  const srcRefreshHandled = useRef<string>('')
+  const srcTaskApplyRef = useRef<Any>(null)
   const [videoPopup, setVideoPopup] = useState<Any>(null)
   const [storageTarget, setStorageTarget] = useState<Any>(null)
   const [metaAnalysisOpen, setMetaAnalysisOpen] = useState(false)
@@ -1210,6 +1240,12 @@ export default function App() {
       es = new EventSource('/api/events')
       es.onopen = () => { if (active && !document.hidden) refresh() }
       es.addEventListener('change', () => { if (!document.hidden) scheduleRefresh() })
+      es.addEventListener('source-refresh', (ev: Any) => {
+        try {
+          const t = JSON.parse((ev && ev.data) || '{}')
+          if (t && srcTaskApplyRef.current) srcTaskApplyRef.current(t)
+        } catch (e) {}
+      })
     } catch (e) {}
     const onVis = () => { if (active && !document.hidden) refresh() }
     document.addEventListener('visibilitychange', onVis)
@@ -1416,14 +1452,43 @@ export default function App() {
         return String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hans-CN')
       })
   }
-  const loadChannelOptions = async (wid?: string, season?: number | null) => {
+  const reloadWorkLocal = async (wid: string) => {
+    const d = await api('/api/work?id=' + encodeURIComponent(wid))
+    if (d && d.ok && d.work) {
+      setCur((prev: Any) => (prev && String(prev.id) === String(wid) ? d.work : prev))
+    }
+  }
+  const loadLocalSources = async (wid: string, season?: number | null) => {
+    const qs = '?id=' + encodeURIComponent(wid) + (season ? ('&season=' + encodeURIComponent(String(season))) : '')
+    const r = await api('/api/work/sources' + qs)
+    if (r && r.ok) setSrcSources(Array.isArray(r.sources) ? r.sources : [])
+  }
+  const stopSrcPoll = () => {
+    if (srcRefreshPoll.current) {
+      clearInterval(srcRefreshPoll.current)
+      srcRefreshPoll.current = null
+    }
+  }
+  const startSrcPoll = (taskId: string) => {
+    stopSrcPoll()
+    if (!taskId) return
+    srcRefreshPoll.current = setInterval(async () => {
+      const r = await api('/api/work/sources/task?task_id=' + encodeURIComponent(taskId))
+      if (r && r.ok && r.task && srcTaskApplyRef.current) srcTaskApplyRef.current(r.task)
+      else stopSrcPoll()
+    }, 900)
+  }
+  const loadChannelOptions = async (wid?: string, season?: number | null, reset = false) => {
     const reqId = ++chReq.current
     setChannelLoading(true); setChannelError('')
     const qid = wid || (chTarget && chTarget.id) || ''
     let qsn = season != null ? Number(season) : (chSeason != null ? Number(chSeason) : 0)
     if (!Number.isFinite(qsn) || qsn <= 0) qsn = 0
-    const qs = qid ? ('?id=' + encodeURIComponent(qid) + (qsn ? ('&season=' + encodeURIComponent(String(qsn))) : '')) : ''
-    const r = await api('/api/channels' + qs)
+    const params = new URLSearchParams()
+    if (qid) params.set('id', qid)
+    if (qsn) params.set('season', String(qsn))
+    params.set('local', '1')
+    const r = await api('/api/channels?' + params.toString())
     if (reqId !== chReq.current) return
     if (!r.ok || !Array.isArray(r.channels)) {
       setChannelError('无法加载追番渠道，请重试')
@@ -1431,18 +1496,59 @@ export default function App() {
     } else {
       const options = r.channels as Any[]
       setChannelOptions(options)
-      const preferred = bestFollowChannel(options)
-      const bestG = preferred ? bestChannelGroup(preferred) : null
-      setChSel(preferred ? [preferred.id] : [])
-      setChGroup(bestG ? String(bestG.name || '') : '')
+      const prevSel = reset ? [] : (chSel || []).filter((id: string) => options.some((x: Any) => x.id === id && x.available))
+      const preferred = prevSel.length ? options.find((x: Any) => x.id === prevSel[0]) : bestFollowChannel(options)
+      const selId = preferred ? preferred.id : ''
+      setChSel(selId ? [selId] : [])
+      const activeOpt = options.find((x: Any) => x.id === selId) || null
+      const groups = (activeOpt && activeOpt.groups) || []
+      if (reset || !chGroup || !groups.some((g: Any) => g.name === chGroup)) {
+        const recGroup = activeOpt ? bestChannelGroup(activeOpt) : null
+        setChGroup(recGroup ? String(recGroup.name || '') : '')
+      }
     }
     setChannelLoading(false)
+  }
+  const startSourceRefresh = async (wid: string, season?: number | null) => {
+    const body: Any = { id: wid }
+    if (season != null && Number(season) > 0) body.season = Number(season)
+    const r = await post('/api/work/sources/refresh', body)
+    if (r && r.ok) {
+      if (r.task && srcTaskApplyRef.current) srcTaskApplyRef.current(r.task)
+      else if (r.task_id) {
+        const t = await api('/api/work/sources/task?task_id=' + encodeURIComponent(String(r.task_id)))
+        if (t && t.ok && t.task && srcTaskApplyRef.current) srcTaskApplyRef.current(t.task)
+      }
+      return
+    }
+    showBanner('刷新来源失败：' + ((r && r.error) || '请求失败'))
+  }
+  srcTaskApplyRef.current = (task: Any) => {
+    if (!task) return
+    setSrcRefresh(task)
+    const key = String(task.task_id || '') + ':' + String(task.status || '') + ':' + String(task.done || 0) + ':' + String(task.updated || 0)
+    if (task.running) {
+      if (!srcRefreshPoll.current) startSrcPoll(String(task.task_id || ''))
+      return
+    }
+    stopSrcPoll()
+    if (srcRefreshHandled.current === key) return
+    srcRefreshHandled.current = key
+    const wid = String(task.work_id || '')
+    if (cur && String(cur.id) === wid) void reloadWorkLocal(wid)
+    if (chOpen && chTarget && String(chTarget.id) === wid) {
+      void loadLocalSources(wid, chSeason)
+      void loadChannelOptions(wid, chSeason, false)
+    }
   }
   const openChannel = (w: Any, season?: number | null) => {
     const rawSeason = season != null ? Number(season) : Number(currentSeasonOf(w, quarter))
     const sn = Number.isFinite(rawSeason) && rawSeason > 0 ? rawSeason : null
-    setChTarget(w); setChSeason(sn); setChSel([]); setChannelOptions([]); setChOpen(true)
-    void loadChannelOptions(w.id, sn)
+    setChTarget(w); setChSeason(sn); setChSel([]); setChGroup(''); setChannelOptions([]); setChannelError('')
+    setSrcSources([]); setChStarted(false); setChOpen(true)
+    void loadChannelOptions(w.id, sn, true)
+    void loadLocalSources(w.id, sn)
+    void startSourceRefresh(String(w.id), sn)
   }
   const startFollow = async () => {
     if (!chTarget) return
@@ -1458,9 +1564,16 @@ export default function App() {
     if (chGroup && chSel[0]) {
       try { await post('/api/follow/source_pref', { id: chTarget.id, season: seasonSn, source: chSel[0], group: chGroup }) } catch (e) {}
     }
-    setChOpen(false)
-    await loadFollow()
-    await refreshDownloads()
+    const task = r0 && r0.source_refresh && r0.source_refresh.task ? r0.source_refresh.task : null
+    if (task && task.running) {
+      setChStarted(true)
+      if (srcTaskApplyRef.current) srcTaskApplyRef.current(task)
+    } else {
+      setChOpen(false)
+      if (task && srcTaskApplyRef.current) srcTaskApplyRef.current(task)
+    }
+    void loadFollow()
+    void refreshDownloads()
     const at = r0 && r0.assistant_task
     const thr = followHistoryThreshold(cfg)
     showBanner('已开始追番' + (!cfg?.video_target ? '，请选择视频存储目录后才能下载' : '') + '；默认只追新集（总集数<' + thr + '集时自动含历史），需要旧集可点「补全所有视频」' + (at ? '，并已通知小龙猫挑选最佳片源' : ''))
@@ -1783,6 +1896,10 @@ export default function App() {
     : (wantedDetailSn != null && Number.isFinite(wantedDetailSn) && wantedDetailSn > 0
       ? wantedDetailSn
       : (Number(cur && cur.season_number) > 0 ? Number(cur.season_number) : 1))
+  useEffect(() => {
+    if (!srcOpen || !cur || !cur.id) return
+    void startSourceRefresh(String(cur.id), detailSn)
+  }, [srcOpen, cur && cur.id, detailSn])
   const detailSeasonObj = curSeasonSorted.find((x: Any) => Number(x.season) === Number(detailSn)) || curSeasonSorted[0] || null
   const detailMeta = seasonMetaOf(cur, detailSn)
   const detailTitle = seasonDisplayTitle(cur, (detailMeta && detailMeta.title) || (cur && cur.title) || '')
@@ -2338,13 +2455,33 @@ export default function App() {
                 }
                 return <CorrectionTarget label="视频来源" posClass="right-7 top-1" onCorrect={() => setCommunityWork({ ...cur, contributionTarget: { kind: 'source', label: '视频来源' }, communityMode: 'issue' })}>
                 <Panel className="p-4">
-                  <button type="button" aria-expanded={srcOpen} className="flex w-full items-center gap-2 text-left" onClick={() => setSrcOpen((v) => !v)}>
-                    <span className="shrink-0 text-sm font-semibold">视频来源</span>
-                    <span className="min-w-0 flex-1 truncate text-right text-xs text-[color:var(--text-3)]">{currentLabel}</span>
-                    <span className="shrink-0 text-xs text-[color:var(--text-3)]">{srcOpen ? '▴' : '▾'}</span>
-                  </button>
+                  <div className="flex w-full items-center gap-2">
+                    <button type="button" aria-expanded={srcOpen} className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => setSrcOpen((v) => !v)}>
+                      <span className="shrink-0 text-sm font-semibold">视频来源</span>
+                      <span className="min-w-0 flex-1 truncate text-right text-xs text-[color:var(--text-3)]">{currentLabel}</span>
+                      <span className="shrink-0 text-xs text-[color:var(--text-3)]">{srcOpen ? '▴' : '▾'}</span>
+                    </button>
+                    <button type="button" aria-label="刷新视频来源" title="刷新视频来源"
+                      className="shrink-0 rounded-full border border-current/15 px-2 py-0.5 text-[10px] font-semibold text-[color:var(--text-2)] hover:bg-current/10"
+                      onClick={(e: Any) => { e.stopPropagation(); void startSourceRefresh(String(cur.id), dsn0) }}>刷新</button>
+                  </div>
                   {srcOpen && (
                     <div className="mt-3 flex flex-col gap-2">
+                      {(() => {
+                        const t = srcRefresh && String(srcRefresh.work_id) === String(cur.id) ? srcRefresh : null
+                        if (!t) return null
+                        const errs = (t.errors || []).filter(Boolean)
+                        return <div role="status" aria-live="polite" className="rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-[11px] leading-5">
+                          {t.running ? (
+                            <div>正在刷新来源…{t.total ? (' ' + Number(t.done || 0) + '/' + Number(t.total || 0)) : ''}{t.current ? (' · 当前：' + t.current) : ''}</div>
+                          ) : t.status === 'failed' ? (
+                            <div className="text-red-500">失败原因：{t.error || errs[0] || '未知错误'}</div>
+                          ) : (
+                            <div>已更新 {Number(t.updated || 0)} 条{errs.length ? (' · 失败原因：' + errs.slice(0, 2).join('；')) : ''}</div>
+                          )}
+                          {t.running && errs.length > 0 && <div className="mt-0.5 text-[color:var(--text-3)]">失败原因：{errs.slice(0, 2).join('；')}</div>}
+                        </div>
+                      })()}
                       {rows.length ? (
                         <>
                           <div className="flex flex-wrap gap-1.5">
@@ -3053,9 +3190,40 @@ export default function App() {
           <GlassDialogTitle>开始追番</GlassDialogTitle>
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
           <div className="mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1 [&>*]:shrink-0">
+            {(() => {
+              const t = srcRefresh && chTarget && String(srcRefresh.work_id) === String(chTarget.id) ? srcRefresh : null
+              if (!t) return null
+              const errs = (t.errors || []).filter(Boolean)
+              return <div role="status" aria-live="polite" className="rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs leading-5">
+                {t.running ? (
+                  <div>正在刷新来源…{t.total ? (' ' + Number(t.done || 0) + '/' + Number(t.total || 0)) : ''}{t.current ? (' · 当前：' + t.current) : ''}</div>
+                ) : t.status === 'failed' ? (
+                  <div className="text-red-500">失败原因：{t.error || errs[0] || '未知错误'}</div>
+                ) : (
+                  <div>已更新 {Number(t.updated || 0)} 条{errs.length ? (' · 失败原因：' + errs.slice(0, 2).join('；')) : ''}</div>
+                )}
+                {t.running && errs.length > 0 && <div className="mt-0.5 text-[color:var(--text-3)]">失败原因：{errs.slice(0, 2).join('；')}</div>}
+              </div>
+            })()}
+            <div className="flex flex-col gap-1.5">
+              <div className="text-xs font-semibold text-[color:var(--text-3)]">已有视频来源（本地）</div>
+              {(() => {
+                const rows = summarizeLocalSources(srcSources)
+                if (!rows.length) return <div className="rounded-xl border border-current/10 px-3 py-2 text-xs text-[color:var(--text-3)]">本地暂无来源，正在后台查找新来源…</div>
+                return <div className="flex flex-col gap-1">
+                  {rows.slice(0, 12).map((r: Any) => (
+                    <div key={r.key} className="flex items-center gap-2 rounded-xl border border-current/10 bg-current/[0.03] px-2.5 py-1.5 text-xs">
+                      <span className="min-w-0 flex-1 truncate font-medium">{r.source}{r.group ? (' · ' + r.group) : ''}{r.up ? (' · UP主：' + r.up) : ''}</span>
+                      <span className="shrink-0 text-[10px] text-[color:var(--text-3)]">{r.batch ? '合集' : (r.count + ' 集')}</span>
+                    </div>
+                  ))}
+                  {rows.length > 12 && <div className="text-[10px] text-[color:var(--text-3)]">等 {rows.length} 组来源</div>}
+                </div>
+              })()}
+            </div>
             <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐搜索渠道（单选；优先完整集数，其次按选源分排序）</div>
-            {channelLoading && <div role="status" className="text-sm opacity-70">正在查询各来源并计算选源分…</div>}
-            {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions()}>重试</button></div>}
+            {channelLoading && <div role="status" className="text-sm opacity-70">正在加载本地来源…</div>}
+            {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions(undefined, undefined, true)}>重试</button></div>}
             {(() => {
               const recChannel = bestFollowChannel(channelOptions)
               const active = channelOptions.find((c: Any) => chSel.includes(c.id)) || recChannel || channelOptions.find((c: Any) => c.available) || channelOptions[0]
@@ -3107,11 +3275,17 @@ export default function App() {
             </div>
           </div>
           <GlassDialogFooter>
-            <GlassDialogClose>取消</GlassDialogClose>
-            <button type="button" className="onboarding-primary" disabled={channelLoading || !chSel.length || !(() => {
-              const c = channelOptions.find((x: Any) => x.id === chSel[0])
-              return !!(c && c.available && (c.groups || []).some((g: Any) => g.name === chGroup))
-            })()} onClick={startFollow}>开始追番</button>
+            {chStarted ? (
+              <GlassDialogClose>关闭</GlassDialogClose>
+            ) : (
+              <>
+                <GlassDialogClose>取消</GlassDialogClose>
+                <button type="button" className="onboarding-primary" disabled={!chSel.length || !(() => {
+                  const c = channelOptions.find((x: Any) => x.id === chSel[0])
+                  return !!(c && c.available)
+                })()} onClick={startFollow}>开始追番</button>
+              </>
+            )}
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>

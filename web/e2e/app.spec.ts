@@ -977,3 +977,82 @@ test('failed download retry button only appears on the downloads page', async ({
   await expect.poll(() => retried.length).toBe(1)
   expect(retried[0]).toMatchObject({ id: 'demo1', season: 1, ep: 1 })
 })
+
+test('detail source panel refreshes in background and updates without reload', async ({ page }) => {
+  await mockApi(page)
+  let refreshPosts = 0
+  let workGets = 0
+  let navigations = 0
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations += 1 })
+  const withSources = (group: string) => ({
+    ...work,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', sources: [
+      { source: 'dmhy', release_title: `[${group}] 测试作品 - 01 [1080p]`,
+        quality: { group, resolution: '1080p' }, episode: 1 },
+    ] }] }],
+  })
+  await page.route('**/api/work?*', async route => {
+    workGets += 1
+    await route.fulfill({ json: { ok: true, work: withSources(workGets > 1 ? '新组' : '旧组') } })
+  })
+  await page.route('**/api/work/sources/refresh', async route => {
+    refreshPosts += 1
+    await route.fulfill({ json: { ok: true, task_id: 't1', task: {
+      task_id: 't1', work_id: 'demo1', status: 'running', running: true,
+      total: 2, done: 0, current: '哔哩哔哩', errors: [], updated: 0,
+    } } })
+  })
+  await page.route('**/api/work/sources/task?*', async route => {
+    await route.fulfill({ json: { ok: true, task: {
+      task_id: 't1', work_id: 'demo1', status: 'done', running: false,
+      total: 2, done: 2, current: 'Nyaa.si', errors: [], updated: 4,
+    } } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品', { exact: true }).first().click()
+  await expect(page.getByRole('heading', { name: '测试作品' })).toBeVisible()
+  await page.locator('button[aria-expanded]', { hasText: '视频来源' }).click()
+  await expect.poll(() => refreshPosts).toBeGreaterThan(0)
+  await expect(page.getByText(/正在刷新来源…/)).toBeVisible()
+  await expect(page.getByText(/已更新 4 条/)).toBeVisible({ timeout: 5000 })
+  await expect(page.getByText('新组').first()).toBeVisible()
+  expect(navigations).toBe(1)
+  expect(workGets).toBeGreaterThan(1)
+})
+
+test('follow dialog shows local sources immediately with refresh progress', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/work/sources?*', route => route.fulfill({ json: { ok: true, sources: [
+    { source: 'mikan_cn', season: 1, episode: 1,
+      release_title: '[本地组] 测试作品 - 01 [1080p]',
+      quality: { group: '本地组', resolution: '1080p' } },
+  ] } }))
+  await page.route('**/api/work/sources/refresh', route => route.fulfill({ json: {
+    ok: true, task_id: 't2', task: {
+      task_id: 't2', work_id: 'demo1', status: 'running', running: true,
+      total: 3, done: 1, current: '动漫花园 DMHY', errors: [], updated: 0,
+    },
+  } }))
+  let polls = 0
+  await page.route('**/api/work/sources/task?*', route => {
+    polls += 1
+    return route.fulfill({ json: { ok: true, task: polls === 1 ? {
+      task_id: 't2', work_id: 'demo1', status: 'running', running: true,
+      total: 3, done: 1, current: '动漫花园 DMHY', errors: [], updated: 0,
+    } : {
+      task_id: 't2', work_id: 'demo1', status: 'done', running: false,
+      total: 3, done: 3, current: 'Nyaa.si', errors: [], updated: 7,
+    } } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品', { exact: true }).first().click()
+  await page.getByRole('button', { name: '开始追番', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText(/本地组/)).toBeVisible()
+  await expect(dialog.getByText(/正在刷新来源…/)).toBeVisible()
+  await expect(dialog.getByText(/已更新 7 条/)).toBeVisible({ timeout: 5000 })
+})
