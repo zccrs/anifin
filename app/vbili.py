@@ -1295,8 +1295,8 @@ def download_episode(cookies, epinfo, dest_path, progress=None):
     stream = playurl(cookies, epinfo.get("ep_id") or 0, epinfo.get("cid") or 0,
                      bvid=epinfo.get("bvid") or "", page=epinfo.get("page") or 1)
     tmpdir = tempfile.mkdtemp(prefix="anifin_bili_")
+    out_tmp = dest_path + ".part.mp4"
     try:
-        out_tmp = dest_path + ".part.mp4"
         ff = PH._find_ffmpeg()
         env = PH._ffmpeg_env(ff)
         if stream["kind"] == "dash":
@@ -1338,6 +1338,11 @@ def download_episode(cookies, epinfo, dest_path, progress=None):
                 "stream": stream, "media": media, "variant": variant}
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        try:
+            if os.path.exists(out_tmp):
+                os.remove(out_tmp)
+        except OSError:
+            pass
 
 
 def _probe_media(path):
@@ -1432,6 +1437,11 @@ def start_job(job_id, cookies, epinfo, dest_path, log=None, upload=None):
         except Exception as exc:                      # noqa: BLE001
             with _JOBS_LOCK:
                 _JOBS[job_id].update(state="failed", error=str(exc)[:180])
+            if upload:
+                try:
+                    os.remove(str(dest_path))
+                except OSError:
+                    pass
             if log:
                 log(f"B站直下失败：{str(exc)[:120]}")
 

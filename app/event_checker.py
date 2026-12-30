@@ -532,6 +532,20 @@ def _played_guard_fallback():
         pass
 
 
+def _cloud_temp_sweep():
+    """Scheduler maintenance: delete unreferenced Anifin-* cloud temp dirs."""
+    try:
+        cfg = C.load()
+        if not (cfg.get("tasks") or cfg.get("video_target") or
+                cfg.get("video_fallback_target") or cfg.get("mounts") or
+                cfg.get("history")):
+            return
+        import video_store
+        video_store.sweep_cloud_temp_if_due(cfg, log=_log)
+    except Exception as exc:                            # noqa: BLE001
+        _log("定期清扫网盘临时目录失败：" + str(exc)[:120])
+
+
 def _existing_preserve_next(name, now, *, every=None, daily=None, timezone=None):
     cur = scheduler.get_task(name)
     if not cur or cur.get("next_run") is None:
@@ -613,6 +627,17 @@ def sync_schedules(cfg=None):
     desired["played_guard_cleanup"] = {
         "callback": _played_guard_fallback, "every": 20.0,
         "meta": {"kind": "maintenance", "source": "played_guard"},
+    }
+    try:
+        import video_store
+        sweep_interval = max(60.0, float(video_store.CLOUD_SWEEP_INTERVAL))
+    except Exception:                                   # noqa: BLE001
+        sweep_interval = 1800.0
+    cur = _existing_preserve_next("cloud_temp_sweep", now, every=sweep_interval)
+    desired["cloud_temp_sweep"] = {
+        "callback": _cloud_temp_sweep, "every": sweep_interval,
+        "next_run": cur if cur is not None else now,
+        "meta": {"kind": "maintenance", "source": "cloud_temp"},
     }
     jf = cfg.get("jellyfin") or {}
     plan = cfg.get("jellyfin_refresh") if isinstance(cfg.get("jellyfin_refresh"), dict) else {}

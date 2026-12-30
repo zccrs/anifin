@@ -57,13 +57,34 @@ def _byte_count(value):
 
 
 def _cleanup_task_temp(cfg, task, force=True):
-    """Best-effort removal of a cloud task's temporary folder before it is abandoned."""
-    if not isinstance(task, dict) or not isinstance(task.get("cloud_destination"), dict):
+    """Best-effort removal of a task's cloud/acceleration temp folder."""
+    if not isinstance(task, dict):
         return
+    if isinstance(task.get("cloud_destination"), dict):
+        try:
+            video_store.cleanup_cloud_temp(cfg, task, force=force)
+        except Exception:
+            pass
     try:
-        video_store.cleanup_cloud_temp(cfg, task, force=force)
+        video_store.cleanup_accel_temp(cfg, task)
     except Exception:
         pass
+
+
+def _cleanup_bili_task_temp(task):
+    """Remove a B站直下 partial/temp file once the job ends or fails."""
+    dest = str((task or {}).get("bili_dest") or "")
+    if not dest:
+        return
+    paths = [dest + ".part.mp4"]
+    if str(task.get("bili_kind") or "local") == "115":
+        paths.append(dest)
+    for path in paths:
+        try:
+            if os.path.isfile(path) or os.path.islink(path):
+                os.remove(path)
+        except OSError:
+            pass
 
 
 def _failure_error(task, error):
@@ -960,11 +981,7 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
             continue
         if st.get("state") == "not_found":
             bb2 = ((cfg.get("sources") or {}).get("bilibili") or {})
-            if kind == "115" and dest and os.path.isfile(dest):
-                try:
-                    os.remove(dest)
-                except OSError:
-                    pass
+            _cleanup_bili_task_temp(tk)
             if tk.get("bili_ep") and bb2.get("cookies") and dest:
                 try:
                     E._bili_start_job(cfg, tk, bb2["cookies"], log=log)
@@ -974,6 +991,7 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                 continue
             tk["bili_error"] = "B站直下任务丢失"
         if st.get("state") == "done":
+            _cleanup_bili_task_temp(tk)
             try:
                 work = library.get(meta_dir, tk.get("work"))
                 if not work and tk.get("rel"):
@@ -1050,6 +1068,7 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                 direct_pending.append(tk)
             continue
         log(f"B站直下失败 {tk.get('title','')[:40]}: {st.get('error') or tk.get('bili_error') or ''}")
+        _cleanup_bili_task_temp(tk)
         result["failed"] += 1
         record(dict(tk, status="failed", error=st.get("error") or tk.get("bili_error") or ""))
     return direct_pending

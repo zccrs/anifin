@@ -24,6 +24,33 @@ class TaskReliabilityTest(unittest.TestCase):
             self.assertFalse(old.exists())
             self.assertTrue(new.exists())
 
+    def test_cleanup_stale_tmp_task_aware_removes_unreferenced_immediately(self):
+        with tempfile.TemporaryDirectory() as d:
+            active = Path(d) / "job-active.mp4"
+            active_part = Path(d) / "job-active.mp4.part.mp4"
+            orphan = Path(d) / "job-orphan.mp4"
+            orphan_part = Path(d) / "job-orphan.mp4.part.mp4"
+            sub = Path(d) / "job-orphan-dir"
+            for p in (active, active_part, orphan, orphan_part):
+                p.write_bytes(b"x")
+            sub.mkdir()
+            (sub / "x").write_bytes(b"y")
+            cfg = {"tasks": [{"status": "downloading", "bili_kind": "115",
+                              "bili_dest": str(active)}]}
+            removed = engine.cleanup_stale_tmp(d, cfg=cfg, tasks=cfg["tasks"])
+            self.assertEqual(removed, 3)
+            self.assertTrue(active.exists())
+            self.assertTrue(active_part.exists())
+            self.assertFalse(orphan.exists())
+            self.assertFalse(orphan_part.exists())
+            self.assertFalse(sub.exists())
+
+            cfg["tasks"][0]["status"] = "failed"
+            removed2 = engine.cleanup_stale_tmp(d, cfg=cfg, tasks=cfg["tasks"])
+            self.assertEqual(removed2, 2)
+            self.assertFalse(active.exists())
+            self.assertFalse(active_part.exists())
+
     def test_task_dedupe_matches_hash_and_url(self):
         cfg = {"tasks": [{"hash": "abc", "source_url": "magnet:?xt=urn:btih:abc"}], "history": []}
         self.assertIsNotNone(engine._task_dedupe_match(cfg, "abc", "", "w", 1, 1))

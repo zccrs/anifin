@@ -7,6 +7,7 @@ import v115
 import vquark
 import os
 import re
+import threading
 import time
 import videolayout as layout
 
@@ -525,8 +526,15 @@ def submit(cfg, dest, url):
     dest = resolve_target(cfg, dest)
     typ = dest.get("type") or mount_type(cfg, dest.get("mount_id"))
     if typ == "quark":
-        return _submit_quark(cfg, dest, url)
-    return _submit_115(cfg, dest, url)
+        out = _submit_quark(cfg, dest, url)
+    else:
+        out = _submit_115(cfg, dest, url)
+    saved = (out or {}).get("cloud_destination") or {}
+    saved_typ = saved.get("type") or mount_type(cfg, saved.get("mount_id") or "")
+    if saved_typ in _PENDING_TEMP_REFS:
+        for cid in _dest_ref_ids(saved, _CLOUD_SWEEP_KEYS):
+            remember_temp_dir(saved_typ, cid)
+    return out
 
 
 def _completed_115(cfg, task):
@@ -841,29 +849,53 @@ def _safe_delete_115_many(cookie, client, cids):
     return removed
 
 
-def _temp_entry_age_115(entry, now):
-    for key in ("t", "te"):
-        try:
-            ts = float((entry or {}).get(key) or 0)
-        except (TypeError, ValueError):
-            continue
-        if ts > 0:
-            return max(0.0, float(now) - ts)
-    return 0.0
+_PENDING_TEMP_REFS = {"115": {}, "quark": {}}
+_PENDING_TEMP_TTL = 900.0
+_TEMP_REFS_LOCK = threading.Lock()
+_TERMINAL_TASK_STATUSES = {"failed", "cancelled", "canceled", "done", "completed", "error"}
 
 
-def _temp_entry_age_quark(entry, now):
-    raw = (entry or {}).get("raw") or {}
-    for key in ("l_updated_at", "l_created_at", "updated_at", "created_at", "operated_at"):
-        try:
-            ts = float(raw.get(key) or 0)
-        except (TypeError, ValueError):
-            continue
-        if ts > 0:
-            if ts > 1e11:
-                ts /= 1000.0
-            return max(0.0, float(now) - ts)
-    return 0.0
+def remember_temp_dir(typ, cid, now=None):
+    """Protect a just-created cloud temp dir until its task is persisted."""
+    typ = str(typ or "")
+    cid = str(cid or "").strip()
+    if typ not in _PENDING_TEMP_REFS or not cid or cid == "0":
+        return
+    with _TEMP_REFS_LOCK:
+        _PENDING_TEMP_REFS[typ][cid] = time.time() if now is None else float(now)
+
+
+def forget_temp_dir(typ, cid):
+    typ = str(typ or "")
+    cid = str(cid or "").strip()
+    if typ in _PENDING_TEMP_REFS and cid:
+        with _TEMP_REFS_LOCK:
+            _PENDING_TEMP_REFS[typ].pop(cid, None)
+
+
+def _pending_temp_refs(typ, now=None):
+    now = time.time() if now is None else float(now)
+    with _TEMP_REFS_LOCK:
+        refs = _PENDING_TEMP_REFS.get(typ) or {}
+        for cid in [k for k, ts in refs.items() if now - float(ts or 0) > _PENDING_TEMP_TTL]:
+            refs.pop(cid, None)
+        return set(refs)
+
+
+def _task_in_progress(task):
+    if not isinstance(task, dict):
+        return False
+    return str(task.get("status") or "").strip().lower() not in _TERMINAL_TASK_STATUSES
+
+
+def _cloud_cookie(cfg, typ, mid):
+    if typ == "115":
+        if mid == "default":
+            return ((cfg.get("storage") or {}).get("115") or {}).get("cookies") or ""
+        return cookies(cfg, mid)
+    if mid == "default":
+        return quark_cookie(cfg, None) or ""
+    return quark_cookie(cfg, mid) or ""
 
 
 def _dest_ref_ids(dest, keys):
@@ -878,66 +910,84 @@ def _dest_ref_ids(dest, keys):
 _CLOUD_SWEEP_KEYS = ("task_cid", "task_pdir_fid", "parse_fid", "temp_root_fid",
                      "temp_root_cid", "submit_dir_fid", "submit_fid")
 _CLOUD_SWEEP_STATE = {"last": 0.0}
-CLOUD_SWEEP_MIN_AGE = int(os.environ.get("ANIFIN_CLOUD_TEMP_MIN_AGE", str(24 * 3600)))
-CLOUD_SWEEP_INTERVAL = int(os.environ.get("ANIFIN_CLOUD_SWEEP_INTERVAL", str(6 * 3600)))
+CLOUD_SWEEP_INTERVAL = int(os.environ.get("ANIFIN_CLOUD_SWEEP_INTERVAL", str(30 * 60)))
 
 
 def _collect_cloud_roots(cfg, tasks=None):
     roots = {}
-    sources = []
-    for key in ("video_target", "video_fallback_target"):
-        target = cfg.get(key)
-        if isinstance(target, dict) and target:
-            sources.append(target)
-    for task in list(tasks if tasks is not None else (cfg.get("tasks") or [])) + list(cfg.get("history") or []):
-        if isinstance(task, dict) and isinstance(task.get("cloud_destination"), dict):
-            sources.append(task["cloud_destination"])
-    for dest in sources:
+
+    def add(dest):
+        if not isinstance(dest, dict) or not dest:
+            return
         typ = dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")
         if typ not in ("115", "quark"):
-            continue
-        mid = str(dest.get("mount_id") or "")
+            return
+        mid = str(dest.get("mount_id") or "default")
         root = str(dest.get("cid") or "")
-        if not mid or not root:
-            continue
+        if not root:
+            return
         troot = str(dest.get("temp_root_cid" if typ == "115" else "temp_root_fid") or "")
         key = (typ, mid, root)
         if troot:
             roots[key] = troot
         else:
             roots.setdefault(key, "")
+
+    for key in ("video_target", "video_fallback_target"):
+        add(cfg.get(key))
+    for mount in cfg.get("mounts") or []:
+        if not isinstance(mount, dict) or mount.get("type") not in ("115", "quark"):
+            continue
+        mid = str(mount.get("id") or "")
+        if mid:
+            add({"type": mount["type"], "mount_id": mid,
+                 "cid": str(mount.get("root") or "0")})
+    storage = cfg.get("storage") or {}
+    if (storage.get("115") or {}).get("cookies"):
+        add({"type": "115", "mount_id": "default", "cid": "0"})
+    if (storage.get("quark") or {}).get("cookies"):
+        add({"type": "quark", "mount_id": "default", "cid": "0"})
+    for task in list(tasks if tasks is not None else (cfg.get("tasks") or [])) + list(cfg.get("history") or []):
+        if isinstance(task, dict) and isinstance(task.get("cloud_destination"), dict):
+            add(task["cloud_destination"])
     return roots
 
 
-def sweep_cloud_temp(cfg, tasks=None, now=None, min_age=None, log=None, force=False):
-    """Remove unreferenced Anifin-* temp folders older than min_age.
+def sweep_cloud_temp(cfg, tasks=None, log=None):
+    """Delete every Anifin-* temp folder not referenced by an in-progress task.
 
-    Only folders inside the dedicated Anifin临时下载 root are touched.  A
-    folder is protected when any current task references its id, or (115) when
-    an in-progress offline task still writes into it.  ``force`` skips the age
-    check for explicit/manual cleanups.
+    Scans both the dedicated ``Anifin临时下载`` root and the configured video
+    roots/mount roots (where acceleration or legacy code created ``Anifin-*``
+    folders).  There is no age threshold: failed, cancelled, timed-out, empty
+    and orphaned folders are removed immediately.
     """
     cfg = cfg or {}
-    if now is None:
-        now = time.time()
-    if min_age is None:
-        min_age = CLOUD_SWEEP_MIN_AGE
+    now = time.time()
     tasks = list(tasks if tasks is not None else (cfg.get("tasks") or []))
     protected = {"115": set(), "quark": set()}
+    for typ in protected:
+        protected[typ] |= _pending_temp_refs(typ, now)
     for task in tasks:
-        if not isinstance(task, dict):
+        if not _task_in_progress(task):
             continue
         dest = task.get("cloud_destination")
-        if not isinstance(dest, dict):
-            continue
-        typ = dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")
-        if typ in protected:
-            protected[typ] |= _dest_ref_ids(dest, _CLOUD_SWEEP_KEYS)
+        if isinstance(dest, dict):
+            typ = dest.get("type") or mount_type(cfg, dest.get("mount_id") or "")
+            if typ in protected:
+                protected[typ] |= _dest_ref_ids(dest, _CLOUD_SWEEP_KEYS)
+        accel = task.get("accel")
+        if isinstance(accel, dict):
+            cid = str(accel.get("cid") or "").strip()
+            if cid:
+                protected["115"].add(cid)
     stats = {"115": 0, "quark": 0, "kept": 0, "errors": 0}
+    offline_cache = {}
     for (typ, mid, root), known_troot in _collect_cloud_roots(cfg, tasks).items():
         try:
             if typ == "115":
-                cookie = cookies(cfg, mid)
+                cookie = _cloud_cookie(cfg, typ, mid)
+                if not cookie:
+                    continue
                 client = v115.client(cookie)
                 temp_root = known_troot
                 if not temp_root:
@@ -945,34 +995,47 @@ def sweep_cloud_temp(cfg, tasks=None, now=None, min_age=None, log=None, force=Fa
                         if str(entry.get("n") or "") == TEMP_ROOT_NAME:
                             temp_root = str(entry.get("cid") or "")
                             break
-                if not temp_root:
-                    continue
-                prot = set(protected["115"])
-                try:
-                    for row in offline_rows(client, cookies=cookie):
-                        wp = str(row.get("wp_path_id") or "")
-                        if wp and str(row.get("status")) not in ("-1", "2"):
-                            prot.add(wp)
-                except Exception:
+                if mid not in offline_cache:
+                    try:
+                        offline_cache[mid] = [
+                            str(row.get("wp_path_id") or "")
+                            for row in offline_rows(client, cookies=cookie)
+                            if str(row.get("wp_path_id") or "")
+                            and str(row.get("status")) not in ("-1", "2")
+                        ]
+                    except Exception:
+                        offline_cache[mid] = None
+                live_rows = offline_cache[mid]
+                if live_rows is None:
                     stats["errors"] += 1
                     continue
+                prot = set(protected["115"]) | set(live_rows)
+                scan_dirs = []
+                if temp_root:
+                    scan_dirs.append(temp_root)
+                if root and root not in scan_dirs:
+                    scan_dirs.append(root)
                 doomed = []
-                for entry in v115.list_dir(cookie, temp_root):
-                    name = str(entry.get("n") or "")
-                    cid = str(entry.get("cid") or "")
-                    if not name.startswith("Anifin-") or not cid.isdigit() or cid == "0":
-                        continue
-                    if cid in prot:
-                        stats["kept"] += 1
-                        continue
-                    if not force and _temp_entry_age_115(entry, now) < min_age:
-                        stats["kept"] += 1
-                        continue
-                    doomed.append(cid)
+                seen = set()
+                for parent in scan_dirs:
+                    for entry in v115.list_dir(cookie, parent):
+                        name = str(entry.get("n") or "")
+                        cid = str(entry.get("cid") or "")
+                        if not name.startswith("Anifin-") or not cid.isdigit() or cid == "0":
+                            continue
+                        if cid in (root, temp_root) or cid in seen:
+                            continue
+                        if cid in prot:
+                            stats["kept"] += 1
+                            continue
+                        seen.add(cid)
+                        doomed.append(cid)
                 if doomed:
                     stats["115"] += _safe_delete_115_many(cookie, client, doomed)
+                    for cid in doomed:
+                        forget_temp_dir("115", cid)
             else:
-                cookie = quark_cookie(cfg, mid)
+                cookie = _cloud_cookie(cfg, typ, mid)
                 if not cookie:
                     continue
                 temp_root = known_troot
@@ -981,23 +1044,30 @@ def sweep_cloud_temp(cfg, tasks=None, now=None, min_age=None, log=None, force=Fa
                         if entry.get("is_dir") and entry.get("name") == TEMP_ROOT_NAME:
                             temp_root = str(entry.get("fid") or "")
                             break
-                if not temp_root:
-                    continue
+                scan_dirs = []
+                if temp_root:
+                    scan_dirs.append(temp_root)
+                if root and root not in scan_dirs:
+                    scan_dirs.append(root)
                 doomed = []
-                for entry in quark_offline.list_dir(cookie, temp_root).get("files") or []:
-                    name = str(entry.get("name") or "")
-                    fid = str(entry.get("fid") or "")
-                    if not entry.get("is_dir") or not name.startswith("Anifin-") or not fid:
-                        continue
-                    if fid in protected["quark"]:
-                        stats["kept"] += 1
-                        continue
-                    if not force and _temp_entry_age_quark(entry, now) < min_age:
-                        stats["kept"] += 1
-                        continue
-                    doomed.append(fid)
+                seen = set()
+                for parent in scan_dirs:
+                    for entry in quark_offline.list_dir(cookie, parent).get("files") or []:
+                        name = str(entry.get("name") or "")
+                        fid = str(entry.get("fid") or "")
+                        if not entry.get("is_dir") or not name.startswith("Anifin-") or not fid:
+                            continue
+                        if fid in (root, temp_root) or fid in seen:
+                            continue
+                        if fid in protected["quark"]:
+                            stats["kept"] += 1
+                            continue
+                        seen.add(fid)
+                        doomed.append(fid)
                 if doomed and quark_offline.delete_items(cookie, doomed):
                     stats["quark"] += len(doomed)
+                    for fid in doomed:
+                        forget_temp_dir("quark", fid)
         except Exception as exc:
             stats["errors"] += 1
             if log:
@@ -1014,6 +1084,29 @@ def sweep_cloud_temp_if_due(cfg, log=None):
         return None
     _CLOUD_SWEEP_STATE["last"] = now
     return sweep_cloud_temp(cfg, log=log)
+
+
+def cleanup_accel_temp(cfg, task):
+    """Delete a stalled-download acceleration folder that a task still tracks."""
+    accel = (task or {}).get("accel") if isinstance(task, dict) else None
+    if not isinstance(accel, dict):
+        return False
+    cid = str(accel.get("cid") or "").strip()
+    if not cid.isdigit() or cid == "0":
+        return False
+    mid = str(accel.get("mount_id") or accel.get("active") or "default")
+    try:
+        cookie = _cloud_cookie(cfg or {}, "115", mid)
+        if not cookie:
+            return False
+        client = v115.client(cookie)
+        if not _safe_delete_115(cookie, client, cid):
+            return False
+        forget_temp_dir("115", cid)
+        accel.pop("cid", None)
+        return True
+    except Exception:
+        return False
 
 
 def cleanup_cloud_temp(cfg, task, force=False):
@@ -1041,7 +1134,11 @@ def cleanup_cloud_temp(cfg, task, force=False):
                 return False
             # The task folder only holds downloaded videos (already moved out
             # by normalize); remove it from the dedicated temp tree.
-            return quark_offline.delete_items(cookie, fids)
+            ok = quark_offline.delete_items(cookie, fids)
+            if ok:
+                for fid in fids:
+                    forget_temp_dir("quark", fid)
+            return ok
         except Exception:
             return False
     if typ != "115":
@@ -1063,7 +1160,10 @@ def cleanup_cloud_temp(cfg, task, force=False):
             fc = detail.get("fc")
             if fc is not None and str(fc) != "0":
                 return False
-        return _safe_delete_115(cookie, client, cid)
+        ok = _safe_delete_115(cookie, client, cid)
+        if ok:
+            forget_temp_dir("115", cid)
+        return ok
     except Exception:
         return False
 

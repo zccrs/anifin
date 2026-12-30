@@ -16,6 +16,7 @@ import events
 import meta_auto
 import scheduler
 import video_events
+import video_store
 
 
 class SchedulerTest(unittest.TestCase):
@@ -207,6 +208,9 @@ class EventCheckerTest(unittest.TestCase):
         self.assertIn("meta_marker_watch", names)
         self.assertIn("download_fallback", names)
         self.assertIn("played_guard_cleanup", names)
+        self.assertIn("cloud_temp_sweep", names)
+        self.assertEqual(scheduler.get_task("cloud_temp_sweep")["every"],
+                         float(video_store.CLOUD_SWEEP_INTERVAL))
         self.assertEqual(scheduler.get_task("follow:w1")["every"], 600.0)
         self.assertEqual(scheduler.get_task("follow:w2")["every"], 1800.0)
         self.assertEqual(scheduler.get_task("meta_marker_watch")["every"],

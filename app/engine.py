@@ -1720,25 +1720,51 @@ def _submit_video_fallback(cfg, task, log=_log, primary_error=""):
     return "cloud" if local.get("cloud_destination") else "local"
 
 
-def cleanup_stale_tmp(base=None, max_age_seconds=86400):
-    """Delete orphaned Bilibili temp downloads older than max_age_seconds."""
+def cleanup_stale_tmp(base=None, max_age_seconds=None, cfg=None, tasks=None):
+    """Delete orphaned Bilibili temp downloads.
+
+    With ``cfg``/``tasks`` (production path) every entry not referenced by an
+    in-progress B站 115 upload task is removed regardless of age.  Passing
+    ``max_age_seconds`` without cfg keeps the legacy age-filtered behavior.
+    """
     import time as _time
     base = base or "/data/.anifin-bili-tmp"
     if not os.path.isdir(base):
         return 0
+    keep = set()
+    if cfg is not None or tasks is not None:
+        task_list = list(tasks if tasks is not None else ((cfg or {}).get("tasks") or []))
+        for task in task_list:
+            if not isinstance(task, dict):
+                continue
+            if str(task.get("status") or "").strip().lower() in (
+                    "failed", "cancelled", "canceled", "done", "completed", "error"):
+                continue
+            if str(task.get("bili_kind") or "") != "115":
+                continue
+            dest = str(task.get("bili_dest") or "")
+            if not dest:
+                continue
+            name = os.path.basename(dest)
+            keep.add(name)
+            keep.add(name + ".part.mp4")
     now = _time.time()
     removed = 0
     for name in os.listdir(base):
+        if name in keep:
+            continue
         path = os.path.join(base, name)
         try:
             st = os.stat(path)
-            if now - st.st_mtime > max_age_seconds:
-                if os.path.isfile(path) or os.path.islink(path):
-                    os.unlink(path)
-                else:
-                    import shutil
-                    shutil.rmtree(path, ignore_errors=True)
-                removed += 1
+            if max_age_seconds is not None and cfg is None and tasks is None:
+                if now - st.st_mtime <= max_age_seconds:
+                    continue
+            if os.path.isfile(path) or os.path.islink(path):
+                os.unlink(path)
+            else:
+                import shutil
+                shutil.rmtree(path, ignore_errors=True)
+            removed += 1
         except OSError:
             continue
     return removed
@@ -1827,7 +1853,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
     try:
         video_store.rebind_targets(cfg)
         try:
-            cleanup_stale_tmp()
+            cleanup_stale_tmp(cfg=cfg, tasks=cfg.get("tasks"))
         except Exception:
             pass
         try:

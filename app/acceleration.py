@@ -129,7 +129,18 @@ def attempt(cfg, task, result, now=None):
     available = accounts(cfg)
     active = state.get("active")
     if active and (active not in available or active not in opt["order"]):
+        old_cid = str(state.get("cid") or "")
+        old_mid = active
+        if old_cid.isdigit() and old_cid != "0" and old_mid in available:
+            try:
+                old_cookie = available[old_mid][1]
+                old_client = v115.client(old_cookie)
+                v115.call(old_cookie, old_client, "fs_delete", old_cid)
+                video_store.forget_temp_dir("115", old_cid)
+            except Exception:
+                pass
         state.pop("active", None)
+        state.pop("cid", None)
         active = None
     for mid in opt["order"]:
         if mid not in available or (not active and mid in state["tried"]) or (active and mid != active):
@@ -150,8 +161,10 @@ def attempt(cfg, task, result, now=None):
                               {"url":source, "wp_path_id":cid})
                 if not r.get("state"):
                     raise ValueError("网盘未接受任务")
-                state.update(active=mid, cid=cid, folder=folder, last=now, percent=0,
+                state.update(active=mid, mount_id=mid, cid=cid, folder=folder,
+                             last=now, percent=0,
                              cloud_hash=r.get("info_hash") or task.get("hash") or "")
+                video_store.remember_temp_dir("115", cid)
                 task["accel_message"] = label + " 离线下载中（云端临时目录：" + folder + "）"
                 return []
             rows = video_store.offline_rows(client, cookies=cookies)
@@ -177,6 +190,8 @@ def attempt(cfg, task, result, now=None):
                 cid = str(state.get("cid") or "")
                 if cid.isdigit() and cid != "0":
                     v115.call(cookies, client, "fs_delete", cid)
+                    video_store.forget_temp_dir("115", cid)
+                    state.pop("cid", None)
                     cleaned = True
             except Exception as exc:
                 task["accel_cleanup_error"] = str(exc)[:120]
@@ -191,7 +206,16 @@ def attempt(cfg, task, result, now=None):
             task["status"] = "completed"
             return videos
         except Exception:
+            temp_cid = str(locals().get("cid") or state.get("cid") or "")
+            client_obj = locals().get("client")
+            if client_obj is not None and temp_cid.isdigit() and temp_cid != "0":
+                try:
+                    v115.call(cookies, client_obj, "fs_delete", temp_cid)
+                    video_store.forget_temp_dir("115", temp_cid)
+                except Exception:
+                    pass
             state.pop("active", None)
+            state.pop("cid", None)
             active = None
             task["accel_message"] = label + " 加速失败"
     task["accel_message"] = "所选网盘均未完成，继续本地下载"
