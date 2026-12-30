@@ -178,3 +178,29 @@
 - 容器内只读核验：`GET /api/about` 返回 `version=2.1.35`；`GET /` 引用 `assets/index-CFnjRm2A.js`，bundle 含「仅显示最近」与 `offset=0&limit=`；`GET /api/image-cache/list?offset=0&limit=30` 返回 `count=19940, total_bytes=2306340588, items=30, limit=30`。
 - SSE 核验：连接 `/api/events` 返回 `text/event-stream; charset=utf-8` 与 `: connected`；请求 `/api/image-cache/summary?force=1` 写入摘要缓存后，同一连接收到 `event: change`。
 - 生产页面浏览器交互未执行：公网入口跳转到 LazyCat 登录页，当前自动化浏览器无生产登录态；页面行为由 Playwright mock-API 用例覆盖，部署侧核验了实际 bundle 与 API/SSE。
+
+## 12. 播放时按需下载弹幕（2.1.34 / 2.1.36）
+
+### 12.1 行为变更
+
+- `danmu_plugin._configure` 固定写入 `DownloadOption/EnableAutoDownload=false`：Jellyfin 扫描、元数据更新不再触发插件自动下载，避免全库扫描集中请求 `danmu_api` 触发限流。`Scraper/弹幕API Enable` 仍随设置开关。
+- `jfproxy` 检测开始播放请求：`GET/POST /Items|Videos/{id}/PlaybackInfo`，以及 `POST /Sessions/Playing`、`/Sessions/Playing/Started` 的 `ItemId`；`/Sessions/Playing/Progress`、`Stopped` 和 `stream` 不触发。
+- `danmu_refresh.ensure_playback_danmu`：
+  - 先请求插件 `/api/danmu/{id}`，已有 XML 则跳过；
+  - 同一集 5 分钟内去重节流（`PLAYBACK_COOLDOWN_SECONDS=300`），避免一次播放的多个请求重复触发；
+  - 剧集已有 `DanmuID` 时优先按该来源下载；否则用季 `DanmuID` 或按标题/年份/集数匹配来源，写入剧集 `DanmuID`；
+  - 通过插件 `/api/{site}/danmu/{commentId}/download` 获取 XML，由 Anifin 原子写入可写 upper（`meta_layout.writable_meta_root()`），并将 `quarter-library` / `user-library` / `meta-view` 路径映射回真实元数据相对路径；
+  - 下载或写入失败时回退到插件 `/api/danmu/{id}/refresh`（`ForceSingle`）作为兼容路径。手动单集/整季 refresh 在插件自动下载关闭后也走同一显式触发/写入链路。
+- `danmu_api`（`cloud.lazycat.app.danmu-api`）默认 `RATE_LIMIT_MAX_REQUESTS=3/min` 调整为 `50/min`（服务端说明上限 50，0 表示不限流），避免单集播放的搜索+分集+下载请求触发 429。
+
+### 12.2 测试与发布核验（2.1.36）
+
+- 单元测试：`tests.test_danmu_plugin`、`tests.test_danmu_refresh`、`tests.test_follow_proxy` 共 42 项通过；覆盖 `EnableAutoDownload=false`、播放检测、已有 XML 跳过、5 分钟去重、剧集/季来源 commentId 映射、未匹配来源匹配后写 XML、下载失败回退、非 Episode 跳过。
+- 生产发布：GitHub Release `v2.1.36` LPK 安装到 `cloud.lazycat.app.anifin`，`GET /api/about` 返回 `version=2.1.36`；插件 XML `EnableAutoDownload=false`。
+- 扫描不触发弹幕请求：2.1.36 启动及 `LibraryMonitor` 刷新日志（2026-12-30 08:38:15 之后）中 `弹幕API` 命中 0 条、`Episode update/force single` 命中 0 条。
+- 点播触发下载：对无弹幕剧集 `483de28b0094186315bdb990beec84d8`（冰之城墙 S01E02）和 `a9dc206a4ed8bb1b3e4e7b8c27e72c38`（S01E03）经 `/jellyfin/Sessions/Playing` POST（HTTP 204）触发，`/api/danmu/{id}` 由 `{"url":""}` 变为非空 raw URL；`DanmuID=danmuapi:63710`，代理 `/jellyfin/api/danmu/{id}/raw` HTTP 200、675B XML；XML 落盘 upper：
+  - `动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}/Season 01/冰之城墙 - S01E02 - Sakurato - 1080p - 10bit.xml`
+  - `.../冰之城墙 - S01E03 - Sakurato - 1080p - 10bit.xml`
+  已有 `DanmuID` 的 `a902fcdc114549b818d0de51dedfc1ae`（S01E01）随后经同一入口补齐 XML，`/api/danmu/{id}` 返回非空。
+- 限流核验：`GET https://danmu-api.zccrs.heiyu.space/api/config` 的 `envs.RATE_LIMIT_MAX_REQUESTS=50`。
+- 观察：测试的 user-library `.strm` 剧集直接 `POST /PlaybackInfo` 在当前环境可能长时间无响应（与本次改动无关的媒体探测等待）；本改动的播放检测在后台线程执行，`Sessions/Playing` 路径 204 且弹幕下载不受影响。
