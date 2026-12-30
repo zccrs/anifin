@@ -782,16 +782,46 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         self.assertEqual(patched[-1]["tasks"], [task])
 
     def test_enqueue_trial_episode_returns_already_for_existing_real_video(self):
+        source_title = "[G2] Test - 01 [1080p]"
+        source = item(1, group="G2", score=500, ih="8" * 40,
+                      title=source_title, release_title=source_title)
         with patch.object(library, "catalog_entry", return_value=self.work), \
              patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=[source]), \
              patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
              patch.object(video_manager.VideoManager, "find_real_url", return_value="http://x/real"), \
-             patch.object(video_manager.VideoManager, "real_video_present", return_value=True), \
+             patch.object(video_manager.VideoManager, "has_video", return_value=True) as has_video, \
              patch.object(engine, "add_video_download") as add:
             r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1)
         self.assertTrue(r["ok"])
         self.assertTrue(r["already"])
+        has_video.assert_called_once_with(self.work, 1, 1, source_title=source_title)
         add.assert_not_called()
+
+    def test_enqueue_trial_episode_does_not_skip_different_existing_variant(self):
+        source_title = "[G2] Test - 01 [1080p]"
+        source = item(1, group="G2", score=500, ih="8" * 40,
+                      title=source_title, release_title=source_title)
+        added = []
+        task = {"work": self.work["id"], "season": 1, "ep": 1, "hash": "8" * 40}
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=[source]), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value="http://x/real"), \
+             patch.object(video_manager.VideoManager, "has_video", return_value=False) as has_video, \
+             patch.object(video_manager.VideoManager, "real_video_present", return_value=True), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": task}), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM.C, "patch"), \
+             patch("video_events.wake"):
+            r = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1)
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(r.get("already"))
+        has_video.assert_called_once_with(self.work, 1, 1, source_title=source_title)
+        self.assertEqual(added[0]["source_title"], source_title)
 
     def test_enqueue_trial_episode_precheck_duplicate_returns_already(self):
         with patch.object(library, "catalog_entry", return_value=self.work), \

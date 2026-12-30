@@ -650,14 +650,6 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         vm.cleanup_invalid_entries(work, season, episode)
     except Exception:
         pass
-    try:
-        if vm.find_real_url(work, season, episode, movie=(work.get("library") == "电影")):
-            if vm.real_video_present(work, season, episode):
-                return {"ok": True, "already": True}
-            # .strm 指向的真实地址在网盘不存在：回退为占位地址，继续走下载。
-            vm.downgrade_invalid_real_strm(wid, work, season, episode)
-    except Exception:
-        pass
     title = work.get("title") or ""
     lib = work.get("library") or "动漫"
     rel = work.get("path") or ""
@@ -693,7 +685,7 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
             continue
         sc = E._item_score(it)
         if best is None or sc > best[0]:
-            best = (sc, ih, it.get("title", ""))
+            best = (sc, ih, str(it.get("release_title") or it.get("title") or title))
     batch_item = None
     if best:
         url = E._magnet(best[1], best[2] or title)
@@ -717,6 +709,29 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
                            and E._item_episode(it) == episode]
         if direct_pool:
             direct_item = max(direct_pool, key=lambda it: E._item_score(it))
+    if best:
+        selected_source_title = str(best[2] or title)
+    elif batch_item:
+        selected_source_title = str(
+            batch_item.get("release_title") or batch_item.get("title") or title)
+    elif direct_item:
+        selected_source_title = str(
+            direct_item.get("release_title") or direct_item.get("title") or title)
+    else:
+        selected_source_title = ""
+    if selected_source_title:
+        try:
+            if vm.find_real_url(work, season, episode,
+                                movie=(work.get("library") == "电影")):
+                if vm.has_video(work, season, episode,
+                                source_title=selected_source_title):
+                    return {"ok": True, "already": True}
+                # A different valid variant is not a match and must be kept. Only
+                # repair the real .strm when the target contains no valid video.
+                if not vm.real_video_present(work, season, episode):
+                    vm.downgrade_invalid_real_strm(wid, work, season, episode)
+        except Exception:
+            pass
     if direct_item:
         brole, btarget, bkind = E._bili_storage_target(cfg)
         if not btarget:
@@ -775,7 +790,8 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
                 "direct": True}
     if not url:
         return {"ok": False, "error": "未找到这一集的片源"}
-    args = {"title": title, "url": url, "library": lib, "year": str(work.get("year") or ""),
+    args = {"title": title, "source_title": selected_source_title,
+            "url": url, "library": lib, "year": str(work.get("year") or ""),
             "tmdb": str(work.get("tmdb") or ""), "season": season, "episode": episode,
             "work_id": str(wid), "rel": rel, "trial": bool(trial)}
     if batch_item:

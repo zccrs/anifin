@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import download_history as DH
+import download_manager as DM
 import placeholder
 import video_events
 import video_manager
@@ -825,6 +826,43 @@ class ApiEndpointsTest(unittest.TestCase):
         self.assertEqual(r["total"], 1)
         self.assertIn("E1:no source", r["error"])
         run.assert_not_called()
+
+    def test_api_complete_season_keeps_different_source_variant(self):
+        work = {"id": "w1", "title": "Test", "library": "动漫", "year": "2026",
+                "path": "动漫/Test (2026)",
+                "seasons": [{"season": 1, "episodes": [{"ep": 1}]}]}
+        source_title = "[GroupB] Test - 01 [1080p]"
+        source = {"title": source_title, "release_title": source_title,
+                  "season": 1, "episode": 1, "source": "mikan", "score": 500,
+                  "infohash": "8" * 40, "magnet": "magnet:?xt=urn:btih:" + "8" * 40,
+                  "quality": {"group": "GroupB"}}
+        meta_dir = Path(self.A.C.CFG_PATH).parent / "meta"
+        (meta_dir / work["path"] / "Season 01").mkdir(parents=True, exist_ok=True)
+        cfg = {"meta_dir": str(meta_dir), "tasks": [], "follow": []}
+        task = {"work": "w1", "season": 1, "ep": 1, "hash": "8" * 40}
+        added = []
+        done = threading.Event()
+        with patch.object(self.A.C, "load", return_value=cfg), \
+             patch.object(self.A.C, "patch"), \
+             patch.object(self.A.library, "get", return_value=work), \
+             patch.object(self.A.library, "catalog_entry", return_value=None), \
+             patch.object(DM.DS, "sources_for_work", return_value=[source]), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value="http://x/real"), \
+             patch.object(video_manager.VideoManager, "has_video", return_value=False) as has_video, \
+             patch.object(video_manager.VideoManager, "real_video_present", return_value=True), \
+             patch.object(self.A.engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": task}), \
+             patch.object(self.A.engine, "run_and_save",
+                          side_effect=lambda **kw: done.set() or {"ok": True}), \
+             patch("video_events.wake"):
+            status, result = self.call("/api/work/complete_season", {"id": "w1", "season": 1})
+            self.assertTrue(done.wait(2))
+        self.assertEqual(status, 200)
+        self.assertEqual((result["exist"], result["queued"], result["total"]), (0, 1, 1))
+        has_video.assert_called_once_with(work, 1, 1, source_title=source_title)
+        self.assertEqual(added[0]["source_title"], source_title)
 
     def test_api_downloads_does_not_infer_name_from_strm_path(self):
         tmp = Path(self.tmp.name)
