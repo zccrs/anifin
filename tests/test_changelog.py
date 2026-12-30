@@ -32,6 +32,16 @@ class ChangelogTests(unittest.TestCase):
         self.assertIn("删除作品", summary)
         self.assertIn("新名", summary)
 
+    def test_legacy_meta_job_gets_truthful_chinese_explanation(self):
+        summary = main._meta_job_changelog({"title": "abc123", "done": 9})
+        self.assertIn("元数据版本 abc123", summary)
+        self.assertIn("9 个文件变更", summary)
+        self.assertIn("无法还原具体作品、季度或分集差异", summary)
+
+    def test_meta_job_keeps_real_catalog_diff(self):
+        expected = "新增 1 部；修改 0 部；删除 0 部。"
+        self.assertEqual(main._meta_job_changelog({"changelog": expected}), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

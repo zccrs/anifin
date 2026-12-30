@@ -656,6 +656,20 @@ def _catalog_change_summary(previous, current):
     return "；".join(parts) + "。"
 
 
+def _meta_job_changelog(job):
+    """Return truthful Chinese detail even for sync rows created before snapshots existed."""
+    existing = str((job or {}).get("changelog") or "").strip()
+    if existing:
+        return existing
+    title = str((job or {}).get("title") or "未知版本")
+    try:
+        files = int((job or {}).get("done") or 0)
+    except (TypeError, ValueError):
+        files = 0
+    return (f"已同步到元数据版本 {title}，历史记录登记 {files} 个文件变更。"
+            "该记录创建于作品目录快照功能上线前，未保存旧 catalog，无法还原具体作品、季度或分集差异。")
+
+
 def _about_payload():
     bd = library.builtin_dir()
     works = library.catalog()
@@ -1354,6 +1368,9 @@ class H(BaseHTTPRequestHandler):
                 labels = dict(snap.get("labels") or {})
                 labels["backfill_history"] = "补全历史季度元数据"
                 hist = list(snap.get("history") or [])
+                for job in hist:
+                    if isinstance(job, dict) and job.get("kind") == "meta_git":
+                        job["changelog"] = _meta_job_changelog(job)
                 try:
                     bh = backfill_history.status()
                     bcur = bh.get("current")

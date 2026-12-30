@@ -71,6 +71,11 @@ jobs:
           TEST_DATA_DIR: /tmp/anifin-test-data
         run: python3 tests/test_smoke.py
 
+      - name: Run changelog unit tests inside app container
+        run: |
+          docker cp tests/test_changelog.py anifin-test:/tmp/test_changelog.py
+          docker exec anifin-test python -c 'import sys, unittest; sys.path.insert(0, "/app/app"); sys.path.insert(0, "/tmp"); import test_changelog; suite = unittest.defaultTestLoader.loadTestsFromModule(test_changelog); result = unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(0 if result.wasSuccessful() else 1)'
+
       - name: Dump container logs on failure
         if: failure()
         run: docker logs --tail 200 anifin-test || true
