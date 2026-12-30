@@ -220,6 +220,13 @@ class MetaFuseTest(unittest.TestCase):
         self.assertTrue(stat.S_ISDIR(work_st["st_mode"]))
         self.assertEqual(self.fetched, [])
 
+    def test_readdir_hides_directories_with_no_visible_descendants(self):
+        stale = self.root / "动漫/2023年-夏季番/百姓贵族 第二季 (2023)/Season 01"
+        stale.mkdir(parents=True)
+        names = self.fs.readdir("/动漫/2023年-夏季番")
+        self.assertNotIn("百姓贵族 第二季 (2023)", names)
+        self.assertIn("作品 (2024)", self.fs.readdir("/动漫/2024年-冬季番"))
+
     def test_catalog_path_year_and_state_pair_use_work_year(self):
         work_rel = "动漫/2024年-秋季番/乱马1／2 (2026)"
         rel = work_rel + "/Season 03/poster.webp"

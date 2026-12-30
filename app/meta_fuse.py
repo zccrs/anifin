@@ -1093,7 +1093,60 @@ class ImageFilesystem:
             return [".", ".."] + sorted(out)
         base_rel = res.get("real_rel", res["rel"])
         out = self._dir_names(base_rel, apply_visible=not res.get("mapped"))
-        return [".", ".."] + out
+        cache = {}
+        visible = [name for name in out
+                   if self._has_visible_entries((res["rel"] + "/" + name).strip("/"),
+                                                cache=cache)]
+        return [".", ".."] + visible
+
+    def _has_visible_entries(self, rel, *, cache=None, visiting=None):
+        """Whether a directory contains a visible file anywhere below it.
+
+        Git does not track directories, and a lower directory can outlive all
+        of its files after whiteouts are applied. Filter those empty subtrees
+        while listing the merged view so stale directories do not reach API or
+        media-library scanners.
+        """
+        cache = cache if cache is not None else {}
+        visiting = visiting if visiting is not None else set()
+        rel = self._rel(rel)
+        if rel in cache:
+            return cache[rel]
+        if self._visible_paths is not None and any(
+                path == rel or path.startswith(rel + "/")
+                for path in self._visible_paths):
+            cache[rel] = True
+            return True
+        if rel in visiting:
+            return False
+        res = self._resolve("/" + rel if rel else "/")
+        if not res:
+            cache[rel] = False
+            return False
+        if res["kind"] not in ("dir", "series_root"):
+            cache[rel] = True
+            return True
+        if res["kind"] == "series_root":
+            entry = res["series"]
+            if entry.get("nfo") and not self._series_nfo_hidden(entry):
+                cache[rel] = True
+                return True
+            visiting.add(rel)
+            result = any(self._has_visible_entries(target, cache=cache,
+                                                   visiting=visiting)
+                         for target in entry.get("seasons", {}).values())
+            visiting.discard(rel)
+            cache[rel] = result
+            return result
+        base_rel = res.get("real_rel", res["rel"])
+        names = self._dir_names(base_rel, apply_visible=not res.get("mapped"))
+        visiting.add(rel)
+        result = any(self._has_visible_entries(
+            (rel + "/" + name).strip("/"), cache=cache, visiting=visiting)
+            for name in names)
+        visiting.discard(rel)
+        cache[rel] = result
+        return result
 
     def _series_write_target(self, rel, create=False):
         entry = self._series_entry_for(rel)
