@@ -178,6 +178,11 @@ class SeriesAggregationTest(unittest.TestCase):
                       {r["dir"] for r in qm["series"]})
 
     def test_quarter_builder_and_path_projection(self):
+        spring_nfo = self.meta / REL1 / "tvshow.nfo"
+        spring_nfo.write_text(
+            spring_nfo.read_text(encoding="utf-8").replace(
+                "<title>冰之城墙 第一季</title>", "<title>冰之城墙</title>"),
+            encoding="utf-8")
         data = jf._build_quarter_series_map(meta_dir=str(self.meta))
         self.assertEqual(data["view"], "quarter")
         rows = {r["dir"]: r for r in data["series"]}

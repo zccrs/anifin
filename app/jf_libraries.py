@@ -561,6 +561,18 @@ def _build_quarter_series_map(meta_dir=None, allowed=None):
                         q_title = nfo_title
             except OSError:
                 pass
+            if q_title == core["series_title"]:
+                try:
+                    season_number = int(L.series_fields(q_work).get("season_number") or 0)
+                except (TypeError, ValueError):
+                    season_number = 0
+                if season_number > 0:
+                    chinese_numbers = ("", "一", "二", "三", "四", "五", "六",
+                                       "七", "八", "九", "十")
+                    season_label = (chinese_numbers[season_number]
+                                    if season_number < len(chinese_numbers)
+                                    else str(season_number))
+                    q_title = f"{q_title} 第{season_label}季"
             q_nfo = _series_nfo_text(
                 meta, anchor_rel, q_title, core["year"], core["tmdb"], core["sid"])
             rows.append({
