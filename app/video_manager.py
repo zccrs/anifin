@@ -463,6 +463,90 @@ class VideoManager:
             "source": "storage",
         }
 
+    @staticmethod
+    def _work_dir_keys(work, title_dir, movie):
+        """云端作品目录匹配键：(tmdb 标记, 归一化标题, 年份)。"""
+        tmdb = "" if movie else layout._tmdb_of(work)
+        year = layout._year_of(work)
+        stem = re.sub(r"(?i)\s*\{tmdb-\d+\}", "", str(title_dir or "")).strip()
+        stem = re.sub(r"\s*\(\d{4}\)$", "", stem).strip()
+        return tmdb, stem, year
+
+    def _cloud_work_dirs(self, provider, cookie, root, cat, title_dir, work, movie):
+        """列出该作品在云端可能对应的作品目录 [(目录名, cid)]，当前标题目录优先。
+
+        作品改名后，旧的云端目录（同 tmdb 标记 / 同名同年）里仍可能保存着本地
+        .strm 指向的真实视频；只认当前标题推导出的单一目录会把可播 strm 全隐掉。
+        """
+        list_fn = self._list_115 if provider == "115" else self._list_quark
+        walk = self._walk_115 if provider == "115" else self._walk_quark
+        try:
+            cat_cid = walk(cookie, root, [cat])
+        except Exception:
+            return []
+        if not cat_cid:
+            return []
+        tmdb, stem, year = self._work_dir_keys(work, title_dir, movie)
+        if movie:
+            cur_season = 0
+        else:
+            import library as _L
+            cur_season = _L._season_from_title(title_dir) or 0
+            if not cur_season:
+                try:
+                    cur_season = int(work.get("season_number") or 0)
+                except (TypeError, ValueError):
+                    cur_season = 0
+
+        def _sibling_season(name):
+            import library as _L
+            return _L._season_from_title(str(name or "")) or 0
+
+        def _stem_of(name):
+            s = re.sub(r"(?i)\s*\{tmdb-\d+\}", "", str(name or "")).strip()
+            s = re.sub(r"\s*\(\d{4}\)$", "", s).strip()
+            return re.sub(r"\s+", " ", s)
+
+        out, seen, sibs = [], set(), []
+        for e in list_fn(cookie, cat_cid):
+            if not is_dir_entry(provider, e):
+                continue
+            name = _entry_name(e)
+            if provider == "115":
+                cid = str(e.get("cid") or e.get("fid") or "")
+            else:
+                cid = str(e.get("fid") or "")
+            if not cid:
+                continue
+            if name == title_dir:
+                out.append((name, cid))
+                seen.add(cid)
+                continue
+            ok = False
+            if tmdb:
+                ok = bool(re.search(r"(?i)\{tmdb-%s\}" % re.escape(tmdb), name))
+            else:
+                o_stem = _stem_of(name)
+                ok = bool(o_stem) and bool(stem) and (
+                    o_stem == stem or o_stem.startswith(stem + " ")
+                    or stem.startswith(o_stem + " "))
+                if ok and year and ("(%s)" % year) not in name:
+                    ok = False
+            if ok and not movie:
+                # 同一 tmdb 的多季作品：只纳同季（或旧目录无季标签）的兄弟目录
+                sib_season = _sibling_season(name)
+                if cur_season:
+                    ok = sib_season in (0, cur_season)
+                else:
+                    ok = sib_season == 0
+            if ok:
+                sibs.append((name, cid))
+        for name, cid in sorted(sibs):
+            if cid not in seen:
+                out.append((name, cid))
+                seen.add(cid)
+        return out
+
     def _iter_115_records(self, target, work):
         mid = str(target.get("mount_id") or "")
         cookie = video_store.cookies(self.cfg, mid)
@@ -473,36 +557,46 @@ class VideoManager:
         base = self.target_virtual_base(target)
         cat = layout._category(work)
         title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
-        work_parts = [cat, title_dir]
-        wcid = self._walk_115(cookie, root, work_parts)
-        if not wcid:
-            return
-        if movie:
-            vdir = _virtual_join(base, cat, title_dir)
-            for x in self._list_115(cookie, wcid):
-                if not is_valid_video_entry("115", x):
-                    continue
-                yield self._record(target, "115", x, 1, 1, vdir)
-            return
-        for sd in self._list_115(cookie, wcid):
-            if not is_dir_entry("115", sd):
+        dirs = self._cloud_work_dirs("115", cookie, root, cat, title_dir, work, movie)
+        seen_dirs, seen_files = set(), set()
+        for _dname, wcid in dirs:
+            if not wcid or wcid in seen_dirs:
                 continue
-            sname = _entry_name(sd)
-            m = re.fullmatch(r"Season\s+(\d+)", sname, re.I)
-            if not m:
+            seen_dirs.add(wcid)
+            if movie:
+                vdir = _virtual_join(base, cat, title_dir)
+                for x in self._list_115(cookie, wcid):
+                    if not is_valid_video_entry("115", x):
+                        continue
+                    key = (str(x.get("fid") or ""), _entry_name(x))
+                    if key in seen_files:
+                        continue
+                    seen_files.add(key)
+                    yield self._record(target, "115", x, 1, 1, vdir)
                 continue
-            sn = int(m.group(1))
-            scid = str(sd.get("cid") or sd.get("fid") or "")
-            if not scid:
-                continue
-            vdir = _virtual_join(base, cat, title_dir, sname)
-            for x in self._list_115(cookie, scid):
-                if not is_valid_video_entry("115", x):
+            for sd in self._list_115(cookie, wcid):
+                if not is_dir_entry("115", sd):
                     continue
-                parsed = _episode_from_video_name(_entry_name(x), season=sn, work=work)
-                if not parsed or int(parsed[0]) != sn:
+                sname = _entry_name(sd)
+                m = re.fullmatch(r"Season\s+(\d+)", sname, re.I)
+                if not m:
                     continue
-                yield self._record(target, "115", x, sn, parsed[1], vdir)
+                sn = int(m.group(1))
+                scid = str(sd.get("cid") or sd.get("fid") or "")
+                if not scid:
+                    continue
+                vdir = _virtual_join(base, cat, title_dir, sname)
+                for x in self._list_115(cookie, scid):
+                    if not is_valid_video_entry("115", x):
+                        continue
+                    parsed = _episode_from_video_name(_entry_name(x), season=sn, work=work)
+                    if not parsed or int(parsed[0]) != sn:
+                        continue
+                    key = (str(x.get("fid") or ""), _entry_name(x))
+                    if key in seen_files:
+                        continue
+                    seen_files.add(key)
+                    yield self._record(target, "115", x, sn, parsed[1], vdir)
 
     def _iter_quark_records(self, target, work):
         mid = str(target.get("mount_id") or "")
@@ -514,36 +608,46 @@ class VideoManager:
         base = self.target_virtual_base(target)
         cat = layout._category(work)
         title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
-        work_parts = [cat, title_dir]
-        wcid = self._walk_quark(cookie, root, work_parts)
-        if not wcid:
-            return
-        if movie:
-            vdir = _virtual_join(base, cat, title_dir)
-            for x in self._list_quark(cookie, wcid):
-                if not is_valid_video_entry("quark", x):
-                    continue
-                yield self._record(target, "quark", x, 1, 1, vdir)
-            return
-        for sd in self._list_quark(cookie, wcid):
-            if not is_dir_entry("quark", sd):
+        dirs = self._cloud_work_dirs("quark", cookie, root, cat, title_dir, work, movie)
+        seen_dirs, seen_files = set(), set()
+        for _dname, wcid in dirs:
+            if not wcid or wcid in seen_dirs:
                 continue
-            sname = _entry_name(sd)
-            m = re.fullmatch(r"Season\s+(\d+)", sname, re.I)
-            if not m:
+            seen_dirs.add(wcid)
+            if movie:
+                vdir = _virtual_join(base, cat, title_dir)
+                for x in self._list_quark(cookie, wcid):
+                    if not is_valid_video_entry("quark", x):
+                        continue
+                    key = (str(x.get("fid") or ""), _entry_name(x))
+                    if key in seen_files:
+                        continue
+                    seen_files.add(key)
+                    yield self._record(target, "quark", x, 1, 1, vdir)
                 continue
-            sn = int(m.group(1))
-            scid = str(sd.get("fid") or "")
-            if not scid:
-                continue
-            vdir = _virtual_join(base, cat, title_dir, sname)
-            for x in self._list_quark(cookie, scid):
-                if not is_valid_video_entry("quark", x):
+            for sd in self._list_quark(cookie, wcid):
+                if not is_dir_entry("quark", sd):
                     continue
-                parsed = _episode_from_video_name(_entry_name(x), season=sn, work=work)
-                if not parsed or int(parsed[0]) != sn:
+                sname = _entry_name(sd)
+                m = re.fullmatch(r"Season\s+(\d+)", sname, re.I)
+                if not m:
                     continue
-                yield self._record(target, "quark", x, sn, parsed[1], vdir)
+                sn = int(m.group(1))
+                scid = str(sd.get("fid") or "")
+                if not scid:
+                    continue
+                vdir = _virtual_join(base, cat, title_dir, sname)
+                for x in self._list_quark(cookie, scid):
+                    if not is_valid_video_entry("quark", x):
+                        continue
+                    parsed = _episode_from_video_name(_entry_name(x), season=sn, work=work)
+                    if not parsed or int(parsed[0]) != sn:
+                        continue
+                    key = (str(x.get("fid") or ""), _entry_name(x))
+                    if key in seen_files:
+                        continue
+                    seen_files.add(key)
+                    yield self._record(target, "quark", x, sn, parsed[1], vdir)
 
     def _iter_local_records(self, target, work):
         uid, path = target.get("uid"), str(target.get("path") or "")
@@ -1174,6 +1278,15 @@ class VideoManager:
                 else:
                     cookie = video_store._require_quark_cookie(self.cfg, mid)
                 if not cookie:
+                    continue
+                # 找不到该作品的云端目录（可能改名/换分类/路径变化）时无法核验，
+                # 不写入 verified 让 _strm_entry_exists 回退为“保留本地 strm”。
+                movie = layout._category(work) == "电影"
+                title_dir = (layout.movie_folder_name(work) if movie
+                             else layout.series_folder_name(work))
+                if not self._cloud_work_dirs(typ, cookie, str(tgt.get("cid") or ""),
+                                              layout._category(work), title_dir,
+                                              work, movie):
                     continue
                 verified[(typ, mid)] = list(self._iter_target_records(tgt, work))
             except Exception:

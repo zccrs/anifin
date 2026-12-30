@@ -143,6 +143,85 @@ class StrmDedupTests(unittest.TestCase):
         self.assertEqual(result[(1, 1)]["videos"][0]["name"],
                          "Test - S01E01 - 1080p v2.mkv")
 
+    def test_renamed_work_keeps_strm_pointing_to_old_cloud_dir(self):
+        # 云端目录还是旧标题（改名前的目录），本地 strm 指向旧目录里的真实视频；
+        # 不能被“按当前标题只查新目录”的核验隐藏。
+        old_dir = "Test (2026) {tmdb-1}"
+        tree = {
+            "root": [{"n": "动漫", "cid": "c_cat"}],
+            "c_cat": [{"n": old_dir, "cid": "c_old"}],
+            "c_old": [{"n": "Season 01", "cid": "c_s1"}],
+            "c_s1": [
+                {"n": "Test - S01E01.mkv", "fid": "f1", "fc": 1, "s": 100},
+                {"n": "Test - S01E02.mkv", "fid": "f2", "fc": 1, "s": 100},
+            ],
+        }
+        self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
+        self._strm("Test - S01E02.strm", "f2", "Test - S01E02.mkv")
+        work = dict(WORK, title="Test New Title")
+        result = self._tree(tree, lambda vm: vm.existing_video_map(work))
+        self.assertEqual(sorted(result), [(1, 1), (1, 2)])
+        self.assertEqual(result[(1, 1)]["videos"][0]["name"], "Test - S01E01.mkv")
+
+    def test_renamed_work_with_old_and_new_dirs_does_not_duplicate(self):
+        new_dir = "Test (2026) {tmdb-1}"
+        tree = {
+            "root": [{"n": "动漫", "cid": "c_cat"}],
+            "c_cat": [{"n": "Test New (2026) {tmdb-1}", "cid": "c_new"},
+                      {"n": new_dir, "cid": "c_old"}],
+            "c_new": [{"n": "Season 01", "cid": "c_n1"}],
+            "c_n1": [{"n": "Test - S01E01.mkv", "fid": "f1", "fc": 1, "s": 100}],
+            "c_old": [{"n": "Season 01", "cid": "c_s1"}],
+            "c_s1": [{"n": "Test - S01E01.mkv", "fid": "f1", "fc": 1, "s": 100}],
+        }
+        self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
+        work = dict(WORK, title="Test New")
+        result = self._tree(tree, lambda vm: vm.existing_video_map(work))
+        self.assertEqual(len(result[(1, 1)]["videos"]), 1)
+
+    def test_unverifiable_cloud_layout_keeps_local_strm(self):
+        # 分类目录都不存在（或目录结构变了）时无法核验，不能把 strm 全藏掉
+        tree = {"root": [{"n": "电影", "cid": "c_movie"}]}
+        self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
+        result = self._tree(tree, lambda vm: vm.existing_video_map(WORK))
+        self.assertIn((1, 1), result)
+        self.assertEqual(result[(1, 1)]["videos"][0]["name"], "Test - S01E01.mkv")
+
+    def test_stale_strm_still_hidden_when_old_dir_still_listed(self):
+        # 目录改名/旧目录在，但视频已被删 → 依旧隐藏
+        tree = {
+            "root": [{"n": "动漫", "cid": "c_cat"}],
+            "c_cat": [{"n": "Test New (2026) {tmdb-1}", "cid": "c_old"}],
+            "c_old": [{"n": "Season 01", "cid": "c_s1"}],
+            "c_s1": [{"n": "Test - S01E02.mkv", "fid": "f2", "fc": 1, "s": 100}],
+        }
+        self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
+        self._strm("Test - S01E02.strm", "f2", "Test - S01E02.mkv")
+        work = dict(WORK, title="Test New")
+        result = self._tree(tree, lambda vm: vm.existing_video_map(work))
+        self.assertNotIn((1, 1), result)
+        self.assertIn((1, 2), result)
+
+    def test_sibling_season_dir_with_same_tmdb_is_not_used(self):
+        # 同 tmdb 的多季作品：第一季核验时不能拿第二季的云端目录当“已验证”
+        work1 = dict(WORK, title="冰之城墙 第一季", tmdb="283428",
+                     path="动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}")
+        tree = {
+            "root": [{"n": "动漫", "cid": "c_cat"}],
+            "c_cat": [{"n": "冰之城墙 第二季 (2026) {tmdb-283428}", "cid": "c_s2"}],
+            "c_s2": [{"n": "Season 02", "cid": "c_s2e"}],
+            "c_s2e": [{"n": "冰之城墙 第二季 - S02E01.mkv", "fid": "f1", "fc": 1, "s": 100}],
+        }
+        verified = self._tree(tree, lambda vm: vm._verified_target_records(work1))
+        self.assertEqual(verified, {})
+        # 旧目录（无季标签）与同季目录仍可作为候选
+        tree["c_cat"] = [{"n": "冰之城墙 (2026) {tmdb-283428}", "cid": "c_old"}]
+        tree["c_old"] = [{"n": "Season 01", "cid": "c_s1"}]
+        tree["c_s1"] = [{"n": "冰之城墙 - S01E01.mkv", "fid": "f1", "fc": 1, "s": 100}]
+        verified = self._tree(tree, lambda vm: vm._verified_target_records(work1))
+        self.assertEqual([(r["season"], r["episode"]) for r in verified[("115", "m1")]],
+                         [(1, 1)])
+
     def test_local_playable_video_file_is_exposed(self):
         (self.season / "Test - S01E01.mkv").write_bytes(b"x" * 1234)
         result = video_manager.VideoManager(self.cfg).existing_video_map(WORK)
