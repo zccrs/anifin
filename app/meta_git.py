@@ -652,34 +652,36 @@ def _refresh_state_for_base(official_root, base, log, base_root=None, builtin_ro
     return state
 
 
-def _git_worktree(repo, path, args, *, index=None, check=True, timeout=900,
-                  skip_images=False, skip_meta=False, skip_catalog=False):
-    env_extra = {"GIT_WORK_TREE": str(path)}
-    if index:
-        env_extra["GIT_INDEX_FILE"] = str(index)
-    if skip_images or skip_meta or skip_catalog:
-        info = Path(repo) / "info"
-        info.mkdir(parents=True, exist_ok=True)
-        patterns = "/*\n"
-        if skip_meta:
-            patterns += "!/meta/\n!/meta/**\n"
-        if skip_images:
-            patterns += "!/*.webp\n!/**/*.webp\n!/*.jpg\n!/**/*.jpg\n!/*.jpeg\n!/**/*.jpeg\n!/*.png\n!/**/*.png\n!/*.avif\n!/**/*.avif\n"
-        if skip_catalog:
-            patterns += "!/catalog.json.gz\n"
-        (info / "sparse-checkout").write_text(patterns, encoding="utf-8")
-        env_extra.update({"GIT_CONFIG_COUNT": "2",
-                          "GIT_CONFIG_KEY_0": "core.sparseCheckout",
-                          "GIT_CONFIG_VALUE_0": "true",
-                          "GIT_CONFIG_KEY_1": "core.sparseCheckoutCone",
-                          "GIT_CONFIG_VALUE_1": "false"})
-    cmd = ["--work-tree", str(path)] + list(args)
-    return _git(repo, cmd, check=check, timeout=timeout, env_extra=env_extra)
+def _skipped_meta_path(rel, *, skip_images=False, skip_meta=False, skip_catalog=False):
+    if skip_meta and rel.startswith("meta/"):
+        return True
+    if skip_images and rel.lower().endswith(IMAGE_SUFFIXES):
+        return True
+    if skip_catalog and rel == "catalog.json.gz":
+        return True
+    return False
 
 
-def _checkout_tree(repo, commit, path, log, *, index, previous="", skip_images=False,
+def _prune_empty_parents(base, target):
+    base = Path(base)
+    parent = Path(target).parent
+    while parent != base and base in parent.parents:
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+
+def _checkout_tree(repo, commit, path, log, *, previous="", skip_images=False,
                    skip_meta=False, skip_catalog=False):
-    """Check out one commit using an index private to this generation."""
+    """Apply only changed Git paths to a generation worktree.
+
+    The image tree intentionally omits repo-only files (dotfiles, CI, tools),
+    so a full ``git checkout --force`` would try to restore unchanged missing
+    blobs from the promisor remote. Updating just the diff keeps the image
+    lower usable offline and preserves Git's file/directory deletions.
+    """
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     entries = _target_entries(repo, commit)
@@ -689,28 +691,40 @@ def _checkout_tree(repo, commit, path, log, *, index, previous="", skip_images=F
         wanted = {item.decode("utf-8", "surrogateescape") for item in changed if item}
     else:
         wanted = set(entries)
-    blobs = [entry[2] for rel, entry in entries.items()
-             if rel in wanted and entry[1] == "blob" and entry[0] != "160000"
-             and not (skip_meta and rel.startswith("meta/"))
-             and not (skip_images and rel.lower().endswith(IMAGE_SUFFIXES))
-             and not (skip_catalog and rel == "catalog.json.gz")]
+    writes = []
+    deletes = []
+    for rel in sorted(wanted):
+        if _skipped_meta_path(rel, skip_images=skip_images, skip_meta=skip_meta,
+                              skip_catalog=skip_catalog):
+            continue
+        entry = entries.get(rel)
+        if entry and entry[1] == "blob" and entry[0] != "160000":
+            writes.append((rel, entry))
+        elif entry is None:
+            deletes.append(rel)
+    blobs = [entry[2] for _rel, entry in writes]
     _prefetch_blobs(repo, blobs, log, target=commit)
-    index = Path(index)
-    index.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        index.unlink()
-    except FileNotFoundError:
-        pass
-    if previous and _has_commit(repo, previous):
-        _git_worktree(repo, path, ["read-tree", previous], index=index, timeout=1800)
-    proc = _git_worktree(repo, path, ["checkout", "--force", "--detach", commit],
-                         index=index, check=False, timeout=1800,
-                         skip_images=skip_images, skip_meta=skip_meta,
-                         skip_catalog=skip_catalog)
-    if proc.returncode:
-        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise GitError(f"Git 工作树 checkout 失败 {Path(repo).name}@{commit[:12]}: "
-                       + (err[-1] if err else "unknown")[:240])
+    for rel in deletes:
+        target = path.joinpath(*rel.split("/"))
+        if os.path.lexists(target):
+            _remove_path(target)
+            _prune_empty_parents(path, target)
+    with _blob_reader(repo) as read_blob:
+        for rel, (mode, _typ, sha) in writes:
+            data = read_blob(sha)
+            target = path.joinpath(*rel.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(target):
+                if os.path.isdir(target) and not os.path.islink(target):
+                    shutil.rmtree(target)
+                else:
+                    os.unlink(target)
+            if mode == "120000":
+                os.symlink(data.decode("utf-8", "surrogateescape"), target)
+            else:
+                with open(target, "wb") as fh:
+                    fh.write(data)
+                os.chmod(target, 0o755 if mode == "100755" else 0o644)
     log(f"Git 工作树就绪 {commit[:12]}: {path}")
 
 
@@ -722,10 +736,10 @@ def _publish_generation(meta_root, root_repo, target, state, log,
     worktrees = meta_root / "worktrees"
     worktrees.mkdir(parents=True, exist_ok=True)
     final = worktrees / (str(target)[:16] + "-" + uuid.uuid4().hex[:8])
-    index_dir = meta_root / "indexes" / final.name
     if final.exists():
         shutil.rmtree(final)
     final.mkdir(parents=True)
+    published = False
     try:
         previous_state = _load_state(meta_root)
         current_link = meta_root / "worktree"
@@ -742,7 +756,7 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             previous_state = {}
             if builtin_root and Path(builtin_root).is_dir():
                 _copy_tree(builtin_root, final)
-        _checkout_tree(root_repo, target, final, log, index=index_dir / "root.index",
+        _checkout_tree(root_repo, target, final, log,
                        previous=str(previous_state.get("active_commit") or ""), skip_meta=True)
         live_years = set((year_entries or {}).keys())
         for old_key, old_entry in (previous_state.get("years") or {}).items():
@@ -766,7 +780,6 @@ def _publish_generation(meta_root, root_repo, target, state, log,
                 continue
             year_dir = final
             _checkout_tree(y_repo, commit, year_dir, log,
-                           index=index_dir / (str(key) + ".index"),
                            previous=previous,
                            skip_images=True, skip_catalog=True)
         if catalog_updates:
@@ -784,6 +797,7 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             legacy = meta_root / ("legacy-worktree-" + uuid.uuid4().hex[:8])
             os.replace(old_link, legacy)
         os.replace(temp_link, old_link)
+        published = True
         if trigger_reload and Path("/data/.anifin-overlay").is_dir():
             reloaded = _reload_overlay(log) if wait_reload else _reload_overlay(log, wait=2)
             if not reloaded:
@@ -804,11 +818,9 @@ def _publish_generation(meta_root, root_repo, target, state, log,
                     shutil.rmtree(old_generation, ignore_errors=True)
         return final
     except BaseException:
-        # Keep the generation in case the supervisor mounted it before a
-        # timeout was reported; unreferenced generations are safe to prune later.
+        if not published:
+            shutil.rmtree(final, ignore_errors=True)
         raise
-    finally:
-        shutil.rmtree(index_dir, ignore_errors=True)
 
 
 def _seed_state_from_base_submodules(state, base, root_repo, legacy_state=None,

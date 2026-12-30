@@ -222,10 +222,9 @@ class MetaGitTests(unittest.TestCase):
             subprocess.run(["git", "clone", "--bare", str(remote), str(repo)], check=True,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             tree = Path(td) / "worktree"
-            meta_git._checkout_tree(repo, old_commit, tree, lambda *_: None,
-                                    index=Path(td) / "index/old")
+            meta_git._checkout_tree(repo, old_commit, tree, lambda *_: None)
             meta_git._checkout_tree(repo, target, tree, lambda *_: None,
-                                    index=Path(td) / "index/new", previous=old_commit)
+                                    previous=old_commit)
             self.assertFalse((tree / "动漫/2026年-秋季番/测试番 (2026)").exists())
             self.assertEqual((tree / "动漫/2026年-秋季番/新番 (2026)/tvshow.nfo").read_text(), "new")
             self.assertFalse(any(p.name.startswith(".wh.") for p in tree.rglob("*")))
@@ -245,8 +244,7 @@ class MetaGitTests(unittest.TestCase):
             root = Path(td) / "meta-git"
             old = root / "worktrees/old"
             old.parent.mkdir(parents=True)
-            meta_git._checkout_tree(repo, base, old, lambda *_: None,
-                                    index=root / "indexes/old")
+            meta_git._checkout_tree(repo, base, old, lambda *_: None)
             (root / "worktree").symlink_to("worktrees/old")
             (root / "state.json").write_text(
                 json.dumps({"active_commit": base, "years": {}}), encoding="utf-8")
@@ -568,6 +566,29 @@ class SplitMetaSyncTests(unittest.TestCase):
             self.assertIn("2026旧", titles)
             self.assertNotIn("2024旧", titles)
 
+
+    def test_checkout_skips_missing_unchanged_blobs(self):
+        with tempfile.TemporaryDirectory() as td:
+            remote = self._init(Path(td) / "remote")
+            (remote / ".gitignore").write_text("ignored\n", encoding="utf-8")
+            (remote / "data.txt").write_text("v1", encoding="utf-8")
+            base = self._commit(remote, "base")
+            (remote / "data.txt").write_text("v2", encoding="utf-8")
+            target = self._commit(remote, "update data")
+            gitignore_sha = git(remote, "rev-parse", base + ":.gitignore").strip()
+            repo = Path(td) / "root.git"
+            subprocess.run(["git", "clone", "--filter=blob:none", "--bare",
+                            f"file://{remote}", str(repo)],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            tree = Path(td) / "worktree"
+            (tree / "data.txt").parent.mkdir(parents=True)
+            (tree / "data.txt").write_text("v1", encoding="utf-8")
+            meta_git._checkout_tree(repo, target, tree, lambda *_: None,
+                                    previous=base)
+            self.assertEqual((tree / "data.txt").read_text(), "v2")
+            self.assertFalse((tree / ".gitignore").exists())
+            self.assertIn(gitignore_sha,
+                          meta_git._missing_blobs(repo, [gitignore_sha]))
 
     def test_ensure_image_base_reuses_builtin_tree_without_copy_or_fetch(self):
         with tempfile.TemporaryDirectory() as td:
