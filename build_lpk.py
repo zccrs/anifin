@@ -19,7 +19,14 @@ WORKSPACE = Path(__file__).resolve().parent
 OUTPUT_DIR = WORKSPACE / "release"
 IMAGE_NAME = "lzcapp-chaseanime:latest"
 PACKAGE = os.environ.get("ANIFIN_PACKAGE", "cloud.lazycat.app.anifin")
-VERSION = os.environ.get("ANIFIN_VERSION", "2.1.36")
+_GITHUB_REF = os.environ.get("GITHUB_REF", "")
+_TAG_VERSION = (
+    os.environ.get("GITHUB_REF_NAME", "")[1:]
+    if _GITHUB_REF.startswith("refs/tags/v")
+    and os.environ.get("GITHUB_REF_NAME", "").startswith("v")
+    else ""
+)
+VERSION = os.environ.get("ANIFIN_VERSION") or _TAG_VERSION or "2.1.36"
 SUBDOMAIN = os.environ.get("ANIFIN_SUBDOMAIN", "anifin")
 APP_NAME = os.environ.get("ANIFIN_APP_NAME", "Anifin")
 DATA_BIND = os.environ.get("ANIFIN_DATA_BIND", "/lzcapp/var/anifin")
