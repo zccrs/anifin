@@ -465,6 +465,32 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         (self.meta / self.work["path"] / "Season 02").mkdir(parents=True)
         self.cfg = {"meta_dir": str(self.meta), "tasks": [], "history": [], "follow": []}
 
+    def test_download_action_refreshes_bilibili_sources(self):
+        cfg = dict(self.cfg, sources={"bilibili": {"cookies": "ck"}},
+                   follow=[{"id": self.work["id"], "channels": ["bilibili"]}])
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=[]), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=False) as expand, \
+             patch.object(engine, "collect_sources", return_value=[]) as collect:
+            result = DM.download_source_season(
+                cfg, self.work["id"], season=1, source="bilibili", group="B站")
+        self.assertFalse(result["ok"])
+        expand.assert_called_once()
+        collect.assert_called_once()
+
+    def test_playback_action_expands_bilibili_sources_before_selection(self):
+        cfg = dict(self.cfg, sources={"bilibili": {"cookies": "ck"}})
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(DM.DS, "sources_for_work", return_value=[]), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=False) as expand, \
+             patch.object(DM.C, "load", return_value={"tasks": []}):
+            result = DM.enqueue_trial_episode(
+                cfg, self.work["id"], season=1, episode=1, _refresh=False)
+        self.assertFalse(result["ok"])
+        expand.assert_called_once()
+
     def test_download_source_season_filters_source_group_and_best_score(self):
         side = [
             item(1, group="G1", source="mikan", score=100, ih="1" * 40),
