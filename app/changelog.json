@@ -1,6 +1,13 @@
 {
   "versions": [
     {
+      "version": "2.1.71",
+      "date": "2026-12-30",
+      "changes": [
+        "存储页小文件大小改为自适应显示 B/KB/MB/GB，修复几百 KB 文件显示为 0 MB。"
+      ]
+    },
+    {
       "version": "2.1.70",
       "date": "2026-12-30",
       "changes": [
