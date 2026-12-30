@@ -239,7 +239,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 
 ## 11. 本次落地实跑记录（2026-12-30）
 
-- 验收流程：`bash scripts/test_all.sh --acceptance` → `Ran 14 tests in 3.7s; OK`（14/14 通过）。
+- 验收流程：`bash scripts/test_all.sh --acceptance` → `Ran 14 tests in 1.1s; OK`（14/14 通过）。
 - 真实凭证冒烟（未提供凭证，默认跳过）：`/home/alma/.local/bin/python3.12 -B -m unittest tests.test_real_credentials -v` → `Ran 3 tests; OK (skipped=2)`；配置提取用例通过。
 - 本地服务启动冒烟：按第 1 节临时目录/环境变量启动 `app/main.py`，`GET /api/version` 返回 `{"ok": true, ...}`，`GET /api/about` 返回 `ok=true`，无 `/data` 写入。
 - 全量 Python 套件：本次改动新增测试全部通过；运行期间仓库有并发卡片未提交修改（如 `tests/test_source_refresh.py`、`tests/test_follow_api.py` 等），全量结果以合并/并发提交完成后的复跑为准，失败项需按第 6 节区分归属，不得用本卡证据掩盖。

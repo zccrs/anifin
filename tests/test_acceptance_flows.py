@@ -326,6 +326,7 @@ class VodFullFlowTests(HttpAcceptanceBase):
              patch.object(video_store, "target_error", return_value=""), \
              patch.object(video_manager.VideoManager, "cleanup_invalid_entries", return_value=[]), \
              patch.object(video_manager.VideoManager, "check_existing_video", return_value=(False, None)), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=0), \
              patch.object(engine, "_submit_video_target", side_effect=fake_submit), \
              patch.object(A.event_checker, "download_requested") as requested:
             r = self.post("/api/work/download_episode",
@@ -383,6 +384,7 @@ class VodFullFlowTests(HttpAcceptanceBase):
         with patch.object(A.library, "get", return_value=self.work), \
              patch.object(A.library, "catalog_entry", return_value=self.work), \
              patch.object(video_manager.VideoManager, "cleanup_invalid_entries", return_value=[]), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=0), \
              patch.object(A.event_checker, "download_requested") as requested:
             r = self.post("/api/work/download_episode",
                           {"id": self.work["id"], "season": 1, "ep": 1})
@@ -414,6 +416,7 @@ class VodFullFlowTests(HttpAcceptanceBase):
              patch.object(A.library, "catalog_entry", return_value=self.work), \
              patch.object(DM.DS, "sources_for_work", return_value=side), \
              patch.object(engine, "add_video_download", side_effect=fake_add), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=0), \
              patch.object(DM.C, "save"), \
              patch.object(A.event_checker, "download_requested"):
             r = self.post("/api/work/download_source", {
