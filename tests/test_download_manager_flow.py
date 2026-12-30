@@ -517,6 +517,27 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         collect.assert_called_once()
         self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "c" * 40))
 
+    def test_download_source_season_queues_direct_bili_episodes(self):
+        side = [{"source": "bilibili", "episode": ep, "season": 1,
+                 "release_title": f"[4K] 第{ep}集", "direct": True,
+                 "quality": {"group": "B站"},
+                 "bili_ep": {"bvid": "BVmultipart", "page": ep,
+                             "cid": 9000 + ep, "ep_id": 0}}
+                for ep in (1, 2)]
+        queued = []
+        with patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(DM, "enqueue_trial_episode",
+                          side_effect=lambda cfg, wid, **kw:
+                          queued.append(kw["episode"]) or {"ok": True}), \
+             patch.object(DM.C, "save"):
+            result = DM.download_source_season(self.cfg, self.work["id"], season=1,
+                                               source="bilibili", group="B站",
+                                               log=lambda *a: None)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(queued, [1, 2])
+        self.assertEqual(result["episodes"], [1, 2])
+
     def test_download_source_season_sidecar_season_is_preserved(self):
         # sidecar 只在顶层写 season/episode，源条目自身没有；不能把第二季混进第一季。
         rel = self.work["path"]
@@ -680,6 +701,34 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         self.assertEqual(len(added), 1)
         self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "1" * 40))
         self.assertFalse(added[0].get("batch"))
+
+    def test_enqueue_trial_episode_passes_selected_ugc_page_and_cid(self):
+        side = [{"source": "bilibili", "episode": 2, "season": 1,
+                 "release_title": "[4K] 第2集 P2", "direct": True,
+                 "quality": {"group": "B站"},
+                 "bili_ep": {"bvid": "BVmultipart", "page": 2,
+                             "cid": 9002, "ep_id": 0}}]
+        started = []
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(engine, "_bili_storage_target",
+                          return_value=("video_target", {"uid": "u", "path": "videos"}, "local")), \
+             patch.object(engine, "_bili_dest_path",
+                          return_value=(str(self.root / "ep2.mp4"), "videos/ep2.mp4")), \
+             patch.object(engine, "_bili_start_job",
+                          side_effect=lambda cfg, task, cookies, log=None: started.append(task)), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM.C, "patch"), \
+             patch("video_events.wake"):
+            result = DM.enqueue_trial_episode(self.cfg, self.work["id"], season=1, episode=2,
+                                              log=lambda *a: None, trial=False, _refresh=False)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]["bili_ep"]["page"], 2)
+        self.assertEqual(started[0]["bili_ep"]["cid"], 9002)
 
     def test_enqueue_trial_episode_falls_back_to_covering_batch(self):
         self.work["seasons"] = [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}]}]

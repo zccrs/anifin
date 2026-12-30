@@ -15,6 +15,7 @@ import urllib.parse
 
 import config as C
 import download_sources as DS
+import bili_ugc_sources as BUS
 import download_history
 import library
 import meta_layout as ML
@@ -541,6 +542,9 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             if not r.get("ok"):
                 return {"ok": False, "error": r.get("error") or "元数据引用失败"}
     side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel)
+    bili_cfg = ((cfg.get("sources") or {}).get("bilibili") or {})
+    if BUS.expand_and_persist(work, bili_cfg.get("cookies") or "", side_all, meta_dir, rel):
+        side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
     fchs = next((f.get("channels") for f in (cfg.get("follow") or [])
                  if str(f.get("id")) == str(wid)), None) or []
@@ -556,10 +560,15 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             if (not source or str(it.get("source") or "") == str(source))
             and (not group or E._item_group(it) == str(group))]
     by_ep = {}
+    direct_by_ep = {}
     for it in pool:
         if E.is_batch_item(it):
             continue
         ep = E._item_episode(it)
+        if it.get("direct") and isinstance(it.get("bili_ep"), dict) and it["bili_ep"].get("bvid"):
+            if ep:
+                direct_by_ep[ep] = it
+            continue
         ih = E._resolve_infohash(it)
         if not ep or not ih:
             continue
@@ -583,7 +592,7 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
                 continue
             picked.add(ih)
             batch_plan.append((ep, cand, ih))
-    if not by_ep and not batch_plan:
+    if not by_ep and not batch_plan and not direct_by_ep:
         return {"ok": False, "error": "该来源没有可用片源"}
     added = []
     errors = []
@@ -619,6 +628,14 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             added.extend(covered)
         else:
             errors.append(f"batch:{r.get('error') or '失败'}")
+    for ep in sorted(direct_by_ep):
+        result = enqueue_trial_episode(cfg, wid, season=season, episode=ep,
+                                       log=log, trial=False, _refresh=False)
+        if result.get("ok"):
+            tasks_added += 1
+            added.append(ep)
+        else:
+            errors.append(f"E{ep}:{result.get('error') or 'B站直下失败'}")
     episodes = sorted(set(added))
     if tasks_added:
         try:
@@ -668,6 +685,9 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         except Exception:
             pass
     side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
+    bili_cfg = ((cfg.get("sources") or {}).get("bilibili") or {})
+    if BUS.expand_and_persist(work, bili_cfg.get("cookies") or "", side_all, meta_dir, rel):
+        side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
     fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
     # 播放路径只消费既有 sidecar；在线刷新由独立后台任务完成。

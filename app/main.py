@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config as C
-import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, library, mounts as M, lazy_drive, engine, video_manager, jfproxy, meta_auto, meta_git, backfill_history, meta_storage
+import v115, jelly, bgm, seasons, metajobs, meta_refresh, notify, proxy, vquark, vbili, bili_ugc_sources, library, mounts as M, lazy_drive, engine, video_manager, jfproxy, meta_auto, meta_git, backfill_history, meta_storage
 import placeholder
 import quark_offline
 import meta_layout as ML
@@ -1546,6 +1546,29 @@ class H(BaseHTTPRequestHandler):
                     import download_sources as _DS
                     root = _work_metadata_root(cfg, w)
                     sources = _DS.episode_sources(root)
+                    try:
+                        _bili_side = []
+                        for (_ssn, _sep), _entry in (sources or {}).items():
+                            for _src in (_entry.get("sources") or []):
+                                if isinstance(_src, dict):
+                                    _row = dict(_src)
+                                    _row.setdefault("season", _ssn)
+                                    _row.setdefault("episode", _sep)
+                                    _bili_side.append(_row)
+                        _bili_cfg = ((cfg.get("sources") or {}).get("bilibili") or {})
+                        _persisted = bili_ugc_sources.expand_and_persist(
+                            w, _bili_cfg.get("cookies") or "", _bili_side,
+                            cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, w.get("path") or "")
+                        if _persisted:
+                            # Read the physical writable layer directly: FUSE may
+                            # not expose newly written upper files immediately.
+                            _upper_work = os.path.join(
+                                ML.writable_meta_root(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
+                                str(w.get("path") or ""))
+                            for _key, _value in _DS.episode_sources(_upper_work).items():
+                                sources[_key] = _value
+                    except Exception as _exc:            # noqa: BLE001
+                        log(f"B站分P来源补齐失败：{str(_exc)[:100]}")
                     import danmaku
                     danmaku_files = danmaku.files(root)
                     try:

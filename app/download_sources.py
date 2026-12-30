@@ -7,9 +7,11 @@ import gzip
 import json
 import os
 import threading
+import tempfile
 
 _lock = threading.Lock()
 _cat_cache = {"path": "", "mtime": 0.0, "map": None}
+_persist_lock = threading.Lock()
 
 
 def _repo_meta_root():
@@ -221,3 +223,113 @@ def episode_sources(root):
             except (OSError, ValueError, TypeError, KeyError):
                 continue
     return out
+
+
+def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
+    """Merge expanded UGC page rows into writable per-episode sidecars.
+
+    The public metadata path can be a read-only FUSE view. Write to its upper
+    layer at the same relative file path so normal sidecar readers see the
+    update and retain all non-Bilibili sources.
+    """
+    if not items:
+        return 0
+    import meta_layout as ML
+
+    visible_dirs = _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path)
+    if not visible_dirs:
+        return 0
+    visible_root = visible_dirs[0]
+    writable_root = os.path.join(ML.writable_meta_root(meta_dir), str(rel_path or ""))
+    grouped = {}
+    for src in items:
+        if not isinstance(src, dict):
+            continue
+        try:
+            season = int(src.get("season") or 1)
+            episode = int(src.get("episode") or src.get("ep") or 0)
+        except (TypeError, ValueError):
+            continue
+        be = src.get("bili_ep") if isinstance(src.get("bili_ep"), dict) else {}
+        try:
+            cid = int(be.get("cid") or 0)
+        except (TypeError, ValueError):
+            cid = 0
+        if episode <= 0 or not be.get("bvid") or cid <= 0:
+            continue
+        grouped.setdefault((season, episode), []).append(dict(src))
+    if not grouped:
+        return 0
+
+    sidecars = {}
+    for directory, _dirs, files in os.walk(visible_root, followlinks=False):
+        for name in files:
+            if not name.endswith(".sources.json"):
+                continue
+            path = os.path.join(directory, name)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    obj = json.load(fh)
+                osn = int(obj.get("season") or 1)
+                raw_ep = obj.get("episode") if obj.get("episode") is not None else obj.get("ep")
+                oep = int(raw_ep or 0)
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+            if oep > 0:
+                entry = sidecars.setdefault((osn, oep), {"paths": [], "sources": []})
+                entry["paths"].append(path)
+                entry["sources"].extend(x for x in (obj.get("sources") or [])
+                                         if isinstance(x, dict))
+
+    written = 0
+    with _persist_lock:
+        for (season, episode), candidates in grouped.items():
+            existing = sidecars.get((season, episode), {"paths": [], "sources": []})
+            paths = list(existing["paths"])
+            old_sources = existing["sources"]
+            sources = []
+            candidate_bvs = {str((c.get("bili_ep") or {}).get("bvid") or "") for c in candidates}
+            for old in old_sources:
+                be = old.get("bili_ep") if isinstance(old.get("bili_ep"), dict) else {}
+                if (str(old.get("source") or "").lower() == "bilibili"
+                        and str(be.get("bvid") or "") in candidate_bvs):
+                    continue
+                sources.append(old)
+            sources.extend(candidates)
+            # Keep candidate rows unique if two old sidecars represented the same episode.
+            unique, seen = [], set()
+            for src in sources:
+                be = src.get("bili_ep") if isinstance(src.get("bili_ep"), dict) else {}
+                try:
+                    page, cid = int(be.get("page") or 0), int(be.get("cid") or 0)
+                except (TypeError, ValueError):
+                    page = cid = 0
+                key = (str(src.get("source") or ""), str(src.get("release_title") or src.get("title") or ""),
+                       str(be.get("bvid") or ""), page, cid,
+                       str(src.get("infohash") or src.get("magnet") or src.get("torrent_url") or ""))
+                if key in seen:
+                    continue
+                seen.add(key)
+                unique.append(src)
+            if not paths:
+                paths = [os.path.join(visible_root, f"Season {season:02d}",
+                                      f"S{season:02d}E{episode:02d}.ugc.sources.json")]
+            payload = {"schema": 1, "season": season, "episode": episode,
+                       "default_index": 0, "sources": unique}
+            rels = {os.path.relpath(path, visible_root) for path in paths}
+            for rel in rels:
+                target = os.path.join(writable_root, rel)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                fd, tmp = tempfile.mkstemp(prefix=".sources.", suffix=".tmp",
+                                           dir=os.path.dirname(target))
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump(payload, fh, ensure_ascii=False)
+                    os.replace(tmp, target)
+                finally:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+                written += 1
+    return written
