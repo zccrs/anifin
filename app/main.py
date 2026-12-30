@@ -508,13 +508,15 @@ def _library_payload_bytes(cfg, force=False):
     # /api/library is the authoritative catalog/index used to open works and
     # their seasons. Display preferences must not make catalog paths disappear.
     light = [_library_light_work(w) for w in works]
+    visible = [_library_light_work(w) for w in _apply_work_filter(works, cfg)]
     cache_ts = library._CACHE.get("ts") or 0
     fallback_v = ("cache-%x" % int(cache_ts)) if cache_ts else ""
-    for _w in light:
+    for _w in light + visible:
         if fallback_v and _w.get("has_poster") and _w.get("poster") and not _w.get("poster_v"):
             _w["poster_v"] = fallback_v
         _apply_poster_cache(_w, meta_dir)
-    payload = {"ok": True, "works": light, "scanning": scanning,
+    payload = {"ok": True, "works": light, "display_works": visible,
+               "scanning": scanning,
                "meta_dir": cfg.get("meta_dir")}
     body = json.dumps(payload, ensure_ascii=False).encode()
     cached.update(key=cache_key, body=body)

@@ -931,6 +931,7 @@ export default function App() {
   const [biliSt, setBiliSt] = useState<Any>(null)
   const loadBili = () => api('/api/bili/nav').then((r) => setBiliSt(r || { ok: false }))
   const [works, setWorks] = useState<Any[]>([])
+  const [displayWorks, setDisplayWorks] = useState<Any[]>([])
   const [libraryLoaded, setLibraryLoaded] = useState(false)
   const [libraryScanning, setLibraryScanning] = useState(false)
   const [startupReady, setStartupReady] = useState(false)
@@ -1080,6 +1081,7 @@ export default function App() {
   const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => {
     if (d && d.ok) {
       setWorks(d.works || [])
+      setDisplayWorks(Array.isArray(d.display_works) ? d.display_works : (d.works || []))
       const scanning = !!d.scanning
       setLibraryScanning(scanning)
       setLibraryLoaded(true)
@@ -1273,8 +1275,8 @@ export default function App() {
     }
   }, [quarters, quarter])
 
-  const qw = useMemo(() => sortWorks(works.filter((w) => inQuarter(w, quarter))), [works, quarter, sortBy])
-  const list = qw.length ? qw : sortWorks(works)
+  const qw = useMemo(() => sortWorks(displayWorks.filter((w) => inQuarter(w, quarter))), [displayWorks, quarter, sortBy])
+  const list = qw.length ? qw : sortWorks(displayWorks)
   const recWorks = useMemo(() => {
     const byId = new Map(works.map((w: Any) => [String(w.id), w]))
     const out: Any[] = []
@@ -1284,12 +1286,12 @@ export default function App() {
       if (!wid || seen.has(wid)) continue
       const base = byId.get(wid)
       const src = base || (r && r.work)
-      if (!src) continue
+      if (!src || !displayWorks.some((w: Any) => String(w.id) === wid)) continue
       seen.add(wid)
       out.push({ ...src, _rec: r })
     }
     return out.slice(0, 12)
-  }, [recs, works])
+  }, [recs, works, displayWorks])
   const heroPool = useMemo(() => {
     const recIds = new Set(recWorks.map((w: Any) => String(w.id)))
     const baseList = list.filter((w) => !recIds.has(String(w.id)))
@@ -1670,7 +1672,7 @@ export default function App() {
     if (!q) return []
     if (searchScope === 'library') {
       const rows: [number, Any][] = []
-      for (const w of works) {
+      for (const w of displayWorks) {
         const ix = libraryIndex.get(String(w.id))
         if (!ix) continue
         let score = 0
@@ -1707,7 +1709,7 @@ export default function App() {
     })
     if (searchScope === 'settings') return SETTINGS_INDEX.filter((x) => textMatchScore(x.label + ' ' + x.keys, normSearch(searchQ)) > 0)
     return []
-  }, [searchQ, searchScope, works, follow, dl, mounts, libraryIndex])
+  }, [searchQ, searchScope, works, displayWorks, follow, dl, mounts, libraryIndex])
   const [ctx, setCtx] = useState<Any>(null)
   const ctxRef = useRef<Any>(null)
   const lpRef = useRef<Any>(null)
@@ -1919,7 +1921,7 @@ export default function App() {
                   className="gbtn h-11 max-w-[112px] appearance-none rounded-full pr-8 pl-3 text-[13px] font-semibold outline-none"
                 >
                   {quarters.map((q) => (
-                    <option key={q} value={q}>{shortQuarter(q)} · {works.filter((w: Any) => inQuarter(w, q)).length} 部</option>
+                    <option key={q} value={q}>{shortQuarter(q)} · {displayWorks.filter((w: Any) => inQuarter(w, q)).length} 部</option>
                   ))}
                 </select>
                 <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
@@ -2738,7 +2740,7 @@ export default function App() {
             <span className="flex items-center gap-2 text-xs text-[color:var(--text-3)]">{about?.version ? 'v' + about.version : ''}<span className="text-base leading-none">›</span></span>
           </button>
           <Settings
-            about={about} cfg={cfg} setCfg={setCfg} theme={theme} setTheme={setTheme}
+            about={about} cfg={cfg} setCfg={setCfg} loadLibrary={loadLibrary} theme={theme} setTheme={setTheme}
             jfUsers={jfUsers}
             wiz={wiz} setWiz={setWiz}
             jfNewName={jfNewName} setJfNewName={setJfNewName} jfNewPass={jfNewPass} setJfNewPass={setJfNewPass}
@@ -3604,6 +3606,7 @@ function Settings(p: Any) {
     const r = await post('/api/config', patch)
     if (r.ok) {
       setCfg(r.config)
+      if (typeof p.loadLibrary === 'function') p.loadLibrary()
       initRef.current = JSON.stringify(f)
       setDirty(false)
       p.setSettingsDirty && p.setSettingsDirty(false)

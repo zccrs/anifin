@@ -143,6 +143,7 @@ class ApiPathsTest(unittest.TestCase):
             payload = json.loads(A._library_payload_cached({"filter": {
                 "min_rating": 9, "filter_kids": True, "filter_r18": True}}))
         self.assertEqual({w["id"] for w in payload["works"]}, {"kids", "adult"})
+        self.assertEqual(payload["display_works"], [])
 
     def test_poster_metadata_fast_path_skips_fuse_probe(self):
         w = {"id": "7a0df88b94b8", "path": "动漫/2026年-秋季番/罗梅莉亚战记 (2026)",

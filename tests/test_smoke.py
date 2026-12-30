@@ -229,12 +229,14 @@ def main():
     baseline = len(works)
     r = api("/api/config", "POST", {"filter": {"min_rating": 8, "filter_kids": False, "filter_r18": False}})
     check(r.get("ok"), "保存过滤规则 min_rating=8")
-    filt = api("/api/library").get("works") or []
+    catalog = api("/api/library")
+    filt = catalog.get("display_works") or []
+    check(len(catalog.get("works") or []) == baseline, "目录 API 保留全量作品")
     check(len(filt) < baseline, f"过滤后作品数 {len(filt)} < {baseline}")
     r = api("/api/config", "POST", {"filter": {"min_rating": 0, "filter_kids": False, "filter_r18": False}})
     check(r.get("ok"), "恢复过滤规则")
-    restored = api("/api/library").get("works") or []
-    check(len(restored) == baseline, "恢复后作品数还原")
+    restored = api("/api/library")
+    check(len(restored.get("display_works") or []) == baseline, "恢复后展示作品数还原")
 
     # 6) MCP 工具：状态/搜索/详情/翻译（需先在小龙猫连接流程中生成连接 key）
     global MCP_KEY
