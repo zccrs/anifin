@@ -125,6 +125,43 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         self.assertEqual([e["ep_id"] for e in eps], [11, 12])
         self.assertEqual(eps[1]["duration_ms"], 1400000)
 
+    def test_season_episodes_uses_long_title_number_and_skips_zero_item(self):
+        payload = {"code": 0, "result": {"episodes": [
+            {"ep_id": 10, "cid": 20, "bvid": "BV0", "title": "0",
+             "long_title": "无职转生 第二季 无分P说明", "section_type": 0},
+            *[{"ep_id": 100 + i, "cid": 200 + i, "bvid": f"BV{i}",
+               "title": f"正片{i}", "long_title": f"第{i}话 正片", "duration": 1400000,
+               "section_type": 0} for i in range(1, 11)],
+        ]}}
+        with patch.object(vbili, "_get_json", return_value=payload):
+            eps = vbili.season_episodes("", 1)
+        self.assertEqual([e["ep"] for e in eps], list(range(1, 11)))
+        self.assertNotIn(0, [e["ep"] for e in eps])
+
+    def test_find_work_episodes_returns_all_regular_episodes_without_zero_item(self):
+        work = {"title": "测试番 第二季", "season_number": 2,
+                "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 11)]}]}
+        payload = {"code": 0, "result": {"episodes": [
+            {"ep_id": 90, "cid": 190, "bvid": "BV0", "title": "0",
+             "long_title": "合集说明", "section_type": 0},
+            *[{"ep_id": 100 + i, "cid": 200 + i, "bvid": f"BV{i}",
+               "title": "正片", "long_title": f"第{i}话", "duration": 1400000,
+               "pub_time": 1790000000, "section_type": 0} for i in range(1, 11)],
+        ]}}
+        with patch.object(vbili, "search_bangumi",
+                          return_value=[{"season_id": 777, "title": "测试番 第二季"}]), \
+                patch.object(vbili, "_get_json", return_value=payload):
+            eps, season = vbili.find_work_episodes("", work, log=lambda *_: None)
+        self.assertEqual(season["season_id"], 777)
+        self.assertEqual(sorted(eps), list(range(1, 11)))
+
+    def test_validate_episodes_ignores_zero_and_rejects_zero_only(self):
+        expected = {i: "2020-01-01" for i in range(1, 11)}
+        dated = [{"ep": i, "pub_time": 1800000000} for i in range(1, 11)]
+        with_zero = [{"ep": 0, "pub_time": 1800000000}, *dated]
+        self.assertIsNotNone(vbili._validate_bili_episodes(with_zero, expected))
+        self.assertIsNone(vbili._validate_bili_episodes(with_zero[:1], expected))
+
     def test_part_split_work_slices_bilibili_season_episodes(self):
         work = {"title": "非人哉 第三季 第二部分", "season_number": 3,
                 "season_label": "第三季",

@@ -317,17 +317,22 @@ def season_episodes(cookies, season_id):
         if "预告" in str(e.get("badge") or ""):
             continue
         title = _clean_title(e.get("title"))
+        long_title = _clean_title(e.get("long_title"))
+        # PGC season payloads usually put the episode number in `title`, but
+        # some seasons use a display label there and put "第N话" in
+        # `long_title`. A numeric 0 is a section/intro item, not an episode.
         m = re.fullmatch(r"\d+(?:\.\d+)?", title)
-        if not m:
+        ep = int(float(title)) if m else (_parse_video_episode(title) or
+                                           _parse_video_episode(long_title) or 0)
+        if ep <= 0:
             continue
-        ep = int(float(title))
         ep_id = e.get("ep_id") or e.get("id")
         cid = e.get("cid")
         if not ep_id or not cid:
             continue
         out.append({"ep": ep, "ep_id": int(ep_id), "cid": int(cid),
                     "bvid": e.get("bvid") or "", "title": title,
-                    "long_title": _clean_title(e.get("long_title")),
+                    "long_title": long_title,
                     "duration_ms": e.get("duration") or 0,
                     "pub_time": int(e.get("pub_time") or 0)})
     out.sort(key=lambda x: x["ep"])
@@ -683,6 +688,11 @@ def _validate_bili_episodes(eps, expected):
     """
     if not eps or not expected:
         return None
+    # Some PGC seasons expose an auxiliary item as episode 0. It must not
+    # affect season matching, the displayed count, or the downloadable map.
+    eps = [e for e in eps if _positive_episode_number(e.get("ep"))]
+    if not eps:
+        return None
     diff_count = abs(len(eps) - len(expected))
     if diff_count > max(1, len(expected) // 5):
         return None
@@ -704,6 +714,13 @@ def _validate_bili_episodes(eps, expected):
         late_days.sort()
         return (diff_count, late_days[len(late_days) // 2])
     return (diff_count, 999)
+
+
+def _positive_episode_number(value):
+    try:
+        return int(value or 0) > 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _parse_video_episode(title):
