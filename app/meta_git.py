@@ -541,6 +541,52 @@ def _make_whiteout(path, log):
         return False
 
 
+def _is_whiteout(path):
+    try:
+        st = Path(path).lstat()
+        return (stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) == 0
+                and os.minor(st.st_rdev) == 0)
+    except OSError:
+        return False
+
+
+def _prune_whiteout_only_dirs(root, log):
+    """Collapse historical directories whose entire contents are whiteouts."""
+    root = Path(root)
+    if not root.is_dir():
+        return 0
+    removed = 0
+
+    def visit(directory):
+        nonlocal removed
+        try:
+            children = list(directory.iterdir())
+        except OSError:
+            return False
+        hidden = bool(children)
+        for child in children:
+            if _is_whiteout(child):
+                continue
+            if child.is_dir() and not child.is_symlink() and visit(child):
+                continue
+            hidden = False
+        if not hidden or directory == root:
+            return False
+        _remove_path(directory)
+        if _make_whiteout(directory, log):
+            removed += 1
+            return True
+        return False
+
+    try:
+        for child in list(root.iterdir()):
+            if child.is_dir() and not child.is_symlink():
+                visit(child)
+    except OSError as exc:
+        log(f"清理仅含 whiteout 的旧目录失败 {root}: {exc}")
+    return removed
+
+
 def _dir_size(path):
     total = 0
     try:
@@ -1022,6 +1068,7 @@ def _materialize_changes(repo_git, changes, entries, tmp, log, *, target=None,
         _prefetch_blobs(repo_git, shas, log, target=target)
     files_written = 0
     failed_whiteouts = 0
+    deleted_dirs = set()
     with _blob_reader(repo_git) as read_blob:
         for status, rel in selected:
             norm = os.path.normpath(rel)
@@ -1031,6 +1078,10 @@ def _materialize_changes(repo_git, changes, entries, tmp, log, *, target=None,
                 _remove_path(dst)
                 if not _make_whiteout(dst, log):
                     failed_whiteouts += 1
+                parent = Path(norm).parent
+                while str(parent) not in (".", ""):
+                    deleted_dirs.add(parent.as_posix())
+                    parent = parent.parent
                 continue
             entry = entries.get(rel)
             if not entry:
@@ -1048,6 +1099,25 @@ def _materialize_changes(repo_git, changes, entries, tmp, log, *, target=None,
                 if mode.endswith("755"):
                     os.chmod(dst, 0o755)
             files_written += 1
+
+    # Git does not track directories. A lower-only directory therefore stays
+    # visible after its last tracked file is deleted unless the directory
+    # itself is whiteouted. Use the complete target tree to find the outermost
+    # now-empty subtrees; this preserves ancestors that still contain entries.
+    target_paths = tuple(entries)
+    empty_roots = []
+    for directory in sorted(deleted_dirs, key=lambda item: (item.count("/"), item)):
+        if any(path.startswith(directory + "/") for path in target_paths):
+            continue
+        if any(directory == root or directory.startswith(root + "/")
+               for root in empty_roots):
+            continue
+        empty_roots.append(directory)
+    for directory in empty_roots:
+        dst = tmp / directory
+        _remove_path(dst)
+        if not _make_whiteout(dst, log):
+            failed_whiteouts += 1
     return files_written, failed_whiteouts
 
 
@@ -1352,6 +1422,8 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
         result["repaired_whiteouts"] = repaired_whiteouts
         base = base_commit(base_root)
         state = _refresh_state_for_base(official_root, base, log, base_root=base_root)
+        pruned_dirs = _prune_whiteout_only_dirs(official_root / "current", log)
+        result["pruned_whiteout_dirs"] = pruned_dirs
         root_repo = official_root / "repo.git"
         candidates = repo_urls(s["repo"], s.get("token") or "", s.get("mirror") or "github", s.get("mirror_url") or "")
         target = None

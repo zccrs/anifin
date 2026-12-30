@@ -26,7 +26,7 @@ _TAG_VERSION = (
     and os.environ.get("GITHUB_REF_NAME", "").startswith("v")
     else ""
 )
-VERSION = os.environ.get("ANIFIN_VERSION") or _TAG_VERSION or "2.1.36"
+VERSION = os.environ.get("ANIFIN_VERSION") or _TAG_VERSION or "2.1.45"
 SUBDOMAIN = os.environ.get("ANIFIN_SUBDOMAIN", "anifin")
 APP_NAME = os.environ.get("ANIFIN_APP_NAME", "Anifin")
 DATA_BIND = os.environ.get("ANIFIN_DATA_BIND", "/lzcapp/var/anifin")

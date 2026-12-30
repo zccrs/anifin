@@ -28,6 +28,67 @@ def git(cwd, *args):
 
 
 class MetaGitTests(unittest.TestCase):
+    def test_deleted_last_files_whiteout_empty_work_directory_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "empty.git"
+            subprocess.run(["git", "init", "--bare", str(repo)], check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            work = "动漫/2023年-夏季番/百姓贵族 第二季 (2023)"
+            other = "动漫/2023年-夏季番/其他作品 (2023)"
+            paths = [work + "/tvshow.nfo", work + "/Season 01/episode.nfo"]
+            entries = {
+                other + "/tvshow.nfo": ("100644", "blob", "0" * 40),
+                other + "/Season 01/episode.nfo": ("100644", "blob", "1" * 40),
+            }
+            whiteouts = []
+            def record_whiteout(path, _log):
+                whiteouts.append(Path(path).relative_to(root / "upper").as_posix())
+                return True
+
+            with patch.object(meta_git, "_make_whiteout", side_effect=record_whiteout):
+                written, failed = meta_git._materialize_changes(
+                    repo, [("D", path) for path in paths], entries,
+                    root / "upper", lambda *_: None, prefetch=False)
+
+            self.assertEqual((written, failed), (0, 0))
+            self.assertEqual(whiteouts[-1], work)
+            self.assertEqual(whiteouts[:2], paths)
+
+    def test_startup_prunes_only_directories_made_of_whiteouts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "current"
+            stale = root / "动漫/2023年-夏季番/百姓贵族 第二季 (2023)"
+            (stale / "Season 01").mkdir(parents=True)
+            (stale / "tvshow.nfo").touch()
+            (stale / "Season 01/episode.nfo").touch()
+            kept = root / "动漫/2023年-夏季番/其他作品 (2023)"
+            kept.mkdir(parents=True)
+            (kept / "tvshow.nfo").write_text("visible", encoding="utf-8")
+            whiteouts = {stale / "tvshow.nfo", stale / "Season 01/episode.nfo"}
+            made = []
+
+            def fake_whiteout(path, _log):
+                path = Path(path)
+                made.append(path)
+                path.write_text("whiteout", encoding="utf-8")
+                whiteouts.add(path)
+                return True
+
+            def fake_is_whiteout(path):
+                path = Path(path)
+                return path in whiteouts or (path.is_file() and
+                                             path.read_text(encoding="utf-8") == "whiteout")
+
+            with patch.object(meta_git, "_is_whiteout", side_effect=fake_is_whiteout), \
+                    patch.object(meta_git, "_make_whiteout", side_effect=fake_whiteout):
+                count = meta_git._prune_whiteout_only_dirs(root, lambda *_: None)
+
+            self.assertEqual(count, 2)
+            self.assertIn(stale, made)
+            self.assertTrue(fake_is_whiteout(stale))
+            self.assertTrue((kept / "tvshow.nfo").is_file())
+
     def test_repairs_only_demon_slayer_whiteouts_with_builtin_counterparts(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
