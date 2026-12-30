@@ -107,12 +107,21 @@ def version_from_title(title):
         g = _sanitize(m.group(1)).strip()
         gl = g.lower()
         if not g or any(k in gl for k in ("1080p", "2160p", "720p", "480p", "4k", "hevc",
-                                         "avc", "10bit", "8bit", "web", "bd", "简", "繁", "内封", "字幕")):
+                                         "avc", "10bit", "8bit", "web", "bd", "简", "繁", "内封", "字幕",
+                                         "hdr", "dolby", "vision")) or re.fullmatch(r"dv", gl):
             continue
         group = g[:24]
         break
-    bit = "10bit" if "10bit" in low else ("8bit" if "8bit" in low else "")
-    parts = [x for x in (group, res, bit if res else "") if x]
+    bit = "10bit" if re.search(r"(?:10\s*bit|hi10p)", low) else (
+        "8bit" if re.search(r"8\s*bit", low) else "")
+    hdr = ""
+    if re.search(r"dolby[ ._-]*vision|\bdv\b", low):
+        hdr = "DV"
+    elif re.search(r"hdr10\+|hdr[ ._-]*10[+＋]", low):
+        hdr = "HDR10+"
+    elif re.search(r"\bhdr\b", low):
+        hdr = "HDR"
+    parts = [x for x in (group, res, bit if res else "", hdr) if x]
     return " - ".join(parts)
 
 

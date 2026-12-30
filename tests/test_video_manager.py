@@ -146,6 +146,35 @@ class VideoManagerTest(unittest.TestCase):
             self.assertTrue(exists)
             self.assertIsNotNone(linked2)
 
+    def test_precheck_matches_group_resolution_bitdepth_and_hdr(self):
+        tree = make_tree([
+            {"n": "Test - S01E01 - GroupA - 1080p.mkv", "fid": "a", "fc": 1, "s": 100},
+            {"n": "Test - S01E01 - GroupA - 1080p - 10bit - HDR.mkv",
+             "fid": "b", "fc": 1, "s": 110},
+        ])
+        cfg = self._cfg()
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+            vm = video_manager.VideoManager(cfg)
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
+                                                     "[GroupB] Test 01 [1080p]")[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupA] Test 01 [1080p]")[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
+                                                     "[GroupA] Test 01 [1080p] [8bit HDR]")[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupA] Test 01 [1080p] [10bit] HDR")[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
+                                                     "[GroupA] Test 01 [1080p] [DV]")[0])
+
+    def test_movie_existence_ignores_episode_version(self):
+        movie = {"title": "Film", "library": "电影", "year": "2024"}
+        vm = video_manager.VideoManager(self._cfg())
+        with patch.object(vm, "_iter_target_records", return_value=iter([{"name": "Film (2024).mkv"}])):
+            self.assertTrue(vm._target_has_video(self.target, movie, 1, 1,
+                                                 "[OtherGroup] Film [2160p HDR]"))
+
     def test_placeholder_and_real_strm_parsing_and_mapping(self):
         meta = self.root / "meta"
         season = meta / WORK["path"] / "Season 01"

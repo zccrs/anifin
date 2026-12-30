@@ -2082,7 +2082,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         pass
                     if cfg.get("video_target") or cfg.get("video_fallback_target"):
                         try:
-                            _exists, linked = vm.check_existing_video(work, season, ep)
+                            _exists, linked = vm.check_existing_video(
+                                work, season, ep,
+                                str(it.get("release_title") or it.get("title") or ""))
                             if _exists:
                                 log(f"追番 {name} S{season}E{ep}：目标目录已有视频，跳过下载")
                                 if linked:

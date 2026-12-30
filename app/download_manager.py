@@ -165,9 +165,12 @@ def cleanup_invalid_video_entries(cfg, work, season=None, episode=None):
     return video_manager.VideoManager(cfg).cleanup_invalid_entries(work, season, episode)
 
 
-def check_existing_video(cfg, work, season, ep):
+def check_existing_video(cfg, work, season, ep, source_title=None):
     """兼容 wrapper：单集存在性与可补写 .strm 的视频信息统一委托 VideoManager。"""
-    return video_manager.VideoManager(cfg).check_existing_video(work, season, ep)
+    vm = video_manager.VideoManager(cfg)
+    if source_title is None:
+        return vm.check_existing_video(work, season, ep)
+    return vm.check_existing_video(work, season, ep, source_title)
 
 
 # ---------------- 写 .strm / 完成收尾原语 ----------------
@@ -258,7 +261,9 @@ def add_video_download(cfg, args, log=None):
         layout_work = found or VL.work_for(title, lib, year, str((args or {}).get("tmdb") or ""))
         try:
             exists, linked = video_manager.VideoManager(cfg, log=log).check_existing_video(
-                layout_work, season, episode)
+                layout_work, season, episode,
+                (args or {}).get("source_title") or (args or {}).get("name")
+                or (args or {}).get("title"))
             if exists:
                 repaired = ""
                 provider = "115"
@@ -357,7 +362,9 @@ def add_video_download(cfg, args, log=None):
     elif not E.offline_add_url(cookies, title, url, log=log):
         return {"ok": False, "error": "115 离线添加失败（检查链接/115 登录）"}
     name = str((args or {}).get("name") or title)
-    tk = {"hash": ih, "title": name, "work": wid, "rel": rel, "library": lib,
+    tk = {"hash": ih, "title": name,
+          "source_title": str((args or {}).get("source_title") or name),
+          "work": wid, "rel": rel, "library": lib,
           "ep": episode if lib != "电影" else 1, "season": season, "kind": kind,
           "generic": True, "added": int(time.time()), "source_url": url,
           "trial": bool(args.get("trial"))}
@@ -583,7 +590,8 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
     tasks_added = 0
     for ep in sorted(by_ep):
         _sc, ih, tag = by_ep[ep]
-        args = {"title": title, "url": E._magnet(ih, tag or title), "library": lib,
+        args = {"title": title, "source_title": tag or title,
+                "url": E._magnet(ih, tag or title), "library": lib,
                 "year": str(work.get("year") or ""), "tmdb": str(work.get("tmdb") or ""),
                 "season": season, "episode": ep, "work_id": str(wid), "rel": rel,
                 "allow_multi_version": True}
@@ -597,7 +605,8 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
     for anchor_ep, it, ih in batch_plan:
         tag = str(it.get("title") or it.get("release_title") or "")
         covered = E.batch_episodes_for(it, work, season) or [anchor_ep]
-        args = {"title": title, "url": E._magnet(ih, tag or title), "library": lib,
+        args = {"title": title, "source_title": tag or title,
+                "url": E._magnet(ih, tag or title), "library": lib,
                 "year": str(work.get("year") or ""), "tmdb": str(work.get("tmdb") or ""),
                 "season": season, "episode": anchor_ep, "work_id": str(wid), "rel": rel,
                 "allow_multi_version": True, "batch": True,
@@ -1109,7 +1118,8 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                 try:
                     _w = library.get(meta_dir, tk.get("work"))
                     _hit = (video_manager.VideoManager(cfg, log=log).check_existing_video(
-                        _w, tk.get("season") or 1, tk.get("ep") or 1)[1] if _w else None)
+                        _w, tk.get("season") or 1, tk.get("ep") or 1,
+                        tk.get("source_title") or tk.get("title"))[1] if _w else None)
                     if _hit:
                         fid_info = {**_hit, "name": _hit.get("name") or "",
                                     "pc": _hit.get("pc") or _hit.get("fid") or ""}
