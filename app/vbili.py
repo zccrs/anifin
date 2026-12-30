@@ -962,7 +962,7 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
                 },
             }
 
-    # 2) UP 主视频：搜单集/4K 重制，过滤合集、解说、片段与错误时长
+    # 2) UP 主视频：搜单集/4K 重制，按 UGC 分 P 展开后过滤非正片与错误时长
     vids = {}
     for q in queries:
         for page in (1, 2):
@@ -993,76 +993,85 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
         target = _target_season(vt, work_title, work_seasons)
         if target is None:
             continue
-        ep = _parse_video_episode(vt)
-        if not ep:
-            continue
-        key = (target, ep)
-        if key not in allowed:
+        base_ep = _parse_video_episode(vt)
+        if base_ep is not None and base_ep <= 0:
             continue
         try:
-            duration = int(v.get("duration") or 0)
+            pages = _ugc_pages(cookies, bvid)
+        except Exception as exc:                      # noqa: BLE001
+            errors.append(f"bilibili: {str(exc)[:100]}")
+            continue
+        try:
+            total_duration = int(v.get("duration") or 0)
         except (TypeError, ValueError):
-            duration = 0
-        off_ms = official_durations.get(ep) if target == official_target else 0
-        if off_ms:
-            if not duration or abs(duration * 1000 - off_ms) > max(90000, off_ms * 0.02):
+            total_duration = 0
+        for p in pages:
+            page_no = int(p.get("page") or 0)
+            cid = int(p.get("cid") or 0)
+            if page_no <= 0 or cid <= 0:
                 continue
-        else:
-            short = any(x in work_title for x in ("迷你", "迷你动画", "短", "ショート"))
-            if duration < (30 if short else 60) or duration > 10800:
+            part = _clean_title(p.get("part") or "")
+            part_ep = _parse_video_episode(part)
+            ep = part_ep if part_ep is not None else (
+                base_ep + page_no - 1 if base_ep is not None else
+                (page_no if len(pages) > 1 else None))
+            if ep is None or ep <= 0:
                 continue
-        title = vt
-        low = title.lower()
-        is4k = ("4k" in low or "2160p" in low or "uhd" in low)
-        remaster = bool(is4k and off_ms)
-        res = qfn(title)
-        if isinstance(res, tuple) and len(res) >= 2:
-            sc, q = res[0], res[1]
-        else:
-            sc, q = res, {}
-        q = dict(q or {})
-        q["platform"] = "bilibili"
-        q["group"] = "B站"
-        q["up"] = str(v.get("author") or "")
-        q["play"] = int(v.get("play") or 0)
-        if duration:
-            q["duration_ms"] = duration * 1000
-        if remaster:
-            sc = 20000
-            q["resolution"] = "2160p"
-            q["remaster"] = True
-        cand = {
-            "source": "bilibili",
-            "season": int(target),
-            "release_title": title,
-            "magnet": "",
-            "infohash": "",
-            "torrent_url": "",
-            "size": 0,
-            "pub": "",
-            "page_url": f"https://www.bilibili.com/video/{bvid}",
-            "score": int(sc or 0),
-            "quality": q,
-            "episode": int(ep),
-            "direct": True,
-            "remaster": bool(remaster),
-            "bili_ep": {
-                "ep": int(ep),
-                "ep_id": 0,
-                "cid": 0,
-                "bvid": bvid,
-                "title": title,
-                "long_title": "",
-                "duration_ms": duration * 1000,
-                "author": str(v.get("author") or ""),
-                "play": int(v.get("play") or 0),
-            },
-        }
-        bucket = remasters if remaster else ups
-        prev = bucket.get(key)
-        if prev is None or (cand["score"], cand["bili_ep"]["play"]) > (
-                prev["score"], prev["bili_ep"]["play"]):
-            bucket[key] = cand
+            key = (target, ep)
+            if key not in allowed:
+                continue
+            try:
+                duration = int(p.get("duration") or (total_duration if len(pages) == 1 else 0))
+            except (TypeError, ValueError):
+                duration = 0
+            off_ms = official_durations.get(ep) if target == official_target else 0
+            if off_ms:
+                if not duration or abs(duration * 1000 - off_ms) > max(90000, off_ms * 0.02):
+                    continue
+            else:
+                short = any(x in work_title for x in ("迷你", "迷你动画", "短", "ショート"))
+                if duration < (30 if short else 60) or duration > 10800:
+                    continue
+            title = vt if len(pages) == 1 else f"{vt} P{page_no}"
+            low = title.lower()
+            is4k = ("4k" in low or "2160p" in low or "uhd" in low)
+            remaster = bool(is4k and off_ms)
+            res = qfn(title)
+            if isinstance(res, tuple) and len(res) >= 2:
+                sc, q = res[0], res[1]
+            else:
+                sc, q = res, {}
+            q = dict(q or {})
+            q["platform"] = "bilibili"
+            q["group"] = "B站"
+            q["up"] = str(v.get("author") or "")
+            q["play"] = int(v.get("play") or 0)
+            if duration:
+                q["duration_ms"] = duration * 1000
+            if remaster:
+                sc = 20000
+                q["resolution"] = "2160p"
+                q["remaster"] = True
+            cand = {
+                "source": "bilibili", "season": int(target),
+                "release_title": title, "magnet": "", "infohash": "",
+                "torrent_url": "", "size": 0, "pub": "",
+                "page_url": f"https://www.bilibili.com/video/{bvid}?p={page_no}",
+                "score": int(sc or 0), "quality": q, "episode": int(ep),
+                "direct": True, "remaster": bool(remaster),
+                "bili_ep": {
+                    "ep": int(ep), "ep_id": 0, "cid": cid, "page": page_no,
+                    "bvid": bvid, "title": title, "long_title": part,
+                    "duration_ms": duration * 1000,
+                    "author": str(v.get("author") or ""),
+                    "play": int(v.get("play") or 0),
+                },
+            }
+            bucket = remasters if remaster else ups
+            prev = bucket.get(key)
+            if prev is None or (cand["score"], cand["bili_ep"]["play"]) > (
+                    prev["score"], prev["bili_ep"]["play"]):
+                bucket[key] = cand
 
     # 3) 每集最多保留：最佳 4K 重制（若有）、官方集、最佳其他 UP 视频
     for key in set(official_by_key) | set(remasters) | set(ups):
@@ -1134,6 +1143,18 @@ def find_work_episodes(cookies, work, log=None):
         if best is None or rank < best[0]:
             best = (rank, row, eps)
     if not best:
+        collected, _errors = collect_for_work(work, cookies=cookies, log=log)
+        ugc = {}
+        for (_sn, ep), candidates_for_ep in collected.items():
+            hit = next((c.get("bili_ep") for c in candidates_for_ep
+                        if (c.get("bili_ep") or {}).get("bvid")
+                        and not (c.get("bili_ep") or {}).get("ep_id")), None)
+            if hit:
+                ugc[int(ep)] = hit
+        if ugc:
+            if log:
+                log(f"B站直下：未匹配官方番剧，UP主来源展开 {len(ugc)} 集")
+            return ugc, {"season_id": 0, "title": work_title, "ugc": True}
         if log:
             log(f"B站直下：未匹配到《{work.get('title') or ''}》的番剧")
         return {}, None
@@ -1145,24 +1166,57 @@ def find_work_episodes(cookies, work, log=None):
     return {e["ep"]: e for e in eps}, season
 
 
-def _ugc_page(cookies, bvid):
+def _ugc_pages(cookies, bvid):
     d = _get_json("https://api.bilibili.com/x/web-interface/view?bvid=" + urllib.parse.quote(str(bvid)),
                   cookies)
     if d.get("code") != 0:
         raise RuntimeError(d.get("message") or "B站获取视频信息失败")
     data = d.get("data") or {}
     pages = data.get("pages") or []
-    cid = (pages[0].get("cid") if pages else data.get("cid")) or 0
-    if not cid:
+    if not pages:
+        pagelist = _get_json(
+            "https://api.bilibili.com/x/player/pagelist?bvid=" + urllib.parse.quote(str(bvid)),
+            cookies)
+        pdata = pagelist.get("data") or []
+        pages = pdata if isinstance(pdata, list) else pdata.get("pages") or []
+    if not pages and data.get("cid"):
+        pages = [{"page": 1, "cid": data.get("cid"), "part": data.get("title") or "",
+                  "duration": data.get("duration") or 0}]
+    result = []
+    for ix, p in enumerate(pages, 1):
+        try:
+            cid = int(p.get("cid") or 0)
+            page_no = int(p.get("page") or ix)
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if cid > 0 and page_no > 0:
+            result.append({"page": page_no, "cid": cid,
+                           "part": str(p.get("part") or ""),
+                           "duration": int(p.get("duration") or 0)})
+    if not result:
         raise RuntimeError("B站视频缺少 cid")
-    return int(cid)
+    return result
 
 
-def playurl(cookies, ep_id=0, cid=0, qn=127, bvid=""):
+def _ugc_page(cookies, bvid, page=1):
+    try:
+        page = int(page or 1)
+    except (TypeError, ValueError):
+        page = 1
+    if page <= 0:
+        raise RuntimeError("B站分 P 序号无效")
+    pages = _ugc_pages(cookies, bvid)
+    match = next((p for p in pages if p["page"] == page), None)
+    if not match:
+        raise RuntimeError(f"B站视频没有 P{page}")
+    return match["cid"]
+
+
+def playurl(cookies, ep_id=0, cid=0, qn=127, bvid="", page=1):
     """取分集播放流（优先 DASH 最高码率 H.264 视频 + 最高码率音频）。支持 PGC ep_id 与 UGC bvid。"""
     if bvid:
         if not cid:
-            cid = _ugc_page(cookies, bvid)
+            cid = _ugc_page(cookies, bvid, page=page)
         url = (f"https://api.bilibili.com/x/player/playurl?bvid={urllib.parse.quote(str(bvid))}"
                f"&cid={int(cid)}&qn={int(qn)}&fnval=4048&fourk=1&fnver=0&platform=pc")
     else:
@@ -1228,7 +1282,7 @@ def download_episode(cookies, epinfo, dest_path, progress=None):
     parent = os.path.dirname(dest_path)
     os.makedirs(parent, exist_ok=True)
     stream = playurl(cookies, epinfo.get("ep_id") or 0, epinfo.get("cid") or 0,
-                     bvid=epinfo.get("bvid") or "")
+                     bvid=epinfo.get("bvid") or "", page=epinfo.get("page") or 1)
     tmpdir = tempfile.mkdtemp(prefix="anifin_bili_")
     try:
         out_tmp = dest_path + ".part.mp4"

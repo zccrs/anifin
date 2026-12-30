@@ -306,17 +306,74 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         with patch.object(vbili, "search_bangumi",
                           return_value=[{"season_id": 777, "title": "测试旧番 第二季"}]), \
                 patch.object(vbili, "season_episodes", side_effect=fake_eps), \
-                patch.object(vbili, "search_videos", side_effect=fake_videos):
+                patch.object(vbili, "search_videos", side_effect=fake_videos), \
+                patch.object(vbili, "_ugc_pages", return_value=[
+                    {"page": 1, "cid": 900, "part": "", "duration": 1400}]):
             found, errors = vbili.collect_for_work(
                 work, wanted={(2, 1), (2, 2)}, cookies="", quality_fn=lambda t: (0, {}))
         self.assertEqual(errors, [])
         self.assertEqual(set(found), {(2, 1), (2, 2)})
         ep1 = found[(2, 1)]
-        self.assertTrue(any(c["bili_ep"]["season_id"] == 777 for c in ep1))
+        self.assertTrue(any(c["bili_ep"].get("season_id") == 777 for c in ep1))
         titles2 = [c["release_title"] for c in found[(2, 2)]]
         self.assertIn("测试旧番 第二季 4K修复 第2话", titles2)
         self.assertNotIn("测试旧番 第二季 第2话 配音后谈", titles2)
         self.assertTrue(any(c.get("remaster") for c in found[(2, 2)]))
+
+    def test_ugc_multipage_expands_pages_and_find_uses_them_without_pgc(self):
+        work = {
+            "title": "测试动画 第二季", "season_number": 2,
+            "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 11)]}],
+        }
+        pages = [{"page": i, "cid": 1000 + i, "part": f"P{i}", "duration": 150}
+                 for i in range(1, 11)]
+        video = {"bvid": "BV1WF4m1T7jd", "title": "测试动画 第二季 第1集 4K",
+                 "duration": 1500, "author": "UP", "play": 99}
+
+        def fake_videos(cookies, keyword, page=1):
+            return [video] if page == 1 else []
+
+        with patch.object(vbili, "search_bangumi", return_value=[]), \
+                patch.object(vbili, "search_videos", side_effect=fake_videos), \
+                patch.object(vbili, "_ugc_pages", return_value=pages):
+            found, errors = vbili.collect_for_work(work)
+            eps, season = vbili.find_work_episodes("", work)
+        self.assertEqual(errors, [])
+        self.assertEqual(set(found), {(2, i) for i in range(1, 11)})
+        self.assertEqual(set(eps), set(range(1, 11)))
+        self.assertTrue(season["ugc"])
+        for i in range(1, 11):
+            candidate = next(c for c in found[(2, i)] if c["bili_ep"]["bvid"] == video["bvid"])
+            self.assertEqual(candidate["bili_ep"]["page"], i)
+            self.assertEqual(candidate["bili_ep"]["cid"], 1000 + i)
+
+    def test_ugc_zero_episode_and_nonpositive_part_are_filtered(self):
+        work = {"title": "测试动画", "seasons": [{"season": 1,
+                "episodes": [{"ep": i} for i in range(1, 4)]}]}
+        pages = [{"page": i, "cid": 2000 + i, "part": title, "duration": 150}
+                 for i, title in enumerate(("第0集 说明", "第1集", "第2集"), 1)]
+        video = {"bvid": "BVzero", "title": "测试动画 第0集 合集说明",
+                 "duration": 450, "author": "UP", "play": 9}
+        with patch.object(vbili, "search_bangumi", return_value=[]), \
+                patch.object(vbili, "search_videos", return_value=[video]), \
+                patch.object(vbili, "_ugc_pages", return_value=pages):
+            found, _ = vbili.collect_for_work(work)
+        self.assertEqual(found, {})
+
+    def test_playurl_resolves_requested_ugc_page_cid(self):
+        pages = [{"page": 1, "cid": 101, "part": "P1", "duration": 120},
+                 {"page": 2, "cid": 202, "part": "P2", "duration": 130}]
+        calls = []
+
+        def fake_json(url, cookies=None):
+            calls.append(url)
+            return {"code": 0, "data": {}}
+
+        with patch.object(vbili, "_ugc_pages", return_value=pages), \
+                patch.object(vbili, "_get_json", side_effect=fake_json):
+            with self.assertRaisesRegex(RuntimeError, "未返回可播放流"):
+                vbili.playurl("", bvid="BVtest", page=2)
+        self.assertIn("cid=202", calls[0])
 
     def test_anonymous_search_uses_buvid_and_retries_voucher(self):
         calls = []
