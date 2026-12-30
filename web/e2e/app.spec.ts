@@ -204,7 +204,7 @@ test('storage shows three metadata layers', async ({ page }) => {
   await page.route('**/api/meta/storage/layers', route => route.fulfill({ json: { ok: true, layers: [
     { id: 'upper', label: '用户可写元数据', path: '/data/.anifin-overlay/upper', description: '用户修改、追番和下载 STRM 持久化目录' },
     { id: 'image_cache', label: '图片缓存', path: '/data/.anifin-image-cache', description: '临时数据写入层：按需下载的图片缓存，FUSE 命中才落盘，按设置的保留天数自动清理' },
-    { id: 'git', label: 'git 拉取元数据', path: '/data/meta-official', description: '只读 git 数据与镜像基座' },
+    { id: 'git', label: 'Git 元数据工作树', path: '/data/meta-git/worktree', description: '单一只读 Git lower' },
   ] } }))
   await page.goto('/')
   const skip = page.getByRole('button', { name: '跳过指南' })

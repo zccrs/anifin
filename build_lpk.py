@@ -26,7 +26,7 @@ _TAG_VERSION = (
     and os.environ.get("GITHUB_REF_NAME", "").startswith("v")
     else ""
 )
-VERSION = os.environ.get("ANIFIN_VERSION") or _TAG_VERSION or "2.1.46"
+VERSION = os.environ.get("ANIFIN_VERSION") or _TAG_VERSION or "2.1.49"
 SUBDOMAIN = os.environ.get("ANIFIN_SUBDOMAIN", "anifin")
 APP_NAME = os.environ.get("ANIFIN_APP_NAME", "Anifin")
 DATA_BIND = os.environ.get("ANIFIN_DATA_BIND", "/lzcapp/var/anifin")
@@ -354,7 +354,8 @@ services:
       - CHASEANIME_JELLYFIN_HINT=http://127.0.0.1:8096
       - ANIFIN_OVERLAY_REQUIRED=1
       - ANIFIN_META_ROOT=/data/meta-view
-      - ANIFIN_OFFICIAL_META_ROOT=/data/meta-official/current
+      - ANIFIN_META_ROOT_DIR=/data/meta-git
+      - ANIFIN_OFFICIAL_META_ROOT=/data/meta-git/worktree
       - ANIFIN_BUILTIN_ROOT=/app/builtin_meta
       - ANIFIN_BUILTIN_VERSION=__META_KEY__
       - ANIFIN_VERSION=__VERSION__

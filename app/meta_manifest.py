@@ -52,14 +52,15 @@ def _state_file_from_env():
     explicit = os.environ.get("ANIFIN_META_STATE", "").strip()
     if explicit:
         return explicit
-    root = (os.environ.get("ANIFIN_META_OFFICIAL_ROOT", "") or
+    root = (os.environ.get("ANIFIN_META_ROOT_DIR", "") or
+            os.environ.get("ANIFIN_META_OFFICIAL_ROOT", "") or
             os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "")).strip()
     if root:
         p = os.path.abspath(os.path.expanduser(root))
-        if os.path.basename(p) == "current":
+        if os.path.basename(p) in ("current", "worktree"):
             p = os.path.dirname(p)
         return os.path.join(p, "state.json")
-    return "/data/meta-official/state.json"
+    return "/data/meta-git/state.json"
 
 
 def normalize_state(data):

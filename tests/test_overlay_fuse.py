@@ -54,6 +54,8 @@ class OverlayFuseTest(unittest.TestCase):
     def test_state_path_for_official_root(self):
         self.assertEqual(supervisor._state_for_official("/data/meta-official/current"),
                          "/data/meta-official/state.json")
+        self.assertEqual(supervisor._state_for_official("/data/meta-git/worktree"),
+                         "/data/meta-git/state.json")
         self.assertEqual(supervisor._state_for_official("/var/lib/meta-official"),
                          "/var/lib/meta-official/state.json")
         self.assertEqual(supervisor._state_for_official(""), "")

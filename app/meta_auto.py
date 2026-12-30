@@ -42,7 +42,7 @@ def _automation_dirs():
                   os.path.join(str(ML.BUILTIN_ROOT or ""), "automation"),
                   "/app/builtin_meta/automation",
                   "/data/builtin_meta/automation",
-                  "/data/meta-official/current/automation"]
+                  "/data/meta-git/worktree/automation"]
     out, seen = [], set()
     for path in candidates:
         if not path:

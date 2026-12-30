@@ -61,7 +61,7 @@ flowchart TD
   M -. "按需下载" .-> C["/data/.anifin-image-cache<br/>临时图片缓存"]
 ```
 
-官方 Git 增量数据与元数据镜像中的 `/app/builtin_meta` 组成只读下层；`/data/.anifin-overlay/upper` 是用户可写层，点播、追番、翻译及 STRM 写入都落在这里。`meta-view` FUSE 合并这两层，并处理 `.anifin-stat` 图片的虚拟属性与按需下载。图片文件临时缓存于第三层 `/data/.anifin-image-cache`，默认保留 90 天，可设为永不清理。`user-library` 是同一元数据两层的路径映射 FUSE，只展示追番作品；它不复制文件、不创建软链接，也不再为每部作品挂载 OverlayFS。旧 `/data/meta-local` 与 `/data/user-library-upper` 会在首次启动时把未冲突文件导入 upper，原目录保留。
+元数据只读 lower 是 `/data/meta-git/worktree`：镜像内置 base 首次初始化 Git 工作树，之后根仓和年度仓更新在新一代 Git 工作树中 checkout，再原子切换链接。`/data/.anifin-overlay/upper` 是唯一可写 upper，点播、追番、翻译及 STRM 写入都落在这里。`meta-view`、季度库和追番库 FUSE 都合并同一个 lower 与 upper，并处理 `.anifin-stat` 图片的虚拟属性与按需下载。图片文件临时缓存于独立目录 `/data/.anifin-image-cache`，默认保留 90 天，可设为永不清理。旧 `/data/meta-local` 与 `/data/user-library-upper` 会在首次启动时把未冲突文件导入 upper。旧增量仓库会归档至 `/data/.anifin-rollback/`，确认新版本稳定后可删除。
 
 LPK 使用懒猫的 `sysbox-runc`、`fuse.mount` 权限和 `/dev/fuse` 设备运行 FUSE 视图。官方元数据只通过 Git 仓库同步更新；设置中不再提供本地自动刷新方式。旧配置中的 `meta_auto` 和 `meta_sync.mode=local` 会被忽略，旧本地数据仅作一次性兼容导入。
 
@@ -166,7 +166,7 @@ lzc-cli app install release/cloud.lazycat.app.anifin-v1.0.2.lpk
 
 运行时环境变量：`ANIFIN_GITHUB_OWNER`（GitHub owner，Actions 自动注入 `${{ github.repository_owner }}`）、`ANIFIN_GITHUB_REPO`（代码仓库 slug，默认 `<owner>/anifin`）、`ANIFIN_META_REPO`（元数据仓库 slug 或仓库名，默认 `<owner>/anifin-meta`）。三者都未配置时使用中性的 `anifin` 兜底；构建 LPK 的默认元数据镜像为 `ghcr.io/<owner>/anifin-meta:latest`，无 owner 时退回 `ghcr.io/zccrs/anifin-meta:latest`。
 
-`.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过根仓库与年度 meta 仓库的 submodule gitlink 同步得到 `meta_commit`/`media_commit`，写入 `official_root/state.json` 并据此动态拼 raw URL，FUSE 按需映射成虚拟图片文件。图片缓存命中时仅校验 size 立即返回并续期，sha256 在后台线程异步校验（同路径去重），不匹配时重新下载覆盖并通知 inode 刷新。官方 Git 增量同步跳过图片二进制，只同步文本与 `.anifin-stat`；元数据镜像按“年份 × static/sources/danmaku”分层，不包含图片二进制。
+`.anifin-stat` 记录图片的 `size/mtime/mode/sha256/content_type` 和仓库内相对 `path`，不写仓库 owner 和 commit；应用侧通过根仓库与年度 meta 仓库的 submodule gitlink 同步得到 `meta_commit`/`media_commit`，写入 `/data/meta-git/state.json` 并据此动态拼 raw URL，FUSE 按需映射成虚拟图片文件。图片缓存命中时仅校验 size 立即返回并续期，sha256 在后台线程异步校验（同路径去重），不匹配时重新下载覆盖并通知 inode 刷新。Git 工作树排除图片 payload，只保留文本与 `.anifin-stat`；图片仍从 `anifin-media-YYYY` 按需下载。
 
 本仓库 `Dockerfile` 的 `final` 目标通过 `META_IMAGE` 引入元数据镜像，可用 `--build-arg META_IMAGE=<ref>` 覆盖；默认 `lpk-code` 目标只包含应用代码。2.0.0 的 LPK 默认镜像已切换为 `ghcr.io/zccrs/anifin-meta:latest`（`build_lpk.py` 默认值，可用 `ANIFIN_META_IMAGE` 覆盖）；运行时把官方年度 Git 增量叠加到只读视图，用户修改写入 upper，图片按需下载至独立缓存 `/data/.anifin-image-cache`。没有 `/dev/fuse` 或 FUSE 不可用时按运行环境降级处理。
 

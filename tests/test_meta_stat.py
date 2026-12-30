@@ -121,15 +121,12 @@ class MetaStatTest(unittest.TestCase):
             self.assertEqual(by_name["poster.webp"]["size"], 5)
             self.assertIn("tvshow.nfo", by_name)
 
-    def test_storage_browser_exposes_prefixed_sidecar_virtual_files(self):
+    def test_storage_browser_exposes_worktree_sidecar_virtual_files(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            official = root / "official"
-            current = official / "current"
+            official = root / "meta-git"
+            current = official / "worktree"
             builtin = root / "builtin"
-            (official / "repo.git").mkdir(parents=True)
-            (official / "versions").mkdir()
-            (official / "state.json").write_text("{}", encoding="utf-8")
             work = "动漫/2015年-冬季番/作品 (2015)"
             (current / work).mkdir(parents=True)
             (current / work / "tvshow.nfo").write_text("<tvshow/>", encoding="utf-8")
@@ -147,33 +144,29 @@ class MetaStatTest(unittest.TestCase):
             with patch.object(meta_storage, "layers", return_value=[spec]):
                 direct_items = meta_storage.list_children("builtin", work)
             with patch.object(meta_storage.ML, "BUILTIN_ROOT", str(builtin)), \
-                 patch.object(meta_storage, "_official_root_path", return_value=str(official)):
+                 patch.object(meta_storage, "_official_root_path", return_value=str(current)):
                 git_items = meta_storage.list_children("git", work)
         direct = {x["name"]: x for x in direct_items}
         self.assertNotIn("poster.jpg.anifin-stat", direct)
         self.assertEqual(direct["poster.jpg"]["size"], 6)
         git_by_name = {x["name"]: x for x in git_items}
         self.assertEqual(git_by_name["poster.jpg"]["size"], 6)
-        self.assertEqual(git_by_name["fanart.jpg"]["size"], 3)
+        self.assertNotIn("fanart.jpg", git_by_name)
         self.assertNotIn("bad.jpg", git_by_name)
         self.assertNotIn("poster.jpg.anifin-stat", git_by_name)
 
-    def test_git_storage_browser_merges_official_current_over_builtin(self):
+    def test_git_storage_browser_reads_single_worktree_lower(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            official = root / "official"
-            current = official / "current"
+            official = root / "meta-git"
+            current = official / "worktree"
             builtin = root / "builtin"
-            (official / "repo.git").mkdir(parents=True)
-            (official / "versions").mkdir()
-            (official / "state.json").write_text("{}", encoding="utf-8")
             work = "动漫/2024年-冬季番/作品 (2024)"
             (current / work).mkdir(parents=True)
             (current / work / "tvshow.nfo").write_text("official", encoding="utf-8")
             (current / work / "poster.webp.anifin-stat").write_text(
                 json.dumps(stat_doc(work + "/poster.webp", b"12345"), ensure_ascii=False),
                 encoding="utf-8")
-            (current / "动漫/2024年-冬季番/.wh.删除作品").write_text("", encoding="utf-8")
             (builtin / work).mkdir(parents=True)
             (builtin / work / "tvshow.nfo").write_text("builtin", encoding="utf-8")
             (builtin / work / "fanart.jpg.anifin-stat").write_text(
@@ -182,22 +175,19 @@ class MetaStatTest(unittest.TestCase):
             (builtin / "动漫/2024年-冬季番/删除作品").mkdir(parents=True)
             (builtin / "电视剧/2024年-冬季番/剧 (2024)").mkdir(parents=True)
             with patch.object(meta_storage.ML, "BUILTIN_ROOT", str(builtin)), \
-                 patch.object(meta_storage, "_official_root_path", return_value=str(official)):
+                 patch.object(meta_storage, "_official_root_path", return_value=str(current)):
                 root_items = meta_storage.list_children("git")
                 season_items = meta_storage.list_children("git", "动漫/2024年-冬季番")
                 work_items = meta_storage.list_children("git", work)
         root_names = {x["name"] for x in root_items}
-        self.assertEqual(root_names, {"动漫", "电视剧"})
-        self.assertNotIn("repo.git", root_names)
-        self.assertNotIn("current", root_names)
-        self.assertNotIn("state.json", root_names)
+        self.assertEqual(root_names, {"动漫"})
         season_names = {x["name"] for x in season_items}
         self.assertEqual(season_names, {"作品 (2024)"})
         by_name = {x["name"]: x for x in work_items}
         self.assertNotIn("poster.webp.anifin-stat", by_name)
         self.assertEqual(by_name["tvshow.nfo"]["size"], len("official"))
         self.assertEqual(by_name["poster.webp"]["size"], 5)
-        self.assertEqual(by_name["fanart.jpg"]["size"], 3)
+        self.assertNotIn("fanart.jpg", by_name)
 
     def test_image_cache_browser_shows_metadata_relative_paths(self):
         with tempfile.TemporaryDirectory() as td:

@@ -31,12 +31,9 @@ IMAGE_CACHE_MAX_PAGE_SIZE = 500
 def _official_root_path():
     try:
         import meta_git
-        root = meta_git.OFFICIAL_ROOT
-        if os.path.islink(root) or os.path.basename(os.path.normpath(root)) == "current":
-            return os.path.dirname(os.path.normpath(root))
-        return root
+        return meta_git.WORKTREE_ROOT
     except Exception:
-        return "/data/meta-official"
+        return "/data/meta-git/worktree"
 
 
 def _image_cache_path():
@@ -53,9 +50,9 @@ def layers(cfg=None):
         {"id": "image_cache", "label": "图片缓存", "path": _image_cache_path(),
          "extra_paths": [],
          "description": "临时数据写入层：按需下载的图片缓存，FUSE 命中才落盘，按设置的保留天数自动清理"},
-        {"id": "git", "label": "git 拉取元数据", "path": _official_root_path(),
-         "extra_paths": [ML.BUILTIN_ROOT],
-         "description": "只读 git 数据与镜像基座"},
+        {"id": "git", "label": "Git 元数据工作树", "path": _official_root_path(),
+         "extra_paths": [],
+         "description": "镜像 base 与后续 Git 更新组成的单一只读工作树"},
     ]
 
 
@@ -351,20 +348,14 @@ def _find_layer(layer_id, cfg=None):
 
 
 def _official_view_path(root):
-    """Return the metadata view root inside the official storage directory."""
+    """Resolve a meta-git root or a direct worktree path to its visible tree."""
     if not root:
         return ""
     path = os.path.abspath(os.path.expanduser(str(root)))
-    if os.path.basename(os.path.normpath(path)) == "current":
+    if os.path.basename(os.path.normpath(path)) in ("current", "worktree"):
         return path
-    current = os.path.join(path, "current")
-    if os.path.lexists(current):
-        return current
-    markers = ("repo.git", "versions", "state.json")
-    if os.path.isdir(path) and not any(
-            os.path.lexists(os.path.join(path, marker)) for marker in markers):
-        return path
-    return current
+    worktree = os.path.join(path, "worktree")
+    return worktree if os.path.lexists(worktree) else path
 
 
 def _is_whiteout_path(path):

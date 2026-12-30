@@ -86,7 +86,7 @@ def _state_for_official(official):
         return ""
     try:
         p = Path(str(official))
-        if p.name == "current":
+        if p.name in ("current", "worktree"):
             p = p.parent
         return str(p / "state.json")
     except (OSError, TypeError):
@@ -157,29 +157,21 @@ def _meta_priority():
 
 
 def _layer_sources(base, local, official, priority):
-    """Return lower layer (name, source dir) from highest to lowest priority.
-
-    User layer is always the writable upperdir, never in this list.
-    """
-    out = []
-    off_src = None
-    if official:
+    """Return the one Git lower, falling back to the embedded image tree."""
+    for candidate in (official, base):
         try:
-            p = Path(official)
-            if p.exists() and p.is_dir():
-                off_src = os.path.realpath(p)
+            path = Path(candidate) if candidate else None
+            if path and path.is_dir():
+                return [("git", os.path.realpath(path))]
         except OSError:
-            off_src = None
-    if off_src:
-        out.append(("official", off_src))
-    out.append(("base", os.path.realpath(str(base))))
-    return out
+            pass
+    return [("git", os.path.realpath(str(base)))]
 
 
 def mount_overlay(lower, upper, work, view, official=None, local=None, priority=None, fuse=None):
     """Only the merged view is exposed to applications. Never mutate lower.
 
-    Layers (high -> low): user upperdir / official Git lower / readonly image base.
+    Layers: writable upper over one read-only Git worktree lower.
     With FUSE enabled, the merged view hides ``*.anifin-stat`` sidecars and
     maps them to on-demand images while writing changes directly to upper.
     Returns the list of lower mountpoints for later detach.
@@ -207,7 +199,7 @@ def mount_overlay(lower, upper, work, view, official=None, local=None, priority=
                 else: child.unlink()
         except FileNotFoundError:
             pass
-        _mount_fuse_layer(sources[-1][1], view, cache_dir, state_path,
+        _mount_fuse_layer(sources[0][1], view, cache_dir, state_path,
                           [src for _name, src in sources], upper,
                           read_only=True)
         return [view]
@@ -281,7 +273,7 @@ def sync_quarter_mounts(lower=None, official=None, upper=None):
     lower = str(lower or os.environ.get("ANIFIN_BUILTIN_ROOT", "/app/builtin_meta"))
     upper = str(upper or "/data/.anifin-overlay/upper")
     official_root = official or os.environ.get(
-        "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")
+        "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-git/worktree")
     sources = _layer_sources(lower, None, official_root, "official")
     _mount_fuse_layer(sources[-1][1], str(QUARTER_LIB),
                       os.environ.get("ANIFIN_META_IMAGE_CACHE", ""),
@@ -300,11 +292,11 @@ def sync_user_mounts(lower=None, official=None, upper=None):
     lower = str(lower or os.environ.get("ANIFIN_BUILTIN_ROOT", "/app/builtin_meta"))
     upper = str(upper or "/data/.anifin-overlay/upper")
     sources = _layer_sources(lower, None, official or os.environ.get(
-        "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current"), "official")
+        "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-git/worktree"), "official")
     _mount_fuse_layer(sources[-1][1], str(USER_LIB),
                       os.environ.get("ANIFIN_META_IMAGE_CACHE", ""),
                       _state_for_official(official or os.environ.get(
-                          "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")),
+                          "ANIFIN_OFFICIAL_META_ROOT", "/data/meta-git/worktree")),
                       [src for _name, src in sources], upper,
                       str(USER_LIB_MANIFEST), str(USER_LIB_SERIES),
                       read_only=True)
@@ -454,7 +446,7 @@ def main():
     key = os.environ["ANIFIN_CODE_KEY"]
     runtime = data / ".anifin-runtime" / key
     lower = Path(os.environ["ANIFIN_BUILTIN_ROOT"])
-    official = os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")
+    official = os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "/data/meta-git/worktree")
     reload_file = Path(os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/reload"))
     mount_marker = Path(os.environ.get("ANIFIN_META_MOUNT_MARKER", "/data/.anifin-overlay/mounted_version"))
     wait_ready(runtime / ".ready")
@@ -532,7 +524,16 @@ def main():
             meta_git_root = nested[0].parent
     if (meta_git_root / "base.git").is_dir():
         env["ANIFIN_META_GIT_BASE"] = str(meta_git_root)
+    env["ANIFIN_META_ROOT_DIR"] = str(data / "meta-git")
+    env["ANIFIN_OFFICIAL_META_ROOT"] = str(data / "meta-git" / "worktree")
     try:
+        init_code = "import sys; sys.path.insert(0, %r); import meta_git; r=meta_git.ensure_image_base(log=print); print(r); raise SystemExit(0 if r.get('ok') else 1)" % str(runtime / "app")
+        initialized = subprocess.run([str(runtime / "python/bin/python"), "-c", init_code],
+                                     env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, timeout=300)
+        print(initialized.stdout, end="", flush=True)
+        if initialized.returncode:
+            print("Git 元数据 lower 初始化失败，将使用镜像 base", file=sys.stderr, flush=True)
         children.append(subprocess.Popen(
             [str(runtime / "python/bin/python"), str(runtime / "app/main.py")], env=env))
         # Serve HTTP while the metadata image is being prepared.

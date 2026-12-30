@@ -17,7 +17,7 @@ BUILTIN_ROOT = os.environ.get("ANIFIN_BUILTIN_ROOT", "/data/builtin_meta")
 DEFAULT_USER_ROOT = META_ROOT
 # 旧版本地自更新目录，仅保留路径常量以便兼容识别旧数据；不再作为层挂载。
 LOCAL_ROOT = os.environ.get("ANIFIN_META_LOCAL_ROOT", "/data/meta-local")
-OFFICIAL_ROOT = os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "/data/meta-official/current")
+OFFICIAL_ROOT = os.environ.get("ANIFIN_OFFICIAL_META_ROOT", "/data/meta-git/worktree")
 RELOAD_FILE = os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/reload")
 MOUNT_MARKER = os.environ.get("ANIFIN_META_MOUNT_MARKER", "/data/.anifin-overlay/mounted_version")
 CATS = ("动漫", "电视剧", "电影")
