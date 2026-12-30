@@ -12,6 +12,43 @@ import main as A
 
 
 class BiliSourceLinkTests(unittest.TestCase):
+    def test_stale_ugc_sidecars_rebuild_all_pages_and_create_missing_episode(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "meta"
+            rel = "动漫/作品"
+            season_dir = root / rel / "Season 01"
+            season_dir.mkdir(parents=True)
+            side_items = []
+            for ep in list(range(1, 6)) + list(range(7, 13)):
+                old = {"source": "bilibili", "release_title": f"旧单P {ep}",
+                       "bili_ep": {"bvid": f"BVold{ep}", "page": None, "cid": 0}}
+                (season_dir / f"S01E{ep:02d}.ugc.sources.json").write_text(json.dumps({
+                    "season": 1, "episode": ep, "sources": [old, {"source": "other", "title": "保留"}]
+                }), encoding="utf-8")
+                side_items.append({**old, "season": 1, "episode": ep})
+            found = {(1, ep): [{"source": "bilibili", "release_title": f"新12P {ep}",
+                               "bili_ep": {"bvid": "BV1ynWm6qExv", "page": ep,
+                                           "cid": 9000 + ep, "ep_id": 0}}
+                              for _ in [0]] for ep in range(1, 13)}
+            work = {"id": "witch", "title": "世界最强的魔女",
+                    "seasons": [{"season": 1, "episodes": [{"ep": ep} for ep in range(1, 13)]}]}
+            with patch.object(A.vbili, "collect_for_work", return_value=(found, [])) as collect:
+                A.bili_ugc_sources.clear_cache()
+                written = A.bili_ugc_sources.expand_and_persist(
+                    work, "", side_items, str(root), rel)
+            self.assertEqual(written, 12)
+            self.assertEqual(collect.call_count, 1)
+            for ep in range(1, 13):
+                path = season_dir / f"S01E{ep:02d}.ugc.sources.json"
+                obj = json.loads(path.read_text(encoding="utf-8"))
+                bili = [s for s in obj["sources"] if s.get("source") == "bilibili"]
+                self.assertEqual(len(bili), 1)
+                self.assertEqual(bili[0]["bili_ep"], {"bvid": "BV1ynWm6qExv", "page": ep,
+                                                       "cid": 9000 + ep, "ep_id": 0})
+                self.assertTrue(any(s.get("source") == "other" for s in obj["sources"]) if ep != 6 else True)
+            self.assertTrue((season_dir / "S01E06.ugc.sources.json").is_file())
+            A.bili_ugc_sources.clear_cache()
+
     def test_source_page_url_bilibili_never_degrades_to_search(self):
         self.assertEqual(A._source_page_url("bilibili", "测试作品"), "")
 

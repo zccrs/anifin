@@ -288,11 +288,8 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
             paths = list(existing["paths"])
             old_sources = existing["sources"]
             sources = []
-            candidate_bvs = {str((c.get("bili_ep") or {}).get("bvid") or "") for c in candidates}
             for old in old_sources:
-                be = old.get("bili_ep") if isinstance(old.get("bili_ep"), dict) else {}
-                if (str(old.get("source") or "").lower() == "bilibili"
-                        and str(be.get("bvid") or "") in candidate_bvs):
+                if str(old.get("source") or "").lower() == "bilibili":
                     continue
                 sources.append(old)
             sources.extend(candidates)
