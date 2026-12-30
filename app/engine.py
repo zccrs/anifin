@@ -1926,6 +1926,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         bili_eps = {}
                     # 网盘离线优先；本地目录时 B 站官方源可提高优先级
                     _brole, _btarget, _bkind = _bili_storage_target(cfg)
+                    _bili_primary = (_bkind == "local")
                     _remaster = {}
                     if bili_eps:
                         try:
