@@ -19,6 +19,33 @@ class FollowTests(unittest.TestCase):
             jfproxy.set_upstream_base("http://jf/jellyfin/")
             self.assertEqual(jfproxy.fwd_path(path), path)
 
+    def test_playback_start_item_detection(self):
+        iid = "c" * 32
+        self.assertEqual(
+            jfproxy._playback_start_item(f"/jellyfin/Items/{iid}/PlaybackInfo", "POST"),
+            iid,
+        )
+        self.assertEqual(
+            jfproxy._playback_start_item(f"/jellyfin/Videos/{iid}/PlaybackInfo", "GET"),
+            iid,
+        )
+        self.assertEqual(
+            jfproxy._playback_start_item(f"/jellyfin/Videos/{iid}/stream", "GET"), "")
+        body = ('{"ItemId":"%s"}' % iid).encode()
+        self.assertEqual(
+            jfproxy._playback_start_item("/jellyfin/Sessions/Playing", "POST", body),
+            iid,
+        )
+        self.assertEqual(
+            jfproxy._playback_start_item(
+                "/jellyfin/Sessions/Playing/Progress", "POST", body), "")
+        self.assertEqual(
+            jfproxy._playback_start_item(
+                "/jellyfin/Sessions/Playing/Stopped", "POST", body), "")
+        self.assertEqual(
+            jfproxy._playback_start_item(
+                "/jellyfin/Sessions/Playing", "POST", b'{"ItemId":"bad"}'), "")
+
     def test_proxy_routes(self):
         uid, iid = "a" * 32, "b" * 32
         self.assertEqual(jfproxy._favorite_event(f"/jellyfin/Users/{uid}/FavoriteItems/{iid}", "POST"), (iid, uid, "POST"))

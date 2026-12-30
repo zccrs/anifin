@@ -1,6 +1,7 @@
 """把 /jellyfin/* 反代到内嵌 Jellyfin（支持流式响应与 WebSocket）"""
 import timing
 import http.client
+import json
 import os
 import re
 import socket
@@ -210,6 +211,53 @@ def _playback_event(path, method):
     return m.group(1), uid
 
 
+def _playback_start_item(path, method, body=None):
+    """Item id for playback-start requests (PlaybackInfo or Sessions/Playing)."""
+    route = urllib.parse.urlsplit(path)
+    p = route.path
+    if p.startswith("/jellyfin/"):
+        p = p[len("/jellyfin"):]
+    verb = str(method or "").upper()
+    if verb in ("GET", "POST"):
+        match = re.fullmatch(
+            r"/(?:Items|Videos)/([0-9a-fA-F-]{32,36})/PlaybackInfo/?", p, re.I)
+        if match:
+            return match.group(1)
+    if verb == "POST" and re.fullmatch(
+            r"/Sessions/Playing(?:/Started)?/?", p, re.I):
+        try:
+            data = json.loads((body or b"{}").decode("utf-8", "replace"))
+            item_id = str(data.get("ItemId") or "").strip()
+            return item_id if re.fullmatch(r"[0-9a-fA-F-]{32,36}", item_id) else ""
+        except Exception:
+            return ""
+    return ""
+
+
+def _dispatch_danmu_playback(item_id, host, port):
+    try:
+        import config as C
+        cfg = C.load() or {}
+        if (cfg.get("danmu") or {}).get("enabled") is not True:
+            return
+        jf = cfg.get("jellyfin") or {}
+        base = str(jf.get("url") or "").strip().rstrip("/") or f"http://{host}:{port}"
+        token = str(jf.get("api_key") or "").strip()
+        user_id = str(jf.get("user_id") or "").strip()
+        if not token:
+            return
+        import danmu_refresh
+        result = danmu_refresh.ensure_playback_danmu(
+            item_id, base, token, user_id=user_id)
+        if result.get("queued"):
+            print(f"[jfproxy] danmu playback queued: {item_id}", flush=True)
+        elif result.get("error"):
+            print(f"[jfproxy] danmu playback skipped: {item_id}: "
+                  f"{result.get('error')}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[jfproxy] danmu playback failed: {str(exc)[:120]}", flush=True)
+
+
 def _dispatch_playback(event):
     try:
         import played_guard
@@ -304,6 +352,11 @@ def proxy(handler):
             played_guard.schedule_clear(_playing_iid, "", log=print)
         except Exception:
             pass
+    danmu_iid = _playback_start_item(handler.path, handler.command, body)
+    if danmu_iid:
+        threading.Thread(
+            target=_dispatch_danmu_playback,
+            args=(danmu_iid, host, port), daemon=True).start()
 
     event = _favorite_event(handler.path, handler.command)
     if event and event[2] == "POST":

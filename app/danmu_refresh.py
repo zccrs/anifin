@@ -13,6 +13,7 @@ source yet), and lets Jellyfin's ItemUpdated event drive the plugin download.
 import json
 import re
 import threading
+import time
 import unicodedata
 import urllib.parse
 
@@ -46,6 +47,9 @@ GUID_RE = re.compile(r"^[0-9a-fA-F-]{32,36}$")
 # requests (parallel searches corrupt its enabled-scraper list and return 500).
 # Serialize all background refresh work through this process-wide lock.
 _REFRESH_LOCK = threading.Lock()
+PLAYBACK_COOLDOWN_SECONDS = 300
+_PLAYBACK_RECENT = {}
+_PLAYBACK_LOCK = threading.Lock()
 
 
 def info_item_id(path, method="GET"):
@@ -400,6 +404,108 @@ def refresh_episode(item_id, base, token, user_id="", item=None, season=None, re
     }
 
 
+def _danmu_exists(req, base, token, item_id):
+    """Whether Jellyfin.Plugin.Danmu already has an XML file for this item."""
+    data = _http_get_json(
+        req, f"{base}/api/danmu/{urllib.parse.quote(str(item_id), safe='')}", token)
+    return bool(isinstance(data, dict) and str(data.get("url") or "").strip())
+
+
+def _trigger_plugin_refresh(req, base, token, item_id):
+    """Queue a plugin ForceSingle refresh for one item.
+
+    EnableAutoDownload is off so ItemUpdated no longer drives downloads; calling
+    the plugin's refresh endpoint directly queues the item without that gate.
+    """
+    try:
+        code, _ = req(
+            f"{base}/api/danmu/{urllib.parse.quote(str(item_id), safe='')}/refresh",
+            token)
+        return 200 <= int(code) < 300
+    except Exception as exc:  # noqa: BLE001
+        print(f"[jfproxy] danmu plugin refresh failed: {str(exc)[:120]}", flush=True)
+        return False
+
+
+def _season_episode_ids(req, base, token, user_id, season_id):
+    try:
+        query = {"ParentId": season_id, "Fields": "ProviderIds"}
+        if user_id:
+            query["UserId"] = user_id
+        data = _http_get_json(
+            req, f"{base}/Items?{urllib.parse.urlencode(query)}", token)
+        items = data.get("Items") if isinstance(data, dict) else None
+        return [str(ep.get("Id")) for ep in items or []
+                if isinstance(ep, dict) and ep.get("Id")]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[jfproxy] danmu season episodes lookup failed: {str(exc)[:120]}", flush=True)
+        return []
+
+
+def _playback_throttled(item_id, now=None):
+    now = time.monotonic() if now is None else now
+    with _PLAYBACK_LOCK:
+        previous = _PLAYBACK_RECENT.get(item_id)
+        if previous is not None and now - previous < PLAYBACK_COOLDOWN_SECONDS:
+            return True
+        if len(_PLAYBACK_RECENT) > 512:
+            for key in [k for k, ts in _PLAYBACK_RECENT.items()
+                        if now - ts >= PLAYBACK_COOLDOWN_SECONDS]:
+                _PLAYBACK_RECENT.pop(key, None)
+        _PLAYBACK_RECENT[item_id] = now
+        return False
+
+
+def ensure_playback_danmu(item_id, base, token, user_id="", req=None, now=None):
+    """Ensure an Episode has danmu when playback starts.
+
+    Skips items that already have a danmu XML, throttles repeated playbacks of
+    the same item, matches the Season source when needed, and then asks the
+    plugin for a ForceSingle download of that episode.
+    """
+    req = req or jelly._req
+    base = str(base or "").rstrip("/")
+    item_id = str(item_id or "").strip()
+    if not base or not token or not GUID_RE.fullmatch(item_id):
+        return {"ok": False, "error": "missing jellyfin connection"}
+    try:
+        if _danmu_exists(req, base, token, item_id):
+            return {"ok": True, "skipped": True, "reason": "exists"}
+    except Exception as exc:  # noqa: BLE001
+        print(f"[jfproxy] danmu playback check failed: {str(exc)[:120]}", flush=True)
+        return {"ok": False, "error": "danmu check failed"}
+    if _playback_throttled(item_id, now=now):
+        return {"ok": True, "skipped": True, "reason": "throttled"}
+    with _REFRESH_LOCK:
+        try:
+            item = _fetch_item(
+                req, base, token, user_id, item_id,
+                "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,SeriesId,"
+                "SeriesName,ProductionYear,Name,Type")
+            if not isinstance(item, dict):
+                return {"ok": False, "error": "item not found"}
+            if item.get("Type") != "Episode":
+                return {"ok": True, "skipped": True, "reason": "not an episode"}
+            if not _has_provider(item):
+                season_id = _season_id_for_episode(req, base, token, user_id, item)
+                if not season_id:
+                    return {"ok": False, "error": "missing season"}
+                season = _fetch_item(req, base, token, user_id, season_id, SEASON_FIELDS)
+                if not isinstance(season, dict) or season.get("Type") != "Season":
+                    return {"ok": False, "error": "missing season item"}
+                if not _has_provider(season):
+                    match = refresh_episode(
+                        item_id, base, token, user_id=user_id,
+                        item=item, season=season, req=req)
+                    if not match.get("ok"):
+                        return match
+            if not _trigger_plugin_refresh(req, base, token, item_id):
+                return {"ok": False, "error": "plugin refresh failed"}
+            return {"ok": True, "queued": True, "item_id": item_id}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)[:160]}
+
+
 def _send_json(handler, status, payload):
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     handler.send_response(status)
@@ -527,6 +633,12 @@ def intercept(handler, host, port):
                     f"{item.get('Name')} -> {result.get('provider')}{extra}",
                     flush=True,
                 )
+                if item_type == "Episode":
+                    _trigger_plugin_refresh(jelly._req, base, token, item_id)
+                else:
+                    for ep_id in _season_episode_ids(
+                            jelly._req, base, token, user_id, item_id):
+                        _trigger_plugin_refresh(jelly._req, base, token, ep_id)
                 return
             print(
                 f"[jfproxy] danmu {item_type.lower()} refresh fallback: {item.get('Name')}: "

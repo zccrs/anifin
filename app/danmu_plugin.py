@@ -150,7 +150,9 @@ def _configure(config_path, settings):
         scraper = ET.SubElement(scrapers, "Scraper")
     _set_text(scraper, "Enable", "true" if settings["enabled"] else "false")
     _set_text(scraper, "Name", "弹幕API")
-    _set_text(download, "EnableAutoDownload", "true" if settings["enabled"] else "false")
+    # 弹幕改为播放时按需下载：关闭扫描/元数据更新触发的自动下载，
+    # 播放请求由代理层 danmu_refresh 触发单集 ForceSingle 刷新。
+    _set_text(download, "EnableAutoDownload", "false")
     if download.find("EnableEpisodeCountSame") is None:
         _set_text(download, "EnableEpisodeCountSame", "true")
     content = ET.tostring(root, encoding="utf-8", xml_declaration=True)

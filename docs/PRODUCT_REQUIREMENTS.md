@@ -103,6 +103,8 @@
 
 23. **弹幕设置与 Jellyfin 集成**
     - 设置页提供弹幕开关、`danmu_api` 地址和平台限制配置，默认地址为 `https://danmu-api.zccrs.heiyu.space`。
+    - Anifin 同步安装/配置 Jellyfin Danmu 插件并关闭插件 `EnableAutoDownload`，媒体库扫描不触发弹幕请求。
+    - 播放时按需下载：`/jellyfin` 代理检测 `PlaybackInfo` 或 `Sessions/Playing` 开始播放请求，仅在目标集尚无弹幕 XML 时解析来源并触发单集 ForceSingle 下载；同一集去重节流 5 分钟，避免重复请求。
     - Anifin 同步安装/配置 Jellyfin Danmu 插件；`/api/danmu/{itemId}` 与 `/api/danmu/{itemId}/raw` 提供项目弹幕读取，支持单集与整季刷新。实时 `danmu_api` 为主要来源，历史弹幕侧车保留兼容。
 
 24. **元数据文件名使用中文标准名**

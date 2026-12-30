@@ -77,7 +77,7 @@ class DanmuPluginTest(unittest.TestCase):
             self.assertEqual(api.findtext("AllowedPlatforms"), "bilibili1,qq")
             scraper = next(x for x in root.findall("./Scrapers/Scraper") if x.findtext("Name") == "弹幕API")
             self.assertEqual(scraper.findtext("Enable"), "true")
-            self.assertEqual(root.findtext("./DownloadOption/EnableAutoDownload"), "true")
+            self.assertEqual(root.findtext("./DownloadOption/EnableAutoDownload"), "false")
 
     def test_disabled_setting_disables_existing_scraper_without_download(self):
         with tempfile.TemporaryDirectory() as td:

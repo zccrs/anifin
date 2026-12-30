@@ -231,6 +231,8 @@ docker compose up -d --build
 [bangumi-data](https://github.com/bangumi-data/bangumi-data)，采用 CC BY 4.0。
 平台链接随元数据增量更新，显示优先读取合并视图。
 
-播放时由 Jellyfin Danmu 插件按 `danmu_api`（默认 `https://danmu-api.zccrs.heiyu.space`）实时获取弹幕，
-Anifin 在代理层提供 `/api/danmu/{itemId}` 查询与刷新（单集/整季 refresh）。元数据仓库的历史弹幕侧车
+播放时由 Jellyfin Danmu 插件按 `danmu_api`（默认 `https://danmu-api.zccrs.heiyu.space`）实时获取弹幕。
+插件 `EnableAutoDownload` 关闭，媒体库扫描不会请求弹幕；Anifin 在 `/jellyfin` 代理层检测开始播放请求
+（`PlaybackInfo` 或 `Sessions/Playing`），对该集无弹幕时按需匹配并触发单集下载，同一集 5 分钟内去重节流。
+代理同时提供 `/api/danmu/{itemId}` 查询与手动刷新（单集/整季 refresh）。元数据仓库的历史弹幕侧车
 仍可作为兼容数据读取；无法唯一匹配的作品会跳过。采集和再分发时请遵守数据来源条款。

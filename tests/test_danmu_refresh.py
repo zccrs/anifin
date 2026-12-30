@@ -65,15 +65,17 @@ def _episodes(count=13):
 
 class FakeJelly:
     def __init__(self, season, candidates, renren_episodes=None, episode=None,
-                 episodes=None):
+                 episodes=None, danmu_exists=False):
         self.season = season
         self.candidates = candidates
         self.renren_episodes = renren_episodes or []
         self.episode = episode or _episode_item()
         self.episodes = episodes if episodes is not None else _episodes()
+        self.danmu_exists = danmu_exists
         self.calls = []
         self.posted = []
         self.posted_ids = []
+        self.refreshed_ids = []
 
     def __call__(self, url, token, method="GET", body=None, timeout=None):
         self.calls.append((method, url, body))
@@ -107,10 +109,20 @@ class FakeJelly:
             return 200, self.candidates
         if re.fullmatch(r"/api/[a-z0-9]+/danmu/[^/]+/episodes", parsed.path):
             return 200, self.renren_episodes
+        match = re.fullmatch(r"/api/danmu/([0-9a-fA-F-]{32,36})(/refresh)?/?", parsed.path)
+        if match:
+            if match.group(2):
+                self.refreshed_ids.append(match.group(1))
+                return 200, {"id": match.group(1), "success": True}
+            return 200, ({"url": f"http://jf/api/danmu/{match.group(1)}/raw"}
+                         if self.danmu_exists else {})
         return 404, ""
 
 
 class DanmuRefreshTest(unittest.TestCase):
+    def setUp(self):
+        danmu_refresh._PLAYBACK_RECENT.clear()
+
     def test_refresh_item_id_parses_supported_paths(self):
         self.assertEqual(
             danmu_refresh.refresh_item_id(f"/jellyfin/api/danmu/{SEASON_ID}/refresh", "GET"),
@@ -403,6 +415,7 @@ class DanmuRefreshTest(unittest.TestCase):
                           return_value={"jellyfin": {"url": "http://jf", "api_key": "token"}}), \
              patch.object(danmu_refresh, "_fetch_item", side_effect=fake_fetch), \
              patch.object(danmu_refresh, "refresh_episode", side_effect=fake_episode), \
+             patch.object(danmu_refresh, "_trigger_plugin_refresh", return_value=True), \
              patch("builtins.print"):
             self.assertTrue(danmu_refresh.intercept(handler, "jf", 8096))
             self.assertTrue(done.wait(1))
@@ -507,6 +520,7 @@ class DanmuRefreshTest(unittest.TestCase):
                           return_value={"jellyfin": {"url": "http://jf", "api_key": "token"}}), \
              patch.object(danmu_refresh, "_fetch_item", return_value=season), \
              patch.object(danmu_refresh, "refresh_season", side_effect=fake_season), \
+             patch.object(danmu_refresh, "_season_episode_ids", return_value=[]), \
              patch("builtins.print"):
             self.assertTrue(danmu_refresh.intercept(Handler(), "jf", 8096))
             self.assertTrue(first_entered.wait(1))
@@ -537,6 +551,75 @@ class DanmuRefreshTest(unittest.TestCase):
                               calls.append((host, port, item_id)) or True):
             self.assertTrue(danmu_refresh.intercept(handler, "jf", 8096))
         self.assertEqual(calls, [("jf", 8096, EPISODE_ID)])
+
+    def test_playback_skips_when_danmu_exists(self):
+        fake = FakeJelly(_season_item(), [], danmu_exists=True)
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("skipped"))
+        self.assertEqual(result.get("reason"), "exists")
+        self.assertEqual(fake.refreshed_ids, [])
+        self.assertEqual(fake.posted_ids, [])
+
+    def test_playback_uses_existing_episode_provider_to_force_single(self):
+        fake = FakeJelly(
+            _season_item(), [],
+            episode=_episode_item({"DanmuID": "danmuapi:13001"}))
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("queued"), result)
+        self.assertEqual(fake.refreshed_ids, [EPISODE_ID])
+        self.assertEqual(fake.posted_ids, [])
+
+    def test_playback_uses_season_provider_to_force_single(self):
+        fake = FakeJelly(_season_item({"DanmuID": "danmuapi:49302"}), [])
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("queued"), result)
+        self.assertEqual(fake.refreshed_ids, [EPISODE_ID])
+        self.assertEqual(fake.posted_ids, [])
+
+    def test_playback_matches_unmatched_episode_then_forces_single(self):
+        fake = FakeJelly(_season_item(), [
+            {"id": "49302", "site_id": "danmuapi",
+             "name": "【我推的孩子】 第二季(2024)【动画】from renren",
+             "year": "2024", "episode_size": 13, "site": "弹幕API"},
+        ], renren_episodes=[
+            {"id": str(13000 + i), "commentId": str(13000 + i), "number": i}
+            for i in range(1, 14)
+        ])
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("queued"), result)
+        self.assertEqual(fake.posted_ids, [EPISODE_ID])
+        self.assertEqual(fake.refreshed_ids, [EPISODE_ID])
+
+    def test_playback_throttles_repeated_playbacks(self):
+        fake = FakeJelly(
+            _season_item(), [],
+            episode=_episode_item({"DanmuID": "danmuapi:13001"}))
+        first = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        second = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=110)
+        self.assertTrue(first.get("queued"), first)
+        self.assertTrue(second.get("skipped"), second)
+        self.assertEqual(second.get("reason"), "throttled")
+        self.assertEqual(fake.refreshed_ids, [EPISODE_ID])
+        third = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake,
+            now=100 + danmu_refresh.PLAYBACK_COOLDOWN_SECONDS + 1)
+        self.assertTrue(third.get("queued"), third)
+        self.assertEqual(fake.refreshed_ids, [EPISODE_ID, EPISODE_ID])
+
+    def test_playback_skips_non_episode_items(self):
+        movie = dict(_episode_item(), Type="Movie")
+        fake = FakeJelly(_season_item(), [], episode=movie)
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("skipped"))
+        self.assertEqual(result.get("reason"), "not an episode")
+        self.assertEqual(fake.refreshed_ids, [])
 
 
 if __name__ == "__main__":
