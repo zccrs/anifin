@@ -249,7 +249,10 @@ def _dispatch_danmu_playback(item_id, host, port):
         import danmu_refresh
         result = danmu_refresh.ensure_playback_danmu(
             item_id, base, token, user_id=user_id)
-        if result.get("queued"):
+        if result.get("saved"):
+            print(f"[jfproxy] danmu playback saved: {item_id} -> "
+                  f"{result.get('site_id')}:{result.get('comment_id')}", flush=True)
+        elif result.get("queued"):
             print(f"[jfproxy] danmu playback queued: {item_id}", flush=True)
         elif result.get("error"):
             print(f"[jfproxy] danmu playback skipped: {item_id}: "

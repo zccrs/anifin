@@ -11,7 +11,9 @@ the unified DanmuID onto the Season (or onto a single Episode when it has no
 source yet), and lets Jellyfin's ItemUpdated event drive the plugin download.
 """
 import json
+import os
 import re
+import tempfile
 import threading
 import time
 import unicodedata
@@ -309,6 +311,8 @@ def refresh_season(item_id, base, token, user_id="", item=None, req=None):
         "episodes": match["episodes"],
         "name": match["name"],
         "site": match["site"],
+        "site_id": match["site_id"],
+        "candidate_id": match["candidate_id"],
     }
 
 
@@ -391,6 +395,7 @@ def refresh_episode(item_id, base, token, user_id="", item=None, season=None, re
         (entry or {}).get("id") or (entry or {}).get("commentId") or "").strip()
     if not episode_source_id:
         return {"ok": False, "error": "missing episode source id"}
+    comment_id = str((entry or {}).get("commentId") or episode_source_id).strip()
     provider_value = f"{match['site_id']}:{episode_source_id}"
     if not _update_item_provider(req, base, token, item_id, item, provider_value):
         return {"ok": False, "error": "episode metadata update failed"}
@@ -401,6 +406,9 @@ def refresh_episode(item_id, base, token, user_id="", item=None, season=None, re
         "episodes": match["episodes"],
         "name": match["name"],
         "site": match["site"],
+        "site_id": match["site_id"],
+        "candidate_id": match["candidate_id"],
+        "comment_id": comment_id,
     }
 
 
@@ -409,6 +417,212 @@ def _danmu_exists(req, base, token, item_id):
     data = _http_get_json(
         req, f"{base}/api/danmu/{urllib.parse.quote(str(item_id), safe='')}", token)
     return bool(isinstance(data, dict) and str(data.get("url") or "").strip())
+
+
+def _writable_meta_root():
+    import meta_layout
+    return meta_layout.writable_meta_root()
+
+
+def _xml_target_path(item):
+    """Map a Jellyfin item path to the writable XML path under upper."""
+    path = str((item or {}).get("Path") or "").replace("\\", "/")
+    if not path:
+        return ""
+    rel = ""
+    for prefix in ("/media/anif/",):
+        if path.startswith(prefix):
+            rel = path[len(prefix):]
+            break
+    if not rel:
+        if path.startswith(("动漫/", "电视剧/", "电影/")):
+            rel = path
+        else:
+            return ""
+    rel = rel.lstrip("/")
+    try:
+        import jf_libraries
+        if rel.startswith("quarter-library/"):
+            rel = jf_libraries.quarter_rel_to_real(rel[len("quarter-library/"):])
+        elif rel.startswith("user-library/"):
+            rel = jf_libraries.user_virtual_to_real(rel[len("user-library/"):])
+        elif rel.startswith(("meta-view/", "builtin_meta/")):
+            rel = rel.partition("/")[2]
+    except Exception:  # noqa: BLE001
+        pass
+    root = _writable_meta_root()
+    if not root or not rel:
+        return ""
+    target = os.path.join(str(root), rel.lstrip("/"))
+    stem, _ext = os.path.splitext(target)
+    return stem + ".xml"
+
+
+def _write_danmu_xml(item, xml_bytes):
+    path = _xml_target_path(item)
+    if not path or not xml_bytes:
+        return False
+    parent = os.path.dirname(path)
+    tmp = ""
+    try:
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".",
+                                   dir=parent)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(xml_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+        return True
+    except OSError as exc:
+        print(f"[jfproxy] danmu xml write failed: {str(exc)[:120]}", flush=True)
+        return False
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _download_danmu_xml(req, base, token, site, comment_id):
+    site = urllib.parse.quote(str(site or ""), safe="")
+    comment_id = urllib.parse.quote(str(comment_id or ""), safe="")
+    if not site or not comment_id:
+        return b""
+    try:
+        code, data = req(
+            f"{base}/api/{site}/danmu/{comment_id}/download", token)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[jfproxy] danmu download failed: {str(exc)[:120]}", flush=True)
+        return b""
+    if not (200 <= int(code) < 300):
+        return b""
+    if isinstance(data, str):
+        raw = data.encode("utf-8")
+    elif isinstance(data, (bytes, bytearray)):
+        raw = bytes(data)
+    else:
+        raw = b""
+    return raw if raw.strip() else b""
+
+
+def _split_provider(item):
+    providers = item.get("ProviderIds") if isinstance(item, dict) else None
+    if not isinstance(providers, dict):
+        return "", ""
+    for key, value in providers.items():
+        lkey = str(key or "").lower()
+        if lkey == UNIFIED_PROVIDER.lower():
+            raw = str(value or "").strip()
+            if ":" in raw:
+                site, _sep, pid = raw.partition(":")
+                if site.lower() in KNOWN_SITES and pid.strip():
+                    return site.lower(), pid.strip()
+        elif lkey.endswith("id") and lkey[:-2] in KNOWN_SITES:
+            pid = str(value or "").strip()
+            if pid:
+                return lkey[:-2], pid
+    return "", ""
+
+
+def _episode_comment_info(req, base, token, user_id, item, season):
+    """Resolve site/candidate/comment id for one Episode from its Season."""
+    index = _year((item or {}).get("IndexNumber"))
+    if index <= 0:
+        return None
+    site, candidate_id = _split_provider(season)
+    if not (site and candidate_id):
+        season_id = str((season or {}).get("Id") or "").strip()
+        if not season_id:
+            return None
+        match = _match_season_source(req, base, token, user_id, season_id, season)
+        if not match.get("ok"):
+            return {"ok": False, "error": match.get("error") or "no matching source"}
+        site = match["site_id"]
+        candidate_id = match["candidate_id"]
+    episodes = _candidate_episodes(req, base, token, site, candidate_id)
+    if episodes is None:
+        return {"ok": False, "error": "missing episode list"}
+    entry = _episode_entry(episodes, index)
+    if not entry:
+        return {"ok": False, "error": "missing episode source id"}
+    ep_id = str(entry.get("id") or entry.get("commentId") or "").strip()
+    comment_id = str(entry.get("commentId") or ep_id).strip()
+    if not ep_id or not comment_id:
+        return {"ok": False, "error": "missing episode source id"}
+    return {
+        "ok": True,
+        "site_id": site,
+        "candidate_id": candidate_id,
+        "ep_id": ep_id,
+        "comment_id": comment_id,
+    }
+
+
+def _save_episode_xml(item, base, token, req, site, comment_id):
+    xml = _download_danmu_xml(req, base, token, site, comment_id)
+    if not xml:
+        return False
+    return _write_danmu_xml(item, xml)
+
+
+def save_episode_danmu(item_id, base, token, user_id="", item=None, season=None,
+                       req=None):
+    """Download one Episode's XML through the plugin and save it into upper."""
+    req = req or jelly._req
+    base = str(base or "").rstrip("/")
+    item_id = str(item_id or "").strip()
+    if not base or not token or not GUID_RE.fullmatch(item_id):
+        return {"ok": False, "error": "missing jellyfin connection"}
+    if item is None:
+        item = _fetch_item(
+            req, base, token, user_id, item_id,
+            "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,SeriesId,"
+            "SeriesName,ProductionYear,Name,Type,Path")
+    if not isinstance(item, dict) or item.get("Type") != "Episode":
+        return {"ok": False, "error": "not an episode"}
+    if season is None:
+        season_id = _season_id_for_episode(req, base, token, user_id, item)
+        if season_id:
+            season = _fetch_item(req, base, token, user_id, season_id, SEASON_FIELDS)
+    if not isinstance(season, dict):
+        season = {}
+    site, provider_id = _split_provider(item)
+    if site and provider_id:
+        if _save_episode_xml(item, base, token, req, site, provider_id):
+            return {"ok": True, "saved": True, "site_id": site,
+                    "comment_id": provider_id, "item_id": item_id}
+    if not isinstance(season, dict) or season.get("Type") != "Season":
+        return {"ok": False, "error": "missing season item"}
+    if not _has_provider(season) and not _has_provider(item):
+        matched = refresh_episode(
+            item_id, base, token, user_id=user_id,
+            item=item, season=season, req=req)
+        if matched.get("ok"):
+            if (matched.get("site_id") and matched.get("comment_id")
+                    and _save_episode_xml(
+                        item, base, token, req,
+                        matched["site_id"], matched["comment_id"])):
+                return {"ok": True, "saved": True,
+                        "site_id": matched["site_id"],
+                        "comment_id": matched["comment_id"],
+                        "item_id": item_id}
+            return {"ok": False, "error": "danmu download failed"}
+        if not matched.get("forward"):
+            return matched
+    info = _episode_comment_info(req, base, token, user_id, item, season)
+    if not isinstance(info, dict) or not info.get("ok"):
+        return {"ok": False,
+                "error": (info or {}).get("error") or "no matching source"}
+    if not _has_provider(item):
+        provider_value = f"{info['site_id']}:{info['ep_id']}"
+        _update_item_provider(req, base, token, item_id, item, provider_value)
+    if not _save_episode_xml(item, base, token, req,
+                             info["site_id"], info["comment_id"]):
+        return {"ok": False, "error": "danmu download failed"}
+    return {"ok": True, "saved": True, "site_id": info["site_id"],
+            "comment_id": info["comment_id"], "item_id": item_id}
 
 
 def _trigger_plugin_refresh(req, base, token, item_id):
@@ -460,8 +674,9 @@ def ensure_playback_danmu(item_id, base, token, user_id="", req=None, now=None):
     """Ensure an Episode has danmu when playback starts.
 
     Skips items that already have a danmu XML, throttles repeated playbacks of
-    the same item, matches the Season source when needed, and then asks the
-    plugin for a ForceSingle download of that episode.
+    the same item, resolves the Season source when needed, downloads the XML
+    through the plugin and writes it into the writable upper layer. Falls back
+    to the plugin's ForceSingle download when the file cannot be written.
     """
     req = req or jelly._req
     base = str(base or "").rstrip("/")
@@ -481,27 +696,20 @@ def ensure_playback_danmu(item_id, base, token, user_id="", req=None, now=None):
             item = _fetch_item(
                 req, base, token, user_id, item_id,
                 "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,SeriesId,"
-                "SeriesName,ProductionYear,Name,Type")
+                "SeriesName,ProductionYear,Name,Type,Path")
             if not isinstance(item, dict):
                 return {"ok": False, "error": "item not found"}
             if item.get("Type") != "Episode":
                 return {"ok": True, "skipped": True, "reason": "not an episode"}
-            if not _has_provider(item):
-                season_id = _season_id_for_episode(req, base, token, user_id, item)
-                if not season_id:
-                    return {"ok": False, "error": "missing season"}
-                season = _fetch_item(req, base, token, user_id, season_id, SEASON_FIELDS)
-                if not isinstance(season, dict) or season.get("Type") != "Season":
-                    return {"ok": False, "error": "missing season item"}
-                if not _has_provider(season):
-                    match = refresh_episode(
-                        item_id, base, token, user_id=user_id,
-                        item=item, season=season, req=req)
-                    if not match.get("ok"):
-                        return match
-            if not _trigger_plugin_refresh(req, base, token, item_id):
-                return {"ok": False, "error": "plugin refresh failed"}
-            return {"ok": True, "queued": True, "item_id": item_id}
+            saved = save_episode_danmu(
+                item_id, base, token, user_id=user_id, item=item, req=req)
+            if saved.get("ok") and saved.get("saved"):
+                return saved
+            if _trigger_plugin_refresh(req, base, token, item_id):
+                return {"ok": True, "queued": True, "fallback": True,
+                        "item_id": item_id}
+            return saved if not saved.get("ok") else {
+                "ok": False, "error": "plugin refresh failed"}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)[:160]}
 
@@ -634,11 +842,32 @@ def intercept(handler, host, port):
                     flush=True,
                 )
                 if item_type == "Episode":
-                    _trigger_plugin_refresh(jelly._req, base, token, item_id)
+                    saved = False
+                    if result.get("site_id") and result.get("comment_id"):
+                        saved = _save_episode_xml(
+                            item, base, token, jelly._req,
+                            result["site_id"], result["comment_id"])
+                    if not saved:
+                        _trigger_plugin_refresh(jelly._req, base, token, item_id)
                 else:
+                    season_for_save = dict(item or {})
+                    providers = dict(season_for_save.get("ProviderIds") or {})
+                    providers[UNIFIED_PROVIDER] = result.get("provider") or ""
+                    season_for_save["ProviderIds"] = providers
                     for ep_id in _season_episode_ids(
                             jelly._req, base, token, user_id, item_id):
-                        _trigger_plugin_refresh(jelly._req, base, token, ep_id)
+                        ep_item = _fetch_item(
+                            jelly._req, base, token, user_id, ep_id,
+                            "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,"
+                            "SeriesId,SeriesName,ProductionYear,Name,Type,Path")
+                        saved = False
+                        if isinstance(ep_item, dict):
+                            saved = bool(save_episode_danmu(
+                                ep_id, base, token, user_id=user_id,
+                                item=ep_item, season=season_for_save,
+                                req=jelly._req).get("saved"))
+                        if not saved:
+                            _trigger_plugin_refresh(jelly._req, base, token, ep_id)
                 return
             print(
                 f"[jfproxy] danmu {item_type.lower()} refresh fallback: {item.get('Name')}: "
