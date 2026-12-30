@@ -953,41 +953,45 @@ def _carry_previous_layer(official_root, tmp, log):
         _copy_entry(os.path.join(src, name), str(tmp / name), log)
 
 
-def _repair_pillar_training_whiteouts(official_root, builtin_root, log):
-    """Remove stale official whiteouts that mask built-in Pillar Training files.
+def _repair_demon_slayer_whiteouts(official_root, builtin_root, log):
+    """Remove stale whiteouts that mask built-in files in the affected series.
 
     A previous metadata deletion accidentally materialized device whiteouts in
     the official lower layer for episode files that still exist in the image's
-    built-in layer. Limit the repair to this known series and only unlink a
-    0,0 character device when the exact built-in counterpart is a regular file.
+    built-in layer. Only unlink a 0,0 character device when the exact built-in
+    counterpart is a regular file, within the two affected series.
     """
     if not builtin_root:
         return 0
-    rel_root = Path("动漫/2024年-春季番/鬼灭之刃 柱训练篇 (2024)")
-    official = Path(official_root) / "current" / rel_root
-    builtin = Path(builtin_root) / rel_root
-    if not official.is_dir() or not builtin.is_dir():
-        return 0
     repaired = 0
-    for root, _dirs, files in os.walk(official):
-        rel_dir = Path(root).relative_to(official)
-        base_dir = builtin / rel_dir
-        for name in files:
-            if not re.fullmatch(r".* - S\d{2}E\d{2}\.(?:nfo|strm)", name):
-                continue
-            path = Path(root) / name
-            counterpart = base_dir / name
-            try:
-                st = path.lstat()
-                base_st = counterpart.stat()
-                if (stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) == 0
-                        and os.minor(st.st_rdev) == 0 and stat.S_ISREG(base_st.st_mode)):
-                    path.unlink()
-                    repaired += 1
-            except OSError as exc:
-                log(f"清理柱训练篇 stale whiteout 失败 {path}: {exc}")
+    rel_roots = (
+        Path("动漫/2023年-春季番/鬼灭之刃 刀匠村篇 (2023)"),
+        Path("动漫/2024年-春季番/鬼灭之刃 柱训练篇 (2024)"),
+    )
+    for rel_root in rel_roots:
+        official = Path(official_root) / "current" / rel_root
+        builtin = Path(builtin_root) / rel_root
+        if not official.is_dir() or not builtin.is_dir():
+            continue
+        for root, _dirs, files in os.walk(official):
+            rel_dir = Path(root).relative_to(official)
+            base_dir = builtin / rel_dir
+            for name in files:
+                if not re.fullmatch(r".* - S\d{2}E\d{2}\.(?:nfo|strm)", name):
+                    continue
+                path = Path(root) / name
+                counterpart = base_dir / name
+                try:
+                    st = path.lstat()
+                    base_st = counterpart.stat()
+                    if (stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev) == 0
+                            and os.minor(st.st_rdev) == 0 and stat.S_ISREG(base_st.st_mode)):
+                        path.unlink()
+                        repaired += 1
+                except OSError as exc:
+                    log(f"清理鬼灭 lower whiteout 失败 {path}: {exc}")
     if repaired:
-        log(f"清理柱训练篇 lower whiteout {repaired} 个，恢复对应内置普通文件")
+        log(f"清理鬼灭 lower whiteout {repaired} 个，恢复对应内置普通文件")
     return repaired
 
 
@@ -1343,7 +1347,7 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
     state = {}
     try:
         builtin_root = builtin_root or os.environ.get("ANIFIN_BUILTIN_ROOT") or ML.BUILTIN_ROOT
-        repaired_whiteouts = _repair_pillar_training_whiteouts(
+        repaired_whiteouts = _repair_demon_slayer_whiteouts(
             official_root, builtin_root, log)
         result["repaired_whiteouts"] = repaired_whiteouts
         base = base_commit(base_root)

@@ -28,33 +28,40 @@ def git(cwd, *args):
 
 
 class MetaGitTests(unittest.TestCase):
-    def test_repairs_only_pillar_training_whiteouts_with_builtin_counterparts(self):
+    def test_repairs_only_demon_slayer_whiteouts_with_builtin_counterparts(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             rel = Path("动漫/2024年-春季番/鬼灭之刃 柱训练篇 (2024)/Season 01")
+            swordsmith = Path("动漫/2023年-春季番/鬼灭之刃 刀匠村篇 (2023)/Season 01")
             official = root / "official"
             current = official / "current"
             current.mkdir(parents=True)
             builtin = root / "builtin"
             (builtin / rel).mkdir(parents=True)
+            (builtin / swordsmith).mkdir(parents=True)
             (builtin / rel / "鬼灭之刃 柱训练篇 - S01E07.strm").write_text("stream")
+            (builtin / swordsmith / "鬼灭之刃 刀匠村篇 - S01E07.strm").write_text("stream")
             stale = current / rel / "鬼灭之刃 柱训练篇 - S01E07.strm"
             other = current / rel / "鬼灭之刃 柱训练篇 - S05E07.strm"
             stale.parent.mkdir(parents=True)
             stale.touch()
             other.touch()
+            swordsmith_stale = current / swordsmith / "鬼灭之刃 刀匠村篇 - S01E07.strm"
+            swordsmith_stale.parent.mkdir(parents=True)
+            swordsmith_stale.touch()
             real_lstat = Path.lstat
             def fake_lstat(path):
-                if path in (stale, other):
+                if path in (stale, other, swordsmith_stale):
                     return SimpleNamespace(st_mode=0o20000, st_rdev=os.makedev(0, 0))
                 return real_lstat(path)
 
             with patch.object(Path, "lstat", fake_lstat):
-                repaired = meta_git._repair_pillar_training_whiteouts(
+                repaired = meta_git._repair_demon_slayer_whiteouts(
                     official, builtin, lambda *_: None)
 
-            self.assertEqual(repaired, 1)
+            self.assertEqual(repaired, 2)
             self.assertFalse(stale.exists())
+            self.assertFalse(swordsmith_stale.exists())
             self.assertTrue(other.exists())
 
     def test_default_meta_interval_is_one_hour(self):
