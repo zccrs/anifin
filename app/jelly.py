@@ -404,6 +404,25 @@ def book_library(url, token, name, path, collection_type="tvshows", owned_root=N
     return {"ok": c in (200, 204), "code": c, "paths": len(paths)}
 
 
+def disable_automatic_series_grouping(url, token, name):
+    """Disable cross-folder series merging for one library, preserving its other options."""
+    base = url.rstrip("/")
+    query = urllib.parse.urlencode({"name": name})
+    endpoint = base + "/Library/VirtualFolders/LibraryOptions?" + query
+    try:
+        code, options = _req(endpoint, token)
+        if code != 200 or not isinstance(options, dict):
+            return {"ok": False, "error": "无法读取媒体库选项"}
+        if options.get("EnableAutomaticSeriesGrouping") is False:
+            return {"ok": True, "changed": False, "options": options}
+        options["EnableAutomaticSeriesGrouping"] = False
+        code, _ = _req(endpoint, token, method="POST", body=options)
+        return {"ok": code in (200, 204), "changed": code in (200, 204),
+                "options": options, "code": code}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:120]}
+
+
 def reset_password(url, token, user_id, new_password):
     base = url.rstrip("/")
     try:

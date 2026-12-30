@@ -593,10 +593,14 @@ class SeriesAggregationTest(unittest.TestCase):
              "Locations": ["/media/anif/meta-view/动漫/2026年-秋季番"], "ItemId": "q1"},
         ]
         book_calls = []
+        options_calls = []
 
         def fake_req(url, token, method="GET", body=None, timeout=None):
             if url.endswith("/Library/VirtualFolders"):
                 return 200, libs
+            if "/LibraryOptions?" in url:
+                options_calls.append((method, body))
+                return 204 if method == "POST" else 200, {}
             return 200, {}
 
         def fake_book(url, token, name, paths, kind, owned_root=None):
@@ -608,6 +612,9 @@ class SeriesAggregationTest(unittest.TestCase):
 
         with patch.object(ML, "meta_quarters",
                           return_value=["2026年-秋季番"]), \
+             patch.object(jf, "plan", return_value=[
+                 ("动漫", ["/media/anif/user-library/动漫"], "tvshows"),
+                 ("2026年-十月", ["/media/anif/quarter-library/动漫/2026年-秋季番"], "tvshows")]), \
              patch.object(jf, "_prepare_user_library", return_value={}), \
              patch.object(jf.jelly, "_req", side_effect=fake_req), \
              patch.object(jf.jelly, "book_library", side_effect=fake_book), \
@@ -622,6 +629,8 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertIn("/media/anif/quarter-library/动漫", owned)
         qlib = next(x for x in libs if x["Name"] == "2026年-十月")
         self.assertEqual(qlib["Locations"], ["/media/anif/quarter-library/动漫/2026年-秋季番"])
+        self.assertEqual([call[0] for call in options_calls], ["GET", "POST"])
+        self.assertIs(options_calls[1][1]["EnableAutomaticSeriesGrouping"], False)
 
     def test_overlay_supervisor_mounts_quarter_view_with_series_map(self):
         recorded = {}

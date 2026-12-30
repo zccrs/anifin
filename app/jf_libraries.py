@@ -981,12 +981,20 @@ def sync(url, key, user_root, log=print):
                     raise ValueError("用户媒体库路径更新失败：" + name)
                 lib["Locations"] = paths
                 changed = True
-            continue
-        r = jelly.book_library(url, key, name, paths, kind, owned_root=allowed)
-        if not r.get("ok"):
-            raise ValueError("用户媒体库创建失败：" + name)
-        by_name[name] = {"Name": name, "Locations": paths}
-        changed = True
+        else:
+            r = jelly.book_library(url, key, name, paths, kind, owned_root=allowed)
+            if not r.get("ok"):
+                raise ValueError("用户媒体库创建失败：" + name)
+            by_name[name] = {"Name": name, "Locations": paths}
+            changed = True
+        if name == "动漫":
+            grouped = jelly.disable_automatic_series_grouping(url, key, name)
+            if not grouped.get("ok"):
+                raise ValueError("关闭追番库自动系列分组失败：" +
+                                 str(grouped.get("error") or grouped.get("code") or "未知错误"))
+            if grouped.get("changed"):
+                changed = True
+                log("已关闭动漫用户库的自动系列分组")
     # 季度库：指向季度 FUSE 聚合视图，并平滑迁移旧 meta-view 路径
     quarter_base = ML.jf_visible_path(QUARTER_LIBRARY_ROOT)
     meta_anime = os.path.normpath(os.path.join(meta_base, "动漫"))
