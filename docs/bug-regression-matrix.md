@@ -10,10 +10,10 @@
 
 | 维度 | 数量 | 说明 |
 |---|---:|---|
-| 登记历史 Bug / 关键回归项 | 63 项 | 主仓 `anifin` 有效项 56 项（B01–B56）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
-| 已覆盖（主仓自动化回归用例） | 56 / 56（100%） | 含本次补齐的 6 项最小回归用例，全量本地离线可跑 |
+| 登记历史 Bug / 关键回归项 | 64 项 | 主仓 `anifin` 有效项 57 项（B01–B57）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
+| 已覆盖（主仓自动化回归用例） | 57 / 57（100%） | 含本次补齐的 7 项最小回归用例，全量本地离线可跑 |
 | 已覆盖（跨仓 `anifin-meta` CI/单测） | 3 / 3（100%） | 缩略图错配拦截、`META_SYNC_TOKEN → GITHUB_TOKEN` 流程、元数据 CI 规则 |
-| 本次补齐缺失回归用例 | 6 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900` |
+| 本次补齐缺失回归用例 | 7 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900`、`d676634`；另 `tests/test_quality_regressions.py` 提供 5 项独立回归（含 FUSE allow_other 与重复校验） |
 | 已失效 / 被架构取代 | 4 组（11 个旧提交） | 见第 4 节（`video_migration` 下线、Jellyfin 收藏解耦、旧三层 whiteout 补丁下线、废弃详情菜单移除） |
 | 矩阵直接引用测试条目 | 200+ 条 | 经 AST 校验均真实存在于当前仓库（Python `unittest` + Playwright E2E + `anifin-meta` CI） |
 
@@ -99,9 +99,10 @@
 | B53 | `ee905fa` | — | Jellyfin 视图排序仅处理入参子集，未将全部已有季度库按最新在前规范排在三分类之后 | `tests/test_requested_changes.py::RequestedChanges.test_order_views_sorts_all_existing_quarters_newest_first_after_categories` | **本次补齐** |
 | B54 | `38267dc`, `9e377c0`, `05f9696` | `c_gdwim8` | 追番下单无即时反馈、引擎运行覆盖预置排队行、重复列网盘目录 | `tests/test_follow_api.py::FollowApiTests.test_follow_start_seeds_pending_and_triggers_engine`、`test_follow_start_seed_respects_baseline_episode`；`tests/test_download_history.py::HistoryTests.test_engine_running_keeps_seeded_active_row`、`test_merge_record_keeps_recorded_filename_after_done`；`tests/test_unified_video_manager.py::UnifiedVideoManagerEntryTest.test_episode_prechecks_reuse_cloud_directory_listings` | 已覆盖 |
 | B55 | `06641e0` | — | 少儿过滤误匹配剧情简介中的「幼儿园」等词导致正常番剧被隐藏 | `tests/test_work_filter.py::KidsWorkFilterTest.test_full_time_spin_off_not_childish_despite_kindergarten_plot`、`test_other_kindergarten_mentions_not_false_positive`、`test_confirmed_children_works_stay_hidden`、`test_explicit_kodomo_genre_filtered_without_plot_keywords`、`test_filter_disabled_returns_all` | 已覆盖 |
-| B56 | `3c3a900` | — | 引擎完成云端搬运后未清理当轮目录列表缓存，导致紧随其后的追番缺集预检看到过期目录 | `tests/test_unified_video_manager.py::UnifiedVideoManagerEntryTest.test_engine_run_clears_cloud_list_cache_before_follow_precheck` | **本次补齐** |
+| B56 | `3c3a900` | — | 引擎完成云端搬运后未清理当轮目录列表缓存，导致紧随其后的追番缺集预检看到过期目录 | `tests/test_unified_video_manager.py::UnifiedVideoManagerEntryTest.test_engine_run_clears_cloud_list_cache_before_follow_precheck`；`tests/test_quality_regressions.py::EngineCloudCacheRegressionTests.test_clear_cloud_list_cache_before_follow_precheck` | **本次补齐** |
+| B57 | `d676634` | — | OverlayFS lower 元数据 FUSE 未启用 `allow_other`，非挂载进程（overlay 合并层）访问 lower 返回 EACCES | `tests/test_quality_regressions.py::MetaFuseServeRegressionTests.test_serve_allows_other_readers_for_overlay_lower` | **本次补齐** |
 
-> 注：第 2 节共 56 项有效回归条目（B01–B56，按关联修复归组覆盖 66 个 `v2.1.0..HEAD` 历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+> 注：第 2 节共 57 项有效回归条目（B01–B57，按关联修复归组覆盖 67 个 `v2.1.0..HEAD` 历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 

@@ -239,7 +239,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 - 一键入口：`scripts/test_all.sh`
 - 提交级测试绑定门禁：`scripts/check_test_pairing.py`
 - CI 质量门禁：`.github/workflows/quality-gate.yml`
-- 全功能覆盖矩阵：[docs/bug-regression-matrix.md#1-全功能测试覆盖矩阵](bug-regression-matrix.md#1-全功能测试覆盖矩阵)
+- 全功能覆盖矩阵：[docs/coverage-matrix.md](coverage-matrix.md)（汇总表）与 [docs/bug-regression-matrix.md#1-全功能测试覆盖矩阵](bug-regression-matrix.md#1-全功能测试覆盖矩阵)
 - 历史 bug 回归对照：[docs/bug-regression-matrix.md](bug-regression-matrix.md)
 - 验收流程用例：`tests/test_acceptance_flows.py`
 - 真实凭证冒烟：`tests/test_real_credentials.py`
