@@ -323,6 +323,32 @@ class MetaFuseTest(unittest.TestCase):
         self.assertEqual(ctx.exception.errno, errno.ENOENT)
         self.assertEqual(self.fetched, [])
 
+    def test_lower_layer_whiteout_device_is_hidden(self):
+        lower = self.base / "official-whiteout"
+        lower.mkdir()
+        whiteout = lower / "episode.strm"
+        try:
+            os.mknod(whiteout, stat.S_IFCHR, os.makedev(0, 0))
+            is_whiteout = meta_fuse.ImageFilesystem._is_whiteout_device
+        except PermissionError:
+            # CI containers may not have CAP_MKNOD. Keep a placeholder at the
+            # exact lower-layer path and simulate the kernel's lstat result.
+            whiteout.touch()
+            original = meta_fuse.ImageFilesystem._is_whiteout_device
+            is_whiteout = lambda path: path == str(whiteout) or original(path)
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[lower, self.root],
+            cache_dir=str(self.cache), fetch=self.fetch)
+
+        with patch.object(meta_fuse.ImageFilesystem, "_is_whiteout_device",
+                          side_effect=is_whiteout):
+            self.assertNotIn("episode.strm", fs.readdir("/"))
+            for operation in (lambda: fs.getattr("/episode.strm"),
+                              lambda: fs.open("/episode.strm", os.O_RDONLY)):
+                with self.assertRaises(meta_fuse.FuseOSError) as ctx:
+                    operation()
+                self.assertEqual(ctx.exception.errno, errno.ENOENT)
+
     def test_metadata_ops_copy_up_lower_files(self):
         upper = self.base / "meta-upper"
         fs = meta_fuse.ImageFilesystem(

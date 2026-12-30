@@ -519,6 +519,11 @@ class ImageFilesystem:
         for root in self.lower_roots:
             candidate = os.path.join(root, *rel.split("/"))
             if os.path.lexists(candidate):
+                # Git materialization can encode deletions as 0,0 device
+                # whiteouts in a lower layer. They hide the path just like
+                # upper-layer whiteouts; never expose them as real files.
+                if self._is_whiteout_device(candidate):
+                    return None
                 abs_path = candidate
                 break
         if not abs_path:
@@ -1014,6 +1019,11 @@ class ImageFilesystem:
                 continue
             if self.upper and self._is_whiteout_device(
                     self._upper_abs((base_rel + "/" + name).strip("/"))):
+                hidden.add(name)
+                continue
+            rel = (base_rel + "/" + name).strip("/")
+            if any(self._is_whiteout_device(os.path.join(root, *rel.split("/")))
+                   for root in self.lower_roots):
                 hidden.add(name)
                 continue
             if MS.is_stat_name(name):
