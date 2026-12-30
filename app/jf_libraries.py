@@ -278,7 +278,7 @@ def _series_group_core(members, meta):
 
 
 def _collect_series_groups(work_rels, meta, by_path=None):
-    """Union works sharing series_id, tmdb id, or explicit season series_title."""
+    """Group work rows for quarter-library projection only."""
     import library as L
     entries = []
     parent = []
@@ -416,45 +416,18 @@ def _flat_series_row(rel, meta, cat, used_dirs, allowed):
 
 
 def _build_series_map(allowed, meta_dir=None):
-    """Build user-library virtual rows: aggregated series plus flattened single works."""
+    """Build user-library rows with one virtual entry per followed work."""
     try:
         import config as C
         meta = str(meta_dir or C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
     except Exception:
         meta = str(meta_dir or ML.META_ROOT)
     allowed = {str(p) for p in (allowed or []) if _valid_work_path(p)}
-    groups = _collect_series_groups(allowed, meta)
     rows = []
-    hidden = set()
     used_dirs = set()
-    for members in groups:
-        core = _series_rows_base(members, meta)
-        if not core:
-            continue
-        cat = core["cat"]
-        folder = core["folder"]
-        season_map = core["season_map"]
-        dir_rel = _unique_user_dir(cat, folder, used_dirs, allowed)
-        hide_paths = sorted(core["works_by_rel"])
-        hidden.update(hide_paths)
-        rows.append({
-            "dir": dir_rel,
-            "category": cat,
-            "series_id": core["sid"],
-            "tmdb": core["tmdb"],
-            "title": core["series_title"],
-            "year": core["year"],
-            "root_path": core["anchor_rel"],
-            "seasons": {f"Season {sn:02d}": season_map[sn] for sn in sorted(season_map)},
-            "hide_paths": hide_paths,
-            "nfo": core["nfo"],
-        })
-    # Non-aggregated TV works are flattened to 动漫/<work folder> (or 电视剧/<work folder>)
-    # so Jellyfin's TV library sees the work folder as the first-level Series item.
-    # Quarter libraries keep their layered layout via _build_quarter_series_map.
+    # User library rows stay scoped to the metadata work directory. The quarter
+    # library has its own series map and retains cross-quarter aggregation.
     for rel in sorted(allowed):
-        if rel in hidden:
-            continue
         cat = rel.split("/", 1)[0]
         if cat not in ("动漫", "电视剧"):
             continue
@@ -462,8 +435,7 @@ def _build_series_map(allowed, meta_dir=None):
         if not row:
             continue
         rows.append(row)
-        hidden.add(rel)
-    return {"version": 1, "series": rows, "hide": sorted(hidden)}
+    return {"version": 1, "series": rows, "hide": sorted(row["root_path"] for row in rows)}
 
 
 def _quarter_work_rels(meta):
@@ -808,7 +780,7 @@ def user_virtual_to_real(rel):
 
 
 def projected_user_rel(rel):
-    """Return the virtual user-library rel for a work path (aggregated when applicable)."""
+    """Return the work-specific virtual user-library path."""
     return user_virtual_rel(rel)
 
 
