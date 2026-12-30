@@ -81,7 +81,7 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 | `meta.updated` | `meta_git` 更新、`meta_auto.trigger_follow_refresh` / `episodes_added`、`meta_refresh.refresh_work`、marker 兜底检测 | 立即 `force=True, follow_check=True` |
 | `follow.refresh` | 兼容刷新请求 | 立即全量追番检查 |
 | `library.changed` / `library.updated` / `library.invalidated` | 外部模块需要通知媒体库变化时 | 立即追番检查 |
-| `follow.changed` | 追番新增/更新/移除/渠道/历史、Jellyfin 收藏触发、MCP 追番工具 | 同步计划任务并立即检查对应作品（`only_work`） |
+| `follow.changed` | 追番新增/更新/移除/渠道/历史、MCP 追番工具 | 同步计划任务并立即检查对应作品（`only_work`）；Jellyfin Favorite 不触发追番事件 |
 | `download.requested` | 点播/单集下载/整季补全/来源下载/MCP 视频下载、在线来源兜底 | 立即 `force=True` 处理下载任务，可按作品/季限定 |
 | `file.landed` | `VideoManager.write_strm` 写入真实 `.strm` 后 | 立即检查后续任务（`follow_check=True, force=False`） |
 | `playback.requested` | `video_events.request_playback`（点播/占位流点播） | 立即处理点播任务（`playback_only=True`） |

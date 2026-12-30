@@ -457,8 +457,7 @@ def _follow_scheduled(wid):
 def _daily_follow_check():
     cfg = C.load()
     eng = cfg.get("engine") or {}
-    import follow_ops
-    if not eng.get("enabled", True) or not follow_ops.list_effective_follows(cfg):
+    if not eng.get("enabled", True) or not cfg.get("follow"):
         return
     day = timing.daily_due(eng)
     if not day:
@@ -561,8 +560,7 @@ def sync_schedules(cfg=None):
     desired = {}
     eng = cfg.get("engine") or {}
     enabled = eng.get("enabled", True)
-    import follow_ops
-    follows = [f for f in follow_ops.list_effective_follows(cfg)
+    follows = [f for f in (cfg.get("follow") or [])
                if isinstance(f, dict) and f.get("id") and f.get("name")]
     if enabled and follows:
         if eng.get("schedule_mode") == "daily":
@@ -652,13 +650,6 @@ def sync_schedules(cfg=None):
     except Exception:                                   # noqa: BLE001
         pass
 
-    cur = _existing_preserve_next("jellyfin_favorites_calibration", now, every=300)
-    desired["jellyfin_favorites_calibration"] = {
-        "callback": _favorite_calibration, "every": 300,
-        "next_run": cur if cur is not None else now + 300,
-        "meta": {"kind": "jellyfin_favorites_calibration"},
-    }
-
     global _MANAGED_TASKS
     with _LOCK:
         for name in list(_MANAGED_TASKS):
@@ -672,14 +663,6 @@ def sync_schedules(cfg=None):
                            replace=True, **spec)
         with _LOCK:
             _MANAGED_TASKS.add(name)
-
-
-def _favorite_calibration():
-    try:
-        import follow_ops
-        follow_ops.sync_all_jellyfin_favorites(force=True, log=_LOG)
-    except Exception as exc:
-        _log("Jellyfin 收藏校准异常：" + str(exc)[:120])
 
 
 def start(log=None, stop_event=None, *, start_scheduler=True, sync=True):

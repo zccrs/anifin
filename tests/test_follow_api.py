@@ -85,16 +85,12 @@ class FollowApiTests(unittest.TestCase):
 
     def setUp(self):
         self.A.event_checker.reset()
-        self._favorite_patch = patch.object(self.A.follow_ops, "set_work_favorite",
-                                            return_value={"ok": True, "changed": True})
-        self._favorite_patch.start()
         Path(self.A.C.CFG_PATH).unlink(missing_ok=True)
         self.A.C.load()
 
     def tearDown(self):
         self.A.event_checker.wait_idle(2)
         self.A.event_checker.reset()
-        self._favorite_patch.stop()
 
     def call(self, path, body=None, method=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -339,7 +335,7 @@ class FollowApiTests(unittest.TestCase):
                                                        "source": "dmhy", "group": "Group7B"})
         self.assertTrue(r2["ok"])
         self.assertEqual(r2["season"], 7)
-        rec2 = {"id": "w7", **A.C.load()["follow_meta"]["w7"]}
+        rec2 = A.C.load()["follow"][0]
         self.assertEqual(rec2["source_groups"], {"7": "Group7B"})
         self.assertEqual(rec2["source_group"], "Group7B")
 
@@ -355,7 +351,7 @@ class FollowApiTests(unittest.TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual(r["season"], 1)
         saved = A.C.load()
-        rec = {"id": "w2", **saved["follow_meta"]["w2"]}
+        rec = saved["follow"][0]
         self.assertEqual(rec["source_groups"], {"1": "New", "2": "New"})
         self.assertEqual(rec["source_group"], "New")
         self.assertEqual(rec["source_platforms"], {"1": "mikan", "2": "mikan"})
@@ -371,7 +367,7 @@ class FollowApiTests(unittest.TestCase):
             r = self.post("/api/follow/source_pref", {"id": "w2", "season": 2,
                                                       "source": "dmhy", "group": "New"})
         self.assertTrue(r["ok"])
-        rec = {"id": "w2", **A.C.load()["follow_meta"]["w2"]}
+        rec = A.C.load()["follow"][0]
         self.assertEqual(rec["source_groups"], {"2": "New", "1": "New"})
         self.assertEqual(rec["source_group"], "New")
 
@@ -381,7 +377,7 @@ class FollowApiTests(unittest.TestCase):
             r2 = self.post("/api/follow/source_pref", {"id": "wm", "season": 2,
                                                        "source": "mikan", "group": "B"})
         self.assertTrue(r2["ok"])
-        rec2 = {"id": "wm", **A.C.load()["follow_meta"]["wm"]}
+        rec2 = A.C.load()["follow"][0]
         self.assertEqual(rec2["source_groups"], {"1": "A", "2": "B"})
         self.assertNotIn("source_group", rec2)
         self.assertEqual(A.C.load()["source_prefs"]["wm"]["2"], {"source": "mikan", "group": "B"})
@@ -418,30 +414,27 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(A.C.load()["source_prefs"]["w2"]["1"],
                          {"source": "dmhy", "group": "PendingGroup"})
 
-    def test_follow_remove_cancels_transfer_and_handles_jf_error(self):
+    def test_follow_remove_updates_app_follow_without_jellyfin_favorite_request(self):
         A = self.A
         A.C.patch({"follow": [{"id": "w1", "name": "A"}, {"id": "w2", "name": "B"}]})
         with patch.object(A.follow_ops, "cancel_favorite_transfer") as cancel, \
-             patch.object(A.follow_ops, "set_work_favorite",
-                          return_value={"ok": True, "changed": True}) as unfav, \
+             patch.object(A.follow_ops, "unfavorite_from_jellyfin") as unfav, \
              patch.object(A.follow_ops, "refresh_user_library", return_value=True), \
              self.threads_inline():
             r = self.post("/api/follow/remove", {"id": "w2"})
         self.assertTrue(r["ok"])
         self.assertEqual([x["id"] for x in r["follow"]], ["w1"])
-        self.assertEqual(r["unfavorited"], 1)
-        self.assertEqual(r["unfavorite_error"], "")
         cancel.assert_called_once_with("w2")
-        self.assertEqual(unfav.call_args.args, ("w2", False))
+        unfav.assert_not_called()
 
         with patch.object(A.follow_ops, "cancel_favorite_transfer"), \
-             patch.object(A.follow_ops, "set_work_favorite", return_value={"ok": False, "error": "boom"}), \
+             patch.object(A.follow_ops, "unfavorite_from_jellyfin") as unfav2, \
              patch.object(A.follow_ops, "refresh_user_library", return_value=True), \
              self.threads_inline():
             r2 = self.post("/api/follow/remove", {"id": "w1"})
-        self.assertFalse(r2["ok"])
-        self.assertEqual([x["id"] for x in self.get("/api/follow")["follow"]], ["w1"])
-        self.assertIn("boom", r2["error"])
+        self.assertTrue(r2["ok"])
+        self.assertEqual(r2["follow"], [])
+        unfav2.assert_not_called()
 
     def test_follow_history_clears_baseline_and_season_baselines(self):
         A = self.A
@@ -505,7 +498,7 @@ class FollowApiTests(unittest.TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual(r["season"], 1)
         saved = A.C.load()
-        rec = {"id": "w2", **saved["follow_meta"]["w2"]}
+        rec = saved["follow"][0]
         self.assertEqual(rec["seasons"], [1])
         self.assertEqual(rec["season_baselines"], {"2": 0, "1": 0})
         self.assertEqual(seed.call_args.args[2:], ("w2", [1]))
@@ -528,7 +521,7 @@ class FollowApiTests(unittest.TestCase):
             r = self.post("/api/follow/season_download", {"id": "w2", "season": 2})
         self.assertTrue(r["ok"])
         self.assertEqual(r["season"], 1)
-        rec = {"id": "w2", **A.C.load()["follow_meta"]["w2"]}
+        rec = A.C.load()["follow"][0]
         self.assertEqual(rec["seasons"], [1])
         self.assertEqual(efs.call_args.kwargs["season"], 1)
         self.assertEqual(seed.call_args.args[2:], ("w2", [1]))
@@ -748,7 +741,7 @@ class FollowApiTests(unittest.TestCase):
         self.assertTrue(mikan["groups"][0]["complete"])
         self.assertTrue(mikan["recommended"])
 
-    def test_startup_waits_for_jellyfin_before_favorite_sync_and_refresh(self):
+    def test_startup_does_not_reconcile_favorites_or_sync_follow_favorites(self):
         A = self.A
         order = []
 
@@ -768,12 +761,14 @@ class FollowApiTests(unittest.TestCase):
              patch.object(A, "jelly_autosetup",
                           side_effect=lambda: order.append("jelly")), \
              patch.object(A.follow_ops, "sync_all_jellyfin_favorites",
-                          side_effect=lambda **kw: order.append("favorites") or {"ok": True}), \
+                          side_effect=lambda **kw: order.append("favorites") or {"ok": True}) as fav_sync, \
              patch.object(A.follow_ops, "refresh_user_library",
-                          side_effect=lambda **kw: order.append("refresh")), \
+                          side_effect=lambda **kw: order.append("refresh")) as refresh, \
              patch.object(A.threading, "Thread", FakeThread):
             A.initialize_background()
-        self.assertEqual(order, ["events", "jelly", "favorites", "refresh"])
+        self.assertEqual(order, ["events", "jelly"])
+        fav_sync.assert_not_called()
+        refresh.assert_not_called()
 
 
 if __name__ == "__main__":

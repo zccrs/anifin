@@ -94,10 +94,10 @@
 | `meta_refresh.refresh_work` | 单部作品元数据刷新 NFO/海报 |
 | `backfill_history._run_job` | 历史季度补齐 NFO/剧照 |
 | `seasons.add_quarter` / `remove_quarter` | 季度库目录变化 |
-| `follow_ops`（追番加入/喜爱同步/移除/启动对账） | 用户库投影路径变化 |
+| `follow_ops`（追番加入/移除） | 用户库投影路径变化 |
 | `engine.update_user_meta_host` | 重写 `.strm` 播放地址 |
 
-替换掉的全库刷新：下载完成回调（改为 `jf_refresh.flush_now("download")`）、单部/批量元数据刷新（改为 flush 待发送路径）、追番收藏同步（改为局部刷新用户库路径）。仍保留的全库刷新：每日 `jellyfin_daily_refresh` 兜底、手动 `/api/jellyfin/refresh`、官方 Git 元数据整体更新/启动准备完成、媒体库结构本身增删改（`jf_libraries.sync` 的 `changed` 分支）。
+替换掉的全库刷新：下载完成回调（改为 `jf_refresh.flush_now("download")`）、单部/批量元数据刷新（改为 flush 待发送路径）、追番投影变化（改为局部刷新用户库路径）。仍保留的全库刷新：每日 `jellyfin_daily_refresh` 兜底、手动 `/api/jellyfin/refresh`、官方 Git 元数据整体更新/启动准备完成、媒体库结构本身增删改（`jf_libraries.sync` 的 `changed` 分支）。追番不写 Jellyfin Favorite，Favorite 变化也不改追番。
 
 ## 7. 生产环境局部刷新实测
 
@@ -149,8 +149,7 @@
 
 ## 10. 重复收藏清理（2.1.33）
 
-- `follow_ops._cleanup_duplicate_favorites`：在收藏 user-library 条目后，读取该用户全部 Series/Movie 收藏，跳过 user-library 路径，按真实作品路径（`_jf_rel_path`）或标题匹配 quarter-library / meta-view 残留条目并取消收藏。
-- 接入点：`jf_sync_after_follow` 的统一/非统一转移、`favorite_on_jellyfin`（启动与追番同步）；不再只依赖 `original_id`。
+- Jellyfin Favorite 与追番完全分离；追番加入/移除只更新应用记录与 user-library 投影，不调用 Favorite API。
 - 生产核验（2.1.33）：`/api/about` 返回 `version=2.1.33`；`jf_follow_pending=0`；启动同步日志清理「恋爱药的魔女」「无职转生 第三季」各 1 条 quarter 收藏；普通用户 `kt` 收藏数 6 → 4，全部为 user-library 条目（冰之城墙、愚者之夜、恋爱药的魔女、无职转生第三季），管理员 `anifin` 0 条。
 
 ## 11. 下载页实时更新与缓存记录上限（2.1.35）

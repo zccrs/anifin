@@ -177,7 +177,7 @@ def status_for(cfg, wid, season=1, ep=1, movie=False):
             fallback_task = t
     if task is None:
         task = fallback_task
-    follows = __import__("follow_ops").list_effective_follows(cfg)
+    follows = cfg.get("follow") or []
     followed = any(str(f.get("id")) == str(wid) for f in follows)
     trial_done = False
     if task:
@@ -310,12 +310,12 @@ def _queue_playback(work, season, ep, movie=False):
         return {"ok": True, "real": True}
     import video_events
     video_events.request_playback(wid, season, ep)
-    follows = __import__("follow_ops").list_effective_follows(cfg)
+    follows = cfg.get("follow") or []
     followed = any(str(f.get("id")) == str(wid) for f in follows)
     if followed:
         try:
             cur = C.load()
-            fs = __import__("follow_ops").list_effective_follows(cur)
+            fs = list(cur.get("follow") or [])
             f = next((x for x in fs if str(x.get("id") or "") == wid), None)
             if f is not None:
                 ss = []
@@ -330,7 +330,7 @@ def _queue_playback(work, season, ep, movie=False):
                 sb = f.get("season_baselines") if isinstance(f.get("season_baselines"), dict) else {}
                 sb[str(int(season))] = 0
                 f["season_baselines"] = sb
-                __import__("follow_ops").save_follow_records(fs, cur)
+                C.patch({"follow": fs})
                 print(f"[placeholder] 追番作品 {wid} 播放历史第{season}季，已加入整季下载队列", flush=True)
         except Exception as exc:                    # noqa: BLE001
             print("[placeholder] 追番整季入队失败: %s" % str(exc)[:120], flush=True)
@@ -785,7 +785,7 @@ def serve(handler, path, query=None, redirect_url=None):
                     _w, parsed["season"], parsed["episode"], parsed["movie"]), daemon=True).start()
                 title = str(work.get("title") or parsed["work_id"])
                 ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
-                followed = any(str(f.get("id")) == str(work.get("id")) for f in __import__("follow_ops").list_effective_follows(cfg))
+                followed = any(str(f.get("id")) == str(work.get("id")) for f in (cfg.get("follow") or []))
                 if not info.get("task") and not info.get("error"):
                     # 事件驱动的任务队列：当前已有任务就显示任务进度；
                     # 没有任务就明确提示“已提交，等待开始下载”，不做固定时长轮询。

@@ -73,93 +73,27 @@ class GhostEpisodeRegressionTests(unittest.TestCase):
 
 
 class FollowFavoriteSyncRegressionTests(unittest.TestCase):
-    work = {
-        "id": "1741d55b5a9f", "title": "冰之城墙 第二季",
-        "path": "动漫/2026年-秋季番/冰之城墙 第二季 (2026)",
-        "seasons": [{"season": 2, "episodes": [{"ep": 1}]}],
-    }
+    def test_app_follow_helpers_never_write_jellyfin_favorites(self):
+        with patch.object(follow_ops.jelly, "favorite") as favorite, \
+             patch.object(follow_ops, "jf_sync_after_follow") as transfer, \
+             patch.object(follow_ops, "refresh_user_library") as refresh:
+            self.assertTrue(follow_ops.favorite_on_jellyfin("w1")["disabled"])
+            self.assertTrue(follow_ops.sync_follow_to_jellyfin("w1")["disabled"])
+            self.assertTrue(follow_ops.sync_all_follows_to_jellyfin()["disabled"])
+            self.assertTrue(follow_ops.unfavorite_from_jellyfin("w1")["disabled"])
+            follow_ops.queue_favorite_transfer("/tmp", "a", "A", "w1", "u1", "")
+            favorite.assert_not_called()
+            transfer.assert_not_called()
+            refresh.assert_not_called()
 
-    def test_favorite_on_jellyfin_reports_failure_when_user_item_missing(self):
-        cfg = {"meta_dir": "/tmp/meta", "jellyfin": {"url": "http://127.0.0.1:8096",
-                                                     "api_key": "k"}}
-        with patch.object(follow_ops.C, "load", return_value=cfg), \
-             patch.object(follow_ops.library, "get", return_value=self.work), \
-             patch.object(follow_ops, "_jf_target_users",
-                          return_value=[{"Id": "u1", "Name": "kt"}]), \
-             patch.object(follow_ops, "_find_jf_pair", return_value=(None, None)), \
-             patch.object(follow_ops.time, "sleep"), \
-             patch.object(follow_ops, "_notify_jf_path") as refresh:
-            res = follow_ops.favorite_on_jellyfin(self.work["id"], attempts=3)
-        self.assertFalse(res["ok"])
-        self.assertEqual(res["failed"], [{"id": "u1", "user": "kt"}])
-        refresh.assert_called_once()
-
-    def test_favorite_on_jellyfin_cleans_duplicate_favorites(self):
-        cfg = {"meta_dir": "/tmp/meta", "jellyfin": {"url": "http://127.0.0.1:8096",
-                                                     "api_key": "k"}}
-        with patch.object(follow_ops.C, "load", return_value=cfg), \
-             patch.object(follow_ops.library, "get", return_value=self.work), \
-             patch.object(follow_ops, "_jf_target_users",
-                          return_value=[{"Id": "u1", "Name": "kt"}]), \
-             patch.object(follow_ops, "_find_jf_pair",
-                          return_value=({"Id": "keep"}, None)), \
-             patch.object(follow_ops.jelly, "favorite", return_value=True), \
-             patch.object(follow_ops, "_cleanup_duplicate_favorites",
-                          return_value=[{"item": "qdup"}]) as cleanup:
-            res = follow_ops.favorite_on_jellyfin(self.work["id"], attempts=1)
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["favorited"][0]["item"], "keep")
-        self.assertEqual(res["favorited"][0]["unfavorite_duplicates"], 1)
-        self.assertEqual(cleanup.call_args.args[5], "keep")
-
-    def test_sync_all_follows_refreshes_and_favorites_each_follow(self):
-        cfg = {"follow": [{"id": "w1"}, {"id": "w2"}],
-               "jellyfin": {"url": "http://127.0.0.1:8096", "api_key": "k"}}
-        with patch.object(follow_ops.C, "load", return_value=cfg), \
-             patch.object(follow_ops, "refresh_user_library"), \
-             patch.object(follow_ops, "_notify_follow_work", return_value=True) as notify_work, \
-             patch.object(follow_ops, "favorite_on_jellyfin", return_value={"ok": True}) as fav:
-            res = follow_ops.sync_all_follows_to_jellyfin()
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["synced"], ["w1", "w2"])
-        self.assertEqual([c.args[0] for c in notify_work.call_args_list], ["w1", "w2"])
-        self.assertEqual([c.args[0] for c in fav.call_args_list], ["w1", "w2"])
-
-    def test_sync_follow_refreshes_jf_and_queues_retry_on_failure(self):
-        cfg = {"meta_dir": "/tmp/meta",
-               "jellyfin": {"url": "http://127.0.0.1:8096", "api_key": "k"}}
-        saved = []
-
-        def patch_cfg(values):
-            saved.append(values)
-            return values
-
-        with patch.object(follow_ops.C, "load", side_effect=lambda: dict(cfg)), \
-             patch.object(follow_ops.C, "patch", side_effect=patch_cfg), \
-             patch.object(follow_ops, "refresh_user_library") as refresh_lib, \
-             patch.object(follow_ops, "_notify_follow_work") as notify_work, \
-             patch.object(follow_ops, "favorite_on_jellyfin",
-                          return_value={"ok": False, "failed": [{"id": "u1", "user": "kt"}]}), \
-             patch.object(follow_ops.library, "get", return_value=self.work):
-            res = follow_ops.sync_follow_to_jellyfin(self.work["id"])
-        self.assertFalse(res["ok"])
-        refresh_lib.assert_called_once()
-        notify_work.assert_called_once_with(self.work["id"], log=None,
-                                            reason="follow", flush=True)
-        pending = next(v["jf_follow_pending"] for v in saved if "jf_follow_pending" in v)
-        self.assertEqual(pending[0]["user"], "u1")
-        self.assertEqual(pending[0]["id"], self.work["id"])
-
-    def test_pending_retry_deduplicates_same_work_and_user(self):
-        entry = {"root": "/tmp/meta", "rel": "动漫/a", "title": "a",
-                 "id": "w1", "user": "u1", "original": ""}
-        with patch.object(follow_ops.C, "load", return_value={"jf_follow_pending": [
-                entry, dict(entry, title="duplicate")]}), \
-             patch.object(follow_ops, "jf_sync_after_follow", return_value={"ok": False}) as sync, \
-             patch.object(follow_ops, "_last_pending_attempt", 0):
-            follow_ops.process_pending(force=True)
-        sync.assert_called_once()
-        self.assertFalse(sync.call_args.kwargs["allow_full_scan"])
+    def test_legacy_pending_favorite_transfers_are_dropped_without_requests(self):
+        with patch.object(follow_ops.C, "load", return_value={"jf_follow_pending": [{"id": "w1"}]}), \
+             patch.object(follow_ops.C, "patch") as save, \
+             patch.object(follow_ops.jelly, "favorite") as favorite:
+            result = follow_ops.process_pending(force=True)
+        self.assertTrue(result["disabled"])
+        save.assert_called_once_with({"jf_follow_pending": []})
+        favorite.assert_not_called()
 
 
 class FollowPairPathTests(unittest.TestCase):

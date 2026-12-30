@@ -48,10 +48,10 @@ class FollowTests(unittest.TestCase):
 
     def test_proxy_routes(self):
         uid, iid = "a" * 32, "b" * 32
-        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/Users/{uid}/FavoriteItems/{iid}", "POST"), (iid, uid, "POST"))
-        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}?userId={uid}", "POST"), (iid, uid, "POST"))
-        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "POST"), (iid, "", "POST"))
-        self.assertEqual(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "DELETE"), (iid, "", "DELETE"))
+        self.assertIsNone(jfproxy._favorite_event(f"/jellyfin/Users/{uid}/FavoriteItems/{iid}", "POST"))
+        self.assertIsNone(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}?userId={uid}", "POST"))
+        self.assertIsNone(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "POST"))
+        self.assertIsNone(jfproxy._favorite_event(f"/jellyfin/UserFavoriteItems/{iid}", "DELETE"))
         self.assertIsNone(jfproxy._favorite_event(f"/jellyfin/Items/{iid}", "POST"))
 
     def test_follow_references_meta_without_copying(self):
@@ -133,18 +133,11 @@ class FollowTests(unittest.TestCase):
         self.assertFalse(F._path_match("/x/work/Season 1", "/x/work", "Series"))
 
     def test_transfer_only_after_user_item_exists(self):
-        user = {"Id": "new"}
         with patch.object(F.C, "load", return_value={"jellyfin": {"url": "url", "api_key": "key"}}), \
-             patch.object(F.jelly, "book_library"), \
-             patch.object(F.jelly, "refresh_all"), \
-             patch.object(F, "_find_jf_pair", side_effect=[(None, {"Id": "old"}), (user, {"Id": "old"})]), \
-             patch.object(F, "_cleanup_duplicate_favorites", return_value=[]) as cleanup, \
-             patch.object(F.time, "sleep"), patch.object(F.jelly, "favorite", return_value=True) as favorite:
+             patch.object(F.jelly, "favorite") as favorite:
             result = F.jf_sync_after_follow("/data/user_meta", "动漫/x", "title", user_id="uid", original_id="old")
-        self.assertTrue(result["ok"])
-        self.assertEqual([c.args[-1] for c in favorite.call_args_list], ["new", "old"])
-        self.assertEqual([c.kwargs["on"] for c in favorite.call_args_list], [True, False])
-        self.assertEqual(cleanup.call_args.args[5], "new")
+        self.assertTrue(result["disabled"])
+        favorite.assert_not_called()
 
     def test_cleanup_duplicate_favorites_removes_quarter_and_meta_copies(self):
         items = [
@@ -156,45 +149,29 @@ class FollowTests(unittest.TestCase):
             {"Id": "other", "Name": "别的",
              "Path": "/media/anif/quarter-library/动漫/2026年-冬季番/别的 (2026)"},
         ]
-        with patch.object(F.jelly, "_req", return_value=(200, {"Items": items})), \
-             patch.object(F.jelly, "favorite", return_value=True) as fav:
+        with patch.object(F.jelly, "_req") as request, \
+             patch.object(F.jelly, "favorite") as fav:
             removed = F._cleanup_duplicate_favorites(
                 "url", "key", "kt", "动漫/2026年-秋季番/作品 (2026)", "作品", keep_id="keep")
-        self.assertEqual([r["item"] for r in removed], ["qdup", "mdup"])
-        self.assertEqual([c.args[3] for c in fav.call_args_list], ["qdup", "mdup"])
-        self.assertTrue(all(c.kwargs["on"] is False for c in fav.call_args_list))
+        self.assertEqual(removed, [])
+        request.assert_not_called()
+        fav.assert_not_called()
 
-    def test_jellyfin_event_registers_only_meta(self):
-        cfg = {"jellyfin": {"url": "url", "api_key": "key", "user_id": "uid"}, "meta_dir": "/unused", "follow": []}
-        item = {"Path": "/media/anif/meta-view/动漫/季度/作品", "Type": "Series"}
+    def test_jellyfin_event_does_not_register_follow(self):
+        cfg = {"follow": []}
         with patch.object(F.C, "load", return_value=cfg), \
-             patch.object(F.jelly, "_req", return_value=(200, item)), \
-             patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
-             patch.object(F.os.path, "isdir", return_value=False), \
-             patch.object(F, "_work_has_placeholder", return_value=True), \
-             patch.object(F, "_favorite_works", return_value={}), \
-             patch.object(F, "ensure_meta_reference", return_value={"ok": True}) as start, \
-             patch.object(F.threading, "Thread") as thread, \
+             patch.object(F.jelly, "_req") as request, \
              patch.object(F.C, "patch") as save:
-            self.assertTrue(F.follow_from_jellyfin("item", "uid")["ok"])
-            start.assert_called_once_with("/unused", "id", title="作品", follow_existing=[])
-            self.assertTrue(any(call.args[0].get("jf_follow_pending", [{}])[0].get("user") == "uid" for call in save.call_args_list))
-            thread.return_value.start.assert_called_once()
+            self.assertTrue(F.follow_from_jellyfin("item", "uid")["ignored"])
+            request.assert_not_called()
+            save.assert_not_called()
 
-    def test_jellyfin_favorite_without_placeholder_still_follows(self):
-        cfg = {"jellyfin": {"url": "url", "api_key": "key", "user_id": "uid"}, "meta_dir": "/unused", "follow": []}
-        item = {"Path": "/media/anif/meta-view/动漫/季度/作品", "Type": "Series"}
-        with patch.object(F.C, "load", return_value=cfg), \
-             patch.object(F.jelly, "_req", return_value=(200, item)), \
-             patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
-             patch.object(F, "_favorite_works", return_value={}), \
-             patch.object(F, "ensure_meta_reference", return_value={"ok": True, "copied": True}), \
-             patch.object(F.threading, "Thread") as thread, \
-             patch.object(F.C, "patch") as save, patch("os.path.isdir", return_value=False):
+    def test_jellyfin_favorite_without_placeholder_still_does_not_follow(self):
+        with patch.object(F.jelly, "_req") as request, patch.object(F.C, "patch") as save:
             result = F.follow_from_jellyfin("item", "uid")
-        self.assertTrue(result.get("ok"))
-        self.assertTrue(save.call_count >= 1)
-        thread.return_value.start.assert_called_once()
+        self.assertTrue(result["ignored"])
+        request.assert_not_called()
+        save.assert_not_called()
 
     def test_jf_rel_path_supports_meta_view_and_legacy(self):
         self.assertEqual(F._jf_rel_path("/media/anif/meta-view/动漫/季度/作品"), "动漫/季度/作品")

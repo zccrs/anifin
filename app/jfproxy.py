@@ -113,20 +113,8 @@ def _ws_tunnel(handler, host, port):
 
 
 def _favorite_event(path, method):
-    if method not in ("POST", "DELETE"):
-        return None
-    route = urllib.parse.urlsplit(path)
-    p = route.path
-    if p.startswith("/jellyfin/"):
-        p = p[len("/jellyfin"):]
-    uid = ""
-    m = re.fullmatch(r"/Users/([0-9a-fA-F-]{32,36})/FavoriteItems/([0-9a-fA-F-]{32,36})/?", p, re.I)
-    if m:
-        return m.group(2), m.group(1), method
-    m = re.fullmatch(r"/UserFavoriteItems/([0-9a-fA-F-]{32,36})/?", p, re.I)
-    if m:
-        uid = (urllib.parse.parse_qs(route.query).get("userId") or [""])[0]
-        return m.group(1), uid, method
+    # Favorite changes are Jellyfin-only state. Let every request pass through
+    # unchanged without dispatching any follow mutation or intercept.
     return None
 
 

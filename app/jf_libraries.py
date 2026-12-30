@@ -65,7 +65,7 @@ def _has_real_video_work(root):
 
 
 def _followed_paths():
-    """用户动漫/电影/电视剧库成员：只包含 APP 追番或 JF 喜爱触发的追番条目。"""
+    """用户动漫/电影/电视剧库成员：只包含应用自己的追番记录。"""
     try:
         import config as C
         import library as L
@@ -74,8 +74,7 @@ def _followed_paths():
     cfg = C.load()
     meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     out = set()
-    import follow_ops
-    for f in follow_ops.list_effective_follows(cfg):
+    for f in cfg.get("follow") or []:
         wid = str((f or {}).get("id") or "")
         if not wid:
             continue
@@ -707,8 +706,7 @@ def prepare_user_library_early(log=None):
         return False
     meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     allowed = set()
-    import follow_ops
-    for item in follow_ops.list_effective_follows(cfg):
+    for item in (cfg.get("follow") or []):
         if not isinstance(item, dict):
             continue
         rel = os.path.normpath(str(item.get("path") or ""))

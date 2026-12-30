@@ -525,7 +525,7 @@ class ApiPathsTest(unittest.TestCase):
         wid = str(works[0].get("id"))
         old = dict(A._CHANNEL_CACHE)
         A._CHANNEL_CACHE.clear()
-        A._CHANNEL_CACHE[wid] = (time.time(), [{
+        A._CHANNEL_CACHE[wid + "@bili0"] = (time.time(), [{
             "id": "mikan_cn", "name": "蜜柑计划", "available": True,
             "recommended": True, "score": 100, "groups": [],
         }])

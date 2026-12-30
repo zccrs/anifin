@@ -275,13 +275,6 @@ def main():
     check(sv2.get("ok"), "翻译覆盖恢复")
 
     # 7) 追番：统一元数据视图（独立/OverlayFS），不另建 user_meta 副本
-    # Follow membership now requires an explicitly selected Jellyfin account.
-    jf_users = api("/api/jellyfin/users")
-    users = (jf_users.get("users") or []) if jf_users.get("ok") else []
-    if not users:
-        check(False, "smoke Jellyfin 没有可选追番用户")
-    selected = api("/api/jellyfin/follow-user", "POST", {"user_id": users[0].get("id") or ""})
-    check(selected.get("ok"), "选择 Jellyfin 追番权威账号")
     fr = api("/api/follow/start", "POST", {"id": wid, "name": "七叶树王国的七名骑士", "channels": ["mikan"]})
     check(fr.get("ok"), "开始追番接口返回成功")
     # 统一元数据视图（独立/懒猫 OverlayFS）下追番直接引用元数据目录，不再另建 user_meta 副本
