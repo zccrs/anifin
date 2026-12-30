@@ -322,8 +322,11 @@ def season_episodes(cookies, season_id):
         # some seasons use a display label there and put "第N话" in
         # `long_title`. A numeric 0 is a section/intro item, not an episode.
         m = re.fullmatch(r"\d+(?:\.\d+)?", title)
-        ep = int(float(title)) if m else (_parse_video_episode(title) or
-                                           _parse_video_episode(long_title) or 0)
+        split_part = re.fullmatch(r"(\d+)[上下]", title)
+        ep = (int(float(title)) if m else
+              (int(split_part.group(1)) if split_part else
+               (_parse_video_episode(title) or
+                _parse_video_episode(long_title) or 0)))
         if ep <= 0:
             continue
         ep_id = e.get("ep_id") or e.get("id")
@@ -742,15 +745,17 @@ def _parse_video_episode(title):
 
 
 _UGC_REJECT = re.compile(
-    r"(?:全集|合集|總集篇|总集篇|全\s*\d+\s*[话話集回]|全[两兩三四五六七八九十\d]+[季集]|"
+    r"(?:總集篇|总集篇|全[两兩三四五六七八九十\d]+季|"
     r"一口气|一口氣|解说|解說|混剪|切片|reaction|预告|預告|"
     r"(?<![a-z])pv(?![a-z])|(?<![a-z])op(?![a-z])|(?<![a-z])ed(?![a-z])|"
-    r"ost|主题曲|主題曲|片头|片頭|片尾|ncop|nced|(?<![a-z])menu(?![a-z])|"
+    r"ost|原声|原聲|主题曲|主題曲|片头|片頭|片尾|ncop|nced|(?<![a-z])menu(?![a-z])|"
     r"特典|剧场版|劇場版|电影版|电影|電影|(?<![a-z])mad(?![a-z])|"
     r"(?<![a-z])amv(?![a-z])|片段|速看|(?<![a-z])cut(?![a-z])|"
     r"配音后谈|配音後談|后谈|後談|广播剧|廣播劇|广播第|廣播第|广播回|廣播回|"
     r"访谈|訪談|採訪|采访|座谈|座談|主创|主創|声优|聲優|"
     r"第?\d{1,3}\s*[-~–]\s*\d{1,3}\s*[话話集回])", re.I)
+_UGC_MULTIPART_REJECT = re.compile(
+    r"(?:全集|合集|全\s*\d+\s*[话話集回])", re.I)
 
 
 def _title_base_matches(title, titles):
@@ -1000,6 +1005,12 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
             pages = _ugc_pages(cookies, bvid)
         except Exception as exc:                      # noqa: BLE001
             errors.append(f"bilibili: {str(exc)[:100]}")
+            continue
+        # Aggregate-looking titles can still be a genuine episode multi-P
+        # upload. Keep them only when the page list exposes separate parts;
+        # the normal episode-number, duration, and allowed-season filters
+        # below decide which parts are usable.
+        if _UGC_MULTIPART_REJECT.search(vt) and len(pages) <= 1:
             continue
         try:
             total_duration = int(v.get("duration") or 0)

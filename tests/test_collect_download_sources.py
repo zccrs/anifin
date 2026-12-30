@@ -145,6 +145,8 @@ class CollectDownloadSourcesTest(unittest.TestCase):
         with patch.object(C, "SOURCES", [{"id": "bilibili"}]), \
              patch.object(C.vbili, "search_bangumi", side_effect=fake_bangumi), \
              patch.object(C.vbili, "search_videos", side_effect=fake_videos), \
+             patch.object(C.vbili, "_ugc_pages", return_value=[
+                 {"page": 1, "cid": 301, "part": "第2话", "duration": 1400}]), \
              patch.object(C.vbili, "season_episodes", side_effect=fake_episodes):
             _, rec = C.collect_work(work)
         eps = rec["seasons"]["2"]["episodes"]

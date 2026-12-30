@@ -138,6 +138,62 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         self.assertEqual([e["ep"] for e in eps], list(range(1, 11)))
         self.assertNotIn(0, [e["ep"] for e in eps])
 
+    def test_season_split_parts_map_to_same_episode_and_collect_deduplicates(self):
+        payload = {"code": 0, "result": {"episodes": [
+            *[{"ep_id": i, "cid": i + 100, "bvid": f"BV{i}",
+               "title": label, "long_title": "", "duration": 1400000,
+               "pub_time": 1790000000 + i, "section_type": 0}
+              for i, label in enumerate(
+                  ["1上", "1下", *[str(n) for n in range(2, 11)], "11上", "11下"], 1)],
+        ]}}
+        with patch.object(vbili, "_get_json", return_value=payload):
+            eps = vbili.season_episodes("", 1)
+        self.assertEqual(len(eps), 13)
+        self.assertEqual([e["ep"] for e in eps], [1, 1, *range(2, 11), 11, 11])
+
+        work = {"title": "测试作品", "seasons": [{"season": 1,
+                "episodes": [{"ep": i} for i in range(1, 12)]}]}
+        with patch.object(vbili, "_query_aliases", return_value=["测试作品"]), \
+                patch.object(vbili, "_season_candidates",
+                              return_value=[({"season_id": 1, "title": "测试作品"}, False, 1, 0)]), \
+                patch.object(vbili, "search_videos", return_value=[]), \
+                patch.object(vbili, "season_episodes", return_value=eps):
+            # The dict returned by official collection is keyed by (season, ep),
+            # so the two split parts contribute one candidate for each episode.
+            got, _errors = vbili.collect_for_work(work, cookies="")
+        self.assertEqual(sorted(ep for _sn, ep in got), list(range(1, 12)))
+
+    def test_multipart_aggregate_upload_expands_each_episode_and_filters_notes(self):
+        work = {"title": "世界最强的魔女，就此开始", "seasons": [{"season": 1,
+                "episodes": [{"ep": i} for i in range(1, 13)]}]}
+        upload = {"bvid": "BVmulti", "title": "世界最强的魔女，就此开始 全12话",
+                  "duration": 1400, "author": "UP", "play": 10}
+        pages = [{"page": i, "cid": 100 + i, "duration": 1400,
+                  "part": f"第{i}话"} for i in range(1, 13)]
+        pages.append({"page": 13, "cid": 113, "duration": 15, "part": "周更说明，谢谢观看"})
+        with patch.object(vbili, "_query_aliases", return_value=[work["title"]]), \
+                patch.object(vbili, "_season_candidates", return_value=[]), \
+                patch.object(vbili, "search_videos", return_value=[upload]), \
+                patch.object(vbili, "_ugc_pages", return_value=pages), \
+                patch.object(vbili, "_title_base_matches", return_value=True):
+            got, _errors = vbili.collect_for_work(work, cookies="")
+        self.assertEqual(sorted(ep for _sn, ep in got), list(range(1, 13)))
+
+    def test_single_page_aggregate_upload_and_ost_titles_are_rejected(self):
+        work = {"title": "测试作品", "seasons": [{"season": 1,
+                "episodes": [{"ep": i} for i in range(1, 3)]}]}
+        aggregate = {"bvid": "BVone", "title": "测试作品 全12话", "duration": 1400}
+        ost = {"bvid": "BVost", "title": "测试作品 OST 原声集", "duration": 1400}
+        with patch.object(vbili, "_query_aliases", return_value=["测试作品"]), \
+                patch.object(vbili, "_season_candidates", return_value=[]), \
+                patch.object(vbili, "search_videos", return_value=[aggregate, ost]), \
+                patch.object(vbili, "_ugc_pages", return_value=[
+                    {"page": 1, "cid": 101, "duration": 1400, "part": "第1话"}]), \
+                patch.object(vbili, "_title_base_matches", return_value=True) as base_match:
+            got, _errors = vbili.collect_for_work(work, cookies="")
+        self.assertEqual(got, {})
+        self.assertEqual(base_match.call_count, 1)  # OST rejected before page fetch.
+
     def test_find_work_episodes_returns_all_regular_episodes_without_zero_item(self):
         work = {"title": "测试番 第二季", "season_number": 2,
                 "seasons": [{"season": 2, "episodes": [{"ep": i} for i in range(1, 11)]}]}
