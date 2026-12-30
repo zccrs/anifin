@@ -24,9 +24,11 @@ def build(root, title, year, season, episodes):
     (root / "catalog.json.gz").write_bytes(
         gzip.compress(json.dumps(catalog, ensure_ascii=False).encode(), mtime=0))
     (root / "automation").mkdir(exist_ok=True)
-    (root / "automation" / "video_sources.py").write_text(
-        (Path(__file__).resolve().parents[1] / "builtin_meta" / "automation" /
-         "video_sources.py").read_text(encoding="utf-8"), encoding="utf-8")
+    src_auto = Path(__file__).resolve().parents[1] / "builtin_meta" / "automation"
+    for name in ("video_sources.py", "meta_core.py"):
+        src = src_auto / name
+        if src.is_file():
+            (root / "automation" / name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
     return season_dir
 
 

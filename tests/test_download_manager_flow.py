@@ -438,7 +438,9 @@ class DetachedSourceRefreshTest(unittest.TestCase):
             return {"ok": True}
 
         cfg = {"meta_dir": tmp.name, "follow": []}
-        with patch.object(DM, "_engine", return_value=FakeEngine), \
+        with patch.dict(DM._SOURCE_REFRESH_COOLDOWN, {}, clear=True), \
+             patch.object(DM, "_SOURCE_REFRESH_ACTIVE", set()), \
+             patch.object(DM, "_engine", return_value=FakeEngine), \
              patch.object(DM.C, "load", return_value={"tasks": []}), \
              patch.object(DM, "enqueue_trial_episode", side_effect=fallback) as retry:
             self.assertTrue(DM._refresh_sources_detached(
@@ -449,6 +451,35 @@ class DetachedSourceRefreshTest(unittest.TestCase):
             saved = json.loads(sidecar.read_text(encoding="utf-8"))
             self.assertEqual(saved["sources"][0]["infohash"], "c" * 40)
             retry.assert_called_once()
+
+    def test_refresh_runs_when_monotonic_clock_below_ttl(self):
+        """Fresh VM/container boot (monotonic < TTL) must not block first detached refresh."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        done = threading.Event()
+        work = make_work()
+
+        class FakeEngine:
+            @staticmethod
+            def collect_sources(*args, **kwargs):
+                done.set()
+                return []
+
+            @staticmethod
+            def _normalize_season_items(items, _work, _season):
+                return items
+
+        cfg = {"meta_dir": tmp.name, "follow": []}
+        with patch.dict(DM._SOURCE_REFRESH_COOLDOWN, {}, clear=True), \
+             patch.object(DM, "_SOURCE_REFRESH_ACTIVE", set()), \
+             patch.object(DM.time, "monotonic", return_value=5.0), \
+             patch.object(DM, "_engine", return_value=FakeEngine):
+            self.assertTrue(DM._refresh_sources_detached(
+                cfg, work["id"], work, 1, 1, fallback=False))
+            self.assertTrue(done.wait(2), "detached refresh did not run when monotonic < TTL")
+            # Immediate second call within TTL is still throttled by cooldown.
+            self.assertFalse(DM._refresh_sources_detached(
+                cfg, work["id"], work, 1, 1, fallback=False))
 
 
 class SourceSeasonAndTrialTest(unittest.TestCase):

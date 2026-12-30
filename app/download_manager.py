@@ -484,7 +484,8 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
     key = _source_refresh_key(wid, season)
     now = time.monotonic()
     with _SOURCE_REFRESH_LOCK:
-        if key in _SOURCE_REFRESH_ACTIVE or now - _SOURCE_REFRESH_COOLDOWN.get(key, 0) < _SOURCE_REFRESH_TTL:
+        last = _SOURCE_REFRESH_COOLDOWN.get(key)
+        if key in _SOURCE_REFRESH_ACTIVE or (last is not None and now - last < _SOURCE_REFRESH_TTL):
             return False
         _SOURCE_REFRESH_ACTIVE.add(key)
         _SOURCE_REFRESH_COOLDOWN[key] = now
