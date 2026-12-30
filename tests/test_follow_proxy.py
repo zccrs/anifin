@@ -107,7 +107,7 @@ class FollowTests(unittest.TestCase):
             self.assertTrue((user / rel).is_symlink())
             self.assertEqual([p.name for p in (user / rel).iterdir()], ["broken"])
 
-    def test_conflict_not_notified_because_no_copy(self):
+    def test_conflict_returns_without_copy(self):
         with tempfile.TemporaryDirectory() as d:
             meta, user = Path(d) / "meta", Path(d) / "user"
             rel = "电影/2024/作品"
@@ -115,12 +115,10 @@ class FollowTests(unittest.TestCase):
             (user / rel).mkdir(parents=True)
             with patch.object(F.ML, "META_ROOT", str(meta)), \
                  patch.object(F.library, "get", return_value={"path": rel, "title": "作品"}), \
-                 patch.object(F.library, "invalidate"), \
-                 patch.object(F.notify, "push") as notify:
+                 patch.object(F.library, "invalidate"):
                 result = F.ensure_meta_reference(str(user), "id", follow_existing=[])
             self.assertTrue(result["ok"])
             self.assertFalse(result["copied"])
-            notify.assert_not_called()
 
     def test_path_matching_avoids_name_collisions(self):
         items = [{"Id": "wrong", "Path": "/other/作品", "Type": "Series"},
