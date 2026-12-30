@@ -31,6 +31,18 @@ def _rules(root):
     return video_sources
 
 
+def _older_release(vs, title, work):
+    fn = getattr(vs, "older_release", None)
+    if callable(fn):
+        return bool(fn(title, work))
+    declared = vs.title_season(work)
+    year = str(work.get("year") or "").strip()
+    if not declared or declared <= 1 or not year.isdigit():
+        return False
+    released = vs.release_year(title)
+    return bool(released and released < int(year) - 1)
+
+
 def plan(root):
     root = Path(root)
     vs = _rules(root)
@@ -56,7 +68,7 @@ def plan(root):
                 if season_map.get(rel_season, rel_season) != season:
                     drop.append(cand)
                     continue
-            elif vs.older_release(title, work):
+            elif _older_release(vs, title, work):
                 drop.append(cand)
                 continue
             keep.append(cand)

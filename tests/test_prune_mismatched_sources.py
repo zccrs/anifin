@@ -67,6 +67,30 @@ class PruneMismatchedSourcesTests(unittest.TestCase):
             sidecar(season_dir / "Show - S06E01.sources.json", 6, 1, [good])
             self.assertEqual(plan(root), [])
 
+    def test_drops_earlier_season_without_older_release_helper(self):
+        """Compatible with pinned builtin_meta where video_sources lacks older_release."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import prune_mismatched_sources as PMS
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            season_dir = build(root, "星辰变 第六季", 2025, 6, [7])
+            old = "[Group][星辰变][2018][07][1080p][GB]"
+            good = "[Group][星辰变 第6季][2025][07][1080p][GB]"
+            sidecar(season_dir / "Show - S06E07.sources.json", 6, 7, [old, good])
+            real_vs = PMS._rules(root)
+            compat_vs = SimpleNamespace(
+                season_mapping=real_vs.season_mapping,
+                release_season=real_vs.release_season,
+                title_season=real_vs.title_season,
+                release_year=real_vs.release_year,
+            )
+            with patch.object(PMS, "_rules", return_value=compat_vs):
+                actions = plan(root)
+            self.assertEqual(len(actions), 1)
+            self.assertEqual([c["release_title"] for c in actions[0]["keep"]], [good])
+
 
 if __name__ == "__main__":
     unittest.main()

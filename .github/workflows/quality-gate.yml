@@ -41,7 +41,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Init metadata submodule root (fixtures use automation/video_sources.py)
-        run: git submodule update --init --remote --depth 1 builtin_meta
+        run: git submodule update --init --depth 1 builtin_meta
       - name: Full unittest discovery (blocking)
         run: python3 -B -m unittest discover -s tests -v
       - name: Acceptance flows (blocking)
