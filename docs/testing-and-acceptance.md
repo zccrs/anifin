@@ -102,17 +102,23 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 
 ---
 
-## 3. 每修复/新需求必须带测试用例
+## 3. 每修复/新需求必须带测试用例（CI 硬门禁）
 
-**硬规则：没有新增或更新的测试用例，卡片不得移 Review/Done。**
+**硬规则：没有新增或更新的测试用例，卡片不得移 Review/Done；业务代码与对应测试必须在同一个提交里，CI 会直接拦截。**
 
-- **缺陷修复**：必须新增能复现原 bug 的回归用例（修复前失败、修复后通过；至少在提交说明/证据中写明用例名与断言点）。测试必须断言用户可见行为/边界结果，不能只断言“不抛异常”或重复实现细节。
+- **提交级强绑定**（`scripts/check_test_pairing.py`，`.github/workflows/quality-gate.yml` 的 `test-pairing` job）：任一提交改动 `app/`（除 `app/changelog.json`、`app/static_web/` 构建产物、`app/VERSION`）或 `web/src/`，同一提交必须包含 `tests/test_*.py` 或 `web/e2e/*.spec.ts`。无豁免、无 `continue-on-error`；合并提交与纯文档/测试/构建提交跳过。
+- **缺陷修复**：必须新增能复现原 bug 的回归用例（修复前失败、修复后通过；至少在提交说明/证据中写明用例名与断言点）。测试必须断言用户可见行为/边界结果，不能只断言“不抛异常”或重复实现细节；用例注释或 docstring 写明来源 bug/卡片/commit，并在 `docs/bug-regression-matrix.md` 登记 bug → 用例映射。
 - **功能新增**：必须覆盖正常路径、至少一个边界/错误路径、以及与该功能交互的既有契约（例如追番改动要覆盖来源偏好/预置下载/用户库投影；下载改动要覆盖预检/去重/收尾/strm；选源改动要覆盖评分/默认源/字幕组/合集）。
 - **修改既有行为**：更新所有受影响的既有断言与调用方测试；不得为了过测试删除或放宽既有断言（除非需求明确改变契约，并在卡片写明）。
-- **测试位置**：优先放在对应模块既有 `tests/test_*.py`；跨模块完整流程放 `tests/test_acceptance_flows.py`；真实凭证放 `tests/test_real_credentials.py`（默认跳过）；前端交互放 `web/e2e/*.spec.ts`。
-- **禁止**：只写手工步骤、只贴 curl 结果、只测 mock 常量、把真实 token/cookie 写入测试/夹具/日志、用 skip 掩盖失败（环境缺失需写清 skip 原因）。
-- **测试应隔离**：临时目录/临时配置，不写 `/data`、不污染 `builtin_meta`、不触碰正式应用；不依赖测试执行顺序；外部网络默认关闭，真实网络必须走可选开关。
-- **修复卡配套**：e1-e6 等修复卡新增的测试也按本规范；验收时按第 6 节格式提供证据。
+- **测试位置**：优先放在对应模块既有 `tests/test_*.py`；跨模块完整流程放 `tests/test_acceptance_flows.py`；真实凭证放 `tests/test_real_credentials.py`（默认跳过）；前端交互放 `web/e2e/*.spec.ts`。新增测试文件不得与并发任务争用同一路径。
+- **禁止**：只写手工步骤、只贴 curl 结果、只测 mock 常量、把真实 token/cookie 写入测试/夹具/日志、用 skip 掩盖失败（环境缺失需写清 skip 原因）、把业务修复和测试拆成两个提交。
+- **测试应隔离**：临时目录/临时配置，不写 `/data`、不污染 `builtin_meta`、不触碰正式应用；不依赖测试执行顺序；外部网络默认关闭，B站/115/夸克/Jellyfin/TMDB/Bangumi 全用 mock/fixture，真实网络必须走可选开关。
+- **CI 质量门禁**（push master / PR 必过，任一 job 失败即拦截）：
+  - `test-pairing`：`python3 scripts/check_test_pairing.py "$BASE_SHA" "$HEAD_SHA"`（提交级测试绑定）。
+  - `unit-tests`：`python3 -B -m unittest discover -s tests -v` + `bash scripts/test_all.sh --acceptance`（全量 Python 单测与验收流程）。
+  - `frontend-tests`：`npm ci` + `npx tsc --noEmit` + `npm run build` + `npx playwright install --with-deps chromium` + `npm run test:e2e -- --reporter=line`。
+  - 已有 `.github/workflows/test.yml` 的容器冒烟继续并行执行；所有门禁 job 均不得设置 `continue-on-error`。
+- **修复卡配套**：e1-e6 等修复卡新增的测试也按本规范；验收时按第 6 节格式提供证据与 Actions run 链接。
 
 ---
 
@@ -231,6 +237,10 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 - 历史验收计划：`docs/acceptance-test-plan.md`、`docs/meta-layout-fuse-acceptance.md`
 - 下载来源格式：`docs/download_sources_format.md`
 - 一键入口：`scripts/test_all.sh`
+- 提交级测试绑定门禁：`scripts/check_test_pairing.py`
+- CI 质量门禁：`.github/workflows/quality-gate.yml`
+- 全功能覆盖矩阵：`docs/coverage-matrix.md`
+- 历史 bug 回归对照：`docs/bug-regression-matrix.md`
 - 验收流程用例：`tests/test_acceptance_flows.py`
 - 真实凭证冒烟：`tests/test_real_credentials.py`
 
