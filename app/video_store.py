@@ -619,7 +619,8 @@ def _completed_115(cfg, task):
             if task.get("library"):
                 work.setdefault("library", task.get("library"))
             hit = video_manager.VideoManager(cfg).find_existing_video(
-                dict(dest, type="115"), work, task.get("season"), task.get("ep"))
+                dict(dest, type="115"), work, task.get("season"), task.get("ep"),
+                task.get("source_title") or task.get("original_name") or task.get("title"))
             if hit:
                 files = [{"fid": str(hit.get("fid") or ""),
                           "pc": str(hit.get("pc") or hit.get("fid") or ""),
