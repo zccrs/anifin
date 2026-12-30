@@ -142,17 +142,16 @@ def _quarter_sort_key(q):
 
 
 def work_quarters(work):
-    """作品覆盖的播出季度：合并分集播出日期（同一年内）与目录季度。"""
+    """作品所属季度：优先使用作品目录季度，不按分集 aired 扩展归属。"""
     work = work or {}
-    qs = set()
-    if isinstance(work.get("quarters"), list):
-        qs.update(str(q) for q in work["quarters"] if isinstance(q, str))
-    qs.update(q for q in (quarter_of_date(e.get("aired")) for s in (work.get("seasons") or [])
-                          for e in (s.get("episodes") or []) if isinstance(e, dict)) if q)
     m = re.search(r"(\d{4})年-(冬季番|春季番|夏季番|秋季番)", str(work.get("path") or ""))
     if m:
-        qs.add(m.group(0))
-    return sorted(qs, key=_quarter_sort_key)
+        return [m.group(0)]
+    # Legacy/catalog entries without a path can still carry an explicit directory
+    # assignment. Episode aired dates remain episode metadata, not work membership.
+    qs = {str(q) for q in (work.get("quarters") or [])
+          if isinstance(q, str) and re.match(r"^\d{4}年-(冬季番|春季番|夏季番|秋季番)$", q)}
+    return sorted(qs, key=_quarter_sort_key)[:1]
 
 
 

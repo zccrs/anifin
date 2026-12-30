@@ -107,11 +107,13 @@ class SeriesFieldsApiPayloadTests(unittest.TestCase):
             "series_id": "sid", "season_number": 2, "season_label": "第二季",
             "seasons": [{"season": 1, "episodes": [{"ep": 1}]}],
             "episodes": 1, "path": "动漫/2026年-冬季番/测试作品 第二季 (2026)",
+            "quarters": ["2026年-冬季番", "2026年-春季番"],
         }
         light = A._library_light_work(work)
         self.assertEqual((light["series_id"], light["season_number"], light["season_label"]),
                          ("sid", 2, "第二季"))
         self.assertEqual(light["episodes"], 1)
+        self.assertEqual(light["quarters"], ["2026年-冬季番"])
 
     def test_follow_timeline_work_resolves_poster_from_metadata_view(self):
         with tempfile.TemporaryDirectory() as td:

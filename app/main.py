@@ -791,7 +791,7 @@ def _library_light_work(w):
             "last_ep": w.get("last_ep"),
             "poster": w.get("poster_name", ""), "poster_cache": w.get("poster_cache", False),
             "poster_v": w.get("poster_v", ""),
-            "path": w.get("path", ""), "quarters": w.get("quarters") or library.work_quarters(w),
+            "path": w.get("path", ""), "quarters": library.work_quarters(w),
             "weekdays": library.work_weekdays(w),
             "season_meta": w.get("season_meta") or library.season_meta(w),
             "season_by_quarter": w.get("season_by_quarter") or library.work_quarter_seasons(w),

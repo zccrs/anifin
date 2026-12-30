@@ -571,16 +571,33 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(e["work"]["episodes"], 4)
         self.assertEqual(e["work"]["season_episode_counts"], {"1": 4})
         qs = {q["quarter"]: q for q in e["quarters"]}
-        self.assertEqual(set(qs), {"2023年-夏季番", "2023年-秋季番"})
+        self.assertEqual(set(qs), {"2023年-夏季番"})
         summer = qs["2023年-夏季番"]
         self.assertEqual(summer["weekday"], 0)
         self.assertEqual(summer["air_start"], "2023-07-03")
         self.assertEqual(summer["air_end"], "2023-07-05")
         self.assertEqual(summer["seasons"], [1])
-        autumn = qs["2023年-秋季番"]
-        self.assertEqual(autumn["weekday"], 0)
-        self.assertEqual(autumn["air_start"], "2023-10-02")
-        self.assertEqual(autumn["air_end"], "2023-10-02")
+
+    def test_follow_timeline_uses_directory_quarter_only(self):
+        A = self.A
+        work = {
+            "id": "ice-wall", "title": "冰之城墙 第一季",
+            "path": "动漫/2026年-春季番/冰之城墙 第一季",
+            "quarters": ["2026年-春季番", "2026年-夏季番"],
+            "seasons": [{"season": 1, "episodes": [
+                {"ep": 13, "aired": "2026-06-25"},
+                {"ep": 14, "aired": "2026-07-02"},
+            ]}],
+        }
+        A.C.patch({"follow": [{"id": "ice-wall", "name": "冰之城墙 第一季"}]})
+        with patch.object(A.library, "get", return_value=work):
+            result = self.get("/api/follow/timeline")
+        self.assertEqual([q["quarter"] for q in result["entries"][0]["quarters"]], ["2026年-春季番"])
+        self.assertEqual(result["entries"][0]["quarters"][0]["air_start"], "2026-06-25")
+        # Episode-to-season mapping still tracks aired quarters for quarter switching.
+        self.assertEqual(A.library.work_quarter_seasons(work), {
+            "2026年-春季番": 1, "2026年-夏季番": 1,
+        })
 
     def test_follow_timeline_missing_work_and_empty_id(self):
         A = self.A
