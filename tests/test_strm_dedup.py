@@ -1,0 +1,154 @@
+"""strm 存在性核验、幂等生成与历史重复收敛单测。"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import library
+import video_manager
+import video_store
+import videolayout as VL
+
+WORK = {
+    "id": "abcdef123456", "title": "Test", "library": "动漫", "year": "2026",
+    "tmdb": "1", "path": "动漫/2026年-春季番/Test (2026) {tmdb-1}",
+    "seasons": [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}]}],
+}
+SERIES_DIR = "Test (2026) {tmdb-1}"
+
+
+def make_tree(entries):
+    return {
+        "root": [{"n": "动漫", "cid": "c_cat"}],
+        "c_cat": [{"n": SERIES_DIR, "cid": "c_work"}],
+        "c_work": [{"n": "Season 01", "cid": "c_s1"}],
+        "c_s1": list(entries),
+    }
+
+
+class StrmDedupTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.meta = self.root / "meta"
+        self.season = self.meta / WORK["path"] / "Season 01"
+        self.season.mkdir(parents=True)
+        self.cfg = {
+            "meta_dir": str(self.meta), "public_base": "http://example.test",
+            "follow": [],
+            "mounts": [{"id": "m1", "type": "115", "name": "115", "cookies": "ck"}],
+            "video_target": {"mount_id": "m1", "type": "115", "cid": "root",
+                             "virtual": "/115/视频"},
+        }
+        self.patches = [
+            patch("meta_layout.USER_LAYER_ROOT", ""),
+            patch("meta_layout.META_ROOT", ""),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _tree(self, tree, fn):
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+            return fn(video_manager.VideoManager(self.cfg))
+
+    def _strm(self, name, fid, video_name=None):
+        video_name = video_name or (Path(name).stem + ".mkv")
+        (self.season / name).write_text(
+            f"http://example.test/v/115/m1~{fid}/{video_name}", encoding="utf-8")
+
+    def test_detail_omits_missing_strm_and_converges_after_delete(self):
+        tree = make_tree([{"n": "Test - S01E01.mkv", "fid": "f1", "fc": 1, "s": 100}])
+        # 网盘有视频但没有本地 strm：不得凭空返回云盘记录
+        self.assertEqual(self._tree(tree, lambda vm: vm.existing_video_map(WORK)), {})
+
+        self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
+        result = self._tree(tree, lambda vm: vm.existing_video_map(WORK))
+        self.assertIn((1, 1), result)
+        self.assertEqual(result[(1, 1)]["videos"][0]["name"], "Test - S01E01.mkv")
+
+        # 本地 strm 被删后重新打开详情页即收敛
+        (self.season / "Test - S01E01.strm").unlink()
+        self.assertEqual(self._tree(tree, lambda vm: vm.existing_video_map(WORK)), {})
+
+    def test_detail_hides_strm_when_target_video_is_deleted(self):
+        tree = make_tree([{"n": "Test - S01E02.mkv", "fid": "f2", "fc": 1, "s": 100}])
+        self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
+        self._strm("Test - S01E02.strm", "f2", "Test - S01E02.mkv")
+        result = self._tree(tree, lambda vm: vm.existing_video_map(WORK))
+        self.assertNotIn((1, 1), result)
+        self.assertIn((1, 2), result)
+
+    def test_write_strm_idempotent_for_same_episode_source(self):
+        def write(fname, fid):
+            with patch("videolayout.ensure_work_dir"), \
+                 patch.object(library, "invalidate"), \
+                 patch("played_guard.clear_local_path"), \
+                 patch("video_events.notify"), \
+                 patch("video_events.playback_ready"):
+                return video_manager.VideoManager(self.cfg).write_strm(
+                    WORK, WORK["title"], "m1~" + fid, fname, "115", 1, 1)
+
+        first = Path(write("Test - S01E01 - 1080p.mkv", "f1"))
+        self.assertEqual(first.name, "Test - S01E01 - 1080p.strm")
+        again = Path(write("Test - S01E01 - 1080p.mkv", "f2"))
+        self.assertEqual(again, first)
+        self.assertIn("m1~f2", first.read_text(encoding="utf-8"))
+        # 重复命名 v2 合并到规范文件，不新增文件
+        third = Path(write("Test - S01E01 - 1080p v2.mkv", "f3"))
+        self.assertEqual(third, first)
+        self.assertIn("m1~f3", first.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(p.name for p in self.season.iterdir()),
+                         ["Test - S01E01 - 1080p.strm"])
+        # 真正不同的版本仍独立
+        other = Path(write("Test - S01E01 - 2160p.mkv", "f4"))
+        self.assertEqual(other.name, "Test - S01E01 - 2160p.strm")
+        self.assertEqual(len(list(self.season.glob("*.strm"))), 2)
+
+    def test_cleanup_historical_duplicates_keeps_unique(self):
+        self._strm("Test - S01E01 - 1080p.strm", "f1", "Test - S01E01 - 1080p.mkv")
+        self._strm("Test - S01E01 - 1080p v2.strm", "f2", "Test - S01E01 - 1080p v2.mkv")
+        self._strm("Test - S01E01 - 1080p v3.strm", "f3", "Test - S01E01 - 1080p v3.mkv")
+        self._strm("Test - S01E01 - 2160p.strm", "f4", "Test - S01E01 - 2160p.mkv")
+        self._strm("Test - S01E02.strm", "f5", "Test - S01E02.mkv")
+        tree = make_tree([
+            {"n": "Test - S01E01 - 1080p.mkv", "fid": "f1", "fc": 1, "s": 100},
+            {"n": "Test - S01E01 - 1080p v2.mkv", "fid": "f2", "fc": 1, "s": 100},
+            {"n": "Test - S01E01 - 1080p v3.mkv", "fid": "f3", "fc": 1, "s": 100},
+            {"n": "Test - S01E01 - 2160p.mkv", "fid": "f4", "fc": 1, "s": 200},
+            {"n": "Test - S01E02.mkv", "fid": "f5", "fc": 1, "s": 90},
+        ])
+        result = self._tree(tree, lambda vm: vm.existing_video_map(WORK))
+        self.assertEqual(len(result[(1, 1)]["videos"]), 2)
+        self.assertEqual(len(result[(1, 2)]["videos"]), 1)
+        self.assertEqual(sorted(p.name for p in self.season.glob("*.strm")), [
+            "Test - S01E01 - 1080p.strm",
+            "Test - S01E01 - 2160p.strm",
+            "Test - S01E02.strm",
+        ])
+
+    def test_cleanup_prefers_existing_target_over_stale_canonical(self):
+        self._strm("Test - S01E01 - 1080p.strm", "f1", "Test - S01E01 - 1080p.mkv")
+        self._strm("Test - S01E01 - 1080p v2.strm", "f2", "Test - S01E01 - 1080p v2.mkv")
+        tree = make_tree([{"n": "Test - S01E01 - 1080p v2.mkv", "fid": "f2",
+                           "fc": 1, "s": 100}])
+        result = self._tree(tree, lambda vm: vm.existing_video_map(WORK))
+        self.assertEqual([p.name for p in self.season.glob("*.strm")],
+                         ["Test - S01E01 - 1080p v2.strm"])
+        self.assertEqual(result[(1, 1)]["videos"][0]["name"],
+                         "Test - S01E01 - 1080p v2.mkv")
+
+    def test_local_playable_video_file_is_exposed(self):
+        (self.season / "Test - S01E01.mkv").write_bytes(b"x" * 1234)
+        result = video_manager.VideoManager(self.cfg).existing_video_map(WORK)
+        self.assertEqual(result[(1, 1)]["videos"][0]["name"], "Test - S01E01.mkv")
+        self.assertEqual(result[(1, 1)]["videos"][0]["size"], 1234)
+
+
+if __name__ == "__main__":
+    unittest.main()

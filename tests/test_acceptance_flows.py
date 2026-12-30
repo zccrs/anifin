@@ -615,10 +615,13 @@ class DuplicateDetectionAcceptanceTests(unittest.TestCase):
             d = root / work["path"] / "Season 01"
             d.mkdir(parents=True, exist_ok=True)
             (d / "测试作品 - S01E01.strm").write_text(url, encoding="utf-8")
-        # 占位 strm 不算真实视频；不同版本（同 fid 不同 URL? 不同 fid）保留。
+        # 重复命名 v2 合并去重，不同版本（2160p）保留；占位 strm 不算真实视频。
         d = meta / work["path"] / "Season 01"
         (d / "测试作品 - S01E01 - v2.strm").write_text(
             "http://anifin.test/v/115/m1~f456/测试作品%20-%20S01E01%20-%20v2.mp4",
+            encoding="utf-8")
+        (d / "测试作品 - S01E01 - 2160p.strm").write_text(
+            "http://anifin.test/v/115/m1~f789/测试作品%20-%20S01E01%20-%202160p.mp4",
             encoding="utf-8")
         (d / "测试作品 - S01E02.strm").write_text(
             "http://anifin.test/v/placeholder/abcdef123456/S01E02", encoding="utf-8")
@@ -631,7 +634,8 @@ class DuplicateDetectionAcceptanceTests(unittest.TestCase):
         self.assertEqual(len(result[(1, 1)]["videos"]), 2)
         names = {v["name"] for v in result[(1, 1)]["videos"]}
         self.assertEqual(names, {"测试作品 - S01E01.mp4",
-                                 "测试作品 - S01E01 - v2.mp4"})
+                                 "测试作品 - S01E01 - 2160p.mp4"})
+        self.assertFalse((d / "测试作品 - S01E01 - v2.strm").exists())
         self.assertNotIn((1, 2), result)  # 占位不算视频
 
     def test_bili_direct_v2_collision_is_idempotent(self):

@@ -238,6 +238,38 @@ def _strm_item_variant(name, movie=False, base_std=""):
     return ""
 
 
+_VARIANT_COUNTER_RE = re.compile(r"(?i)(?:^|[\s._\-–—]+)v\d+$")
+
+
+def _strip_variant_counter(value):
+    """去掉重复命名计数器（如 ``1080p - 10bit v2`` / ``- v2`` / ``v2``）。"""
+    return _VARIANT_COUNTER_RE.sub("", str(value or "").strip()).strip(" ._-–—")
+
+
+def _has_variant_counter(name):
+    stem = os.path.splitext(os.path.basename(str(name or "")))[0]
+    return bool(_VARIANT_COUNTER_RE.search(stem.strip()))
+
+
+def _strm_canonical_stem(name):
+    stem = os.path.splitext(os.path.basename(str(name or "")))[0].strip()
+    return _strip_variant_counter(stem)
+
+
+def _strm_entry_key(name, movie=False, base_std=""):
+    """同一集同一来源的等价键：规范化版本标签，忽略 vN 重复计数器。"""
+    stem = _strm_canonical_stem(name)
+    tag = _strip_variant_counter(
+        _strm_item_variant(stem + ".mkv", movie=movie, base_std=base_std))
+    norm = _norm_variant_tag(tag)
+    return ("tag", norm) if norm else ("stem", _norm_variant_tag(stem))
+
+
+def _movie_base_std(work):
+    return re.sub(r'[\\/:*?"<>|]', "_",
+                  str((work or {}).get("title") or "").strip())[:150]
+
+
 def _virtual_join(*parts):
     out = ""
     for part in parts:
@@ -1044,8 +1076,7 @@ class VideoManager:
                 "placeholder": not bool(real)}
 
     # ---------------- .strm 扫描 -> 详情视频映射 ----------------
-    def _scan_strm_existing_videos(self, work, out):
-        import placeholder as PH
+    def _work_view_roots(self, work):
         roots = []
         for r in (getattr(ML, "USER_LAYER_ROOT", ""), getattr(ML, "META_ROOT", ""),
                   self.cfg.get("meta_dir") or ""):
@@ -1054,50 +1085,53 @@ class VideoManager:
             cand = os.path.join(str(r), str(work.get("path") or ""))
             if os.path.isdir(cand) and cand not in roots:
                 roots.append(cand)
-        if not roots:
-            return
+        return roots
+
+    def _strm_view_base(self, work, movie):
         target = self.cfg.get("video_target") or self.cfg.get("video_fallback_target") or {}
         base = self.target_virtual_base(target) if isinstance(target, dict) else ""
-        movie = layout._category(work) == "电影"
         title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
-        records = []
-        seen_sources = set()
+        return base, title_dir
+
+    def _collect_strm_files(self, work):
+        """列出可见元数据视图中真实存在的 .strm 文件（同路径只计一次）。"""
+        import placeholder as PH
+        movie = layout._category(work) == "电影"
+        base_std = _movie_base_std(work) if movie else ""
+        files = {}
+        seen_rel = set()
         patterns = "*.strm" if movie else os.path.join("Season *", "*.strm")
-        for root in roots:
+        for root in self._work_view_roots(work):
             for fp in glob.glob(os.path.join(root, patterns)):
+                bn = os.path.basename(fp)
+                if bn.startswith(".wh."):
+                    continue
+                rel = os.path.relpath(fp, root)
+                if rel in seen_rel:
+                    continue
+                seen_rel.add(rel)
                 info = self.parse_strm_file(fp)
                 if not info.get("is_real"):
                     continue
                 text = info.get("url") or ""
                 name = info.get("name") or ""
-                if not name:
-                    continue
-                ext = os.path.splitext(name)[1].lower()
+                ext = os.path.splitext(name)[1].lower() if name else ""
                 if ext not in VIDEO_EXTS:
-                    name = os.path.splitext(os.path.basename(fp))[0] + ".mkv"
+                    name = os.path.splitext(bn)[0] + ".mkv"
                     ext = ".mkv"
                 if movie:
                     sn, ep = 1, 1
                 else:
-                    sdm = re.fullmatch(r"Season\s+(\d+)", os.path.basename(os.path.dirname(fp)), re.I)
+                    sdm = re.fullmatch(r"Season\s+(\d+)",
+                                       os.path.basename(os.path.dirname(fp)), re.I)
                     sn = int(sdm.group(1)) if sdm else 1
                     try:
-                        ep = int(PH.episode_from_name(os.path.basename(fp), sn) or 0)
+                        ep = int(PH.episode_from_name(bn, sn) or 0)
                     except Exception:
                         ep = 0
                     if not ep:
                         continue
-                # Overlay upper/meta roots can expose the same .strm more than
-                # once. A duplicate reference to one cloud fid is one video;
-                # numbering it as a second version creates a phantom "v2" row.
-                provider = str(info.get("provider") or "")
-                fid = str(info.get("fid") or "")
-                source_key = ((sn, ep, provider, fid) if fid else
-                              (sn, ep, "url", str(info.get("url") or text).strip()))
-                if source_key in seen_sources:
-                    continue
-                seen_sources.add(source_key)
-                stem = os.path.splitext(os.path.basename(fp))[0]
+                stem = os.path.splitext(bn)[0]
                 tag = ""
                 if not movie:
                     vm = re.search(r"(?i)S\d{1,2}E\d{1,4}\s*[-–—]\s*(.+)$", stem)
@@ -1105,10 +1139,161 @@ class VideoManager:
                 else:
                     vm = re.search(r"(?:\s*\(\d{4}\))?\s*[-–—]\s*(.+)$", stem)
                     tag = vm.group(1).strip(" ._-–—") if vm else ""
-                records.append({"root": root, "fp": fp, "name": name, "ext": ext,
-                                "sn": sn, "ep": ep, "tag": tag, "url": text})
-        groups = {}
+                files[rel] = {
+                    "root": root, "fp": fp, "rel": rel, "name": name, "ext": ext,
+                    "sn": sn, "ep": ep, "tag": tag, "url": text,
+                    "provider": str(info.get("provider") or ""),
+                    "fid": str(info.get("fid") or ""),
+                    "key": _strm_entry_key(bn, movie=movie, base_std=base_std),
+                }
+        return list(files.values())
+
+    def _verified_target_records(self, work):
+        """只读列举已配置存储的真实视频，用于剔除指向已删视频的 strm。
+
+        凭据不可用或列举失败时跳过该目标；绝不把网盘记录当作视频来源。
+        """
+        verified = {}
+        for tgt in self.targets():
+            if not isinstance(tgt, dict) or not tgt:
+                continue
+            mid = str(tgt.get("mount_id") or "")
+            if not mid or not tgt.get("cid"):
+                continue
+            typ = str(tgt.get("type") or "")
+            if not typ:
+                try:
+                    typ = self.mount_type(mid)
+                except Exception:
+                    continue
+            if typ not in ("115", "quark"):
+                continue
+            try:
+                if typ == "115":
+                    cookie = video_store.cookies(self.cfg, mid)
+                else:
+                    cookie = video_store._require_quark_cookie(self.cfg, mid)
+                if not cookie:
+                    continue
+                verified[(typ, mid)] = list(self._iter_target_records(tgt, work))
+            except Exception:
+                continue
+        return verified
+
+    @staticmethod
+    def _strm_entry_exists(entry, verified):
+        if not verified:
+            return True
+        provider = str(entry.get("provider") or "")
+        fid = str(entry.get("fid") or "")
+        mid, suffix = (fid.split("~", 1) if "~" in fid else ("", fid))
+        if provider in ("115", "quark") and mid:
+            targets = [verified[(provider, mid)]] if (provider, mid) in verified else []
+        elif provider in ("115", "quark"):
+            targets = [recs for (p, _m), recs in verified.items() if p == provider]
+        else:
+            return True
+        if not targets:
+            return True  # 目标不可核验时保留本地 strm，避免误隐藏
+        sn, ep = int(entry.get("sn") or 0), int(entry.get("ep") or 0)
+        name = str(entry.get("name") or "")
+        for recs in targets:
+            for rec in recs:
+                if int(rec.get("season") or 0) != sn or int(rec.get("episode") or 0) != ep:
+                    continue
+                if suffix and suffix in (str(rec.get("fid") or ""), str(rec.get("pc") or "")):
+                    return True
+                if name and name == str(rec.get("name") or ""):
+                    return True
+        return False
+
+    def _writable_strm_path(self, entry, work):
+        fp = entry["fp"]
+        rel_to_work = os.path.relpath(fp, entry["root"])
+        for wr in (getattr(ML, "USER_LAYER_ROOT", ""),
+                   ML.writable_meta_root(self.cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)):
+            if not wr:
+                continue
+            cand = os.path.join(str(wr), str(work.get("path") or ""), rel_to_work)
+            if os.path.isfile(cand):
+                return cand
+        return fp
+
+    def cleanup_duplicate_strm(self, work, files=None, verified=None):
+        """合并同一集同一来源的历史重复 .strm（仅删重复项，不删唯一文件）。"""
+        if files is None:
+            files = self._collect_strm_files(work)
+        if verified is None:
+            verified = self._verified_target_records(work) if files else {}
+        by_ep = {}
+        for entry in files:
+            by_ep.setdefault((entry["sn"], entry["ep"]), []).append(entry)
+        removed = []
+        for items in by_ep.values():
+            if len(items) < 2:
+                continue
+            parent = list(range(len(items)))
+
+            def find(i):
+                while parent[i] != i:
+                    parent[i] = parent[parent[i]]
+                    i = parent[i]
+                return i
+
+            def union(a, b):
+                ra, rb = find(a), find(b)
+                if ra != rb:
+                    parent[rb] = ra
+
+            for i in range(len(items)):
+                for j in range(i + 1, len(items)):
+                    a, b = items[i], items[j]
+                    same_fid = bool(a["provider"] and a["fid"]
+                                    and a["provider"] == b["provider"] and a["fid"] == b["fid"])
+                    if a["key"] == b["key"] or same_fid:
+                        union(i, j)
+            groups = {}
+            for i, entry in enumerate(items):
+                groups.setdefault(find(i), []).append(entry)
+            for group in groups.values():
+                if len(group) < 2:
+                    continue
+                keeper = min(group, key=lambda e: (
+                    0 if self._strm_entry_exists(e, verified) else 1,
+                    1 if _has_variant_counter(e["name"]) else 0,
+                    e["name"]))
+                for entry in group:
+                    if entry is keeper:
+                        continue
+                    fp = self._writable_strm_path(entry, work)
+                    try:
+                        os.remove(fp)
+                        removed.append(fp)
+                    except OSError:
+                        continue
+                    try:
+                        import jf_refresh
+                        jf_refresh.notify_path(fp, reason="strm", meta_dir=self.cfg.get("meta_dir"))
+                    except Exception:
+                        pass
+        return removed
+
+    def _add_strm_records(self, work, records, out):
+        movie = layout._category(work) == "电影"
+        base, title_dir = self._strm_view_base(work, movie)
+        seen_sources = set()
+        deduped = []
         for rec in records:
+            provider = str(rec.get("provider") or "")
+            fid = str(rec.get("fid") or "")
+            source_key = ((rec["sn"], rec["ep"], provider, fid) if fid else
+                          (rec["sn"], rec["ep"], "url", str(rec.get("url") or "").strip()))
+            if source_key in seen_sources:
+                continue
+            seen_sources.add(source_key)
+            deduped.append(rec)
+        groups = {}
+        for rec in deduped:
             groups.setdefault((rec["sn"], rec["ep"], rec["name"]), []).append(rec)
         for (sn, ep, _name), group in groups.items():
             used = set()
@@ -1134,13 +1319,71 @@ class VideoManager:
                 vpath = (base.rstrip("/") + "/" + rel) if base else "/" + rel
                 _add_existing_video(out, (sn, ep), cand, 0, vpath)
 
-    def existing_video_map(self, work):
-        """详情页视频映射 {(season, ep): {name,size,path,videos}}（占位不算）。"""
+    def _scan_local_playable_videos(self, work, out):
+        """本地真实可播放视频文件（非 .strm、非占位）也算已有视频。"""
+        movie = layout._category(work) == "电影"
+        base, title_dir = self._strm_view_base(work, movie)
+        seen = set()
+        for root in self._work_view_roots(work):
+            dirs = [(1, root)] if movie else []
+            if not movie:
+                for sd in glob.glob(os.path.join(root, "Season *")):
+                    m = re.fullmatch(r"Season\s+(\d+)", os.path.basename(sd), re.I)
+                    if m and os.path.isdir(sd):
+                        dirs.append((int(m.group(1)), sd))
+            for sn, d in dirs:
+                try:
+                    names = os.listdir(d)
+                except OSError:
+                    continue
+                for name in names:
+                    if name.lower().endswith(".strm") or name.startswith(".wh."):
+                        continue
+                    if not _video_ext_ok(name) or _sample_name(name):
+                        continue
+                    fp = os.path.join(d, name)
+                    try:
+                        st = os.stat(fp)
+                    except OSError:
+                        continue
+                    if not os.path.isfile(fp) or st.st_size <= 0:
+                        continue
+                    rel = os.path.relpath(fp, root)
+                    if rel in seen:
+                        continue
+                    seen.add(rel)
+                    if movie:
+                        ep = 1
+                    else:
+                        parsed = _episode_from_video_name(name, season=sn, work=work)
+                        if not parsed or int(parsed[0]) != sn:
+                            continue
+                        ep = int(parsed[1])
+                    rel_path = "/".join([layout._category(work), title_dir]
+                                        + ([] if movie else ["Season %02d" % sn]) + [name])
+                    vpath = (base.rstrip("/") + "/" + rel_path) if base else "/" + rel_path
+                    _add_existing_video(out, (sn, ep), name, st.st_size, vpath)
+
+    def _scan_strm_existing_videos(self, work, out):
+        files = self._collect_strm_files(work)
+        verified = self._verified_target_records(work) if files else {}
+        records = [f for f in files if self._strm_entry_exists(f, verified)]
+        self._add_strm_records(work, records, out)
+
+    def existing_video_map(self, work, cleanup_duplicates=True):
+        """详情页视频映射 {(season, ep): {name,size,path,videos}}。
+
+        只以真实存在的本地 .strm / 可播放文件为准；strm 指向的存储视频不存在
+        时不返回该条，且不从 sidecar/网盘记录或过期缓存凭空生成视频。
+        """
         out = {}
         if not isinstance(work, dict):
             return out
         try:
+            if cleanup_duplicates:
+                self.cleanup_duplicate_strm(work)
             self._scan_strm_existing_videos(work, out)
+            self._scan_local_playable_videos(work, out)
         except Exception:
             pass
         return out
@@ -1205,7 +1448,11 @@ class VideoManager:
                 sn_num = 1
             safe_wtitle = re.sub(r'[\\/:*?"<>|]', "_", wtitle or title).strip()[:120]
             base_std = (f"{safe_wtitle} - S{sn_num:02d}E{ep_num:02d}") if ep_num else safe
-        version = _strm_variant_from_fname(fname or title, movie, base_std)
+        version = _strip_variant_counter(
+            _strm_variant_from_fname(fname or title, movie, base_std))
+        canonical_name = base_std + (f" - {version}" if version else "") + ".strm"
+        new_key = _strm_entry_key(canonical_name, movie=movie, base_std=base_std)
+        new_fid = str(fid or "")
 
         def _read_strm(path):
             try:
@@ -1220,7 +1467,7 @@ class VideoManager:
         except OSError:
             names = []
         for name in names:
-            if not name.lower().endswith(".strm"):
+            if not name.lower().endswith(".strm") or name.startswith(".wh."):
                 continue
             fp = os.path.join(sdir, name)
             txt = _read_strm(fp)
@@ -1232,46 +1479,39 @@ class VideoManager:
                 if ep_num is None:
                     continue
                 try:
-                    ep_ok = int(_PH.episode_from_name(name, season_number) or 0) == int(ep_num)
+                    ep_ok = int(_PH.episode_from_name(name, sn_num) or 0) == int(ep_num)
                 except Exception:
                     ep_ok = False
             if not ep_ok:
                 continue
             entries.append({"path": fp, "name": name,
                             "tag": _strm_item_variant(name, movie, base_std),
+                            "key": _strm_entry_key(name, movie=movie, base_std=base_std),
                             "placeholder": bool(_PH.is_placeholder_url(txt)),
                             "text": txt})
         url = (f"{base}/v/{provider}/{fid}/"
                f"{urllib.parse.quote(fname or (safe + '.mkv'))}")
-        version_norm = _norm_variant_tag(version)
-        same_real = next((e for e in entries if not e["placeholder"] and
-                          _norm_variant_tag(e["tag"]) == version_norm), None)
-        same_ph = next((e for e in entries if e["placeholder"] and
-                        _norm_variant_tag(e["tag"]) == version_norm), None)
-        consume = None
-        if same_real:
-            dst = same_real["path"]
-        elif same_ph:
-            dst = same_ph["path"]
+
+        def _same_source(entry):
+            info = self.parse_strm_url(entry["text"])
+            return bool(new_fid and info.get("provider") == provider
+                        and str(info.get("fid") or "") == new_fid)
+
+        # 幂等去重：等价版本或同一 fid 复用规范文件并覆盖；历史 vN 重复一并清理。
+        matches = [e for e in entries if e["key"] == new_key or _same_source(e)]
+        if matches:
+            dst = min(matches, key=lambda e: (
+                1 if _has_variant_counter(e["name"]) else 0,
+                1 if e["placeholder"] else 0,
+                0 if e["key"] == new_key else 1,
+                e["name"]))["path"]
         else:
-            cand_stem = base_std + (f" - {version}" if version else "")
-            dst = os.path.join(sdir, cand_stem + ".strm")
-            old_txt = _read_strm(dst)
-            if (old_txt and not _PH.is_placeholder_url(old_txt) and old_txt != url):
-                n = 2
-                while True:
-                    alt_tag = (f"{version} v{n}" if version else f"v{n}")
-                    alt = os.path.join(sdir, f"{base_std} - {alt_tag}.strm")
-                    alt_txt = _read_strm(alt)
-                    if (not alt_txt or alt_txt == url
-                            or _PH.is_placeholder_url(alt_txt)):
-                        dst = alt
-                        break
-                    n += 1
-            if version:
-                consume = next((e["path"] for e in entries
-                                if e["placeholder"] and not e["tag"]
-                                and e["path"] != dst), None)
+            dst = os.path.join(sdir, canonical_name)
+        consume = None
+        if version and not matches:
+            consume = next((e["path"] for e in entries
+                            if e["placeholder"] and not e["tag"]
+                            and e["path"] != dst), None)
         was_placeholder = False
         try:
             old_txt = _read_strm(dst)
@@ -1281,6 +1521,12 @@ class VideoManager:
         if consume:
             was_placeholder = True
         self.write_strm_text(dst, url, meta_dir=meta_dir)
+        for entry in matches:
+            if entry["path"] != dst:
+                try:
+                    os.remove(entry["path"])
+                except OSError:
+                    pass
         if consume:
             try:
                 os.remove(consume)
