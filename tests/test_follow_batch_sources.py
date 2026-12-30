@@ -136,7 +136,7 @@ class FollowEngineBatchTests(unittest.TestCase):
         self.assertEqual(task.get("batch_episodes"), [1, 2, 3])
         self.assertEqual(task.get("hash"), "b" * 40)
         self.assertEqual(task.get("work"), "w1")
-        self.assertEqual(cfg["follow"][0].get("source_groups"), {"1": "GroupBatch"})
+        self.assertEqual(cfg["follow_meta"]["w1"].get("source_groups"), {"1": "GroupBatch"})
 
     def test_low_quality_batch_falls_back_to_episode_tasks(self):
         side = [single(1), single(2), single(3),

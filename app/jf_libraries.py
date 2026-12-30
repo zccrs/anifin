@@ -74,7 +74,8 @@ def _followed_paths():
     cfg = C.load()
     meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     out = set()
-    for f in cfg.get("follow") or []:
+    import follow_ops
+    for f in follow_ops.list_effective_follows(cfg):
         wid = str((f or {}).get("id") or "")
         if not wid:
             continue
@@ -706,7 +707,8 @@ def prepare_user_library_early(log=None):
         return False
     meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     allowed = set()
-    for item in (cfg.get("follow") or []):
+    import follow_ops
+    for item in follow_ops.list_effective_follows(cfg):
         if not isinstance(item, dict):
             continue
         rel = os.path.normpath(str(item.get("path") or ""))

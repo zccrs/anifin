@@ -1160,7 +1160,7 @@ class VideoManager:
         import placeholder as _PH
         wid = str(work.get("id") or "")
         followed = bool(wid) and any(str(f.get("id") or "") == wid
-                                     for f in (cfg.get("follow") or []))
+                                     for f in __import__("follow_ops").list_effective_follows(cfg))
         _user_view = False
         write_root = ML.USER_LAYER_ROOT if followed else ML.writable_meta_root(meta_dir)
         root = os.path.join(write_root, work["path"])

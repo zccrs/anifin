@@ -37,14 +37,17 @@ class McpPathsTest(unittest.TestCase):
         self.assertIsNone(self.rpc("notifications/initialized"))
 
     def test_follow_uses_same_copy_workflow_as_ui(self):
-        with patch.object(follow_ops, "start_follow", return_value={"ok": False, "error": "冲突"}):
+        with patch.object(follow_ops, "set_work_favorite", return_value={"ok": True}), \
+             patch.object(follow_ops, "start_follow", return_value={"ok": False, "error": "冲突"}):
             self.assertFalse(mcp.t_follow_start({"id": "work"})["ok"])
         self.assertEqual(C.load()["follow"], [])
-        with patch.object(follow_ops, "start_follow", return_value={"ok": True}) as start:
+        with patch.object(follow_ops, "set_work_favorite", return_value={"ok": True}), \
+             patch.object(follow_ops, "start_follow", return_value={"ok": True}) as start:
             self.assertTrue(mcp.t_follow_start({"id": "work", "name": "作品", "channels": ["dmhy"]})["ok"])
             start.assert_called_once()
-        self.assertEqual(C.load()["follow"][0]["channels"], ["dmhy"])
-        self.assertTrue(mcp.t_follow_remove({"id": "work"})["ok"])
+        self.assertEqual(C.load()["follow_meta"]["work"]["channels"], ["dmhy"])
+        with patch.object(follow_ops, "set_work_favorite", return_value={"ok": True}):
+            self.assertTrue(mcp.t_follow_remove({"id": "work"})["ok"])
 
     def test_video_download_triggers_engine_immediately(self):
         task = {"hash": "a" * 40, "work": "w", "season": 1, "ep": 1}

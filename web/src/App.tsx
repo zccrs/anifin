@@ -3418,6 +3418,7 @@ function Settings(p: Any) {
     schedule_timezone: cfg.engine?.timezone || 'Asia/Shanghai',
     jf_refresh_enabled: cfg.jellyfin_refresh?.enabled ?? true,
     jf_refresh_time: cfg.jellyfin_refresh?.time || '02:00',
+    follow_user_id: cfg.jellyfin?.user_id || '',
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
@@ -3576,6 +3577,7 @@ function Settings(p: Any) {
         follow_history_threshold: Math.max(1, Number(f.follow_history_threshold) || 30),
         schedule_mode: f.schedule_mode, daily_time: f.daily_time, timezone: f.schedule_timezone },
       jellyfin_refresh: { enabled: !!f.jf_refresh_enabled, time: f.jf_refresh_time || '02:00' },
+      jellyfin: { user_id: f.follow_user_id || '' },
       public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
@@ -3737,6 +3739,15 @@ function Settings(p: Any) {
 
       <Panel id="set-jellyfin" className="p-4">
         <div className="font-semibold">内置媒体服务</div>
+        <div className="mt-3 flex flex-col gap-1 text-sm">
+          <label htmlFor="follow-jellyfin-user">追番关联用户</label>
+          <select id="follow-jellyfin-user" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+            value={f.follow_user_id} onChange={e => set('follow_user_id', e.target.value)}>
+            <option value="">请选择 Jellyfin 用户</option>
+            {p.jfUsers.map((u: Any) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </select>
+          <span className="text-xs opacity-75">追番列表只按此用户的收藏显示，追番操作只修改此用户收藏。</span>
+        </div>
         <div className="mt-3 flex flex-col gap-1 text-sm">
           <label htmlFor="stream-mode">视频传输模式</label>
           <select id="stream-mode" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"

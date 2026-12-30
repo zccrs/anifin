@@ -194,7 +194,8 @@ def jf_sync_after_follow(user_root, rel, title, wid="", user_id="", original_id=
             user_abs = os.path.join(jf_libraries.USER_LIBRARY_ROOT, view_rel)
             meta_abs = os.path.join(ML.META_ROOT, rel)
             def transfer(user_item, meta_item):
-                if wid and not any(str(x.get("id")) == str(wid) for x in (C.load().get("follow") or [])):
+                if wid and not any(str(x.get("id")) == str(wid)
+                                   for x in list_effective_follows(C.load())):
                     return {"ok": False, "cancelled": True}
                 if not user_item or not jelly.favorite(url, key, uid, user_item["Id"], on=True):
                     return None
@@ -613,6 +614,66 @@ def _jf_target_users(url, key):
     return normal or users
 
 
+def set_work_favorite(work_id, on=True):
+    """Set Favorite only for the configured authoritative Jellyfin user."""
+    cfg = C.load(); jf = cfg.get("jellyfin") or {}
+    url, key, uid = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or "", _selected_user(cfg)
+    if not (url and key and uid):
+        return {"ok": False, "error": "请先在设置中选择追番关联的 Jellyfin 用户"}
+    work = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, work_id) or library.catalog_entry(work_id)
+    if not work:
+        return {"ok": False, "error": "找不到作品"}
+    try:
+        q = urllib.parse.urlencode({"Recursive": "true", "IncludeItemTypes": "Series,Movie", "Fields": "Path", "Limit": 1000})
+        _, data = jelly._req(f"{url}/Users/{uid}/Items?{q}", key)
+        target = None
+        rel = os.path.normpath(str(work.get("path") or ""))
+        for it in (data or {}).get("Items") or []:
+            mapped = _jf_rel_path(str(it.get("Path") or ""))
+            if mapped == rel or (it.get("Type") == "Movie" and os.path.dirname(mapped) == rel):
+                target = it; break
+        if not target:
+            return {"ok": False, "error": "Jellyfin 中找不到该作品条目"}
+        fq = urllib.parse.urlencode({"Recursive": "true", "IsFavorite": "true",
+                                     "IncludeItemTypes": "Series,Movie", "Limit": 1000})
+        _, fav_data = jelly._req(f"{url}/Users/{uid}/Items?{fq}", key)
+        is_favorite = any(str(x.get("Id") or "") == str(target.get("Id") or "")
+                          for x in (fav_data or {}).get("Items") or [])
+        if is_favorite == bool(on):
+            return {"ok": True, "item_id": target.get("Id"), "changed": False}
+        ok = jelly.favorite(url, key, uid, str(target.get("Id") or ""), on=bool(on))
+        return {"ok": bool(ok), "item_id": target.get("Id"), "changed": bool(ok),
+                **({} if ok else {"error": "Jellyfin 收藏操作失败"})}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:160]}
+
+
+def save_follow_meta(work_id, record):
+    cfg = C.load(); meta = _migrate_follow_meta(cfg)
+    meta[str(work_id)] = {k: v for k, v in dict(record or {}).items() if k != "id"}
+    C.patch({"follow_meta": meta})
+    return meta[str(work_id)]
+
+
+def save_follow_records(records, cfg=None):
+    cfg = cfg or C.load(); meta = _migrate_follow_meta(cfg)
+    for rec in records or []:
+        if isinstance(rec, dict) and rec.get("id"):
+            meta[str(rec["id"])] = {k: v for k, v in rec.items() if k != "id"}
+    C.patch({"follow_meta": meta})
+    return meta
+
+
+def delete_follow_meta(work_id):
+    cfg = C.load()
+    meta = _migrate_follow_meta(cfg)
+    meta.pop(str(work_id or ""), None)
+    legacy = [x for x in (cfg.get("follow") or [])
+              if str((x or {}).get("id") or "") != str(work_id or "")]
+    C.patch({"follow_meta": meta, "follow": legacy})
+    return meta
+
+
 def favorite_on_jellyfin(work_id, log=None, attempts=25):
     """Anifin 侧收藏/追番时，把用户库条目同步标记为喜爱（普通账号，无普通账号时管理员）。"""
     cfg = C.load()
@@ -633,7 +694,8 @@ def favorite_on_jellyfin(work_id, log=None, attempts=25):
     except Exception:
         user_abs = os.path.join("/data/user-library", rel)
     meta_abs = os.path.join(ML.META_ROOT, rel)
-    users = _jf_target_users(url, key)
+    selected = _selected_user(cfg)
+    users = [u for u in jelly.users(url, key) if str(u.get("Id") or "") == selected] if selected else []
     if not users:
         if log:
             log(f"同步 JF 收藏失败：{title}（缺少 Jellyfin 用户）")
@@ -731,7 +793,7 @@ def sync_all_follows_to_jellyfin(log=None, attempts=2):
     url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
     if not (url and key):
         return {"ok": True, "synced": [], "failed": []}
-    follows = [str(f.get("id") or "") for f in (cfg.get("follow") or [])
+    follows = [str(f.get("id") or "") for f in list_effective_follows(cfg)
                if isinstance(f, dict) and f.get("id")]
     if not follows:
         return {"ok": True, "synced": [], "failed": []}
@@ -770,9 +832,10 @@ def unfavorite_from_jellyfin(work_id, log=None):
     if not work:
         return {"ok": False, "error": "找不到作品", "removed": 0}
     removed = []
+    selected = _selected_user(cfg)
     for u in jelly.users(url, key):
         uid = str((u or {}).get("Id") or "")
-        if not uid:
+        if not uid or uid != selected:
             continue
         try:
             q = urllib.parse.urlencode({"Recursive": "true", "IsFavorite": "true",
@@ -798,6 +861,8 @@ def unfavorite_from_jellyfin(work_id, log=None):
 
 def unfollow_from_jellyfin(item_id, user_id):
     """在 Jellyfin 取消收藏时，反向移除 Anifin 的追番。"""
+    if str(user_id or "") != _selected_user():
+        return {"ok": True, "removed": False}
     cfg = C.load()
     jf = cfg.get("jellyfin") or {}
     url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
@@ -819,11 +884,11 @@ def unfollow_from_jellyfin(item_id, user_id):
     if not work:
         return {"ok": True, "removed": False}
     wid = str(work.get("id") or "")
-    follows = cfg.get("follow") or []
+    follows = list_effective_follows(cfg)
     left = [f for f in follows if str(f.get("id") or "") != wid]
     if len(left) == len(follows):
         return {"ok": True, "removed": False, "id": wid}
-    C.patch({"follow": left})
+    save_follow_records(left, cfg)
     events.publish("follow.changed", {"action": "remove", "work_id": wid,
                                       "source": "jellyfin"})
     cancel_favorite_transfer(wid)
@@ -833,6 +898,8 @@ def unfollow_from_jellyfin(item_id, user_id):
 
 def follow_from_jellyfin(item_id, user_id):
     """Handle a successful favorite request for a series/movie in the meta library."""
+    if str(user_id or "") != _selected_user():
+        return {"ok": True, "ignored": True}
     with _event_lock:
         cfg = C.load()
         jf = cfg.get("jellyfin") or {}
@@ -863,7 +930,7 @@ def follow_from_jellyfin(item_id, user_id):
             return {"ok": False, "error": "未找到作品路径"}
         # 收藏即视为追番（即使整部作品已经下载完；无占位源也要纳入追番标记）
         wid = str(work["id"])
-        follows = cfg.get("follow") or []
+        follows = list_effective_follows(cfg)
         title = work.get("title") or (item or {}).get("Name") or rel
         unified = os.path.realpath(user_root) == os.path.realpath(ML.META_ROOT)
         if not unified and os.path.isdir(os.path.join(user_root, work["path"])):
@@ -882,7 +949,7 @@ def follow_from_jellyfin(item_id, user_id):
                     "seasons": _default_follow_seasons(C.load(), work)}
             ensure_follow_source(cfg, _rec, work)
             follows = follows + [_rec]
-            C.patch({"follow": follows, "source_prefs": cfg.get("source_prefs") or {}})
+            save_follow_records(follows, cfg)
             _log(f"Jellyfin 喜爱触发追番 {title}（统一元数据层）")
             events.publish("follow.changed", {"action": "add", "work_id": wid,
                                               "source": "jellyfin"})
@@ -901,8 +968,8 @@ def follow_from_jellyfin(item_id, user_id):
         pending = cfg.get("jf_follow_pending") or []
         pending = pending + [{"root": user_root, "rel": rel, "title": title, "id": wid,
                               "user": user_id, "original": item_id}]
-        C.patch({"follow": follows, "jf_follow_pending": pending,
-                 "source_prefs": cfg.get("source_prefs") or {}})
+        save_follow_records(follows, cfg)
+        C.patch({"jf_follow_pending": pending})
         events.publish("follow.changed", {"action": "add", "work_id": wid,
                                           "source": "jellyfin"})
         threading.Thread(target=process_pending, daemon=True).start()
@@ -911,87 +978,109 @@ def follow_from_jellyfin(item_id, user_id):
 
 
 def sync_all_jellyfin_favorites(force=False, log=None):
-    """启动时把所有 Jellyfin 账号已有收藏对账进追番；新增收藏由反代实时截获。"""
+    """Calibrate selected Jellyfin user's Favorite set and publish membership changes."""
     global _FAV_SYNC_LAST
     now = time.time()
     with _FAV_SYNC_LOCK:
         if not force and now - _FAV_SYNC_LAST < 300:
-            return {"ok": True, "added": 0, "skipped": True}
+            return {"ok": True, "skipped": True}
         _FAV_SYNC_LAST = now
     try:
         cfg = C.load()
-        jf = cfg.get("jellyfin") or {}
-        url, key = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or ""
-        if not (url and key):
-            return {"ok": True, "added": 0}
-        users = jelly.users(url, key)
-        user_root = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
-        works = library.scan(user_root) or []
-        by_path = {str(w.get("path") or ""): w for w in works if w.get("path")}
-        follows = list(cfg.get("follow") or [])
-        have = {str(f.get("id") or "") for f in follows}
-        added = []
-        transfers = []
-        for u in users:
-            uid = str((u or {}).get("Id") or "")
-            if not uid:
-                continue
-            try:
-                q = urllib.parse.urlencode({"Recursive": "true", "IsFavorite": "true",
-                                            "IncludeItemTypes": "Series,Movie",
-                                            "Fields": "Path", "Limit": 500})
-                _, data = jelly._req(f"{url}/Users/{uid}/Items?{q}", key)
-                items = (data or {}).get("Items") or []
-            except Exception as exc:                  # noqa: BLE001
-                if log:
-                    log(f"读取账号 {u.get('Name') or uid} 收藏失败：{str(exc)[:80]}")
-                continue
-            for it in items:
-                if it.get("Type") not in ("Series", "Movie"):
-                    continue
-                rel = _jf_rel_path(str(it.get("Path") or ""))
-                if not rel or os.path.normpath(rel) != rel or rel.startswith("../"):
-                    # 尝试用条目名称匹配元数据
-                    name = str(it.get("Name") or "").strip()
-                    w0 = next((w for w in works if str(w.get("title") or "") == name), None)
-                    if not w0:
-                        continue
-                    work = w0
-                else:
-                    work = by_path.get(rel)
-                    if not work and it.get("Type") == "Movie":
-                        work = next((w for w in works if w.get("path") and
-                                     os.path.dirname(rel) == str(w.get("path"))), None)
-                if not work:
-                    continue
-                wid = str(work.get("id") or "")
-                if not wid or wid in have:
-                    continue
-                title = str(work.get("title") or it.get("Name") or wid)
-                _rec = {"id": wid, "name": title, "channels": ["mikan"],
-                        "added": int(time.time()), "source": "jellyfin_favorite",
-                        "seasons": _default_follow_seasons(cfg, work)}
-                ensure_follow_source(cfg, _rec, work)
-                follows.append(_rec)
-                have.add(wid)
-                added.append(title)
-                transfers.append((user_root, work["path"], title, wid, uid, it.get("Id") or ""))
-        if added:
-            C.patch({"follow": follows, "source_prefs": cfg.get("source_prefs") or {}})
-            events.publish("follow.changed", {"action": "sync", "work_ids": [
-                str(x.get("id") or "") for x in follows if str(x.get("id") or "") in have],
-                "source": "jellyfin"})
-            for args in transfers:
-                queue_favorite_transfer(*args)
-            if log:
-                log("已从 Jellyfin 全部账号收藏加入追番：" + "、".join(added[:10]))
-        return {"ok": True, "added": len(added), "names": added}
-    except Exception as exc:                          # noqa: BLE001
-        if log:
-            log(f"收藏同步异常：{str(exc)[:100]}")
+        if not _selected_user(cfg):
+            return {"ok": True, "added": 0, "removed": 0}
+        prior = set(str(x) for x in (cfg.get("_follow_snapshot") or []))
+        current = list_effective_follows(cfg, refresh=True)
+        present = {str(x.get("id")) for x in current}
+        added, removed = sorted(present - prior), sorted(prior - present)
+        C.patch({"_follow_snapshot": sorted(present)})
+        if added or removed:
+            events.publish("follow.changed", {"action": "sync", "work_ids": added + removed,
+                                              "added": added, "removed": removed,
+                                              "source": "jellyfin"})
+        return {"ok": True, "added": len(added), "removed": len(removed)}
+    except Exception as exc:
+        if log: log("收藏快照校准失败：" + str(exc)[:120])
         return {"ok": False, "error": str(exc)[:120]}
 
 
 _FAV_SYNC_LOCK = threading.Lock()
 _FAV_SYNC_LAST = 0.0
+
+
+def _selected_user(cfg=None):
+    cfg = cfg or C.load()
+    jf = cfg.get("jellyfin") or {}
+    return str(jf.get("user_id") or "")
+
+
+def _favorite_works(cfg=None, force=False):
+    """Resolve selected Jellyfin account favorites to works; selected account is authoritative."""
+    cfg = cfg or C.load()
+    jf = cfg.get("jellyfin") or {}
+    url, key, uid = (jf.get("url") or "").rstrip("/"), jf.get("api_key") or "", _selected_user(cfg)
+    if not (url and key and uid):
+        return None
+    q = urllib.parse.urlencode({"Recursive": "true", "IsFavorite": "true",
+                                "IncludeItemTypes": "Series,Movie", "Fields": "Path", "Limit": 1000})
+    _, data = jelly._req(f"{url}/Users/{uid}/Items?{q}", key)
+    root = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    works = library.scan(root) or []
+    by_path = {str(w.get("path") or ""): w for w in works}
+    out = {}
+    for it in (data or {}).get("Items") or []:
+        rel = _jf_rel_path(str(it.get("Path") or ""))
+        w = by_path.get(rel)
+        if not w and it.get("Type") == "Movie":
+            w = next((x for x in works if os.path.dirname(rel) == str(x.get("path") or "")), None)
+        if not w:
+            w = next((x for x in works if str(x.get("title") or "") == str(it.get("Name") or "")), None)
+        if w and w.get("id"):
+            out[str(w["id"])] = w
+    return out
+
+
+def _migrate_follow_meta(cfg):
+    """Idempotently preserve legacy follow data as non-authoritative metadata."""
+    persist = cfg is None
+    cfg = cfg or C.load()
+    meta = dict(cfg.get("follow_meta") or {})
+    changed = False
+    for old in (cfg.get("follow") or []):
+        if not isinstance(old, dict) or not old.get("id"):
+            continue
+        wid = str(old["id"])
+        if wid not in meta:
+            meta[wid] = {k: v for k, v in old.items() if k != "id"}
+            changed = True
+        prefs = (cfg.get("source_prefs") or {}).get(wid)
+        if prefs and not meta[wid].get("source_prefs"):
+            meta[wid]["source_prefs"] = prefs
+            changed = True
+    if changed:
+        cfg["follow_meta"] = meta
+        if persist:
+            C.patch({"follow_meta": meta})
+    return meta
+
+
+def list_effective_follows(cfg=None, refresh=False):
+    """Return selected user's current Jellyfin favorites joined with app-only metadata."""
+    cfg = cfg or C.load()
+    meta = _migrate_follow_meta(cfg)
+    if not _selected_user(cfg):
+        # Keep migrated installations usable until the owner picks the authoritative account.
+        return [{"id": wid, **dict(rec)} for wid, rec in meta.items()]
+    favorites = _favorite_works(cfg, force=refresh)
+    if favorites is None:
+        return []
+    rows = []
+    for wid, work in favorites.items():
+        rec = dict(meta.get(wid) or {})
+        rec.update({"id": wid, "name": rec.get("name") or work.get("title") or wid,
+                    "path": rec.get("path") or work.get("path") or "", "favorite": True})
+        if not rec.get("added"):
+            rec["added"] = int(time.time())
+        rows.append(rec)
+    return rows
 

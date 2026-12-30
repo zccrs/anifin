@@ -167,7 +167,7 @@ class EnsureFollowSourceTests(unittest.TestCase):
 class JellyfinFollowEventTests(unittest.TestCase):
     def test_follow_from_jellyfin_split_work_writes_structural_season_and_source(self):
         work = split_work()
-        cfg = {"jellyfin": {"url": "url", "api_key": "key"}, "meta_dir": "/meta", "follow": []}
+        cfg = {"jellyfin": {"url": "url", "api_key": "key", "user_id": "uid"}, "meta_dir": "/meta", "follow": []}
         item = {"Path": "/media/anif/meta-view/" + work["path"], "Type": "Series", "Name": work["title"]}
         with patch.object(F.ML, "META_ROOT", "/meta"), \
              patch.object(F.C, "load", return_value=cfg), \
@@ -175,43 +175,45 @@ class JellyfinFollowEventTests(unittest.TestCase):
              patch.object(F.library, "work_at_path", return_value=work), \
              patch.object(F, "ensure_meta_reference", return_value={"ok": True, "copied": False}), \
              patch.object(F, "queue_favorite_transfer") as queue, \
-             patch.object(F.C, "patch") as save, \
+             patch.object(F, "list_effective_follows", return_value=[]), \
+             patch.object(F, "save_follow_records") as save, \
              patch.object(DS, "sources_for_work", return_value=sidecars(1, ("GroupA",))), \
              patch("os.path.isdir", return_value=False):
             res = F.follow_from_jellyfin("item-id", "uid")
         self.assertTrue(res["ok"])
         payload = save.call_args.args[0]
-        rec = payload["follow"][0]
+        rec = payload[0]
         self.assertEqual(rec["id"], "w2")
         self.assertEqual(rec["seasons"], [1])
         self.assertEqual(rec["source_groups"], {"1": "GroupA", "2": "GroupA"})
         self.assertEqual(rec["source_group"], "GroupA")
-        self.assertEqual(payload["source_prefs"]["w2"]["1"],
-                         {"source": "", "group": "GroupA"})
+        self.assertEqual(rec["source_groups"]["1"], "GroupA")
         queue.assert_called_once()
 
     def test_unfollow_from_jellyfin_removes_follow_and_cancels_transfer(self):
         work = split_work()
-        cfg = {"jellyfin": {"url": "url", "api_key": "key"}, "meta_dir": "/meta",
-               "follow": [{"id": "w2", "name": work["title"], "seasons": [1]}]}
+        cfg = {"jellyfin": {"url": "url", "api_key": "key", "user_id": "uid"}, "meta_dir": "/meta",
+               "follow_meta": {"w2": {"name": work["title"], "seasons": [1]}}}
         item = {"Path": "/media/anif/meta-view/" + work["path"], "Type": "Series"}
         with patch.object(F.C, "load", return_value=cfg), \
              patch.object(F.jelly, "_req", return_value=(200, item)), \
              patch.object(F.library, "work_at_path", return_value=work), \
-             patch.object(F.C, "patch") as save, \
+             patch.object(F, "list_effective_follows", return_value=[{"id": "w2", "name": work["title"], "seasons": [1]}]), \
+             patch.object(F, "save_follow_records") as save, \
              patch.object(F, "cancel_favorite_transfer") as cancel:
             res = F.unfollow_from_jellyfin("item-id", "uid")
         self.assertTrue(res["ok"])
         self.assertTrue(res["removed"])
         self.assertEqual(res["id"], "w2")
-        self.assertEqual(save.call_args.args[0]["follow"], [])
+        self.assertEqual(save.call_args.args[0], [])
         cancel.assert_called_once_with("w2")
 
         cfg2 = dict(cfg, follow=[{"id": "other", "name": "其他"}])
         with patch.object(F.C, "load", return_value=cfg2), \
              patch.object(F.jelly, "_req", return_value=(200, item)), \
              patch.object(F.library, "work_at_path", return_value=work), \
-             patch.object(F.C, "patch") as save2, \
+             patch.object(F, "list_effective_follows", return_value=[{"id": "other"}]), \
+             patch.object(F, "save_follow_records") as save2, \
              patch.object(F, "cancel_favorite_transfer") as cancel2:
             res2 = F.unfollow_from_jellyfin("item-id", "uid")
         self.assertTrue(res2["ok"])

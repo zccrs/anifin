@@ -1668,8 +1668,6 @@ def save_engine_changes(before, after):
     cur = C.load()
     changed = {k: v for k, v in after.items()
                if k not in ("follow", "tasks", "history") and before.get(k) != v}
-    if before.get("follow") != after.get("follow"):
-        cur["follow"] = after.get("follow")
     def _tkey(t):
         return (str(t.get("work") or ""), str(t.get("season") or ""), str(t.get("ep") or ""),
                 str(t.get("hash") or t.get("cloud_hash") or t.get("downloader_id") or ""))
@@ -1805,13 +1803,15 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
             vm.clear_cloud_list_cache()
         except Exception:
             pass
-        destination_error = video_store.target_error(cfg, live=True) if follow_check and cfg.get("follow") else ""
+        import follow_ops
+        active_follows = follow_ops.list_effective_follows(cfg) if follow_check else []
+        destination_error = video_store.target_error(cfg, live=True) if active_follows else ""
         if destination_error:
             log("跳过本轮新视频下载：" + destination_error)
         now = int(time.time())
         gdef = int(((cfg.get("engine") or {}).get("interval_minutes") or
                     timing.DEFAULT_FOLLOW_INTERVAL_MINUTES))
-        for f in (cfg.get("follow") or []) if follow_check and not destination_error else []:
+        for f in active_follows if not destination_error else []:
             wid = str(f.get("id") or "")
             name = f.get("name") or ""
             if not wid or not name:
@@ -2234,6 +2234,13 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                 jf_refresh()
             except Exception:
                 pass
+        if "active_follows" in locals():
+            fm = dict(cfg.get("follow_meta") or {})
+            for fr in active_follows:
+                if fr.get("id"):
+                    fm[str(fr["id"])] = {k: v for k, v in fr.items()
+                                          if k not in ("id", "favorite")}
+            cfg["follow_meta"] = fm
         return {"ok": True, **result}
     except Exception as e:                          # noqa: BLE001
         log(f"引擎异常 {str(e)[:160]}")

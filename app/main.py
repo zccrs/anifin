@@ -144,7 +144,7 @@ def _date_weekday(value):
 
 
 def _follow_timeline_payload(cfg):
-    follows = cfg.get("follow") or []
+    follows = follow_ops.list_effective_follows(cfg)
     meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     today_q = library.quarter_of_date(time.strftime("%F", time.localtime()))
     entries = []
@@ -1948,7 +1948,7 @@ class H(BaseHTTPRequestHandler):
                                         "enabled": (cfg.get("engine") or {}).get("enabled", True)})
             if path == "/api/follow":
                 cfg = C.load()
-                return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
+                return self._send(200, {"ok": True, "follow": follow_ops.list_effective_follows(cfg, refresh=True)})
             if path == "/api/follow/timeline":
                 cfg = C.load()
                 return self._send(200, _follow_timeline_payload(cfg))
@@ -2557,6 +2557,15 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, r)
                 except Exception as e:              # noqa: BLE001
                     return self._send(200, {"ok": False, "error": str(e)[:160]})
+            if path == "/api/jellyfin/follow-user":
+                cfg = C.load(); jf = cfg.get("jellyfin") or {}
+                uid = str(body.get("user_id") or "")
+                users = jelly.users(jf.get("url") or "", jf.get("api_key") or "")
+                if uid and not any(str(u.get("Id") or "") == uid for u in users):
+                    return self._send(200, {"ok": False, "error": "Jellyfin 用户不存在"})
+                C.patch({"jellyfin": {"user_id": uid}})
+                event_checker.follow_changed("account", "", source="settings")
+                return self._send(200, {"ok": True, "user_id": uid})
             if path == "/api/jellyfin/libraries":
                 cfg = C.load(); jf = cfg["jellyfin"]
                 return self._send(200, jelly.libraries(jf["url"], jf["api_key"], jf.get("user_id", "")))
@@ -3084,11 +3093,14 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "mounts": M.visible(r)})
             if path == "/api/follow/start":
                 cfg = C.load()
-                f = cfg.get("follow") or []
+                f = follow_ops.list_effective_follows(cfg)
                 wid = str(body.get("id") or "")
                 chans = body.get("channels") or []
                 if not wid:
                     return self._send(200, {"ok": False, "error": "缺 id"})
+                fav = follow_ops.set_work_favorite(wid, True)
+                if not fav.get("ok"):
+                    return self._send(200, {"ok": False, "error": fav.get("error") or "Jellyfin 收藏失败"})
                 # meta 季度元数据 -> 复制到 user meta（不移动），已有同名作品时忽略并给用户发报错通知
                 try:
                     fr = follow_ops.start_follow(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid,
@@ -3183,9 +3195,10 @@ class H(BaseHTTPRequestHandler):
                 except Exception as _de:
                     log(f"追番默认来源保存失败: {str(_de)[:120]}")
                 if _prefs_patch is not None:
-                    C.patch({"follow": f, "source_prefs": _prefs_patch})
+                    follow_ops.save_follow_records(f, cfg)
+                    if _prefs_patch is not None: C.patch({"source_prefs": _prefs_patch})
                 else:
-                    C.patch({"follow": f})
+                    follow_ops.save_follow_records(f, cfg)
                 _rec_now = next((x for x in f if str(x.get("id")) == wid), None)
                 if body.get("include_history"):
                     try:
@@ -3252,7 +3265,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "follow": f, "assistant_task": atask})
             if path == "/api/follow/season_download":
                 cfg = C.load()
-                f = cfg.get("follow") or []
+                f = follow_ops.list_effective_follows(cfg)
                 wid = str(body.get("id") or "")
                 try:
                     season = int(body.get("season") or 1)
@@ -3263,6 +3276,9 @@ class H(BaseHTTPRequestHandler):
                 work = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid) or library.catalog_entry(wid)
                 if not work:
                     return self._send(200, {"ok": False, "error": "找不到作品"})
+                fav = follow_ops.set_work_favorite(wid, True)
+                if not fav.get("ok"):
+                    return self._send(200, {"ok": False, "error": fav.get("error") or "Jellyfin 收藏失败"})
                 # 拆分后的单季作品：真实季号（如第二季=2）统一落到结构季号 1
                 season = library.resolve_season_number(work, season)
                 ex = next((x for x in f if str(x.get("id")) == wid), None)
@@ -3293,7 +3309,7 @@ class H(BaseHTTPRequestHandler):
                 for _k in library.follow_season_keys(work, season):
                     sb[_k] = 0
                 ex["season_baselines"] = sb
-                C.patch({"follow": f})
+                follow_ops.save_follow_records(f, cfg)
                 try:
                     _grp = ""
                     if isinstance(ex.get("source_groups"), dict):
@@ -3310,7 +3326,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "id": wid, "season": season})
             if path == "/api/follow/source_pref":
                 cfg = C.load()
-                f = cfg.get("follow") or []
+                f = follow_ops.list_effective_follows(cfg)
                 wid = str(body.get("id") or "")
                 it = next((x for x in f if str(x.get("id")) == wid), None)
                 try:
@@ -3351,11 +3367,12 @@ class H(BaseHTTPRequestHandler):
                 it["source_platforms"] = sp
                 if len(library.structural_season_numbers(work or {}) or [1]) <= 1 and len(it.get("seasons") or [1]) <= 1:
                     it["source_group"] = group
-                C.patch({"follow": f, "source_prefs": prefs})
+                follow_ops.save_follow_records(f, cfg)
+                C.patch({"source_prefs": prefs})
                 return self._send(200, {"ok": True, "source": source, "group": group, "season": season})
             if path == "/api/follow/update":
                 cfg = C.load()
-                f = cfg.get("follow") or []
+                f = follow_ops.list_effective_follows(cfg)
                 it = next((x for x in f if str(x.get("id")) == str(body.get("id"))), None)
                 if not it:
                     return self._send(200, {"ok": False, "error": "找不到追番"})
@@ -3370,12 +3387,12 @@ class H(BaseHTTPRequestHandler):
                         it.pop("interval_minutes", None)
                 if "channels" in body and isinstance(body.get("channels"), list):
                     it["channels"] = body["channels"]
-                C.patch({"follow": f})
+                follow_ops.save_follow_records(f, cfg)
                 event_checker.follow_changed("update", str(it.get("id") or ""))
                 return self._send(200, {"ok": True, "follow": f})
             if path == "/api/follow/history":
                 cfg = C.load()
-                f = cfg.get("follow") or []
+                f = follow_ops.list_effective_follows(cfg)
                 wid = str(body.get("id") or "")
                 it = next((x for x in f if str(x.get("id")) == str(body.get("id"))), None)
                 if not it:
@@ -3401,20 +3418,20 @@ class H(BaseHTTPRequestHandler):
                         pass
                 if _keys:
                     it["season_baselines"] = {k: 0 for k in _keys}
-                C.patch({"follow": f})
+                follow_ops.save_follow_records(f, cfg)
                 event_checker.follow_changed("history", wid)
                 log(f"手动添加历史记录：{it.get('name') or body.get('id')}")
                 return self._send(200, {"ok": True, "follow": f})
             if path == "/api/follow/channel/add":
                 cfg = C.load()
-                f = cfg.get("follow") or []
+                f = follow_ops.list_effective_follows(cfg)
                 wid = str(body.get("id") or "")
                 ch = body.get("channel") or ""
                 it = next((x for x in f if str(x.get("id")) == wid), None)
                 if not it or not ch:
                     return self._send(200, {"ok": False, "error": "找不到追番或渠道为空"})
                 it["channels"] = list(dict.fromkeys((it.get("channels") or []) + [ch]))
-                C.patch({"follow": f})
+                follow_ops.save_follow_records(f, cfg)
                 event_checker.follow_changed("channel", wid)
                 log(f"追番 {it.get('name') or wid} 追加渠道 {ch}")
                 return self._send(200, {"ok": True, "follow": f})
@@ -3472,30 +3489,33 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, jelly.refresh_all(jf["url"], jf["api_key"]))
             if path == "/api/follow":
                 cfg = C.load()
-                f = cfg.get("follow") or []
+                f = follow_ops.list_effective_follows(cfg)
                 item = body.get("item") or body
+                if item.get("id"):
+                    fav = follow_ops.set_work_favorite(str(item["id"]), True)
+                    if not fav.get("ok"):
+                        return self._send(200, {"ok": False, "error": fav.get("error") or "Jellyfin 收藏失败"})
                 if item.get("id") and not any(str(x.get("id")) == str(item["id"]) for x in f):
                     f.append(item)
-                C.patch({"follow": f})
+                follow_ops.save_follow_records(f, cfg)
                 if item.get("id"):
                     event_checker.follow_changed("update", str(item["id"]))
                 return self._send(200, {"ok": True, "follow": f})
             if path == "/api/follow/remove":
                 cfg = C.load()
                 wid = str(body.get("id") or "")
-                removed = next((x for x in (cfg.get("follow") or [])
+                fav = follow_ops.set_work_favorite(wid, False) if wid else {"ok": True}
+                if not fav.get("ok"):
+                    return self._send(200, {"ok": False, "error": fav.get("error") or "Jellyfin 取消收藏失败"})
+                removed = next((x for x in follow_ops.list_effective_follows(cfg)
                                 if str((x or {}).get("id")) == wid), {})
-                f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != wid]
-                C.patch({"follow": f})
+                f = [x for x in follow_ops.list_effective_follows(cfg) if str(x.get("id")) != wid]
+                follow_ops.delete_follow_meta(wid)
                 event_checker.follow_changed("remove", wid)
                 follow_ops.cancel_favorite_transfer(wid)
                 unfav = {"ok": True, "removed": 0}
-                if wid:
-                    try:
-                        unfav = follow_ops.unfavorite_from_jellyfin(wid, log=log)
-                    except Exception as exc:              # noqa: BLE001
-                        log(f"移除追番时取消 JF 收藏失败：{str(exc)[:120]}")
-                        unfav = {"ok": False, "removed": 0, "error": str(exc)[:120]}
+                if wid and fav.get("changed"):
+                    unfav = {"ok": True, "removed": 1}
                     try:
                         follow_ops.notify_follow_removed(
                             wid, log=log, rel=str((removed or {}).get("path") or ""))

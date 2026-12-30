@@ -13,6 +13,7 @@ import urllib.parse
 import uuid
 
 import config as C
+import follow_ops
 import engine
 import event_checker
 import video_manager
@@ -709,7 +710,7 @@ def t_status(a=None):
     local = sum(1 for w in works if w.get("local"))
     return {"ok": True, "works": len(works), "local": local, "catalog": len(works) - local,
             "quarters": len(seasons.list_quarters(_meta())),
-            "following": len(cfg.get("follow") or []),
+            "following": len(__import__("follow_ops").list_effective_follows(cfg)),
             "scanning": scanning,
             "engine": {"running": engine.STATE["running"], "last_run": engine.STATE["last_run"],
                        "last_result": engine.STATE["last_result"]},
@@ -781,22 +782,24 @@ def t_work(a):
     d["tmdb"] = w.get("tmdb")
     d["seasons"] = [{"season": s.get("season"), "eps": len(s.get("episodes") or s.get("eps") or [])}
                     for s in (w.get("seasons") or [])]
-    d["followed"] = any(str(x.get("id")) == wid for x in (C.load().get("follow") or []))
+    d["followed"] = any(str(x.get("id")) == wid for x in __import__("follow_ops").list_effective_follows())
     return {"ok": True, "work": d}
 
 
 def t_follow_list(a=None):
-    return {"ok": True, "follow": C.load().get("follow") or []}
+    return {"ok": True, "follow": __import__("follow_ops").list_effective_follows()}
 
 
 def t_follow_start(a):
     a = a or {}
     cfg = C.load()
-    f = cfg.get("follow") or []
+    f = follow_ops.list_effective_follows(cfg)
     wid = str(a.get("id") or "").strip()
     if not wid:
         return {"ok": False, "error": "缺 id"}
-    import follow_ops
+    favorite = follow_ops.set_work_favorite(wid, True)
+    if not favorite.get("ok"):
+        return {"ok": False, "error": favorite.get("error") or "Jellyfin 收藏失败"}
     result = follow_ops.start_follow(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid,
                                     title=a.get("name") or "", follow_existing=f)
     if not result.get("ok"):
@@ -818,7 +821,7 @@ def t_follow_start(a):
                                         source=str(a.get("source") or ""))
     except Exception:
         pass
-    C.patch({"follow": f, "source_prefs": cfg.get("source_prefs") or {}})
+    follow_ops.save_follow_records(f, cfg)
     try:
         import threading as _th
         _th.Thread(target=follow_ops.sync_follow_to_jellyfin, args=(wid,), daemon=True).start()
@@ -835,8 +838,10 @@ def t_follow_start(a):
 def t_follow_remove(a):
     wid = str((a or {}).get("id") or "").strip()
     cfg = C.load()
-    f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != wid]
-    C.patch({"follow": f})
+    fav = __import__("follow_ops").set_work_favorite(wid, False)
+    if not fav.get("ok"): return {"ok": False, "error": fav.get("error")}
+    f = [x for x in __import__("follow_ops").list_effective_follows(cfg) if str(x.get("id")) != wid]
+    __import__("follow_ops").delete_follow_meta(wid)
     try:
         event_checker.follow_changed("remove", wid, source="mcp")
     except Exception:

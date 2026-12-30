@@ -165,34 +165,35 @@ class FollowTests(unittest.TestCase):
         self.assertTrue(all(c.kwargs["on"] is False for c in fav.call_args_list))
 
     def test_jellyfin_event_registers_only_meta(self):
-        cfg = {"jellyfin": {"url": "url", "api_key": "key"}, "meta_dir": "/unused", "follow": []}
+        cfg = {"jellyfin": {"url": "url", "api_key": "key", "user_id": "uid"}, "meta_dir": "/unused", "follow": []}
         item = {"Path": "/media/anif/meta-view/动漫/季度/作品", "Type": "Series"}
         with patch.object(F.C, "load", return_value=cfg), \
              patch.object(F.jelly, "_req", return_value=(200, item)), \
              patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
              patch.object(F.os.path, "isdir", return_value=False), \
              patch.object(F, "_work_has_placeholder", return_value=True), \
+             patch.object(F, "_favorite_works", return_value={}), \
              patch.object(F, "ensure_meta_reference", return_value={"ok": True}) as start, \
              patch.object(F.threading, "Thread") as thread, \
              patch.object(F.C, "patch") as save:
             self.assertTrue(F.follow_from_jellyfin("item", "uid")["ok"])
-            start.assert_called_once_with("/unused", "id", title="作品", follow_existing=cfg["follow"])
-            save.assert_called_once()
-            self.assertEqual(save.call_args.args[0]["jf_follow_pending"][0]["user"], "uid")
+            start.assert_called_once_with("/unused", "id", title="作品", follow_existing=[])
+            self.assertTrue(any(call.args[0].get("jf_follow_pending", [{}])[0].get("user") == "uid" for call in save.call_args_list))
             thread.return_value.start.assert_called_once()
 
     def test_jellyfin_favorite_without_placeholder_still_follows(self):
-        cfg = {"jellyfin": {"url": "url", "api_key": "key"}, "meta_dir": "/unused", "follow": []}
+        cfg = {"jellyfin": {"url": "url", "api_key": "key", "user_id": "uid"}, "meta_dir": "/unused", "follow": []}
         item = {"Path": "/media/anif/meta-view/动漫/季度/作品", "Type": "Series"}
         with patch.object(F.C, "load", return_value=cfg), \
              patch.object(F.jelly, "_req", return_value=(200, item)), \
              patch.object(F.library, "scan", return_value=[{"id": "id", "path": "动漫/季度/作品", "title": "作品"}]), \
+             patch.object(F, "_favorite_works", return_value={}), \
              patch.object(F, "ensure_meta_reference", return_value={"ok": True, "copied": True}), \
              patch.object(F.threading, "Thread") as thread, \
              patch.object(F.C, "patch") as save, patch("os.path.isdir", return_value=False):
             result = F.follow_from_jellyfin("item", "uid")
         self.assertTrue(result.get("ok"))
-        save.assert_called_once()
+        self.assertTrue(save.call_count >= 1)
         thread.return_value.start.assert_called_once()
 
     def test_jf_rel_path_supports_meta_view_and_legacy(self):

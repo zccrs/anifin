@@ -470,7 +470,7 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
         try:
             E = _engine()
             title = work.get("title") or ""
-            chans = next((f.get("channels") for f in (cfg.get("follow") or [])
+            chans = next((f.get("channels") for f in __import__("follow_ops").list_effective_follows(cfg)
                           if str(f.get("id")) == str(wid)), None) or []
             fresh = E.collect_sources(cfg, title, chans, log=log) or []
             for item in fresh:
@@ -546,7 +546,7 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
     if BUS.expand_and_persist(work, bili_cfg.get("cookies") or "", side_all, meta_dir, rel):
         side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
-    fchs = next((f.get("channels") for f in (cfg.get("follow") or [])
+    fchs = next((f.get("channels") for f in __import__("follow_ops").list_effective_follows(cfg)
                  if str(f.get("id")) == str(wid)), None) or []
     # 点播/按来源下载也要实时查一次，避免只用旧 .sources.json 里缺失或不完整的候选。
     if not items:
@@ -689,7 +689,7 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
     if BUS.expand_and_persist(work, bili_cfg.get("cookies") or "", side_all, meta_dir, rel):
         side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
     items = E._items_from_sidecars(side_all, season_filter=season)
-    fchs = next((f.get("channels") for f in (cfg.get("follow") or []) if str(f.get("id")) == str(wid)), None) or []
+    fchs = next((f.get("channels") for f in __import__("follow_ops").list_effective_follows(cfg) if str(f.get("id")) == str(wid)), None) or []
     # 播放路径只消费既有 sidecar；在线刷新由独立后台任务完成。
     items = E._normalize_season_items(items, work, season)
     expected = E._season_expected_eps(work, season)
