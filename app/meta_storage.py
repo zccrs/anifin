@@ -99,6 +99,49 @@ def _image_cache_summary_file(root):
     return root.rstrip(os.sep) + ".summary.json"
 
 
+def image_cache_revision_file(root=None):
+    root = root or _image_cache_path()
+    return root.rstrip(os.sep) + ".rev"
+
+
+def image_cache_revision(root=None):
+    try:
+        return os.stat(image_cache_revision_file(root)).st_mtime_ns
+    except OSError:
+        return 0
+
+
+def touch_image_cache_revision(root=None):
+    """Record an image-cache add/change/delete for SSE snapshots."""
+    root = root or _image_cache_path()
+    path = image_cache_revision_file(root)
+    try:
+        parent = os.path.dirname(path) or "."
+        os.makedirs(parent, exist_ok=True)
+        try:
+            prev = os.stat(path).st_mtime_ns
+        except OSError:
+            prev = 0
+        now = max(time.time_ns(), prev + 1)
+        with open(path, "a", encoding="utf-8"):
+            pass
+        os.utime(path, ns=(now, now))
+    except OSError:
+        pass
+
+
+def image_cache_snapshot(root=None):
+    """Cheap mtime signature for the image cache layer."""
+    root = root or _image_cache_path()
+    vals = []
+    for p in (root, image_cache_revision_file(root), _image_cache_summary_file(root)):
+        try:
+            vals.append(os.stat(p).st_mtime_ns)
+        except OSError:
+            vals.append(0)
+    return tuple(vals)
+
+
 def _read_image_cache_summary_file(root):
     try:
         with open(_image_cache_summary_file(root), encoding="utf-8") as f:
@@ -116,7 +159,7 @@ def _read_image_cache_summary_file(root):
         return None
 
 
-def _store_image_cache_summary(root, exists, count, total):
+def _store_image_cache_summary(root, exists, count, total, rev=None):
     data = {
         "ok": True,
         "exists": exists,
@@ -124,7 +167,9 @@ def _store_image_cache_summary(root, exists, count, total):
         "total_bytes": total,
         "generated_at": int(time.time()),
     }
-    _image_cache_summary.update({"root": root, "at": time.time(), "data": data})
+    if rev is None:
+        rev = image_cache_revision(root)
+    _image_cache_summary.update({"root": root, "at": time.time(), "rev": rev, "data": data})
     try:
         path = _image_cache_summary_file(root)
         tmp = path + ".tmp"
@@ -144,8 +189,9 @@ def _start_image_cache_summary_refresh(root):
 
     def run():
         try:
+            rev = image_cache_revision(root)
             exists, count, total, _items = _scan_image_cache(root, collect_items=False)
-            _store_image_cache_summary(root, exists, count, total)
+            _store_image_cache_summary(root, exists, count, total, rev=rev)
         finally:
             with _IMAGE_CACHE_SUMMARY_REFRESH_LOCK:
                 _IMAGE_CACHE_SUMMARY_REFRESH["on"] = False
@@ -160,8 +206,10 @@ def _start_image_cache_summary_refresh(root):
 def image_cache_summary(force=False):
     """Return lightweight cache counts for the collapsed header row."""
     root = _image_cache_path()
+    rev = image_cache_revision(root)
     cached = _image_cache_summary
     if (not force and cached.get("root") == root and cached.get("data")
+            and cached.get("rev") == rev
             and time.time() - cached["at"] < _IMAGE_CACHE_SUMMARY_TTL):
         return dict(cached["data"])
     if not force:
@@ -171,16 +219,18 @@ def image_cache_summary(force=False):
             _start_image_cache_summary_refresh(root)
             return persisted
     exists, count, total, _items = _scan_image_cache(root, collect_items=False)
-    return _store_image_cache_summary(root, exists, count, total)
+    return _store_image_cache_summary(root, exists, count, total, rev=rev)
 
 
 def _cached_image_cache_items(root, force=False):
     cached = _image_cache_list_cache
+    rev = image_cache_revision(root)
     if (not force and cached.get("root") == root and cached.get("data")
+            and cached.get("rev") == rev
             and time.time() - cached["at"] < _IMAGE_CACHE_LIST_TTL):
         return cached["data"]
     exists, count, total, items = _scan_image_cache(root, collect_items=True)
-    summary = _store_image_cache_summary(root, exists, count, total)
+    summary = _store_image_cache_summary(root, exists, count, total, rev=rev)
     data = {
         "exists": exists,
         "count": count,
@@ -188,7 +238,7 @@ def _cached_image_cache_items(root, force=False):
         "items": items,
         "generated_at": summary["generated_at"],
     }
-    _image_cache_list_cache.update({"root": root, "at": time.time(), "data": data})
+    _image_cache_list_cache.update({"root": root, "at": time.time(), "rev": rev, "data": data})
     return data
 
 

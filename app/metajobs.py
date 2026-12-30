@@ -99,6 +99,7 @@ def update(job_id, **kw):
         if not j or j.get("id") != job_id:
             return
         j.update(kw)
+        _save()
 
 
 def add_result(job_id, name, status="ok", note=""):
@@ -116,6 +117,7 @@ def add_result(job_id, name, status="ok", note=""):
             j["fail"] += 1
         j["current"] = name
         del j["results"][:-600]
+        _save()
 
 
 def finish(job_id, error=""):

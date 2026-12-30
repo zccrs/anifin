@@ -800,7 +800,7 @@ test('detail page shows layout-matched skeleton until work loads', async ({ page
   await expect(skeleton).toHaveCount(0)
 })
 
-test('image cache header uses summary and list pages load lazily', async ({ page }) => {
+test('image cache header uses summary and shows only the latest 30 entries', async ({ page }) => {
   await mockApi(page)
   const all = Array.from({ length: 205 }, (_, i) => ({
     path: '动漫/作品/item-' + String(i).padStart(3, '0') + '.webp',
@@ -809,6 +809,7 @@ test('image cache header uses summary and list pages load lazily', async ({ page
   }))
   let listCalls = 0
   const listOffsets: number[] = []
+  const listLimits: number[] = []
   let gate = Promise.resolve()
   const armGate = () => {
     const d = Promise.withResolvers<void>()
@@ -823,6 +824,7 @@ test('image cache header uses summary and list pages load lazily', async ({ page
     const offset = Number(url.searchParams.get('offset') || '0')
     const limit = Number(url.searchParams.get('limit') || '100')
     listOffsets.push(offset)
+    listLimits.push(limit)
     listCalls++
     await gate
     const pageItems = all.slice(offset, offset + limit)
@@ -847,28 +849,103 @@ test('image cache header uses summary and list pages load lazily', async ({ page
   expect(listCalls).toBe(1)
   releasePage0()
   await expect(page.getByText('动漫/作品/item-000.webp')).toBeVisible()
-  await expect(page.getByText('第 1 / 3 页')).toBeVisible()
-  const releasePage1 = armGate()
-  await page.getByRole('button', { name: '下一页' }).click()
-  await expect(page.locator('[aria-busy="true"]')).toContainText('加载中…')
-  expect(listOffsets).toEqual([0, 100])
-  releasePage1()
-  await expect(page.getByText('动漫/作品/item-100.webp')).toBeVisible()
-  await expect(page.getByText('第 2 / 3 页')).toBeVisible()
-  await page.getByRole('button', { name: '上一页' }).click()
-  await expect(page.getByText('动漫/作品/item-000.webp')).toBeVisible()
-  expect(listOffsets).toEqual([0, 100])
-  await page.getByRole('button', { name: '下一页' }).click()
-  await expect(page.getByText('动漫/作品/item-100.webp')).toBeVisible()
-  expect(listOffsets).toEqual([0, 100])
+  await expect(page.getByText('动漫/作品/item-029.webp')).toBeVisible()
+  await expect(page.getByText('动漫/作品/item-030.webp')).toHaveCount(0)
+  await expect(page.getByText('仅显示最近 30 条（共 205 条）')).toBeVisible()
+  await expect(page.getByRole('button', { name: '下一页' })).toHaveCount(0)
+  expect(listOffsets).toEqual([0])
+  expect(listLimits).toEqual([30])
   await cacheBtn.click()
   await page.getByRole('radio', { name: '存储', exact: true }).click()
   await page.getByRole('radio', { name: '下载', exact: true }).click()
   await expect(page.getByText('205 条 · 1.5 MB')).toBeVisible()
   await cacheBtn.click()
-  await expect(page.getByText('动漫/作品/item-100.webp')).toBeVisible()
-  await expect(page.getByText('第 2 / 3 页')).toBeVisible()
-  expect(listOffsets).toEqual([0, 100])
+  await expect(page.getByText('动漫/作品/item-000.webp')).toBeVisible()
+  expect(listOffsets).toEqual([0, 0])
+  expect(listLimits).toEqual([30, 30])
+})
+
+test('downloads page refreshes all panels from SSE change events', async ({ page }) => {
+  await mockApi(page)
+  await page.addInitScript(() => {
+    class FakeEventSource {
+      url: string
+      onopen: (() => void) | null = null
+      listeners: Record<string, Array<(e: unknown) => void>> = {}
+      constructor(url: string) {
+        this.url = url
+        const w = window as unknown as { __anifinEventSource?: FakeEventSource }
+        w.__anifinEventSource = this
+      }
+      addEventListener(type: string, cb: (e: unknown) => void) {
+        (this.listeners[type] = this.listeners[type] || []).push(cb)
+      }
+      emit(type: string) {
+        ;(this.listeners[type] || []).forEach((fn) => fn({}))
+      }
+      close() {}
+    }
+    const w = window as unknown as { EventSource: typeof FakeEventSource }
+    w.EventSource = FakeEventSource
+  })
+  let downloadsData: any = { ok: true, tasks: [], history: [] }
+  let metaData: any = { ok: true, current: null, history: [], labels: {} }
+  let cacheItems = [{ path: '动漫/作品/old.webp', relative_path: '动漫/作品/old.webp', size: 1024, mtime: 1700000100 }]
+  let cacheSummary = { ok: true, exists: true, count: 1, total_bytes: 1024, generated_at: 1700000000 }
+  await page.route('**/api/downloads', route => route.fulfill({ json: downloadsData }))
+  await page.route('**/api/meta/job', route => route.fulfill({ json: metaData }))
+  await page.route('**/api/image-cache/summary', route => route.fulfill({ json: cacheSummary }))
+  await page.route('**/api/image-cache/list*', route => {
+    const url = new URL(route.request().url())
+    const limit = Number(url.searchParams.get('limit') || '100')
+    const items = cacheItems.slice(0, limit)
+    return route.fulfill({ json: {
+      ok: true, exists: true, count: cacheItems.length, total: cacheItems.length,
+      total_bytes: cacheSummary.total_bytes, offset: 0, limit,
+      has_more: items.length < cacheItems.length, items, generated_at: 1700000001,
+    } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  await expect(page.getByText('任务 0 个 · 历史 0 条')).toBeVisible()
+  await page.getByRole('button', { name: /缓存记录/ }).click()
+  await expect(page.getByText('动漫/作品/old.webp')).toBeVisible()
+  await page.waitForFunction(() => {
+    const w = window as unknown as { __anifinEventSource?: unknown }
+    return !!w.__anifinEventSource
+  })
+  downloadsData = {
+    ok: true,
+    tasks: [{ work: 'demo1', season: 1, ep: 1, title: '测试作品', progress: 42,
+      progress_text: '115 离线下载 42%', added: 1700000200 }],
+    history: [{ work: 'demo1', work_name: '测试作品', season: 1, ep: 1, title: '测试作品',
+      status: 'queued', progress: 42, at: 1700000200 }],
+  }
+  metaData = {
+    ok: true,
+    current: { id: 1, kind: 'work_refresh', title: '元数据任务甲', running: true, total: 2, done: 1 },
+    history: [{ id: 2, kind: 'work_refresh', title: '历史任务乙', running: false,
+      started: 1700000000, ended: 1700000010 }],
+    labels: {},
+  }
+  cacheItems = [
+    { path: '动漫/作品/new.webp', relative_path: '动漫/作品/new.webp', size: 1024, mtime: 1700000200 },
+    cacheItems[0],
+  ]
+  cacheSummary = { ok: true, exists: true, count: 2, total_bytes: 2048, generated_at: 1700000020 }
+  await page.evaluate(() => {
+    const w = window as unknown as { __anifinEventSource: { emit: (type: string) => void } }
+    w.__anifinEventSource.emit('change')
+  })
+  await expect(page.getByText('任务 1 个 · 历史 1 条')).toBeVisible()
+  await expect(page.getByText(/元数据任务甲 · 运行中 1\/2/)).toBeVisible()
+  await expect(page.getByText('历史任务 · 1')).toBeVisible()
+  await page.getByRole('button', { name: /测试作品 第一季/ }).last().click()
+  await expect(page.getByText('115 离线下载 42%')).toBeVisible()
+  await expect(page.getByText('2 条 · 2 KB')).toBeVisible()
+  await expect(page.getByText('动漫/作品/new.webp')).toBeVisible()
 })
 
 test('failed download retry button only appears on the downloads page', async ({ page }) => {

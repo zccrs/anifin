@@ -97,6 +97,26 @@ _QKQ = {}           # query_token -> True（夸克网页扫码会话）
 _MIRROR_LOCK = threading.Lock()
 
 
+def _events_snapshot():
+    """Data sources that drive the page-wide /api/events change stream."""
+    vals = []
+    cfg_dir = os.path.dirname(C.CFG_PATH) or "/data"
+    for fp in (C.CFG_PATH,
+               getattr(metajobs, "PATH", "/data/meta_jobs.json"),
+               os.path.join(cfg_dir, "library_cache.json")):
+        try:
+            vals.append(os.stat(fp).st_mtime_ns)
+        except OSError:
+            vals.append(0)
+    vals.extend(meta_storage.image_cache_snapshot())
+    try:
+        state = engine.STATE
+        vals.append((1 if state.get("running") else 0, int(state.get("last_run") or 0)))
+    except Exception:                               # noqa: BLE001
+        vals.append((0, 0))
+    return tuple(vals)
+
+
 def _merge_engine_save(before, after):
     """引擎跑完后只回写它改过的字段，避免覆盖期间用户改的配置"""
     try:
@@ -1099,7 +1119,7 @@ class H(BaseHTTPRequestHandler):
             if path.startswith("/jellyfin"):
                 return jfproxy.proxy(self)
             if path == "/api/events":
-                import os as _os, time as _time
+                import time as _time
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache, no-transform")
@@ -1107,14 +1127,7 @@ class H(BaseHTTPRequestHandler):
                 self.send_header("X-Accel-Buffering", "no")
                 self.close_connection = True
                 self.end_headers()
-                def _snap():
-                    vals = []
-                    for fp in (C.CFG_PATH, "/data/meta_jobs.json", "/data/library_cache.json"):
-                        try:
-                            vals.append(_os.stat(fp).st_mtime_ns)
-                        except OSError:
-                            vals.append(0)
-                    return tuple(vals)
+                _snap = _events_snapshot
                 try:
                     self.wfile.write(b": connected\n\n")
                     self.wfile.flush()

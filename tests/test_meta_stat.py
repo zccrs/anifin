@@ -354,6 +354,23 @@ class ImageCacheListTest(unittest.TestCase):
         self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["atime"], 1700000200)
         self.assertEqual(out["items"][0]["path"], "动漫/2026年-秋季番/作品/fanart.jpg")
 
+    def test_revision_change_invalidates_cached_list(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            cache.mkdir()
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(meta_storage._image_cache_summary,
+                            {"root": "", "at": 0.0, "data": None}), \
+                 patch.dict(meta_storage._image_cache_list_cache,
+                            {"root": "", "at": 0.0, "data": None}):
+                first = meta_storage.image_cache_list()
+                self.assertEqual(first["count"], 0)
+                (cache / "new.webp").write_bytes(b"abc")
+                meta_storage.touch_image_cache_revision(str(cache))
+                second = meta_storage.image_cache_list()
+        self.assertEqual(second["count"], 1)
+        self.assertEqual(second["items"][0]["path"], "new.webp")
+
     def test_missing_cache_directory_is_empty(self):
         with tempfile.TemporaryDirectory() as td:
             with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(Path(td) / "missing")}):

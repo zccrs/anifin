@@ -76,6 +76,7 @@ LPK 使用懒猫的 `sysbox-runc`、`fuse.mount` 权限和 `/dev/fuse` 设备运
 - 弹幕：设置页「弹幕」区块配置 `danmu_api`，默认 `https://danmu-api.zccrs.heiyu.space`，并同步到 Jellyfin Danmu 插件；插件查询接口为 `/api/danmu/{itemId}`。
 - 点播：触发时立即后台查找新来源，优先使用已有来源开始播放；既有来源不可用时，以后台找到的新来源兜底。
 - 图片缓存：图片按需下载到 `/data/.anifin-image-cache`，默认保留 90 天；可选 1、30、60、90、180、365 天或永不清理。
+- 下载页实时更新：页面通过 `/api/events` SSE 接收配置、元数据任务、图库缓存、图片缓存与引擎状态变化，自动刷新下载任务/历史、任务进度、元数据任务和缓存记录；「缓存记录」仅列出最近 30 条，汇总条数与总大小保留。
 - 合集来源：支持 `batch: true` 与 `episode_range`；追番优先推荐合集，界面区分合集和单集来源。
 - FUSE：通过 kernel cache invalidation 通知刷新 inode 与目录项缓存，让外部读取尽快看到写入、重命名和删除。
 - 入门指南新增 Git 加速源探测步骤。测试构建设置 `ANIFIN_TEST_PUBLIC=1` 可公开根路径 `/`；正式包不包含此路径。

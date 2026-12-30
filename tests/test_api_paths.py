@@ -212,6 +212,44 @@ class ApiPathsTest(unittest.TestCase):
             self.assertEqual(cfg["engine"][key], expected)
         self.assertNotIn("favorite_download_mode", cfg["engine"])
 
+    def test_events_snapshot_covers_download_page_data_sources(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            jobs = Path(td) / "meta_jobs.json"
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.object(A.metajobs, "PATH", str(jobs)):
+                base = A._events_snapshot()
+                jobs.write_text("{}", encoding="utf-8")
+                after_job = A._events_snapshot()
+                self.assertNotEqual(after_job, base)
+                cache.mkdir()
+                (cache / "poster.webp").write_bytes(b"x")
+                A.meta_storage.touch_image_cache_revision(str(cache))
+                after_cache = A._events_snapshot()
+                self.assertNotEqual(after_cache, after_job)
+                A.C.save(dict(A.C.load(), image_cache_ttl_days=30))
+                after_cfg = A._events_snapshot()
+                self.assertNotEqual(after_cfg, after_cache)
+
+    def test_metajobs_progress_persists_for_event_stream(self):
+        with tempfile.TemporaryDirectory() as td:
+            jobs = Path(td) / "meta_jobs.json"
+            with patch.object(A.metajobs, "PATH", str(jobs)), \
+                 patch.dict(A.metajobs._state, {"current": None, "history": []}, clear=True):
+                job = A.metajobs.start("work_refresh", "测试", total=2)
+                self.assertIsNotNone(job)
+                before = A._events_snapshot()
+                A.metajobs.add_result(job["id"], "作品一", "ok", "")
+                data = json.loads(jobs.read_text(encoding="utf-8"))
+                self.assertEqual(data["current"]["done"], 1)
+                self.assertEqual(data["current"]["current"], "作品一")
+                after_result = A._events_snapshot()
+                self.assertNotEqual(after_result, before)
+                A.metajobs.update(job["id"], paused=True)
+                data = json.loads(jobs.read_text(encoding="utf-8"))
+                self.assertTrue(data["current"]["paused"])
+                self.assertNotEqual(A._events_snapshot(), after_result)
+
     def test_meta_storage_layers_api_includes_image_cache(self):
         specs = [
             {"id": "upper", "label": "用户可写元数据", "path": "/u", "description": "upper"},

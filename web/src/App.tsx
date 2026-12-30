@@ -784,7 +784,7 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
   </button>
 )
 
-const IMAGE_CACHE_PAGE_SIZE = 100
+const IMAGE_CACHE_RECENT_LIMIT = 30
 
 const fmtSize = (n: any) => {
   const v = Number(n || 0)
@@ -990,11 +990,10 @@ export default function App() {
   const [imageCache, setImageCache] = useState<Any>({ items: [], total: 0, count: 0, total_bytes: 0 })
   const [imageCacheSummary, setImageCacheSummary] = useState<Any>(null)
   const [imageCacheOpen, setImageCacheOpen] = useState(false)
-  const [imageCachePage, setImageCachePage] = useState(0)
   const [imageCacheLoading, setImageCacheLoading] = useState(false)
   const [imageCacheError, setImageCacheError] = useState('')
-  const imageCachePageCache = useRef<Record<number, Any>>({})
-  const imageCacheListInFlight = useRef(false)
+  const imageCacheOpenRef = useRef(false)
+  const imageCacheReq = useRef(0)
   const [skip, setSkip] = useState<Any>({})
   const [epOpen, setEpOpen] = useState<string>('')
   const [wiz, setWiz] = useState<Any>({ open: false })
@@ -1100,40 +1099,32 @@ export default function App() {
     if (d && d.ok) setImageCacheSummary(d)
     else setImageCacheSummary({ count: 0, total_bytes: 0, exists: false })
   }).catch(() => setImageCacheSummary({ count: 0, total_bytes: 0, exists: false }))
-  const loadImageCachePage = async (page: number) => {
-    const offset = page * IMAGE_CACHE_PAGE_SIZE
-    const cached = imageCachePageCache.current[offset]
-    if (cached) {
-      setImageCache(cached)
-      setImageCacheError('')
-      return
-    }
-    if (imageCacheListInFlight.current) return
-    imageCacheListInFlight.current = true
-    setImageCacheLoading(true)
+  const loadImageCache = async (showLoading = true) => {
+    const reqId = ++imageCacheReq.current
+    if (showLoading) setImageCacheLoading(true)
     setImageCacheError('')
     try {
-      const d = await api('/api/image-cache/list?offset=' + offset + '&limit=' + IMAGE_CACHE_PAGE_SIZE)
+      const d = await api('/api/image-cache/list?offset=0&limit=' + IMAGE_CACHE_RECENT_LIMIT)
+      if (reqId !== imageCacheReq.current) return
       if (d && d.ok) {
-        imageCachePageCache.current[offset] = d
         setImageCache(d)
         setImageCacheSummary({ count: Number(d.total ?? d.count ?? 0), total_bytes: d.total_bytes, exists: d.exists })
       } else setImageCacheError((d && d.error) || '加载失败')
     } catch (e) {
-      setImageCacheError('加载失败')
+      if (reqId === imageCacheReq.current) setImageCacheError('加载失败')
     } finally {
-      imageCacheListInFlight.current = false
-      setImageCacheLoading(false)
+      if (reqId === imageCacheReq.current) setImageCacheLoading(false)
     }
-  }
-  const goImageCachePage = (page: number) => {
-    const next = Math.max(0, page)
-    setImageCachePage(next)
-    loadImageCachePage(next)
   }
   const refreshDownloads = async () => {
     try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
   }
+  const refreshDownloadsPage = () => Promise.all([
+    refreshDownloads(),
+    loadMetaJob(),
+    loadImageCacheSummary(),
+    imageCacheOpenRef.current ? loadImageCache(false) : Promise.resolve(),
+  ])
 
   useEffect(() => {
     const check = async () => {
@@ -1185,12 +1176,13 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    let active = true
+    let throttleTimer: ReturnType<typeof setTimeout> | null = null
+    let dirty = false
     const refresh = () => {
       loadNotes()
       if (page === 'downloads') {
-        api('/api/downloads').then((d: Any) => { if (d && d.ok) setDl(d) })
-        loadMetaJob()
-        loadImageCacheSummary()
+        refreshDownloadsPage()
       } else if (page === 'home') {
         loadLibrary()
         loadRecs()
@@ -1198,15 +1190,32 @@ export default function App() {
         loadFollow()
       }
     }
+    const scheduleRefresh = () => {
+      if (throttleTimer) { dirty = true; return }
+      throttleTimer = setTimeout(() => {
+        throttleTimer = null
+        if (active && !document.hidden) refresh()
+        if (dirty) { dirty = false; scheduleRefresh() }
+      }, 400)
+    }
     let es: EventSource | null = null
     try {
       es = new EventSource('/api/events')
-      es.onopen = () => { if (!document.hidden) refresh() }
-      es.addEventListener('change', () => { if (!document.hidden) refresh() })
+      es.onopen = () => { if (active && !document.hidden) refresh() }
+      es.addEventListener('change', () => { if (!document.hidden) scheduleRefresh() })
     } catch (e) {}
-    const onVis = () => { if (!document.hidden) refresh() }
+    const onVis = () => { if (active && !document.hidden) refresh() }
     document.addEventListener('visibilitychange', onVis)
-    return () => { try { es?.close() } catch (e) {}; document.removeEventListener('visibilitychange', onVis) }
+    const poll = page === 'downloads'
+      ? setInterval(() => { if (active && !document.hidden) refresh() }, 15000)
+      : null
+    return () => {
+      active = false
+      clearTimeout(throttleTimer)
+      clearInterval(poll)
+      try { es?.close() } catch (e) {}
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [page])
 
   useEffect(() => {
@@ -1463,7 +1472,7 @@ export default function App() {
     setNavDir(fi >= 0 && ti >= 0 && fi !== ti ? (ti > fi ? 'left' : 'right') : 'fade')
     if (p !== page) { try { window.scrollTo(0, 0) } catch (e) {} }
     setPage(p)
-    if (p === 'downloads') { api('/api/downloads').then((d) => d.ok && setDl(d)); loadImageCacheSummary() }
+    if (p === 'downloads') { refreshDownloadsPage() }
     if (p === 'help') loadAbout()
     if (p === 'home') loadRecs()
     if (p === 'storage') loadMounts()
@@ -1721,7 +1730,6 @@ export default function App() {
 
   const homeLoading = !libraryLoaded || !startupReady || (libraryScanning && works.length === 0)
   const imageCacheTotal = Number(imageCacheSummary ? imageCacheSummary.count : (imageCache.total ?? imageCache.count ?? 0)) || 0
-  const imageCachePageCount = Math.max(1, Math.ceil(imageCacheTotal / IMAGE_CACHE_PAGE_SIZE))
   const homeIsCurrent = !!quarter && quarter === (currentQuarter || quarterForDate())
   const homeWeekdayGroups = useMemo(() => {
     if (!homeIsCurrent) return []
@@ -2597,7 +2605,12 @@ export default function App() {
             <Panel className="p-4">
               <button type="button" aria-expanded={imageCacheOpen}
                 className="flex w-full items-center gap-2 text-left"
-                onClick={() => { if (!imageCacheOpen) loadImageCachePage(imageCachePage); setImageCacheOpen(!imageCacheOpen) }}>
+                onClick={() => {
+                  const next = !imageCacheOpen
+                  imageCacheOpenRef.current = next
+                  setImageCacheOpen(next)
+                  if (next) loadImageCache(true)
+                }}>
                 <span className="shrink-0 text-sm font-semibold">缓存记录</span>
                 <span className="min-w-0 flex-1 truncate text-right text-xs text-[color:var(--text-3)]">
                   {imageCacheSummary
@@ -2624,17 +2637,9 @@ export default function App() {
                       </div>
                     )) : <div className="py-2 text-xs text-[color:var(--text-3)]">暂无图片缓存记录</div>}
                   </div>
-                  {imageCacheTotal > 0 && (
-                    <div className="flex items-center justify-between gap-2 border-t border-current/10 py-2 text-xs text-[color:var(--text-3)]">
-                      <span>第 {Math.min(imageCachePage + 1, imageCachePageCount)} / {imageCachePageCount} 页</span>
-                      <span className="flex gap-1.5">
-                        <button type="button" disabled={imageCacheLoading || imageCachePage <= 0}
-                          className="rounded-full border border-current/10 px-2.5 py-1 disabled:opacity-40"
-                          onClick={() => goImageCachePage(imageCachePage - 1)}>上一页</button>
-                        <button type="button" disabled={imageCacheLoading || imageCachePage + 1 >= imageCachePageCount}
-                          className="rounded-full border border-current/10 px-2.5 py-1 disabled:opacity-40"
-                          onClick={() => goImageCachePage(imageCachePage + 1)}>下一页</button>
-                      </span>
+                  {(imageCache.items || []).length > 0 && (
+                    <div className="border-t border-current/10 py-2 text-xs text-[color:var(--text-3)]">
+                      仅显示最近 {IMAGE_CACHE_RECENT_LIMIT} 条{imageCacheTotal > (imageCache.items || []).length ? ('（共 ' + imageCacheTotal + ' 条）') : ''}
                     </div>
                   )}
                 </div>

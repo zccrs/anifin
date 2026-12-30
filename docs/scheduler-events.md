@@ -115,3 +115,15 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 - 旧 `main.engine_loop` / `main.playback_loop` 已删除；旧 `meta_git.loop` 不再由主程序启动，元数据同步由 `meta_git_sync` 计划任务负责。
 - 新增周期性模块逻辑请调用 `scheduler.schedule(...)`，不要新增 `while True + sleep` 轮询。
 - 新增数据变化路径请发布 `events.publish(...)`（或使用 `event_checker` 提供的 `meta_updated` / `follow_changed` / `download_requested` / `file_landed` 等 helper），不要直接读写引擎状态触发下载。
+
+## 页面推送（HTTP SSE）
+
+`/api/events` 为前端提供页面级 `change` 事件，轮询比较以下轻量签名，不推送业务 payload：
+
+- `config.json`：下载任务、下载历史、下载引擎结果与用户设置；活动下载期间 `download_fallback` 每 10 秒触发一轮引擎检查并保存配置，因此任务进度变化会改变配置 mtime。
+- `meta_jobs.json`：元数据任务与历史；`metajobs.start/update/add_result/pause/cancel/finish/record` 均落盘，进度更新会触发页面刷新。
+- `library_cache.json`：媒体库扫描结果缓存。
+- 图片缓存：缓存目录、`.rev` 版本标记（FUSE 下载完成或清理删除时更新）与 `.summary.json`；与版本绑定的内存列表/摘要缓存在标记变化时失效，后台摘要刷新写盘后再次触发事件。
+- 引擎内存状态：`engine.STATE` 的运行标记与最近完成时间。
+
+下载页收到 `change` 后会节流刷新 `/api/downloads`、`/api/meta/job`、`/api/image-cache/summary`，缓存记录展开时重拉 `/api/image-cache/list?offset=0&limit=30`；同时保留 15 秒可见页面轮询作为 SSE 断线兜底。测试覆盖：`tests/test_api_paths.py`（快照数据源、元数据任务进度落盘）、`tests/test_meta_fuse.py` / `tests/test_meta_stat.py`（缓存版本与缓存失效）、`web/e2e/app.spec.ts`（30 条上限与 SSE 自动刷新）。

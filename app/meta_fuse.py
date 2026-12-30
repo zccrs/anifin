@@ -1581,6 +1581,13 @@ class ImageFilesystem:
                 self._locks[path] = lock
             return lock
 
+    def _note_image_cache_change(self):
+        try:
+            import meta_storage
+            meta_storage.touch_image_cache_revision(self.cache_dir)
+        except Exception:                           # noqa: BLE001
+            pass
+
     def _download_cached(self, dest, doc, urls, rel="", notify_rel=""):
         parent = os.path.dirname(dest)
         os.makedirs(parent, exist_ok=True)
@@ -1597,6 +1604,7 @@ class ImageFilesystem:
                 if expected_sha and self._sha256_file(tmp) != expected_sha:
                     raise ValueError("sha256 mismatch")
                 os.replace(tmp, dest)
+                self._note_image_cache_change()
                 self._mark_validated(self._validated_key(dest, doc))
                 self._notify_inode(notify_rel or rel or doc.get("path") or "")
                 return
@@ -1657,6 +1665,7 @@ class ImageFilesystem:
         now = time.time()
         if not self._cache_sweep_lock.acquire(blocking=False):
             return
+        changed = False
         try:
             if not force and now - self._cache_last_sweep < self._cache_sweep_interval:
                 return
@@ -1679,6 +1688,7 @@ class ImageFilesystem:
                             continue
                         if os.stat(path).st_mtime < cutoff:
                             os.unlink(path)
+                            changed = True
                     except OSError:
                         continue
             for directory, dirs, _files in os.walk(root, topdown=False, followlinks=False):
@@ -1687,9 +1697,12 @@ class ImageFilesystem:
                 try:
                     if not os.path.islink(directory):
                         os.rmdir(directory)
+                        changed = True
                 except OSError:
                     continue
         finally:
+            if changed:
+                self._note_image_cache_change()
             self._cache_sweep_lock.release()
 
     def close_all(self):

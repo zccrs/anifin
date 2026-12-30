@@ -18,6 +18,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 import meta_fuse
+import meta_storage
 import config
 
 IMAGE = b"RIFF\x10\x00\x00\x00WEBPVP8 " + bytes(range(32))
@@ -175,6 +176,22 @@ class MetaFuseTest(unittest.TestCase):
         cfg.write_text(json.dumps({"image_cache_ttl_days": 0}), encoding="utf-8")
         fs._maybe_clean_image_cache(force=True)
         self.assertTrue(cache.exists())
+
+    def test_cache_write_and_cleanup_bump_revision(self):
+        doc = json.loads((self.root / (REL + ".anifin-stat")).read_text(encoding="utf-8"))
+        before = meta_storage.image_cache_revision(str(self.cache))
+        cache_file = Path(self.fs.ensure_cached(REL, doc))
+        after_write = meta_storage.image_cache_revision(str(self.cache))
+        self.assertGreater(after_write, before)
+        old = time.time() - 100 * 86400
+        os.utime(cache_file, (old, old))
+        cfg = self.base / "rev-cfg.json"
+        cfg.write_text(json.dumps({"image_cache_ttl_days": 90}), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(self.root, cache_dir=str(self.cache),
+                                       config_path=str(cfg), fetch=self.fetch)
+        fs._maybe_clean_image_cache(force=True)
+        self.assertFalse(cache_file.exists())
+        self.assertGreater(meta_storage.image_cache_revision(str(self.cache)), after_write)
 
     def test_default_image_cache_ttl_and_recent_touch_are_preserved(self):
         self.assertEqual(config.DEFAULTS["image_cache_ttl_days"], 90)
