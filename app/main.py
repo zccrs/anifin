@@ -604,6 +604,58 @@ def _app_version():
     return ""
 
 
+def _version_changelog():
+    """Read the checked-in Chinese release notes; each release tag adds one entry."""
+    path = os.path.join(HERE, "changelog.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            payload = json.load(fh)
+        versions = payload.get("versions") if isinstance(payload, dict) else []
+        versions = [x for x in versions if isinstance(x, dict) and x.get("version")]
+    except (OSError, ValueError, TypeError):
+        versions = []
+    current = _app_version().lstrip("v")
+    return {"current_changelog": next((x for x in versions if str(x["version"]).lstrip("v") == current), None),
+            "changelog_history": versions}
+
+
+def _catalog_change_summary(previous, current):
+    """Summarize two catalog snapshots in Chinese for metadata sync history."""
+    def index(rows):
+        out = {}
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            key = str(row.get("path") or row.get("id") or row.get("title") or "").strip()
+            if key:
+                out[key] = row
+        return out
+    old, new = index(previous), index(current)
+    added, removed, changed = [], [], []
+    for key in new.keys() - old.keys():
+        added.append(str(new[key].get("title") or key))
+    for key in old.keys() - new.keys():
+        removed.append(str(old[key].get("title") or key))
+    for key in new.keys() & old.keys():
+        a, b = old[key], new[key]
+        if a == b:
+            continue
+        title = str(b.get("title") or key)
+        details = []
+        if a.get("title") != b.get("title"):
+            details.append("改名")
+        if a.get("seasons") != b.get("seasons"):
+            details.append("季度/分集信息变化")
+        if not details:
+            details.append("作品信息修改")
+        changed.append(title + "（" + "、".join(details) + "）")
+    parts = [f"新增 {len(added)} 部", f"修改 {len(changed)} 部", f"删除 {len(removed)} 部"]
+    for label, values in (("新增", added), ("修改", changed), ("删除", removed)):
+        if values:
+            parts.append(label + "：《" + "》《".join(values[:20]) + "》" + (f"等 {len(values)} 部" if len(values) > 20 else ""))
+    return "；".join(parts) + "。"
+
+
 def _about_payload():
     bd = library.builtin_dir()
     works = library.catalog()
@@ -664,6 +716,7 @@ def _about_payload():
             avatars = 0
     data = {
         "version": _app_version(),
+        **_version_changelog(),
         "project": {
             "name": "Anifin",
             "package": "cloud.lazycat.app.anifin",
@@ -1027,10 +1080,27 @@ def _after_meta_git_update(res):
         import metajobs
         if updated:
             files = int(res.get("files") or 0)
+            snapshot_path = os.path.join(os.path.dirname(getattr(metajobs, "PATH", "/data/meta_jobs.json")), "meta_catalog_snapshot.json")
+            current_catalog = library.catalog()
+            previous_catalog = []
+            try:
+                with open(snapshot_path, encoding="utf-8") as fh:
+                    previous_catalog = json.load(fh)
+            except (OSError, ValueError, TypeError):
+                pass
+            summary = (_catalog_change_summary(previous_catalog, current_catalog) if previous_catalog else
+                       f"元数据已同步到 {str(res.get('version') or '')[:12]}，涉及 {files} 个文件；本次尚无上次目录快照，后续同步将列出作品级新增、修改、删除及季/集变化。")
+            try:
+                tmp_path = snapshot_path + ".tmp"
+                with open(tmp_path, "w", encoding="utf-8") as fh:
+                    json.dump(current_catalog, fh, ensure_ascii=False)
+                os.replace(tmp_path, snapshot_path)
+            except OSError as exc:
+                log(f"保存元数据目录快照失败：{str(exc)[:100]}")
             metajobs.record("meta_git", str(res.get("version") or ""),
                             done=files, total=files, ok=files,
                             started=res.get("checked_at"), ended=int(time.time()),
-                            source=res.get("source") or "")
+                            source=res.get("source") or "", changelog=summary)
         cleaned = res.get("cleaned") or {}
         freed = int(cleaned.get("freed_bytes") or 0)
         removed = int(cleaned.get("versions_removed") or 0)

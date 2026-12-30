@@ -924,6 +924,8 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(() => !hasSeenOnboarding())
   const [cfg, setCfg] = useState<Any>(null)
   const [about, setAbout] = useState<Any>(null)
+  const [releaseNotice, setReleaseNotice] = useState(false)
+  const [changelogHistoryOpen, setChangelogHistoryOpen] = useState(false)
   const [sortBy, setSortBy] = useState<string>(() => localStorage.getItem('anifin_home_sort') || 'updated')
   const [followTimeline, setFollowTimeline] = useState<Any>(null)
   const [detailSeason, setDetailSeason] = useState<number | null>(null)
@@ -1077,6 +1079,17 @@ export default function App() {
     return Promise.all([a, b])
   }
   const loadAbout = () => api('/api/about').then((d) => { if (d && d.ok) setAbout(d) })
+  useEffect(() => {
+    const version = String(about?.version || '')
+    if (!version || !about?.current_changelog) return
+    try {
+      if (localStorage.getItem('anifin_last_seen_changelog_version') !== version) setReleaseNotice(true)
+    } catch (e) {}
+  }, [about])
+  const closeReleaseNotice = () => {
+    try { if (about?.version) localStorage.setItem('anifin_last_seen_changelog_version', String(about.version)) } catch (e) {}
+    setReleaseNotice(false)
+  }
   const loadNotes = () => api('/api/notifications').then((d) => { if (d.ok) { setNotes(d.items || []); setUnread(d.unread || 0) } })
   const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => {
     if (d && d.ok) {
@@ -2595,6 +2608,7 @@ export default function App() {
                         <span className="min-w-0 flex-1">
                           <span className="block whitespace-normal break-words">{metaLabels[j.kind] || j.kind} {j.target_display || j.target_title || j.title || ''}{j.source ? (' · 来源：' + j.source) : ''}</span>
                           {when ? <span className="block text-[color:var(--text-3)]">{new Date(when * 1000).toLocaleString()}</span> : null}
+                          {j.changelog ? <details className="mt-1"><summary className="cursor-pointer text-[color:var(--accent)]">查看中文变更说明</summary><p className="mt-1 whitespace-normal break-words leading-5">{j.changelog}</p></details> : null}
                           {j.kind === 'backfill_history' && j.running && (j.total || 0) > 0 ? (
                             <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-white/10">
                               <div className="h-full rounded-full bg-[var(--accent)] transition-all" style={{ width: Math.min(100, Math.round(((j.done || 0) / Math.max(1, j.total || 1)) * 100)) + '%' }} />
@@ -2851,10 +2865,26 @@ export default function App() {
             <p>版本 {about?.version || '1.0'} · 懒猫应用 {about?.project?.package || 'cloud.lazycat.app.anifin'}</p>
             <p className="mt-2">项目地址：<a className="underline decoration-current/30 underline-offset-2" href={about?.project?.repo || '#'} target="_blank" rel="noreferrer">{about?.project?.repo || 'GitHub'}</a></p>
             <p className="mt-2 text-[color:var(--text-3)]">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
+            <section className="mt-4 border-t border-current/10 pt-3">
+              <h3 className="font-semibold">v{about?.current_changelog?.version || about?.version || ''} 更新内容</h3>
+              {about?.current_changelog?.changes?.length ? <ul className="mt-1 list-inside list-disc text-[color:var(--text-2)]">{about.current_changelog.changes.map((line: string, i: number) => <li key={i}>{line}</li>)}</ul> : <p className="text-[color:var(--text-3)]">当前版本暂无已登记的中文变更说明。</p>}
+              {(about?.changelog_history || []).length > 1 && <details className="mt-2" open={changelogHistoryOpen} onToggle={(e) => setChangelogHistoryOpen((e.currentTarget as HTMLDetailsElement).open)}><summary className="cursor-pointer text-[color:var(--accent)]">查看历史版本</summary><div className="mt-2 space-y-2">{about.changelog_history.filter((x: Any) => String(x.version) !== String(about?.current_changelog?.version)).map((entry: Any) => <div key={entry.version}><strong>v{entry.version}{entry.date ? ' · ' + entry.date : ''}</strong><ul className="list-inside list-disc">{(entry.changes || []).map((line: string, i: number) => <li key={i}>{line}</li>)}</ul></div>)}</div></details>}
+            </section>
           </Panel>
         )}
         </div>
       </main>
+
+      {releaseNotice && about?.current_changelog && !onboardingOpen && (
+        <div className="fixed inset-0 z-[1300] flex items-center justify-center bg-black/55 p-4" onClick={closeReleaseNotice}>
+          <section role="dialog" aria-modal="true" aria-label="版本更新说明" className="max-h-[80vh] w-full max-w-lg overflow-auto rounded-2xl border border-current/10 bg-[var(--surface)] p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <h2 className="text-lg font-bold">Anifin v{about.current_changelog.version} 更新内容</h2>
+            {about.current_changelog.date && <p className="text-xs text-[color:var(--text-3)]">{about.current_changelog.date}</p>}
+            <ul className="mt-3 list-inside list-disc text-sm leading-7">{(about.current_changelog.changes || []).map((line: string, i: number) => <li key={i}>{line}</li>)}</ul>
+            <div className="mt-4 flex justify-end"><Btn onClick={closeReleaseNotice}>知道了</Btn></div>
+          </section>
+        </div>
+      )}
 
       <div className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3" style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}>
         <div className="dockglass relative flex items-center justify-center rounded-full p-1.5" onClickCapture={(e: Any) => { if (page !== 'detail') return; const t = e.target as Any; const box = (t && t.closest && (t.closest('[role=radio],button,[role=tab],label') || t)) as Any; const txt = String((box && (box.innerText || box.textContent)) || ''); if (/首页/.test(txt)) { e.stopPropagation(); goPage('home'); setTimeout(() => goPage('home'), 0) } }}>
