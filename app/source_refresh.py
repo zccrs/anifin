@@ -464,21 +464,30 @@ def _source_key(cand):
     title = norm(cand.get("release_title") or cand.get("title") or "")
     identity = "ih:" + ih if ih else ("torrent:" + torrent.lower() if torrent else "title:" + title)
     group = norm(cand.get("group") or engine.group_of(cand.get("release_title") or cand.get("title") or ""))
-    scope = (str(cand.get("source") or ""), group, bool(cand.get("batch")),
+    scope = (group, bool(cand.get("batch")),
              tuple(rng) if isinstance(rng, (list, tuple)) else None)
     return scope + (identity,), scope + (("title:" + title) if title else identity,)
 
 
 def _dedupe_candidates(items):
-    out, seen = [], set()
+    out, seen = [], {}
     for cand in items or []:
         if not isinstance(cand, dict):
             continue
         keys = _source_key(cand)
-        if any(key in seen for key in keys):
+        match = next((seen[key] for key in keys if key in seen), None)
+        if match is not None:
+            merged = out[match]
+            for field, value in cand.items():
+                if merged.get(field) in (None, "") and value not in (None, ""):
+                    merged[field] = value
+            for key in keys:
+                seen.setdefault(key, match)
             continue
-        seen.update(keys)
-        out.append(cand)
+        idx = len(out)
+        out.append(dict(cand))
+        for key in keys:
+            seen.setdefault(key, idx)
     return out
 
 

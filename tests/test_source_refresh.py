@@ -199,10 +199,12 @@ class SourceRefreshTests(unittest.TestCase):
         rows = [
             {"source": "dmhy", "group": "异域字幕组", "release_title": "[异域字幕组] Crystal S01E01 [1080p]",
              "torrent_url": "https://one.test/a.torrent", "episode": 1},
-            {"source": "dmhy", "group": "异域字幕组", "release_title": "[异域字幕组] Crystal S01E01 [1080p]",
-             "torrent_url": "https://two.test/a.torrent", "episode": 1},
+            {"source": "nyaa", "group": "异域字幕组", "release_title": "[异域字幕组] Crystal S01E01 [1080p]",
+             "torrent_url": "https://two.test/a.torrent", "infohash": "a" * 40, "episode": 1},
         ]
-        self.assertEqual(len(SR._dedupe_candidates(rows)), 1)
+        deduped = SR._dedupe_candidates(rows)
+        self.assertEqual(len(deduped), 1)
+        self.assertEqual(deduped[0].get("infohash"), "a" * 40)
 
     def test_episode_api_rows_retain_download_fields(self):
         with tempfile.TemporaryDirectory() as td:
