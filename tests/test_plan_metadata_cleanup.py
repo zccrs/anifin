@@ -66,7 +66,7 @@ class PlanMetadataCleanupTest(unittest.TestCase):
             [_season(1, [{"ep": i, "name": f"桥段{i}", "aired": f"2023-01-{i:02d}"}
                          for i in range(1, 5)])])
         w_future = _work(
-            "f8", "未来番 第二季", "2027", "动漫/2027年-冬季番/未来番 第二季 (2027)",
+            "f8", "未来番 第二季", "2099", "动漫/2099年-冬季番/未来番 第二季 (2099)",
             [_season(1, [])], episodes=0)
         w_empty = _work(
             "g9", "空壳番", "2020", "动漫/2020年-春季番/空壳番 (2020)",
