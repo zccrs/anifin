@@ -72,17 +72,31 @@ class CloudLayoutTest(unittest.TestCase):
         d.data["root"].append({"id": "video", "name": "[G] Show - 03 [1080p].mkv", "dir": False})
         items = [{"fid": "video", "pc": "pick", "n": "[G] Show - 03 [1080p].mkv"}]
         out = cloud_layout.normalize(d, "root", self.work, self.task, items)
-        self.assertEqual(out[0]["n"], "测试番 - S02E03.mkv")
+        self.assertEqual(out[0]["n"], "测试番 - S02E03 - G - 1080p.mkv")
         self.assertEqual(out[0]["source_name"], "[G] Show - 03 [1080p].mkv")
         self.assertEqual(out[0]["std_path"],
-                         "动漫/测试番 (2026) {tmdb-123}/Season 02/测试番 - S02E03.mkv")
+                         "动漫/测试番 (2026) {tmdb-123}/Season 02/测试番 - S02E03 - G - 1080p.mkv")
+
+    def test_new_download_gets_detected_variant_without_collision(self):
+        d = MemoryDrive()
+        original = "[Doomdos] - 时光代理人 第三季 - 第2话 - [4K BILIBILI COM WEB-DL].mp4"
+        d.data["root"].append({"id": "video", "name": original, "dir": False})
+
+        out = cloud_layout.normalize(d, "root", {
+            "title": "时光代理人 第三季 Part One", "year": "2026",
+            "tmdb": "123542", "library": "动漫",
+        }, {"season": 3, "ep": 2}, [{"fid": "video", "n": original}])
+
+        self.assertEqual(out[0]["n"],
+                         "时光代理人 第三季 Part One - S03E02 - Doomdos - 2160p.mp4")
+        self.assertEqual(out[0]["source_name"], original)
 
     def test_multiple_versions_get_version_suffix_without_overwriting(self):
         d = MemoryDrive()
         d.data["root"].append({"id": "v1", "name": "[GroupA] 1080p.mkv", "dir": False})
         first = cloud_layout.normalize(d, "root", self.work, self.task,
                                        [{"fid": "v1", "n": "[GroupA] 1080p.mkv"}])
-        self.assertEqual(first[0]["n"], "测试番 - S02E03.mkv")
+        self.assertEqual(first[0]["n"], "测试番 - S02E03 - GroupA - 1080p.mkv")
         d.data["root"].append({"id": "v2", "name": "[GroupB] 2160p.mkv", "dir": False})
         second = cloud_layout.normalize(d, "root", self.work, self.task,
                                         [{"fid": "v2", "n": "[GroupB] 2160p.mkv"}])
