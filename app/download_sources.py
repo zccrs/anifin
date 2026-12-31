@@ -677,6 +677,30 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
     return written_eps, merged_rows
 
 
+def _scan_sidecars(visible_root):
+    sidecars = {}
+    for directory, _dirs, files in os.walk(visible_root, followlinks=False):
+        for name in files:
+            if not name.endswith(".sources.json"):
+                continue
+            path = os.path.join(directory, name)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    obj = json.load(fh)
+                osn = int(obj.get("season") or 1)
+                raw_ep = obj.get("episode") if obj.get("episode") is not None else obj.get("ep")
+                oep = int(raw_ep or 0)
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+            if oep > 0:
+                entry = sidecars.setdefault((osn, oep), {
+                    "paths": [], "sources": [], "default_index": obj.get("default_index", 0)})
+                entry["paths"].append(path)
+                entry["sources"].extend(x for x in (obj.get("sources") or [])
+                                         if isinstance(x, dict))
+    return sidecars
+
+
 def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
     """Merge expanded UGC page rows into writable per-episode sidecars.
 
@@ -713,29 +737,9 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
     if not grouped:
         return 0
 
-    sidecars = {}
-    for directory, _dirs, files in os.walk(visible_root, followlinks=False):
-        for name in files:
-            if not name.endswith(".sources.json"):
-                continue
-            path = os.path.join(directory, name)
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    obj = json.load(fh)
-                osn = int(obj.get("season") or 1)
-                raw_ep = obj.get("episode") if obj.get("episode") is not None else obj.get("ep")
-                oep = int(raw_ep or 0)
-            except (OSError, ValueError, TypeError, AttributeError):
-                continue
-            if oep > 0:
-                entry = sidecars.setdefault((osn, oep), {
-                    "paths": [], "sources": [], "default_index": obj.get("default_index", 0)})
-                entry["paths"].append(path)
-                entry["sources"].extend(x for x in (obj.get("sources") or [])
-                                         if isinstance(x, dict))
-
     written = 0
     with _persist_lock:
+        sidecars = _scan_sidecars(visible_root)
         for (season, episode), candidates in grouped.items():
             existing = sidecars.get((season, episode), {"paths": [], "sources": []})
             paths = list(existing["paths"])

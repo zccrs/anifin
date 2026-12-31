@@ -3,6 +3,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -151,6 +153,66 @@ class DownloadSourcesTest(unittest.TestCase):
         rows = DS.sources_for_work("w1", meta_dir=str(self.root), rel_path=rel)
         self.assertEqual(len(rows), 3)
         self.assertEqual(sum(1 for r in rows if r.get("batch")), 1)
+
+    def test_concurrent_ugc_and_live_writers_do_not_lose_sources(self):
+        rel = "动漫/并发作品 (2024) {tmdb-1}"
+        wd = self.root / rel / "Season 01"
+        wd.mkdir(parents=True)
+        sidecar = wd / "S01E01.sources.json"
+        sidecar.write_text(json.dumps({
+            "season": 1, "episode": 1, "default_index": 0,
+            "sources": [{"source": "legacy", "title": "[legacy] 01",
+                         "infohash": "a" * 40, "season": 1, "episode": 1}],
+        }, ensure_ascii=False), encoding="utf-8")
+        orig_scan = DS._scan_sidecars
+        started, proceed = threading.Event(), threading.Event()
+
+        def slow_scan(root):
+            started.set()
+            proceed.wait(2)
+            return orig_scan(root)
+
+        live_done = threading.Event()
+        errors = []
+
+        def run_ugc():
+            try:
+                DS.persist_ugc_bili_sources("w1", str(self.root), rel, [{
+                    "source": "bilibili", "title": "[B站] 01", "season": 1, "episode": 1,
+                    "bili_ep": {"bvid": "BV1", "page": 1, "cid": 9}}])
+            except Exception as exc:
+                errors.append(exc)
+
+        def run_live():
+            try:
+                DS.merge_and_write_sidecars(
+                    {"id": "w1", "title": "并发作品", "year": "2024", "path": rel},
+                    str(self.root), rel, 1,
+                    {1: [{"source": "mikan", "title": "[live] 01",
+                          "infohash": "b" * 40, "season": 1, "episode": 1}]})
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                live_done.set()
+
+        with patch.object(DS, "_scan_sidecars", side_effect=slow_scan):
+            ugc_thread = threading.Thread(target=run_ugc)
+            live_thread = threading.Thread(target=run_live)
+            ugc_thread.start()
+            self.assertTrue(started.wait(2))
+            live_thread.start()
+            time.sleep(0.15)
+            self.assertFalse(live_done.is_set(), "live writer must wait for UGC lock")
+            proceed.set()
+            ugc_thread.join(5)
+            live_thread.join(5)
+        self.assertFalse(errors)
+        saved = json.loads(sidecar.read_text(encoding="utf-8"))
+        infohashes = {s.get("infohash") for s in saved["sources"]}
+        sources = {str(s.get("source") or "") for s in saved["sources"]}
+        self.assertIn("a" * 40, infohashes)
+        self.assertIn("b" * 40, infohashes)
+        self.assertIn("bilibili", sources)
 
     def test_merge_and_write_sidecars_invalid_season_returns_counts(self):
         self.assertEqual(
