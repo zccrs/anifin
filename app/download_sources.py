@@ -72,10 +72,14 @@ def _torrent_url_key(cand):
     if not url:
         return ""
     try:
-        path = (urllib.parse.urlparse(url).path or "").strip().rstrip("/")
+        parts = urllib.parse.urlsplit(url)
+        path = (parts.path or "").strip().rstrip("/").lower()
+        query = "&".join(sorted(p for p in (parts.query or "").split("&") if p)).lower()
     except Exception:
-        path = url.strip().rstrip("/")
-    return path.lower() or url.lower().rstrip("/")
+        path, query = url.strip().rstrip("/").lower(), ""
+    if path and query:
+        return path + "?" + query
+    return path or (url.lower().rstrip("/"))
 
 
 def _candidate_group(cand):
@@ -168,7 +172,17 @@ def dedupe_candidates(items):
         if not isinstance(cand, dict):
             continue
         strong, weak = _candidate_keys(cand)
-        match = next((seen_strong[key] for key in strong if key in seen_strong), None)
+        cand_ih = _candidate_infohash(cand)
+        match = None
+        for key in strong:
+            idx = seen_strong.get(key)
+            if idx is None:
+                continue
+            prev_ih = _candidate_infohash(out[idx])
+            if cand_ih and prev_ih and cand_ih != prev_ih:
+                continue
+            match = idx
+            break
         if match is None and weak:
             weak_idx = seen_weak.get(weak)
             if weak_idx is not None and (not strong or not has_strong[weak_idx]):
@@ -640,6 +654,8 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
                         if str(s.get("source") or "") not in drop]
         merged_by_ep[ep] = dedupe_candidates(
             _scope_rows(existing, season, ep) + _scope_rows(rows, season, ep))
+    merged_by_ep = {ep: dedupe_candidates(_scope_rows(rows, season, ep))
+                    for ep, rows in merged_by_ep.items()}
     merged_by_ep = {ep: rows for ep, rows in merged_by_ep.items() if rows}
     if not merged_by_ep:
         return 0, 0

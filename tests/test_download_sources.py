@@ -115,6 +115,46 @@ class DownloadSourcesTest(unittest.TestCase):
         self.assertEqual(out[0]["torrent"], rows[0]["torrent"])
         self.assertEqual(out[1]["torrent"], rows[3]["torrent"])
 
+    def test_dedupe_does_not_merge_on_conflicting_infohash_or_query(self):
+        rows = [
+            {"title": "[组A] 作品 - 01", "torrent": "https://host1/Download/123.torrent",
+             "infohash": "a" * 40, "season": 1, "episode": 1},
+            {"title": "[组B] 作品 - 01", "torrent": "https://host2/Download/123.torrent",
+             "infohash": "b" * 40, "season": 1, "episode": 1},
+            {"title": "[组A] 作品 - 02", "torrent": "https://host1/download?id=1",
+             "season": 1, "episode": 1},
+            {"title": "[组A] 作品 - 03", "torrent": "https://host1/download?id=2",
+             "season": 1, "episode": 1},
+        ]
+        self.assertEqual(len(DS.dedupe_candidates(rows)), 4)
+
+    def test_merge_rewrites_untouched_episode_deduped(self):
+        rel = "动漫/整季重写 (2024) {tmdb-1}"
+        wd = self.root / rel / "Season 01"
+        wd.mkdir(parents=True)
+        ih = "c" * 40
+        for ep in (1, 2):
+            sources = [{"title": f"[组A] 作品 - 0{ep}", "infohash": ih,
+                        "torrent": f"https://mikanime.tv/Download/2024010{ep}/{ih}.torrent",
+                        "season": 1, "episode": ep}]
+            if ep == 2:
+                sources.append({"title": "[组A] 作品 - 02", "infohash": ih,
+                                "torrent": f"https://mikanani.me/Download/20240102/{ih}.torrent",
+                                "season": 1, "episode": 2})
+            (wd / f"S01E0{ep}.sources.json").write_text(json.dumps({
+                "season": 1, "episode": ep, "default_index": 0, "sources": sources,
+            }, ensure_ascii=False), encoding="utf-8")
+        DS.merge_and_write_sidecars(
+            {"id": "w1", "title": "整季重写", "year": "2024", "path": rel},
+            str(self.root), rel, 1,
+            {1: [{"title": "[组A] 作品 - 01", "infohash": ih,
+                  "torrent": f"https://mikanani.me/Download/20240101/{ih}.torrent",
+                  "season": 1, "episode": 1}]})
+        ep2 = json.loads((wd / "S01E02.sources.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(ep2["sources"]), 1)
+        ep1 = json.loads((wd / "S01E01.sources.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(ep1["sources"]), 1)
+
     def test_sources_for_work_dedupes_legacy_sidecar_and_remaps_default(self):
         rel = "动漫/测试作品 (2024) {tmdb-1}"
         wd = self.root / rel / "Season 01"
