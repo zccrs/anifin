@@ -135,6 +135,23 @@ test('follow dialog uses configured source channels', async ({ page }) => {
   await expect.poll(() => sent?.channels).toEqual(['src:demo'])
 })
 
+test('notification list displays each notification arrival time', async ({ page }) => {
+  await mockApi(page)
+  const ts = 1798676078
+  await page.route('**/api/notifications', route => route.fulfill({
+    json: { ok: true, items: [{ id: ts * 1000, ts, title: '到达时间测试', body: '通知正文', read: false }], unread: 1 },
+  }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '通知' }).click()
+  const expected = await page.evaluate((seconds) => {
+    const date = new Date(seconds * 1000)
+    const pad = (value: number) => String(value).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  }, ts)
+  await expect(page.getByText(expected, { exact: true })).toBeVisible()
+})
+
 test('skip guide and inspect navigation, search, theme and notifications', async ({ page }) => {
   await mockApi(page)
   await page.goto('/')

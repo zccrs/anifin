@@ -75,6 +75,13 @@ function showBanner(text: string) {
   try { window.dispatchEvent(new CustomEvent('anifin-banner', { detail: { text } })) } catch (e) {}
 }
 
+function notificationTime(ts: unknown) {
+  const date = new Date(Number(ts) * 1000)
+  if (!Number.isFinite(date.getTime())) return ''
+  const pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '对外访问地址 public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
   { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试 追番历史 阈值 集数' },
@@ -2115,6 +2122,7 @@ export default function App() {
                     <div className="min-w-0 flex-1">
                       <div className="font-medium">{n.title}</div>
                       <div className="text-[color:var(--text-3)]">{n.body}</div>
+                      <div className="mt-0.5 text-[10px] text-[color:var(--text-3)]">{notificationTime(n.ts)}</div>
                     </div>
                     {!n.read && <button className="shrink-0 rounded-full bg-black/[0.06] px-2 py-1 text-[10px] dark:bg-white/10" onClick={async () => { await post('/api/notifications/read', { id: n.id }); loadNotes() }}>已读</button>}
                   </div>
