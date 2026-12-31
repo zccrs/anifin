@@ -1,6 +1,13 @@
 {
   "versions": [
     {
+      "version": "2.1.103",
+      "date": "2026-12-31",
+      "changes": [
+        "修复季度库虚拟季分集被 Jellyfin 按原始文件名 S01/旧季集号入库的问题：虚拟季视图重写分集媒体与派生 NFO 的虚拟文件名 SxxEyy 使其匹配虚拟季/集号（并为无同名 NFO 的变体媒体补派生 NFO），同时更新 FUSE 反查与 quarter_rel_to_real/quarter_virtual_rel/user_virtual_to_real 路径映射；确保第二季 13+12=25 集、第三季 14 集，所有季度入口可切全季。"
+      ]
+    },
+    {
       "version": "2.1.102",
       "date": "2026-12-31",
       "changes": [

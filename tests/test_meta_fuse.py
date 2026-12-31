@@ -475,18 +475,18 @@ class MetaFuseTest(unittest.TestCase):
             return data.decode("utf-8")
 
         b = "/动漫/作品 (2021)/Season 02/"
-        self.assertIn("作品A - S01E01.nfo", fs.readdir(b.rstrip("/")))
-        a_nfo = read_virtual(b + "作品A - S01E01.nfo")
+        self.assertIn("作品A - S02E01.nfo", fs.readdir(b.rstrip("/")))
+        a_nfo = read_virtual(b + "作品A - S02E01.nfo")
         self.assertEqual(int(re.search(r"<season>\s*(\d+)", a_nfo).group(1)), 2)
         self.assertEqual(int(re.search(r"<episode>\s*(\d+)", a_nfo).group(1)), 1)
-        b1 = read_virtual(b + "作品B 第2部分 - S01E01.nfo")
+        b1 = read_virtual(b + "作品B 第2部分 - S02E02.nfo")
         self.assertEqual(int(re.search(r"<season>\s*(\d+)", b1).group(1)), 2)
         self.assertEqual(int(re.search(r"<episode>\s*(\d+)", b1).group(1)), 2)
         # Missing <season>/<episode> tags are inserted, not dropped.
-        b2 = read_virtual(b + "作品B 第2部分 - S01E02.nfo")
+        b2 = read_virtual(b + "作品B 第2部分 - S02E03.nfo")
         self.assertIn("<season>2</season>", b2)
         self.assertIn("<episode>3</episode>", b2)
-        c_nfo = read_virtual("/动漫/作品C (2026)/Season 03/作品C 第三季 - S01E01.nfo")
+        c_nfo = read_virtual("/动漫/作品C (2026)/Season 03/作品C 第三季 - S03E01.nfo")
         self.assertIn("<season>3</season>", c_nfo)
         self.assertIn("<episode>1</episode>", c_nfo)
         # Reading the virtual view never modifies the source metadata NFO.
@@ -494,20 +494,20 @@ class MetaFuseTest(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("<season>1</season>", raw_a)
         self.assertNotIn("<season>2</season>", raw_a)
-        st = fs.getattr(b + "作品A - S01E01.nfo")
+        st = fs.getattr(b + "作品A - S02E01.nfo")
         self.assertEqual(st["st_mtime"], meta_fuse.VIRTUAL_EPISODE_NFO_MTIME)
         self.assertEqual((self.root / real_a / "Season 01" / "作品A - S01E01.nfo")
                          .stat().st_mtime, 1700000000)
         newer = meta_fuse.VIRTUAL_EPISODE_NFO_MTIME + 500
         os.utime(series_map, (newer, newer))
-        self.assertGreaterEqual(fs.getattr(b + "作品A - S01E01.nfo")["st_mtime"], newer)
+        self.assertGreaterEqual(fs.getattr(b + "作品A - S02E01.nfo")["st_mtime"], newer)
         # Non-NFO files keep their original content; media mtime is bumped so
         # Jellyfin rescans and re-reads the derived NFO.
-        fh = fs.open(b + "作品A - S01E01.strm", os.O_RDONLY)
-        self.assertEqual(fs.read(b + "作品A - S01E01.strm", 100, 0, fh),
+        fh = fs.open(b + "作品A - S02E01.strm", os.O_RDONLY)
+        self.assertEqual(fs.read(b + "作品A - S02E01.strm", 100, 0, fh),
                          "http://real.example/作品A - S01E01".encode("utf-8"))
-        fs.release(b + "作品A - S01E01.strm", fh)
-        self.assertEqual(fs.getattr(b + "作品A - S01E01.strm")["st_mtime"], newer)
+        fs.release(b + "作品A - S02E01.strm", fh)
+        self.assertEqual(fs.getattr(b + "作品A - S02E01.strm")["st_mtime"], newer)
         self.assertEqual((self.root / real_a / "Season 01" / "作品A - S01E01.strm")
                          .stat().st_mtime, 1700000000)
 
@@ -555,8 +555,8 @@ class MetaFuseTest(unittest.TestCase):
                 fs.release(vpath, fh)
             return int(re.search(r"<episode>\s*(\d+)", text).group(1))
 
-        self.assertEqual(read_ep(base + "作品A - S01E01.nfo"), 1)
-        self.assertEqual(read_ep(base + "作品B 第2部分 - S01E01.nfo"), 3)
+        self.assertEqual(read_ep(base + "作品A - S02E01.nfo"), 1)
+        self.assertEqual(read_ep(base + "作品B 第2部分 - S02E03.nfo"), 3)
         # In-place lower NFO edit (dir mtime unchanged) must refresh content.
         a1 = self.root / real_a / "Season 01" / "作品A - S01E01.nfo"
         a1.write_text(
@@ -564,31 +564,31 @@ class MetaFuseTest(unittest.TestCase):
             "<season>1</season></episodedetails>",
             encoding="utf-8")
         os.utime(a1, (1700000100, 1700000100))
-        fh = fs.open(base + "作品A - S01E01.nfo", os.O_RDONLY)
-        st = fs.getattr(base + "作品A - S01E01.nfo")
-        text = fs.read(base + "作品A - S01E01.nfo", st["st_size"] + 1, 0, fh).decode("utf-8")
-        fs.release(base + "作品A - S01E01.nfo", fh)
+        fh = fs.open(base + "作品A - S02E01.nfo", os.O_RDONLY)
+        st = fs.getattr(base + "作品A - S02E01.nfo")
+        text = fs.read(base + "作品A - S02E01.nfo", st["st_size"] + 1, 0, fh).decode("utf-8")
+        fs.release(base + "作品A - S02E01.nfo", fh)
         self.assertIn("edited-title", text)
-        self.assertEqual(read_ep(base + "作品A - S01E01.nfo"), 1)
+        self.assertEqual(read_ep(base + "作品A - S02E01.nfo"), 1)
         # A lower-file addition is visible even when an upper target dir exists.
         (self.root / real_b / "Season 01" / "作品B 第2部分 - S01E02.strm").write_text(
             "http://real.example/x", encoding="utf-8")
         (self.root / real_b / "Season 01" / "作品B 第2部分 - S01E02.nfo").write_text(
             "<episodedetails><episode>2</episode><season>1</season></episodedetails>",
             encoding="utf-8")
-        self.assertEqual(read_ep(base + "作品B 第2部分 - S01E02.nfo"), 4)
+        self.assertEqual(read_ep(base + "作品B 第2部分 - S02E04.nfo"), 4)
         # Media variants without a sibling NFO get a synthesized virtual NFO
         # carrying the same virtual season/episode as the canonical episode.
         (self.root / real_b / "Season 01"
          / "作品B 第2部分 - S01E01 - 1080p.strm").write_text(
             "http://real.example/x", encoding="utf-8")
-        self.assertIn("作品B 第2部分 - S01E01 - 1080p.nfo",
+        self.assertIn("作品B 第2部分 - S02E03 - 1080p.nfo",
                       fs.readdir(base.rstrip("/")))
-        self.assertEqual(read_ep(base + "作品B 第2部分 - S01E01 - 1080p.nfo"), 3)
+        self.assertEqual(read_ep(base + "作品B 第2部分 - S02E03 - 1080p.nfo"), 3)
         # Stale/partial cache entry without the file must force a recompute.
         key = ((real_a + "/Season 01", real_b + "/Season 01"), "Season 02")
         fs._episode_map_cache[key] = (fs._episode_cache_signature(key[0]), {})
-        self.assertEqual(read_ep(base + "作品B 第2部分 - S01E01.nfo"), 3)
+        self.assertEqual(read_ep(base + "作品B 第2部分 - S02E03.nfo"), 3)
 
     def test_lower_layer_whiteout_device_is_hidden(self):
         lower = self.base / "official-whiteout"

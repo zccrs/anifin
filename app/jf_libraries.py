@@ -208,6 +208,81 @@ def _series_nfo_text(meta_dir, anchor_rel, title, year, tmdb, series_id):
 
 
 _QUARTER_SEASON_ORDER = {"冬季番": 1, "春季番": 2, "夏季番": 3, "秋季番": 4}
+_SEASON_EP_RE = re.compile(r"S(\d+)E(\d+)", re.I)
+_EPISODE_MEDIA_EXTS = (".strm", ".mkv", ".mp4", ".avi", ".m4v", ".mov",
+                       ".webm", ".ts", ".m2ts", ".flv", ".wmv")
+
+
+def _meta_dir_for_mapping():
+    try:
+        import config as C
+        return str(C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
+    except Exception:
+        return str(ML.META_ROOT)
+
+
+def _season_episode_maps(meta, targets, vsn):
+    """Per-target {original episode key: virtual episode number}."""
+    maps = []
+    offset = 0
+    for target in targets:
+        root = os.path.join(str(meta or ""), str(target))
+        try:
+            names = sorted(os.listdir(root))
+        except OSError:
+            names = []
+        found = set()
+        for name in names:
+            low = name.lower()
+            if low in ("tvshow.nfo", "season.nfo"):
+                continue
+            if not (low.endswith(".nfo") or low.endswith(_EPISODE_MEDIA_EXTS)):
+                continue
+            fm = _SEASON_EP_RE.search(name)
+            if fm:
+                found.add(("n", int(fm.group(2))))
+            elif low.endswith(".nfo"):
+                try:
+                    with open(os.path.join(root, name), encoding="utf-8",
+                              errors="ignore") as fh:
+                        text = fh.read(256 * 1024)
+                    em = re.search(r"<episode(?:\s[^>]*)?>\s*(\d+)\s*</episode>",
+                                   text, re.I | re.S)
+                except OSError:
+                    em = None
+                if em:
+                    found.add(("n", int(em.group(1))))
+                else:
+                    found.add(("f", os.path.splitext(name)[0]))
+        distinct = sorted(
+            found, key=lambda k: (0, k[1], "") if k[0] == "n" else (1, 0, k[1]))
+        maps.append({k: offset + i + 1 for i, k in enumerate(distinct)})
+        offset += len(distinct)
+    return maps
+
+
+def _episode_virtual_name(name, vsn, mapping):
+    fm = _SEASON_EP_RE.search(str(name or ""))
+    if not fm:
+        return name
+    v_ep = mapping.get(("n", int(fm.group(2))))
+    if v_ep is None:
+        return name
+    return _SEASON_EP_RE.sub(f"S{int(vsn):02d}E{int(v_ep):02d}", name, count=1)
+
+
+def _resolve_season_tail(meta, targets, vsn, tail):
+    maps = _season_episode_maps(meta, targets, vsn)
+    for target, mapping in zip(targets, maps):
+        root = os.path.join(str(meta or ""), str(target))
+        try:
+            names = os.listdir(root)
+        except OSError:
+            names = []
+        for name in names:
+            if _episode_virtual_name(name, vsn, mapping) == tail or name == tail:
+                return str(target), name
+    return None
 
 
 def _part_release_sort_key(rel):
@@ -659,15 +734,11 @@ def quarter_rel_to_real(rel):
         value = (row.get("seasons") or {}).get(vname)
         targets = value if isinstance(value, list) else [value]
         candidates = [str(t or "") for t in targets if str(t or "")]
-        if tail and len(candidates) > 1:
-            try:
-                import config as C
-                meta = str(C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
-            except Exception:
-                meta = str(ML.META_ROOT)
-            for target in candidates:
-                if os.path.isfile(os.path.join(meta, target, tail)):
-                    return target + "/" + tail
+        if tail and candidates:
+            resolved = _resolve_season_tail(
+                _meta_dir_for_mapping(), candidates, int(m.group(1)), tail)
+            if resolved:
+                return resolved[0] + "/" + resolved[1]
         if candidates:
             return candidates[0] + ("/" + tail if tail else "")
         return rel
@@ -800,10 +871,30 @@ def _virtual_rel_from_rows(rel, rows):
             continue
         for season_name, value in (row.get("seasons") or {}).items():
             targets = value if isinstance(value, list) else [value]
+            sm = re.fullmatch(r"(?i)Season\s+0*(\d+)", str(season_name))
+            vsn = int(sm.group(1)) if sm else 0
             for target in targets:
                 t = os.path.normpath(str(target or ""))
                 if t and (rel == t or rel.startswith(t + "/")):
-                    cand = d + "/" + str(season_name) + rel[len(t):]
+                    tail = rel[len(t):].lstrip("/")
+                    if tail and vsn:
+                        meta = _meta_dir_for_mapping()
+                        maps = _season_episode_maps(
+                            meta, [os.path.normpath(str(x or "")) for x in targets], vsn)
+                        try:
+                            idx = [os.path.normpath(str(x or "")) for x in targets].index(t)
+                        except ValueError:
+                            idx = -1
+                        mapping = maps[idx] if 0 <= idx < len(maps) else {}
+                        if "/" in tail:
+                            head, _sep, fname = tail.rpartition("/")
+                            vtail = head + "/" + _episode_virtual_name(fname, vsn, mapping)
+                        else:
+                            vtail = _episode_virtual_name(tail, vsn, mapping)
+                    else:
+                        vtail = tail
+                    cand = d + "/" + str(season_name) + \
+                        (("/" + vtail) if vtail else "")
                     consider(len(t), cand, d)
         for hide in list(row.get("hide_paths") or []) + [row.get("root_path")]:
             h = os.path.normpath(str(hide or ""))
@@ -846,13 +937,21 @@ def user_virtual_to_real(rel):
             first, _sep, tail = rest.partition("/")
             m = re.fullmatch(r"(?i)Season\s+0*(\d+)", first)
             target = ""
+            resolved_tail = tail
             if m:
                 value = (row.get("seasons") or {}).get(
                     f"Season {int(m.group(1)):02d}")
                 targets = value if isinstance(value, list) else [value]
-                target = next((str(t or "") for t in targets if str(t or "")), "")
+                candidates = [str(t or "") for t in targets if str(t or "")]
+                if tail and candidates:
+                    resolved = _resolve_season_tail(
+                        _meta_dir_for_mapping(), candidates, int(m.group(1)), tail)
+                    if resolved:
+                        target, resolved_tail = resolved
+                if not target:
+                    target = candidates[0] if candidates else ""
             if target:
-                cand = target + ("/" + tail if tail else "")
+                cand = target + ("/" + resolved_tail if resolved_tail else "")
             else:
                 cand = root + "/" + rest
         if best is None or len(d) > best[0]:

@@ -922,14 +922,17 @@ class SeriesAggregationTest(unittest.TestCase):
         Path(jf._quarter_series_file()).write_text(json.dumps(data), encoding="utf-8")
         entry = "动漫/2023年-夏季番/无职转生 (2021)"
         part2_ep = "无职转生 第二季 第2部分 - S01E25.strm"
+        virtual_part2 = "无职转生 第二季 第2部分 - S02E04.strm"
+        self.assertEqual(jf.quarter_rel_to_real(entry + "/Season 02/" + virtual_part2),
+                         s2b + "/Season 01/" + part2_ep)
         self.assertEqual(jf.quarter_rel_to_real(entry + "/Season 02/" + part2_ep),
                          s2b + "/Season 01/" + part2_ep)
         self.assertEqual(
             follow_ops._jf_rel_path("/media/anif/quarter-library/" + entry +
-                                    "/Season 02/" + part2_ep),
+                                    "/Season 02/" + virtual_part2),
             s2b + "/Season 01/" + part2_ep)
         self.assertEqual(jf.quarter_virtual_rel(s2b + "/Season 01/" + part2_ep),
-                         "动漫/2024年-春季番/无职转生 (2021)/Season 02/" + part2_ep)
+                         "动漫/2024年-春季番/无职转生 (2021)/Season 02/" + virtual_part2)
 
     def test_quarter_fuse_view_switches_all_three_seasons_from_any_entry(self):
         # c_apz6ti: every entry exposes Season 01/02/03 and Season 02 merges
@@ -955,16 +958,16 @@ class SeriesAggregationTest(unittest.TestCase):
             s2 = "/" + virtual + "/Season 02"
             self.assertTrue(stat.S_ISDIR(fs.getattr(s2)["st_mode"]))
             names = fs.readdir(s2)
-            self.assertIn("无职转生 第二季 - S01E01.strm", names)
-            self.assertIn("无职转生 第二季 - S01E13.strm", names)
-            self.assertIn("无职转生 第二季 第2部分 - S01E14.strm", names)
-            self.assertIn("无职转生 第二季 第2部分 - S01E25.strm", names)
+            self.assertIn("无职转生 第二季 - S02E01.strm", names)
+            self.assertIn("无职转生 第二季 - S02E02.strm", names)
+            self.assertIn("无职转生 第二季 第2部分 - S02E03.strm", names)
+            self.assertIn("无职转生 第二季 第2部分 - S02E04.strm", names)
             for rel, expect in (
                     ("/" + virtual + "/Season 01/无职转生 - S01E01.strm",
                      "http://real.example/无职转生 - S01E01.strm"),
-                    (s2 + "/无职转生 第二季 - S01E01.strm",
+                    (s2 + "/无职转生 第二季 - S02E01.strm",
                      "http://real.example/无职转生 第二季 - S01E01.strm"),
-                    (s2 + "/无职转生 第二季 第2部分 - S01E25.strm",
+                    (s2 + "/无职转生 第二季 第2部分 - S02E04.strm",
                      "http://real.example/无职转生 第二季 第2部分 - S01E25.strm"),
                     ("/" + virtual + "/Season 03/无职转生 第三季 - S01E01.strm",
                      "http://real.example/无职转生 第三季 - S01E01.strm")):
@@ -978,7 +981,8 @@ class SeriesAggregationTest(unittest.TestCase):
             self.assertEqual(cm.exception.errno, mod_noent())
         # Writes inside a merged season land in the real part directory.
         part2_file = "无职转生 第二季 第2部分 - S01E25.strm"
-        new_v = "/" + entries[0] + "/Season 02/" + part2_file
+        part2_virtual = "无职转生 第二季 第2部分 - S02E04.strm"
+        new_v = "/" + entries[0] + "/Season 02/" + part2_virtual
         fh = fs.open(new_v, os.O_WRONLY | os.O_TRUNC)
         fs.write(new_v, b"http://updated.example/part2", 0, fh)
         fs.release(new_v, fh)
