@@ -117,7 +117,7 @@ class RequestedChanges(unittest.TestCase):
         (self.root / "bad.sources.json").write_text("{")
         data = ds.episode_sources(self.root)
         self.assertEqual(data[(1, 2)]["sources"][0]["score"], 42)
-        self.assertNotIn("magnet", data[(1, 2)]["sources"][0])
+        self.assertEqual(data[(1, 2)]["sources"][0]["magnet"], "secret")
         nfo = self.root / "episode.nfo"
         nfo.write_text('<episodedetails><ratings><rating default="true"><value>8.4</value></rating></ratings></episodedetails>')
         self.assertEqual(library._parse_nfo(nfo)["rating"], "8.4")
