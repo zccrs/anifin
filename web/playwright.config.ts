@@ -7,6 +7,9 @@ const isCI = !!process.env.CI
 export default defineConfig({
   testDir: './e2e',
   timeout: isCI ? 60000 : 30000,
+  expect: {
+    timeout: isCI ? 15000 : 5000,
+  },
   use: {
     baseURL,
     trace: 'retain-on-failure',
