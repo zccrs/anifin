@@ -404,8 +404,14 @@ class VideoManager:
 
     @staticmethod
     def _child_dir(provider, entries, name):
-        for x in entries or []:
-            if _entry_name(x) == str(name or "") and is_dir_entry(provider, x):
+        want = str(name or "")
+        dirs = [x for x in (entries or []) if is_dir_entry(provider, x)]
+        for x in dirs:
+            if _entry_name(x) == want:
+                return x
+        # 旧 {tmdb-ID} 作品目录兼容：规范目录不存在时复用等价旧目录。
+        for x in dirs:
+            if layout.folder_matches(_entry_name(x), want):
                 return x
         return None
 
@@ -506,6 +512,8 @@ class VideoManager:
                     cur_season = int(work.get("season_number") or 0)
                 except (TypeError, ValueError):
                     cur_season = 0
+            if not cur_season:
+                cur_season = layout._series_season_number(work)
 
         def _sibling_season(name):
             import library as _L
@@ -666,13 +674,30 @@ class VideoManager:
         base = self.target_virtual_base(target)
         cat = layout._category(work)
         title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
-        work_rel = "/" + "/".join([p for p in path.split("/") if p] + [cat, title_dir])
+        root_rel = "/" + "/".join([p for p in path.split("/") if p])
+        work_rel = root_rel + "/" + cat + "/" + title_dir
         try:
             folder = video_store.drive.resolve(uid, work_rel, directory=True)
         except (ValueError, OSError):
             return
         if not folder.is_dir():
-            return
+            # 旧 {tmdb-ID} 目录兼容：规范目录不存在时复用等价旧目录。
+            try:
+                cat_dir = video_store.drive.resolve(uid, root_rel + "/" + cat, directory=True)
+                names = sorted(p.name for p in cat_dir.iterdir()
+                               if p.is_dir() and not p.is_symlink()) if cat_dir.is_dir() else []
+            except (ValueError, OSError):
+                names = []
+            legacy = next((n for n in names if layout.folder_matches(n, title_dir)), "")
+            if not legacy:
+                return
+            try:
+                folder = video_store.drive.resolve(
+                    uid, root_rel + "/" + cat + "/" + legacy, directory=True)
+            except (ValueError, OSError):
+                return
+            if not folder.is_dir():
+                return
         if movie:
             vdir = _virtual_join(base, cat, title_dir)
             for p in folder.iterdir():

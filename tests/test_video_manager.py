@@ -277,14 +277,14 @@ class VideoManagerTest(unittest.TestCase):
         self.assertEqual(parsed["name"], "Test - S01E01.mkv")
         self.assertEqual(
             parsed["storage_path"],
-            "/115网盘/视频/动漫/Test (2026) {tmdb-1}/Season 01/Test - S01E01.mkv")
+            "/115网盘/视频/动漫/Test (2026)/Season 01/Test - S01E01.mkv")
         self.assertEqual(vm.find_real_url(WORK, 1, 1), real_url)
         self.assertEqual(placeholder._find_real_url(cfg, WORK, 1, 1), real_url)
         with patch("meta_layout.USER_LAYER_ROOT", ""), patch("meta_layout.META_ROOT", ""):
             result = vm.existing_video_map(WORK)
         self.assertIn((1, 1), result)
         self.assertEqual(result[(1, 1)]["path"],
-                         "/115网盘/视频/动漫/Test (2026) {tmdb-1}/Season 01/Test - S01E01.mkv")
+                         "/115网盘/视频/动漫/Test (2026)/Season 01/Test - S01E01.mkv")
         # proxy 反向解析只命中真实 .strm，不命中占位
         fp, _root = vm.find_strm_for_stream("/v/115/m1~f1/Test%20-%20S01E01.mkv")
         self.assertEqual(Path(fp), strm)

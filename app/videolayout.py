@@ -1,12 +1,14 @@
 """视频存储目录布局：按网盘媒体库标准建立分类/作品/季度目录和文件名。
 
 视频目录（cfg.video_dir，默认未设置）只放视频本体：
-  动漫/剧名 (年份) {tmdb-ID}/Season 01/剧名 - S01E01.mkv
-  电视剧/剧名 (年份) {tmdb-ID}/Season 01/剧名 - S01E01.mkv
+  动漫/剧名 (年份)/Season 01/剧名 - S01E01.mkv
+  电视剧/剧名 (年份)/Season 01/剧名 - S01E01.mkv
   电影/片名 (年份)/片名 (年份).mkv
+作品目录名与元数据目录 basename 一致并去掉旧 {tmdb-ID} 后缀（与云端视频目录、
+元数据目录统一，避免同一作品拆成两个目录）；旧 {tmdb-ID} 目录仍可识别复用。
 多版本同集：动漫/.../Season 01/剧名 - S01E01 - 2160p.mkv、剧名 - S01E01 - 1080p.mkv
-电影目录名不放 {tmdb-ID}（TMDB 同名/多版本会被媒体服务器拆成多条），id 写进
-保存到元数据目录的 movie.nfo。元数据（nfo/海报/字幕/弹幕/strm）仍然只放元数据目录。
+TMDB id 写进保存到元数据目录的 nfo。元数据（nfo/海报/字幕/弹幕/strm）仍然只放
+元数据目录。
 """
 import os
 import re
@@ -47,21 +49,58 @@ def _base_title(work):
     return _sanitize((work or {}).get("title") or (work or {}).get("name") or "未命名")
 
 
-def series_folder_name(work):
+_TMDB_TAG_RE = re.compile(r"(?i)\s*\{tmdb-\d+\}\s*$")
+
+
+def strip_tmdb_tag(name):
+    """去掉旧命名规则追加在末尾的 ``{tmdb-ID}`` 后缀。"""
+    return _TMDB_TAG_RE.sub("", str(name or "").strip()).strip()
+
+
+def folder_matches(existing, canonical):
+    """已有目录名是否等价于当前规范名（兼容旧 ``{tmdb-ID}`` 后缀目录）。"""
+    existing, canonical = str(existing or "").strip(), str(canonical or "").strip()
+    if not existing or not canonical:
+        return False
+    return existing == canonical or strip_tmdb_tag(existing) == canonical
+
+
+def find_existing_folder(parent_dir, canonical):
+    """返回 parent_dir 下与 canonical 等价的已有目录名（规范名优先，兼容旧 tmdb 目录）。"""
+    canonical = str(canonical or "").strip()
+    if not canonical:
+        return ""
+    try:
+        names = os.listdir(parent_dir)
+    except OSError:
+        return ""
+    if canonical in names and os.path.isdir(os.path.join(parent_dir, canonical)):
+        return canonical
+    for name in sorted(names):
+        if folder_matches(name, canonical) and os.path.isdir(os.path.join(parent_dir, name)):
+            return name
+    return ""
+
+
+def _work_folder_name(work):
+    """作品目录名：优先取元数据 path basename（去掉旧 tmdb 后缀），否则 title (year)。"""
+    rel = str((work or {}).get("path") or "").strip().strip("/")
+    base = strip_tmdb_tag(os.path.basename(rel)) if rel else ""
+    if base:
+        return _sanitize(base)
     title = _base_title(work)
     year = _year_of(work)
-    tmdb = _tmdb_of(work)
-    s = f"{title} ({year})" if year else title
-    if tmdb:
-        s += f" {{tmdb-{tmdb}}}"
-    return s
+    return f"{title} ({year})" if year else title
+
+
+def series_folder_name(work):
+    """系列作品目录名：与元数据目录名一致，不再拼 {tmdb-ID} 后缀。"""
+    return _work_folder_name(work)
 
 
 def movie_folder_name(work):
     """电影文件夹不带 {tmdb-ID}，避免 JF/Emby 把多版本拆条。"""
-    title = _base_title(work)
-    year = _year_of(work)
-    return f"{title} ({year})" if year else title
+    return _work_folder_name(work)
 
 
 def _category(work):
@@ -264,6 +303,10 @@ def ensure_work_dir(cfg, work, season=None, log=None):
             log("视频存储目录未设置，跳过创建视频子目录")
         return None
     try:
+        parent = os.path.dirname(wd)
+        existing = find_existing_folder(parent, os.path.basename(wd))
+        if existing:
+            wd = os.path.join(parent, existing)
         os.makedirs(wd, exist_ok=True)
         if _category(work) != "电影" and season is not None:
             try:
@@ -285,7 +328,7 @@ def work_for(title, library="电影", year="", tmdb=""):
 
 
 _LAYOUT_WORK_KEYS = (
-    "title", "name", "year", "tmdb", "library", "season_number", "seasonNumber",
+    "title", "name", "year", "tmdb", "library", "path", "season_number", "seasonNumber",
     "seasonnumber", "season_label", "seasonLabel", "seasonlabel",
     "series_id", "series_title",
 )

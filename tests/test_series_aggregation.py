@@ -174,7 +174,7 @@ class SeriesAggregationTest(unittest.TestCase):
             jf.user_virtual_to_real("动漫/单季作品 (2026) {tmdb-999999}"), REL_SINGLE)
         qm = json.loads(Path(jf._quarter_series_file()).read_text())
         self.assertEqual(qm["view"], "quarter")
-        self.assertIn("动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}",
+        self.assertIn("动漫/2026年-春季番/冰之城墙 (2026)",
                       {r["dir"] for r in qm["series"]})
 
     def test_quarter_builder_and_path_projection(self):
@@ -186,8 +186,8 @@ class SeriesAggregationTest(unittest.TestCase):
         data = jf._build_quarter_series_map(meta_dir=str(self.meta))
         self.assertEqual(data["view"], "quarter")
         rows = {r["dir"]: r for r in data["series"]}
-        spring = "动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}"
-        autumn = "动漫/2026年-秋季番/冰之城墙 (2026) {tmdb-283428}"
+        spring = "动漫/2026年-春季番/冰之城墙 (2026)"
+        autumn = "动漫/2026年-秋季番/冰之城墙 (2026)"
         self.assertEqual(set(rows), {spring, autumn})
         expected_seasons = {
             "Season 01": REL1 + "/Season 01",
@@ -236,11 +236,11 @@ class SeriesAggregationTest(unittest.TestCase):
         _write_work(self.meta, rel_b, "作品 第二季", 2, "series777", "777777", "作品 - S02E01.strm")
         data = jf._build_quarter_series_map(meta_dir=str(self.meta), allowed=[rel_a, rel_b])
         rows = {r["dir"]: r for r in data["series"]}
-        winter = "动漫/2024年-冬季番/作品 (2024) {tmdb-777777}"
-        spring = "动漫/2024年-春季番/作品 (2024) {tmdb-777777}"
-        self.assertEqual(rows[winter]["dir"], rel_a)
+        winter = "动漫/2024年-冬季番/作品 (2024)"
+        spring = "动漫/2024年-春季番/作品 (2024)"
+        self.assertEqual(rows[winter]["dir"], winter)
         self.assertIn(spring, rows)
-        self.assertNotIn(rel_a, data["hide"])
+        self.assertIn(rel_a, data["hide"])
         self.assertIn(rel_b, data["hide"])
         self.assertEqual(rows[winter]["root_path"], rel_a)
         expected_seasons = {
@@ -261,9 +261,9 @@ class SeriesAggregationTest(unittest.TestCase):
             cache_dir=self.base / "cache_same", fetch=lambda *_: None)
         self.addCleanup(fs.close_all)
         winter_names = fs.readdir("/动漫/2024年-冬季番")
-        self.assertEqual(winter_names.count("作品 (2024) {tmdb-777777}"), 1)
-        self.assertTrue(stat.S_ISDIR(fs.getattr("/" + rel_a)["st_mode"]))
-        root_names = fs.readdir("/" + rel_a)
+        self.assertEqual(winter_names.count("作品 (2024)"), 1)
+        self.assertTrue(stat.S_ISDIR(fs.getattr("/" + winter)["st_mode"]))
+        root_names = fs.readdir("/" + winter)
         self.assertIn("Season 01", root_names)
         self.assertIn("Season 02", root_names)
         with self.assertRaises(meta_fuse.FuseOSError):
@@ -285,7 +285,7 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertIn("2026年-秋季番", fs.readdir("/动漫"))
         spring_q = fs.readdir("/动漫/2026年-春季番")
         autumn_q = fs.readdir("/动漫/2026年-秋季番")
-        sdir_name = "冰之城墙 (2026) {tmdb-283428}"
+        sdir_name = "冰之城墙 (2026)"
         self.assertIn(sdir_name, spring_q)
         self.assertNotIn("冰之城墙 第一季 (2026) {tmdb-283428}", spring_q)
         self.assertIn(sdir_name, autumn_q)
@@ -335,7 +335,7 @@ class SeriesAggregationTest(unittest.TestCase):
         deadline = time.time() + 2.0
         while time.time() < deadline and not rec.events:
             time.sleep(0.05)
-        self.assertTrue(any(e[0] == "entry" and e[1] == "动漫/2026年-春季番/冰之城墙 (2026) {tmdb-283428}"
+        self.assertTrue(any(e[0] == "entry" and e[1] == "动漫/2026年-春季番/冰之城墙 (2026)"
                             for e in rec.events))
 
     def test_plan_points_user_category_library_to_category_root(self):
@@ -865,10 +865,10 @@ class SeriesAggregationTest(unittest.TestCase):
             meta_dir=str(self.meta), allowed=[s1, s2a, s2b, s3])
         rows = {r["dir"]: r for r in data["series"]}
         quarters = {
-            "动漫/2021年-冬季番/无职转生 (2021) {tmdb-94664}",
-            "动漫/2023年-夏季番/无职转生 (2021) {tmdb-94664}",
-            "动漫/2024年-春季番/无职转生 (2021) {tmdb-94664}",
-            "动漫/2026年-夏季番/无职转生 (2021) {tmdb-94664}",
+            "动漫/2021年-冬季番/无职转生 (2021)",
+            "动漫/2023年-夏季番/无职转生 (2021)",
+            "动漫/2024年-春季番/无职转生 (2021)",
+            "动漫/2026年-夏季番/无职转生 (2021)",
         }
         self.assertEqual(set(rows), quarters)
         expected_s2 = [s2a + "/Season 01", s2b + "/Season 01"]
@@ -881,7 +881,7 @@ class SeriesAggregationTest(unittest.TestCase):
             self.assertEqual(row["hide_paths"], sorted([s1, s2a, s2b, s3]))
         self.assertEqual(data["hide"], sorted([s1, s2a, s2b, s3]))
         Path(jf._quarter_series_file()).write_text(json.dumps(data), encoding="utf-8")
-        entry = "动漫/2023年-夏季番/无职转生 (2021) {tmdb-94664}"
+        entry = "动漫/2023年-夏季番/无职转生 (2021)"
         part2_ep = "无职转生 第二季 第2部分 - S01E25.strm"
         self.assertEqual(jf.quarter_rel_to_real(entry + "/Season 02/" + part2_ep),
                          s2b + "/Season 01/" + part2_ep)
@@ -890,7 +890,7 @@ class SeriesAggregationTest(unittest.TestCase):
                                     "/Season 02/" + part2_ep),
             s2b + "/Season 01/" + part2_ep)
         self.assertEqual(jf.quarter_virtual_rel(s2b + "/Season 01/" + part2_ep),
-                         "动漫/2024年-春季番/无职转生 (2021) {tmdb-94664}/Season 02/" + part2_ep)
+                         "动漫/2024年-春季番/无职转生 (2021)/Season 02/" + part2_ep)
 
     def test_quarter_fuse_view_switches_all_three_seasons_from_any_entry(self):
         # c_apz6ti: every entry exposes Season 01/02/03 and Season 02 merges

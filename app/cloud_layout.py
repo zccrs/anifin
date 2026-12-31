@@ -106,9 +106,16 @@ def normalize(adapter, root, work, task, items):
         parent = str(root or "")
         if not parent:
             raise ValueError("视频目录未配置")
-        for part in parts[:-1]:
+        for idx, part in enumerate(parts[:-1]):
             entries = adapter.entries(parent)
-            dirs = [x for x in entries if x["dir"] and x["name"] == part]
+            if idx == 1:
+                # 作品目录：规范名优先，兼容复用旧的 {tmdb-ID} 目录，避免重复建目录。
+                dirs = [x for x in entries if x["dir"] and layout.folder_matches(x["name"], part)]
+                exact = [x for x in dirs if x["name"] == part]
+                if len(exact) == 1:
+                    dirs = exact
+            else:
+                dirs = [x for x in entries if x["dir"] and x["name"] == part]
             if len(dirs) > 1:
                 raise ValueError("存在同名目录：" + part)
             parent = dirs[0]["id"] if dirs else adapter.mkdir(parent, part)

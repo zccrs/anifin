@@ -276,7 +276,7 @@ def _series_group_core(members, meta):
         "year": year,
         "tmdb": tmdb,
         "sid": sid,
-        "folder": VL.series_folder_name({"title": series_title, "year": year, "tmdb": tmdb}),
+        "folder": VL.series_folder_name({"title": series_title, "year": year}),
         "nfo": _series_nfo_text(meta, anchor_rel, series_title, year, tmdb, sid),
     }
 

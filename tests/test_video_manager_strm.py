@@ -300,13 +300,13 @@ class StrmResolveTest(unittest.TestCase):
                              work=WORK, season=1, episode=1)
         self.assertEqual(
             info["storage_path"],
-            "/115网盘/视频/动漫/Test (2026) {tmdb-1}/Season 01/Test - S01E01.mkv")
+            "/115网盘/视频/动漫/Test (2026)/Season 01/Test - S01E01.mkv")
         movie_info = vm.parse_strm("http://x/v/115/m1~m/电影.mkv", work=MOVIE)
         self.assertEqual(movie_info["storage_path"], "/115网盘/视频/电影/电影 (2024)/电影.mkv")
         no_ext = vm.parse_strm("http://x/v/115/m1~f1/Test", work=WORK, season=2, episode=1)
         self.assertEqual(
             no_ext["storage_path"],
-            "/115网盘/视频/动漫/Test (2026) {tmdb-1}/Season 02/Test.mkv")
+            "/115网盘/视频/动漫/Test (2026)/Season 02/Test.mkv")
         ph = vm.parse_strm("http://x/v/placeholder/abcdef123456/S01E01", work=WORK)
         self.assertEqual(ph["storage_path"], "")
 

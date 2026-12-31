@@ -64,7 +64,7 @@ class CloudLayoutTest(unittest.TestCase):
         self.assertEqual(out[0]["name"], "测试番 - S02E03.mkv")
         self.assertEqual(out[0]["source_name"], "release.mkv")
         self.assertEqual(out[0]["pc"], "pick")
-        self.assertEqual(out[0]["std_path"], "动漫/测试番 (2026) {tmdb-123}/Season 02/测试番 - S02E03.mkv")
+        self.assertEqual(out[0]["std_path"], "动漫/测试番 (2026)/Season 02/测试番 - S02E03.mkv")
         self.assertEqual(cloud_layout.normalize(d, "root", self.work, self.task, items), out)
 
     def test_existing_different_filename_gets_canonical_rename(self):
@@ -75,7 +75,7 @@ class CloudLayoutTest(unittest.TestCase):
         self.assertEqual(out[0]["n"], "测试番 - S02E03 - G - 1080p.mkv")
         self.assertEqual(out[0]["source_name"], "[G] Show - 03 [1080p].mkv")
         self.assertEqual(out[0]["std_path"],
-                         "动漫/测试番 (2026) {tmdb-123}/Season 02/测试番 - S02E03 - G - 1080p.mkv")
+                         "动漫/测试番 (2026)/Season 02/测试番 - S02E03 - G - 1080p.mkv")
 
     def test_new_download_gets_detected_variant_without_collision(self):
         d = MemoryDrive()

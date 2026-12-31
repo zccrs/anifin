@@ -1466,11 +1466,19 @@ def _bili_dest_path(target, work, season, ep, source_title=""):
     import lazy_drive
     import videolayout as VL
     root = lazy_drive.resolve(target["uid"], target["path"])
-    layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+    layout = VL.layout_work(work)
     variant = VL.version_from_title(source_title) if source_title else ""
     if not variant:
         variant = "B站"
     path = VL.target_path({"video_dir": str(root)}, layout, season, ep, ".mp4", variant=variant)
+    cat = VL._category(layout)
+    name = VL.movie_folder_name(layout) if cat == "电影" else VL.series_folder_name(layout)
+    existing = VL.find_existing_folder(os.path.join(str(root), cat), name)
+    if existing and existing != name:
+        rel_parts = os.path.relpath(path, root).split(os.sep)
+        if len(rel_parts) >= 2 and rel_parts[1] == name:
+            rel_parts[1] = existing
+            path = os.path.join(str(root), *rel_parts)
     rel = os.path.relpath(path, root)
     return path, rel
 
@@ -1489,7 +1497,7 @@ def _bili_storage_target(cfg):
 
 def _bili_115_plan(work, season, ep, source_title=""):
     import videolayout as VL
-    layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+    layout = VL.layout_work(work)
     # Keep B站 direct downloads consistent with torrent downloads: the source tag
     # prevents different encodes from colliding in the same episode slot.
     variant = VL.version_from_title(source_title) if source_title else "B站"
@@ -1502,7 +1510,8 @@ def _bili_115_plan(work, season, ep, source_title=""):
 
 
 def _bili_final_filename(work, season, ep, variant):
-    layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+    import videolayout as VL
+    layout = VL.layout_work(work)
     path = VL.target_path({"video_dir": "/virtual"}, layout, season, ep,
                           ".mp4", variant=variant or "B站官方")
     return os.path.basename(path)
@@ -1552,8 +1561,12 @@ def repair_bili_history_name(cfg, work_id, season, episode, log=_log):
     adapter = vm.cloud_adapter(target, "115")
     parent = root_cid
     for part in parts:
-        entry = next((x for x in adapter.entries(parent)
+        entries = adapter.entries(parent)
+        entry = next((x for x in entries
                       if x.get("dir") and x.get("name") == str(part)), None)
+        if entry is None:
+            entry = next((x for x in entries
+                          if x.get("dir") and VL.folder_matches(x.get("name"), str(part))), None)
         if not entry:
             raise ValueError("115 视频目录不存在：" + str(part))
         parent = str(entry.get("id") or "")
@@ -1593,7 +1606,8 @@ def _bili_upload_115(cfg, mount_id, root_cid, parts, local_path, filename, log=_
     for part in parts or []:
         children = v115.list_dir(cookie, cid)
         child = next((x for x in children
-                      if (x.get("n") or x.get("name")) == part and not x.get("fid")), None)
+                      if VL.folder_matches(x.get("n") or x.get("name"), part)
+                      and not x.get("fid")), None)
         if child:
             cid = str(child.get("cid") or child.get("fid") or "")
         else:
@@ -2263,7 +2277,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                             if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
                                 import videolayout as _VL
                                 _base_variant = _VL.version_from_title(it) or "B站"
-                                _layout = {k: work.get(k) for k in ("title", "year", "tmdb", "library")}
+                                _layout = _VL.layout_work(work)
                                 _suffix = 2
                                 while os.path.isfile(bdest):
                                     _variant = f"{_base_variant} v{_suffix}"
@@ -2292,7 +2306,7 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                               "original_name": str(it.get("title") or ""),
                               "work": wid, "rel": work["path"],
                               "library": work.get("library", "动漫"), "season": season, "ep": ep,
-                              "layout": {k: work.get(k) for k in ("title", "year", "tmdb", "library")},
+                              "layout": VL.layout_work(work),
                               "source_url": _surl, "bili_remaster": bool(it.get("remaster")),
                               "added": int(time.time())}
                         tk.update(extra)
