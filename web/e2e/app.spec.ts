@@ -152,6 +152,52 @@ test('notification list displays each notification arrival time', async ({ page 
   await expect(page.getByText(expected, { exact: true })).toBeVisible()
 })
 
+test('follow dialog keeps source refresh status ordered and explains local sources', async ({ page }) => {
+  await mockApi(page)
+  let polls = 0
+  await page.addInitScript(() => {
+    ;(window as any).__sourceEventSources = []
+    ;(window as any).EventSource = class {
+      listeners: Record<string, Function[]> = {}
+      constructor() { (window as any).__sourceEventSources.push(this) }
+      addEventListener(name: string, fn: Function) { (this.listeners[name] ||= []).push(fn) }
+      close() {}
+      emit(name: string, data: any) { for (const fn of this.listeners[name] || []) fn({ data: JSON.stringify(data) }) }
+    }
+  })
+  const running = { task_id: 'sr-current', work_id: work.id, status: 'running', running: true, seq: 10, total: 4, done: 1, current: '测试来源' }
+  await page.route('**/api/work/sources/refresh', route => route.fulfill({ json: { ok: true, task_id: running.task_id, task: running } }))
+  await page.route('**/api/work/sources/task?*', async route => {
+    polls += 1
+    if (polls === 1) await new Promise(resolve => setTimeout(resolve, 1500))
+    const task = polls === 1
+      ? { ...running, seq: 9, done: 0 }
+      : polls === 2
+        ? { ...running, seq: 11, running: false, status: 'done', done: 4, updated: 3 }
+        : { ...running, seq: 10, done: 2 }
+    return route.fulfill({ json: { ok: true, task } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: '开始追番', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('本地已保存的来源')).toBeVisible()
+  await expect(dialog.getByText('这些来源已记录在本机元数据中；后台刷新会继续查找并补充新来源。')).toBeVisible()
+  await expect(dialog.getByRole('status').filter({ hasText: '正在刷新来源' })).toContainText('正在刷新来源 1/4')
+  await expect(dialog.getByRole('status').filter({ hasText: '已更新 3 条' })).toContainText('已更新 3 条', { timeout: 5000 })
+  await expect.poll(() => polls).toBeGreaterThanOrEqual(2)
+  await page.evaluate(() => {
+    const es = (window as any).__sourceEventSources[0]
+    es.emit('source-refresh', { ...({ task_id: 'old-task', work_id: 'demo1', status: 'done', running: false, seq: 100, updated: 99 }) })
+    es.emit('source-refresh', { task_id: 'sr-current', work_id: 'another-work', status: 'running', running: true, seq: 12, done: 0 })
+    es.emit('source-refresh', { task_id: 'sr-current', work_id: 'demo1', status: 'running', running: true, seq: 10, done: 0 })
+  })
+  await expect(dialog.getByRole('status').filter({ hasText: '已更新 3 条' })).toContainText('已更新 3 条')
+})
+
 test('skip guide and inspect navigation, search, theme and notifications', async ({ page }) => {
   await mockApi(page)
   await page.goto('/')

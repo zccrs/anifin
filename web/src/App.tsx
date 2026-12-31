@@ -1012,6 +1012,10 @@ export default function App() {
   const srcRefreshPoll = useRef<Any>(null)
   const srcRefreshHandled = useRef<string>('')
   const srcTaskApplyRef = useRef<Any>(null)
+  const srcRefreshTaskId = useRef<string>('')
+  const srcRefreshWorkId = useRef<string>('')
+  const srcRefreshSeq = useRef<number>(0)
+  const srcRefreshSession = useRef<number>(0)
   const [videoPopup, setVideoPopup] = useState<Any>(null)
   const [storageTarget, setStorageTarget] = useState<Any>(null)
   const [metaAnalysisOpen, setMetaAnalysisOpen] = useState(false)
@@ -1481,6 +1485,7 @@ export default function App() {
     if (!taskId) return
     srcRefreshPoll.current = setInterval(async () => {
       const r = await api('/api/work/sources/task?task_id=' + encodeURIComponent(taskId))
+      if (taskId !== srcRefreshTaskId.current) return
       if (r && r.ok && r.task && srcTaskApplyRef.current) srcTaskApplyRef.current(r.task)
       else stopSrcPoll()
     }, 900)
@@ -1516,15 +1521,27 @@ export default function App() {
     }
     setChannelLoading(false)
   }
-  const startSourceRefresh = async (wid: string, season?: number | null) => {
+  const startSourceRefresh = async (wid: string, season?: number | null, session = srcRefreshSession.current) => {
     const body: Any = { id: wid }
     if (season != null && Number(season) > 0) body.season = Number(season)
     const r = await post('/api/work/sources/refresh', body)
+    if (session !== srcRefreshSession.current) return
     if (r && r.ok) {
-      if (r.task && srcTaskApplyRef.current) srcTaskApplyRef.current(r.task)
+      if (r.task && srcTaskApplyRef.current) {
+        srcRefreshTaskId.current = String(r.task.task_id || r.task.id || '')
+        srcRefreshWorkId.current = String(r.task.work_id || wid)
+        srcRefreshSeq.current = 0
+        srcTaskApplyRef.current(r.task)
+      }
       else if (r.task_id) {
         const t = await api('/api/work/sources/task?task_id=' + encodeURIComponent(String(r.task_id)))
-        if (t && t.ok && t.task && srcTaskApplyRef.current) srcTaskApplyRef.current(t.task)
+        if (session !== srcRefreshSession.current) return
+        if (t && t.ok && t.task && srcTaskApplyRef.current) {
+          srcRefreshTaskId.current = String(t.task.task_id || t.task.id || r.task_id)
+          srcRefreshWorkId.current = String(t.task.work_id || wid)
+          srcRefreshSeq.current = 0
+          srcTaskApplyRef.current(t.task)
+        }
       }
       return
     }
@@ -1532,7 +1549,15 @@ export default function App() {
   }
   srcTaskApplyRef.current = (task: Any) => {
     if (!task) return
-    setSrcRefresh(task)
+    const taskId = String(task.task_id || task.id || '')
+    if (!taskId || taskId !== srcRefreshTaskId.current || String(task.work_id || '') !== srcRefreshWorkId.current) return
+    const seq = Number(task.seq || 0)
+    if (seq > 0 && seq <= srcRefreshSeq.current) return
+    if (seq > 0) srcRefreshSeq.current = seq
+    setSrcRefresh((prev: Any) => {
+      if (prev && String(prev.task_id || prev.id || '') === taskId && !prev.running && task.running) return prev
+      return task
+    })
     const key = String(task.task_id || '') + ':' + String(task.status || '') + ':' + String(task.done || 0) + ':' + String(task.updated || 0)
     if (task.running) {
       if (!srcRefreshPoll.current) startSrcPoll(String(task.task_id || ''))
@@ -1549,13 +1574,31 @@ export default function App() {
     }
   }
   const openChannel = (w: Any, season?: number | null) => {
+    const session = ++srcRefreshSession.current
+    stopSrcPoll()
+    srcRefreshTaskId.current = ''
+    srcRefreshWorkId.current = String(w.id)
+    srcRefreshSeq.current = 0
+    srcRefreshHandled.current = ''
+    setSrcRefresh(null)
     const rawSeason = season != null ? Number(season) : Number(currentSeasonOf(w, quarter))
     const sn = Number.isFinite(rawSeason) && rawSeason > 0 ? rawSeason : null
     setChTarget(w); setChSeason(sn); setChSel([]); setChGroup(''); setChannelOptions([]); setChannelError('')
     setSrcSources([]); setChStarted(false); setChOpen(true)
     void loadChannelOptions(w.id, sn, true)
     void loadLocalSources(w.id, sn)
-    void startSourceRefresh(String(w.id), sn)
+    void startSourceRefresh(String(w.id), sn, session)
+  }
+  const closeChannelDialog = (open: boolean) => {
+    setChOpen(open)
+    if (!open) {
+      srcRefreshSession.current += 1
+      srcRefreshTaskId.current = ''
+      srcRefreshWorkId.current = ''
+      srcRefreshSeq.current = 0
+      stopSrcPoll()
+      setSrcRefresh(null)
+    }
   }
   const startFollow = async () => {
     if (!chTarget) return
@@ -1576,7 +1619,7 @@ export default function App() {
       setChStarted(true)
       if (srcTaskApplyRef.current) srcTaskApplyRef.current(task)
     } else {
-      setChOpen(false)
+      closeChannelDialog(false)
       if (task && srcTaskApplyRef.current) srcTaskApplyRef.current(task)
     }
     void loadFollow()
@@ -2481,7 +2524,7 @@ export default function App() {
                         const errs = (t.errors || []).filter(Boolean)
                         return <div role="status" aria-live="polite" className="rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-[11px] leading-5">
                           {t.running ? (
-                            <div>正在刷新来源…{t.total ? (' ' + Number(t.done || 0) + '/' + Number(t.total || 0)) : ''}{t.current ? (' · 当前：' + t.current) : ''}</div>
+                            <div>{t.total ? `正在刷新来源 ${Number(t.done || 0)}/${Number(t.total || 0)}` : '正在刷新来源'}{t.current ? (' · 当前：' + t.current) : ''}</div>
                           ) : t.status === 'failed' ? (
                             <div className="text-red-500">失败原因：{t.error || errs[0] || '未知错误'}</div>
                           ) : (
@@ -3193,7 +3236,7 @@ export default function App() {
         </>
       )}
 
-      <GlassDialog open={chOpen} onOpenChange={setChOpen}>
+      <GlassDialog open={chOpen} onOpenChange={closeChannelDialog}>
         <GlassDialogContent initialFocus="content" className="!max-h-[78dvh] flex-col">
           <GlassDialogTitle>开始追番</GlassDialogTitle>
           <GlassDialogDescription>{chTarget ? chTarget.title : ''}</GlassDialogDescription>
@@ -3204,7 +3247,7 @@ export default function App() {
               const errs = (t.errors || []).filter(Boolean)
               return <div role="status" aria-live="polite" className="rounded-xl border border-current/10 bg-current/[0.03] px-3 py-2 text-xs leading-5">
                 {t.running ? (
-                  <div>正在刷新来源…{t.total ? (' ' + Number(t.done || 0) + '/' + Number(t.total || 0)) : ''}{t.current ? (' · 当前：' + t.current) : ''}</div>
+                  <div>{t.total ? `正在刷新来源 ${Number(t.done || 0)}/${Number(t.total || 0)}` : '正在刷新来源'}{t.current ? (' · 当前：' + t.current) : ''}</div>
                 ) : t.status === 'failed' ? (
                   <div className="text-red-500">失败原因：{t.error || errs[0] || '未知错误'}</div>
                 ) : (
@@ -3214,7 +3257,8 @@ export default function App() {
               </div>
             })()}
             <div className="flex flex-col gap-1.5">
-              <div className="text-xs font-semibold text-[color:var(--text-3)]">已有视频来源（本地）</div>
+              <div className="text-xs font-semibold text-[color:var(--text-3)]">本地已保存的来源</div>
+              <div className="text-[10px] text-[color:var(--text-3)]">这些来源已记录在本机元数据中；后台刷新会继续查找并补充新来源。</div>
               {(() => {
                 const rows = summarizeLocalSources(srcSources)
                 if (!rows.length) return <div className="rounded-xl border border-current/10 px-3 py-2 text-xs text-[color:var(--text-3)]">本地暂无来源，正在后台查找新来源…</div>

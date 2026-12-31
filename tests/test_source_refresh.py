@@ -147,6 +147,7 @@ class SourceRefreshTests(unittest.TestCase):
                 task = self.wait_task(r["task_id"])
 
             self.assertEqual(task["status"], "done")
+            self.assertGreater(task.get("seq", 0), 0)
             self.assertGreaterEqual(task["total"], 2)
             self.assertEqual(task["done"], task["total"])
             self.assertGreaterEqual(task["updated"], 3)

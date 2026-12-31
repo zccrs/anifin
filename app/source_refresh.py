@@ -93,6 +93,9 @@ def _publish_locked(task):
     _EVENT_SEQ += 1
     payload = _snapshot_locked(task)
     payload["seq"] = _EVENT_SEQ
+    # Keep the sequence on the stored task too, so the polling endpoint can
+    # be ordered against the same SSE updates.
+    task["seq"] = _EVENT_SEQ
     _EVENTS.append(payload)
     del _EVENTS[:-_MAX_EVENTS]
     _COND.notify_all()
