@@ -7,7 +7,7 @@ import timing
 
 CFG_PATH = os.environ.get("CHASEANIME_CFG", "/data/config.json")
 UNIFIED_META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
-_lock = threading.Lock()
+_lock = threading.RLock()
 
 DEFAULTS = {
     # 统一元数据目录 = Git/镜像只读下层 + 持久化用户可写上层
@@ -186,48 +186,65 @@ def _sanitize(cfg):
     return cfg
 
 
+def _load_unlocked():
+    if not os.path.exists(CFG_PATH):
+        os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
+        with open(CFG_PATH, "w", encoding="utf-8") as f:
+            json.dump(DEFAULTS, f, ensure_ascii=False, indent=1)
+        return _sanitize(apply_auto_public(
+            apply_auto_jellyfin(json.loads(json.dumps(DEFAULTS)))))
+    try:
+        with open(CFG_PATH, encoding="utf-8") as f:
+            cur = json.load(f)
+    except Exception:
+        cur = {}
+    cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
+    # 丢弃旧版可自定义 Git 仓库/镜像配置，防止继续从设置 API 暴露。
+    for key in ("repo", "token"):
+        (cfg.get("meta_sync") or {}).pop(key, None)
+    # 高级设置已移除评分源凭据，兼容读取旧配置时直接忽略，避免状态接口回显旧值。
+    for key in ("bangumi", "tmdb", "omdb"):
+        cfg.pop(key, None)
+    cfg.setdefault("meta_sync", {}).update(mode="git", priority="official")
+    # 旧的全局收藏/追番下载范围选项已移除；兼容读取旧配置并忽略。
+    cfg = _sanitize(cfg)
+    cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
+    # 元数据不再分 user_meta / meta：统一落到 OverlayFS 合并视图。
+    # 历史默认路径直接归一到 ANIFIN_META_ROOT 指向的合并视图。
+    md = (cfg.get("meta_dir") or "").strip()
+    if not md or md in ("/data/meta", "/data/user_meta"):
+        cfg["meta_dir"] = UNIFIED_META_ROOT
+    return apply_auto_public(apply_auto_jellyfin(cfg))
+
+
 def load():
     with _lock:
-        if not os.path.exists(CFG_PATH):
-            os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
-            with open(CFG_PATH, "w", encoding="utf-8") as f:
-                json.dump(DEFAULTS, f, ensure_ascii=False, indent=1)
-            return _sanitize(apply_auto_public(
-                apply_auto_jellyfin(json.loads(json.dumps(DEFAULTS)))))
-        try:
-            with open(CFG_PATH, encoding="utf-8") as f:
-                cur = json.load(f)
-        except Exception:
-            cur = {}
-        cfg = _merge(json.loads(json.dumps(DEFAULTS)), cur)
-        # 丢弃旧版可自定义 Git 仓库/镜像配置，防止继续从设置 API 暴露。
-        for key in ("repo", "token"):
-            (cfg.get("meta_sync") or {}).pop(key, None)
-        # 高级设置已移除评分源凭据，兼容读取旧配置时直接忽略，避免状态接口回显旧值。
-        for key in ("bangumi", "tmdb", "omdb"):
-            cfg.pop(key, None)
-        cfg.setdefault("meta_sync", {}).update(mode="git", priority="official")
-        # 旧的全局收藏/追番下载范围选项已移除；兼容读取旧配置并忽略。
-        cfg = _sanitize(cfg)
-        cfg["mounts"] = [m for m in cfg.get("mounts") or [] if m.get("type") in ("115", "quark")]
-        # 元数据不再分 user_meta / meta：统一落到 OverlayFS 合并视图。
-        # 历史默认路径直接归一到 ANIFIN_META_ROOT 指向的合并视图。
-        md = (cfg.get("meta_dir") or "").strip()
-        if not md or md in ("/data/meta", "/data/user_meta"):
-            cfg["meta_dir"] = UNIFIED_META_ROOT
-        return apply_auto_public(apply_auto_jellyfin(cfg))
+        return _load_unlocked()
 
 
-def save(cfg):
+def _save_unlocked(cfg):
     cfg = _sanitize(cfg)
-    with _lock:
-        os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
-        tmp = CFG_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, CFG_PATH)
+    os.makedirs(os.path.dirname(CFG_PATH), exist_ok=True)
+    tmp = CFG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, CFG_PATH)
     return cfg
 
 
+def save(cfg):
+    with _lock:
+        return _save_unlocked(cfg)
+
+
 def patch(p):
-    return save(_merge(load(), p))
+    with _lock:
+        return _save_unlocked(_merge(_load_unlocked(), p))
+
+
+def update(fn):
+    """Atomic read-modify-write: fn(cur) may mutate cur or return a new config."""
+    with _lock:
+        cur = _load_unlocked()
+        out = fn(cur)
+        return _save_unlocked(cur if out is None else out)

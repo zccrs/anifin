@@ -1812,36 +1812,36 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log, trial=True):
 
 def save_engine_changes(before, after):
     """Merge engine changes back into current config without clobbering unrelated edits."""
-    cur = C.load()
     changed = {k: v for k, v in after.items()
                if k not in ("follow", "tasks", "history") and before.get(k) != v}
-    if before.get("follow") != after.get("follow"):
-        cur["follow"] = after.get("follow")
     def _tkey(t):
         return (str(t.get("work") or ""), str(t.get("season") or ""), str(t.get("ep") or ""),
                 str(t.get("hash") or t.get("cloud_hash") or t.get("downloader_id") or ""))
-    if before.get("tasks") != after.get("tasks"):
-        after_tasks = list(after.get("tasks") or [])
-        seen = {_tkey(t) for t in after_tasks}
-        before_keys = {_tkey(t) for t in (before.get("tasks") or [])}
-        # 保留引擎运行期间由点播/试看并发加入的新任务，不能被本轮快照覆盖
-        for t in (cur.get("tasks") or []):
-            k = _tkey(t)
-            if k not in before_keys and k not in seen:
-                after_tasks.append(t)
-                seen.add(k)
-        cur["tasks"] = after_tasks
-    if before.get("history") != after.get("history"):
-        after_hist = list(after.get("history") or [])
-        sset = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in after_hist}
-        bset = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in (before.get("history") or [])}
-        for x in (cur.get("history") or []):
-            sx = json.dumps(x, sort_keys=True, ensure_ascii=False)
-            if sx not in bset and sx not in sset:
-                after_hist.append(x); sset.add(sx)
-        cur["history"] = after_hist[-300:]
-    cur.update(changed)
-    C.save(cur)
+    def _merge_into(cur):
+        if before.get("follow") != after.get("follow"):
+            cur["follow"] = after.get("follow")
+        if before.get("tasks") != after.get("tasks"):
+            after_tasks = list(after.get("tasks") or [])
+            seen = {_tkey(t) for t in after_tasks}
+            before_keys = {_tkey(t) for t in (before.get("tasks") or [])}
+            # 保留引擎运行期间由点播/试看并发加入的新任务，不能被本轮快照覆盖
+            for t in (cur.get("tasks") or []):
+                k = _tkey(t)
+                if k not in before_keys and k not in seen:
+                    after_tasks.append(t)
+                    seen.add(k)
+            cur["tasks"] = after_tasks
+        if before.get("history") != after.get("history"):
+            after_hist = list(after.get("history") or [])
+            sset = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in after_hist}
+            bset = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in (before.get("history") or [])}
+            for x in (cur.get("history") or []):
+                sx = json.dumps(x, sort_keys=True, ensure_ascii=False)
+                if sx not in bset and sx not in sset:
+                    after_hist.append(x); sset.add(sx)
+            cur["history"] = after_hist[-300:]
+        cur.update(changed)
+    C.update(_merge_into)
 
 
 def run_and_save(log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False,
