@@ -209,6 +209,35 @@ class DownloadHistoryApiTests(unittest.TestCase):
         self.assertEqual(task["season_number"], 2)
         self.assertEqual(task["group_key"], "series:sid-1:S2")
 
+    def test_downloads_api_heals_failed_history_for_existing_video(self):
+        A = self.A
+        work = {"id": "w1", "title": "Existing Show", "library": "动漫",
+                "seasons": [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}]}]}
+        A.C.patch({"history": [
+            {"work": "w1", "work_name": "Existing Show", "season": 1, "ep": 1,
+             "status": "failed", "task_state": "failed", "added": 100,
+             "at": 200, "error": "夸克 离线完成后 30 分钟仍无法读取视频",
+             "status_text": "下载失败"},
+            {"work": "w1", "work_name": "Existing Show", "season": 1, "ep": 2,
+             "status": "failed", "task_state": "failed", "added": 101,
+             "at": 201, "error": "另一失败", "status_text": "下载失败"},
+        ], "tasks": []})
+        with patch.object(A, "_download_work_index", return_value=dh.WorkIndex([work])), \
+             patch.object(A.video_manager.VideoManager, "has_video",
+                          side_effect=[True, False]):
+            payload = self.call("/api/downloads")
+        rows = {(h["work"], h["ep"]): h for h in payload["history"]}
+        healed = rows[("w1", 1)]
+        self.assertEqual(healed["status"], "done")
+        self.assertEqual(healed["task_state"], "done")
+        self.assertTrue(healed["preexisting"])
+        self.assertEqual(healed["added"], 100)
+        self.assertNotIn("error", healed)
+        self.assertNotIn("status_text", healed)
+        self.assertEqual(rows[("w1", 2)]["status"], "failed")
+        saved = A.C.load()["history"]
+        self.assertEqual(saved[0]["status"], "done")
+
     def test_downloads_api_caches_work_index_until_library_or_config_changes(self):
         A = self.A
         A.C.patch({"history": [], "tasks": [], "ignored_builtin": []})

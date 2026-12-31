@@ -429,6 +429,58 @@ def _cleanup_ghost_history(cfg, work_index):
     return removed
 
 
+def _heal_existing_video_failures(cfg, work_index):
+    """Repair stale failed history rows when their episode is already present.
+
+    A cloud task may fail long after its video was imported. History is shown
+    independently from the current task queue, so the task completion guard
+    cannot repair failures written before that guard was deployed.
+    """
+    import download_history
+    hist = list(cfg.get("history") or [])
+    if not hist or not hasattr(work_index, "by_id"):
+        return 0
+    vm = None
+    now = int(time.time())
+    healed = 0
+    for item in hist:
+        if not isinstance(item, dict) or item.get("status") != "failed":
+            continue
+        try:
+            season = int(item.get("season") or 1)
+            episode = int(item.get("ep") or 0)
+        except (TypeError, ValueError):
+            continue
+        if episode <= 0:
+            continue
+        try:
+            work = download_history.resolve_work(item, work_index)
+            if not work:
+                continue
+            if vm is None:
+                import video_manager
+                vm = video_manager.VideoManager(cfg)
+            if not vm.has_video(work, season, episode):
+                continue
+        except Exception:
+            # A storage outage is not evidence that a failed episode exists.
+            continue
+        item["status"] = "done"
+        item["task_state"] = "done"
+        item["preexisting"] = True
+        item["retries"] = 0
+        item["at"] = now
+        item["updated"] = now
+        item["state_updated"] = now
+        for key in ("error", "status_text", "progress_text", "primary_error",
+                    "fallback_error", "cooldown_until"):
+            item.pop(key, None)
+        healed += 1
+    if healed:
+        C.patch({"history": hist})
+    return healed
+
+
 def _download_work_index_key(cfg, meta_dir):
     try:
         cat_path = library._catalog_file()
@@ -2034,6 +2086,8 @@ class H(BaseHTTPRequestHandler):
                 import download_history
                 work_index = _download_work_index(cfg)
                 if _cleanup_ghost_history(cfg, work_index):
+                    cfg = C.load()
+                if _heal_existing_video_failures(cfg, work_index):
                     cfg = C.load()
                 # 下载记录按真实下载任务展示，不因作品被隐藏/去重而丢记录
                 hist = list(cfg.get("history") or [])
