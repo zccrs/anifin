@@ -70,9 +70,20 @@ class JellyRefreshTest(unittest.TestCase):
         request.assert_called_once()
 
     def test_refresh_all_fails_closed_for_unrecognized_task_responses(self):
-        for tasks in (None, {}, [], [{"Key": "OtherTask", "State": "Idle"}]):
+        for tasks in (None, {}, 0, "not a task list", [],
+                      [{"Key": "OtherTask", "State": "Idle"}]):
             with self.subTest(tasks=tasks), \
                  patch.object(jelly, "_req", return_value=(200, tasks)) as request:
+                result = jelly.refresh_all("http://jelly", "token")
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["reason"], "refresh_library_state_unknown")
+            request.assert_called_once_with("http://jelly/ScheduledTasks", "token")
+
+    def test_refresh_all_fails_closed_for_matching_task_without_idle_state(self):
+        for task in ({"Key": "RefreshLibrary"},
+                     {"Key": "RefreshLibrary", "State": "Queued"}):
+            with self.subTest(task=task), \
+                 patch.object(jelly, "_req", return_value=(200, [task])) as request:
                 result = jelly.refresh_all("http://jelly", "token")
             self.assertFalse(result["ok"])
             self.assertEqual(result["reason"], "refresh_library_state_unknown")

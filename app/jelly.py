@@ -13,17 +13,23 @@ def _refresh_scan_state(url, token):
         _code, tasks = _req(url.rstrip("/") + "/ScheduledTasks", token)
     except Exception:
         return False, False
+    if not isinstance(tasks, list):
+        return False, False
     found = False
-    for task in tasks or []:
+    for task in tasks:
         if not isinstance(task, dict):
             continue
         identity = (str(task.get("Key") or "") + " "
                     + str(task.get("Name") or "")).lower()
         if "refreshlibrary" not in identity and "scanning" not in identity:
             continue
-        found = True
-        if str(task.get("State") or "").lower() == "running":
+        state = str(task.get("State") or "").lower()
+        if state == "running":
             return True, True
+        if state != "idle":
+            # Missing/unrecognized state is not evidence that no scan is active.
+            return False, False
+        found = True
     # Missing task means the status is unknown; fail closed rather than risk
     # cancelling a scan that this Jellyfin instance labels differently.
     return False, found
