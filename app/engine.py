@@ -1871,7 +1871,7 @@ def save_engine_changes(before, after):
                 seen.add(wid)
             for rec in (after.get("follow") or []):
                 wid = _fid(rec)
-                if wid and wid not in seen:
+                if wid and wid not in seen and wid not in before_by_id:
                     merged.append(rec)
                     seen.add(wid)
             cur["follow"] = merged

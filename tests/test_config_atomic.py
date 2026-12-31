@@ -52,6 +52,17 @@ class ConfigAtomicityTest(unittest.TestCase):
         self.assertEqual(follow[0].get("last_check"), 123456)
         self.assertEqual(follow[1].get("name"), "B")
 
+    def test_engine_save_does_not_resurrect_removed_follow(self):
+        C.patch({"follow": [{"id": "w1", "name": "A"}]})
+        before = C.load()
+        after = C.load()
+        after["follow"][0]["last_check"] = 999
+        self.assertNotEqual(before["follow"], after["follow"])
+        # 引擎运行期间用户删除了 w1
+        C.patch({"follow": []})
+        engine.save_engine_changes(before, after)
+        self.assertEqual(C.load()["follow"], [])
+
     def test_download_source_season_preserves_concurrent_config_change(self):
         import download_manager as DM
         import library
