@@ -817,6 +817,66 @@ class SplitMetaSyncTests(unittest.TestCase):
                     builtin_root=str(fx["builtin"]))
                 self.assertTrue(third.get("up_to_date"), third)
 
+    def test_unreusable_worktree_publishes_full_tree(self):
+        """A generation manifest must not skip unchanged files when the old tree cannot be reused."""
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            cfg = {"meta_sync": {"branch": "master"}}
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}), \
+                 self._settings_patch(fx):
+                first = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(first.get("ok"), first)
+                (fx["official"] / "worktree").unlink()
+                (fx["official"] / "state.json").unlink()
+                empty_builtin = Path(td) / "empty-builtin"
+                empty_builtin.mkdir()
+                second = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(empty_builtin))
+                self.assertTrue(second.get("ok"), second)
+                lower = fx["official"] / "worktree"
+                self.assertTrue((lower / "platforms.json").is_file())
+                self.assertTrue((lower / fx["rel24"] / "tvshow.nfo").is_file())
+                self.assertTrue((lower / fx["rel26"] / "tvshow.nfo").is_file())
+                generation = json.loads(
+                    (fx["official"] / "generation.json").read_text(encoding="utf-8"))
+                self.assertEqual(generation["years"]["2024"], fx["c24_1"])
+                self.assertEqual(generation["years"]["2026"], fx["c26_1"])
+
+    def test_legacy_repair_keeps_year_whose_commit_is_missing(self):
+        """Pruning must not delete files of a year whose target commit is unavailable."""
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            cfg = {"meta_sync": {"branch": "master"}}
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}), \
+                 self._settings_patch(fx):
+                first = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(first.get("ok"), first)
+                (fx["official"] / "generation.json").unlink()
+                state = json.loads((fx["official"] / "state.json").read_text(encoding="utf-8"))
+                year_entries = {
+                    "2024": {"meta_commit": "9" * 40},
+                    "2026": dict(state["years"]["2026"]),
+                    "common": dict(state["years"]["common"]),
+                }
+                meta_git._publish_generation(
+                    fx["official"], fx["official"] / "repos/root.git", fx["r1"], state,
+                    lambda *_: None, trigger_reload=False, builtin_root=str(fx["builtin"]),
+                    year_entries=year_entries)
+                lower = fx["official"] / "worktree"
+                self.assertEqual((lower / fx["rel24"] / "tvshow.nfo").read_text(),
+                                 "<tvshow><title>旧</title></tvshow>")
+                generation = json.loads(
+                    (fx["official"] / "generation.json").read_text(encoding="utf-8"))
+                self.assertNotIn("2024", generation["years"])
+
     def test_year_repo_spec_preserves_custom_repo_and_mirror(self):
         self.assertEqual(meta_git._year_repo_spec("zccrs/anifin-meta", "anifin-meta-2024"),
                          "zccrs/anifin-meta-2024")
