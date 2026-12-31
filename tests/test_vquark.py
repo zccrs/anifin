@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import urllib.request
@@ -184,11 +185,13 @@ class QuarkRoutesTest(unittest.TestCase):
     def setUp(self):
         Path(A.C.CFG_PATH).unlink(missing_ok=True)
         A._QKQ.clear()
+        A._QR.clear()
         A.C.patch({"storage": {"quark": {"cookies": "", "access_token": "",
                                          "refresh_token": "", "device_id": ""}},
                    "mounts": []})
 
     def test_qr_defaults_to_web_and_status_migrates_legacy_tv_mount(self):
+        A.C.patch({"storage": {"115": {"cookies": "115-session", "enabled": True}}})
         legacy = {"id": "mq", "type": "quark", "name": "夸克",
                   "access_token": "old-tv", "device_id": "old-dev"}
         A.C.patch({"mounts": [legacy],
@@ -216,6 +219,7 @@ class QuarkRoutesTest(unittest.TestCase):
         self.assertEqual(st["requested_app"], "web")
         self.assertTrue(st["matched"])
         cfg = A.C.load()
+        self.assertEqual(cfg["storage"]["115"]["cookies"], "115-session")
         self.assertEqual(cfg["storage"]["quark"]["cookies"], "__pus=web; __puus=web2")
         self.assertEqual(cfg["storage"]["quark"]["access_token"], "")
         self.assertEqual(cfg["storage"]["quark"]["device_id"], "")
@@ -230,6 +234,30 @@ class QuarkRoutesTest(unittest.TestCase):
         self.assertEqual(state["storage"]["quark"]["client"]["label"], "夸克网页端")
         masked_m = next(x for x in state["mounts"] if x["id"] == "mq")
         self.assertEqual(masked_m["client"]["label"], "夸克网页端")
+
+    def test_115_qr_login_preserves_global_quark_credentials(self):
+        A.C.patch({"storage": {"quark": {
+            "cookies": "__pus=q; __puus=q2", "access_token": "qat",
+            "refresh_token": "qrt", "device_id": "qdev", "enabled": True}}})
+        with patch.object(A.v115, "qr_start", return_value={
+                "uid": "qr-115-preserve", "time": "t", "sign": "s"}), \
+             patch.object(A.v115, "qr_poll", return_value={
+                 "state": 2, "cookies": "UID=115-session"}):
+            qr = self.call("/api/115/qr", {})
+            self.assertTrue(qr["ok"])
+            self.call("/api/115/qr/status?uid=qr-115-preserve")
+            deadline = time.time() + 2
+            while time.time() < deadline:
+                cfg = A.C.load()
+                if (cfg.get("storage", {}).get("115") or {}).get("cookies") == "UID=115-session":
+                    break
+                time.sleep(0.01)
+        cfg = A.C.load()
+        self.assertEqual(cfg["storage"]["115"]["cookies"], "UID=115-session")
+        self.assertEqual(cfg["storage"]["quark"]["cookies"], "__pus=q; __puus=q2")
+        self.assertEqual(cfg["storage"]["quark"]["access_token"], "qat")
+        self.assertEqual(cfg["storage"]["quark"]["refresh_token"], "qrt")
+        self.assertEqual(cfg["storage"]["quark"]["device_id"], "qdev")
 
     def test_qr_tv_method_stores_token_and_reports_offline_unsupported(self):
         with patch.object(A.vquark, "new_device_id", return_value="dev-tv"), \

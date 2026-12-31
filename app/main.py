@@ -2795,7 +2795,9 @@ class H(BaseHTTPRequestHandler):
                                 r = {"state": 0, "msg": "状态查询出错: " + str(e)[:80]}
                             if r.get("state") == 2 and r.get("cookies"):
                                 def _apply_115_login(cur):
-                                    cur.update(M.login_patch(cur, r["cookies"], r.get("client")))
+                                    p = M.login_patch(cur, r["cookies"], r.get("client"))
+                                    cur["mounts"] = p["mounts"]
+                                    cur.setdefault("storage", {})["115"] = p["storage"]["115"]
                                 C.update(_apply_115_login)
                                 log("115 登录成功 实际登录端=" + str((r.get("client") or {}).get("label") or "")
                                       + " (" + str((r.get("client") or {}).get("ssoent") or "") + ")"
@@ -2863,7 +2865,9 @@ class H(BaseHTTPRequestHandler):
                     client = quark_offline.mark_requested(
                         quark_offline.client_from_account({"cookies": r["cookies"]}), mode)
                     def _apply_quark_login(cur):
-                        cur.update(M.quark_login_patch(cur, r["cookies"], client))
+                        p = M.quark_login_patch(cur, r["cookies"], client)
+                        cur["mounts"] = p["mounts"]
+                        cur.setdefault("storage", {})["quark"] = p["storage"]["quark"]
                     C.update(_apply_quark_login)
                     _QKQ.pop(qt, None)
                     log("夸克 网页扫码登录成功"
