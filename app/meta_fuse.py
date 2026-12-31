@@ -47,7 +47,9 @@ DEFAULT_TIMEOUT = 30.0
 WORK_CATEGORIES = ("动漫", "电视剧", "电影")
 # Derived episode NFOs are virtual files; keep their mtime newer than any
 # previously scanned item so Jellyfin re-reads season/episode after upgrades.
-VIRTUAL_EPISODE_NFO_MTIME = 1798692000  # 2026-12-31 12:40 +0800
+VIRTUAL_EPISODE_NFO_MTIME = 1798694400  # 2026-12-31 13:20 +0800
+EPISODE_MEDIA_EXTS = (".strm", ".mkv", ".mp4", ".avi", ".m4v", ".mov",
+                      ".webm", ".ts", ".m2ts", ".flv", ".wmv")
 
 
 class FuseNotifier:
@@ -761,13 +763,7 @@ class ImageFilesystem:
             text = self._set_nfo_tag(text, "episode", v_ep)
         content = text.encode("utf-8")
         st = real.get("stat")
-        mtime = int(getattr(st, "st_mtime", 0)) if st is not None else 0
-        if self.series_map_path:
-            try:
-                mtime = max(mtime, int(os.stat(self.series_map_path).st_mtime))
-            except OSError:
-                pass
-        mtime = max(mtime, VIRTUAL_EPISODE_NFO_MTIME)
+        mtime = self._virtual_episode_mtime(st)
         return {
             "kind": "series_episode_nfo", "rel": rel, "real_rel": real_rel,
             "series": entry, "content": content,
@@ -782,6 +778,15 @@ class ImageFilesystem:
                 "st_ctime": mtime,
             },
         }
+
+    def _virtual_episode_mtime(self, st):
+        mtime = int(getattr(st, "st_mtime", 0)) if st is not None else 0
+        if self.series_map_path:
+            try:
+                mtime = max(mtime, int(os.stat(self.series_map_path).st_mtime))
+            except OSError:
+                pass
+        return max(mtime, VIRTUAL_EPISODE_NFO_MTIME)
 
     def _map_series_virtual(self, rel):
         entry = self._series_entry_for(rel)
@@ -810,9 +815,11 @@ class ImageFilesystem:
                     chosen = target
                     break
             name = tail.rsplit("/", 1)[-1].lower()
-            if (tail.lower().endswith(".nfo") and "/" not in tail
-                    and name not in ("tvshow.nfo", "season.nfo")):
+            if "/" not in tail and tail.lower().endswith(".nfo") \
+                    and name not in ("tvshow.nfo", "season.nfo"):
                 return ("episode_nfo", entry, (vname, targets, chosen, tail))
+            if ("/" not in tail and tail.lower().endswith(EPISODE_MEDIA_EXTS)):
+                return ("episode_media", entry, (vname, targets, chosen, tail))
             return ("map", entry, chosen + "/" + tail)
         if first.lower().startswith("season"):
             return ("blocked", entry, None)
@@ -1044,6 +1051,20 @@ class ImageFilesystem:
                 if not res:
                     return None
                 return res
+            if kind == "episode_media":
+                if not self._series_root_visible(entry):
+                    return None
+                _vname, _targets, chosen, tail = target
+                res = self._resolve_real(chosen + "/" + tail)
+                if not res or res.get("kind") == "dir":
+                    return None
+                out = dict(res)
+                out["rel"] = rel
+                out["real_rel"] = chosen + "/" + tail
+                out["mapped"] = True
+                out["series"] = entry
+                out["forced_mtime"] = self._virtual_episode_mtime(res.get("stat"))
+                return out
             if kind == "nfo":
                 if not self._series_root_visible(entry):
                     return None
@@ -1229,6 +1250,18 @@ class ImageFilesystem:
                 "st_atime": mtime,
                 "st_mtime": mtime,
                 "st_ctime": mtime,
+            }
+        forced = res.get("forced_mtime")
+        if forced is not None:
+            return {
+                "st_mode": st.st_mode,
+                "st_nlink": st.st_nlink,
+                "st_uid": st.st_uid,
+                "st_gid": st.st_gid,
+                "st_size": st.st_size,
+                "st_atime": forced,
+                "st_mtime": forced,
+                "st_ctime": forced,
             }
         return {
             "st_mode": st.st_mode,

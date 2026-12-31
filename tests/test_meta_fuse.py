@@ -430,6 +430,7 @@ class MetaFuseTest(unittest.TestCase):
                 stem = f"{title} - S01E{ep:02d}"
                 (season / (stem + ".strm")).write_text(
                     "http://real.example/" + stem, encoding="utf-8")
+                os.utime(season / (stem + ".strm"), (1700000000, 1700000000))
                 body = ('<?xml version="1.0" encoding="utf-8"?>\n'
                         "<episodedetails>\n"
                         f"  <title>{title} {ep}</title>\n"
@@ -500,11 +501,15 @@ class MetaFuseTest(unittest.TestCase):
         newer = meta_fuse.VIRTUAL_EPISODE_NFO_MTIME + 500
         os.utime(series_map, (newer, newer))
         self.assertGreaterEqual(fs.getattr(b + "作品A - S01E01.nfo")["st_mtime"], newer)
-        # Non-NFO files keep their original content.
+        # Non-NFO files keep their original content; media mtime is bumped so
+        # Jellyfin rescans and re-reads the derived NFO.
         fh = fs.open(b + "作品A - S01E01.strm", os.O_RDONLY)
         self.assertEqual(fs.read(b + "作品A - S01E01.strm", 100, 0, fh),
                          "http://real.example/作品A - S01E01".encode("utf-8"))
         fs.release(b + "作品A - S01E01.strm", fh)
+        self.assertEqual(fs.getattr(b + "作品A - S01E01.strm")["st_mtime"], newer)
+        self.assertEqual((self.root / real_a / "Season 01" / "作品A - S01E01.strm")
+                         .stat().st_mtime, 1700000000)
 
     def test_virtual_episode_nfo_cache_tracks_layer_and_file_changes(self):
         import re
