@@ -1014,6 +1014,8 @@ export default function App() {
   const srcRefreshSeq = useRef<number>(0)
   const srcRefreshSession = useRef<number>(0)
   const [videoPopup, setVideoPopup] = useState<Any>(null)
+  const [episodeVerifyStatus, setEpisodeVerifyStatus] = useState<Any>(null)
+  const [episodeVerifyPollKey, setEpisodeVerifyPollKey] = useState(0)
   const [storageTarget, setStorageTarget] = useState<Any>(null)
   const [metaAnalysisOpen, setMetaAnalysisOpen] = useState(false)
 
@@ -1038,6 +1040,23 @@ export default function App() {
   const [navHL, setNavHL] = useState<Any>({ x: 0, y: 0, w: 0, h: 0, ready: false })
   const bannerTimer = useRef<Any>(null)
   useEffect(() => { setDetailMenuOpen(false); setSrcOpen(false); setSrcPlatform('') }, [cur && cur.id, detailSeason])
+  useEffect(() => {
+    if (!videoPopup || !cur || !cur.id) { setEpisodeVerifyStatus(null); return }
+    let alive = true
+    let timer: Any = null
+    const poll = async () => {
+      const qs = '?id=' + encodeURIComponent(String(cur.id)) + '&season=' + encodeURIComponent(String(videoPopup.season || 1)) + '&ep=' + encodeURIComponent(String(videoPopup.ep || 0))
+      try {
+        const r = await api('/api/work/verify_episode/status' + qs)
+        if (!alive || !r || !r.ok) return
+        const status = r.status || { state: 'missing' }
+        setEpisodeVerifyStatus(status)
+        if (status.state === 'in_progress') timer = setTimeout(poll, 900)
+      } catch (e) {}
+    }
+    void poll()
+    return () => { alive = false; if (timer) clearTimeout(timer) }
+  }, [videoPopup && videoPopup.season, videoPopup && videoPopup.ep, cur && cur.id, episodeVerifyPollKey])
   useEffect(() => {
     const h = (e: Any) => {
       const t = e && e.detail && e.detail.text
@@ -3086,6 +3105,19 @@ export default function App() {
             <div className="mb-3 flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold">S{String(videoPopup.season || 1).padStart(2, '0')}E{String(videoPopup.ep || 0).padStart(2, '0')} 视频信息</h2>
               <button type="button" className="rounded-xl border border-current/20 px-3 py-1.5 text-xs" onClick={() => setVideoPopup(null)}>关闭</button>
+            </div>
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-current/[0.04] px-3 py-2 text-xs">
+              <button type="button" disabled={episodeVerifyStatus && episodeVerifyStatus.state === 'in_progress'}
+                className="rounded-full bg-[var(--accent)] px-3 py-1.5 font-semibold text-white disabled:opacity-50"
+                onClick={async () => {
+                  const r = await post('/api/work/verify_episode', { id: cur && cur.id, season: videoPopup.season, ep: videoPopup.ep })
+                  if (r && r.ok) {
+                    setEpisodeVerifyStatus(r.status || { state: 'in_progress', updated_at: Date.now() / 1000 })
+                    setEpisodeVerifyPollKey((x) => x + 1)
+                  } else setEpisodeVerifyStatus({ state: 'failed', updated_at: Date.now() / 1000 })
+                }}>{episodeVerifyStatus && episodeVerifyStatus.state === 'in_progress' ? '核验进行中…' : '核验本集'}</button>
+              <span>{({ in_progress: '进行中', success: '成功', failed: '失败', missing: '缺失' } as Any)[episodeVerifyStatus && episodeVerifyStatus.state || 'missing'] || '缺失'}</span>
+              {episodeVerifyStatus && episodeVerifyStatus.updated_at && <span className="text-[color:var(--text-3)]">{new Date(Number(episodeVerifyStatus.updated_at) * 1000).toLocaleString()}</span>}
             </div>
             <div className="overflow-x-auto">
               <table className="w-full table-fixed border-collapse text-left text-xs">

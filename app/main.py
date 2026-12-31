@@ -1695,6 +1695,22 @@ class H(BaseHTTPRequestHandler):
                 if not task:
                     return self._send(200, {"ok": False, "error": "没有来源刷新任务"})
                 return self._send(200, {"ok": True, "task": task})
+            if path == "/api/work/verify_episode/status":
+                wid = str((q.get("id") or [""])[0])
+                try:
+                    season = int((q.get("season") or [""])[0])
+                    episode = int((q.get("ep") or [""])[0])
+                except (TypeError, ValueError):
+                    return self._send(400, {"ok": False, "error": "无效的季/集号"})
+                cfg = C.load()
+                work = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid)
+                if not work:
+                    work = library.catalog_entry(wid)
+                if not work:
+                    return self._send(404, {"ok": False, "error": "找不到这个作品"})
+                import strm_verify
+                return self._send(200, {"ok": True, "status": strm_verify.episode_status(
+                    work, season, episode)})
             if path == "/api/work":
                 wid = (q.get("id") or [""])[0]
                 cfg = C.load()
@@ -3877,6 +3893,23 @@ class H(BaseHTTPRequestHandler):
                     season = None
                 r = source_refresh.start_refresh(wid, season=season, log=log)
                 return self._send(200, r)
+            if path == "/api/work/verify_episode":
+                wid = str(body.get("id") or body.get("work_id") or "")
+                try:
+                    season = int(body.get("season") or 1)
+                    episode = int(body.get("ep") or body.get("episode") or 0)
+                except (TypeError, ValueError):
+                    return self._send(400, {"ok": False, "error": "无效的季/集号"})
+                cfg = C.load()
+                work = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid)
+                if not work:
+                    work = library.catalog_entry(wid)
+                if not work:
+                    return self._send(404, {"ok": False, "error": "找不到这个作品"})
+                import strm_verify
+                started = strm_verify.request_episode(cfg, work, season, episode)
+                return self._send(200, {"ok": True, "started": started,
+                                        "status": strm_verify.episode_status(work, season, episode)})
             if path == "/api/work/download_source":
                 cfg = C.load()
                 wid = str(body.get("id") or "")

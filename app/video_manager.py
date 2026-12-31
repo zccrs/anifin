@@ -567,7 +567,7 @@ class VideoManager:
                 seen.add(cid)
         return out
 
-    def _iter_115_records(self, target, work):
+    def _iter_115_records(self, target, work, season=None, episode=None):
         mid = str(target.get("mount_id") or "")
         cookie = video_store.cookies(self.cfg, mid)
         root = str(target.get("cid") or "")
@@ -602,6 +602,8 @@ class VideoManager:
                 if not m:
                     continue
                 sn = int(m.group(1))
+                if season is not None and sn != int(season):
+                    continue
                 scid = str(sd.get("cid") or sd.get("fid") or "")
                 if not scid:
                     continue
@@ -612,13 +614,15 @@ class VideoManager:
                     parsed = _episode_from_video_name(_entry_name(x), season=sn, work=work)
                     if not parsed or int(parsed[0]) != sn:
                         continue
+                    if episode is not None and int(parsed[1]) != int(episode):
+                        continue
                     key = (str(x.get("fid") or ""), _entry_name(x))
                     if key in seen_files:
                         continue
                     seen_files.add(key)
                     yield self._record(target, "115", x, sn, parsed[1], vdir)
 
-    def _iter_quark_records(self, target, work):
+    def _iter_quark_records(self, target, work, season=None, episode=None):
         mid = str(target.get("mount_id") or "")
         cookie = video_store._require_quark_cookie(self.cfg, mid)
         root = str(target.get("cid") or "")
@@ -653,6 +657,8 @@ class VideoManager:
                 if not m:
                     continue
                 sn = int(m.group(1))
+                if season is not None and sn != int(season):
+                    continue
                 scid = str(sd.get("fid") or "")
                 if not scid:
                     continue
@@ -662,6 +668,8 @@ class VideoManager:
                         continue
                     parsed = _episode_from_video_name(_entry_name(x), season=sn, work=work)
                     if not parsed or int(parsed[0]) != sn:
+                        continue
+                    if episode is not None and int(parsed[1]) != int(episode):
                         continue
                     key = (str(x.get("fid") or ""), _entry_name(x))
                     if key in seen_files:
@@ -750,18 +758,23 @@ class VideoManager:
                        "fid": "", "pc": "", "mount_id": "",
                        "source": "storage"}
 
-    def _iter_target_records(self, target, work):
+    def _iter_target_records(self, target, work, season=None, episode=None):
         target = self.resolve_target(target) if isinstance(target, dict) else target
         if not isinstance(target, dict) or not target:
             return
         if target.get("mount_id"):
             typ = target.get("type") or self.mount_type(target["mount_id"])
             if typ == "quark":
-                yield from self._iter_quark_records(target, work)
+                yield from self._iter_quark_records(target, work, season, episode)
             elif typ == "115":
-                yield from self._iter_115_records(target, work)
+                yield from self._iter_115_records(target, work, season, episode)
         elif target.get("uid") and target.get("path"):
-            yield from self._iter_local_records(target, work)
+            for rec in self._iter_local_records(target, work):
+                if season is not None and int(rec["season"]) != int(season):
+                    continue
+                if episode is not None and int(rec["episode"]) != int(episode):
+                    continue
+                yield rec
 
     # ---------------- 视频列表 / 有效性 / 清理 ----------------
     def list_videos(self, work, season=None, episode=None, target=None, cleanup=False):
@@ -1296,7 +1309,7 @@ class VideoManager:
                 }
         return list(files.values())
 
-    def _verified_target_records(self, work):
+    def _verified_target_records(self, work, season=None, episode=None, strict=False):
         """列举已配置存储的真实视频，用于剔除指向已删视频的 strm。
 
         会列网盘目录（B09）：只允许后台核验/整理调用；详情读路径严禁调用。
@@ -1333,8 +1346,11 @@ class VideoManager:
                                               layout._category(work), title_dir,
                                               work, movie):
                     continue
-                verified[(typ, mid)] = list(self._iter_target_records(tgt, work))
+                verified[(typ, mid)] = list(self._iter_target_records(
+                    tgt, work, season=season, episode=episode))
             except Exception:
+                if strict:
+                    raise
                 continue
         return verified
 

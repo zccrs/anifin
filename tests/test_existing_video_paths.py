@@ -241,5 +241,62 @@ class DetailReadPathIsLocalOnlyTests(unittest.TestCase):
         self.assertLess(elapsed["videos"], 10 * max(elapsed["empty"], 0.001) + 0.05)
 
 
+class EpisodeVerificationTests(unittest.TestCase):
+    WORK = {"id": "single-episode-work", "title": "冰之城墙", "year": "2026",
+            "library": "动漫", "tmdb": "283428"}
+
+    def tearDown(self):
+        strm_verify.reset()
+
+    def test_cloud_episode_verification_filters_other_seasons_and_episodes(self):
+        cfg = {"video_target": {"mount_id": "m1", "type": "115", "cid": "root",
+                                "virtual": "/115网盘/视频"},
+               "mounts": [{"id": "m1", "type": "115", "cookies": "ck"}]}
+        vm = video_manager.VideoManager(cfg)
+        target = cfg["video_target"]
+        work = dict(self.WORK)
+        records = [
+            {"season": 1, "episode": 1, "name": "S01E01.mkv"},
+            {"season": 1, "episode": 2, "name": "S01E02.mkv"},
+            {"season": 2, "episode": 2, "name": "S02E02.mkv"},
+        ]
+        with mock.patch.object(vm, "_cloud_work_dirs", return_value=[("title", "workcid")]), \
+             mock.patch.object(video_manager.video_store, "cookies", return_value="ck"), \
+             mock.patch.object(vm, "_list_115", side_effect=[
+                 [{"n": "Season 01", "cid": "s1"}, {"n": "Season 02", "cid": "s2"}],
+                 [{"n": "S01E01.mkv", "fid": "f1", "s": 10},
+                  {"n": "S01E02.mkv", "fid": "f2", "s": 20}],
+             ]):
+            result = list(vm._iter_115_records(target, work, season=1, episode=2))
+        self.assertEqual([x["episode"] for x in result], [2])
+        self.assertEqual([x["name"] for x in result], ["S01E02.mkv"])
+
+    def test_episode_status_flows_from_in_progress_to_success_for_requested_episode(self):
+        started = __import__("threading").Event()
+        release = __import__("threading").Event()
+        seen = []
+        def verify(self, work, season=None, episode=None, strict=False):
+            seen.append((season, episode))
+            started.set()
+            release.wait(2)
+            return {("115", "m1"): [{"season": season, "episode": episode}]}
+        with mock.patch.object(video_manager.VideoManager, "_verified_target_records", verify):
+            self.assertTrue(strm_verify.request_episode({}, self.WORK, 2, 7))
+            self.assertTrue(started.wait(1))
+            state = strm_verify.episode_status(self.WORK, 2, 7)
+            self.assertEqual(state["state"], "in_progress")
+            self.assertIsNotNone(state.get("updated_at"))
+            release.set()
+            deadline = time.time() + 1
+            while time.time() < deadline:
+                state = strm_verify.episode_status(self.WORK, 2, 7)
+                if state["state"] != "in_progress":
+                    break
+                time.sleep(0.01)
+        self.assertEqual(state["state"], "success")
+        self.assertEqual(seen, [(2, 7)])
+        self.assertIsInstance(state["updated_at"], float)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,6 +32,7 @@ _QUEUE = queue.Queue(maxsize=512)
 _WORKER = None
 _STOP = None
 _LOGGER = None
+_EPISODE_STATUS = {}
 _SAFE_KEY = re.compile(r"[^0-9A-Za-z._-]")
 
 
@@ -213,6 +214,57 @@ def refresh(cfg, work, *, cleanup=True):
     return verified
 
 
+def episode_key(work, season, episode):
+    return (work_key(work), int(season), int(episode))
+
+
+def episode_status(work, season, episode):
+    """Latest user-requested single-episode verification state."""
+    try:
+        key = episode_key(work, season, episode)
+    except (TypeError, ValueError):
+        return {"state": "missing", "updated_at": None}
+    with _LOCK:
+        return dict(_EPISODE_STATUS.get(key) or {"state": "missing", "updated_at": None})
+
+
+def request_episode(cfg, work, season, episode):
+    """Verify only one episode on a background thread and expose its progress."""
+    try:
+        season, episode = int(season), int(episode)
+        key = episode_key(work, season, episode)
+    except (TypeError, ValueError):
+        return False
+    if not work_key(work) or season < 0 or episode < 0:
+        return False
+    now = time.time()
+    with _LOCK:
+        current = _EPISODE_STATUS.get(key) or {}
+        if current.get("state") == "in_progress":
+            return False
+        _EPISODE_STATUS[key] = {"state": "in_progress", "updated_at": now,
+                                "season": season, "episode": episode}
+
+    def run():
+        try:
+            import video_manager as VM
+            verified = VM.VideoManager(cfg)._verified_target_records(
+                work, season=season, episode=episode, strict=True)
+            found = any(int(rec.get("season") or 0) == season and
+                        int(rec.get("episode") or 0) == episode
+                        for records in verified.values() for rec in records)
+            state = "success" if found else "missing"
+        except Exception as exc:  # noqa: BLE001
+            log("单集 .strm 核验失败：%s" % str(exc)[:120])
+            state = "failed"
+        with _LOCK:
+            _EPISODE_STATUS[key] = {"state": state, "updated_at": time.time(),
+                                    "season": season, "episode": episode}
+
+    _Thread(target=run, daemon=True, name="strm-verify-episode").start()
+    return True
+
+
 def request_refresh(cfg, work, *, force=False, cooldown=None):
     """把作品排进后台核验队列；同一作品有冷却，重复请求直接丢弃。"""
     key = work_key(work)
@@ -296,6 +348,7 @@ def reset():
     with _LOCK:
         _PENDING.clear()
         _LAST_RUN.clear()
+        _EPISODE_STATUS.clear()
 
 
 def sweep(cfg=None, *, limit=25, now=None):
