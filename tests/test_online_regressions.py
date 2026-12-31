@@ -5,7 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
@@ -114,13 +114,19 @@ class FollowPairPathTests(unittest.TestCase):
 
 class JellyRefreshCoalescingTests(unittest.TestCase):
     def test_refresh_all_coalesces_requests_for_same_server(self):
-        with patch.object(jelly, "_req", return_value=(204, None)) as req, \
+        with patch.object(jelly, "_req", side_effect=[
+                 (200, [{"Key": "RefreshLibrary", "Name": "Refresh Library", "State": "Idle"}]),
+                 (204, None),
+             ]) as req, \
              patch.dict(jelly._refresh_last, {}, clear=True), \
              patch.object(jelly.time, "monotonic", return_value=10):
             self.assertTrue(jelly.refresh_all("http://jf.test", "k")["ok"])
             result = jelly.refresh_all("http://jf.test/", "k")
         self.assertTrue(result["coalesced"])
-        req.assert_called_once()
+        self.assertEqual(req.call_args_list, [
+            call("http://jf.test/ScheduledTasks", "k"),
+            call("http://jf.test/Library/Refresh", "k", method="POST", body={}),
+        ])
 
 
 class DirectTrialRegressionTests(unittest.TestCase):
