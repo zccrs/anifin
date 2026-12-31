@@ -677,7 +677,7 @@ class VideoManager:
                     seen_files.add(key)
                     yield self._record(target, "quark", x, sn, parsed[1], vdir)
 
-    def _iter_local_records(self, target, work):
+    def _iter_local_records(self, target, work, season=None, episode=None):
         uid, path = target.get("uid"), str(target.get("path") or "")
         if not uid or not path:
             return
@@ -733,19 +733,23 @@ class VideoManager:
             if not m:
                 continue
             sn = int(m.group(1))
+            if season is not None and sn != int(season):
+                continue
             try:
                 files = list(sd.iterdir())
             except OSError:
                 continue
             vdir = _virtual_join(base, cat, title_dir, sd.name)
             for p in files:
+                parsed = _episode_from_video_name(p.name, season=sn, work=work)
+                if not parsed or int(parsed[0]) != sn:
+                    continue
+                if episode is not None and int(parsed[1]) != int(episode):
+                    continue
                 if not p.is_file() or p.is_symlink():
                     continue
                 name = p.name
                 if not _video_ext_ok(name) or _sample_name(name):
-                    continue
-                parsed = _episode_from_video_name(name, season=sn, work=work)
-                if not parsed or int(parsed[0]) != sn:
                     continue
                 try:
                     size = p.stat().st_size
@@ -769,12 +773,7 @@ class VideoManager:
             elif typ == "115":
                 yield from self._iter_115_records(target, work, season, episode)
         elif target.get("uid") and target.get("path"):
-            for rec in self._iter_local_records(target, work):
-                if season is not None and int(rec["season"]) != int(season):
-                    continue
-                if episode is not None and int(rec["episode"]) != int(episode):
-                    continue
-                yield rec
+            yield from self._iter_local_records(target, work, season, episode)
 
     # ---------------- 视频列表 / 有效性 / 清理 ----------------
     def list_videos(self, work, season=None, episode=None, target=None, cleanup=False):

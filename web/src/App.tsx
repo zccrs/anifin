@@ -1044,15 +1044,28 @@ export default function App() {
     if (!videoPopup || !cur || !cur.id) { setEpisodeVerifyStatus(null); return }
     let alive = true
     let timer: Any = null
+    let failedAttempts = 0
+    const retry = () => {
+      failedAttempts += 1
+      if (failedAttempts >= 5) {
+        setEpisodeVerifyStatus({ state: 'failed', updated_at: Date.now() / 1000 })
+        return
+      }
+      timer = setTimeout(poll, 900)
+    }
     const poll = async () => {
       const qs = '?id=' + encodeURIComponent(String(cur.id)) + '&season=' + encodeURIComponent(String(videoPopup.season || 1)) + '&ep=' + encodeURIComponent(String(videoPopup.ep || 0))
       try {
         const r = await api('/api/work/verify_episode/status' + qs)
-        if (!alive || !r || !r.ok) return
+        if (!alive) return
+        if (!r || !r.ok) { retry(); return }
+        failedAttempts = 0
         const status = r.status || { state: 'missing' }
         setEpisodeVerifyStatus(status)
         if (status.state === 'in_progress') timer = setTimeout(poll, 900)
-      } catch (e) {}
+      } catch (e) {
+        if (alive) retry()
+      }
     }
     void poll()
     return () => { alive = false; if (timer) clearTimeout(timer) }

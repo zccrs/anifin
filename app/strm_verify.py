@@ -261,7 +261,14 @@ def request_episode(cfg, work, season, episode):
             _EPISODE_STATUS[key] = {"state": state, "updated_at": time.time(),
                                     "season": season, "episode": episode}
 
-    _Thread(target=run, daemon=True, name="strm-verify-episode").start()
+    try:
+        _Thread(target=run, daemon=True, name="strm-verify-episode").start()
+    except Exception as exc:  # noqa: BLE001
+        log("启动单集 .strm 核验线程失败：%s" % str(exc)[:120])
+        with _LOCK:
+            _EPISODE_STATUS[key] = {"state": "failed", "updated_at": time.time(),
+                                    "season": season, "episode": episode}
+        return False
     return True
 
 

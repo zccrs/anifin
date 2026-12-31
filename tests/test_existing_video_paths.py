@@ -1,4 +1,5 @@
 import unittest
+import io
 from pathlib import Path
 import tempfile
 import time
@@ -255,11 +256,6 @@ class EpisodeVerificationTests(unittest.TestCase):
         vm = video_manager.VideoManager(cfg)
         target = cfg["video_target"]
         work = dict(self.WORK)
-        records = [
-            {"season": 1, "episode": 1, "name": "S01E01.mkv"},
-            {"season": 1, "episode": 2, "name": "S01E02.mkv"},
-            {"season": 2, "episode": 2, "name": "S02E02.mkv"},
-        ]
         with mock.patch.object(vm, "_cloud_work_dirs", return_value=[("title", "workcid")]), \
              mock.patch.object(video_manager.video_store, "cookies", return_value="ck"), \
              mock.patch.object(vm, "_list_115", side_effect=[
@@ -270,6 +266,59 @@ class EpisodeVerificationTests(unittest.TestCase):
             result = list(vm._iter_115_records(target, work, season=1, episode=2))
         self.assertEqual([x["episode"] for x in result], [2])
         self.assertEqual([x["name"] for x in result], ["S01E02.mkv"])
+
+    def test_quark_episode_verification_filters_other_seasons_and_episodes(self):
+        cfg = {"video_target": {"mount_id": "q1", "type": "quark", "cid": "root",
+                                "virtual": "/夸克/视频"},
+               "mounts": [{"id": "q1", "type": "quark", "cookies": "ck"}]}
+        vm = video_manager.VideoManager(cfg)
+        target = cfg["video_target"]
+        with mock.patch.object(vm, "_cloud_work_dirs", return_value=[("title", "workcid")]), \
+             mock.patch.object(video_manager.video_store, "_require_quark_cookie", return_value="ck"), \
+             mock.patch.object(vm, "_list_quark", side_effect=[
+                 [{"n": "Season 01", "fid": "s1", "is_dir": True},
+                  {"n": "Season 02", "fid": "s2", "is_dir": True}],
+                 [{"n": "S01E01.mkv", "fid": "f1", "s": 10, "fc": 1},
+                  {"n": "S01E02.mkv", "fid": "f2", "s": 20, "fc": 1}],
+             ]) as listed:
+            result = list(vm._iter_quark_records(target, dict(self.WORK), season=1, episode=2))
+        self.assertEqual([x["episode"] for x in result], [2])
+        self.assertEqual([x["name"] for x in result], ["S01E02.mkv"])
+        self.assertEqual(listed.call_count, 2)  # never enters Season 02
+
+    def test_local_episode_verification_skips_other_season_and_episode_stats(self):
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / "work"
+            s1, s2 = folder / "Season 01", folder / "Season 02"
+            s1.mkdir(parents=True)
+            s2.mkdir()
+            f11 = s1 / "冰之城墙 - S01E01.mkv"
+            f12 = s1 / "冰之城墙 - S01E02.mkv"
+            f22 = s2 / "冰之城墙 - S02E02.mkv"
+            for fp in (f11, f12, f22):
+                fp.write_bytes(b"video")
+            work = dict(self.WORK, path="anime/work")
+            target = {"uid": "u1", "path": "/videos", "virtual": "/local/videos"}
+            vm = video_manager.VideoManager({})
+            real_iterdir = type(folder).iterdir
+            real_stat = type(folder).stat
+            listed_dirs, stated_files = [], []
+            def iterdir(path):
+                listed_dirs.append(path)
+                return real_iterdir(path)
+            def stat(path, *args, **kwargs):
+                if path in (f11, f12, f22):
+                    stated_files.append(path)
+                return real_stat(path, *args, **kwargs)
+            with mock.patch.object(video_manager.video_store.drive, "resolve", return_value=folder), \
+                 mock.patch.object(type(folder), "iterdir", iterdir), \
+                 mock.patch.object(type(folder), "stat", stat):
+                result = list(vm._iter_target_records(target, work, season=1, episode=2))
+            self.assertEqual([x["name"] for x in result], [f12.name])
+            self.assertNotIn(s2, listed_dirs)
+            self.assertNotIn(f11, stated_files)
+            self.assertNotIn(f22, stated_files)
+            self.assertIn(f12, stated_files)
 
     def test_episode_status_flows_from_in_progress_to_success_for_requested_episode(self):
         started = __import__("threading").Event()
@@ -296,6 +345,89 @@ class EpisodeVerificationTests(unittest.TestCase):
         self.assertEqual(state["state"], "success")
         self.assertEqual(seen, [(2, 7)])
         self.assertIsInstance(state["updated_at"], float)
+
+    def _wait_status(self, season, episode, expected):
+        deadline = time.time() + 1
+        while time.time() < deadline:
+            state = strm_verify.episode_status(self.WORK, season, episode)
+            if state["state"] != "in_progress":
+                break
+            time.sleep(0.01)
+        self.assertEqual(state["state"], expected)
+        self.assertIsInstance(state["updated_at"], float)
+
+    def test_episode_verification_exception_becomes_failed(self):
+        def fail(*args, **kwargs):
+            raise RuntimeError("cloud failure")
+        with mock.patch.object(video_manager.VideoManager, "_verified_target_records", fail):
+            self.assertTrue(strm_verify.request_episode({}, self.WORK, 1, 8))
+            self._wait_status(1, 8, "failed")
+
+    def test_episode_verification_without_episode_becomes_missing(self):
+        with mock.patch.object(video_manager.VideoManager, "_verified_target_records", return_value={}):
+            self.assertTrue(strm_verify.request_episode({}, self.WORK, 1, 9))
+            self._wait_status(1, 9, "missing")
+
+    def test_clicking_in_progress_episode_again_does_not_start_another_thread(self):
+        thread = mock.Mock()
+        with mock.patch.object(strm_verify, "_Thread", return_value=thread) as thread_ctor:
+            self.assertTrue(strm_verify.request_episode({}, self.WORK, 3, 4))
+            self.assertFalse(strm_verify.request_episode({}, self.WORK, 3, 4))
+        thread_ctor.assert_called_once()
+        thread.start.assert_called_once()
+        self.assertEqual(strm_verify.episode_status(self.WORK, 3, 4)["state"], "in_progress")
+
+    def test_episode_thread_start_failure_becomes_failed(self):
+        thread = mock.Mock()
+        thread.start.side_effect = RuntimeError("thread start failed")
+        with mock.patch.object(strm_verify, "_Thread", return_value=thread):
+            self.assertFalse(strm_verify.request_episode({}, self.WORK, 3, 5))
+        state = strm_verify.episode_status(self.WORK, 3, 5)
+        self.assertEqual(state["state"], "failed")
+        self.assertIsInstance(state["updated_at"], float)
+
+    def test_work_detail_get_stays_zero_network_and_zero_write(self):
+        import main as A
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td) / "meta"
+            work = dict(self.WORK, path="anime/work", seasons=[
+                {"season": 1, "episodes": [{"ep": 2, "name": "第二集"}]},
+            ])
+            season_dir = meta / work["path"] / "Season 01"
+            season_dir.mkdir(parents=True)
+            (season_dir / "冰之城墙 - S01E02.strm").write_text(
+                "http://anifin.test/v/115/m1~f2/video.mkv", encoding="utf-8")
+            cfg = {"meta_dir": str(meta), "public_base": "http://anifin.test"}
+            handler = object.__new__(A.H)
+            handler.path = "/api/work?id=" + work["id"]
+            handler.headers = {}
+            handler.wfile = io.BytesIO()
+            handler.responses = []
+            handler.send_response = handler.responses.append
+            handler.send_header = lambda *args: None
+            handler.end_headers = lambda: None
+            with patch.object(A.C, "load", return_value=cfg), \
+                 patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.library, "catalog_entry", return_value=None), \
+                 patch.object(A.library, "attach_series_fields"), \
+                 patch.object(A.library, "attach_season_meta"), \
+                 patch.object(A.library, "read_cast", return_value=[]), \
+                 patch("platforms.for_work", return_value=[]), \
+                 patch("download_sources.episode_sources", return_value={}), \
+                 patch("danmaku.files", return_value=set()), \
+                 patch("main._work_metadata_root", return_value=str(meta)), \
+                 patch.object(strm_verify, "request_refresh", return_value=False), \
+                 patch.object(video_manager.video_store, "cookies", side_effect=AssertionError("cookies read")) as cookies, \
+                 patch.object(video_manager.video_store.v115, "list_dir", side_effect=AssertionError("cloud listed")) as list_dir, \
+                 patch("os.remove", side_effect=AssertionError("file removed")) as remove, \
+                 patch("jf_refresh.notify_path", side_effect=AssertionError("JF notified")) as notify:
+                A.H.do_GET(handler)
+            self.assertEqual(handler.responses, [200])
+            cookies.assert_not_called()
+            list_dir.assert_not_called()
+            remove.assert_not_called()
+            notify.assert_not_called()
 
 
 if __name__ == "__main__":
