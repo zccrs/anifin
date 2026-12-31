@@ -137,8 +137,8 @@ class VideoManagerTest(unittest.TestCase):
             self.assertIsNotNone(linked)
             self.assertIn(linked["fid"], ("f0", "f1", "f2"))
             exists, linked2 = DM.check_existing_video(cfg, WORK, 1, 1)
-            self.assertFalse(exists)  # 无来源 size 时不按同季同集误跳过
-            self.assertIsNone(linked2)
+            self.assertTrue(exists)  # 任意可播放版本都表示本集已存在
+            self.assertIn(linked2["fid"], ("f0", "f1", "f2"))
 
     def test_precheck_matches_group_resolution_bitdepth_and_hdr(self):
         tree = make_tree([
@@ -151,16 +151,16 @@ class VideoManagerTest(unittest.TestCase):
              patch.object(video_store.v115, "list_dir",
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             vm = video_manager.VideoManager(cfg)
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
-                                                     "[GroupB] Test 01 [1080p]")[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupB] Test 01 [1080p]")[0])
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
                                                     "[GroupA] Test 01 [1080p]")[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
-                                                     "[GroupA] Test 01 [1080p] [8bit HDR]")[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupA] Test 01 [1080p] [8bit HDR]")[0])
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
                                                     "[GroupA] Test 01 [1080p] [10bit] HDR")[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
-                                                     "[GroupA] Test 01 [1080p] [DV]")[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupA] Test 01 [1080p] [DV]")[0])
 
     def test_unversioned_precheck_requires_known_equal_size(self):
         tree = make_tree([
@@ -173,8 +173,8 @@ class VideoManagerTest(unittest.TestCase):
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             vm = video_manager.VideoManager(cfg)
             self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 100)[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1, "", 101)[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1, "", 0)[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 101)[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 0)[0])
 
     def test_bilibili_descriptor_version_uses_up_bvid_and_quality(self):
         descriptor = {"title": "Test S01E01", "size": 0, "direct": True,

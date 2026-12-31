@@ -113,6 +113,20 @@ class CloudLayoutTest(unittest.TestCase):
         self.assertEqual(out[0]["n"],
                          "测试番 - S02E03 - B站官方 中字 1080p 8bit AVC.mp4")
 
+    def test_same_episode_variant_collision_has_a_hard_cap(self):
+        d = MemoryDrive()
+        d.data["root"].append({"id": "work", "name": "动漫", "dir": True})
+        d.data["work"] = [{"id": "series", "name": "测试番 (2026) {tmdb-123}", "dir": True}]
+        d.data["series"] = [{"id": "season", "name": "Season 02", "dir": True}]
+        d.data["season"] = [
+            {"id": str(i), "name": f"测试番 - S02E03 - same v1{' v' + str(i) if i > 1 else ''}.mkv", "dir": False}
+            for i in range(1, 4)
+        ]
+        d.data["root"].append({"id": "incoming", "name": "Group.mkv", "dir": False})
+        with self.assertRaisesRegex(ValueError, "已达上限"):
+            cloud_layout.normalize(d, "root", self.work, dict(self.task, bili_variant="same v1"),
+                                   [{"fid": "incoming", "n": "Group.mkv"}])
+
     def test_season_pack_is_planned_before_any_move(self):
         d = MemoryDrive()
         items = [{"fid": "1", "n": "S02E01.mkv"}, {"fid": "2", "n": "unknown.mkv"}]
