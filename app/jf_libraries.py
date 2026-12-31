@@ -208,6 +208,7 @@ def _series_nfo_text(meta_dir, anchor_rel, title, year, tmdb, series_id):
 
 
 _QUARTER_SEASON_ORDER = {"冬季番": 1, "春季番": 2, "夏季番": 3, "秋季番": 4}
+_SYNC_LOCK = threading.Lock()
 _SEASON_EP_RE = re.compile(r"S(\d+)E(\d+)", re.I)
 _EPISODE_MEDIA_EXTS = (".strm", ".mkv", ".mp4", ".avi", ".m4v", ".mov",
                        ".webm", ".ts", ".m2ts", ".flv", ".wmv")
@@ -1100,13 +1101,12 @@ def order_views(url, key, names):
 
 
 def sync(url, key, user_root, log=print):
+    with _SYNC_LOCK:
+        return _sync_locked(url, key, user_root, log=log)
+
+
+def _sync_locked(url, key, user_root, log=print):
     url = url.rstrip("/")
-    try:
-        _ensure_user_metadata(log)
-        _prepare_user_library(_followed_paths(), meta_dir=user_root)
-    except Exception as exc:                    # noqa: BLE001
-        log(f"用户层元数据补齐失败：{str(exc)[:120]}")
-    desired = plan(user_root)
     _, libs = jelly._req(url + "/Library/VirtualFolders", key)
     if not isinstance(libs, list):
         raise ValueError("无法读取 Jellyfin 媒体库")
@@ -1114,6 +1114,38 @@ def sync(url, key, user_root, log=print):
     changed = False
     user_base = ML.jf_visible_path(user_root)
     meta_base = ML.jf_visible_path(ML.META_ROOT)
+    quarter_base = ML.jf_visible_path(QUARTER_LIBRARY_ROOT)
+    meta_anime = os.path.normpath(os.path.join(meta_base, "动漫"))
+    quarter_anime = os.path.normpath(os.path.join(quarter_base, "动漫"))
+
+    def _is_meta_quarter_lib(lib):
+        locs = [os.path.normpath(p) for p in (lib.get("Locations") or [])]
+        return bool(locs) and all(
+            (os.path.dirname(p) in (meta_anime, quarter_anime))
+            and QUARTER.fullmatch(os.path.basename(p)) for p in locs)
+
+    meta_quarters = [n for n in ML.meta_quarters("动漫") if QUARTER.fullmatch(n)]
+    existing_quarters = [n for n, lib in by_name.items()
+                         if QUARTER_ANY.match(str(n or "")) and _is_meta_quarter_lib(lib)]
+
+    def _not_ready():
+        log("元数据季度目录尚未就绪，跳过媒体库同步并保留现有 %d 个季度媒体库"
+            % len(existing_quarters))
+        return {"ok": False, "skipped": True, "reason": "meta_quarters_not_ready",
+                "names": []}
+
+    if existing_quarters and not meta_quarters:
+        return _not_ready()
+    try:
+        _ensure_user_metadata(log)
+        _prepare_user_library(_followed_paths(), meta_dir=user_root)
+    except Exception as exc:                    # noqa: BLE001
+        log(f"用户层元数据补齐失败：{str(exc)[:120]}")
+    desired = plan(user_root)
+    desired_quarters = [n for n, _, _ in desired
+                        if QUARTER_ANY.match(str(n or ""))]
+    if existing_quarters and not desired_quarters:
+        return _not_ready()
     legacy_user = {"动漫": "我的追番", "电影": "我的电影", "电视剧": "我的电视剧"}
     # Rename only libraries whose locations belong to the user metadata tree.
     for name, old in legacy_user.items():
@@ -1161,9 +1193,6 @@ def sync(url, key, user_root, log=print):
                 changed = True
                 log("已关闭动漫用户库的自动系列分组")
     # 季度库：指向季度 FUSE 聚合视图，并平滑迁移旧 meta-view 路径
-    quarter_base = ML.jf_visible_path(QUARTER_LIBRARY_ROOT)
-    meta_anime = os.path.normpath(os.path.join(meta_base, "动漫"))
-    quarter_anime = os.path.normpath(os.path.join(quarter_base, "动漫"))
     for name, paths, kind in desired:
         if name in USER_CATEGORIES or name in USER_LIBRARY_NAMES.values():
             continue
@@ -1214,14 +1243,7 @@ def sync(url, key, user_root, log=print):
 
     # 删除旧/重复季度库（带数字后缀的历史重复库）以及旧版聚合库
     desired_names = {n for n, _, _ in desired}
-    meta_base = ML.jf_visible_path(ML.META_ROOT)
-    meta_anime = os.path.normpath(os.path.join(meta_base, "动漫"))
     legacy_base = ML.jf_visible_path("/data/user_meta")
-    def _is_meta_quarter_lib(lib):
-        locs = [os.path.normpath(p) for p in (lib.get("Locations") or [])]
-        return bool(locs) and all(
-            (os.path.dirname(p) in (meta_anime, quarter_anime))
-            and QUARTER.fullmatch(os.path.basename(p)) for p in locs)
     for name, lib in list(by_name.items()):
         if name in desired_names:
             continue

@@ -1,0 +1,164 @@
+"""Library sync must not delete quarter libraries while metadata is still mounting."""
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+import jf_libraries
+import meta_layout as ML
+
+
+class JfLibrarySyncGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.meta = self.base / "meta-view"
+        self.user_lib = self.base / "user-library"
+        self.quarter_lib = self.base / "quarter-library"
+        self.overlay = self.base / "overlay"
+        for p in (self.meta / "动漫", self.user_lib / "动漫",
+                  self.quarter_lib / "动漫", self.overlay):
+            p.mkdir(parents=True)
+        self.patches = [
+            patch.object(ML, "META_ROOT", str(self.meta)),
+            patch.object(ML, "DEFAULT_USER_ROOT", str(self.meta)),
+            patch.object(ML, "USER_LAYER_ROOT", str(self.base / "upper")),
+            patch.object(jf_libraries, "USER_LIBRARY_ROOT", str(self.user_lib)),
+            patch.object(jf_libraries, "QUARTER_LIBRARY_ROOT", str(self.quarter_lib)),
+            patch.object(jf_libraries, "USER_LIB_MANIFEST",
+                         str(self.overlay / "user-mounts.json")),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_sync_preserves_quarters_when_meta_view_has_no_quarters(self):
+        quarter_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-秋季番"))
+        libs = [
+            {"Name": "动漫", "Locations": ["/media/anif/user-library/动漫"]},
+            {"Name": "2026年-十月", "Locations": [quarter_view]},
+        ]
+        calls = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            calls.append((url, method, body))
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_prepare_user_library") as prepare, \
+             patch.object(jf_libraries.jelly, "book_library") as book, \
+             patch.object(jf_libraries.jelly, "delete_library") as delete, \
+             patch.object(jf_libraries.jelly, "refresh_all") as refresh:
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["skipped"])
+        self.assertEqual(result["reason"], "meta_quarters_not_ready")
+        self.assertEqual([c[1] for c in calls], ["GET"])
+        prepare.assert_not_called()
+        book.assert_not_called()
+        delete.assert_not_called()
+        refresh.assert_not_called()
+
+    def test_sync_preserves_quarters_when_plan_has_no_quarter_names(self):
+        quarter_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-秋季番"))
+        libs = [{"Name": "2026年-十月", "Locations": [quarter_view]}]
+        (self.meta / "动漫" / "2026年-秋季番").mkdir()
+        calls = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            calls.append((url, method, body))
+            return 200, libs
+
+        with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries, "_prepare_user_library"), \
+             patch.object(jf_libraries, "plan", return_value=[
+                 ("动漫", ["/media/anif/user-library/动漫"], "tvshows")]), \
+             patch.object(jf_libraries.jelly, "delete_library") as delete:
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result.get("skipped"))
+        self.assertEqual(result.get("reason"), "meta_quarters_not_ready")
+        self.assertEqual([c[1] for c in calls], ["GET"])
+        delete.assert_not_called()
+
+    def test_sync_still_removes_obsolete_quarter_when_meta_is_ready(self):
+        (self.meta / "动漫" / "2026年-秋季番").mkdir()
+        (self.user_lib / "动漫" / "作品 (2026)").mkdir()
+        quarter_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-秋季番"))
+        libs = [
+            {"Name": "动漫", "Locations": ["/media/anif/user-library/动漫"],
+             "ItemId": "u1",
+             "LibraryOptions": {"EnableAutomaticSeriesGrouping": False}},
+            {"Name": "2026年-十月", "Locations": [quarter_view]},
+            {"Name": "2026年-十月2", "Locations": [quarter_view]},
+        ]
+        deleted = []
+        refreshed = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        def fake_delete(url, token, name, refresh=False):
+            deleted.append(name)
+            return {"ok": True, "code": 204}
+
+        with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries, "_prepare_user_library"), \
+             patch.object(jf_libraries.jelly, "book_library",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries.jelly, "delete_library",
+                          side_effect=fake_delete), \
+             patch.object(jf_libraries.jelly, "refresh_all",
+                          side_effect=lambda *a, **k: refreshed.append(True)), \
+             patch.object(jf_libraries, "order_views",
+                          return_value={"ok": True}):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result["ok"])
+        self.assertEqual(deleted, ["2026年-十月2"])
+        self.assertEqual(refreshed, [True])
+
+    def test_sync_serializes_concurrent_runs(self):
+        active = 0
+        peak = 0
+        guard = threading.Lock()
+
+        def fake_locked(url, key, user_root, log=print):
+            nonlocal active, peak
+            with guard:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.08)
+            with guard:
+                active -= 1
+            return {"ok": True, "names": []}
+
+        with patch.object(jf_libraries, "_sync_locked", side_effect=fake_locked):
+            threads = [threading.Thread(target=jf_libraries.sync,
+                                        args=("http://jf", "key", str(self.meta)))
+                       for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(2)
+        self.assertEqual(peak, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
