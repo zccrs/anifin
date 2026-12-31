@@ -7,6 +7,28 @@ _refresh_last = {}
 _REFRESH_COALESCE_SECONDS = 60
 
 
+def _refresh_scan_state(url, token):
+    """Return (running, known) for Jellyfin's full library scan task."""
+    try:
+        _code, tasks = _req(url.rstrip("/") + "/ScheduledTasks", token)
+    except Exception:
+        return False, False
+    found = False
+    for task in tasks or []:
+        if not isinstance(task, dict):
+            continue
+        identity = (str(task.get("Key") or "") + " "
+                    + str(task.get("Name") or "")).lower()
+        if "refreshlibrary" not in identity and "scanning" not in identity:
+            continue
+        found = True
+        if str(task.get("State") or "").lower() == "running":
+            return True, True
+    # Missing task means the status is unknown; fail closed rather than risk
+    # cancelling a scan that this Jellyfin instance labels differently.
+    return False, found
+
+
 def _req(url, token, method="GET", body=None, timeout=None):
     # Jellyfin 12.x 只认 Authorization: MediaBrowser Token=...（X-Emby-Token 会 401）
     hdr = {"Authorization": 'MediaBrowser Token="%s"' % token,
@@ -59,6 +81,12 @@ def refresh_all(url, token):
         last = _refresh_last.get(base, 0)
         if last and now - last < _REFRESH_COALESCE_SECONDS:
             return {"ok": True, "coalesced": True}
+        running, known = _refresh_scan_state(base, token)
+        if running:
+            return {"ok": True, "skipped": True, "reason": "refresh_library_running"}
+        if not known:
+            return {"ok": False, "skipped": True,
+                    "reason": "refresh_library_state_unknown"}
         c, _ = _req(base + "/Library/Refresh", token, method="POST", body={})
         if c in (200, 204):
             _refresh_last[base] = time.monotonic()

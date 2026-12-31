@@ -1160,10 +1160,23 @@ def _after_meta_git_update(res):
     try:
         jf = C.load().get("jellyfin") or {}
         if jf.get("url") and jf.get("api_key"):
-            jelly.refresh_all(jf["url"], jf["api_key"])
-            log(f"元数据 git 更新到 {res.get('version')}，已请求刷新媒体库")
+            _refresh_jellyfin_after_meta_git_update(jf, res.get("version"))
     except Exception as exc:                      # noqa: BLE001
         log(f"元数据 git 更新后刷新 JF 失败：{str(exc)[:120]}")
+
+
+def _refresh_jellyfin_after_meta_git_update(jf, version=""):
+    import jf_refresh
+    local = jf_refresh.flush_now("meta_git_update")
+    if local.get("sent"):
+        log(f"元数据 git 更新到 {version}，已定向刷新 {local['sent']} 个路径")
+        return local
+    full = jelly.refresh_all(jf["url"], jf["api_key"])
+    if full.get("skipped"):
+        log(f"元数据 git 更新到 {version}，跳过全库刷新：{full.get('reason')}")
+    else:
+        log(f"元数据 git 更新到 {version}，已请求刷新媒体库")
+    return full
 
 
 def _jf_after_download(jf):
