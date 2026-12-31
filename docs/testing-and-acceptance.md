@@ -180,7 +180,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
   - 观察：/api/about version=<...>；<关键 API/日志/页面字段>
   - 边界：<是否只读；未执行项与原因>
 - 脱敏确认：证据不含 token/cookie/密钥/带签名直链/个人媒体信息；临时凭证文件已删除
-- 验收员：hc:t2d（只读验收）
+- 运行时/数据验收员：hc:t2d（只读验收）
 ```
 
 要求：
@@ -221,7 +221,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 
 ---
 
-## 8. 完成定义（DoD）
+## 9. 完成定义（DoD）
 
 一个卡片只有同时满足以下条件才算完成：
 
@@ -237,7 +237,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 
 ---
 
-## 9. 常见坑
+## 10. 常见坑
 
 - **Python 路径**：默认 PATH 可能无 `python3`；用 `/home/alma/.local/bin/python3.12` 或 `ANIFIN_PYTHON`。
 - **Playwright 动态库**：Chromium 缺少 `libnss3/libatk/libgbm` 等时设置 `LD_LIBRARY_PATH` 或 `ANIFIN_PLAYWRIGHT_LD_LIBRARY_PATH`；Node 用 `/opt/alma-server/runtime/node`；`web/node_modules` 缺失先 `npm ci`。
@@ -250,7 +250,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 
 ---
 
-## 10. 参考
+## 11. 参考
 
 - 测试指导技能：`~/.config/alma/skills/anifin-testing/SKILL.md` / `docs/anifin-testing-SKILL.md`
 - 历史验收计划：`docs/acceptance-test-plan.md`、`docs/meta-layout-fuse-acceptance.md`
@@ -266,7 +266,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 
 ---
 
-## 11. 本次落地实跑记录（2026-12-30）
+## 12. 本次落地实跑记录（2026-12-30）
 
 - 验收流程：`bash scripts/test_all.sh --acceptance` → `Ran 14 tests in 1.1s; OK`（14/14 通过）。
 - 真实凭证冒烟（未提供凭证，默认跳过）：`/home/alma/.local/bin/python3.12 -B -m unittest tests.test_real_credentials -v` → `Ran 3 tests; OK (skipped=2)`；配置提取用例通过。

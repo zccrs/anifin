@@ -7,7 +7,7 @@ description: Anifin 本地测试与验收指导：不装懒猫应用即可跑单
 
 适用仓库：`~/workspace/anifin`。目标是让任何 agent 在本地环境（无需安装懒猫应用）就能完成大部分自动化测试；真实网盘/B站凭证只在可选开关下从正式应用只读获取，**绝不写死、打印或提交密钥**。
 
-配套文档：`docs/testing-and-acceptance.md`（验收要求/三件套/唯一验收员 `hc:t2d`）。
+配套文档：`docs/testing-and-acceptance.md`（测试验收要求/三件套/独立代码评审与 `hc:t2d` 运行时数据验收双门）。
 
 ## 1. 最快路径：一键测试
 
@@ -195,4 +195,5 @@ ANIFIN_REAL_E2E=1 bash scripts/test_all.sh --real
 - 每个修复/新需求必须新增或更新测试用例。
 - 验收三件套：① 单测 ② 脚本/E2E ③ 生产核验（涉及部署/真实链路时必做，否则注明不涉及/阻塞）。
 - 证据格式：commit、命令、退出码、`Ran N tests`/OK/skip、新增用例名、生产版本/脱敏字段、边界说明；不含敏感值。
-- 唯一验收员 `hc:t2d` 只读验收；完成后写卡 → 移 Review 交 `hc:t2d`，未通过不得移 Done。
+- 每个修复/新功能先由实现 chat 之外的独立评审 chat 只读 review；在卡片记录实现 chat pane、评审 chat pane 与 `通过`/`退回` 结论，退回时列具体文件行号和问题。
+- 独立代码评审通过后，再交 `hc:t2d` 做只读运行时/数据验收；两道门都通过才可移 Done。`hc:t2d` 不代替代码评审；轮询 cron 对 Review 卡也必须先核对独立评审通过和两个 pane 不同。
