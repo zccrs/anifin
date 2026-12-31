@@ -63,6 +63,39 @@ class ConfigAtomicityTest(unittest.TestCase):
         engine.save_engine_changes(before, after)
         self.assertEqual(C.load()["follow"], [])
 
+    def test_engine_save_does_not_restore_deleted_follow_field(self):
+        """回归：已有追番的字段被并发删除后，引擎保存不能用旧快照写回（5c220f46 残留）。"""
+        C.patch({"follow": [{"id": "w1", "name": "A",
+                             "source_groups": {"1": "G1"}}]})
+        before = C.load()
+        after = C.load()
+        after["follow"][0]["source_groups"] = {"1": "G2"}
+        after["follow"][0]["last_check"] = 999
+        self.assertNotEqual(before["follow"], after["follow"])
+        # 引擎运行期间用户删除了 w1 的 source_groups 字段
+        C.patch({"follow": [{"id": "w1", "name": "A"}]})
+        engine.save_engine_changes(before, after)
+        follow = C.load()["follow"]
+        self.assertEqual(len(follow), 1)
+        self.assertNotIn("source_groups", follow[0])
+        self.assertEqual(follow[0].get("last_check"), 999)
+        self.assertEqual(follow[0].get("name"), "A")
+
+    def test_engine_save_does_not_restore_deleted_nested_follow_field(self):
+        """回归：嵌套字典中的子字段被并发删除后，也不能被引擎变更后的旧字典整体写回。"""
+        C.patch({"follow": [{"id": "w1", "name": "A",
+                             "source_groups": {"1": "G1", "2": "G2"}}]})
+        before = C.load()
+        after = C.load()
+        after["follow"][0]["source_groups"]["2"] = "G3"
+        self.assertNotEqual(before["follow"], after["follow"])
+        # 引擎运行期间用户删除了第 1 季来源偏好，保留第 2 季
+        C.patch({"follow": [{"id": "w1", "name": "A",
+                             "source_groups": {"2": "G2"}}]})
+        engine.save_engine_changes(before, after)
+        follow = C.load()["follow"]
+        self.assertEqual(follow[0].get("source_groups"), {"2": "G3"})
+
     def test_download_source_season_preserves_concurrent_config_change(self):
         import download_manager as DM
         import library

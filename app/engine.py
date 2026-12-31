@@ -1840,6 +1840,26 @@ def save_engine_changes(before, after):
                 str(t.get("hash") or t.get("cloud_hash") or t.get("downloader_id") or ""))
     def _merge_into(cur):
         if before.get("follow") != after.get("follow"):
+            missing = object()
+
+            def _merge_field(base_v, aft_v, cur_v):
+                if base_v == aft_v:
+                    return cur_v
+                # 字段（或嵌套子键）在引擎运行期间被用户删除：保留删除，不用旧快照写回
+                if cur_v is missing and base_v is not missing:
+                    return missing
+                if isinstance(base_v, dict) and isinstance(aft_v, dict) and isinstance(cur_v, dict):
+                    merged_dict = dict(cur_v)
+                    for key, value in aft_v.items():
+                        mv = _merge_field(base_v.get(key, missing), value,
+                                          cur_v.get(key, missing))
+                        if mv is missing:
+                            merged_dict.pop(key, None)
+                        else:
+                            merged_dict[key] = mv
+                    return merged_dict
+                return aft_v
+
             def _fid(x):
                 return str((x or {}).get("id") or "") if isinstance(x, dict) else ""
             before_by_id = {_fid(x): x for x in (before.get("follow") or []) if _fid(x)}
@@ -1865,8 +1885,11 @@ def save_engine_changes(before, after):
                 updated = dict(rec) if isinstance(rec, dict) else rec
                 if isinstance(updated, dict):
                     for k, v in aft.items():
-                        if base.get(k) != v:
-                            updated[k] = v
+                        mv = _merge_field(base.get(k, missing), v, rec.get(k, missing))
+                        if mv is missing:
+                            updated.pop(k, None)
+                        else:
+                            updated[k] = mv
                 merged.append(updated)
                 seen.add(wid)
             for rec in (after.get("follow") or []):
