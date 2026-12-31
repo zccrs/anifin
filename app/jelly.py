@@ -403,7 +403,8 @@ def complete_wizard(url):
     return {"ok": False, "code": 404}
 
 
-def book_library(url, token, name, path, collection_type="tvshows", owned_root=None):
+def book_library(url, token, name, path, collection_type="tvshows", owned_root=None,
+                 timeout=None):
     """创建媒体库，已有库通过增减路径校正，保留库 ID 和用户设置。"""
     base = url.rstrip("/")
     paths = [path] if isinstance(path, str) else list(path)
@@ -411,7 +412,7 @@ def book_library(url, token, name, path, collection_type="tvshows", owned_root=N
     if owned_root:
         vals = [owned_root] if isinstance(owned_root, (str, bytes)) else list(owned_root)
         roots = [os.path.normpath(str(x)) for x in vals if x]
-    c, libs = _req(base + "/Library/VirtualFolders", token)
+    c, libs = _req(base + "/Library/VirtualFolders", token, timeout=timeout)
     wanted = {os.path.normpath(x) for x in paths}
     for lib in (libs or []):
         if (lib.get("Name") or "") != name:
@@ -437,16 +438,18 @@ def book_library(url, token, name, path, collection_type="tvshows", owned_root=N
         for p in want:
             if p not in old:
                 _req(base + "/Library/VirtualFolders/Paths?refreshLibrary=false", token,
-                     method="POST", body={"Name": name, "Path": p})
+                     method="POST", body={"Name": name, "Path": p}, timeout=timeout)
         for p in old:
             if p not in want:
                 q = urllib.parse.urlencode({"name": name, "path": p, "refreshLibrary": "false"})
-                _req(base + "/Library/VirtualFolders/Paths?" + q, token, method="DELETE")
+                _req(base + "/Library/VirtualFolders/Paths?" + q, token,
+                     method="DELETE", timeout=timeout)
         return {"ok": True, "existed": True, "paths": len(want)}
     pairs = [("name", name), ("collectionType", collection_type), ("refreshLibrary", "true")]
     pairs += [("paths", x) for x in paths]
     q = urllib.parse.urlencode(pairs)
-    c, _ = _req(base + "/Library/VirtualFolders?" + q, token, method="POST", body={})
+    c, _ = _req(base + "/Library/VirtualFolders?" + q, token, method="POST", body={},
+                timeout=timeout)
     return {"ok": c in (200, 204), "code": c, "paths": len(paths)}
 
 

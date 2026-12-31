@@ -630,7 +630,7 @@ class SeriesAggregationTest(unittest.TestCase):
                 return 204, {}
             return 200, {}
 
-        def fake_book(url, token, name, paths, kind, owned_root=None):
+        def fake_book(url, token, name, paths, kind, owned_root=None, timeout=None):
             book_calls.append((name, paths, owned_root))
             for lib in libs:
                 if lib.get("Name") == name:

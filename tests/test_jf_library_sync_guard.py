@@ -38,7 +38,13 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def _quarter_work(self, quarter, work="作品 (2026)"):
+        path = self.meta / "动漫" / quarter / work
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
     def test_sync_preserves_quarters_when_meta_view_has_no_quarters(self):
+        (self.meta / "动漫").rmdir()
         quarter_view = ML.jf_visible_path(
             str(self.quarter_lib / "动漫" / "2026年-秋季番"))
         libs = [
@@ -94,7 +100,7 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         delete.assert_not_called()
 
     def test_sync_still_removes_obsolete_quarter_when_meta_is_ready(self):
-        (self.meta / "动漫" / "2026年-秋季番").mkdir()
+        self._quarter_work("2026年-秋季番")
         (self.user_lib / "动漫" / "作品 (2026)").mkdir()
         quarter_view = ML.jf_visible_path(
             str(self.quarter_lib / "动漫" / "2026年-秋季番"))
@@ -135,7 +141,7 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertEqual(refreshed, [True])
 
     def test_sync_uses_long_timeout_when_creating_quarter_library(self):
-        (self.meta / "动漫" / "2026年-秋季番").mkdir()
+        self._quarter_work("2026年-秋季番")
         (self.user_lib / "动漫" / "作品 (2026)").mkdir()
         libs = [
             {"Name": "动漫", "Locations": ["/media/anif/user-library/动漫"],
@@ -167,6 +173,168 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertEqual(len(posts), 1)
         self.assertIn("2026%E5%B9%B4-%E5%8D%81%E6%9C%88", posts[0][0])
         self.assertGreaterEqual(posts[0][1], 300)
+
+    def test_partial_visible_quarters_preserves_invisible_library_and_map(self):
+        self._quarter_work("2026年-秋季番")
+        autumn_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-秋季番"))
+        summer_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-夏季番"))
+        libs = [
+            {"Name": "2026年-十月", "Locations": [autumn_view]},
+            {"Name": "2026年-七月", "Locations": [summer_view]},
+        ]
+        quarter_map = self.overlay / "quarter-series.json"
+        quarter_map.write_text('{"sentinel": true}', encoding="utf-8")
+        deleted = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries.jelly, "book_library",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries.jelly, "delete_library",
+                          side_effect=lambda *a, **k: (deleted.append(a[2]) or {"ok": True})), \
+             patch.object(jf_libraries.jelly, "refresh_all",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries, "order_views",
+                          return_value={"ok": True}):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result["ok"])
+        self.assertEqual(deleted, [])
+        self.assertEqual(quarter_map.read_text(encoding="utf-8"), '{"sentinel": true}')
+
+    def test_legitimately_empty_meta_runs_user_sync_and_quarter_cleanup(self):
+        (self.user_lib / "动漫" / "作品 (2026)").mkdir()
+        quarter_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-秋季番"))
+        libs = [{"Name": "2026年-十月", "Locations": [quarter_view]}]
+        deleted = []
+        booked = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        def fake_book(url, token, name, paths, kind, owned_root=None, timeout=None):
+            booked.append(name)
+            return {"ok": True}
+
+        with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries, "_prepare_user_library") as prepare, \
+             patch.object(jf_libraries.jelly, "book_library", side_effect=fake_book), \
+             patch.object(jf_libraries.jelly, "disable_automatic_series_grouping",
+                          return_value={"ok": True, "changed": False}), \
+             patch.object(jf_libraries.jelly, "delete_library",
+                          side_effect=lambda *a, **k: (deleted.append(a[2]) or {"ok": True})), \
+             patch.object(jf_libraries.jelly, "refresh_all",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries, "order_views",
+                          return_value={"ok": True}):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result["ok"])
+        prepare.assert_called_once()
+        self.assertIn("动漫", booked)
+        self.assertEqual(deleted, ["2026年-十月"])
+
+    def test_empty_quarter_directory_does_not_overwrite_quarter_series_map(self):
+        (self.meta / "动漫" / "2026年-秋季番").mkdir()
+        quarter_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-秋季番"))
+        libs = [{"Name": "2026年-十月", "Locations": [quarter_view]}]
+        quarter_map = self.overlay / "quarter-series.json"
+        quarter_map.write_text('{"sentinel": true}', encoding="utf-8")
+        deleted = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries.jelly, "delete_library",
+                          side_effect=lambda *a, **k: deleted.append(a[2])):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result.get("skipped"))
+        self.assertEqual(deleted, [])
+        self.assertEqual(quarter_map.read_text(encoding="utf-8"), '{"sentinel": true}')
+
+    def test_library_timeout_honors_cloud_seconds_above_300(self):
+        self._quarter_work("2026年-秋季番")
+        (self.user_lib / "动漫" / "作品 (2026)").mkdir()
+        libs = []
+        book_calls = []
+        posts = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            if method == "POST" and "/Library/VirtualFolders?" in url:
+                posts.append(timeout)
+                return 204, ""
+            return 200, {}
+
+        def fake_book(url, token, name, paths, kind, owned_root=None, timeout=None):
+            book_calls.append((name, timeout))
+            return {"ok": True}
+
+        with patch.object(jf_libraries.timing, "seconds", return_value=600), \
+             patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries, "_prepare_user_library"), \
+             patch.object(jf_libraries.jelly, "book_library", side_effect=fake_book), \
+             patch.object(jf_libraries.jelly, "disable_automatic_series_grouping",
+                          return_value={"ok": True, "changed": False}), \
+             patch.object(jf_libraries.jelly, "refresh_all",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries, "order_views",
+                          return_value={"ok": True}):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result["ok"])
+        self.assertEqual(posts, [600])
+        self.assertIn(("动漫", 600), book_calls)
+
+    def test_existing_quarter_path_update_uses_long_timeout(self):
+        self._quarter_work("2026年-秋季番")
+        old_view = ML.jf_visible_path(
+            str(self.meta / "动漫" / "2026年-秋季番"))
+        libs = [{"Name": "2026年-十月", "Locations": [old_view]}]
+        book_calls = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        def fake_book(url, token, name, paths, kind, owned_root=None, timeout=None):
+            book_calls.append((name, timeout))
+            return {"ok": True}
+
+        with patch.object(jf_libraries.timing, "seconds", return_value=600), \
+             patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries, "_prepare_user_library"), \
+             patch.object(jf_libraries.jelly, "book_library", side_effect=fake_book), \
+             patch.object(jf_libraries.jelly, "delete_library") as delete, \
+             patch.object(jf_libraries.jelly, "refresh_all",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries, "order_views",
+                          return_value={"ok": True}):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result["ok"])
+        self.assertEqual(book_calls, [("2026年-十月", 600)])
+        delete.assert_not_called()
 
     def test_sync_serializes_concurrent_runs(self):
         active = 0

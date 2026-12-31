@@ -32,6 +32,21 @@ class LibraryPathsTest(unittest.TestCase):
             self.assertTrue(jelly.book_library("http://jf", "key", "Anifin·追番", ["/b", "/a"])["ok"])
             self.assertEqual(req.call_count, 1)
 
+    def test_reconcile_path_update_passes_timeout(self):
+        calls = []
+
+        def request(url, token, method="GET", body=None, **kwargs):
+            calls.append((method, kwargs.get("timeout")))
+            if method == "GET":
+                return 200, [{"Name": "Anifin·追番", "Locations": ["/old"]}]
+            return 204, ""
+
+        with patch.object(jelly, "_req", side_effect=request):
+            result = jelly.book_library("http://jf", "key", "Anifin·追番",
+                                        ["/new"], timeout=600)
+        self.assertTrue(result["ok"])
+        self.assertEqual(calls, [("GET", 600), ("POST", 600), ("DELETE", 600)])
+
     def test_failed_add_does_not_remove_old_path(self):
         def request(url, token, method="GET", body=None, **kwargs):
             if method == "GET":
