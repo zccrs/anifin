@@ -774,17 +774,21 @@ class VideoManager:
         wanted = _norm_variant_tag(self.version_from_title(version)) if version is not None else ""
         got = _variant_match_tag(self.variant_from_fname(rec.get("name"), movie=False))
         if wanted and got:
-            return got == wanted
-        # Legacy files without a variant suffix have no reliable version
-        # identity. Match them only when both known file sizes are equal.
-        if not wanted or not got:
-            try:
-                source_size = int(source_size or 0)
-                target_size = int(rec.get("size") or 0)
-            except (TypeError, ValueError, OverflowError):
+            if got != wanted:
                 return False
-            return source_size > 0 and target_size > 0 and source_size == target_size
-        return got == wanted
+        elif got:
+            # A labelled target cannot be identified from an unlabelled source
+            # by size alone; same-size releases can still be different versions.
+            return False
+        # Legacy files without a variant suffix have no reliable version
+        # identity. For labelled targets, equal labels are also insufficient
+        # without equal, known file sizes.
+        try:
+            source_size = int(source_size or 0)
+            target_size = int(rec.get("size") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return source_size > 0 and target_size > 0 and source_size == target_size
 
     def _target_has_video(self, target, work, season=None, episode=None, source_title=None, source_size=None):
         sn, ep = int(season or 1), int(episode or 1)

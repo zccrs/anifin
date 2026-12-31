@@ -103,6 +103,19 @@ class CloudLayoutTest(unittest.TestCase):
         self.assertNotEqual(second[0]["n"], first[0]["n"])
         self.assertIn("S02E03", second[0]["n"])
 
+    def test_same_variant_with_different_file_gets_v2_name(self):
+        d = MemoryDrive()
+        d.data["root"].append({"id": "v1", "name": "[GroupA] Test 03 [1080p].mkv", "dir": False})
+        first = cloud_layout.normalize(
+            d, "root", self.work, self.task,
+            [{"fid": "v1", "n": "[GroupA] Test 03 [1080p].mkv", "size": 100}])
+        d.data["root"].append({"id": "v2", "name": "[GroupA] Test 03 [1080p].mkv", "dir": False})
+        second = cloud_layout.normalize(
+            d, "root", self.work, self.task,
+            [{"fid": "v2", "n": "[GroupA] Test 03 [1080p].mkv", "size": 101}])
+        self.assertEqual(first[0]["n"], "测试番 - S02E03 - GroupA - 1080p.mkv")
+        self.assertEqual(second[0]["n"], "测试番 - S02E03 - GroupA - 1080p v2.mkv")
+
     def test_bilibili_collision_keeps_variant_in_v2_filename(self):
         d = MemoryDrive()
         d.data["root"].append({"id": "anime", "name": "动漫", "dir": True})

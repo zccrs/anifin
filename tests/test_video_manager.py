@@ -154,11 +154,11 @@ class VideoManagerTest(unittest.TestCase):
             self.assertFalse(vm.check_existing_video(WORK, 1, 1,
                                                      "[GroupB] Test 01 [1080p]")[0])
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
-                                                    "[GroupA] Test 01 [1080p]")[0])
+                                                    "[GroupA] Test 01 [1080p]", 100)[0])
             self.assertFalse(vm.check_existing_video(WORK, 1, 1,
                                                      "[GroupA] Test 01 [1080p] [8bit HDR]")[0])
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
-                                                    "[GroupA] Test 01 [1080p] [10bit] HDR")[0])
+                                                    "[GroupA] Test 01 [1080p] [10bit] HDR", 110)[0])
             self.assertFalse(vm.check_existing_video(WORK, 1, 1,
                                                      "[GroupA] Test 01 [1080p] [DV]")[0])
 
@@ -201,7 +201,9 @@ class VideoManagerTest(unittest.TestCase):
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             vm = video_manager.VideoManager(cfg)
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
-                                                    "[GroupA] Test 01 [1080p]", 999)[0])
+                                                    "[GroupA] Test 01 [1080p]", 100)[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
+                                                     "[GroupA] Test 01 [1080p]", 999)[0])
             self.assertFalse(vm.check_existing_video(WORK, 1, 1,
                                                      "[GroupB] Test 01 [1080p]", 100)[0])
 
@@ -216,7 +218,15 @@ class VideoManagerTest(unittest.TestCase):
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             vm = video_manager.VideoManager(cfg)
             self.assertTrue(vm.check_existing_video(
-                WORK, 1, 1, "[B站官方 中字] Test 01 [1600p 8bit AVC]", 999)[0])
+                WORK, 1, 1, "[B站官方 中字] Test 01 [1600p 8bit AVC]", 100)[0])
+
+    def test_release_platform_name_is_not_part_of_version_tag(self):
+        vm = video_manager.VideoManager(self._cfg())
+        self.assertEqual(vm.version_from_title(
+            "[Nyaa] [Mikan] [GroupA] Test 01 [1080p 10bit]"),
+            "GroupA - 1080p - 10bit")
+        self.assertIn("B站官方", vm.version_from_title(
+            "[B站官方 中字] Test 01 [1600p 8bit AVC]"))
 
     def test_bilibili_descriptor_version_uses_up_bvid_and_quality(self):
         descriptor = {"title": "Test S01E01", "size": 0, "direct": True,

@@ -129,6 +129,9 @@ def version_from_title(title):
             break
         g = _sanitize(m.group(1)).strip()
         gl = g.lower()
+        if any(platform in gl for platform in (
+                "mikan", "mikanime", "蜜柑计划", "nyaa", "dmhy", "动漫花园")):
+            continue
         if not g or any(k in gl for k in ("4320p", "2160p", "1600p", "1440p", "1080p", "720p", "480p", "8k", "4k", "hevc",
                                          "avc", "10bit", "8bit", "web", "bd", "简", "繁", "内封", "字幕",
                                          "hdr", "dolby", "vision")) or re.fullmatch(r"dv", gl):
