@@ -877,6 +877,27 @@ class SplitMetaSyncTests(unittest.TestCase):
                     (fx["official"] / "generation.json").read_text(encoding="utf-8"))
                 self.assertNotIn("2024", generation["years"])
 
+                shutil.rmtree(fx["y2024"] / fx["rel24"])
+                new_rel, new_dir = self._work_dir(fx["y2024"], 2024, "闵勇")
+                (new_dir / "tvshow.nfo").write_text("<tv><title>MIGNON</title></tv>", encoding="utf-8")
+                (fx["y2024"] / "catalog.json.gz").write_bytes(self._catalog([
+                    {"title": "闵勇", "year": "2024", "path": new_rel}]))
+                c24_2 = self._commit(fx["y2024"], "recover 2024 metadata")
+                self._gitlink(fx["root"], "meta/2024", c24_2)
+                self._commit(fx["root"], "advance 2024 gitlink")
+                recovered = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(recovered.get("ok"), recovered)
+                lower = fx["official"] / "worktree"
+                self.assertFalse((lower / fx["rel24"]).exists())
+                self.assertEqual((lower / new_rel / "tvshow.nfo").read_text(),
+                                 "<tv><title>MIGNON</title></tv>")
+                generation = json.loads(
+                    (fx["official"] / "generation.json").read_text(encoding="utf-8"))
+                self.assertEqual(generation["years"]["2024"], c24_2)
+
     def test_year_repo_spec_preserves_custom_repo_and_mirror(self):
         self.assertEqual(meta_git._year_repo_spec("zccrs/anifin-meta", "anifin-meta-2024"),
                          "zccrs/anifin-meta-2024")

@@ -820,7 +820,8 @@ def _prune_stale_year_paths(final, known, log, skip_prefixes=()):
     for prefix in sorted(prefixes):
         base = final.joinpath(*prefix.split("/"))
         if base.is_symlink():
-            _drop(base)
+            if prefix not in known:
+                _drop(base)
             continue
         if not base.is_dir():
             continue
@@ -927,12 +928,15 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             if published_commit == commit and can_reuse and previous_generation:
                 continue
             year_trees[key] = (commit, y_entries)
-        if repair_legacy:
+        unlisted_years = {key for key in year_trees if not published_years.get(key)}
+        if repair_legacy or (can_reuse and unlisted_years):
             skip_prefixes = tuple(f"{cat}/{key}年-" for key in skipped_years for cat in ML.CATS)
             _prune_stale_year_paths(final, known, log, skip_prefixes=skip_prefixes)
         for key, (commit, y_entries) in year_trees.items():
             published_commit = str(published_years.get(key) or "")
-            previous = published_commit or (str(state_years.get(key) or "") if can_reuse else "")
+            previous = published_commit
+            if not previous and repair_legacy:
+                previous = str(state_years.get(key) or "")
             _checkout_tree(_year_repo(meta_root, key), commit, final, log,
                            previous=previous, skip_images=True, skip_catalog=True,
                            verify_blobs=repair_legacy, entries=y_entries)
