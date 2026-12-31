@@ -188,6 +188,23 @@ class DetailReadPathIsLocalOnlyTests(unittest.TestCase):
         self.assertEqual(sorted(result), [(1, 1), (1, 2)])
         queued.assert_called_once()
 
+    def test_non_finite_cache_timestamps_are_stale(self):
+        self._strm("冰之城墙 - S01E01.strm", "f1")
+        cfg = self._cfg()
+        path = Path(strm_verify._cache_path(self.WORK))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for ts in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(ts=ts):
+                path.write_text(
+                    '{"ts": %s, "work": {}, "targets": {}}' % ts,
+                    encoding="utf-8",
+                )
+                self.assertEqual(strm_verify.lookup(cfg, self.WORK), ({}, False))
+                with mock.patch.object(strm_verify, "request_refresh", return_value=True) as queued:
+                    result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+                self.assertEqual(sorted(result), [(1, 1)])
+                queued.assert_called_once()
+
     def test_sweep_only_requeues_stale_entries(self):
         cfg = self._cfg()
         fresh = dict(self.WORK, id="w-fresh")

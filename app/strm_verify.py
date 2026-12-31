@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -156,6 +157,8 @@ def _fresh_payload(cfg, work, now=None):
     try:
         ts = float(payload.get("ts") or 0)
     except (TypeError, ValueError):
+        return None
+    if not math.isfinite(ts):
         return None
     ttl = ttl_seconds()
     now = time.time() if now is None else now
@@ -321,6 +324,8 @@ def sweep(cfg=None, *, limit=25, now=None):
         try:
             ts = float(payload.get("ts") or 0) if payload else 0.0
         except (TypeError, ValueError):
+            ts = 0.0
+        if not math.isfinite(ts):
             ts = 0.0
         if not work or (now - ts) > PRUNE_AGE:
             # 坏缓存 / 作品已不在库：超龄删除，避免无界增长
