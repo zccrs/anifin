@@ -703,6 +703,118 @@ class SplitMetaSyncTests(unittest.TestCase):
             self.assertFalse((lower / fx["rel24"]).exists())
             self.assertEqual((lower / new_rel / "tvshow.nfo").read_text(), "new")
 
+    def test_state_ahead_of_published_tree_repairs_year_checkout(self):
+        """A state.json advanced without publishing must still materialize the year."""
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            cfg = {"meta_sync": {"branch": "master"}}
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}), \
+                 self._settings_patch(fx):
+                first = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(first.get("ok"), first)
+
+                shutil.rmtree(fx["y2024"] / fx["rel24"])
+                new_rel, new_dir = self._work_dir(fx["y2024"], 2024, "闵勇")
+                (new_dir / "tvshow.nfo").write_text("<tv><title>MIGNON</title></tv>", encoding="utf-8")
+                (new_dir / "Season 01/闵勇 - S01E01.nfo").write_text("第1集", encoding="utf-8")
+                (fx["y2024"] / "catalog.json.gz").write_bytes(self._catalog([
+                    {"title": "闵勇", "year": "2024", "path": new_rel}]))
+                c24_2 = self._commit(fx["y2024"], "correct 2024 metadata")
+                self._gitlink(fx["root"], "meta/2024", c24_2)
+                r2 = self._commit(fx["root"], "advance 2024 gitlink")
+
+                # Simulate state.json advancing while the worktree stayed on r1/c24_1.
+                state_path = fx["official"] / "state.json"
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state["active_commit"] = r2
+                state["version"] = r2[:12]
+                state["years"]["2024"]["meta_commit"] = c24_2
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+
+                second = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(second.get("ok"), second)
+                self.assertTrue(second.get("updated"), second)
+                lower = fx["official"] / "worktree"
+                self.assertEqual((lower / new_rel / "tvshow.nfo").read_text(),
+                                 "<tv><title>MIGNON</title></tv>")
+                self.assertEqual((lower / new_rel / "Season 01/闵勇 - S01E01.nfo").read_text(),
+                                 "第1集")
+                self.assertFalse((lower / fx["rel24"]).exists())
+                catalog = json.loads(gzip.decompress((lower / "catalog.json.gz").read_bytes()))
+                titles = {work["title"] for work in catalog["works"]}
+                self.assertIn("闵勇", titles)
+                self.assertNotIn("2024旧", titles)
+                generation = json.loads(
+                    (fx["official"] / "generation.json").read_text(encoding="utf-8"))
+                self.assertEqual(generation["active_commit"], r2)
+                self.assertEqual(generation["years"]["2024"], c24_2)
+
+                third = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(third.get("up_to_date"), third)
+
+    def test_legacy_worktree_with_advanced_state_repairs_missing_and_stale_files(self):
+        """Legacy lower with no generation manifest must converge to state commits."""
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            cfg = {"meta_sync": {"branch": "master"}}
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}), \
+                 self._settings_patch(fx):
+                first = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(first.get("ok"), first)
+
+                shutil.rmtree(fx["y2024"] / fx["rel24"])
+                new_rel, new_dir = self._work_dir(fx["y2024"], 2024, "闵勇")
+                (new_dir / "tvshow.nfo").write_text("<tv><title>MIGNON</title></tv>", encoding="utf-8")
+                (new_dir / "Season 01/闵勇 - S01E01.nfo").write_text("第1集", encoding="utf-8")
+                (fx["y2024"] / "catalog.json.gz").write_bytes(self._catalog([
+                    {"title": "闵勇", "year": "2024", "path": new_rel}]))
+                c24_2 = self._commit(fx["y2024"], "fix 2024 metadata")
+                self._gitlink(fx["root"], "meta/2024", c24_2)
+                r2 = self._commit(fx["root"], "advance 2024 gitlink")
+
+                # The deployed lower has old files and no generation manifest,
+                # while state.json already claims the new commits.
+                (fx["official"] / "generation.json").unlink()
+                state_path = fx["official"] / "state.json"
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state["active_commit"] = r2
+                state["version"] = r2[:12]
+                state["years"]["2024"]["meta_commit"] = c24_2
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+
+                second = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(second.get("ok"), second)
+                self.assertTrue(second.get("updated"), second)
+                lower = fx["official"] / "worktree"
+                self.assertFalse((lower / fx["rel24"]).exists())
+                self.assertEqual((lower / new_rel / "tvshow.nfo").read_text(),
+                                 "<tv><title>MIGNON</title></tv>")
+                self.assertEqual((lower / new_rel / "Season 01/闵勇 - S01E01.nfo").read_text(),
+                                 "第1集")
+                catalog = json.loads(gzip.decompress((lower / "catalog.json.gz").read_bytes()))
+                self.assertIn("闵勇", {work["title"] for work in catalog["works"]})
+                self.assertNotIn("2024旧", {work["title"] for work in catalog["works"]})
+                third = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(third.get("up_to_date"), third)
+
     def test_year_repo_spec_preserves_custom_repo_and_mirror(self):
         self.assertEqual(meta_git._year_repo_spec("zccrs/anifin-meta", "anifin-meta-2024"),
                          "zccrs/anifin-meta-2024")
