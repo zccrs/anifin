@@ -84,6 +84,7 @@ def _resolve(cfg, source, ua, force=False):
 
 def redirect_target(handler, cfg=None):
     """返回可用直链或空串。任何鉴权、解析或直连失败均走原 Jellyfin 流程。"""
+    deadline = time.monotonic() + timing.PLAYBACK_DIRECT_BUDGET_SECONDS
     if handler.command not in ("GET", "HEAD"):
         return ""
     route = urllib.parse.urlsplit(handler.path)
@@ -92,7 +93,6 @@ def redirect_target(handler, cfg=None):
     if not match or (query.get("static") or [""])[0].lower() != "true":
         return ""
     cfg = cfg or C.load()
-    deadline = time.monotonic() + timing.PLAYBACK_DIRECT_BUDGET_SECONDS
     if cfg.get("stream_mode") != "direct":
         return ""
     # 选择字幕、音轨或指定转码参数时交给 Jellyfin。

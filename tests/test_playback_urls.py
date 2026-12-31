@@ -110,6 +110,30 @@ class PlaybackUrlsTest(unittest.TestCase):
             self.assertFalse(direct_stream.signed_target(path, "b"*32, "a"*32, cfg, "player"))
             check.assert_not_called()
 
+    def test_direct_budget_starts_before_config_load(self):
+        events = []
+        real_monotonic = direct_stream.time.monotonic
+        def monotonic():
+            events.append("deadline")
+            return real_monotonic()
+        def load_cfg():
+            events.append("config")
+            return {"stream_mode": "direct", "jellyfin": {"url": "http://jf"}}
+        item_id = "b" * 32
+        handler = SimpleNamespace(
+            command="GET", path="/Videos/" + item_id + "/stream?static=true",
+            headers={"X-Emby-Token": "user-token", "User-Agent": "player"})
+        info = {"MediaSources": [{"Id": "src", "SupportsDirectPlay": True}]}
+        with patch.object(direct_stream.time, "monotonic", side_effect=monotonic), \
+             patch.object(direct_stream.C, "load", side_effect=load_cfg), \
+             patch.object(direct_stream.jelly, "_req", side_effect=[
+                 (200, {"Id": "u", "Policy": {"EnableMediaPlayback": True}}),
+                 (200, info), (200, {"Path": "/media/anif/test.strm"})]), \
+             patch.object(direct_stream, "_source_file", return_value=INTERNAL + "/v/115/id/file.mkv"), \
+             patch.object(direct_stream, "_checked_url", return_value=""):
+            self.assertEqual(direct_stream.redirect_target(handler), "")
+        self.assertEqual(events[:2], ["deadline", "config"])
+
     def test_proxy_rewrites_json_and_preserves_binary(self):
         class Response:
             status = 200

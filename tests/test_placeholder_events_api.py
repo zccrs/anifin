@@ -384,18 +384,18 @@ class PlaceholderServeTest(unittest.TestCase):
         h = FakeHandler()
         placeholder.serve(h, "/bad/path")
         self.assertEqual(h.errors, [404])
-        clip = self.root / "fallback.mp4"
-        clip.write_bytes(b"prompt-video")
-        h2 = FakeHandler(command="HEAD")
+        clip = Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"
+        h2 = FakeHandler(command="GET")
         with patch.object(placeholder.C, "load", return_value={}), \
              patch.object(placeholder, "status_for", side_effect=RuntimeError("boom")), \
-             patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
-             patch.object(placeholder, "_serve_file") as serve_file:
+             patch.object(placeholder.library, "catalog_entry", return_value=None), \
+             patch("video_events.request_playback"), \
+             patch.object(placeholder, "_prompt_clip", return_value=str(clip)):
             placeholder.serve(h2, "/v/placeholder/abcdef123456/S01E01")
-        self.assertEqual(h2.responses, [])
-        self.assertEqual(h2.wfile.getvalue(), b"")
-        serve_file.assert_called_once()
-        self.assertEqual(serve_file.call_args.args[1], str(clip))
+        self.assertEqual(h2.responses, [200])
+        self.assertEqual(h2.header("Content-Type"), "video/mp4")
+        self.assertGreater(len(h2.wfile.getvalue()), 0)
+        self.assertEqual(h2.wfile.getvalue()[4:8], b"ftyp")
         h3 = FakeHandler()
         with patch.object(placeholder.C, "load", return_value={}), \
              patch.object(placeholder, "status_for",
@@ -487,50 +487,61 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(handler.header("Content-Length"), str(clip.stat().st_size))
 
     def test_failed_or_exhausted_source_still_returns_prompt(self):
-        clip = self.root / "source-failure.mp4"
-        clip.write_bytes(b"prompt-video")
+        clip = Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"
         for failure in ("首选片源下载失败", "没有可用片源，候选已耗尽"):
             with self.subTest(failure=failure):
-                handler = FakeHandler(command="HEAD")
+                handler = FakeHandler()
                 with patch.object(placeholder.C, "load", return_value={}), \
                      patch.object(placeholder, "status_for",
                                   return_value={"ok": False, "error": failure, "text": failure}), \
-                     patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
-                     patch.object(placeholder, "_serve_file") as serve_file:
+                     patch.object(placeholder.library, "catalog_entry", return_value=None), \
+                     patch("video_events.request_playback"), \
+                     patch.object(placeholder, "_prompt_clip", return_value=str(clip)):
                     placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
-                serve_file.assert_called_once()
-                self.assertEqual(serve_file.call_args.args[1], str(clip))
+                self.assertEqual(handler.responses, [200])
+                self.assertEqual(handler.header("Content-Type"), "video/mp4")
+                self.assertGreater(len(handler.wfile.getvalue()), 0)
+                self.assertEqual(handler.wfile.getvalue()[4:8], b"ftyp")
                 self.assertNotIn(502, handler.responses)
 
-    def test_late_background_refresh_does_not_hold_prompt_request(self):
-        clip = self.root / "late-refresh.mp4"
-        clip.write_bytes(b"prompt-video")
+    def test_late_status_refresh_does_not_make_current_response_empty(self):
         started = threading.Event()
         release = threading.Event()
-        handler = FakeHandler(command="HEAD")
-        def late_refresh(*args):
+        finished = threading.Event()
+        handler = FakeHandler()
+        clock_calls = [0]
+        def boundary_clock():
+            clock_calls[0] += 1
+            if clock_calls[0] == 1:
+                return 0.0  # request entry
+            if clock_calls[0] == 2:
+                return 0.0  # config load gets the full budget
+            if clock_calls[0] == 3:
+                return 9.99  # status refresh starts with only 10ms left
+            return 10.0
+        def late_status(*args):
             started.set()
             release.wait(2)
-            return {"ok": True}
+            finished.set()
+            return {"ok": True, "real_url": "http://late/real"}
         try:
             with patch.object(placeholder.C, "load", return_value={}), \
-                 patch.object(placeholder, "status_for",
-                              return_value={"ok": True, "text": "waiting", "task": None}), \
+                 patch.object(placeholder, "status_for", side_effect=late_status), \
                  patch.object(placeholder, "parse_path",
                               return_value={"work_id": WORK["id"], "season": 1,
                                             "episode": 1, "movie": False}), \
                  patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-                 patch.object(placeholder, "_queue_playback", side_effect=late_refresh), \
-                 patch("timing.seconds", return_value=0), \
                  patch("video_events.request_playback"), \
-                 patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
-                 patch.object(placeholder, "_serve_file") as serve_file:
+                 patch.object(placeholder.time, "monotonic", side_effect=boundary_clock):
                 placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
                 self.assertTrue(started.wait(1))
-                serve_file.assert_called_once()
-                self.assertEqual(serve_file.call_args.args[1], str(clip))
+                self.assertEqual(handler.responses, [200])
+                self.assertEqual(handler.header("Content-Type"), "video/mp4")
+                self.assertGreater(len(handler.wfile.getvalue()), 0)
+                self.assertEqual(handler.wfile.getvalue()[4:8], b"ftyp")
         finally:
             release.set()
+        self.assertTrue(finished.wait(1))
 
     def test_concurrent_playback_clicks_enqueue_once(self):
         cfg_state = {"playback_trials": {}, "follow": []}
@@ -574,15 +585,13 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_ten_second_wait_boundary_still_serves_prompt(self):
-        clip = self.root / "boundary.mp4"
-        clip.write_bytes(b"prompt-video")
         handler = FakeHandler()
-        clock = [0]
-        def boundary_clock():
-            if clock[0] == 0:
-                clock[0] = 1
-                return 0.0
-            return 10.0
+        clock = [0.0]
+        waited = []
+        def expire_at_deadline(version, remaining):
+            waited.append(remaining)
+            clock[0] = 10.0
+            return version
         with patch.object(placeholder.C, "load", return_value={}), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting", "task": {"progress": 1}}), \
@@ -593,15 +602,15 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_find_real_url", return_value=""), \
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
-             patch("video_events.wait") as wait, \
+             patch("video_events.wait", side_effect=expire_at_deadline), \
              patch("timing.seconds", return_value=30), \
-             patch.object(placeholder.time, "monotonic", side_effect=boundary_clock), \
-             patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
-             patch.object(placeholder, "_serve_file") as serve_file:
+             patch.object(placeholder.time, "monotonic", side_effect=lambda: clock[0]):
             placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
-        wait.assert_not_called()
-        serve_file.assert_called_once()
-        self.assertTrue(serve_file.call_args.args[1].endswith("placeholder-fallback.mp4"))
+        self.assertEqual(waited, [10.0])
+        self.assertEqual(handler.responses, [200])
+        self.assertEqual(handler.header("Content-Type"), "video/mp4")
+        self.assertGreater(len(handler.wfile.getvalue()), 0)
+        self.assertEqual(handler.wfile.getvalue()[4:8], b"ftyp")
 
     def test_serve_ignores_non_string_range_header(self):
         """Regression for ccaeae7 (v2.1.26): non-string/mocked Range header must not crash serve()."""
