@@ -27,6 +27,7 @@ _CACHE_LOCK = threading.Lock()
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
 _ACTIVE_CLIPS = {}
+_PROMPT_WORK_SLOTS = threading.BoundedSemaphore(8)
 
 
 def stream_base(cfg=None):
@@ -346,6 +347,14 @@ def _queue_playback(work, season, ep, movie=False):
     except Exception:
         pass
     with _TRIGGER_LOCK:
+        # Requests can load stale snapshots before taking this lock. Re-read
+        # while serialized so one click persists the throttle before others check.
+        try:
+            latest = C.load()
+            if isinstance(latest, dict):
+                cfg = latest
+        except Exception:
+            pass
         now = time.time()
         last = float((cfg.get("playback_trials") or {}).get(tkey) or 0)
         if now - last < 60:
@@ -642,7 +651,8 @@ def _trim_clip_cache(cdir, keep=60):
         pass
 
 
-def _serve_file(handler, path, wait_real=None, redirect_url=None, chunk_cap=512 * 1024):
+def _serve_file(handler, path, wait_real=None, redirect_url=None, chunk_cap=512 * 1024,
+                wait_deadline=None):
     """Serve the placeholder MP4 in small chunks.
 
     While a download is in progress the player is kept on the placeholder by
@@ -668,8 +678,10 @@ def _serve_file(handler, path, wait_real=None, redirect_url=None, chunk_cap=512 
             handler.send_header("Content-Length", "0"); handler.end_headers(); return
         end = min(end, size - 1)
     if wait_real and start > 0:
-        deadline = time.time() + 5.0
-        while time.time() < deadline:
+        deadline = time.monotonic() + 5.0
+        if wait_deadline is not None:
+            deadline = min(deadline, wait_deadline)
+        while time.monotonic() < deadline:
             try:
                 real = wait_real()
             except Exception:
@@ -682,9 +694,19 @@ def _serve_file(handler, path, wait_real=None, redirect_url=None, chunk_cap=512 
                 handler.send_header("Cache-Control", "no-store")
                 handler.end_headers()
                 return
-            time.sleep(0.35)
+            time.sleep(min(0.35, max(0, deadline - time.monotonic())))
     if chunk_cap:
         end = min(end, start + int(chunk_cap) - 1)
+    payload = b""
+    if getattr(handler, "command", "") != "HEAD":
+        # Read the complete response chunk before committing headers. If the
+        # cached/generated file disappeared or became unreadable, serve() can
+        # still switch to the bundled MP4 without sending a second response.
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            payload = fh.read(end - start + 1)
+        if len(payload) != end - start + 1:
+            raise OSError("提示视频文件读取不完整")
     handler.send_response(206 if rng else 200)
     handler.send_header("Content-Type", "video/mp4")
     handler.send_header("Accept-Ranges", "bytes")
@@ -695,25 +717,74 @@ def _serve_file(handler, path, wait_real=None, redirect_url=None, chunk_cap=512 
     if getattr(handler, "command", "") == "HEAD":
         return
     try:
-        with open(path, "rb") as fh:
-            fh.seek(start)
-            left = end - start + 1
-            while left > 0:
-                chunk = fh.read(min(65536, left))
-                if not chunk:
-                    break
-                handler.wfile.write(chunk)
-                left -= len(chunk)
+        handler.wfile.write(payload)
     except (BrokenPipeError, ConnectionResetError):
         pass
+    except Exception as exc:
+        # Headers are committed; a socket/write failure cannot be replaced by
+        # a second HTTP response. Keep the connection failure local.
+        print("[placeholder] 提示流写入中断: %s" % str(exc)[:120], flush=True)
+
+
+def _prompt_clip(text):
+    """Return a usable prompt MP4 even if one generator/cache path fails."""
+    for generator in (make_long_clip, make_clip):
+        try:
+            clip = generator(text)
+            if clip and os.path.isfile(clip) and os.path.getsize(clip) > 0:
+                return clip
+        except Exception as exc:
+            print("[placeholder] 提示视频生成失败: %s" % str(exc)[:120], flush=True)
+    try:
+        files = [os.path.join(_cache_dir(), name) for name in os.listdir(_cache_dir())
+                 if name.endswith(".mp4") and ".tmp." not in name]
+        files = [path for path in files if os.path.isfile(path) and os.path.getsize(path) > 0]
+        if files:
+            return max(files, key=os.path.getmtime)
+    except Exception:
+        pass
+    bundled = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
+    try:
+        if os.path.isfile(bundled) and os.path.getsize(bundled) > 0:
+            return bundled
+    except OSError:
+        pass
+    return ""
+
+
+def _bounded_call(deadline, callback, default=None):
+    """Run best-effort work without holding the playback request past deadline."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not _PROMPT_WORK_SLOTS.acquire(blocking=False):
+        return default
+    result = []
+    def run():
+        try:
+            result.append(callback())
+        except Exception:
+            result.append(default)
+        finally:
+            _PROMPT_WORK_SLOTS.release()
+    worker = threading.Thread(target=run, name="placeholder-bounded-work", daemon=True)
+    try:
+        worker.start()
+    except Exception:
+        _PROMPT_WORK_SLOTS.release()
+        return default
+    worker.join(remaining)
+    return result[0] if result else default
 
 
 def serve(handler, path, query=None, redirect_url=None):
+    request_started = time.monotonic()
+    request_deadline = request_started + 10.0
     parsed = parse_path(path)
     if not parsed:
         handler.send_error(404)
         return
-    cfg = C.load()
+    cfg = _bounded_call(request_deadline, C.load, {})
+    if not isinstance(cfg, dict):
+        cfg = {}
     # A GET starts a fresh playback attempt. Remove the previous attempt's
     # failure before status_for() can turn it into an immediate error clip.
     # _queue_playback also clears this key before enqueueing, but it runs in a
@@ -735,23 +806,15 @@ def serve(handler, path, query=None, redirect_url=None):
                 # request cannot render an old error as its current result.
                 cfg = dict(cfg)
                 cfg["playback_errors"] = errs
-                try:
-                    C.patch({"playback_errors": errs})
-                except Exception:
-                    pass
+                _bounded_call(request_deadline, lambda: C.patch({"playback_errors": errs}), None)
         except Exception:
             pass
-    try:
-        info = status_for(cfg, parsed["work_id"], parsed["season"], parsed["episode"], parsed["movie"])
-    except Exception as exc:
-        handler.send_response(500)
-        body = json.dumps({"ok": False, "error": str(exc)[:160]}, ensure_ascii=False).encode()
-        handler.send_header("Content-Type", "application/json; charset=utf-8")
-        handler.send_header("Content-Length", str(len(body)))
-        handler.end_headers()
-        if handler.command != "HEAD":
-            handler.wfile.write(body)
-        return
+    info = _bounded_call(request_deadline,
+                         lambda: status_for(cfg, parsed["work_id"], parsed["season"],
+                                            parsed["episode"], parsed["movie"]), None)
+    if not isinstance(info, dict):
+        info = {"ok": False, "error": "状态查询超时或异常",
+                "text": "播放状态暂时不可用，请稍后重试"}
     real = info.get("real_url")
     if real:
         handler.send_response(302)
@@ -766,22 +829,36 @@ def serve(handler, path, query=None, redirect_url=None):
     active = _ACTIVE_CLIPS.get(path)
     if range_start > 0 and active and time.time() - active[1] < 4 * 3600 and os.path.isfile(active[0]):
         clip = active[0]
-        _work = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
+        _work = _bounded_call(request_deadline,
+                              lambda: library.catalog_entry(parsed["work_id"]) or
+                              library.get(_meta_dir(cfg), parsed["work_id"]), None)
         def _wait_real_active():
             if not _work:
                 return ""
-            return _find_real_url(C.load(), _work, parsed["season"], parsed["episode"], parsed["movie"])
-        _serve_file(handler, clip, wait_real=_wait_real_active, redirect_url=redirect_url)
-        return
+            latest = _bounded_call(request_deadline, C.load, {})
+            return _bounded_call(
+                request_deadline, lambda: _find_real_url(
+                    latest, _work, parsed["season"], parsed["episode"], parsed["movie"]), "")
+        try:
+            _serve_file(handler, clip, wait_real=_wait_real_active,
+                        redirect_url=redirect_url, wait_deadline=request_deadline)
+            return
+        except Exception as exc:
+            print("[placeholder] 续传提示视频失败，改用备用流: %s" % str(exc)[:120], flush=True)
     if handler.command == "GET":
-        import video_events
-        video_events.request_playback(parsed["work_id"], parsed["season"], parsed["episode"])
+        try:
+            import video_events
+            video_events.request_playback(parsed["work_id"], parsed["season"], parsed["episode"])
+        except Exception as exc:
+            print("[placeholder] 播放事件通知失败: %s" % str(exc)[:120], flush=True)
     # 没有真实片源也没有进行中任务时，后台发起试看/追番下载，短轮询等待任务创建，
     # 让第一段提示视频就能显示当前下载任务/进度，而不是只有“正在准备”文案。
     if not info.get("task"):
         followed = False
         try:
-            work = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
+            work = _bounded_call(request_deadline,
+                                 lambda: library.catalog_entry(parsed["work_id"]) or
+                                 library.get(_meta_dir(cfg), parsed["work_id"]), None)
             if work:
                 threading.Thread(target=lambda _w=work: _queue_playback(
                     _w, parsed["season"], parsed["episode"], parsed["movie"]), daemon=True).start()
@@ -818,24 +895,26 @@ def serve(handler, path, query=None, redirect_url=None):
             wait_s = _timing.seconds("placeholder_wait_seconds")
         except Exception:
             wait_s = 10
-        if wait_s > 0:
-            _w = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
-            wait_key = "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])
-            # The old error was cleared before the initial status lookup. Do
-            # not clear here: the queue thread may already have written a new
-            # synchronous enqueue failure while this request was starting its
-            # wait, and that new result must be allowed to end the wait.
-            start_sec = int(time.time())
-            deadline = time.time() + wait_s
-            ver = video_events.version()
-            while True:
-                try:
-                    cfg_now = C.load()
-                    real_now = _find_real_url(cfg_now, _w, parsed["season"], parsed["episode"], parsed["movie"]) if _w else ""
-                    if real_now:
-                        real = real_now
-                        break
-                    if not real_now:
+        try:
+            if wait_s > 0:
+                deadline = min(request_deadline, request_started + max(0.0, float(wait_s)))
+                _w = _bounded_call(
+                    deadline,
+                    lambda: library.catalog_entry(parsed["work_id"]) or
+                    library.get(_meta_dir(cfg), parsed["work_id"]), None)
+                wait_key = "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])
+                start_sec = int(time.time())
+                ver = video_events.version()
+                while True:
+                    try:
+                        cfg_now = _bounded_call(deadline, C.load, {})
+                        real_now = (_bounded_call(
+                            deadline, lambda: _find_real_url(
+                                cfg_now, _w, parsed["season"], parsed["episode"], parsed["movie"]), "")
+                            if _w else "")
+                        if real_now:
+                            real = real_now
+                            break
                         perr = ((cfg_now.get("playback_errors") or {}).get(wait_key) or {})
                         try:
                             err_at = int(perr.get("at") or 0)
@@ -844,12 +923,14 @@ def serve(handler, path, query=None, redirect_url=None):
                         if (perr.get("error") and err_at >= start_sec
                                 and perr != stale_playback_error):
                             break
-                except Exception:
-                    pass
-                remaining = deadline - time.time()
-                if remaining <= 0:
-                    break
-                ver = video_events.wait(ver, remaining)
+                    except Exception:
+                        pass
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    ver = video_events.wait(ver, remaining)
+        except Exception as exc:
+            print("[placeholder] 等待真实视频时异常，直接返回提示流: %s" % str(exc)[:120], flush=True)
     if real and not info.get("real_url"):
         handler.send_response(302)
         handler.send_header("Location", redirect_url(real) if redirect_url else real)
@@ -857,34 +938,40 @@ def serve(handler, path, query=None, redirect_url=None):
         handler.end_headers()
         return
     if not info.get("real_url"):
-        try:
-            info = status_for(C.load(), parsed["work_id"], parsed["season"],
-                              parsed["episode"], parsed["movie"])
-            if info.get("real_url"):
-                real = info.get("real_url")
-                handler.send_response(302)
-                handler.send_header("Location", redirect_url(real) if redirect_url else real)
-                handler.send_header("Content-Length", "0")
-                handler.end_headers()
-                return
-        except Exception:
-            pass
-    clip = make_long_clip(info.get("text") or "正在准备播放")
+        cfg_latest = _bounded_call(request_deadline, C.load, cfg)
+        latest_info = _bounded_call(
+            request_deadline,
+            lambda: status_for(cfg_latest, parsed["work_id"], parsed["season"],
+                               parsed["episode"], parsed["movie"]), None)
+        if isinstance(latest_info, dict) and latest_info.get("real_url"):
+            real = latest_info.get("real_url")
+            handler.send_response(302)
+            handler.send_header("Location", redirect_url(real) if redirect_url else real)
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return
+        if isinstance(latest_info, dict):
+            info = latest_info
+    clip = _bounded_call(request_deadline,
+                         lambda: _prompt_clip(info.get("text") or "正在准备播放"), "")
     if not clip:
-        clip = make_clip(info.get("text") or "正在准备播放")
-    if not clip:
-        body = info.get("text") or "无法生成提示视频"
-        handler.send_response(503)
-        handler.send_header("Content-Type", "text/plain; charset=utf-8")
-        handler.send_header("Content-Length", str(len(body.encode("utf-8"))))
-        handler.end_headers()
-        if handler.command != "HEAD":
-            handler.wfile.write(body.encode("utf-8"))
-        return
+        clip = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
     _ACTIVE_CLIPS[path] = (clip, time.time())
-    _work = library.catalog_entry(parsed["work_id"]) or library.get(_meta_dir(cfg), parsed["work_id"])
+    _work = _bounded_call(request_deadline,
+                          lambda: library.catalog_entry(parsed["work_id"]) or
+                          library.get(_meta_dir(cfg), parsed["work_id"]), None)
     def _wait_real():
         if not _work:
             return ""
-        return _find_real_url(C.load(), _work, parsed["season"], parsed["episode"], parsed["movie"])
-    _serve_file(handler, clip, wait_real=_wait_real, redirect_url=redirect_url)
+        latest = _bounded_call(request_deadline, C.load, {})
+        return _bounded_call(
+            request_deadline, lambda: _find_real_url(
+                latest, _work, parsed["season"], parsed["episode"], parsed["movie"]), "")
+    try:
+        _serve_file(handler, clip, wait_real=_wait_real, redirect_url=redirect_url,
+                    wait_deadline=request_deadline)
+    except Exception as exc:
+        print("[placeholder] 提示流读取失败，切换内置 MP4: %s" % str(exc)[:120], flush=True)
+        fallback = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
+        _ACTIVE_CLIPS[path] = (fallback, time.time())
+        _serve_file(handler, fallback, redirect_url=redirect_url)

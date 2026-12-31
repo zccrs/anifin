@@ -3,14 +3,18 @@ import timing
 import ipaddress
 import os
 import re
+import threading
 import urllib.parse
 import urllib.request
+import time
 
 import config as C
 import jelly
 import v115
 import video_store
 import meta_layout as ML
+
+_RESOLVE_SLOTS = threading.BoundedSemaphore(8)
 
 
 def _token(headers, query):
@@ -88,6 +92,7 @@ def redirect_target(handler, cfg=None):
     if not match or (query.get("static") or [""])[0].lower() != "true":
         return ""
     cfg = cfg or C.load()
+    deadline = time.monotonic() + timing.PLAYBACK_DIRECT_BUDGET_SECONDS
     if cfg.get("stream_mode") != "direct":
         return ""
     # 选择字幕、音轨或指定转码参数时交给 Jellyfin。
@@ -101,41 +106,68 @@ def redirect_target(handler, cfg=None):
         return ""
     try:
         # 使用请求者自己的令牌校验用户及媒体播放权限。
-        _, user = jelly._req(base + "/Users/Me", token, timeout=timing.seconds("direct_seconds"))
+        _, user = jelly._req(base + "/Users/Me", token, timeout=max(0.05, deadline - time.monotonic()))
         uid = user.get("Id")
         policy = user.get("Policy") or {}
         if not uid or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
             return ""
         item_id = match.group(1)
         _, info = jelly._req(base + "/Items/" + item_id + "/PlaybackInfo?UserId=" + uid,
-                             token, method="POST", body={"UserId": uid, "IsPlayback": True}, timeout=timing.seconds("direct_seconds"))
+                             token, method="POST", body={"UserId": uid, "IsPlayback": True}, timeout=max(0.05, deadline - time.monotonic()))
         sources = (info or {}).get("MediaSources") or []
         selected = (query.get("mediasourceid") or [""])[0]
         if len(sources) != 1 or (selected and str(sources[0].get("Id", "")).lower() != selected.lower()):
             return ""
         if not any(s.get("SupportsDirectPlay") or s.get("SupportsDirectStream") for s in sources):
             return ""
-        _, item = jelly._req(base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path", token, timeout=timing.seconds("direct_seconds"))
+        _, item = jelly._req(base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path", token, timeout=max(0.05, deadline - time.monotonic()))
         source = _source_file(cfg, (item or {}).get("Path"))
         ua = handler.headers.get("User-Agent") or ""
         if not source or not ua:
             return ""
-        return _checked_url(cfg, source, ua)
+        return _checked_url(cfg, source, ua, deadline=deadline)
     except Exception:
         return ""
 
 
-def _checked_url(cfg, source, ua):
+def _checked_url(cfg, source, ua, deadline=None):
     if not ua:
         return ""
+    deadline = deadline or (time.monotonic() + timing.PLAYBACK_DIRECT_BUDGET_SECONDS)
     last = None
     for attempt in range(2):
+        if deadline - time.monotonic() <= 0:
+            return ""
+        if not _RESOLVE_SLOTS.acquire(blocking=False):
+            return ""
         try:
-            url = _resolve(cfg, source, ua, force=bool(attempt))
+            resolved = []
+            def _resolve_worker():
+                try:
+                    resolved.append(_resolve(cfg, source, ua, force=bool(attempt)))
+                except Exception:
+                    resolved.append("")
+                finally:
+                    _RESOLVE_SLOTS.release()
+            worker = threading.Thread(target=_resolve_worker, name="direct-url-resolve", daemon=True)
+            try:
+                worker.start()
+            except Exception:
+                _RESOLVE_SLOTS.release()
+                return ""
+            worker.join(max(0, deadline - time.monotonic()))
+            if worker.is_alive():
+                return ""
+            url = resolved[0] if resolved else ""
+            if time.monotonic() >= deadline:
+                return ""
             if not _https_public(url):
                 return ""
             request = urllib.request.Request(url, headers={"User-Agent": ua, "Range": "bytes=0-0"})
-            with urllib.request.urlopen(request, timeout=timing.seconds("direct_seconds")) as response:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ""
+            with urllib.request.urlopen(request, timeout=remaining) as response:
                 if response.status in (200, 206) and _https_public(response.geturl()) and response.read(1):
                     return url
             return ""
@@ -158,17 +190,19 @@ def _checked_url(cfg, source, ua):
 def signed_target(path, item_id, user_id, cfg, ua):
     """Recheck the requesting user's permissions before issuing a cloud redirect."""
     import playback_urls
+    deadline = time.monotonic() + timing.PLAYBACK_DIRECT_BUDGET_SECONDS
     base = ((cfg.get("jellyfin") or {}).get("url") or "").rstrip("/")
     key = (cfg.get("jellyfin") or {}).get("api_key") or ""
     if not base or not key or not ua:
         return ""
     try:
-        _, user = jelly._req(base + "/Users/" + user_id, key, timeout=timing.seconds("direct_seconds"))
+        _, user = jelly._req(base + "/Users/" + user_id, key,
+                             timeout=max(0.05, deadline - time.monotonic()))
         policy = (user or {}).get("Policy") or {}
         if not user or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
             return ""
         _, item = jelly._req(base + "/Users/" + user_id + "/Items/" + item_id + "?Fields=Path",
-                             key, timeout=timing.seconds("direct_seconds"))
+                             key, timeout=max(0.05, deadline - time.monotonic()))
         source = _source_file(cfg, (item or {}).get("Path"))
         parsed = playback_urls.owned_url(source, cfg)
         if parsed and parsed.path.startswith("/v/placeholder/"):
@@ -180,7 +214,7 @@ def signed_target(path, item_id, user_id, cfg, ua):
             parsed = playback_urls.owned_url(source, cfg)
         if not parsed or parsed.path != path:
             return ""
-        return _checked_url(cfg, source, ua)
+        return _checked_url(cfg, source, ua, deadline=deadline)
     except Exception:
         return ""
 

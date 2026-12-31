@@ -380,16 +380,22 @@ class PlaceholderServeTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def test_serve_invalid_path_status_error_and_real_redirect(self):
+    def test_serve_invalid_path_status_error_uses_prompt_and_real_redirect(self):
         h = FakeHandler()
         placeholder.serve(h, "/bad/path")
         self.assertEqual(h.errors, [404])
+        clip = self.root / "fallback.mp4"
+        clip.write_bytes(b"prompt-video")
         h2 = FakeHandler(command="HEAD")
         with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for", side_effect=RuntimeError("boom")):
+             patch.object(placeholder, "status_for", side_effect=RuntimeError("boom")), \
+             patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
+             patch.object(placeholder, "_serve_file") as serve_file:
             placeholder.serve(h2, "/v/placeholder/abcdef123456/S01E01")
-        self.assertEqual(h2.responses, [500])
+        self.assertEqual(h2.responses, [])
         self.assertEqual(h2.wfile.getvalue(), b"")
+        serve_file.assert_called_once()
+        self.assertEqual(serve_file.call_args.args[1], str(clip))
         h3 = FakeHandler()
         with patch.object(placeholder.C, "load", return_value={}), \
              patch.object(placeholder, "status_for",
@@ -398,6 +404,204 @@ class PlaceholderServeTest(unittest.TestCase):
                               redirect_url=lambda u: "signed:" + u)
         self.assertEqual(h3.responses, [302])
         self.assertEqual(h3.header("Location"), "signed:http://x/real")
+
+    def test_prompt_generation_exception_falls_back_to_short_clip(self):
+        clip = self.root / "short.mp4"
+        clip.write_bytes(b"short-prompt-video")
+        with patch.object(placeholder, "make_long_clip", side_effect=RuntimeError("ffmpeg timeout")), \
+             patch.object(placeholder, "make_clip", return_value=str(clip)):
+            self.assertEqual(placeholder._prompt_clip("fallback"), str(clip))
+
+    def test_prompt_generation_uses_cached_mp4_as_last_resort(self):
+        clip = self.root / "cached.mp4"
+        clip.write_bytes(b"cached-prompt-video")
+        with patch.object(placeholder, "make_long_clip", side_effect=RuntimeError("long failed")), \
+             patch.object(placeholder, "make_clip", side_effect=RuntimeError("short failed")), \
+             patch.object(placeholder, "_cache_dir", return_value=str(self.root)):
+            self.assertEqual(placeholder._prompt_clip("fallback"), str(clip))
+
+    def test_prompt_generation_uses_bundled_mp4_when_cache_is_empty(self):
+        with tempfile.TemporaryDirectory() as empty_cache, \
+             patch.object(placeholder, "make_long_clip", side_effect=RuntimeError("long failed")), \
+             patch.object(placeholder, "make_clip", side_effect=RuntimeError("short failed")), \
+             patch.object(placeholder, "_cache_dir", return_value=empty_cache):
+            clip = placeholder._prompt_clip("fallback")
+        self.assertTrue(clip.endswith("placeholder-fallback.mp4"), clip)
+        with open(clip, "rb") as fh:
+            self.assertEqual(fh.read(8)[4:8], b"ftyp")
+
+    def test_bounded_status_work_returns_before_deadline(self):
+        started = time.monotonic()
+        result = placeholder._bounded_call(
+            started + 0.03, lambda: (time.sleep(0.2), "late")[1], "fallback")
+        self.assertEqual(result, "fallback")
+        self.assertLess(time.monotonic() - started, 0.15)
+
+    def test_prompt_file_read_error_retries_bundled_mp4(self):
+        clip = self.root / "ephemeral.mp4"
+        clip.write_bytes(b"dynamic-prompt")
+        handler = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "error": "failed", "text": "failed"}), \
+             patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
+             patch.object(placeholder, "_serve_file", side_effect=[OSError("gone"), None]) as serve:
+            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
+        self.assertEqual(serve.call_count, 2)
+        self.assertEqual(serve.call_args_list[1].args[1],
+                         str(Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"))
+
+    def test_prompt_file_read_error_falls_back_before_headers(self):
+        clip = self.root / "unreadable.mp4"
+        clip.write_bytes(b"dynamic-prompt")
+        handler = FakeHandler()
+        real_open = open
+        failed = [False]
+        def fail_dynamic_once(path, *args, **kwargs):
+            if str(path) == str(clip) and not failed[0]:
+                failed[0] = True
+                raise OSError("removed during response")
+            return real_open(path, *args, **kwargs)
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": False, "error": "failed", "text": "failed"}), \
+             patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
+             patch("video_events.request_playback"), \
+             patch("builtins.open", side_effect=fail_dynamic_once):
+            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
+        fallback = Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"
+        self.assertEqual(handler.responses, [200])
+        self.assertEqual(int(handler.header("Content-Length")), fallback.stat().st_size)
+        self.assertEqual(len(handler.wfile.getvalue()), fallback.stat().st_size)
+
+    def test_stream_write_error_after_headers_does_not_send_second_response(self):
+        clip = self.root / "write-failure.mp4"
+        clip.write_bytes(b"prompt-video")
+        handler = FakeHandler()
+        class BrokenWriter:
+            def write(self, data):
+                raise OSError("socket write failed")
+        handler.wfile = BrokenWriter()
+        placeholder._serve_file(handler, str(clip))
+        self.assertEqual(handler.responses, [200])
+        self.assertEqual(handler.header("Content-Length"), str(clip.stat().st_size))
+
+    def test_failed_or_exhausted_source_still_returns_prompt(self):
+        clip = self.root / "source-failure.mp4"
+        clip.write_bytes(b"prompt-video")
+        for failure in ("首选片源下载失败", "没有可用片源，候选已耗尽"):
+            with self.subTest(failure=failure):
+                handler = FakeHandler(command="HEAD")
+                with patch.object(placeholder.C, "load", return_value={}), \
+                     patch.object(placeholder, "status_for",
+                                  return_value={"ok": False, "error": failure, "text": failure}), \
+                     patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
+                     patch.object(placeholder, "_serve_file") as serve_file:
+                    placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
+                serve_file.assert_called_once()
+                self.assertEqual(serve_file.call_args.args[1], str(clip))
+                self.assertNotIn(502, handler.responses)
+
+    def test_late_background_refresh_does_not_hold_prompt_request(self):
+        clip = self.root / "late-refresh.mp4"
+        clip.write_bytes(b"prompt-video")
+        started = threading.Event()
+        release = threading.Event()
+        handler = FakeHandler(command="HEAD")
+        def late_refresh(*args):
+            started.set()
+            release.wait(2)
+            return {"ok": True}
+        try:
+            with patch.object(placeholder.C, "load", return_value={}), \
+                 patch.object(placeholder, "status_for",
+                              return_value={"ok": True, "text": "waiting", "task": None}), \
+                 patch.object(placeholder, "parse_path",
+                              return_value={"work_id": WORK["id"], "season": 1,
+                                            "episode": 1, "movie": False}), \
+                 patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+                 patch.object(placeholder, "_queue_playback", side_effect=late_refresh), \
+                 patch("timing.seconds", return_value=0), \
+                 patch("video_events.request_playback"), \
+                 patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
+                 patch.object(placeholder, "_serve_file") as serve_file:
+                placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
+                self.assertTrue(started.wait(1))
+                serve_file.assert_called_once()
+                self.assertEqual(serve_file.call_args.args[1], str(clip))
+        finally:
+            release.set()
+
+    def test_concurrent_playback_clicks_enqueue_once(self):
+        cfg_state = {"playback_trials": {}, "follow": []}
+        state_lock = threading.Lock()
+        calls = []
+        start_barrier = threading.Barrier(6)
+        stale_snapshots_ready = threading.Barrier(5)
+        per_thread = threading.local()
+        def load_cfg():
+            count = getattr(per_thread, "loads", 0) + 1
+            per_thread.loads = count
+            with state_lock:
+                snapshot = dict(cfg_state)
+            if count <= 2:
+                if count == 2:
+                    stale_snapshots_ready.wait()
+                return snapshot
+            return snapshot
+        def patch_cfg(values):
+            with state_lock:
+                cfg_state.update(values)
+        def enqueue(*args):
+            calls.append(args)
+            return {"ok": True}
+        def click():
+            start_barrier.wait()
+            placeholder._queue_playback(WORK, 1, 1, False)
+        with patch.object(placeholder.C, "load", side_effect=load_cfg), \
+             patch.object(placeholder.C, "patch", side_effect=patch_cfg), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch("video_events.request_playback"), \
+             patch("video_manager.VideoManager.enqueue_trial_episode", side_effect=enqueue), \
+             patch.object(placeholder, "_trigger_engine"):
+            threads = [threading.Thread(target=click) for _ in range(5)]
+            for thread in threads:
+                thread.start()
+            start_barrier.wait()
+            for thread in threads:
+                thread.join(2)
+        self.assertTrue(all(not thread.is_alive() for thread in threads))
+        self.assertEqual(len(calls), 1)
+
+    def test_ten_second_wait_boundary_still_serves_prompt(self):
+        clip = self.root / "boundary.mp4"
+        clip.write_bytes(b"prompt-video")
+        handler = FakeHandler()
+        clock = [0]
+        def boundary_clock():
+            if clock[0] == 0:
+                clock[0] = 1
+                return 0.0
+            return 10.0
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting", "task": {"progress": 1}}), \
+             patch.object(placeholder, "parse_path",
+                          return_value={"work_id": WORK["id"], "season": 1,
+                                        "episode": 1, "movie": False}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch("video_events.request_playback"), \
+             patch("video_events.version", return_value=0), \
+             patch("video_events.wait") as wait, \
+             patch("timing.seconds", return_value=30), \
+             patch.object(placeholder.time, "monotonic", side_effect=boundary_clock), \
+             patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
+             patch.object(placeholder, "_serve_file") as serve_file:
+            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
+        wait.assert_not_called()
+        serve_file.assert_called_once()
+        self.assertTrue(serve_file.call_args.args[1].endswith("placeholder-fallback.mp4"))
 
     def test_serve_ignores_non_string_range_header(self):
         """Regression for ccaeae7 (v2.1.26): non-string/mocked Range header must not crash serve()."""

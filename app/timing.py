@@ -10,7 +10,7 @@ LIMITS = {
     "search_seconds": (25, 1, 600),
     "cloud_seconds": (40, 1, 900),
     "stream_seconds": (600, 10, 86400),
-    "direct_seconds": (8, 1, 120),
+    "direct_seconds": (10, 1, 120),
     "notify_seconds": (8, 1, 120),
     "qr_poll_seconds": (55, 35, 180),
     "startup_seconds": (600, 10, 7200),
@@ -20,6 +20,10 @@ LIMITS = {
     "placeholder_wait_seconds": (10, 0, 120),
 }
 DEFAULTS = {key: values[0] for key, values in LIMITS.items()}
+
+# Playback has a fixed end-to-end direct-check budget. `direct_seconds` remains
+# a per-operation timeout for unrelated direct stream connections.
+PLAYBACK_DIRECT_BUDGET_SECONDS = 10
 
 # 调度器内部固定常量：不暴露为用户设置。
 META_MARKER_WATCH_SECONDS = 60

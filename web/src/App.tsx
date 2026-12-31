@@ -3612,7 +3612,7 @@ const TIMING_FIELDS = [
   ['search_seconds', '搜索与元数据请求', 25, 1, 600],
   ['cloud_seconds', '网盘与媒体接口请求', 40, 1, 900],
   ['stream_seconds', '视频流连接等待', 600, 10, 86400],
-  ['direct_seconds', '直连鉴权与探测', 8, 1, 120],
+  ['direct_seconds', '直连鉴权与探测', 10, 1, 120],
   ['notify_seconds', '通知与连接请求', 8, 1, 120],
   ['qr_poll_seconds', '115 扫码长轮询', 55, 35, 180],
   ['startup_seconds', '启动服务等待', 600, 10, 7200],
