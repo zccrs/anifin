@@ -246,7 +246,7 @@ def _default_follow_source_group(cfg, work, season):
         meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
         season = library.resolve_season_number(work or {}, season)
         side = _DS.sources_for_work(str(work.get("id") or ""), meta_dir=meta_dir,
-                                    rel_path=work.get("path"))
+                                    rel_path=work.get("path"), work=work)
         items = engine._items_from_sidecars(side, season_filter=season)
         if not (((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies")):
             items = [it for it in items if not it.get("direct")]
@@ -297,7 +297,7 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="ma
     try:
         side = _DS.sources_for_work(str(wid),
                                     meta_dir=cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
-                                    rel_path=work.get("path"))
+                                    rel_path=work.get("path"), work=work)
         side_items = engine._items_from_sidecars(side)
         for si, s in enumerate(work.get("seasons") or []):
             if not isinstance(s, dict):
@@ -1662,7 +1662,7 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": "找不到作品"})
                 import download_sources as _DS
                 sources = _DS.sources_for_work(str(wid), meta_dir=meta_dir,
-                                               rel_path=w.get("path"))
+                                               rel_path=w.get("path"), work=w)
                 raw_season = (q.get("season") or [""])[0]
                 if raw_season:
                     try:
@@ -1759,7 +1759,7 @@ class H(BaseHTTPRequestHandler):
                 try:
                     import download_sources as _DS
                     root = _work_metadata_root(cfg, w)
-                    sources = _DS.episode_sources(root)
+                    sources = _DS.episode_sources(root, work=w)
                     import danmaku
                     danmaku_files = danmaku.files(root)
                     # Detail is a local read path only: real stream addresses are
@@ -2188,7 +2188,7 @@ class H(BaseHTTPRequestHandler):
                     from concurrent.futures import ThreadPoolExecutor
                     try:
                         _meta_sources = _DS.sources_for_work(wid, meta_dir=(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT),
-                                                             rel_path=work.get("path"))
+                                                             rel_path=work.get("path"), work=work)
                     except Exception:
                         _meta_sources = []
                     _filter_season = None

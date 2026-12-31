@@ -1545,11 +1545,63 @@ class VideoManager:
         return out
 
     # ---------------- 写入/更新 .strm ----------------
+    def writable_strm_path(self, fp, root):
+        """Map a FUSE-view .strm path to the writable upper layer.  The
+        meta-view/user-library/quarter-library mounts are read-only; a copy-up
+        must go to the physical upper path with the same real relative path."""
+        p = str(fp or "")
+        if not p:
+            return p
+        try:
+            upper = getattr(ML, "USER_LAYER_ROOT", "") or ""
+            meta_dir = self.cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+            writable = ML.writable_meta_root(meta_dir)
+        except Exception:                               # noqa: BLE001
+            return p
+        for wr in (upper, writable):
+            if wr and (p == wr or p.startswith(wr.rstrip("/") + "/")):
+                return p
+        root = str(root or "")
+        if not root:
+            return p
+        try:
+            rel = os.path.relpath(p, root).replace(os.sep, "/")
+        except ValueError:
+            return p
+        try:
+            is_fuse = ML.is_fuse_view_path(root)
+        except Exception:                               # noqa: BLE001
+            is_fuse = False
+        if not is_fuse:
+            return p
+        real_rel = rel
+        try:
+            import jf_libraries
+            norm_root = root.replace("\\", "/").rstrip("/")
+            if norm_root.endswith("/user-library") or "/user-library/" in norm_root:
+                real_rel = jf_libraries.user_virtual_to_real(rel)
+            elif "quarter-library" in norm_root:
+                real_rel = jf_libraries.quarter_rel_to_real(rel)
+        except Exception:                               # noqa: BLE001
+            pass
+        if not upper:
+            return p
+        return os.path.join(upper, str(real_rel or rel).lstrip("/"))
+
     def write_strm_text(self, path, text, meta_dir=None):
+        path = self.writable_strm_path(path, "")
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         tmp = path + ".tmp-writing"
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(text)
         os.replace(tmp, path)
+        try:
+            import library
+            library.invalidate()
+        except Exception:                               # noqa: BLE001
+            pass
         try:
             import jf_refresh
             jf_refresh.notify_path(path, reason="strm", meta_dir=meta_dir)
@@ -1735,6 +1787,7 @@ class VideoManager:
         if not ph_url:
             return 0
         count = 0
+        seen_dest = set()
         for root in (self.cfg.get("meta_dir") or "", "/data/user-library",
                      ML.META_ROOT, library_builtin_dir()):
             if not root:
@@ -1752,12 +1805,16 @@ class VideoManager:
                     if not movie and PH.episode_from_name(fn, season) != int(episode):
                         continue
                     fp = os.path.join(d, fn)
+                    wfp = self.writable_strm_path(fp, str(root))
+                    if wfp in seen_dest:
+                        continue
                     try:
                         info = self.parse_strm_file(fp)
                         if not info.get("is_placeholder"):
                             self.write_strm_text(
-                                fp, ph_url,
+                                wfp, ph_url,
                                 meta_dir=self.cfg.get("meta_dir") or None)
+                            seen_dest.add(wfp)
                             count += 1
                     except OSError:
                         pass

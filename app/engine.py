@@ -535,6 +535,11 @@ def _normalize_season_items(items, work, season):
     for it in items or []:
         if not isinstance(it, dict):
             continue
+        try:
+            if not library.candidate_season_ok(work, season, it):
+                continue
+        except Exception:                                     # noqa: BLE001
+            pass
         if is_batch_item(it):
             out.append(_as_batch_item(it))
             continue
@@ -1991,7 +1996,8 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
             except Exception as _be:
                 log(f"追番 {name}: 计算历史基线失败：{str(_be)[:100]}")
                 baselines = {sn: 0 for sn in season_nums}
-            side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=work.get("path"))
+            side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=work.get("path"),
+                                           work=work)
             _fseasons = f.get("seasons")
             if isinstance(_fseasons, list) and _fseasons:
                 active_seasons = []

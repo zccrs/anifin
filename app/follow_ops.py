@@ -194,7 +194,7 @@ def select_default_source_group(cfg, work, season):
         meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
         season = library.resolve_season_number(work or {}, season)
         side = DS.sources_for_work(str(work.get("id") or ""), meta_dir=meta_dir,
-                                    rel_path=work.get("path"))
+                                    rel_path=work.get("path"), work=work)
         items = engine._items_from_sidecars(side, season_filter=season)
         if not (((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies")):
             items = [it for it in items if not it.get("direct")]

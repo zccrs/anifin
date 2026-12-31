@@ -320,6 +320,33 @@ class SourceRefreshTests(unittest.TestCase):
             task = self.wait_task(task_id)
             self.assertEqual(task["status"], "done")
 
+    def test_season_mismatch_release_rejected_for_seasonless_title(self):
+        work = {
+            "id": "212bcb8bcc2f", "title": "无职转生～到了异世界就拿出真本事～",
+            "series_title": "无职转生", "season_number": 1,
+            "seasons": [{"season": 1, "episodes": [{"ep": e} for e in range(1, 12)]}],
+        }
+        s3 = "[ANi] 无职转生～到了异世界就拿出真本事～第三季 - 10 [1080P]"
+        s1 = "[桜都字幕组] 无职转生～到了异世界就拿出真本事～ / Mushoku Tensei [10][1080p]"
+        self.assertFalse(SR._title_relevant(work, s3))
+        self.assertTrue(SR._title_relevant(work, s1))
+        self.assertIsNone(SR._release_season(work, s3))
+        self.assertEqual(SR._release_season(work, s1), 1)
+        part2 = {
+            "id": "w2", "title": "无职转生～到了异世界就拿出真本事～ 第2部分",
+            "series_title": "无职转生", "season_number": 1,
+            "seasons": [{"season": 1, "episodes": [{"ep": e} for e in range(1, 13)]}],
+        }
+        self.assertTrue(SR._title_relevant(part2, "无职转生～到了异世界就拿出真本事～ 第2部分 [03]"))
+        self.assertEqual(SR._release_season(part2, "无职转生～到了异世界就拿出真本事～ 第2部分 [03]"), 1)
+        split_s2 = {
+            "id": "w3", "title": "无职转生 第二季 ～到了异世界就拿出真本事～ 第2部分",
+            "series_title": "无职转生", "season_number": 2,
+            "seasons": [{"season": 1, "episodes": [{"ep": e} for e in range(1, 13)]}],
+        }
+        self.assertEqual(SR._release_season(split_s2, "[组] 无职转生 第二季 [03]"), 1)
+        self.assertIsNone(SR._release_season(split_s2, "[组] 无职转生 第三季 [03]"))
+
     def test_local_channels_mode_does_not_probe_network(self):
         with tempfile.TemporaryDirectory() as td:
             _, work = self._meta(td)

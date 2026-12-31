@@ -566,7 +566,8 @@ def _alias_titles(work):
 
 def _season_of(title):
     t = str(title or "")
-    m = re.search(r"第\s*([0-9一二三四五六七八九十]+)\s*[季期部]", t)
+    # "第2部分" is a part/cour suffix, not a season number.
+    m = re.search(r"第\s*([0-9一二三四五六七八九十]+)\s*(?:季|期|部(?!分))", t)
     if m:
         s = m.group(1)
         zh = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
@@ -600,7 +601,11 @@ def _title_relevant(work, release_title, pub=""):
     aliases = [_norm_title(x) for x in _alias_titles(work) if _norm_title(x)]
     if not aliases:
         return False
-    ws = _season_of(work.get("title") or "")
+    try:
+        import library as _L
+        ws = _L.work_real_season(work) or None
+    except Exception:                                     # noqa: BLE001
+        ws = _season_of(work.get("title") or "")
     rs = _season_of(rel)
     if ws is not None and rs is not None and ws != rs:
         return False
@@ -748,19 +753,28 @@ def _structural_seasons(work):
 def _release_season(work, title):
     structural = _structural_seasons(work)
     rel_season = _season_of(title)
+    declared = 0
+    try:
+        declared = int(library.work_real_season(work) or 0)
+    except Exception:                                         # noqa: BLE001
+        declared = _season_of(work.get("title") or "") or 0
     if rel_season is not None:
-        try:
-            cand = library.resolve_season_number(work, rel_season)
-        except Exception:                                     # noqa: BLE001
-            cand = rel_season
-        if cand in structural:
-            return cand
+        # A release must match the work's real season. resolve_season_number
+        # alone collapses undeclared seasons into the sole structural season,
+        # which used to attach S3 releases to a split S1 work.
+        if declared > 0 and rel_season != declared:
+            return None
+        if declared > 0 and declared in structural:
+            return declared
         if rel_season in structural:
             return rel_season
+        if declared > 0 and len(structural) == 1:
+            return structural[0]
+        if declared <= 0 and len(structural) == 1:
+            return structural[0]
         return None
     if len(structural) == 1:
         return structural[0]
-    declared = _season_of(work.get("title") or "")
     if declared:
         try:
             cand = library.resolve_season_number(work, declared)

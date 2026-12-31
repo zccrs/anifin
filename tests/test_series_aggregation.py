@@ -1013,6 +1013,56 @@ class SeriesAggregationTest(unittest.TestCase):
             b"http://updated.example/part2")
         self.assertFalse((upper / s2a / "Season 01" / part2_file).exists())
 
+    def test_s1_part2_merges_into_23_episode_season(self):
+        import re
+        s1 = self._write_mushoku_part_with_nfos(
+            "动漫/2021年-冬季番/无职转生～到了异世界就拿出真本事～ (2021)",
+            "无职转生", "2021", 1, 11)
+        s1b = self._write_mushoku_part_with_nfos(
+            "动漫/2021年-秋季番/无职转生～到了异世界就拿出真本事～ 第2部分 (2021)",
+            "无职转生 第2部分", "2021", 1, 12)
+        data = jf._build_quarter_series_map(
+            meta_dir=str(self.meta), allowed=[s1, s1b])
+        self.assertTrue(data["series"])
+        rows = data["series"]
+        for row in rows:
+            self.assertEqual(sorted(row["seasons"].keys()), ["Season 01"])
+            self.assertEqual(row["seasons"]["Season 01"], [s1 + "/Season 01", s1b + "/Season 01"])
+        user = jf._build_series_map([s1], meta_dir=str(self.meta))
+        self.assertTrue(user["series"])
+        urow = user["series"][0]
+        self.assertEqual(urow["seasons"], {"Season 01": [s1 + "/Season 01", s1b + "/Season 01"]})
+        qmap = Path(jf._quarter_series_file())
+        qmap.write_text(json.dumps(data), encoding="utf-8")
+        upper = self.base / "upper_s1_part2"
+        upper.mkdir()
+        fs = meta_fuse.ImageFilesystem(
+            self.meta, lower_roots=[self.meta], upper=upper,
+            series_map=qmap, cache_dir=self.base / "cache_s1_part2",
+            fetch=lambda *_: None)
+        self.addCleanup(fs.close_all)
+        row = rows[0]
+        base = "/" + row["dir"] + "/Season 01"
+        names = fs.readdir(base)
+        ep_names = [n for n in names if n.lower().endswith(".strm")]
+        self.assertEqual(len(ep_names), 23)
+        self.assertIn("无职转生 - S01E11.strm", names)
+        self.assertIn("无职转生 第2部分 - S01E12.strm", names)
+        seen = {}
+        for name in [n for n in names if n.lower().endswith(".nfo")]:
+            st = fs.getattr(base + "/" + name)
+            fh = fs.open(base + "/" + name, os.O_RDONLY)
+            try:
+                text = fs.read(base + "/" + name, st["st_size"] + 1, 0, fh).decode("utf-8")
+            finally:
+                fs.release(base + "/" + name, fh)
+            sn = int(re.search(r"<season>\s*(\d+)\s*</season>", text).group(1))
+            ep = int(re.search(r"<episode>\s*(\d+)\s*</episode>", text).group(1))
+            self.assertEqual(sn, 1)
+            seen[name] = ep
+        self.assertEqual(sorted(seen.values()), list(range(1, 24)))
+
+
 def mod_noent():
     import errno
     return errno.ENOENT

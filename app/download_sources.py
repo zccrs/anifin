@@ -346,7 +346,20 @@ def defaults_for_work(wid, meta_dir=None, rel_path=None):
     return out
 
 
-def sources_for_work(wid, meta_dir=None, rel_path=None):
+def _work_for_candidates(wid, meta_dir=None, rel_path=None, work=None):
+    if isinstance(work, dict) and work:
+        return work
+    try:
+        import library as L
+        # Catalog lookup is cheap and cached; never trigger a full metadata scan
+        # from a source-sidecar read.
+        return L.catalog_entry(str(wid or "")) or None
+    except Exception:                                     # noqa: BLE001
+        return None
+
+
+def sources_for_work(wid, meta_dir=None, rel_path=None, work=None):
+    work = _work_for_candidates(wid, meta_dir=meta_dir, rel_path=rel_path, work=work)
     out = []
     by_ep = {}
     for wd in _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
@@ -363,6 +376,13 @@ def sources_for_work(wid, meta_dir=None, rel_path=None):
                     if not isinstance(src, dict):
                         continue
                     item = dict(src)
+                    if work is not None:
+                        try:
+                            import library as L
+                            if not L.candidate_season_ok(work, season, item):
+                                continue
+                        except Exception:                     # noqa: BLE001
+                            pass
                     if item.get("season") in (None, "") and season not in (None, ""):
                         item["season"] = season
                     if _is_batch_source(item):
@@ -419,7 +439,7 @@ def _dedupe_with_default(sources, default_index=0):
     return deduped, new_idx
 
 
-def episode_sources(root):
+def episode_sources(root, work=None):
     """Read source sidecars for a single work, indexed by season and episode."""
     out = {}
     if not root or not os.path.isdir(root):
@@ -443,6 +463,13 @@ def episode_sources(root):
                 for s in sources:
                     if not isinstance(s, dict):
                         continue
+                    if work is not None:
+                        try:
+                            import library as L
+                            if not L.candidate_season_ok(work, key[0], s):
+                                continue
+                        except Exception:                     # noqa: BLE001
+                            pass
                     row = {
                         k: s.get(k) for k in
                         ("source", "group", "release_title", "title", "score", "size", "quality",
@@ -615,6 +642,12 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
     except (TypeError, ValueError):
         return 0, 0
     work = work if isinstance(work, dict) else {}
+    try:
+        import library as L
+        if work and L is not None:
+            pass
+    except Exception:                                     # noqa: BLE001
+        L = None
     wid = str(work.get("id") or "")
     rel_path = str(rel_path or "")
     visible_dirs = _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path)
@@ -623,10 +656,19 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
     side_index, ep_stem_rel = read_sidecar_index(visible_root)
     merged_by_ep = {}
     rels_by_ep = {}
+    def _season_ok(src):
+        if not L or not work:
+            return True
+        try:
+            return L.candidate_season_ok(work, season, src)
+        except Exception:                                 # noqa: BLE001
+            return True
+
     for (sn, ep), entry in side_index.items():
         if sn != season:
             continue
-        merged_by_ep[ep] = list(entry.get("sources") or [])
+        merged_by_ep[ep] = [s for s in (entry.get("sources") or [])
+                            if isinstance(s, dict) and _season_ok(s)]
         rels_by_ep[ep] = list(entry.get("rels") or [])
     new_clean = {}
     for ep, items in (new_by_ep or {}).items():
@@ -634,7 +676,8 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
             ep = int(ep)
         except (TypeError, ValueError):
             continue
-        rows = [it for it in (items or []) if isinstance(it, dict)]
+        rows = [it for it in (items or [])
+                if isinstance(it, dict) and _season_ok(it)]
         if rows:
             new_clean[ep] = rows
     drop_clean = {}
@@ -733,10 +776,22 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
         return 0
     visible_root = visible_dirs[0]
     writable_root = os.path.join(ML.writable_meta_root(meta_dir), str(rel_path or ""))
+    work = _work_for_candidates(wid, meta_dir=meta_dir, rel_path=rel_path)
     grouped = {}
     for src in items:
         if not isinstance(src, dict):
             continue
+        if work is not None:
+            try:
+                import library as L
+                try:
+                    _sn = int(src.get("season") or 1)
+                except (TypeError, ValueError):
+                    _sn = 1
+                if not L.candidate_season_ok(work, _sn, src):
+                    continue
+            except Exception:                             # noqa: BLE001
+                pass
         try:
             season = int(src.get("season") or 1)
             episode = int(src.get("episode") or src.get("ep") or 0)
@@ -764,6 +819,13 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
             for old in old_sources:
                 if str(old.get("source") or "").lower() == "bilibili":
                     continue
+                if work is not None:
+                    try:
+                        import library as L
+                        if not L.candidate_season_ok(work, season, old):
+                            continue
+                    except Exception:                     # noqa: BLE001
+                        pass
                 sources.append(old)
             sources.extend(candidates)
             unique = dedupe_candidates(

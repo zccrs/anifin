@@ -325,7 +325,7 @@ def _series_group_core(members, meta):
                 parts.append(target_rel)
     for _vsn, parts in season_map.items():
         parts.sort(key=_part_release_sort_key)
-    if len(season_map) < 2:
+    if len(season_map) < 2 and not any(len(parts) > 1 for parts in season_map.values()):
         return None
     ordered = sorted(season_map.items())
     first_target = ordered[0][1][0]

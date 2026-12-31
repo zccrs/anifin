@@ -345,6 +345,12 @@ def add_video_download(cfg, args, log=None):
                                     "download_type": provider})
                     if repaired:
                         rec["strm"] = repaired
+                    if repaired:
+                        try:
+                            import library as _L
+                            _L.invalidate()
+                        except Exception:                 # noqa: BLE001
+                            pass
                     cur = C.load()
                     hist = list(cur.get("history") or [])
                     if not any(str(h.get("work") or "") == rec["work"] and
@@ -590,10 +596,10 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             r = follow_ops.ensure_meta_reference(meta_dir, str(wid), title=title)
             if not r.get("ok"):
                 return {"ok": False, "error": r.get("error") or "元数据引用失败"}
-    side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel)
+    side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel, work=work)
     bili_cfg = ((cfg.get("sources") or {}).get("bilibili") or {})
     if BUS.expand_and_persist(work, bili_cfg.get("cookies") or "", side_all, meta_dir, rel):
-        side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel)
+        side_all = DS.sources_for_work(str(wid), meta_dir=meta_dir, rel_path=rel, work=work)
     items = E._items_from_sidecars(side_all, season_filter=season)
     fchs = next((f.get("channels") for f in (cfg.get("follow") or [])
                  if str(f.get("id")) == str(wid)), None) or []
@@ -723,10 +729,10 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
             c.setdefault("meta_dir", meta_dir)
         except Exception:
             pass
-    side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
+    side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel, work=work)
     bili_cfg = ((cfg.get("sources") or {}).get("bilibili") or {})
     if BUS.expand_and_persist(work, bili_cfg.get("cookies") or "", side_all, meta_dir, rel):
-        side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel)
+        side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel, work=work)
     items = E._items_from_sidecars(side_all, season_filter=season)
     # Point-and-play requires an offlineable release. B站 direct jobs are for
     # follow automation only because they must download and upload the whole file.

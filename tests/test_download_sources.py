@@ -266,5 +266,54 @@ class DownloadSourcesTest(unittest.TestCase):
             self.assertEqual(engine._resolve_infohash({"torrent_b64": "ZDQ6aW5mbw=="}), "c" * 40)
 
 
+    def test_season_and_audiobook_candidates_are_filtered(self):
+        rel = "动漫/2021年-冬季番/无职转生～到了异世界就拿出真本事～ (2021)"
+        wd = self.root / rel / "Season 01"
+        wd.mkdir(parents=True)
+        payload = {
+            "schema": 1, "work_id": "212bcb8bcc2f", "season": 1, "episode": 10,
+            "default_index": 0,
+            "sources": [
+                {"source": "bilibili", "release_title": "《无职转生》全集有声书｜AI精准校订 P10",
+                 "episode": 10, "direct": True},
+                {"source": "mikan_cn", "release_title": "[黒] 无职转生～到了异世界就拿出真本事～第三季 - 10",
+                 "episode": 10, "torrent_url": "https://x/s3.torrent"},
+                {"source": "mikan_cn", "release_title": "[桜都字幕组] 无职转生～到了异世界就拿出真本事～ [10]",
+                 "episode": 10, "torrent_url": "https://x/s1.torrent"},
+                {"source": "mikan_cn",
+                 "release_title": "[组] 无职转生 第二季 ～到了异世界就拿出真本事～ [13]",
+                 "episode": 10, "torrent_url": "https://x/s2.torrent"},
+            ],
+        }
+        (wd / "无职转生 S01E10.sources.json").write_text(
+            json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        work = {
+            "id": "212bcb8bcc2f", "title": "无职转生～到了异世界就拿出真本事～",
+            "series_title": "无职转生", "season_number": 1,
+            "seasons": [{"season": 1, "episodes": [{"ep": 10}]}],
+        }
+        rows = DS.sources_for_work("212bcb8bcc2f", meta_dir=str(self.root),
+                                   rel_path=rel, work=work)
+        self.assertEqual([r["release_title"] for r in rows],
+                         ["[桜都字幕组] 无职转生～到了异世界就拿出真本事～ [10]"])
+        eps = DS.episode_sources(str(self.root / rel), work=work)
+        self.assertEqual([r["release_title"] for r in eps[(1, 10)]["sources"]],
+                         ["[桜都字幕组] 无职转生～到了异世界就拿出真本事～ [10]"])
+        kept = engine._normalize_season_items(
+            [dict(r, season=1, ep=10) for r in payload["sources"]], work, 1)
+        self.assertEqual([r["release_title"] for r in kept],
+                         ["[桜都字幕组] 无职转生～到了异世界就拿出真本事～ [10]"])
+        s2 = {
+            "id": "162cea2a9801", "title": "无职转生 第二季 ～到了异世界就拿出真本事～ 第2部分",
+            "series_title": "无职转生", "season_number": 2,
+            "seasons": [{"season": 1, "episodes": [{"ep": 10}]}],
+        }
+        s2rows = DS.sources_for_work("162cea2a9801", meta_dir=str(self.root),
+                                     rel_path=rel, work=s2)
+        s2titles = [r["release_title"] for r in s2rows]
+        self.assertIn("[组] 无职转生 第二季 ～到了异世界就拿出真本事～ [13]", s2titles)
+        self.assertFalse(any("第三季" in t or "有声书" in t for t in s2titles))
+
+
 if __name__ == "__main__":
     unittest.main()

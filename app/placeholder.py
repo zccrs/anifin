@@ -402,8 +402,9 @@ def _queue_playback(work, season, ep, movie=False):
         return {"ok": False, "error": err}
 
 
-def _record_trial_failure(wid, season, ep, err, title=""):
-    """把试看/播放触发下载的失败写进下载历史，避免下载页完全没有反馈。"""
+def _record_trial_failure(wid, season, ep, err, title="", stage="", source_url="",
+                          provider=""):
+    """把试看/播放触发下载或取流失败写进下载历史，避免下载页完全没有反馈。"""
     try:
         cur = C.load()
         hist = list(cur.get("history") or [])
@@ -414,11 +415,19 @@ def _record_trial_failure(wid, season, ep, err, title=""):
                     and str(last.get("ep") or "") == str(ep)
                     and str(last.get("status") or "") == "failed"
                     and str(last.get("error") or "") == str(err)[:160]
+                    and str(last.get("stage") or "") == str(stage or "")
                     and now - int(last.get("at") or 0) < 600):
                 return
-        hist.append({"status": "failed", "title": title or wid, "work": str(wid),
-                     "season": int(season), "ep": int(ep), "trial": True,
-                     "error": str(err)[:160], "at": now})
+        entry = {"status": "failed", "title": title or wid, "work": str(wid or ""),
+                 "season": int(season or 1), "ep": int(ep or 1), "trial": True,
+                 "error": str(err)[:160], "at": now}
+        if stage:
+            entry["stage"] = str(stage)[:40]
+        if source_url:
+            entry["source_url"] = str(source_url)[:500]
+        if provider:
+            entry["provider"] = str(provider)[:20]
+        hist.append(entry)
         del hist[:-300]
         C.patch({"history": hist})
     except Exception:

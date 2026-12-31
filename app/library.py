@@ -174,7 +174,9 @@ def _cn_num(n):
 
 
 def _season_from_title(base):
-    m = re.search(r"第\s*([一二三四五六七八九十\d]+)\s*([季部期])", base)
+    # "第2部分" is a part/cour suffix, not a season marker; only 季/期/部
+    # (without 分) declare a season number.
+    m = re.search(r"第\s*([一二三四五六七八九十\d]+)\s*(?:季|期|部(?!分))", base)
     if m:
         v = m.group(1)
         if v.isdigit():
@@ -258,6 +260,60 @@ def structural_season_numbers(work):
         if n not in nums:
             nums.append(n)
     return nums
+
+
+def work_real_season(work):
+    """Real season number used to validate release titles against a work.
+
+    Prefer explicit season_number (split single-season works keep e.g. 2 while
+    their sole directory is Season 01); fall back to the title marker and then
+    to a single structural season. Multi-season legacy works without any
+    marker return 0 so callers fall back to structural checks.
+    """
+    work = work or {}
+    try:
+        number = int((series_fields(work) or {}).get("season_number") or 0)
+    except (TypeError, ValueError):
+        number = 0
+    if number > 0:
+        return number
+    title_number = _season_from_title(str(work.get("title") or ""))
+    if title_number:
+        return title_number
+    nums = structural_season_numbers(work)
+    return nums[0] if len(nums) == 1 else 0
+
+
+_NON_VIDEO_RELEASE_RE = re.compile(
+    r"(?:有声书|有聲書|有声小说|有聲小說|有声剧|有聲劇|听书|聽書|"
+    r"ai朗读|ai朗讀|ai配音|朗读版|朗讀版)", re.I)
+
+
+def candidate_season_ok(work, season, candidate):
+    """Whether a release candidate title belongs to the work's season."""
+    if not isinstance(candidate, dict):
+        return False
+    title = str(candidate.get("release_title") or candidate.get("title") or "")
+    if _NON_VIDEO_RELEASE_RE.search(title):
+        return False
+    release = _season_from_title(title)
+    if release is None:
+        return True
+    declared = work_real_season(work)
+    if declared > 0:
+        return release == declared
+    nums = structural_season_numbers(work)
+    if release in nums:
+        return True
+    try:
+        sidecar_season = int(candidate.get("season") or season or 1)
+    except (TypeError, ValueError):
+        sidecar_season = 1
+    try:
+        wanted = int(season or 1)
+    except (TypeError, ValueError):
+        wanted = 1
+    return release in (sidecar_season, wanted)
 
 
 _SERIES_PRIOR_CACHE = {}

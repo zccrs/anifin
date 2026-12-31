@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -352,6 +353,43 @@ class VideoManagerTest(unittest.TestCase):
                 "quark", {"fid": "z", "name": "番 - S01E01.mkv", "is_dir": False, "size": 0}))
             self.assertFalse(video_manager.is_valid_video_entry(
                 "quark", {"fid": "d", "name": "番 - S01E01.mkv", "is_dir": True, "size": 99}))
+
+
+    def test_writable_strm_path_maps_fuse_view_to_upper(self):
+        upper = self.root / "upper"
+        cfg = self._cfg()
+        cfg["meta_dir"] = "/data/meta-view"
+        vm = video_manager.VideoManager(cfg)
+        with patch.object(video_manager.ML, "USER_LAYER_ROOT", str(upper)), \
+             patch.object(video_manager.ML, "DEFAULT_USER_ROOT", "/data/meta-view"):
+            got = vm.writable_strm_path(
+                "/data/meta-view/动漫/Test (2026)/Season 01/Test - S01E01.strm",
+                "/data/meta-view")
+        self.assertEqual(got, str(upper / "动漫/Test (2026)/Season 01/Test - S01E01.strm"))
+
+    def test_proxy_stream_failure_records_failed_history_with_reason(self):
+        cfg = {"meta_dir": str(self.root / "meta")}
+        state = {"history": [], "playback_errors": {}}
+
+        def load():
+            return json.loads(json.dumps(state))
+
+        def apply_patch(d):
+            state.update(json.loads(json.dumps(d)))
+
+        with patch.object(placeholder.C, "load", side_effect=load), \
+             patch.object(placeholder.C, "patch", side_effect=apply_patch), \
+             patch.object(proxy, "_find_strm_for_stream", return_value=("", "")), \
+             patch("video_events.notify"):
+            proxy._record_stream_failure(
+                cfg, "/v/115/m1~f1/Test%20-%20S01E01.mkv", "取流失败: 解析直链失败")
+        self.assertEqual(len(state["history"]), 1)
+        row = state["history"][0]
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["stage"], "取流失败")
+        self.assertEqual(row["provider"], "115")
+        self.assertIn("解析直链失败", row["error"])
+        self.assertIn("/v/115/m1~f1/", row["source_url"])
 
 
 if __name__ == "__main__":
