@@ -143,24 +143,37 @@ def _encode_targets(verified):
     return out
 
 
-def load(cfg, work, now=None):
-    """读路径唯一入口：只读本地缓存，绝不触发网盘请求。
-
-    返回 ``{(provider, mount_id): [records]}``；缓存缺失/过期返回 ``{}``，
-    调用方据此按“不可核验 → 保留本地 strm”处理。
-    """
+def _fresh_payload(cfg, work, now=None):
     path = _cache_path(work)
     if not path:
-        return {}
+        return None
     payload = _read_json(path)
     if not payload:
-        return {}
+        return None
     ts = float(payload.get("ts") or 0)
     ttl = ttl_seconds()
     now = time.time() if now is None else now
     if ttl > 0 and (now - ts) > ttl:
-        return {}
-    return _decode_targets(payload)
+        return None
+    return payload
+
+
+def lookup(cfg, work, now=None):
+    """读路径唯一入口：只读本地缓存，绝不触发网盘请求。
+
+    返回 ``(records, current)``：``records`` 是 ``{(provider, mount_id): [records]}``；
+    ``current`` 表示是否有未过期的核验快照。缓存缺失/过期时 ``records`` 为 ``{}``，
+    调用方据此按“不可核验 → 保留本地 strm”处理。
+    """
+    payload = _fresh_payload(cfg, work, now)
+    if payload is None:
+        return {}, False
+    return _decode_targets(payload), True
+
+
+def load(cfg, work, now=None):
+    return lookup(cfg, work, now)[0]
+
 
 
 def save(cfg, work, verified, now=None):

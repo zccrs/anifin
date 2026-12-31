@@ -146,6 +146,34 @@ class DetailReadPathIsLocalOnlyTests(unittest.TestCase):
         ls.assert_not_called()
         queued.assert_not_called()   # 缓存命中：不再排队核验
 
+    def test_detail_map_does_not_requeue_when_cache_says_unverifiable(self):
+        # 后台已核验但“云端找不到该作品目录”（快照为空）时，详情页不能每次
+        # 都重新排队打网盘。
+        self._strm("冰之城墙 - S01E01.strm", "f1")
+        cfg = self._cfg()
+        strm_verify.save(cfg, self.WORK, {})
+        with mock.patch.object(VS, "cookies",
+                               side_effect=AssertionError("detail must not read cloud credentials")), \
+             mock.patch.object(VS.v115, "list_dir",
+                               side_effect=AssertionError("detail must not list cloud directories")), \
+             mock.patch.object(strm_verify, "request_refresh", return_value=True) as queued:
+            result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+        self.assertEqual(sorted(result), [(1, 1)])
+        queued.assert_not_called()
+
+    def test_detail_map_requeues_stale_cache_without_cloud_call(self):
+        self._strm("冰之城墙 - S01E01.strm", "f1")
+        cfg = self._cfg()
+        strm_verify.save(cfg, self.WORK, {}, now=0.0)
+        with mock.patch.object(VS, "cookies",
+                               side_effect=AssertionError("detail must not read cloud credentials")), \
+             mock.patch.object(VS.v115, "list_dir",
+                               side_effect=AssertionError("detail must not list cloud directories")), \
+             mock.patch.object(strm_verify, "request_refresh", return_value=True) as queued:
+            result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+        self.assertEqual(sorted(result), [(1, 1)])
+        queued.assert_called_once()
+
     def test_detail_map_cost_does_not_depend_on_having_videos(self):
         elapsed = {}
         for label, count in (("videos", 30), ("empty", 0)):

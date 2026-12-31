@@ -1530,8 +1530,8 @@ class VideoManager:
         files = self._collect_strm_files(work)
         # 详情读路径零网盘（B09）：核验结果只从后台落盘缓存读，缓存缺失/过期按
         # “不可核验 → 保留本地 strm”处理，同时把作品排给后台核验队列。
-        verified = strm_verify.load(self.cfg, work) if files else {}
-        if files and not verified:
+        verified, current = strm_verify.lookup(self.cfg, work) if files else ({}, True)
+        if files and not current:
             strm_verify.request_refresh(self.cfg, work)
         records = [f for f in files if self._strm_entry_exists(f, verified)]
         self._add_strm_records(work, records, out)
