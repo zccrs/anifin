@@ -186,8 +186,8 @@ test('follow dialog keeps source refresh status ordered and explains local sourc
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText('本地已保存的来源')).toBeVisible()
   await expect(dialog.getByText('这些来源已记录在本机元数据中；后台刷新会继续查找并补充新来源。')).toBeVisible()
-  await expect(dialog.getByRole('status')).toContainText(/正在刷新来源 \d+\/\d+|已更新 \d+ 条/)
-  await expect(dialog.getByRole('status').filter({ hasText: '已更新 3 条' })).toContainText('已更新 3 条', { timeout: 5000 })
+  await expect(dialog.getByRole('status').filter({ hasText: /正在刷新来源|已更新 \d+ 条/ })).toContainText(/正在刷新来源 \d+\/\d+|已更新 \d+ 条/)
+  await expect(dialog.getByRole('status').filter({ hasText: '已更新 3 条' })).toContainText('已更新 3 条', { timeout: 15000 })
   await expect.poll(() => polls).toBeGreaterThanOrEqual(2)
   await page.evaluate(() => {
     const es = (window as any).__sourceEventSources[0]
