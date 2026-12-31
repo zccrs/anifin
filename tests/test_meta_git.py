@@ -885,6 +885,10 @@ class SplitMetaSyncTests(unittest.TestCase):
                 c24_2 = self._commit(fx["y2024"], "recover 2024 metadata")
                 self._gitlink(fx["root"], "meta/2024", c24_2)
                 self._commit(fx["root"], "advance 2024 gitlink")
+                state_path = fx["official"] / "state.json"
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state["years"]["2024"]["meta_commit"] = c24_2
+                state_path.write_text(json.dumps(state), encoding="utf-8")
                 recovered = meta_git.check_once(
                     cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
                     official_root=str(fx["official"]), trigger_reload=False,
@@ -897,6 +901,18 @@ class SplitMetaSyncTests(unittest.TestCase):
                 generation = json.loads(
                     (fx["official"] / "generation.json").read_text(encoding="utf-8"))
                 self.assertEqual(generation["years"]["2024"], c24_2)
+
+    def test_prune_keeps_known_symlink_prefix_and_removes_stale(self):
+        with tempfile.TemporaryDirectory() as td:
+            final = Path(td)
+            (final / "动漫/2023年-夏季番/别名").mkdir(parents=True)
+            (final / "动漫/2023年-夏季番/旧作").mkdir(parents=True)
+            (final / "动漫/2023年-夏季番/旧作/tvshow.nfo").write_text("old", encoding="utf-8")
+            (final / "动漫/别名").symlink_to("2023年-夏季番/别名")
+            known = {"动漫/2023年-夏季番/别名", "动漫/别名"}
+            meta_git._prune_stale_year_paths(final, known, lambda *_: None)
+            self.assertTrue((final / "动漫/别名").is_symlink())
+            self.assertFalse((final / "动漫/2023年-夏季番/旧作").exists())
 
     def test_year_repo_spec_preserves_custom_repo_and_mirror(self):
         self.assertEqual(meta_git._year_repo_spec("zccrs/anifin-meta", "anifin-meta-2024"),

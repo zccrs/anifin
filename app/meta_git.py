@@ -931,6 +931,8 @@ def _publish_generation(meta_root, root_repo, target, state, log,
         unlisted_years = {key for key in year_trees if not published_years.get(key)}
         if repair_legacy or (can_reuse and unlisted_years):
             skip_prefixes = tuple(f"{cat}/{key}年-" for key in skipped_years for cat in ML.CATS)
+            if "common" in skipped_years:
+                skip_prefixes += ("cast", "provenance")
             _prune_stale_year_paths(final, known, log, skip_prefixes=skip_prefixes)
         for key, (commit, y_entries) in year_trees.items():
             published_commit = str(published_years.get(key) or "")
