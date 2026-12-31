@@ -3,7 +3,7 @@
 路由：/ 界面；/api/* 配置与操作；/v/115/<fid>/<name> 取流代理
 """
 import timing
-import json, os, re, secrets, sys, threading, time, urllib.parse, urllib.request
+import gzip, json, os, re, secrets, sys, threading, time, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -96,6 +96,8 @@ _DOWNLOAD_WORK_INDEX = {"key": None, "data": None}
 _DOWNLOAD_WORK_INDEX_LOCK = threading.Lock()
 _LIBRARY_API_CACHE = {"key": None, "body": None}
 _LIBRARY_API_CACHE_LOCK = threading.Lock()
+_LIBRARY_HOME_CACHE = {"key": None, "visible": None, "by_quarter": {}, "counts": {}, "quarters": []}
+_LIBRARY_INDEX_CACHE = {}
 _QR = {}            # uid -> {time, sign}
 _CHANNEL_CACHE = {} # work_id -> (ts, ranked channels)
 
@@ -600,6 +602,170 @@ def _library_payload_bytes(cfg, force=False):
 def _library_payload_cached(cfg, force=False):
     with _LIBRARY_API_CACHE_LOCK:
         return _library_payload_bytes(cfg, force=force)
+
+
+def _library_card_work(w, meta_dir=None):
+    """首屏卡片/轮播所需字段；裁剪 plot、season overview 等首屏不用的长文本。"""
+    sf = library.series_fields(w)
+    raw_sm = w.get("season_meta")
+    if not isinstance(raw_sm, list) or not raw_sm:
+        raw_sm = library.season_meta(w)
+    season_meta = []
+    for s in raw_sm or []:
+        if not isinstance(s, dict):
+            continue
+        season_meta.append({
+            "season": s.get("season"),
+            "title": s.get("title") or "",
+            "rating": s.get("rating") or "",
+            "episodes": s.get("episodes") or 0,
+            "series_id": s.get("series_id") or sf["series_id"],
+            "season_number": s.get("season_number") or sf["season_number"],
+            "season_label": s.get("season_label") or "",
+        })
+    out = {
+        "id": w.get("id"), "title": w.get("title"), "year": w.get("year"),
+        "rating": w.get("rating", ""), "library": w.get("library", ""),
+        "updated": w.get("updated", 0), "episodes": w.get("episodes", 0),
+        "series_id": sf["series_id"], "season_number": sf["season_number"],
+        "season_label": sf["season_label"], "series_title": w.get("series_title", ""),
+        "path": w.get("path", ""), "quarters": library.work_quarters(w),
+        "weekdays": w.get("weekdays") or library.work_weekdays(w),
+        "season_by_quarter": w.get("season_by_quarter") or library.work_quarter_seasons(w),
+        "season_meta": season_meta,
+        "has_poster": w.get("has_poster", False),
+        "has_fanart": w.get("has_fanart", False),
+        "poster": w.get("poster_name") or w.get("poster") or "",
+        "poster_cache": w.get("poster_cache", False),
+        "poster_v": w.get("poster_v", ""),
+        "fanart": w.get("fanart", ""), "fanart_v": w.get("fanart_v", ""),
+        "local": w.get("local", True),
+    }
+    return _apply_poster_cache(out, meta_dir)
+
+
+def _library_home_base(cfg, works, scanning, meta_dir):
+    """按当前过滤规则建立季度分组与计数；只缓存引用/计数，不复制全量作品。"""
+    key = _library_api_cache_key(cfg, works, scanning, meta_dir)
+    with _LIBRARY_API_CACHE_LOCK:
+        cached = _LIBRARY_HOME_CACHE
+        if cached.get("key") == key and cached.get("visible") is not None:
+            return cached
+    _remember_download_work_index(cfg, works)
+    visible = _apply_work_filter(works, cfg)
+    by_quarter = {}
+    counts = {}
+    for w in visible:
+        for q in library.work_quarters(w):
+            counts[q] = counts.get(q, 0) + 1
+            by_quarter.setdefault(q, []).append(w)
+    quarters = [{"name": q, "count": counts[q]}
+                for q in sorted(counts.keys(), key=library._quarter_sort_key, reverse=True)]
+    data = {"key": key, "visible": visible, "by_quarter": by_quarter,
+            "counts": counts, "quarters": quarters}
+    with _LIBRARY_API_CACHE_LOCK:
+        _LIBRARY_HOME_CACHE.update(data)
+    return data
+
+
+def _library_num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _library_sort_works(works, sort):
+    if sort == "rating":
+        return sorted(works, key=lambda w: (-_library_num(w.get("rating")), -_library_num(w.get("updated")), str(w.get("id") or "")))
+    if sort == "rating_asc":
+        return sorted(works, key=lambda w: (_library_num(w.get("rating")), -_library_num(w.get("updated")), str(w.get("id") or "")))
+    if sort == "title":
+        return sorted(works, key=lambda w: (str(w.get("title") or ""), str(w.get("id") or "")))
+    if sort == "title_desc":
+        return sorted(works, key=lambda w: (str(w.get("title") or ""), str(w.get("id") or "")), reverse=True)
+    if sort == "episodes":
+        return sorted(works, key=lambda w: (-int(_library_num(w.get("episodes"))), -_library_num(w.get("updated")), str(w.get("id") or "")))
+    return sorted(works, key=lambda w: (-_library_num(w.get("updated")), str(w.get("id") or "")))
+
+
+def _library_home_payload(cfg, quarter="", offset=0, limit=24, sort="updated", force=False):
+    """首页首屏：只返回当前季度分页 + 裁剪字段 + 各季度数量，不返回全库。"""
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    works, scanning = library.merged(meta_dir, force=force)
+    base = _library_home_base(cfg, works, scanning, meta_dir)
+    q = str(quarter or "").strip()
+    if not q:
+        q = library.quarter_of_date(time.strftime("%F", time.localtime()))
+        if q not in base["counts"] and base["quarters"]:
+            q = base["quarters"][0]["name"]
+    try:
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
+    try:
+        limit = max(1, min(200, int(limit or 24)))
+    except (TypeError, ValueError):
+        limit = 24
+    quarter_works = base["by_quarter"].get(q)
+    if quarter_works is None and q not in base["counts"]:
+        # 与旧首页保持一致：空季度回退到全部可见作品，而不是误报「还没有番剧」。
+        quarter_works = base["visible"]
+    selected = _library_sort_works(quarter_works or [], str(sort or "updated"))
+    page = selected[offset:offset + limit]
+    items = [_library_card_work(w, meta_dir) for w in page]
+    return {
+        "ok": True, "partial": True, "works": items,
+        "quarter": q, "quarters": base["quarters"], "quarter_counts": base["counts"],
+        "total": len(selected), "offset": offset, "limit": limit,
+        "has_more": offset + len(items) < len(selected),
+        "scanning": scanning, "meta_dir": cfg.get("meta_dir"),
+    }
+
+
+def _library_index_row(w, fields):
+    sf = library.series_fields(w)
+    row = {
+        "id": w.get("id"), "title": w.get("title"), "year": w.get("year"),
+        "rating": w.get("rating", ""), "library": w.get("library", ""),
+        "updated": w.get("updated", 0), "episodes": w.get("episodes", 0),
+        "series_id": sf["series_id"], "season_number": sf["season_number"],
+        "season_label": sf["season_label"], "series_title": w.get("series_title", ""),
+        "path": w.get("path", ""), "quarters": library.work_quarters(w),
+        "has_poster": w.get("has_poster", False),
+        "has_fanart": w.get("has_fanart", False),
+        "poster": w.get("poster_name") or w.get("poster") or "",
+        "poster_cache": w.get("poster_cache", False),
+        "poster_v": w.get("poster_v", ""),
+    }
+    if fields == "search":
+        row.update({
+            "plot": (w.get("plot") or "")[:200],
+            "genres": w.get("genres", []),
+            "tmdb": w.get("tmdb", ""),
+            "imdb": w.get("imdb", ""),
+        })
+    return row
+
+
+def _library_index_payload(cfg, fields="map", force=False):
+    """搜索/详情季兄弟/下载历史按需使用的轻量索引（不用于首屏）。"""
+    fields = "search" if str(fields or "") == "search" else "map"
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    works, scanning = library.merged(meta_dir, force=force)
+    key = (_library_api_cache_key(cfg, works, scanning, meta_dir), fields)
+    with _LIBRARY_API_CACHE_LOCK:
+        cached = _LIBRARY_INDEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    visible = _apply_work_filter(works, cfg)
+    payload = {"ok": True, "works": [_library_index_row(w, fields) for w in visible],
+               "scanning": scanning}
+    with _LIBRARY_API_CACHE_LOCK:
+        if len(_LIBRARY_INDEX_CACHE) > 8:
+            _LIBRARY_INDEX_CACHE.clear()
+        _LIBRARY_INDEX_CACHE[key] = payload
+    return payload
 
 
 def _app_version():
@@ -1229,10 +1395,17 @@ class H(BaseHTTPRequestHandler):
             body = json.dumps(body, ensure_ascii=False).encode()
         elif isinstance(body, str):
             body = body.encode()
+        encoding = ""
+        if len(body) >= 1024 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower():
+            body = gzip.compress(body, compresslevel=5)
+            encoding = "gzip"
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if encoding:
+            self.send_header("Content-Encoding", encoding)
+            self.send_header("Vary", "Accept-Encoding")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1619,6 +1792,16 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True, "works": [], "scanning": True})
                 cfg = C.load()
                 force = (q.get("force") or [""])[0] == "1"
+                view = (q.get("view") or [""])[0]
+                if view == "home":
+                    return self._send(200, _library_home_payload(
+                        cfg, quarter=(q.get("quarter") or [""])[0],
+                        offset=(q.get("offset") or ["0"])[0],
+                        limit=(q.get("limit") or ["24"])[0],
+                        sort=(q.get("sort") or ["updated"])[0], force=force))
+                if view == "index":
+                    return self._send(200, _library_index_payload(
+                        cfg, fields=(q.get("fields") or ["map"])[0], force=force))
                 return self._send(200, _library_payload_cached(cfg, force=force))
             if path == "/api/work/cast":
                 wid = (q.get("id") or [""])[0]
@@ -4267,7 +4450,7 @@ def initialize_background():
             log(f"清理幽灵下载记录失败：{str(exc)[:100]}")
     def _prewarm_library():
         try:
-            _library_payload_cached(C.load())
+            _library_home_payload(C.load())
         except Exception:
             pass
     def _prewarm_quarters():

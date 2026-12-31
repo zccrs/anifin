@@ -634,7 +634,7 @@ const multiWork = {
 
 test('follow card counts only the current season and sorts detail season options', async ({ page }) => {
   await mockApi(page)
-  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
+  await page.route('**/api/library*', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
   await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: multiWork } }))
   await page.route('**/api/follow', route => route.fulfill({ json: { ok: true, follow: [{ id: 'demo1', name: '测试作品', channels: ['mikan_cn'], work: multiWork }] } }))
   await page.route('**/api/follow/timeline', route => route.fulfill({ json: { ok: true, current_quarter: '2024年-冬季番', entries: [
@@ -658,7 +658,7 @@ test('follow card counts only the current season and sorts detail season options
 test('detail falls back to the first season when the requested season is missing', async ({ page }) => {
   await mockApi(page)
   let seasonDownload: any
-  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
+  await page.route('**/api/library*', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
   await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: multiWork } }))
   await page.route('**/api/follow', route => route.fulfill({ json: { ok: true, follow: [{ id: 'demo1', name: '测试作品', channels: ['mikan_cn'], work: multiWork }] } }))
   await page.route('**/api/follow/timeline', route => route.fulfill({ json: { ok: true, current_quarter: '2024年-冬季番', entries: [
@@ -717,7 +717,7 @@ test('follow dialog defaults to best complete group and follows channel changes'
 test('follow source preference uses the selected detail season', async ({ page }) => {
   await mockApi(page)
   let pref: any
-  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
+  await page.route('**/api/library*', route => route.fulfill({ json: { ok: true, works: [multiWork] } }))
   await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: multiWork } }))
   await page.route('**/api/channels*', route => route.fulfill({ json: { ok: true, channels: [
     { id: 'mikan_cn', name: '蜜柑计划（国内）', available: true, recommended: true, groups: [{ name: '测试字幕组', count: 3, score: 90 }] },
@@ -739,7 +739,7 @@ test('follow source preference uses the selected detail season', async ({ page }
 test('download history group key and title use the same effective season', async ({ page }) => {
   await mockApi(page)
   const seriesWork = { ...multiWork, series_id: 'series-demo' }
-  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [seriesWork] } }))
+  await page.route('**/api/library*', route => route.fulfill({ json: { ok: true, works: [seriesWork] } }))
   await page.route('**/api/downloads', route => route.fulfill({ json: { ok: true, tasks: [], history: [
     { status: 'done', work: 'demo1', work_name: '测试作品', season: 1, ep: 1, at: 1700000100 },
     { status: 'done', work: 'demo1', work_name: '测试作品', season: 1, ep: 2, at: 1700000200 },
@@ -769,7 +769,7 @@ test('follow card shows current season episodes for 相反的你和我 instead o
     seasons: [{ season: 1, episodes: Array.from({ length: 12 }, (_, i) => ({ ep: i + 1, name: '第' + (i + 1) + '集' })) }],
     season_episode_counts: { '1': 12, '2': 13 },
   }
-  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [s1, s2] } }))
+  await page.route('**/api/library*', route => route.fulfill({ json: { ok: true, works: [s1, s2] } }))
   await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: s2 } }))
   await page.route('**/api/follow', route => route.fulfill({ json: { ok: true, follow: [
     { id: s2.id, name: s2.title, channels: ['mikan_cn'], work: s2 },
@@ -803,7 +803,7 @@ test('rapid detail season switching keeps the last selected season and sibling w
     seasons: [{ season: 1, episodes: [{ ep: 1, name: '单季第三季第一集' }] }],
     season_episode_counts: { '1': 1 },
   }
-  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [s3, s2] } }))
+  await page.route('**/api/library*', route => route.fulfill({ json: { ok: true, works: [s3, s2] } }))
   await page.route('**/api/work?*', route => {
     const id = new URL(route.request().url()).searchParams.get('id')
     return route.fulfill({ json: { ok: true, work: id === 's3' ? s3 : s2 } })
@@ -842,7 +842,7 @@ test('detail season switch falls back to explicit series_title when series_id is
     season_number: 5, season_label: '第五季', episodes: 1,
     seasons: [{ season: 1, episodes: [{ ep: 1, name: '第五季第一集' }] }],
   }
-  await page.route('**/api/library', route => route.fulfill({ json: { ok: true, works: [fourth, fifth] } }))
+  await page.route('**/api/library*', route => route.fulfill({ json: { ok: true, works: [fourth, fifth] } }))
   await page.route('**/api/work?*', route => {
     const id = new URL(route.request().url()).searchParams.get('id')
     return route.fulfill({ json: { ok: true, work: id === fifth.id ? fifth : fourth } })

@@ -813,6 +813,7 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
 )
 
 const IMAGE_CACHE_RECENT_LIMIT = 30
+const HOME_PAGE_SIZE = 24
 
 const cnSeasonNum = (n: any) => {
   const v = Number(n || 1)
@@ -955,6 +956,14 @@ export default function App() {
   const [displayWorks, setDisplayWorks] = useState<Any[]>([])
   const [libraryLoaded, setLibraryLoaded] = useState(false)
   const [libraryScanning, setLibraryScanning] = useState(false)
+  const [libraryPartial, setLibraryPartial] = useState(false)
+  const [libraryTotal, setLibraryTotal] = useState(0)
+  const [libraryHasMore, setLibraryHasMore] = useState(false)
+  const [libraryLoadingMore, setLibraryLoadingMore] = useState(false)
+  const [quarterCounts, setQuarterCounts] = useState<Any>(null)
+  const [workIndex, setWorkIndex] = useState<Any[]>([])
+  const [searchIndex, setSearchIndex] = useState<Any[]>([])
+  const [searchIndexLoading, setSearchIndexLoading] = useState(false)
   const [startupReady, setStartupReady] = useState(false)
   const [recs, setRecs] = useState<Any[]>([])
   const [recView, setRecView] = useState<Any>(null)
@@ -965,6 +974,18 @@ export default function App() {
     setQuarterState(q)
     try { if (q) localStorage.setItem('anifin_home_quarter', q) } catch (e) {}
   }
+  const quarterRef = useRef<string | null>(quarter)
+  quarterRef.current = quarter
+  const sortRef = useRef(sortBy)
+  sortRef.current = sortBy
+  const worksRef = useRef<Any[]>([])
+  const displayWorksRef = useRef<Any[]>([])
+  const libraryScanningRef = useRef(false)
+  const libLoadedKeyRef = useRef('')
+  const libReqRef = useRef(0)
+  const libInflightRef = useRef<{ key: string, promise: Promise<boolean> } | null>(null)
+  const workIndexReqRef = useRef(false)
+  const searchIndexReqRef = useRef(false)
   const [page, setPage] = useState<string>('home')
   const [cur, setCur] = useState<Any>(null)
   const [communityWork, setCommunityWork] = useState<Any>(null)
@@ -1153,17 +1174,102 @@ export default function App() {
     setReleaseNotice(false)
   }
   const loadNotes = () => api('/api/notifications').then((d) => { if (d.ok) { setNotes(d.items || []); setUnread(d.unread || 0) } })
-  const loadLibrary = (force = false) => api('/api/library' + (force ? '?force=1' : '')).then((d) => {
-    if (d && d.ok) {
-      setWorks(d.works || [])
-      setDisplayWorks(Array.isArray(d.display_works) ? d.display_works : (d.works || []))
+  const fetchLibraryHome = (opts: { force?: boolean, append?: boolean, quarter?: string | null, sort?: string, skipLoaded?: boolean } = {}): Promise<boolean> => {
+    const q = String(opts.quarter || quarterRef.current || quarterForDate())
+    const sort = opts.sort || sortRef.current || 'updated'
+    const key = q + '|' + sort
+    if (!opts.append && !opts.force && opts.skipLoaded && libLoadedKeyRef.current === key) {
+      return Promise.resolve(libraryScanningRef.current)
+    }
+    if (!opts.append && !opts.force && libInflightRef.current && libInflightRef.current.key === key) {
+      return libInflightRef.current.promise
+    }
+    const params = new URLSearchParams({
+      view: 'home', quarter: q, sort,
+      offset: String(opts.append ? worksRef.current.length : 0),
+      limit: String(HOME_PAGE_SIZE),
+    })
+    if (opts.force) params.set('force', '1')
+    const reqId = ++libReqRef.current
+    const promise = api('/api/library?' + params.toString()).then((d) => {
+      if (reqId !== libReqRef.current) return false
+      if (!d || !d.ok) return false
+      const items = Array.isArray(d.works) ? d.works : []
+      const partial = !!d.partial
+      setLibraryPartial(partial)
+      if (partial) {
+        const total = Number(d.total || 0)
+        setLibraryTotal(total)
+        setLibraryHasMore(!!d.has_more)
+        if (d.quarter_counts && typeof d.quarter_counts === 'object') setQuarterCounts(d.quarter_counts)
+        if (Array.isArray(d.quarters) && d.quarters.length) setQList(d.quarters)
+        if (d.quarter && d.quarter !== quarterRef.current) {
+          quarterRef.current = d.quarter
+          setQuarterState(d.quarter)
+          try { localStorage.setItem('anifin_home_quarter', d.quarter) } catch (e) {}
+        }
+        if (opts.append) {
+          const nextW = [...worksRef.current, ...items]
+          const nextD = [...displayWorksRef.current, ...items]
+          worksRef.current = nextW
+          displayWorksRef.current = nextD
+          setWorks(nextW)
+          setDisplayWorks(nextD)
+        } else {
+          worksRef.current = items
+          displayWorksRef.current = items
+          setWorks(items)
+          setDisplayWorks(items)
+        }
+        libLoadedKeyRef.current = String(d.quarter || q) + '|' + sort
+      } else {
+        setLibraryTotal(0)
+        setLibraryHasMore(false)
+        setQuarterCounts(null)
+        const disp = Array.isArray(d.display_works) ? d.display_works : items
+        worksRef.current = items
+        displayWorksRef.current = disp
+        setWorks(items)
+        setDisplayWorks(disp)
+        libLoadedKeyRef.current = key
+      }
       const scanning = !!d.scanning
+      libraryScanningRef.current = scanning
       setLibraryScanning(scanning)
       setLibraryLoaded(true)
       return scanning
+    })
+    if (!opts.append && !opts.force) libInflightRef.current = { key, promise }
+    return promise.finally(() => {
+      if (libInflightRef.current && libInflightRef.current.promise === promise) libInflightRef.current = null
+    })
+  }
+  const loadLibrary = (force = false) => fetchLibraryHome({ force })
+  const loadMoreLibrary = async () => {
+    if (libraryLoadingMore || !libraryHasMore) return
+    setLibraryLoadingMore(true)
+    try { await fetchLibraryHome({ append: true, quarter: quarterRef.current, sort: sortRef.current }) }
+    finally { setLibraryLoadingMore(false) }
+  }
+  const loadWorkIndex = async () => {
+    if (!libraryPartial || workIndexReqRef.current) return
+    workIndexReqRef.current = true
+    const d = await api('/api/library?view=index&fields=map')
+    if (d && d.ok && Array.isArray(d.works)) setWorkIndex(d.works)
+    else workIndexReqRef.current = false
+  }
+  const loadSearchIndex = async () => {
+    if (!libraryPartial || searchIndexReqRef.current) return
+    searchIndexReqRef.current = true
+    setSearchIndexLoading(true)
+    try {
+      const d = await api('/api/library?view=index&fields=search')
+      if (d && d.ok && Array.isArray(d.works)) setSearchIndex(d.works)
+      else searchIndexReqRef.current = false
+    } finally {
+      setSearchIndexLoading(false)
     }
-    return false
-  })
+  }
   const loadRecs = () => api('/api/recommendations').then((d) => {
     if (d && d.ok) { setRecs(d.items || []); return d.items || [] }
     return []
@@ -1234,7 +1340,7 @@ export default function App() {
       if (!active) return
       if (st && st.state === 'ready') {
         setStartupReady(true)
-        const [scanning] = await Promise.all([loadLibrary(), loadQList()])
+        const [scanning] = await Promise.all([fetchLibraryHome({ skipLoaded: true }), loadQList()])
         if (active && scanning) timer = setTimeout(checkScan, 3000)
       } else if (st && st.ok && !st.state) {
         setStartupReady(true)
@@ -1245,7 +1351,7 @@ export default function App() {
       }
     }
     const checkScan = async () => {
-      const scanning = await loadLibrary()
+      const scanning = await fetchLibraryHome({ quarter: quarterRef.current, sort: sortRef.current })
       if (active && scanning) timer = setTimeout(checkScan, 3000)
     }
     check()
@@ -1278,7 +1384,6 @@ export default function App() {
     let es: EventSource | null = null
     try {
       es = new EventSource('/api/events')
-      es.onopen = () => { if (active && !document.hidden) refresh() }
       es.addEventListener('change', () => { if (!document.hidden) scheduleRefresh() })
       es.addEventListener('source-refresh', (ev: Any) => {
         try {
@@ -1328,8 +1433,19 @@ export default function App() {
 
   useEffect(() => { try { localStorage.setItem('anifin_home_sort', sortBy) } catch (e) {} }, [sortBy])
   useEffect(() => { try { if (quarter) localStorage.setItem('anifin_home_quarter', quarter) } catch (e) {} }, [quarter])
+  useEffect(() => {
+    if (!libraryLoaded || !libraryPartial) return
+    const q = quarter || quarterForDate()
+    if (libLoadedKeyRef.current === q + '|' + sortBy) return
+    void fetchLibraryHome({ quarter: q, sort: sortBy })
+  }, [quarter, sortBy, libraryLoaded, libraryPartial])
+  useEffect(() => {
+    if (!libraryPartial) return
+    if (page === 'downloads' || page === 'follow' || page === 'detail') void loadWorkIndex()
+  }, [page, libraryPartial])
   const sortWorks = (arr: Any[]) => {
     const out = [...arr]
+    if (libraryPartial) return out
     const num = (v: Any) => parseFloat(v) || 0
     if (sortBy === 'rating') out.sort((a, b) => num(b.rating) - num(a.rating) || (b.updated || 0) - (a.updated || 0))
     else if (sortBy === 'rating_asc') out.sort((a, b) => num(a.rating) - num(b.rating) || (b.updated || 0) - (a.updated || 0))
@@ -1356,10 +1472,11 @@ export default function App() {
     }
   }, [quarters, quarter])
 
-  const qw = useMemo(() => sortWorks(displayWorks.filter((w) => inQuarter(w, quarter))), [displayWorks, quarter, sortBy])
+  const workLookup = workIndex.length ? workIndex : (searchIndex.length ? searchIndex : works)
+  const qw = useMemo(() => sortWorks(displayWorks.filter((w) => inQuarter(w, quarter))), [displayWorks, quarter, sortBy, libraryPartial])
   const list = qw.length ? qw : sortWorks(displayWorks)
   const recWorks = useMemo(() => {
-    const byId = new Map(works.map((w: Any) => [String(w.id), w]))
+    const byId = new Map([...works, ...workLookup].map((w: Any) => [String(w.id), w]))
     const out: Any[] = []
     const seen = new Set<string>()
     for (const r of (recs || []) as Any[]) {
@@ -1367,12 +1484,12 @@ export default function App() {
       if (!wid || seen.has(wid)) continue
       const base = byId.get(wid)
       const src = base || (r && r.work)
-      if (!src || !displayWorks.some((w: Any) => String(w.id) === wid)) continue
+      if (!src) continue
       seen.add(wid)
       out.push({ ...src, _rec: r })
     }
     return out.slice(0, 12)
-  }, [recs, works, displayWorks])
+  }, [recs, works, workLookup])
   const heroPool = useMemo(() => {
     const recIds = new Set(recWorks.map((w: Any) => String(w.id)))
     const baseList = list.filter((w) => !recIds.has(String(w.id)))
@@ -1386,11 +1503,11 @@ export default function App() {
     const defs = followTimeline && Array.isArray(followTimeline.entries) ? followTimeline.entries : []
     if (defs.length) return defs
     return follow.map((f) => {
-      const w = works.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
+      const w = workLookup.find((x) => String(x.id) === String(f.id)) || { id: f.id, title: f.name || f.id }
       return { ...f, id: f.id, name: f.name || w.title, added: f.added || 0,
         work: w, quarters: quarterListOf(w).map((q) => ({ quarter: q, weekday: null, air_start: '' })) }
     })
-  }, [followTimeline, follow, works])
+  }, [followTimeline, follow, workLookup])
   const addedEntries = useMemo(() => [...timelineEntries].sort((a, b) => (b.added || 0) - (a.added || 0)), [timelineEntries])
   const quarterGroups = useMemo(() => {
     const map = new Map<string, Any[]>()
@@ -1477,7 +1594,7 @@ export default function App() {
     const seriesTitle = String(w.series_title || '').trim()
     if (!sid && !seriesTitle) return []
     const seasonNo = (x: Any) => Number(x && x.season_number) || 0
-    return works.filter((x: Any) => {
+    return workLookup.filter((x: Any) => {
       if (String(x.id) === String(w.id)) return false
       const siblingSid = String(x.series_id || '').trim()
       if (sid) return siblingSid === sid
@@ -1784,9 +1901,14 @@ export default function App() {
   const [searchQ, setSearchQ] = useState('')
   const [histOpen, setHistOpen] = useState<Record<string, boolean>>({})
   const searchScope = (page === 'home' || page === 'detail') ? 'library' : (['follow', 'downloads', 'storage', 'settings'].includes(page) ? page : 'library')
+  useEffect(() => {
+    if (!searchOpen || searchScope !== 'library' || !libraryPartial || searchIndex.length) return
+    void loadSearchIndex()
+  }, [searchOpen, searchScope, libraryPartial, searchIndex.length])
   const libraryIndex = useMemo(() => {
     const idx = new Map<string, Any>()
-    for (const w of works) {
+    const source = searchIndex.length ? searchIndex : works
+    for (const w of source) {
       const title = String(w.title || '')
       let py = '', init = ''
       try { py = pinyinFull(title); init = pinyinInitials(title) } catch (e) {}
@@ -1798,11 +1920,11 @@ export default function App() {
       })
     }
     return idx
-  }, [works])
+  }, [works, searchIndex])
   const historyGroups = useMemo(() => {
     const map = new Map<string, Any>()
     const workById = new Map<string, Any>()
-    for (const w of works) workById.set(String(w.id), w)
+    for (const w of workLookup) workById.set(String(w.id), w)
     const dlRows: Any[] = []
     const seen = new Set<string>()
     const taskByKey = new Map<string, Any>()
@@ -1862,13 +1984,14 @@ export default function App() {
       if (at >= g.latest) { g.latest = at; g.latestItem = h }
     }
     return Array.from(map.values()).sort((a, b) => (b.latest || 0) - (a.latest || 0))
-  }, [dl, works])
+  }, [dl, workLookup])
   const searchResults = useMemo(() => {
     const q = normSearch(searchQ)
     if (!q) return []
     if (searchScope === 'library') {
       const rows: [number, Any][] = []
-      for (const w of displayWorks) {
+      const source = searchIndex.length ? searchIndex : displayWorks
+      for (const w of source) {
         const ix = libraryIndex.get(String(w.id))
         if (!ix) continue
         let score = 0
@@ -1888,7 +2011,7 @@ export default function App() {
       return rows.slice(0, 100).map((x) => x[1])
     }
     if (searchScope === 'follow') return follow.filter((f: Any) => {
-      const w = works.find((x) => String(x.id) === String(f.id)) || {}
+      const w = workLookup.find((x) => String(x.id) === String(f.id)) || {}
       const s = normSearch((f.name || w.title || '') + ' ' + (f.channels || []).join(' '))
       return textMatchScore(s, normSearch(q)) > 0 || approxIncludes(s, normSearch(q))
     }).slice(0, 100)
@@ -1905,7 +2028,7 @@ export default function App() {
     })
     if (searchScope === 'settings') return SETTINGS_INDEX.filter((x) => textMatchScore(x.label + ' ' + x.keys, normSearch(searchQ)) > 0)
     return []
-  }, [searchQ, searchScope, works, displayWorks, follow, dl, mounts, libraryIndex])
+  }, [searchQ, searchScope, works, displayWorks, workLookup, searchIndex, follow, dl, mounts, libraryIndex])
   const [ctx, setCtx] = useState<Any>(null)
   const ctxRef = useRef<Any>(null)
   const lpRef = useRef<Any>(null)
@@ -2121,7 +2244,7 @@ export default function App() {
                   className="gbtn h-11 max-w-[112px] appearance-none rounded-full pr-8 pl-3 text-[13px] font-semibold outline-none"
                 >
                   {quarters.map((q) => (
-                    <option key={q} value={q}>{shortQuarter(q)} · {displayWorks.filter((w: Any) => inQuarter(w, q)).length} 部</option>
+                    <option key={q} value={q}>{shortQuarter(q)} · {(quarterCounts && quarterCounts[q] != null ? Number(quarterCounts[q]) : displayWorks.filter((w: Any) => inQuarter(w, q)).length)} 部</option>
                   ))}
                 </select>
                 <svg viewBox="0 0 24 24" className="pointer-events-none absolute right-2.5 size-[15px] opacity-80" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg>
@@ -2259,7 +2382,7 @@ export default function App() {
                     >
                       <PosterArt w={h} title={h._rec ? displayTitle(h.title) : titleForQuarter(h)}
                         imgClass="absolute inset-0 size-full object-cover" style={{ objectPosition: 'center 22%' }}
-                        fallbackClass="absolute inset-0 bg-white/10 text-[96px] text-white/50" draggable={false} loading="eager" />
+                        fallbackClass="absolute inset-0 bg-white/10 text-[96px] text-white/50" draggable={false} loading={i === heroIdx ? 'eager' : 'lazy'} />
                       <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(0,0,0,.55) 62%, rgba(0,0,0,.86) 100%)' }} />
                       <div className="absolute inset-x-0 bottom-[56px] flex flex-col items-center gap-2 px-4 text-center">
                         {h._rec && (
@@ -2310,6 +2433,17 @@ export default function App() {
             ) : (
               <div className="grid grid-cols-3 gap-2 md:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] md:gap-3">
                 {list.map((w) => renderWorkCard(w))}
+              </div>
+            )}
+            {libraryPartial && displayWorks.length > 0 && (
+              <div className="mt-4 flex flex-col items-center gap-2">
+                <span className="text-[11px] text-[color:var(--text-3)]">已显示 {displayWorks.length} / {libraryTotal || displayWorks.length} 部</span>
+                {libraryHasMore && (
+                  <button type="button" disabled={libraryLoadingMore} onClick={loadMoreLibrary}
+                    className="gbtn h-10 rounded-full px-5 text-[13px] font-semibold disabled:opacity-50">
+                    {libraryLoadingMore ? '加载中…' : '加载更多'}
+                  </button>
+                )}
               </div>
             )}
           </>
@@ -3201,7 +3335,10 @@ export default function App() {
                   {searchScope === 'library' ? '输入标题、拼音、首字母或简介关键词' : searchScope === 'follow' ? '输入关键词搜索追番列表' : searchScope === 'downloads' ? '输入关键词搜索下载任务与历史' : searchScope === 'storage' ? '输入关键词搜索存储挂载' : '输入关键词搜索设置项'}
                 </div>
               )}
-              {searchQ.trim() && searchResults.length === 0 && (
+              {searchQ.trim() && searchScope === 'library' && libraryPartial && searchIndexLoading && !searchIndex.length && (
+                <div className="p-5 text-center text-sm text-[color:var(--text-3)]">正在加载搜索索引…</div>
+              )}
+              {searchQ.trim() && !(searchScope === 'library' && libraryPartial && searchIndexLoading && !searchIndex.length) && searchResults.length === 0 && (
                 <div className="p-5 text-center text-sm text-[color:var(--text-3)]">没有匹配结果</div>
               )}
               {searchScope === 'library' && (searchResults as Any[]).map((w) => (

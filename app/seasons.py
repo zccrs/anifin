@@ -35,17 +35,29 @@ def list_quarters(meta_dir):
     if (cached.get("key") == base_key and cached.get("data") is not None
             and now - cached.get("at", 0.0) < 30):
         return cached["data"]
-    out = []
+    names = []
     if os.path.isdir(base):
-        for x in sorted(os.listdir(base)):
-            p = os.path.join(base, x)
-            if not os.path.isdir(p) or not QNAME_RE.match(x):
-                continue
-            try:
-                n = sum(1 for y in os.listdir(p) if not y.startswith("."))
-            except Exception:
-                n = 0
-            out.append({"name": x, "count": n})
+        try:
+            for x in sorted(os.listdir(base)):
+                if not QNAME_RE.match(x):
+                    continue
+                p = os.path.join(base, x)
+                if os.path.isdir(p):
+                    names.append(x)
+        except OSError:
+            names = []
+    # 计数直接来自内存中的媒体库（已扫描/已合并），避免在 FUSE 上逐个季度目录
+    # listdir（几十个目录会放大成十几秒的冷请求）。没有作品数据时返回 0，不阻塞。
+    counts = {}
+    try:
+        import library as _library
+        works, _scanning = _library.merged(meta_dir)
+        for w in works or []:
+            for q in _library.work_quarters(w):
+                counts[q] = counts.get(q, 0) + 1
+    except Exception:
+        counts = {}
+    out = [{"name": x, "count": counts.get(x, 0)} for x in names]
     cached.update(key=base_key, data=out, at=now)
     return out
 
