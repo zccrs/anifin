@@ -227,13 +227,17 @@ def _series_group_core(members, meta):
         else:
             maps = [(dsn, rel + "/" + name) for dsn, name in dirs]
         for vsn, target_rel in maps:
-            if vsn <= 0 or vsn in season_map:
+            if vsn <= 0:
                 return None
-            season_map[vsn] = target_rel
+            # Multiple parts of one season (e.g. S2 part 1 + part 2) share a
+            # virtual season directory instead of invalidating the whole group.
+            parts = season_map.setdefault(vsn, [])
+            if target_rel not in parts:
+                parts.append(target_rel)
     if len(season_map) < 2:
         return None
     ordered = sorted(season_map.items())
-    first_target = ordered[0][1]
+    first_target = ordered[0][1][0]
     anchor_rel = ""
     for rel in sorted(works_by_rel):
         if first_target == rel or first_target.startswith(rel + "/"):
@@ -531,10 +535,13 @@ def _build_quarter_series_map(meta_dir=None, allowed=None):
             else:
                 qset = set(q_members)
                 anchor_rel = ""
-                for _vsn, target in sorted(core["season_map"].items()):
-                    for rel in sorted(qset):
-                        if target == rel or target.startswith(rel + "/"):
-                            anchor_rel = rel
+                for _vsn, targets in sorted(core["season_map"].items()):
+                    for target in targets:
+                        for rel in sorted(qset):
+                            if target == rel or target.startswith(rel + "/"):
+                                anchor_rel = rel
+                                break
+                        if anchor_rel:
                             break
                     if anchor_rel:
                         break
@@ -543,8 +550,8 @@ def _build_quarter_series_map(meta_dir=None, allowed=None):
             # Each quarter gets its own entry and title, while exposing every
             # real season in the aggregate so Jellyfin can switch seasons.
             q_seasons = {
-                f"Season {sn:02d}": target
-                for sn, target in sorted(core["season_map"].items())
+                f"Season {sn:02d}": (targets[0] if len(targets) == 1 else list(targets))
+                for sn, targets in sorted(core["season_map"].items())
             }
             q_work = works.get(anchor_rel) or {}
             q_title = str(q_work.get("title") or core["series_title"])
@@ -637,9 +644,20 @@ def quarter_rel_to_real(rel):
     m = re.fullmatch(r"(?i)Season\s+0*(\d+)", first)
     if m:
         vname = f"Season {int(m.group(1)):02d}"
-        target = str((row.get("seasons") or {}).get(vname) or "")
-        if target:
-            return target + ("/" + tail if tail else "")
+        value = (row.get("seasons") or {}).get(vname)
+        targets = value if isinstance(value, list) else [value]
+        candidates = [str(t or "") for t in targets if str(t or "")]
+        if tail and len(candidates) > 1:
+            try:
+                import config as C
+                meta = str(C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
+            except Exception:
+                meta = str(ML.META_ROOT)
+            for target in candidates:
+                if os.path.isfile(os.path.join(meta, target, tail)):
+                    return target + "/" + tail
+        if candidates:
+            return candidates[0] + ("/" + tail if tail else "")
         return rel
     if first.lower().startswith("season"):
         return rel
@@ -752,25 +770,34 @@ def _virtual_rel_from_rows(rel, rows):
     rel = os.path.normpath(str(rel or ""))
     if not rel or rel == ".":
         return rel
+    real_quarter = rel.split("/", 2)[1] if len(rel.split("/", 2)) >= 3 else ""
     best = None
+
+    def consider(score, cand, d):
+        nonlocal best
+        v_quarter = d.split("/", 2)[1] if len(d.split("/", 2)) >= 3 else ""
+        rank = (score, int(bool(real_quarter) and v_quarter == real_quarter))
+        if best is None or rank > best[0]:
+            best = (rank, cand)
+
     for row in rows or []:
         if not isinstance(row, dict):
             continue
         d = os.path.normpath(str(row.get("dir") or ""))
         if not d:
             continue
-        for season_name, target in (row.get("seasons") or {}).items():
-            t = os.path.normpath(str(target or ""))
-            if t and (rel == t or rel.startswith(t + "/")):
-                cand = d + "/" + str(season_name) + rel[len(t):]
-                if best is None or len(t) > best[0]:
-                    best = (len(t), cand)
+        for season_name, value in (row.get("seasons") or {}).items():
+            targets = value if isinstance(value, list) else [value]
+            for target in targets:
+                t = os.path.normpath(str(target or ""))
+                if t and (rel == t or rel.startswith(t + "/")):
+                    cand = d + "/" + str(season_name) + rel[len(t):]
+                    consider(len(t), cand, d)
         for hide in list(row.get("hide_paths") or []) + [row.get("root_path")]:
             h = os.path.normpath(str(hide or ""))
             if h and (rel == h or rel.startswith(h + "/")):
                 cand = d + rel[len(h):]
-                if best is None or len(h) > best[0]:
-                    best = (len(h), cand)
+                consider(len(h), cand, d)
     return best[1] if best else rel
 
 
@@ -808,8 +835,10 @@ def user_virtual_to_real(rel):
             m = re.fullmatch(r"(?i)Season\s+0*(\d+)", first)
             target = ""
             if m:
-                target = str((row.get("seasons") or {}).get(
-                    f"Season {int(m.group(1)):02d}") or "")
+                value = (row.get("seasons") or {}).get(
+                    f"Season {int(m.group(1)):02d}")
+                targets = value if isinstance(value, list) else [value]
+                target = next((str(t or "") for t in targets if str(t or "")), "")
             if target:
                 cand = target + ("/" + tail if tail else "")
             else:

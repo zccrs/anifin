@@ -692,6 +692,141 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertIn("--read-only", cmd)
 
 
+    def _write_mushoku_part(self, rel, title, year, season_number, episodes, sid="tmdb:94664"):
+        """Mirror 无职转生 metadata: one physical Season 01 dir per split work."""
+        root = self.meta / rel
+        season_dir = root / "Season 01"
+        season_dir.mkdir(parents=True, exist_ok=True)
+        fields = [
+            f"  <title>{title}</title>",
+            f"  <year>{year}</year>",
+            "  <tmdbid>94664</tmdbid>",
+            "  <series_title>无职转生</series_title>",
+            "  <season_number>%d</season_number>" % season_number,
+        ]
+        if sid:
+            fields.append(f"  <series_id>{sid}</series_id>")
+        (root / "tvshow.nfo").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<tvshow>\n" + "\n".join(fields) + "\n</tvshow>\n",
+            encoding="utf-8")
+        for name in episodes:
+            (season_dir / name).write_text(
+                "http://real.example/" + name, encoding="utf-8")
+
+    def _mushoku_fixture(self):
+        # 212bcb8bcc2f (2021 S1) originally had empty series_id/title/tmdb;
+        # the 2021 year catalog/NFO now supplies tmdb + series_title + season_number.
+        # Here S1 omits series_id to prove grouping via tmdb/series_title as well.
+        s1 = "动漫/2021年-冬季番/无职转生～到了异世界就拿出真本事～ (2021)"
+        s2a = "动漫/2023年-夏季番/无职转生 第二季 ～到了异世界就拿出真本事～ (2023)"
+        s2b = "动漫/2024年-春季番/无职转生 第二季 ～到了异世界就拿出真本事～ 第2部分 (2024)"
+        s3 = "动漫/2026年-夏季番/无职转生 第三季 ～到了异世界就拿出真本事～ (2026)"
+        self._write_mushoku_part(
+            s1, "无职转生～到了异世界就拿出真本事～", "2021", 1,
+            ["无职转生 - S01E01.strm"], sid="")
+        self._write_mushoku_part(
+            s2a, "无职转生 第二季 ～到了异世界就拿出真本事～", "2023", 2,
+            ["无职转生 第二季 - S01E01.strm", "无职转生 第二季 - S01E13.strm"])
+        self._write_mushoku_part(
+            s2b, "无职转生 第二季 ～到了异世界就拿出真本事～ 第2部分", "2024", 2,
+            ["无职转生 第二季 第2部分 - S01E14.strm", "无职转生 第二季 第2部分 - S01E25.strm"])
+        self._write_mushoku_part(
+            s3, "无职转生 第三季 ～到了异世界就拿出真本事～", "2026", 3,
+            ["无职转生 第三季 - S01E01.strm"])
+        return s1, s2a, s2b, s3
+
+    def test_quarter_aggregation_merges_same_season_parts_for_all_three_seasons(self):
+        # c_apz6ti / c81a32f: S2 part 1 + part 2 both carry season_number=2;
+        # a season-number collision must merge into Season 02, not drop the group.
+        s1, s2a, s2b, s3 = self._mushoku_fixture()
+        data = jf._build_quarter_series_map(
+            meta_dir=str(self.meta), allowed=[s1, s2a, s2b, s3])
+        rows = {r["dir"]: r for r in data["series"]}
+        quarters = {
+            "动漫/2021年-冬季番/无职转生 (2021) {tmdb-94664}",
+            "动漫/2023年-夏季番/无职转生 (2021) {tmdb-94664}",
+            "动漫/2024年-春季番/无职转生 (2021) {tmdb-94664}",
+            "动漫/2026年-夏季番/无职转生 (2021) {tmdb-94664}",
+        }
+        self.assertEqual(set(rows), quarters)
+        expected_s2 = [s2a + "/Season 01", s2b + "/Season 01"]
+        for qdir, row in rows.items():
+            self.assertEqual(set(row["seasons"]), {"Season 01", "Season 02", "Season 03"})
+            self.assertEqual(row["seasons"]["Season 01"], s1 + "/Season 01")
+            self.assertEqual(row["seasons"]["Season 02"], expected_s2)
+            self.assertEqual(row["seasons"]["Season 03"], s3 + "/Season 01")
+            self.assertEqual(row["series_id"], "tmdb:94664")
+            self.assertEqual(row["hide_paths"], sorted([s1, s2a, s2b, s3]))
+        self.assertEqual(data["hide"], sorted([s1, s2a, s2b, s3]))
+        Path(jf._quarter_series_file()).write_text(json.dumps(data), encoding="utf-8")
+        entry = "动漫/2023年-夏季番/无职转生 (2021) {tmdb-94664}"
+        part2_ep = "无职转生 第二季 第2部分 - S01E25.strm"
+        self.assertEqual(jf.quarter_rel_to_real(entry + "/Season 02/" + part2_ep),
+                         s2b + "/Season 01/" + part2_ep)
+        self.assertEqual(
+            follow_ops._jf_rel_path("/media/anif/quarter-library/" + entry +
+                                    "/Season 02/" + part2_ep),
+            s2b + "/Season 01/" + part2_ep)
+        self.assertEqual(jf.quarter_virtual_rel(s2b + "/Season 01/" + part2_ep),
+                         "动漫/2024年-春季番/无职转生 (2021) {tmdb-94664}/Season 02/" + part2_ep)
+
+    def test_quarter_fuse_view_switches_all_three_seasons_from_any_entry(self):
+        # c_apz6ti: every entry exposes Season 01/02/03 and Season 02 merges
+        # both 2023/2024 part directories into one browsable season.
+        s1, s2a, s2b, s3 = self._mushoku_fixture()
+        data = jf._build_quarter_series_map(
+            meta_dir=str(self.meta), allowed=[s1, s2a, s2b, s3])
+        qmap = Path(jf._quarter_series_file())
+        qmap.write_text(json.dumps(data), encoding="utf-8")
+        upper = self.base / "upper_mushoku"
+        upper.mkdir()
+        fs = meta_fuse.ImageFilesystem(
+            self.meta, lower_roots=[self.meta], upper=upper,
+            series_map=qmap, cache_dir=self.base / "cache_mushoku",
+            fetch=lambda *_: None)
+        self.addCleanup(fs.close_all)
+        entries = [r["dir"] for r in data["series"]]
+        self.assertEqual(len(entries), 4)
+        for virtual in entries:
+            self.assertIn("Season 01", fs.readdir("/" + virtual))
+            self.assertIn("Season 02", fs.readdir("/" + virtual))
+            self.assertIn("Season 03", fs.readdir("/" + virtual))
+            s2 = "/" + virtual + "/Season 02"
+            self.assertTrue(stat.S_ISDIR(fs.getattr(s2)["st_mode"]))
+            names = fs.readdir(s2)
+            self.assertIn("无职转生 第二季 - S01E01.strm", names)
+            self.assertIn("无职转生 第二季 - S01E13.strm", names)
+            self.assertIn("无职转生 第二季 第2部分 - S01E14.strm", names)
+            self.assertIn("无职转生 第二季 第2部分 - S01E25.strm", names)
+            for rel, expect in (
+                    ("/" + virtual + "/Season 01/无职转生 - S01E01.strm",
+                     "http://real.example/无职转生 - S01E01.strm"),
+                    (s2 + "/无职转生 第二季 - S01E01.strm",
+                     "http://real.example/无职转生 第二季 - S01E01.strm"),
+                    (s2 + "/无职转生 第二季 第2部分 - S01E25.strm",
+                     "http://real.example/无职转生 第二季 第2部分 - S01E25.strm"),
+                    ("/" + virtual + "/Season 03/无职转生 第三季 - S01E01.strm",
+                     "http://real.example/无职转生 第三季 - S01E01.strm")):
+                st = fs.getattr(rel)
+                fh = fs.open(rel, os.O_RDONLY)
+                self.assertEqual(fs.read(rel, st["st_size"], 0, fh).decode(), expect)
+                fs.release(rel, fh)
+        for hidden in (s1, s2a, s2b, s3):
+            with self.assertRaises(meta_fuse.FuseOSError) as cm:
+                fs.getattr("/" + hidden)
+            self.assertEqual(cm.exception.errno, mod_noent())
+        # Writes inside a merged season land in the real part directory.
+        part2_file = "无职转生 第二季 第2部分 - S01E25.strm"
+        new_v = "/" + entries[0] + "/Season 02/" + part2_file
+        fh = fs.open(new_v, os.O_WRONLY | os.O_TRUNC)
+        fs.write(new_v, b"http://updated.example/part2", 0, fh)
+        fs.release(new_v, fh)
+        self.assertEqual(
+            (upper / s2b / "Season 01" / part2_file).read_bytes(),
+            b"http://updated.example/part2")
+        self.assertFalse((upper / s2a / "Season 01" / part2_file).exists())
+
 def mod_noent():
     import errno
     return errno.ENOENT
