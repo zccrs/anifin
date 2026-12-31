@@ -307,7 +307,11 @@ def _series_group_core(members, meta):
             real_sn = int(sf.get("season_number") or 0)
         except (TypeError, ValueError):
             real_sn = 0
-        if len(dirs) == 1 and real_sn > 0:
+        matching = next((name for dsn, name in dirs if dsn == real_sn), None) \
+            if real_sn > 0 else None
+        if matching:
+            maps = [(real_sn, rel + "/" + matching)]
+        elif len(dirs) == 1 and real_sn > 0:
             maps = [(real_sn, rel + "/" + dirs[0][1])]
         else:
             maps = [(dsn, rel + "/" + name) for dsn, name in dirs]
@@ -457,8 +461,8 @@ def _unique_user_dir(cat, name, used_dirs, allowed, own_rel=""):
     return cand
 
 
-def _flat_series_row(rel, meta, cat, used_dirs, allowed):
-    """Expose a non-aggregated TV work directly under its category root."""
+def _simple_user_row(rel, meta, cat, used_dirs, allowed):
+    """Raw directory mapping for a followed work outside series aggregation."""
     season_dirs = _real_season_dirs(meta, rel)
     if not season_dirs:
         return None
@@ -467,26 +471,9 @@ def _flat_series_row(rel, meta, cat, used_dirs, allowed):
         return None
     work = _work_for_rel(rel, meta) or {}
     seasons = {}
-    try:
-        import library as L
-        real_sn = int((L.series_fields(work) or {}).get("season_number") or 0)
-    except Exception:                               # noqa: BLE001
-        real_sn = 0
-    if real_sn > 0:
-        # A followed work is one user-library entry. Its NFO season number is
-        # authoritative: do not expose other physical season folders that may
-        # be stale/copied into this work directory.
-        matching = next(((sn, name) for sn, name in season_dirs if sn == real_sn), None)
-        if matching is None and len(season_dirs) == 1:
-            matching = season_dirs[0]
-        if matching:
-            seasons[f"Season {real_sn:02d}"] = rel + "/" + matching[1]
-    else:
-        # Legacy works without a season number can still expose their physical
-        # seasons, but normalize names and keep only one directory per number.
-        for sn, sname in season_dirs:
-            if sn > 0:
-                seasons.setdefault(f"Season {sn:02d}", rel + "/" + sname)
+    for sn, sname in season_dirs:
+        if sn > 0:
+            seasons.setdefault(f"Season {sn:02d}", rel + "/" + sname)
     if not seasons:
         return None
     title = str(work.get("title") or name)
@@ -508,12 +495,16 @@ def _flat_series_row(rel, meta, cat, used_dirs, allowed):
         "seasons": seasons,
         "hide_paths": [rel],
         "nfo": nfo,
-        "flat": True,
     }
 
 
 def _build_series_map(allowed, meta_dir=None):
-    """Build user-library rows with one virtual entry per followed work."""
+    """User-library mirrors quarter-library series/season aggregation.
+
+    Followed works only select which aggregated series entries are exposed;
+    season directories and virtual filenames are shared with quarter-library.
+    """
+    import library as L
     try:
         import config as C
         meta = str(meta_dir or C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
@@ -522,18 +513,52 @@ def _build_series_map(allowed, meta_dir=None):
     allowed = {str(p) for p in (allowed or []) if _valid_work_path(p)}
     rows = []
     used_dirs = set()
-    # User-library follows stay scoped to individual work paths. Cross-work
-    # series aggregation belongs exclusively to quarter-library.
-    for rel in sorted(allowed):
+    by_path = None
+    try:
+        by_path, _ = L._catalog_index()
+    except Exception:
+        by_path = {}
+    all_rels = set(_quarter_work_rels(meta)) | allowed
+    groups = _collect_series_groups(sorted(all_rels), meta, by_path=by_path)
+    covered = set()
+    for members in groups:
+        core = _series_rows_base(members, meta)
+        if not core:
+            continue
+        works = core["works_by_rel"]
+        followed = [rel for rel in works if rel in allowed]
+        if not followed:
+            continue
+        cat = core["cat"]
+        dir_rel = _unique_user_dir(cat, core["folder"], used_dirs, allowed)
+        seasons = {
+            f"Season {sn:02d}": (targets[0] if len(targets) == 1 else list(targets))
+            for sn, targets in sorted(core["season_map"].items())
+        }
+        rows.append({
+            "dir": dir_rel,
+            "category": cat,
+            "series_id": core["sid"],
+            "tmdb": core["tmdb"],
+            "title": core["series_title"],
+            "year": core["year"],
+            "root_path": core["anchor_rel"],
+            "seasons": seasons,
+            "hide_paths": sorted(works),
+            "nfo": core["nfo"],
+        })
+        covered.update(followed)
+    for rel in sorted(allowed - covered):
         cat = rel.split("/", 1)[0]
         if cat not in ("动漫", "电视剧"):
             continue
-        row = _flat_series_row(rel, meta, cat, used_dirs, allowed)
-        if not row:
-            continue
-        rows.append(row)
-    return {"version": 1, "series": rows, "hide": sorted(row["root_path"] for row in rows)}
-
+        row = _simple_user_row(rel, meta, cat, used_dirs, allowed)
+        if row:
+            rows.append(row)
+    hide = set(allowed)
+    for row in rows:
+        hide.update(row.get("hide_paths") or [])
+    return {"version": 1, "series": rows, "hide": sorted(hide)}
 
 def _quarter_work_rels(meta):
     out = []
