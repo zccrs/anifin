@@ -140,7 +140,7 @@ class VideoManagerTest(unittest.TestCase):
             self.assertTrue(exists)  # 任意可播放版本都表示本集已存在
             self.assertIn(linked2["fid"], ("f0", "f1", "f2"))
 
-    def test_precheck_matches_group_resolution_bitdepth_and_hdr(self):
+    def test_precheck_skips_for_any_playable_group_and_quality(self):
         tree = make_tree([
             {"n": "Test - S01E01 - GroupA - 1080p.mkv", "fid": "a", "fc": 1, "s": 100},
             {"n": "Test - S01E01 - GroupA - 1080p - 10bit - HDR.mkv",
@@ -151,18 +151,18 @@ class VideoManagerTest(unittest.TestCase):
              patch.object(video_store.v115, "list_dir",
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             vm = video_manager.VideoManager(cfg)
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
-                                                     "[GroupB] Test 01 [1080p]")[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupB] Test 01 [1080p]")[0])
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
                                                     "[GroupA] Test 01 [1080p]", 100)[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
-                                                     "[GroupA] Test 01 [1080p] [8bit HDR]")[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupA] Test 01 [1080p] [8bit HDR]")[0])
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
                                                     "[GroupA] Test 01 [1080p] [10bit] HDR", 110)[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
-                                                     "[GroupA] Test 01 [1080p] [DV]")[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupA] Test 01 [1080p] [DV]")[0])
 
-    def test_unversioned_precheck_requires_known_equal_size(self):
+    def test_unversioned_precheck_skips_when_episode_has_any_playable_file(self):
         tree = make_tree([
             {"n": "Test - S01E01.mkv", "fid": "same", "fc": 1, "s": 100},
             {"n": "Test - S01E01 - 1080p.mkv", "fid": "other", "fc": 1, "s": 200},
@@ -173,10 +173,10 @@ class VideoManagerTest(unittest.TestCase):
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             vm = video_manager.VideoManager(cfg)
             self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 100)[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1, "", 101)[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1, "", 0)[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 101)[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 0)[0])
 
-    def test_legacy_unversioned_file_matches_tagged_source_by_equal_size_only(self):
+    def test_legacy_unversioned_file_satisfies_episode_precheck(self):
         tree = make_tree([
             {"n": "Test - S01E01.mkv", "fid": "legacy", "fc": 1, "s": 100},
         ])
@@ -189,9 +189,9 @@ class VideoManagerTest(unittest.TestCase):
             exists, linked = vm.check_existing_video(WORK, 1, 1, source, 100)
             self.assertTrue(exists)
             self.assertEqual(linked["fid"], "legacy")
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1, source, 101)[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1, source, 101)[0])
 
-    def test_same_tagged_version_is_skipped_but_another_group_is_not(self):
+    def test_tagged_episode_file_skips_precheck_for_another_source_version(self):
         tree = make_tree([
             {"n": "Test - S01E01 - GroupA - 1080p.mkv", "fid": "tagged", "fc": 1, "s": 100},
         ])
@@ -202,10 +202,10 @@ class VideoManagerTest(unittest.TestCase):
             vm = video_manager.VideoManager(cfg)
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
                                                     "[GroupA] Test 01 [1080p]", 100)[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
-                                                     "[GroupA] Test 01 [1080p]", 999)[0])
-            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
-                                                     "[GroupB] Test 01 [1080p]", 100)[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupA] Test 01 [1080p]", 999)[0])
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupB] Test 01 [1080p]", 100)[0])
 
     def test_bilibili_1600p_tagged_filename_matches_same_source_version(self):
         tree = make_tree([

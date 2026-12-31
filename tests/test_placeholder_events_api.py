@@ -882,7 +882,7 @@ class ApiEndpointsTest(unittest.TestCase):
             self.assertTrue(done.wait(2))
         self.assertEqual(status, 200)
         self.assertEqual((result["exist"], result["queued"], result["total"]), (0, 1, 1))
-        has_video.assert_called_once_with(work, 1, 1, source_title=source_title)
+        has_video.assert_called_once_with(work, 1, 1)
         self.assertEqual(added[0]["source_title"], source_title)
 
     def test_api_downloads_does_not_infer_name_from_strm_path(self):

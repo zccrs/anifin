@@ -851,20 +851,19 @@ class VideoManager:
         return self.has_video(work, season, episode)
 
     def check_existing_video(self, work, season, ep, source_title=None, source_size=None):
-        """下载预检：带版本来源按标签核对，旧裸名按已知大小兜底。"""
+        """下载预检：任一可播放版本都满足本集，避免重复下载已有的 vN。"""
         try:
             self.cleanup_invalid_entries(work, season, ep)
         except Exception:
             pass
-        if not self.has_video(work, season, ep, source_title=source_title,
-                              source_size=source_size):
+        # Follow checks are episode-level. Version matching here caused a source
+        # release to be downloaded again whenever its existing file had a vN tag.
+        if not self.has_video(work, season, ep):
             return False, None
         linked = None
         for tgt in self.targets():
             try:
-                hit = self.find_existing_video(tgt, work, season, ep,
-                                               source_title=source_title,
-                                               source_size=source_size)
+                hit = self.find_existing_video(tgt, work, season, ep)
             except Exception:
                 hit = None
             if hit:
