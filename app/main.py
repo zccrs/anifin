@@ -444,7 +444,13 @@ def _heal_existing_video_failures(cfg, work_index):
     now = int(time.time())
     healed = 0
     for item in hist:
-        if not isinstance(item, dict) or item.get("status") != "failed":
+        if not isinstance(item, dict):
+            continue
+        was_failed = item.get("status") == "failed"
+        already_done_with_failure_text = (
+            item.get("status") == "done"
+            and (item.get("error") or item.get("status_text") == "下载失败"))
+        if not was_failed and not already_done_with_failure_text:
             continue
         try:
             season = int(item.get("season") or 1)
@@ -453,21 +459,23 @@ def _heal_existing_video_failures(cfg, work_index):
             continue
         if episode <= 0:
             continue
-        try:
-            work = download_history.resolve_work(item, work_index)
-            if not work:
+        if was_failed:
+            try:
+                work = download_history.resolve_work(item, work_index)
+                if not work:
+                    continue
+                if vm is None:
+                    import video_manager
+                    vm = video_manager.VideoManager(cfg)
+                if not vm.has_video(work, season, episode):
+                    continue
+            except Exception:
+                # A storage outage is not evidence that a failed episode exists.
                 continue
-            if vm is None:
-                import video_manager
-                vm = video_manager.VideoManager(cfg)
-            if not vm.has_video(work, season, episode):
-                continue
-        except Exception:
-            # A storage outage is not evidence that a failed episode exists.
-            continue
         item["status"] = "done"
         item["task_state"] = "done"
-        item["preexisting"] = True
+        if was_failed:
+            item["preexisting"] = True
         item["retries"] = 0
         item["at"] = now
         item["updated"] = now
