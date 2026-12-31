@@ -782,6 +782,7 @@ class SplitMetaSyncTests(unittest.TestCase):
                     {"title": "闵勇", "year": "2024", "path": new_rel}]))
                 c24_2 = self._commit(fx["y2024"], "fix 2024 metadata")
                 self._gitlink(fx["root"], "meta/2024", c24_2)
+                (fx["root"] / "platforms.json").write_text('{"v":2}', encoding="utf-8")
                 r2 = self._commit(fx["root"], "advance 2024 gitlink")
 
                 # The deployed lower has old files and no generation manifest,
@@ -802,6 +803,7 @@ class SplitMetaSyncTests(unittest.TestCase):
                 self.assertTrue(second.get("updated"), second)
                 lower = fx["official"] / "worktree"
                 self.assertFalse((lower / fx["rel24"]).exists())
+                self.assertEqual((lower / "platforms.json").read_text(), '{"v":2}')
                 self.assertEqual((lower / new_rel / "tvshow.nfo").read_text(),
                                  "<tv><title>MIGNON</title></tv>")
                 self.assertEqual((lower / new_rel / "Season 01/闵勇 - S01E01.nfo").read_text(),

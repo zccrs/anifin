@@ -6,6 +6,7 @@ Root and annual Git trees are checked out into a generation, then
 with the persistent writable upper.
 """
 import fcntl
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import gzip
@@ -708,8 +709,16 @@ def _prune_empty_parents(base, target):
         parent = parent.parent
 
 
+def _blob_matches(path, sha):
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return False
+    return hashlib.sha1(f"blob {len(data)}\0".encode("ascii") + data).hexdigest() == sha
+
+
 def _checkout_tree(repo, commit, path, log, *, previous="", skip_images=False,
-                   skip_meta=False, skip_catalog=False, ensure_missing=False):
+                   skip_meta=False, skip_catalog=False, verify_blobs=False):
     """Apply only changed Git paths to a generation worktree.
 
     The image tree intentionally omits repo-only files (dotfiles, CI, tools),
@@ -726,14 +735,14 @@ def _checkout_tree(repo, commit, path, log, *, previous="", skip_images=False,
         wanted = {item.decode("utf-8", "surrogateescape") for item in changed if item}
     else:
         wanted = set(entries)
-    if ensure_missing:
+    if verify_blobs:
         for rel, entry in entries.items():
             if entry[1] != "blob" or entry[0] == "160000":
                 continue
             if _skipped_meta_path(rel, skip_images=skip_images, skip_meta=skip_meta,
                                   skip_catalog=skip_catalog):
                 continue
-            if not os.path.lexists(path.joinpath(*rel.split("/"))):
+            if not _blob_matches(path.joinpath(*rel.split("/")), entry[2]):
                 wanted.add(rel)
     writes = []
     deletes = []
@@ -772,15 +781,27 @@ def _checkout_tree(repo, commit, path, log, *, previous="", skip_images=False,
     log(f"Git 工作树就绪 {commit[:12]}: {path}")
 
 
-def _prune_stale_year_paths(final, entries, log):
-    """Remove lower files left behind by a worktree whose commit was out of sync."""
-    known = {rel for rel, entry in entries.items()
-             if entry[1] == "blob" and entry[0] != "160000"}
+def _prune_stale_year_paths(final, known, log):
+    """Remove lower files left behind by a worktree whose commit was out of sync.
+
+    ``known`` is the union of target blob paths across root and all year repos.
+    Walk roots include both target season prefixes and existing season
+    directories so removed seasons are cleaned too.
+    """
     prefixes = set()
     for rel in known:
         parts = rel.split("/")
         if len(parts) >= 2:
             prefixes.add("/".join(parts[:2]) if len(parts) > 2 else parts[0])
+    for cat in ML.CATS:
+        cat_dir = final / cat
+        if cat_dir.is_dir() and not cat_dir.is_symlink():
+            try:
+                for name in os.listdir(cat_dir):
+                    if (cat_dir / name).is_dir():
+                        prefixes.add(f"{cat}/{name}")
+            except OSError:
+                pass
     removed = 0
     for prefix in sorted(prefixes):
         base = final.joinpath(*prefix.split("/"))
@@ -798,6 +819,7 @@ def _prune_stale_year_paths(final, entries, log):
                 removed += 1
     if removed:
         log(f"清理旧工作树残留文件 {removed} 个")
+
 
 
 def _publish_generation(meta_root, root_repo, target, state, log,
@@ -836,8 +858,12 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             previous_state = {}
             if builtin_root and Path(builtin_root).is_dir():
                 _copy_tree(builtin_root, final)
+        root_entries = _target_entries(root_repo, target)
+        repair_legacy = can_reuse and not previous_generation
         _checkout_tree(root_repo, target, final, log,
-                       previous=str(previous_state.get("active_commit") or ""), skip_meta=True)
+                       previous=str(previous_generation.get("active_commit") or "")
+                       or str(previous_state.get("active_commit") or ""),
+                       skip_meta=True, verify_blobs=repair_legacy)
         live_years = set((year_entries or {}).keys())
         for old_key, old_commit in _year_commits(previous_generation.get("years")).items():
             if old_key not in live_years:
@@ -848,25 +874,33 @@ def _publish_generation(meta_root, root_repo, target, state, log,
                         _remove_path(target_path)
         published_years = _year_commits(previous_generation.get("years"))
         state_years = _year_commits(previous_state.get("years"))
+        year_trees = {}
+        known = {rel for rel, entry in root_entries.items()
+                 if entry[1] == "blob" and entry[0] != "160000"}
         for key, entry in sorted((year_entries or {}).items()):
             commit = str(entry.get("meta_commit") or "").strip()
             if not commit:
-                continue
-            published_commit = str(published_years.get(key) or "")
-            if published_commit == commit and can_reuse and previous_generation:
                 continue
             y_repo = _year_repo(meta_root, key)
             if not _has_commit(y_repo, commit):
                 log(f"镜像未内置年度 {key} Git 对象，保留当前 base 文件并等待在线同步")
                 continue
             y_entries = _target_entries(y_repo, commit)
-            repair_legacy = can_reuse and not previous_generation
-            if repair_legacy:
-                _prune_stale_year_paths(final, y_entries, log)
-            _checkout_tree(y_repo, commit, final, log,
+            known.update(rel for rel, item in y_entries.items()
+                         if item[1] == "blob" and item[0] != "160000")
+            published_commit = str(published_years.get(key) or "")
+            if published_commit == commit and can_reuse and previous_generation:
+                continue
+            year_trees[key] = y_entries
+        if repair_legacy:
+            _prune_stale_year_paths(final, known, log)
+        for key, y_entries in year_trees.items():
+            commit = str((year_entries or {}).get(key, {}).get("meta_commit") or "")
+            published_commit = str(published_years.get(key) or "")
+            _checkout_tree(_year_repo(meta_root, key), commit, final, log,
                            previous=published_commit or str(state_years.get(key) or ""),
                            skip_images=True, skip_catalog=True,
-                           ensure_missing=repair_legacy)
+                           verify_blobs=repair_legacy)
         if catalog_updates:
             previous_works = _find_previous_catalog(meta_root, builtin_root)
             if previous_works is not None:
@@ -882,9 +916,9 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             legacy = meta_root / ("legacy-worktree-" + uuid.uuid4().hex[:8])
             os.replace(old_link, legacy)
         os.replace(temp_link, old_link)
+        published = True
         _write_generation(meta_root, {"active_commit": str(target),
                                       "years": _year_commits(year_entries)})
-        published = True
         if trigger_reload and Path("/data/.anifin-overlay").is_dir():
             reloaded = _reload_overlay(log) if wait_reload else _reload_overlay(log, wait=2)
             if not reloaded:
