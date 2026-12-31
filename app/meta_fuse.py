@@ -655,7 +655,7 @@ class ImageFilesystem:
         return text.rstrip() + "\n" + line + "\n"
 
     def _episode_cache_signature(self, targets):
-        """Signature over every layer's target dir and effective NFO files."""
+        """Signature over every layer's target dir and episode files."""
         layers = ([("upper", self.upper)] if self.upper else [])
         layers.extend(("lower%d" % i, root) for i, root in enumerate(self.lower_roots))
         sig = []
@@ -669,21 +669,44 @@ class ImageFilesystem:
                     dir_sig.append((tag, None, None, None))
                 else:
                     dir_sig.append((tag, st.st_mtime_ns, st.st_ino, st.st_size))
-            nfo_sig = []
+            file_sig = []
             for name in sorted(self._dir_names(target, apply_visible=False)):
                 low = name.lower()
-                if not low.endswith(".nfo") or low in ("tvshow.nfo", "season.nfo"):
+                if not (low.endswith(".nfo") or low.endswith(EPISODE_MEDIA_EXTS)):
+                    continue
+                if low in ("tvshow.nfo", "season.nfo"):
                     continue
                 real = self._resolve_real(target + "/" + name)
                 st = real.get("stat") if real and real.get("kind") != "dir" else None
-                nfo_sig.append((name,
-                                getattr(st, "st_mtime_ns", None),
-                                getattr(st, "st_size", None)))
-            sig.append((target, tuple(dir_sig), tuple(nfo_sig)))
+                file_sig.append((name,
+                                 getattr(st, "st_mtime_ns", None),
+                                 getattr(st, "st_size", None)))
+            sig.append((target, tuple(dir_sig), tuple(file_sig)))
         return tuple(sig)
 
+    def _episode_key(self, name, target=None):
+        low = str(name or "").lower()
+        fm = re.search(r"S\d+E(\d+)", low, re.I)
+        if fm:
+            return ("n", int(fm.group(1)))
+        if target and low.endswith(".nfo"):
+            real = self._resolve_real(target + "/" + name)
+            text = ""
+            if real and real.get("kind") != "dir":
+                try:
+                    with open(real["abs"], "rb") as fh:
+                        text = fh.read(256 * 1024).decode("utf-8", errors="ignore")
+                except OSError:
+                    text = ""
+            em = re.search(r"<episode(?:\s[^>]*)?>\s*(\d+)\s*</episode>",
+                           text, re.I | re.S)
+            if em:
+                return ("n", int(em.group(1)))
+        stem = os.path.splitext(os.path.basename(str(name or "")))[0]
+        return ("f", stem)
+
     def _episode_map_for(self, vname, targets, force=False):
-        """Map each virtual-season file to a collision-free virtual episode."""
+        """Map (target, original episode key) to a collision-free virtual episode."""
         m = re.fullmatch(r"(?i)Season\s+0*(\d+)", str(vname or ""))
         if not m:
             return None, {}
@@ -693,66 +716,91 @@ class ImageFilesystem:
         cached = self._episode_map_cache.get(key)
         if not force and cached and cached[0] == sig:
             return vsn, cached[1]
-        mapping = {}
+        target_maps = {}
         offset = 0
         for target in targets:
             names = self._dir_names(target, apply_visible=False)
-            nfo_names = sorted(
-                n for n in names
-                if n.lower().endswith(".nfo")
-                and n.lower() not in ("tvshow.nfo", "season.nfo"))
-            records = []
-            for name in nfo_names:
-                real = self._resolve_real(target + "/" + name)
-                text = ""
-                if real and real.get("kind") != "dir":
-                    try:
-                        with open(real["abs"], "rb") as fh:
-                            text = fh.read(256 * 1024).decode("utf-8", errors="ignore")
-                    except OSError:
-                        text = ""
-                ep_num = None
-                em = re.search(r"<episode(?:\s[^>]*)?>\s*(\d+)\s*</episode>",
-                               text, re.I | re.S)
-                if em:
-                    ep_num = int(em.group(1))
-                if ep_num is None:
-                    fm = (re.search(r"S\d+E(\d+)", name, re.I)
-                          or re.search(r"(?<![A-Za-z0-9])E(\d{1,4})(?![0-9])", name, re.I))
-                    if fm:
-                        ep_num = int(fm.group(1))
-                ep_key = (("n", ep_num) if ep_num is not None
-                          else ("f", os.path.splitext(name)[0]))
-                records.append((name, ep_key))
+            keys = {}
+            for name in sorted(names):
+                low = name.lower()
+                if low in ("tvshow.nfo", "season.nfo"):
+                    continue
+                if not (low.endswith(".nfo") or low.endswith(EPISODE_MEDIA_EXTS)):
+                    continue
+                keys[name] = self._episode_key(name, target)
             distinct = sorted(
-                {k for _n, k in records},
+                set(keys.values()),
                 key=lambda k: (0, k[1], "") if k[0] == "n" else (1, 0, k[1]))
             pos = {k: i + 1 for i, k in enumerate(distinct)}
-            for name, ep_key in records:
-                mapping[(target, name)] = offset + pos[ep_key]
+            target_maps[target] = {k: offset + p for k, p in pos.items()}
             offset += len(distinct)
-        self._episode_map_cache[key] = (sig, mapping)
-        return vsn, mapping
+        self._episode_map_cache[key] = (sig, target_maps)
+        return vsn, target_maps
+
+    def _season_extra_nfo_names(self, entry, vname, targets):
+        """Virtual .nfo names for media variants lacking a sibling NFO."""
+        out = set()
+        for target in targets:
+            names = self._dir_names(target, apply_visible=False)
+            nfo_stems = {n[:-4].lower() for n in names if n.lower().endswith(".nfo")}
+            for name in names:
+                low = name.lower()
+                if not low.endswith(EPISODE_MEDIA_EXTS):
+                    continue
+                stem = name[:-len(os.path.splitext(name)[1])]
+                if stem.lower() not in nfo_stems:
+                    out.add(stem + ".nfo")
+        return out
 
     def _series_episode_nfo_res(self, rel, entry, vname, targets, target, tail):
         real_rel = target + "/" + tail
         real = self._resolve_real(real_rel)
-        if not real or real.get("kind") == "dir":
-            return None
-        try:
-            with open(real["abs"], "rb") as fh:
-                raw = fh.read(1024 * 1024)
-        except OSError:
-            return None
-        vsn, mapping = self._episode_map_for(vname, targets)
+        raw = b""
+        if real and real.get("kind") != "dir":
+            try:
+                with open(real["abs"], "rb") as fh:
+                    raw = fh.read(1024 * 1024)
+            except OSError:
+                raw = b""
+        else:
+            real = None
+            tail_stem = os.path.splitext(tail)[0].lower()
+            names = self._dir_names(target, apply_visible=False)
+            if not any(
+                    n.lower().endswith(EPISODE_MEDIA_EXTS)
+                    and os.path.splitext(n)[0].lower() == tail_stem
+                    for n in names):
+                return None
+        vsn, target_maps = self._episode_map_for(vname, targets)
         if vsn is None:
             return None
-        v_ep = mapping.get((target, tail))
+        ep_key = self._episode_key(tail, target)
+        target_map = target_maps.get(target) or {}
+        v_ep = target_map.get(ep_key)
         if v_ep is None:
-            vsn, mapping = self._episode_map_for(vname, targets, force=True)
-            v_ep = mapping.get((target, tail))
+            vsn, target_maps = self._episode_map_for(vname, targets, force=True)
+            v_ep = (target_maps.get(target) or {}).get(ep_key)
         if v_ep is None:
             return None
+        if not raw.strip():
+            # Synthesized NFO for a media variant without a sibling NFO:
+            # reuse the canonical NFO of the same episode when present.
+            for name in self._dir_names(target, apply_visible=False):
+                low = name.lower()
+                if (not low.endswith(".nfo") or low in ("tvshow.nfo", "season.nfo")
+                        or name == tail):
+                    continue
+                if self._episode_key(name, target) != ep_key:
+                    continue
+                cand = self._resolve_real(target + "/" + name)
+                if cand and cand.get("kind") != "dir":
+                    try:
+                        with open(cand["abs"], "rb") as fh:
+                            raw = fh.read(1024 * 1024)
+                    except OSError:
+                        raw = b""
+                if raw.strip():
+                    break
         text = raw.decode("utf-8", errors="ignore")
         if not text.strip():
             text = ('<?xml version="1.0" encoding="utf-8"?>\n<episodedetails>\n'
@@ -762,7 +810,7 @@ class ImageFilesystem:
             text = self._set_nfo_tag(text, "season", vsn)
             text = self._set_nfo_tag(text, "episode", v_ep)
         content = text.encode("utf-8")
-        st = real.get("stat")
+        st = real.get("stat") if real else None
         mtime = self._virtual_episode_mtime(st)
         return {
             "kind": "series_episode_nfo", "rel": rel, "real_rel": real_rel,
@@ -810,11 +858,22 @@ class ImageFilesystem:
                     return ("merged_season", entry, targets)
                 return ("map", entry, targets[0])
             chosen = targets[0]
+            found = False
             for target in targets:
                 if self._resolve_real(target + "/" + tail):
                     chosen = target
+                    found = True
                     break
             name = tail.rsplit("/", 1)[-1].lower()
+            if not found and tail.lower().endswith(".nfo") and "/" not in tail:
+                stem = os.path.splitext(tail)[0].lower()
+                for target in targets:
+                    if any(
+                            n.lower().endswith(EPISODE_MEDIA_EXTS)
+                            and os.path.splitext(n)[0].lower() == stem
+                            for n in self._dir_names(target, apply_visible=False)):
+                        chosen = target
+                        break
             if "/" not in tail and tail.lower().endswith(".nfo") \
                     and name not in ("tvshow.nfo", "season.nfo"):
                 return ("episode_nfo", entry, (vname, targets, chosen, tail))
@@ -1382,9 +1441,19 @@ class ImageFilesystem:
                 for target in res["targets"]:
                     out.update(name for name in self._dir_names(target, apply_visible=False)
                                if name not in (".", ".."))
+                vname = res["rel"].rsplit("/", 1)[-1]
+                out.update(self._season_extra_nfo_names(entry, vname, res["targets"]))
             return [".", ".."] + sorted(out)
         base_rel = res.get("real_rel", res["rel"])
         out = self._dir_names(base_rel, apply_visible=not res.get("mapped"))
+        if res.get("mapped") and res.get("series"):
+            entry = res["series"]
+            vname = res["rel"].rsplit("/", 1)[-1]
+            targets = entry["seasons"].get(vname)
+            if targets:
+                out = list(out) + sorted(
+                    n for n in self._season_extra_nfo_names(entry, vname, targets)
+                    if n not in out)
         cache = {}
         visible = [name for name in out
                    if self._has_visible_entries((res["rel"] + "/" + name).strip("/"),

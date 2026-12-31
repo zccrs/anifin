@@ -557,14 +557,19 @@ class MetaFuseTest(unittest.TestCase):
 
         self.assertEqual(read_ep(base + "作品A - S01E01.nfo"), 1)
         self.assertEqual(read_ep(base + "作品B 第2部分 - S01E01.nfo"), 3)
-        # In-place lower NFO edit (dir mtime unchanged) must reorder episodes.
+        # In-place lower NFO edit (dir mtime unchanged) must refresh content.
         a1 = self.root / real_a / "Season 01" / "作品A - S01E01.nfo"
         a1.write_text(
-            "<episodedetails><episode>3</episode><season>1</season></episodedetails>",
+            "<episodedetails><title>edited-title</title><episode>1</episode>"
+            "<season>1</season></episodedetails>",
             encoding="utf-8")
         os.utime(a1, (1700000100, 1700000100))
-        self.assertEqual(read_ep(base + "作品A - S01E01.nfo"), 2)
-        self.assertEqual(read_ep(base + "作品A - S01E02.nfo"), 1)
+        fh = fs.open(base + "作品A - S01E01.nfo", os.O_RDONLY)
+        st = fs.getattr(base + "作品A - S01E01.nfo")
+        text = fs.read(base + "作品A - S01E01.nfo", st["st_size"] + 1, 0, fh).decode("utf-8")
+        fs.release(base + "作品A - S01E01.nfo", fh)
+        self.assertIn("edited-title", text)
+        self.assertEqual(read_ep(base + "作品A - S01E01.nfo"), 1)
         # A lower-file addition is visible even when an upper target dir exists.
         (self.root / real_b / "Season 01" / "作品B 第2部分 - S01E02.strm").write_text(
             "http://real.example/x", encoding="utf-8")
@@ -572,6 +577,14 @@ class MetaFuseTest(unittest.TestCase):
             "<episodedetails><episode>2</episode><season>1</season></episodedetails>",
             encoding="utf-8")
         self.assertEqual(read_ep(base + "作品B 第2部分 - S01E02.nfo"), 4)
+        # Media variants without a sibling NFO get a synthesized virtual NFO
+        # carrying the same virtual season/episode as the canonical episode.
+        (self.root / real_b / "Season 01"
+         / "作品B 第2部分 - S01E01 - 1080p.strm").write_text(
+            "http://real.example/x", encoding="utf-8")
+        self.assertIn("作品B 第2部分 - S01E01 - 1080p.nfo",
+                      fs.readdir(base.rstrip("/")))
+        self.assertEqual(read_ep(base + "作品B 第2部分 - S01E01 - 1080p.nfo"), 3)
         # Stale/partial cache entry without the file must force a recompute.
         key = ((real_a + "/Season 01", real_b + "/Season 01"), "Season 02")
         fs._episode_map_cache[key] = (fs._episode_cache_signature(key[0]), {})
