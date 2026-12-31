@@ -902,6 +902,41 @@ class SplitMetaSyncTests(unittest.TestCase):
                     (fx["official"] / "generation.json").read_text(encoding="utf-8"))
                 self.assertEqual(generation["years"]["2024"], c24_2)
 
+    def test_untrusted_generation_manifest_repairs_stale_content(self):
+        """A generation written without the current schema must be re-verified."""
+        with tempfile.TemporaryDirectory() as td:
+            fx = self._fixture(td)
+            cfg = {"meta_sync": {"branch": "master"}}
+            with patch.dict(os.environ, {"ANIFIN_BUILTIN_ROOT": str(fx["builtin"])}), \
+                 self._settings_patch(fx):
+                first = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(first.get("ok"), first)
+                gen_path = fx["official"] / "generation.json"
+                generation = json.loads(gen_path.read_text(encoding="utf-8"))
+                generation.pop("schema", None)
+                gen_path.write_text(json.dumps(generation), encoding="utf-8")
+                lower = fx["official"] / "worktree"
+                (lower / fx["rel24"] / "tvshow.nfo").write_text("stale", encoding="utf-8")
+
+                second = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(second.get("ok"), second)
+                self.assertTrue(second.get("updated"), second)
+                self.assertEqual((lower / fx["rel24"] / "tvshow.nfo").read_text(),
+                                 "<tvshow><title>旧</title></tvshow>")
+                generation = json.loads(gen_path.read_text(encoding="utf-8"))
+                self.assertEqual(generation.get("schema"), meta_git.GENERATION_SCHEMA)
+                third = meta_git.check_once(
+                    cfg, log=lambda *_: None, base_root=str(fx["base_root"]),
+                    official_root=str(fx["official"]), trigger_reload=False,
+                    builtin_root=str(fx["builtin"]))
+                self.assertTrue(third.get("up_to_date"), third)
+
     def test_prune_keeps_known_symlink_prefix_and_removes_stale(self):
         with tempfile.TemporaryDirectory() as td:
             final = Path(td)

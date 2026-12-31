@@ -59,6 +59,7 @@ RELOAD_FILE = os.environ.get("ANIFIN_META_RELOAD_FILE", "/data/.anifin-overlay/r
 MOUNT_MARKER = os.environ.get("ANIFIN_META_MOUNT_MARKER", "/data/.anifin-overlay/mounted_version")
 STATE_FILE = "state.json"
 GENERATION_FILE = "generation.json"
+GENERATION_SCHEMA = 2
 IMAGE_SUFFIXES = (".webp", ".jpg", ".jpeg", ".png", ".avif")
 
 _lock = threading.Lock()
@@ -441,6 +442,10 @@ def _published_generation(official_root):
     return {}
 
 
+def _generation_trusted(generation):
+    return bool(generation) and generation.get("schema") == GENERATION_SCHEMA
+
+
 def _year_commits(commits):
     out = {}
     for key, entry in (commits or {}).items():
@@ -451,7 +456,9 @@ def _year_commits(commits):
 
 
 def _write_generation(official_root, data):
-    _write_json(_generation_path(official_root), data)
+    payload = dict(data)
+    payload["schema"] = GENERATION_SCHEMA
+    _write_json(_generation_path(official_root), payload)
 
 
 def _archive_legacy_root(meta_root, log):
@@ -867,6 +874,7 @@ def _publish_generation(meta_root, root_repo, target, state, log,
     published = False
     generation_file = _generation_path(meta_root)
     previous_generation = _published_generation(meta_root)
+    trusted_generation = _generation_trusted(previous_generation)
     previous_manifest = None
     if generation_file.is_file():
         try:
@@ -890,7 +898,7 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             if builtin_root and Path(builtin_root).is_dir():
                 _copy_tree(builtin_root, final)
         root_entries = _target_entries(root_repo, target)
-        repair_legacy = can_reuse and not previous_generation
+        repair_legacy = can_reuse and not trusted_generation
         published_root = str(previous_generation.get("active_commit") or "") if can_reuse else ""
         root_previous = published_root or (str(previous_state.get("active_commit") or "")
                                            if can_reuse else "")
@@ -906,7 +914,8 @@ def _publish_generation(meta_root, root_repo, target, state, log,
                     for rel in _target_entries(old_repo, old_commit):
                         target_path = final / os.path.normpath(rel)
                         _remove_path(target_path)
-        published_years = _year_commits(previous_generation.get("years")) if can_reuse else {}
+        published_years = (_year_commits(previous_generation.get("years"))
+                           if can_reuse and trusted_generation else {})
         state_years = _year_commits(previous_state.get("years"))
         year_trees = {}
         skipped_years = set()
@@ -925,7 +934,7 @@ def _publish_generation(meta_root, root_repo, target, state, log,
             known.update(rel for rel, item in y_entries.items()
                          if item[1] == "blob" and item[0] != "160000")
             published_commit = str(published_years.get(key) or "")
-            if published_commit == commit and can_reuse and previous_generation:
+            if published_commit == commit and can_reuse and trusted_generation:
                 continue
             year_trees[key] = (commit, y_entries)
         unlisted_years = {key for key in year_trees if not published_years.get(key)}
@@ -1377,8 +1386,10 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
         years = _root_year_entries(root_repo, target, entries, log)
         old_years = state.get("years") or {}
         published = _published_generation(meta_root)
-        published_years = _year_commits(published.get("years"))
-        drift = (str(published.get("active_commit") or "") != str(state.get("active_commit") or "")
+        trusted_generation = _generation_trusted(published)
+        published_years = (_year_commits(published.get("years")) if trusted_generation else {})
+        drift = (not trusted_generation
+                 or str(published.get("active_commit") or "") != str(state.get("active_commit") or "")
                  or published_years != _year_commits(old_years))
         year_changed = False
         for key, entry in years.items():
@@ -1415,7 +1426,7 @@ def check_once(cfg=None, log=print, *, base_root=None, official_root=None,
                 catalog_updates[key] = _read_entry_blob(y_repo, y_entries, "catalog.json.gz")
             else:
                 catalog_updates[key] = None
-        root_changed = target != str(published.get("active_commit") or "") or not published
+        root_changed = target != str(published.get("active_commit") or "") or not trusted_generation
         if not root_changed and not year_changed and not drift:
             state.update(last_check=int(time.time()), last_error="", target_commit=target,
                          source=used_source, source_url=used_url)
