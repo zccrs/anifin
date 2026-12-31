@@ -16,7 +16,6 @@ import difflib
 import json
 import os
 import re
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -452,43 +451,11 @@ def _fetch_rss_source(cfg, work, src, log):
 # ---------------- persistence ----------------
 
 def _source_key(cand):
-    bili = cand.get("bili_ep") if isinstance(cand.get("bili_ep"), dict) else {}
-    rng = cand.get("episode_range")
-    def norm(value):
-        return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(value or "").lower())
-    ih = str(cand.get("infohash") or "").lower()
-    magnet = str(cand.get("magnet") or cand.get("torrent") or "")
-    if not ih and magnet.startswith("magnet:"):
-        ih = engine.infohash_of_url(magnet)
-    torrent = str(cand.get("torrent_url") or (cand.get("torrent") if not magnet.startswith("magnet:") else "") or "").strip().rstrip("/")
-    title = norm(cand.get("release_title") or cand.get("title") or "")
-    identity = "ih:" + ih if ih else ("torrent:" + torrent.lower() if torrent else "title:" + title)
-    group = norm(cand.get("group") or engine.group_of(cand.get("release_title") or cand.get("title") or ""))
-    scope = (group, bool(cand.get("batch")),
-             tuple(rng) if isinstance(rng, (list, tuple)) else None)
-    return scope + (identity,), scope + (("title:" + title) if title else identity,)
+    return DS.source_key(cand)
 
 
 def _dedupe_candidates(items):
-    out, seen = [], {}
-    for cand in items or []:
-        if not isinstance(cand, dict):
-            continue
-        keys = _source_key(cand)
-        match = next((seen[key] for key in keys if key in seen), None)
-        if match is not None:
-            merged = out[match]
-            for field, value in cand.items():
-                if merged.get(field) in (None, "") and value not in (None, ""):
-                    merged[field] = value
-            for key in keys:
-                seen.setdefault(key, match)
-            continue
-        idx = len(out)
-        out.append(dict(cand))
-        for key in keys:
-            seen.setdefault(key, idx)
-    return out
+    return DS.dedupe_candidates(items)
 
 
 def _batch_covers(batch, season, ep):
@@ -511,68 +478,9 @@ def _batch_eps(batch, work, season):
     return [int(ep) for ep in eps if int(ep) > 0]
 
 
-def _write_json_atomic(path, payload):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".sources.", suffix=".tmp",
-                               dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
-            fh.flush()
-            os.fsync(fh.fileno())
-        try:
-            mode = os.stat(path).st_mode & 0o777
-        except OSError:
-            mode = 0o644
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    finally:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-
-
 def _persist_rss(work, meta_dir, rel_path, per_source):
     if not per_source:
         return 0, 0
-    wid = str(work.get("id") or "")
-    visible_dirs = DS._work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path)
-    visible_root = visible_dirs[0] if visible_dirs else os.path.join(meta_dir, rel_path)
-    writable_root = os.path.join(ML.writable_meta_root(meta_dir), str(rel_path or ""))
-    side_index = {}
-    ep_stem_rel = {}
-    if os.path.isdir(visible_root):
-        for directory, dirs, files in os.walk(visible_root, followlinks=False):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            for name in files:
-                if name.endswith(".sources.json"):
-                    path = os.path.join(directory, name)
-                    try:
-                        with open(path, encoding="utf-8") as fh:
-                            obj = json.load(fh)
-                        sn = int(obj.get("season") or 1)
-                        raw_ep = obj.get("episode") if obj.get("episode") is not None else obj.get("ep")
-                        ep = int(raw_ep or 0)
-                    except (OSError, ValueError, TypeError, AttributeError):
-                        continue
-                    if ep <= 0:
-                        continue
-                    rel = os.path.relpath(path, visible_root)
-                    entry = side_index.setdefault((sn, ep), {"rels": [], "sources": []})
-                    if rel not in entry["rels"]:
-                        entry["rels"].append(rel)
-                    entry["sources"].extend(x for x in (obj.get("sources") or [])
-                                             if isinstance(x, dict))
-                elif name.endswith((".nfo", ".strm")):
-                    m = re.search(r"S(\d{1,2})E(\d{1,3})", name, re.I)
-                    if not m:
-                        continue
-                    sn, ep = int(m.group(1)), int(m.group(2))
-                    stem = os.path.splitext(name)[0]
-                    rel = os.path.relpath(os.path.join(directory, stem + ".sources.json"),
-                                          visible_root)
-                    ep_stem_rel.setdefault((sn, ep), rel)
     touched = set()
     for data in per_source.values():
         for key in (data.get("singles") or {}):
@@ -586,49 +494,42 @@ def _persist_rss(work, meta_dir, rel_path, per_source):
                 touched.add((sn, ep))
     if not touched:
         return 0, 0
-    merged_rows = 0
+    by_season = {}
+    for sn, ep in touched:
+        try:
+            sn_i, ep_i = int(sn or 1), int(ep)
+        except (TypeError, ValueError):
+            continue
+        if ep_i <= 0:
+            continue
+        by_season.setdefault(sn_i, set()).add(ep_i)
     written_eps = 0
-    for sn, ep in sorted(touched):
-        existing = side_index.get((sn, ep)) or {"rels": [], "sources": []}
-        sources = list(existing["sources"])
-        touched_sources = False
-        for sid, data in per_source.items():
-            new_singles = (data.get("singles") or {}).get((sn, ep), [])
-            new_batches = [b for b in (data.get("batches") or [])
-                           if _batch_covers(b, sn, ep)]
-            if not new_singles and not new_batches:
+    merged_rows = 0
+    for sn, eps in sorted(by_season.items()):
+        new_by_ep = {}
+        drop_by_ep = {}
+        for ep in sorted(eps):
+            items = []
+            sids = set()
+            for sid, data in per_source.items():
+                new_singles = (data.get("singles") or {}).get((sn, ep), [])
+                new_batches = [b for b in (data.get("batches") or [])
+                               if _batch_covers(b, sn, ep)]
+                if not new_singles and not new_batches:
+                    continue
+                sids.add(sid)
+                items.extend(new_singles)
+                items.extend(new_batches)
+            if not items:
                 continue
-            touched_sources = True
-            sources = [s for s in sources if str(s.get("source") or "") != sid]
-            sources.extend(new_singles)
-            sources.extend(new_batches)
-        if not touched_sources:
+            new_by_ep[ep] = items
+            drop_by_ep[ep] = sids
+        if not new_by_ep:
             continue
-        sources = _dedupe_candidates(sources)
-        if not sources:
-            continue
-        rels = existing["rels"]
-        if not rels:
-            stem_rel = ep_stem_rel.get((sn, ep))
-            rels = [stem_rel] if stem_rel else [f"Season {sn:02d}/S{sn:02d}E{ep:02d}.sources.json"]
-        payload = {
-            "schema": 1,
-            "work_id": wid,
-            "title": str(work.get("title") or ""),
-            "year": str(work.get("year") or ""),
-            "tmdb": str(work.get("tmdb") or ""),
-            "path": rel_path,
-            "season": int(sn),
-            "episode": int(ep),
-            "default_index": 0,
-            "sources": sources,
-        }
-        for rel in rels:
-            target = os.path.join(writable_root, rel)
-            _write_json_atomic(target, payload)
-        written_eps += 1
-    for data in per_source.values():
-        merged_rows += int(data.get("count") or 0)
+        eps_written, rows_written = DS.merge_and_write_sidecars(
+            work, meta_dir, rel_path, sn, new_by_ep, drop_by_ep)
+        written_eps += eps_written
+        merged_rows += rows_written
     return merged_rows, written_eps
 
 

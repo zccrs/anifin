@@ -2,16 +2,197 @@
 
 每个剧集文件（strm/nfo）旁边有一个同名 .sources.json，包含该集候选来源和默认下载。
 """
+import base64
 import glob
 import gzip
 import json
 import os
+import re
 import threading
 import tempfile
+import urllib.parse
 
 _lock = threading.Lock()
 _cat_cache = {"path": "", "mtime": 0.0, "map": None}
 _persist_lock = threading.Lock()
+
+
+def _norm_key_text(value):
+    return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(value or "").lower())
+
+
+def _infohash_value(value):
+    h = str(value or "").strip()
+    if re.fullmatch(r"[0-9a-fA-F]{40}", h):
+        return h.lower()
+    if re.fullmatch(r"[A-Za-z2-7]{32}", h):
+        try:
+            return base64.b32decode(h.upper()).hex()
+        except Exception:
+            return ""
+    return ""
+
+
+def _magnet_infohash(url):
+    m = re.search(r"xt=urn:btih:([0-9A-Za-z]+)", str(url or ""))
+    return _infohash_value(m.group(1)) if m else ""
+
+
+def _torrent_url_infohash(url):
+    try:
+        path = urllib.parse.urlparse(str(url or "")).path or ""
+    except Exception:
+        path = str(url or "")
+    base = path.rsplit("/", 1)[-1]
+    if base.lower().endswith(".torrent"):
+        base = base[:-8]
+    return _infohash_value(base)
+
+
+def _candidate_infohash(cand):
+    ih = _infohash_value(cand.get("infohash"))
+    if ih:
+        return ih
+    for key in ("magnet", "torrent", "torrent_url"):
+        value = str(cand.get(key) or "").strip()
+        if not value:
+            continue
+        ih = _magnet_infohash(value) if value.startswith("magnet:") else _torrent_url_infohash(value)
+        if ih:
+            return ih
+    return ""
+
+
+def _torrent_url_key(cand):
+    url = str(cand.get("torrent_url") or "").strip()
+    if not url:
+        raw = str(cand.get("torrent") or "").strip()
+        if raw and not raw.startswith("magnet:"):
+            url = raw
+    if not url:
+        return ""
+    try:
+        path = (urllib.parse.urlparse(url).path or "").strip().rstrip("/")
+    except Exception:
+        path = url.strip().rstrip("/")
+    return path.lower() or url.lower().rstrip("/")
+
+
+def _candidate_group(cand):
+    group = cand.get("group")
+    if not group:
+        be = cand.get("bili_ep") if isinstance(cand.get("bili_ep"), dict) else {}
+        if str(cand.get("source") or "").lower() == "bilibili" or be.get("bvid"):
+            group = "B站"
+        else:
+            quality = cand.get("quality")
+            if isinstance(quality, dict):
+                group = quality.get("group") or ""
+            if not group:
+                title = str(cand.get("release_title") or cand.get("title") or "")
+                m = re.match(r"[\[【]([^\]】]{1,64})[\]】]", title)
+                if m:
+                    group = m.group(1)
+                elif "/" in title:
+                    group = title.split("/", 1)[0][:64]
+    return _norm_key_text(group)
+
+
+def _candidate_keys(cand):
+    """Return (strong identity keys, weak title key) for cross-provider dedupe.
+
+    Mirrors use different hosts for the same torrent path (mikanime.tv vs
+    mikanani.me) and different providers expose the same release either as a
+    magnet (base32 infohash) or an HTTPS torrent URL (hex infohash).
+    """
+    if not isinstance(cand, dict):
+        return (), None
+    rng = cand.get("episode_range")
+    rng_key = None
+    if isinstance(rng, (list, tuple)) and len(rng) >= 2:
+        try:
+            rng_key = (int(rng[0]), int(rng[1]))
+        except (TypeError, ValueError):
+            rng_key = None
+
+    def _int_or_none(value):
+        if value in (None, ""):
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    ep = cand.get("episode")
+    if ep in (None, ""):
+        ep = cand.get("ep")
+    scope = (_int_or_none(cand.get("season")), _int_or_none(ep),
+             bool(cand.get("batch")), rng_key)
+    strong = []
+    ih = _candidate_infohash(cand)
+    if ih:
+        strong.append(scope + ("ih:" + ih,))
+    url_key = _torrent_url_key(cand)
+    if url_key:
+        strong.append(scope + ("url:" + url_key,))
+    be = cand.get("bili_ep") if isinstance(cand.get("bili_ep"), dict) else {}
+    if be.get("bvid") or be.get("cid"):
+        strong.append(scope + ("bili:%s:%s:%s" % (
+            be.get("bvid") or "", be.get("page") or "", be.get("cid") or ""),))
+    title = _norm_key_text(cand.get("release_title") or cand.get("title") or "")
+    group = _candidate_group(cand)
+    weak = ((group,) + scope + ("title:" + title,)) if title else None
+    if not strong and weak is None:
+        raw = _norm_key_text(json.dumps(cand, ensure_ascii=False, sort_keys=True))[:200]
+        strong.append(scope + ("raw:" + raw,))
+    return tuple(strong), weak
+
+
+def source_key(cand):
+    """Return all identity keys for a candidate (strong keys plus title key)."""
+    strong, weak = _candidate_keys(cand)
+    return strong + ((weak,) if weak else ())
+
+
+def dedupe_candidates(items):
+    """Collapse duplicate releases, preserving first entry and filling gaps.
+
+    Strong identities (infohash, normalized torrent URL path, Bilibili page)
+    must match to merge two candidates that both carry one. A title-only
+    candidate (or one whose matching existing entry has no strong identity)
+    falls back to normalized group + release title. Two releases with
+    different infohashes are kept even when their titles are identical.
+    """
+    out, seen_strong, seen_weak, has_strong = [], {}, {}, []
+    for cand in items or []:
+        if not isinstance(cand, dict):
+            continue
+        strong, weak = _candidate_keys(cand)
+        match = next((seen_strong[key] for key in strong if key in seen_strong), None)
+        if match is None and weak:
+            weak_idx = seen_weak.get(weak)
+            if weak_idx is not None and (not strong or not has_strong[weak_idx]):
+                match = weak_idx
+        if match is not None:
+            merged = out[match]
+            for field, value in cand.items():
+                if merged.get(field) in (None, "") and value not in (None, ""):
+                    merged[field] = value
+            for key in strong:
+                seen_strong.setdefault(key, match)
+            if strong:
+                has_strong[match] = True
+            if weak:
+                seen_weak.setdefault(weak, match)
+            continue
+        idx = len(out)
+        out.append(dict(cand))
+        for key in strong:
+            seen_strong.setdefault(key, idx)
+        if weak:
+            seen_weak.setdefault(weak, idx)
+        has_strong.append(bool(strong))
+    return out
 
 
 def _repo_meta_root():
@@ -153,6 +334,7 @@ def defaults_for_work(wid, meta_dir=None, rel_path=None):
 
 def sources_for_work(wid, meta_dir=None, rel_path=None):
     out = []
+    by_ep = {}
     for wd in _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
         for fp in glob.glob(os.path.join(wd, "**", "*.sources.json"), recursive=True):
             try:
@@ -162,6 +344,7 @@ def sources_for_work(wid, meta_dir=None, rel_path=None):
                 episode = obj.get("episode")
                 if episode in (None, ""):
                     episode = obj.get("ep")
+                rows = []
                 for src in (obj.get("sources") or []):
                     if not isinstance(src, dict):
                         continue
@@ -176,11 +359,14 @@ def sources_for_work(wid, meta_dir=None, rel_path=None):
                     elif (item.get("episode") in (None, "") and
                             item.get("ep") in (None, "") and episode not in (None, "")):
                         item["episode"] = episode
-                    out.append(item)
+                    rows.append(item)
+                by_ep.setdefault((season, episode), []).extend(rows)
             except Exception:
                 continue
-        if out:
+        if by_ep:
             break
+    for rows in by_ep.values():
+        out.extend(dedupe_candidates(rows))
     return out
 
 
@@ -190,6 +376,26 @@ def summary(wid=None, meta_dir=None, rel_path=None):
     for d in dirs:
         files += glob.glob(os.path.join(d, "**", "*.sources.json"), recursive=True)
     return {"ok": bool(files), "work_id": wid, "files": len(files), "dirs": dirs}
+
+
+def _dedupe_with_default(sources, default_index=0):
+    raw = [s for s in (sources or []) if isinstance(s, dict)]
+    try:
+        idx = int(default_index or 0)
+    except (TypeError, ValueError):
+        idx = 0
+    default = raw[idx] if 0 <= idx < len(raw) else None
+    deduped = dedupe_candidates(raw)
+    if not deduped:
+        return [], 0
+    new_idx = 0
+    if default is not None:
+        keys = set(source_key(default))
+        for i, src in enumerate(deduped):
+            if keys & set(source_key(src)):
+                new_idx = i
+                break
+    return deduped, new_idx
 
 
 def episode_sources(root):
@@ -212,18 +418,247 @@ def episode_sources(root):
                 sources = obj.get("sources") or []
                 if not isinstance(sources, list):
                     continue
-                out[key] = {"sources": [{
-                    k: s.get(k) for k in
-                    ("source", "group", "release_title", "title", "score", "size", "quality",
-                     "infohash", "torrent", "torrent_url", "torrent_b64", "magnet",
-                     "page_url", "batch", "episode_range", "episode",
-                     "direct", "remaster", "bili_ep")
-                    if k in s and (s.get(k) is not None or k in ("batch", "episode_range"))
-                } for s in sources if isinstance(s, dict)],
-                    "default_index": obj.get("default_index", 0)}
+                rows = []
+                for s in sources:
+                    if not isinstance(s, dict):
+                        continue
+                    row = {
+                        k: s.get(k) for k in
+                        ("source", "group", "release_title", "title", "score", "size", "quality",
+                         "infohash", "torrent", "torrent_url", "torrent_b64", "magnet",
+                         "page_url", "batch", "episode_range", "episode",
+                         "direct", "remaster", "bili_ep")
+                        if k in s and (s.get(k) is not None or k in ("batch", "episode_range"))
+                    }
+                    if not row.get("batch"):
+                        if row.get("season") in (None, ""):
+                            row["season"] = key[0]
+                        if row.get("episode") in (None, ""):
+                            row["episode"] = key[1]
+                    rows.append(row)
+                deduped, default_index = _dedupe_with_default(rows, obj.get("default_index", 0))
+                prev = out.get(key)
+                if prev:
+                    prev_sources = prev.get("sources") or []
+                    merged = dedupe_candidates(prev_sources + deduped)
+                    prev_idx = prev.get("default_index", 0)
+                    prev_default = (prev_sources[prev_idx]
+                                    if isinstance(prev_idx, int) and 0 <= prev_idx < len(prev_sources)
+                                    else None)
+                    chosen_idx = default_index
+                    if prev_default is not None:
+                        keys = set(source_key(prev_default))
+                        chosen_idx = next((i for i, src in enumerate(merged)
+                                           if keys & set(source_key(src))), 0)
+                    out[key] = {"sources": merged, "default_index": chosen_idx}
+                else:
+                    out[key] = {"sources": deduped, "default_index": default_index}
             except (OSError, ValueError, TypeError, KeyError):
                 continue
     return out
+
+
+def read_sidecar_index(visible_root):
+    """Read all per-episode sidecars under *visible_root* into one index."""
+    side_index = {}
+    ep_stem_rel = {}
+    if not visible_root or not os.path.isdir(visible_root):
+        return side_index, ep_stem_rel
+    for directory, dirs, files in os.walk(visible_root, followlinks=False):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            if name.endswith(".sources.json"):
+                path = os.path.join(directory, name)
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        obj = json.load(fh)
+                    sn = int(obj.get("season") or 1)
+                    raw_ep = obj.get("episode") if obj.get("episode") is not None else obj.get("ep")
+                    ep = int(raw_ep or 0)
+                except (OSError, ValueError, TypeError, AttributeError):
+                    continue
+                if ep <= 0:
+                    continue
+                rel = os.path.relpath(path, visible_root)
+                entry = side_index.setdefault((sn, ep), {"rels": [], "sources": []})
+                if rel not in entry["rels"]:
+                    entry["rels"].append(rel)
+                entry["sources"].extend(x for x in (obj.get("sources") or [])
+                                         if isinstance(x, dict))
+            elif name.endswith((".nfo", ".strm")):
+                m = re.search(r"S(\d{1,2})E(\d{1,3})", name, re.I)
+                if not m:
+                    continue
+                sn, ep = int(m.group(1)), int(m.group(2))
+                stem = os.path.splitext(name)[0]
+                rel = os.path.relpath(os.path.join(directory, stem + ".sources.json"),
+                                      visible_root)
+                ep_stem_rel.setdefault((sn, ep), rel)
+    return side_index, ep_stem_rel
+
+
+def _write_sidecar_atomic(path, payload):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".sources.", suffix=".tmp",
+                               dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            mode = os.stat(path).st_mode & 0o777
+        except OSError:
+            mode = 0o644
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _scope_rows(rows, season, episode):
+    out = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        item = dict(row)
+        if not _is_batch_source(item):
+            if item.get("season") in (None, ""):
+                item["season"] = season
+            if item.get("episode") in (None, "") and item.get("ep") in (None, ""):
+                item["episode"] = episode
+        out.append(item)
+    return out
+
+
+def _choose_season_group(work, season, merged_by_ep):
+    try:
+        import engine as E
+        items = []
+        for ep, sources in merged_by_ep.items():
+            for src in sources:
+                it = dict(src)
+                it.setdefault("ep", ep)
+                it.setdefault("season", season)
+                items.append(it)
+        if not items:
+            return ""
+        try:
+            expected = E._season_expected_eps(work, season)
+        except Exception:
+            expected = None
+        chosen, _info = E.choose_series_source(items, expected_eps=expected)
+        return chosen or ""
+    except Exception:
+        return ""
+
+
+def _default_index_for_group(sources, group):
+    if not group:
+        return 0
+    try:
+        import engine as E
+        target = _norm_key_text(group)
+        for idx, src in enumerate(sources or []):
+            try:
+                name = E._item_group(src)
+            except Exception:
+                name = _candidate_group(src)
+            if name == group or _norm_key_text(name) == target:
+                return idx
+    except Exception:
+        pass
+    return 0
+
+
+def merge_and_write_sidecars(work, meta_dir, rel_path, season, new_by_ep, drop_sids_by_ep=None):
+    """Merge refreshed candidates with existing sidecars, dedupe, and write upper.
+
+    Shared by the background source refresh (``source_refresh``) and detached
+    live-search refresh (``download_manager``) so whichever runs last cannot
+    overwrite the other with un-deduped or partial source rows.
+    """
+    import meta_layout as ML
+    try:
+        season = int(season)
+    except (TypeError, ValueError):
+        return 0
+    work = work if isinstance(work, dict) else {}
+    wid = str(work.get("id") or "")
+    rel_path = str(rel_path or "")
+    visible_dirs = _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path)
+    visible_root = visible_dirs[0] if visible_dirs else os.path.join(meta_dir, rel_path)
+    writable_root = os.path.join(ML.writable_meta_root(meta_dir), rel_path)
+    side_index, ep_stem_rel = read_sidecar_index(visible_root)
+    merged_by_ep = {}
+    rels_by_ep = {}
+    for (sn, ep), entry in side_index.items():
+        if sn != season:
+            continue
+        merged_by_ep[ep] = list(entry.get("sources") or [])
+        rels_by_ep[ep] = list(entry.get("rels") or [])
+    new_clean = {}
+    for ep, items in (new_by_ep or {}).items():
+        try:
+            ep = int(ep)
+        except (TypeError, ValueError):
+            continue
+        rows = [it for it in (items or []) if isinstance(it, dict)]
+        if rows:
+            new_clean[ep] = rows
+    drop_clean = {}
+    for ep, sids in (drop_sids_by_ep or {}).items():
+        try:
+            ep = int(ep)
+        except (TypeError, ValueError):
+            continue
+        drop_clean[ep] = {str(sid) for sid in (sids or []) if sid not in (None, "")}
+    if not new_clean:
+        return 0, 0
+    for ep, rows in new_clean.items():
+        existing = merged_by_ep.get(ep, [])
+        drop = drop_clean.get(ep) or set()
+        if drop:
+            existing = [s for s in existing
+                        if str(s.get("source") or "") not in drop]
+        merged_by_ep[ep] = dedupe_candidates(
+            _scope_rows(existing, season, ep) + _scope_rows(rows, season, ep))
+    merged_by_ep = {ep: rows for ep, rows in merged_by_ep.items() if rows}
+    if not merged_by_ep:
+        return 0, 0
+    chosen = _choose_season_group(work, season, merged_by_ep)
+    written_eps = 0
+    merged_rows = 0
+    for ep in sorted(new_clean):
+        sources = merged_by_ep.get(ep) or []
+        if not sources:
+            continue
+        rels = rels_by_ep.get(ep) or []
+        if not rels:
+            stem_rel = ep_stem_rel.get((season, ep))
+            rels = [stem_rel] if stem_rel else [
+                f"Season {season:02d}/S{season:02d}E{ep:02d}.sources.json"]
+        payload = {
+            "schema": 1,
+            "work_id": wid,
+            "title": str(work.get("title") or ""),
+            "year": str(work.get("year") or ""),
+            "tmdb": str(work.get("tmdb") or ""),
+            "path": rel_path,
+            "season": season,
+            "episode": ep,
+            "default_index": _default_index_for_group(sources, chosen),
+            "sources": sources,
+        }
+        for rel in rels:
+            target = os.path.join(writable_root, rel)
+            _write_sidecar_atomic(target, payload)
+        written_eps += 1
+        merged_rows += len(sources)
+    return written_eps, merged_rows
 
 
 def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
@@ -277,7 +712,8 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
             if oep > 0:
-                entry = sidecars.setdefault((osn, oep), {"paths": [], "sources": []})
+                entry = sidecars.setdefault((osn, oep), {
+                    "paths": [], "sources": [], "default_index": obj.get("default_index", 0)})
                 entry["paths"].append(path)
                 entry["sources"].extend(x for x in (obj.get("sources") or [])
                                          if isinstance(x, dict))
@@ -294,26 +730,24 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
                     continue
                 sources.append(old)
             sources.extend(candidates)
-            # Keep candidate rows unique if two old sidecars represented the same episode.
-            unique, seen = [], set()
-            for src in sources:
-                be = src.get("bili_ep") if isinstance(src.get("bili_ep"), dict) else {}
-                try:
-                    page, cid = int(be.get("page") or 0), int(be.get("cid") or 0)
-                except (TypeError, ValueError):
-                    page = cid = 0
-                key = (str(src.get("source") or ""), str(src.get("release_title") or src.get("title") or ""),
-                       str(be.get("bvid") or ""), page, cid,
-                       str(src.get("infohash") or src.get("magnet") or src.get("torrent_url") or ""))
-                if key in seen:
-                    continue
-                seen.add(key)
-                unique.append(src)
+            unique = dedupe_candidates(
+                _scope_rows(sources, season, episode))
+            default_idx = 0
+            try:
+                old_idx = int(existing.get("default_index") or 0)
+            except (TypeError, ValueError):
+                old_idx = 0
+            if 0 <= old_idx < len(old_sources):
+                old_keys = set(source_key(old_sources[old_idx]))
+                if old_keys:
+                    default_idx = next((i for i, src in enumerate(unique)
+                                        if old_keys & set(source_key(src))), 0)
             if not paths:
                 paths = [os.path.join(visible_root, f"Season {season:02d}",
                                       f"S{season:02d}E{episode:02d}.ugc.sources.json")]
-            payload = {"schema": 1, "season": season, "episode": episode,
-                       "default_index": 0, "sources": unique}
+            payload = {"schema": 1, "work_id": str(wid or ""), "path": str(rel_path or ""),
+                       "season": season, "episode": episode,
+                       "default_index": default_idx, "sources": unique}
             rels = {os.path.relpath(path, visible_root) for path in paths}
             for rel in rels:
                 target = os.path.join(writable_root, rel)

@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import sys
@@ -89,6 +90,49 @@ class DownloadSourcesTest(unittest.TestCase):
     def test_missing_file_is_empty(self):
         self.assertEqual(DS.defaults_for_work("nope", meta_dir=str(self.root), rel_path="无此作品"), {})
         self.assertFalse(DS.summary("nope", meta_dir=str(self.root), rel_path="无此作品")["ok"])
+
+    def test_dedupe_collapses_mirror_hosts_and_infohash_forms(self):
+        ih = "a" * 40
+        b32 = base64.b32encode(bytes.fromhex(ih)).decode()
+        rows = [
+            {"title": "【异域字幕组】★[美少女战士Crystal][01][720p][繁体]",
+             "torrent": f"https://mikanime.tv/Download/20160406/{ih}.torrent",
+             "season": 1, "episode": 1},
+            {"title": "【异域字幕组】★[美少女战士Crystal][01][720p][繁体]",
+             "torrent": f"https://mikanani.me/Download/20160406/{ih}.torrent",
+             "season": 1, "episode": 1},
+            {"title": "【異域字幕組】★[美少女戰士Crystal][01][720p][繁體]",
+             "torrent": "magnet:?xt=urn:btih:" + b32,
+             "season": 1, "episode": 1},
+            {"title": "【异域字幕组】★[美少女战士Crystal][01][720p][繁体]",
+             "torrent": f"https://mikanime.tv/Download/20160406/{'b' * 40}.torrent",
+             "season": 1, "episode": 1},
+        ]
+        out = DS.dedupe_candidates(rows)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0]["torrent"], rows[0]["torrent"])
+        self.assertEqual(out[1]["torrent"], rows[3]["torrent"])
+
+    def test_sources_for_work_dedupes_legacy_sidecar_and_remaps_default(self):
+        rel = "动漫/测试作品 (2024) {tmdb-1}"
+        wd = self.root / rel / "Season 01"
+        wd.mkdir(parents=True)
+        ih = "c" * 40
+        ep = {"season": 1, "episode": 1, "default_index": 1, "sources": [
+            {"title": "【组A】作品 - 01 [720p]",
+             "torrent": f"https://mikanime.tv/Download/20240101/{ih}.torrent", "season": 1},
+            {"title": "【组A】作品 - 01 [720p]",
+             "torrent": f"https://mikanani.me/Download/20240101/{ih}.torrent", "season": 1},
+            {"title": "【组A】作品 - 02 [720p]",
+             "torrent": f"https://mikanime.tv/Download/20240102/{'d' * 40}.torrent", "season": 1},
+        ]}
+        (wd / "S01E01.sources.json").write_text(json.dumps(ep, ensure_ascii=False), encoding="utf-8")
+        rows = DS.sources_for_work("w1", meta_dir=str(self.root), rel_path=rel)
+        self.assertEqual(len(rows), 2)
+        by_ep = DS.episode_sources(str(self.root / rel))
+        self.assertEqual(len(by_ep[(1, 1)]["sources"]), 2)
+        self.assertEqual(by_ep[(1, 1)]["default_index"], 0)
+        self.assertEqual(by_ep[(1, 1)]["sources"][0]["torrent"], ep["sources"][0]["torrent"])
 
     def test_resolve_infohash_from_magnet_and_b64(self):
         h = "b" * 40

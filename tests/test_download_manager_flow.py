@@ -378,6 +378,53 @@ class ValidationAndCreationTest(unittest.TestCase):
 
 
 class DetachedSourceRefreshTest(unittest.TestCase):
+    def test_persist_live_sources_merges_dedupes_and_sets_default_group(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = make_work()
+        rel = work["path"]
+        d = Path(tmp.name) / rel / "Season 01"
+        d.mkdir(parents=True)
+        ih1, ih2, ih3 = "1" * 40, "2" * 40, "3" * 40
+        legacy = {"season": 1, "episode": 1, "default_index": 0, "sources": [
+            {"title": "[G2] Test - 01", "size": 123,
+             "torrent": f"https://mikanime.tv/Download/20240101/{ih2}.torrent",
+             "season": 1, "episode": 1},
+            {"title": "[G2] Test - 01", "size": 123,
+             "torrent": f"https://mikanani.me/Download/20240101/{ih2}.torrent",
+             "season": 1, "episode": 1},
+        ]}
+        (d / "S01E01.sources.json").write_text(
+            json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+        live = [
+            {"title": "[G1] Test - 01",
+             "torrent": f"https://mikanime.tv/Download/20240101/{ih1}.torrent",
+             "season": 1, "episode": 1},
+            {"title": "[G1] Test - 01",
+             "torrent": f"https://mikanani.me/Download/20240101/{ih1}.torrent",
+             "season": 1, "episode": 1},
+            {"title": "[G1] Test - 02",
+             "torrent": f"https://mikanime.tv/Download/20240102/{ih3}.torrent",
+             "season": 1, "episode": 2},
+            {"title": "[G2] Test - 01",
+             "torrent": f"https://mikanime.tv/Download/20240101/{ih2}.torrent",
+             "season": 1, "episode": 1, "infohash": ih2},
+        ]
+        DM._persist_live_sources(work, tmp.name, rel, 1, live)
+        ep1 = json.loads((d / "S01E01.sources.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(ep1["sources"]), 2)
+        g2 = next(s for s in ep1["sources"]
+                  if "[G2]" in (s.get("title") or s.get("release_title") or ""))
+        self.assertEqual(g2.get("size"), 123)
+        self.assertEqual(g2.get("infohash"), ih2)
+        g1_idx = next(i for i, s in enumerate(ep1["sources"])
+                      if "[G1]" in (s.get("title") or s.get("release_title") or ""))
+        self.assertEqual(ep1["default_index"], g1_idx)
+        self.assertEqual(ep1["default_index"], 1)
+        ep2 = json.loads((d / "S01E02.sources.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(ep2["sources"]), 1)
+        self.assertEqual(ep2["default_index"], 0)
+
     def test_refresh_persists_title_parsed_episode_with_fallback(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

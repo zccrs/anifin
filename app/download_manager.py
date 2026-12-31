@@ -443,18 +443,12 @@ def add_video_download(cfg, args, log=None):
 
 
 def _merge_source_items(*groups):
-    out, seen = [], set()
-    for items in groups:
-        for it in items or []:
-            if not isinstance(it, dict):
-                continue
-            key = (str(it.get("title") or it.get("release_title") or ""),
-                   str(it.get("infohash") or it.get("magnet") or it.get("torrent") or ""))
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(it)
-    return out
+    items = []
+    for group in groups:
+        for it in group or []:
+            if isinstance(it, dict):
+                items.append(it)
+    return DS.dedupe_candidates(items)
 
 
 def _live_source_items(cfg, title, fchs, season, log=None):
@@ -477,8 +471,14 @@ def _source_refresh_key(wid, season):
     return (str(wid), int(season))
 
 
-def _persist_live_sources(meta_dir, rel, season, items):
-    """Atomically persist refreshed candidates as per-episode sidecars in the writable view."""
+def _persist_live_sources(work, meta_dir, rel, season, items):
+    """Merge live-search candidates into sidecars without dropping dedupe state.
+
+    Live search runs on playback/follow precheck and shares sidecar files with
+    the background source refresh. Merge + dedupe through download_sources so
+    whichever writer runs last cannot reintroduce mirror/infohash duplicates
+    or discard existing provider fields.
+    """
     import engine as E
     grouped = {}
     for item in items or []:
@@ -499,17 +499,9 @@ def _persist_live_sources(meta_dir, rel, season, items):
         if ep < 1:
             continue
         grouped.setdefault(ep, []).append(item)
-    for ep, candidates in grouped.items():
-        directory = os.path.join(ML.writable_meta_root(meta_dir), rel,
-                                 f"Season {int(season):02d}")
-        os.makedirs(directory, exist_ok=True)
-        path = os.path.join(directory, f"S{int(season):02d}E{ep:02d}.sources.json")
-        payload = {"season": int(season), "episode": ep, "default_index": 0,
-                   "sources": candidates}
-        tmp = path + ".tmp." + str(threading.get_ident())
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False)
-        os.replace(tmp, path)
+    if not grouped:
+        return 0
+    return DS.merge_and_write_sidecars(work, meta_dir, rel, season, grouped)
 
 
 def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallback=False):
@@ -533,7 +525,7 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
             for item in fresh:
                 item.setdefault("season", int(season))
             fresh = E._normalize_season_items(fresh, work, season)
-            _persist_live_sources(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
+            _persist_live_sources(work, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
                                   work.get("path") or "", season, fresh)
             if fallback and fresh:
                 current = C.load()

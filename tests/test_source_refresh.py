@@ -206,6 +206,51 @@ class SourceRefreshTests(unittest.TestCase):
         self.assertEqual(len(deduped), 1)
         self.assertEqual(deduped[0].get("infohash"), "a" * 40)
 
+    def test_persist_rss_dedupes_existing_sidecar_and_live_refresh_keeps_it(self):
+        import download_manager as DM
+        with tempfile.TemporaryDirectory() as td:
+            meta, work = self._meta(td)
+            d = meta / work["path"] / "Season 01"
+            ih = "e" * 40
+            (d / "S01E01.sources.json").write_text(json.dumps({
+                "season": 1, "episode": 1, "default_index": 0,
+                "sources": [
+                    {"title": "[GroupA] 测试作品 - 01 [1080p]",
+                     "torrent": f"https://mikanime.tv/Download/20240101/{ih}.torrent",
+                     "season": 1, "episode": 1},
+                    {"title": "[GroupA] 测试作品 - 01 [1080p]",
+                     "torrent": f"https://mikanani.me/Download/20240101/{ih}.torrent",
+                     "season": 1, "episode": 1},
+                ],
+            }, ensure_ascii=False), encoding="utf-8")
+            per_source = {"mikan_cn": {
+                "singles": {(1, 1): [{
+                    "source": "mikan_cn", "season": 1, "episode": 1,
+                    "release_title": "[GroupA] 测试作品 - 01 [1080p]",
+                    "torrent_url": f"https://mikanani.me/Download/20240101/{ih}.torrent",
+                    "infohash": ih, "score": 100,
+                }]},
+                "batches": [], "count": 1,
+            }}
+            rows, eps = SR._persist_rss(work, str(meta), work["path"], per_source)
+            self.assertEqual(eps, 1)
+            self.assertEqual(rows, 1)
+            saved = json.loads((d / "S01E01.sources.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved.get("work_id"), work["id"])
+            self.assertEqual(len(saved["sources"]), 1)
+            self.assertEqual(saved["sources"][0].get("infohash"), ih)
+            # A later detached live refresh must merge into the same deduped row,
+            # not overwrite it with raw mirror duplicates.
+            DM._persist_live_sources(work, str(meta), work["path"], 1, [{
+                "title": "[GroupA] 测试作品 - 01 [1080p]",
+                "torrent": f"https://mikanime.tv/Download/20240101/{ih}.torrent",
+                "season": 1, "episode": 1,
+            }])
+            saved = json.loads((d / "S01E01.sources.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(saved["sources"]), 1)
+            self.assertEqual(saved["sources"][0].get("infohash"), ih)
+            self.assertEqual(saved["sources"][0].get("source"), "mikan_cn")
+
     def test_episode_api_rows_retain_download_fields(self):
         with tempfile.TemporaryDirectory() as td:
             season = Path(td) / "Season 01"
