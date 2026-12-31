@@ -526,6 +526,22 @@ class ApiPathsTest(unittest.TestCase):
         self.assertTrue(self.call("/api/mount/remove", {"id": mid})["ok"])
         self.assertFalse(any(m["id"] == mid for m in self.call("/api/mounts")["mounts"]))
 
+    def test_mount_add_preserves_concurrent_config_change(self):
+        orig_add = A.M.add
+
+        def add_and_patch(cfg, body):
+            r = orig_add(cfg, body)
+            A.C.patch({"public_base": "http://concurrent.example"})
+            return r
+
+        with patch.object(A.M, "add", side_effect=add_and_patch):
+            r = self.call("/api/mount/add", {"type": "115", "name": "并发挂载",
+                                             "cookies": "test"})
+        self.assertTrue(r["ok"], r)
+        cfg = A.C.load()
+        self.assertIn("并发挂载", [m.get("name") for m in cfg.get("mounts") or []])
+        self.assertEqual(cfg.get("public_base"), "http://concurrent.example")
+
     def test_follow_lifecycle(self):
         self.assertFalse(self.call("/api/follow/start", {})["ok"])
         with patch.object(A.follow_ops, "start_follow", return_value={"ok": True}):

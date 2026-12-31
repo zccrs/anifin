@@ -649,6 +649,7 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
         return {"ok": False, "error": "该来源没有可用片源"}
     added = []
     errors = []
+    new_tasks = []
     tasks_added = 0
     for ep in sorted(by_ep):
         _sc, ih, tag = by_ep[ep]
@@ -661,6 +662,8 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
         if r.get("ok"):
             added.append(ep)
             tasks_added += 1
+            if isinstance(r.get("task"), dict):
+                new_tasks.append(r["task"])
         else:
             errors.append(f"E{ep}:{r.get('error') or '失败'}")
     batch_tasks = 0
@@ -679,12 +682,20 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             tasks_added += 1
             batch_tasks += 1
             added.extend(covered)
+            if isinstance(r.get("task"), dict):
+                new_tasks.append(r["task"])
         else:
             errors.append(f"batch:{r.get('error') or '失败'}")
     episodes = sorted(set(added))
     if tasks_added:
         try:
-            C.save(cfg)
+            def _merge_tasks(cur):
+                cur_tasks = list(cur.get("tasks") or [])
+                for tk in new_tasks:
+                    if TS.find_duplicate(cur_tasks, tk) is None:
+                        cur_tasks.append(tk)
+                cur["tasks"] = cur_tasks
+            C.update(_merge_tasks)
         except Exception:
             pass
     return {"ok": bool(tasks_added), "added": tasks_added, "episodes": episodes,

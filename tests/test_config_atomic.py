@@ -52,6 +52,90 @@ class ConfigAtomicityTest(unittest.TestCase):
         self.assertEqual(follow[0].get("last_check"), 123456)
         self.assertEqual(follow[1].get("name"), "B")
 
+    def test_download_source_season_preserves_concurrent_config_change(self):
+        import download_manager as DM
+        import library
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        meta = Path(td.name) / "meta"
+        rel = "动漫/2026年-春季番/Test (2026)"
+        (meta / rel).mkdir(parents=True)
+        work = {"id": "w1", "title": "Test", "library": "动漫", "path": rel,
+                "seasons": [{"season": 1, "episodes": [{"ep": 1}]}]}
+        C.patch({"meta_dir": str(meta)})
+        side = [{"title": "[G1] Test - 01", "release_title": "[G1] Test - 01",
+                 "magnet": "magnet:?xt=urn:btih:" + "a" * 40,
+                 "infohash": "a" * 40, "score": 100, "season": 1, "episode": 1,
+                 "source": "mikan", "quality": {"group": "G1"}}]
+        task = {"hash": "a" * 40, "work": "w1", "season": 1, "ep": 1, "title": "Test"}
+
+        def add_and_patch(cfg, args, log=None):
+            # 模拟保存期间另一处写入配置
+            C.patch({"follow": [{"id": "w9", "name": "并发加入"}]})
+            return {"ok": True, "task": dict(task)}
+
+        cfg = C.load()
+        with patch.object(library, "get", return_value=work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=False), \
+             patch.object(engine, "add_video_download", side_effect=add_and_patch):
+            r = DM.download_source_season(cfg, "w1", season=1, source="mikan",
+                                          group="G1", log=lambda *a: None)
+        self.assertTrue(r["ok"], r)
+        saved = C.load()
+        self.assertEqual([x["id"] for x in saved["follow"]], ["w9"])
+        self.assertEqual([t.get("hash") for t in saved["tasks"]], ["a" * 40])
+
+    def test_repair_bili_history_preserves_concurrent_config_change(self):
+        import engine as E
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        strm = Path(td.name) / "S03E01.strm"
+        strm.write_text("http://example.test/v/115/m1~f123/x.mp4", encoding="utf-8")
+        record = {"work": "w1", "season": 3, "ep": 1, "status": "done",
+                  "bili_job": "bili-w1-3-1", "bili_kind": "115",
+                  "bili_mount_id": "m1", "bili_cid": "root",
+                  "bili_dir_parts": ["动漫", "测试作品 (2026)", "Season 03"],
+                  "bili_ep": {"ep_id": 101, "cid": 201}, "strm": str(strm)}
+        C.patch({"meta_dir": td.name, "history": [record]})
+        cfg = C.load()
+
+        class Adapter:
+            def __init__(self):
+                self.tree = {
+                    "root": [{"id": "anime", "name": "动漫", "dir": True}],
+                    "anime": [{"id": "series", "name": "测试作品 (2026)", "dir": True}],
+                    "series": [{"id": "season", "name": "Season 03", "dir": True}],
+                    "season": [{"id": "f123", "name": "测试作品 - S03E01.mp4", "dir": False}],
+                }
+
+            def entries(self, parent):
+                return self.tree.get(parent, [])
+
+            def rename(self, fid, name):
+                pass
+
+        work = {"id": "w1", "title": "测试作品", "year": "2026", "tmdb": "1",
+                "library": "动漫", "path": "动漫/2026年-秋季番/测试作品 (2026)"}
+
+        def playurl_and_patch(*a, **kw):
+            # 模拟重命名期间另一处写入配置
+            C.patch({"follow": [{"id": "w9", "name": "并发加入"}]})
+            return {"height": 1080, "codecs": "avc1.640032"}
+
+        with patch.object(E.library, "get", return_value=work), \
+             patch.object(E.video_manager.VideoManager, "cloud_adapter",
+                          return_value=Adapter()), \
+             patch.object(E.vbili, "playurl", side_effect=playurl_and_patch), \
+             patch.object(E, "_write_strm", return_value=str(strm)):
+            result = E.repair_bili_history_name(cfg, "w1", 3, 1, log=lambda *a: None)
+        self.assertTrue(result["ok"])
+        saved = C.load()
+        self.assertEqual([x["id"] for x in saved["follow"]], ["w9"])
+        hist = [h for h in saved["history"] if h.get("bili_job") == "bili-w1-3-1"]
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0].get("bili_filename"), result["filename"])
+
 
 if __name__ == "__main__":
     unittest.main()

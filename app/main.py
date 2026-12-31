@@ -1210,19 +1210,24 @@ def _remove_recommendation(rid="", wid=""):
     rid, wid = str(rid or "").strip(), str(wid or "").strip()
     if not rid and not wid:
         return {"ok": False, "error": "需要推荐 id 或 work_id"}
-    cfg = C.load()
-    recs = [x for x in (cfg.get("assistant_recommendations") or []) if isinstance(x, dict)]
-    kept, removed = [], 0
-    for x in recs:
-        match = (rid and (str(x.get("id") or "") == rid or str(x.get("work_id") or "") == rid)) or \
-                (wid and str(x.get("work_id") or "") == wid)
-        if match:
-            removed += 1
-        else:
-            kept.append(x)
-    if removed:
-        C.patch({"assistant_recommendations": kept})
-    return {"ok": True, "removed": removed, "count": len(kept)}
+    box = {"kept": [], "removed": 0}
+
+    def _apply(cur):
+        recs = [x for x in (cur.get("assistant_recommendations") or []) if isinstance(x, dict)]
+        kept, removed = [], 0
+        for x in recs:
+            match = (rid and (str(x.get("id") or "") == rid or str(x.get("work_id") or "") == rid)) or \
+                    (wid and str(x.get("work_id") or "") == wid)
+            if match:
+                removed += 1
+            else:
+                kept.append(x)
+        if removed:
+            cur["assistant_recommendations"] = kept
+        box["kept"], box["removed"] = kept, removed
+
+    C.update(_apply)
+    return {"ok": True, "removed": box["removed"], "count": len(box["kept"])}
 
 
 _PLOT_ZH = {"mt": 0, "map": {}}
@@ -1724,13 +1729,19 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load()
                 return self._send(200, {"ok": True, **AST.connection_status(cfg)})
             if path == "/api/assistant/connect":
-                cfg = C.load()
-                a = dict(cfg.get("assistant") or {})
-                akey = str(a.get("key") or "")
-                if not akey:
-                    akey = secrets.token_hex(8)
-                    a["key"] = akey
-                    C.patch({"assistant": a})
+                box = {}
+
+                def _apply_connect(cur):
+                    a = dict(cur.get("assistant") or {})
+                    akey = str(a.get("key") or "")
+                    if not akey:
+                        akey = secrets.token_hex(8)
+                        a["key"] = akey
+                        cur["assistant"] = a
+                    box["key"] = akey
+
+                cfg = C.update(_apply_connect)
+                akey = box["key"]
                 pub = C.public_base(cfg)
                 if not pub:
                     _host = str(self.headers.get("Host") or "").strip()
@@ -1750,15 +1761,21 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "mcp_url": internal, "public_mcp": public_mcp,
                                         "skill_url": skill_url, "public_base": pub, "key": akey, "text": text})
             if path == "/api/assistant/disconnect":
-                cfg = C.load()
-                a = dict(cfg.get("assistant") or {})
-                old_key = str(a.get("key") or "")
-                a["key"] = secrets.token_hex(8)
-                a["connection"] = {"connected": False, "disconnected": True, "last_seen": 0,
-                                   "first_at": 0, "client": "", "calls": 0,
-                                   "disconnected_at": int(time.time())}
-                a["disconnect_notice"] = "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效；请让用户重新发送新的 Anifin 连接说明。"
-                C.patch({"assistant": a})
+                box = {}
+
+                def _apply_disconnect(cur):
+                    a = dict(cur.get("assistant") or {})
+                    box["old_key"] = str(a.get("key") or "")
+                    a["key"] = secrets.token_hex(8)
+                    a["connection"] = {"connected": False, "disconnected": True, "last_seen": 0,
+                                       "first_at": 0, "client": "", "calls": 0,
+                                       "disconnected_at": int(time.time())}
+                    a["disconnect_notice"] = "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效；请让用户重新发送新的 Anifin 连接说明。"
+                    cur["assistant"] = a
+                    box["a"] = a
+
+                C.update(_apply_disconnect)
+                old_key, a = box["old_key"], box["a"]
                 log(f"已断开小龙猫连接（旧 key {old_key[:4]}… 已失效）")
                 # 如果用户填了小龙猫消息接口，尝试告知一声
                 ep = str(a.get("endpoint") or "").strip()
@@ -2777,8 +2794,9 @@ class H(BaseHTTPRequestHandler):
                             except Exception as e:      # noqa: BLE001
                                 r = {"state": 0, "msg": "状态查询出错: " + str(e)[:80]}
                             if r.get("state") == 2 and r.get("cookies"):
-                                patch = M.login_patch(C.load(), r["cookies"], r.get("client"))
-                                C.patch(patch)
+                                def _apply_115_login(cur):
+                                    cur.update(M.login_patch(cur, r["cookies"], r.get("client")))
+                                C.update(_apply_115_login)
                                 log("115 登录成功 实际登录端=" + str((r.get("client") or {}).get("label") or "")
                                       + " (" + str((r.get("client") or {}).get("ssoent") or "") + ")"
                                       + " 所选=" + str(r.get("requested_app") or "")
@@ -2844,7 +2862,9 @@ class H(BaseHTTPRequestHandler):
                                                 "matched": client.get("matched")})
                     client = quark_offline.mark_requested(
                         quark_offline.client_from_account({"cookies": r["cookies"]}), mode)
-                    C.patch(M.quark_login_patch(C.load(), r["cookies"], client))
+                    def _apply_quark_login(cur):
+                        cur.update(M.quark_login_patch(cur, r["cookies"], client))
+                    C.update(_apply_quark_login)
                     _QKQ.pop(qt, None)
                     log("夸克 网页扫码登录成功"
                           " 实际登录端=" + str(client.get("label") or "")
@@ -3160,15 +3180,21 @@ class H(BaseHTTPRequestHandler):
                     return
                 return self._send(200, res)
             if path == "/api/assistant/disconnect":
-                cfg = C.load()
-                a = dict(cfg.get("assistant") or {})
-                old_key = str(a.get("key") or "")
-                a["key"] = secrets.token_hex(8)
-                a["connection"] = {"connected": False, "disconnected": True, "last_seen": 0,
-                                   "first_at": 0, "client": "", "calls": 0,
-                                   "disconnected_at": int(time.time())}
-                a["disconnect_notice"] = "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效；请让用户重新发送新的 Anifin 连接说明。"
-                C.patch({"assistant": a})
+                box = {}
+
+                def _apply_disconnect(cur):
+                    a = dict(cur.get("assistant") or {})
+                    box["old_key"] = str(a.get("key") or "")
+                    a["key"] = secrets.token_hex(8)
+                    a["connection"] = {"connected": False, "disconnected": True, "last_seen": 0,
+                                       "first_at": 0, "client": "", "calls": 0,
+                                       "disconnected_at": int(time.time())}
+                    a["disconnect_notice"] = "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效；请让用户重新发送新的 Anifin 连接说明。"
+                    cur["assistant"] = a
+                    box["a"] = a
+
+                C.update(_apply_disconnect)
+                old_key, a = box["old_key"], box["a"]
                 log(f"已断开小龙猫连接（旧 key {old_key[:4]}… 已失效）")
                 ep = str(a.get("endpoint") or "").strip()
                 if ep:
@@ -3201,11 +3227,14 @@ class H(BaseHTTPRequestHandler):
                 import acceleration
                 if self.headers.get("X-HC-User-Role") != "ADMIN":
                     return self._send(403, {"ok": False, "error": "仅管理员可配置网盘加速"})
+
+                def _apply_accel(cur):
+                    cur["acceleration"] = acceleration.options(cur, body)
+
                 try:
-                    settings = acceleration.options(C.load(), body)
+                    C.update(_apply_accel)
                 except ValueError as e:
                     return self._send(200, {"ok": False, "error": str(e)})
-                C.patch({"acceleration": settings})
                 return self._send(200, {"ok": True})
             if path == "/api/video-directory/create":
                 try:
@@ -3510,29 +3539,46 @@ class H(BaseHTTPRequestHandler):
                 r = M.add(cfg, body)
                 if not r.get("ok"):
                     return self._send(200, r)
-                C.save(dict(cfg, mounts=r["mounts"]))
-                healed = C.load()
-                if video_store.rebind_targets(healed):
-                    C.save(healed)
+                added_mount = r["mount"]
+                box = {}
+
+                def _apply_mount_add(cur):
+                    ms = list(cur.get("mounts") or [])
+                    if not any(x.get("id") == added_mount.get("id") for x in ms):
+                        ms.append(added_mount)
+                    cur["mounts"] = ms
+                    if video_store.rebind_targets(cur):
+                        box["rebound"] = True
+
+                cfg = C.update(_apply_mount_add)
+                if box.get("rebound"):
                     log("重新挂载后已更新视频目录/任务的 mount_id")
                 log(f"新增挂载 {body.get('name')} ({body.get('type')})")
-                return self._send(200, {"ok": True, "mount": M.masked(r["mount"]),
-                                        "mounts": M.visible(r)})
+                return self._send(200, {"ok": True, "mount": M.masked(added_mount),
+                                        "mounts": M.visible(cfg)})
             if path == "/api/mount/update":
-                cfg = C.load()
-                ms = cfg.get("mounts") or []
-                m = next((x for x in ms if x.get("id") == body.get("id")), None)
-                if not m:
-                    return self._send(200, {"ok": False, "error": "挂载不存在"})
-                if "name" in body:
-                    if error := M.name_error(body["name"]):
-                        return self._send(200, {"ok": False, "error": error})
-                    body["name"] = body["name"].strip()
-                for k in ("name", "root", "video_dir", "video_dir_path"):
-                    if k in body:
-                        m[k] = body[k]
-                C.save(dict(cfg, mounts=ms))
-                return self._send(200, {"ok": True, "mount": M.masked(m)})
+                box = {}
+
+                def _apply_mount_update(cur):
+                    ms = cur.get("mounts") or []
+                    m = next((x for x in ms if x.get("id") == body.get("id")), None)
+                    if not m:
+                        box["err"] = "挂载不存在"
+                        return
+                    if "name" in body:
+                        if error := M.name_error(body["name"]):
+                            box["err"] = error
+                            return
+                        body["name"] = body["name"].strip()
+                    for k in ("name", "root", "video_dir", "video_dir_path"):
+                        if k in body:
+                            m[k] = body[k]
+                    box["m"] = m
+
+                C.update(_apply_mount_update)
+                if box.get("err"):
+                    return self._send(200, {"ok": False, "error": box["err"]})
+                return self._send(200, {"ok": True, "mount": M.masked(box["m"])})
             if path == "/api/mount/test":
                 if body.get("type") == "local":
                     try:
@@ -3548,10 +3594,14 @@ class H(BaseHTTPRequestHandler):
                             tb[k] = qk[k]
                 return self._send(200, M.test_conn(tb))
             if path == "/api/mount/remove":
-                cfg = C.load()
-                r = M.remove(cfg, body.get("id"))
-                C.save(dict(cfg, mounts=r["mounts"]))
-                return self._send(200, {"ok": True, "mounts": M.visible(r)})
+                mid = body.get("id")
+
+                def _apply_mount_remove(cur):
+                    cur["mounts"] = [x for x in (cur.get("mounts") or [])
+                                     if x.get("id") != mid]
+
+                cfg = C.update(_apply_mount_remove)
+                return self._send(200, {"ok": True, "mounts": M.visible(cfg)})
             if path == "/api/follow/start":
                 cfg = C.load()
                 f = cfg.get("follow") or []
@@ -3567,7 +3617,6 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": False, "error": fr.get("error") or "追番失败"})
                 except Exception as _fe:            # noqa: BLE001
                     log(f"追番元数据引用异常 {str(_fe)[:160]}")
-                ex = next((x for x in f if str(x.get("id")) == wid), None)
                 _w0 = None
                 try:
                     _w0 = library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid)
@@ -3583,64 +3632,66 @@ class H(BaseHTTPRequestHandler):
                         _all_sns.append(_sn)
                 if not _all_sns:
                     _all_sns = [1]
-                if ex:
-                    ex["channels"] = list(dict.fromkeys((ex.get("channels") or []) + chans))
-                    _struct_sns = library.structural_season_numbers(_w0 or {})
-                    if len(_struct_sns) == 1:
-                        ex["seasons"] = list(_struct_sns)
-                    if body.get("include_history"):
-                        ex["baseline_ep"] = 0
-                        ex["seasons"] = list(_all_sns)
-                        ex["season_baselines"] = {str(x): 0 for x in _all_sns}
-                    elif not ex.get("seasons"):
-                        ex["seasons"] = follow_ops._default_follow_seasons(cfg, _w0 or {})
-                else:
-                    base_ep = 0
-                    if not body.get("include_history"):
-                        try:
-                            if _w0:
-                                _thr = ((cfg.get("engine") or {}).get("follow_history_threshold") or 30)
-                                base_ep = engine.follow_baseline_ep(_w0, threshold=_thr)
-                        except Exception as _be:              # noqa: BLE001
-                            log(f"追番基线计算失败 {wid}: {str(_be)[:120]}")
-                    _new = {"id": wid, "name": body.get("name") or "", "channels": chans,
-                            "added": int(time.time()), "baseline_ep": base_ep,
-                            "seasons": list(_all_sns) if body.get("include_history")
-                            else follow_ops._default_follow_seasons(cfg, _w0 or {})}
-                    if body.get("include_history"):
-                        _new["season_baselines"] = {str(x): 0 for x in _all_sns}
-                    f.append(_new)
-                # 追番一定带一个已选来源：用户没选时由后端按候选选默认并持久化。
-                _prefs_patch = None
-                _chosen_saved = ""
-                try:
-                    _rec = next((x for x in f if str(x.get("id")) == wid), None)
-                    if _rec is not None:
-                        _sns = list(_rec.get("seasons") or [1])
+                _start_state = {"chosen": "", "was_existing": False}
+
+                def _apply_follow_start(cur):
+                    cf = cur.get("follow") or []
+                    rec = next((x for x in cf if str(x.get("id")) == wid), None)
+                    _start_state["was_existing"] = rec is not None
+                    if rec:
+                        rec["channels"] = list(dict.fromkeys((rec.get("channels") or []) + chans))
+                        _struct_sns = library.structural_season_numbers(_w0 or {})
+                        if len(_struct_sns) == 1:
+                            rec["seasons"] = list(_struct_sns)
+                        if body.get("include_history"):
+                            rec["baseline_ep"] = 0
+                            rec["seasons"] = list(_all_sns)
+                            rec["season_baselines"] = {str(x): 0 for x in _all_sns}
+                        elif not rec.get("seasons"):
+                            rec["seasons"] = follow_ops._default_follow_seasons(cur, _w0 or {})
+                    else:
+                        base_ep = 0
+                        if not body.get("include_history"):
+                            try:
+                                if _w0:
+                                    _thr = ((cur.get("engine") or {}).get("follow_history_threshold") or 30)
+                                    base_ep = engine.follow_baseline_ep(_w0, threshold=_thr)
+                            except Exception as _be:              # noqa: BLE001
+                                log(f"追番基线计算失败 {wid}: {str(_be)[:120]}")
+                        rec = {"id": wid, "name": body.get("name") or "", "channels": chans,
+                               "added": int(time.time()), "baseline_ep": base_ep,
+                               "seasons": list(_all_sns) if body.get("include_history")
+                               else follow_ops._default_follow_seasons(cur, _w0 or {})}
+                        if body.get("include_history"):
+                            rec["season_baselines"] = {str(x): 0 for x in _all_sns}
+                        cf.append(rec)
+                    # 追番一定带一个已选来源：用户没选时由后端按候选选默认并持久化。
+                    try:
+                        _sns = list(rec.get("seasons") or [1])
                         try:
                             _sraw = int(body.get("season") or (max(_sns) if _sns else 1))
                         except (TypeError, ValueError):
                             _sraw = max(_sns) if _sns else 1
                         _sseason = library.resolve_season_number(_w0 or {}, _sraw)
-                        _sg = dict(_rec.get("source_groups") or {}) if isinstance(_rec.get("source_groups"), dict) else {}
+                        _sg = dict(rec.get("source_groups") or {}) if isinstance(rec.get("source_groups"), dict) else {}
                         _explicit = str(body.get("group") or body.get("source_group") or "").strip()
                         _chosen = _explicit or str(library.follow_season_value(_sg, _w0 or {}, _sseason)
-                                                  or _rec.get("source_group") or "").strip()
-                        _sp_now = C.load().get("source_prefs") or {}
+                                                  or rec.get("source_group") or "").strip()
+                        _sp_now = cur.get("source_prefs") or {}
                         _wp_old = _sp_now.get(wid) or {}
                         _old_pref = library.follow_season_value(_wp_old, _w0 or {}, _sseason)
                         if not _chosen and isinstance(_old_pref, dict):
                             _chosen = str(_old_pref.get("group") or "").strip()
                         if not _chosen:
-                            _chosen = _default_follow_source_group(C.load(), _w0 or {}, _sseason)
+                            _chosen = _default_follow_source_group(cur, _w0 or {}, _sseason)
                         if _chosen:
-                            _chosen_saved = _chosen
+                            _start_state["chosen"] = _chosen
                             _keys = library.follow_season_keys(_w0 or {}, _sseason)
                             for _k in _keys:
                                 _sg[_k] = _chosen
-                            _rec["source_groups"] = _sg
+                            rec["source_groups"] = _sg
                             if len(_sns) <= 1:
-                                _rec["source_group"] = _chosen
+                                rec["source_group"] = _chosen
                             _sp = str(body.get("source") or "").strip()
                             if not _sp:
                                 _sp = str((_old_pref.get("source") if isinstance(_old_pref, dict) else "") or "")
@@ -3649,13 +3700,15 @@ class H(BaseHTTPRequestHandler):
                             for _k in _keys:
                                 _wp[_k] = {"source": _sp, "group": _chosen}
                             _prefs[wid] = _wp
-                            _prefs_patch = _prefs
-                except Exception as _de:
-                    log(f"追番默认来源保存失败: {str(_de)[:120]}")
-                if _prefs_patch is not None:
-                    C.patch({"follow": f, "source_prefs": _prefs_patch})
-                else:
-                    C.patch({"follow": f})
+                            cur["source_prefs"] = _prefs
+                    except Exception as _de:
+                        log(f"追番默认来源保存失败: {str(_de)[:120]}")
+                    cur["follow"] = cf
+
+                cfg = C.update(_apply_follow_start)
+                f = cfg.get("follow") or []
+                _chosen_saved = _start_state["chosen"]
+                ex = _start_state["was_existing"]
                 _sr_task = _queue_follow_source_refresh(wid, _w0)
                 follow_ops.schedule_user_library_refresh(log=log)
                 _rec_now = next((x for x in f if str(x.get("id")) == wid), None)
@@ -3740,8 +3793,38 @@ class H(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": False, "error": "找不到作品"})
                 # 拆分后的单季作品：真实季号（如第二季=2）统一落到结构季号 1
                 season = library.resolve_season_number(work, season)
-                ex = next((x for x in f if str(x.get("id")) == wid), None)
-                if not ex:
+                _sd_box = {}
+
+                def _apply_season_download(cur):
+                    cf = cur.get("follow") or []
+                    ex = next((x for x in cf if str(x.get("id")) == wid), None)
+                    if not ex:
+                        ex = {"id": wid, "name": work.get("title") or "", "channels": ["mikan"],
+                              "added": int(time.time()), "seasons": [season]}
+                        cf.append(ex)
+                        try:
+                            follow_ops.ensure_follow_source(cur, ex, work, season=season)
+                        except Exception:
+                            pass
+                    ss = []
+                    for x in ex.get("seasons") or []:
+                        try:
+                            ss.append(int(x))
+                        except (TypeError, ValueError):
+                            pass
+                    if len(library.structural_season_numbers(work)) == 1:
+                        ss = [season]
+                    elif season not in ss:
+                        ss.append(season)
+                    ex["seasons"] = sorted(set(ss))
+                    sb = ex.get("season_baselines") if isinstance(ex.get("season_baselines"), dict) else {}
+                    for _k in library.follow_season_keys(work, season):
+                        sb[_k] = 0
+                    ex["season_baselines"] = sb
+                    cur["follow"] = cf
+                    _sd_box["ex"] = ex
+
+                if not next((x for x in f if str(x.get("id")) == wid), None):
                     try:
                         fr = follow_ops.start_follow(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid,
                                                      title=work.get("title") or "", follow_existing=f)
@@ -3749,26 +3832,8 @@ class H(BaseHTTPRequestHandler):
                             return self._send(200, {"ok": False, "error": fr.get("error") or "追番失败"})
                     except Exception as _fe:          # noqa: BLE001
                         log(f"下载本季追番初始化异常 {str(_fe)[:120]}")
-                    ex = {"id": wid, "name": work.get("title") or "", "channels": ["mikan"],
-                          "added": int(time.time()), "seasons": [season]}
-                    follow_ops.ensure_follow_source(cfg, ex, work, season=season)
-                    f.append(ex)
-                ss = []
-                for x in ex.get("seasons") or []:
-                    try:
-                        ss.append(int(x))
-                    except (TypeError, ValueError):
-                        pass
-                if len(library.structural_season_numbers(work)) == 1:
-                    ss = [season]
-                elif season not in ss:
-                    ss.append(season)
-                ex["seasons"] = sorted(set(ss))
-                sb = ex.get("season_baselines") if isinstance(ex.get("season_baselines"), dict) else {}
-                for _k in library.follow_season_keys(work, season):
-                    sb[_k] = 0
-                ex["season_baselines"] = sb
-                C.patch({"follow": f})
+                C.update(_apply_season_download)
+                ex = _sd_box["ex"]
                 _sr_task = _queue_follow_source_refresh(wid, work)
                 follow_ops.schedule_user_library_refresh(log=log)
                 try:
@@ -3790,9 +3855,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, _sr_payload)
             if path == "/api/follow/source_pref":
                 cfg = C.load()
-                f = cfg.get("follow") or []
                 wid = str(body.get("id") or "")
-                it = next((x for x in f if str(x.get("id")) == wid), None)
                 try:
                     season = int(body.get("season") or 1)
                 except (TypeError, ValueError):
@@ -3811,57 +3874,69 @@ class H(BaseHTTPRequestHandler):
                 # 拆分后的单季作品：真实季号（如第二季=2）写入结构季号 1，同时同步真实季号 key
                 season = library.resolve_season_number(work or {}, season)
                 keys = library.follow_season_keys(work or {}, season)
-                prefs = dict(cfg.get("source_prefs") or {})
-                wp = dict(prefs.get(wid) or {})
-                for key in keys:
-                    wp[key] = {"source": source, "group": group}
-                prefs[wid] = wp
-                if not it:
+                box = {}
+
+                def _apply_source_pref(cur):
+                    prefs = dict(cur.get("source_prefs") or {})
+                    wp = dict(prefs.get(wid) or {})
+                    for key in keys:
+                        wp[key] = {"source": source, "group": group}
+                    prefs[wid] = wp
+                    cur["source_prefs"] = prefs
+                    cf = cur.get("follow") or []
+                    it = next((x for x in cf if str(x.get("id")) == wid), None)
+                    if not it:
+                        box["pending"] = True
+                        return
+                    sg = dict(it.get("source_groups") or {})
+                    for key in keys:
+                        sg[key] = group
+                    it["source_groups"] = sg
+                    sp = dict(it.get("source_platforms") or {})
+                    for key in keys:
+                        sp[key] = source
+                    it["source_platforms"] = sp
+                    if len(library.structural_season_numbers(work or {}) or [1]) <= 1 and len(it.get("seasons") or [1]) <= 1:
+                        it["source_group"] = group
+                    cur["follow"] = cf
+
+                C.update(_apply_source_pref)
+                if box.get("pending"):
                     # 未追番也可以先设默认来源，追番后自动应用
-                    C.patch({"source_prefs": prefs})
                     return self._send(200, {"ok": True, "pending_follow": True,
                                             "source": source, "group": group, "season": season})
-                sg = dict(it.get("source_groups") or {})
-                for key in keys:
-                    sg[key] = group
-                it["source_groups"] = sg
-                sp = dict(it.get("source_platforms") or {})
-                for key in keys:
-                    sp[key] = source
-                it["source_platforms"] = sp
-                if len(library.structural_season_numbers(work or {}) or [1]) <= 1 and len(it.get("seasons") or [1]) <= 1:
-                    it["source_group"] = group
-                C.patch({"follow": f, "source_prefs": prefs})
                 return self._send(200, {"ok": True, "source": source, "group": group, "season": season})
             if path == "/api/follow/update":
-                cfg = C.load()
-                f = cfg.get("follow") or []
-                it = next((x for x in f if str(x.get("id")) == str(body.get("id"))), None)
-                if not it:
-                    return self._send(200, {"ok": False, "error": "找不到追番"})
-                if "interval_minutes" in body:
-                    try:
-                        iv = int(body.get("interval_minutes") or 0)
-                    except Exception:
-                        iv = 0
-                    if iv > 0:
-                        it["interval_minutes"] = iv
-                    else:
-                        it.pop("interval_minutes", None)
-                if "channels" in body and isinstance(body.get("channels"), list):
-                    it["channels"] = body["channels"]
-                C.patch({"follow": f})
-                event_checker.follow_changed("update", str(it.get("id") or ""))
-                return self._send(200, {"ok": True, "follow": f})
+                box = {}
+
+                def _apply_follow_update(cur):
+                    cf = cur.get("follow") or []
+                    it = next((x for x in cf if str(x.get("id")) == str(body.get("id"))), None)
+                    if not it:
+                        box["err"] = "找不到追番"
+                        return
+                    if "interval_minutes" in body:
+                        try:
+                            iv = int(body.get("interval_minutes") or 0)
+                        except Exception:
+                            iv = 0
+                        if iv > 0:
+                            it["interval_minutes"] = iv
+                        else:
+                            it.pop("interval_minutes", None)
+                    if "channels" in body and isinstance(body.get("channels"), list):
+                        it["channels"] = body["channels"]
+                    cur["follow"] = cf
+                    box["it"] = it
+
+                cfg = C.update(_apply_follow_update)
+                if box.get("err"):
+                    return self._send(200, {"ok": False, "error": box["err"]})
+                event_checker.follow_changed("update", str(box["it"].get("id") or ""))
+                return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
             if path == "/api/follow/history":
                 cfg = C.load()
-                f = cfg.get("follow") or []
                 wid = str(body.get("id") or "")
-                it = next((x for x in f if str(x.get("id")) == str(body.get("id"))), None)
-                if not it:
-                    return self._send(200, {"ok": False, "error": "请先开始追番，再添加历史记录"})
-                it["baseline_ep"] = 0
-                it["last_check"] = 0
                 # 多季/拆分记录按季存 baseline：全部清零，否则引擎优先读 season_baselines 会忽略 baseline_ep=0
                 work = None
                 if wid:
@@ -3870,34 +3945,57 @@ class H(BaseHTTPRequestHandler):
                                 or library.catalog_entry(wid))
                     except Exception:
                         work = None
-                sb = it.get("season_baselines") if isinstance(it.get("season_baselines"), dict) else {}
-                _keys = set(sb.keys())
-                for x in (library.structural_season_numbers(work or {}) or []):
-                    _keys.add(str(int(x)))
-                for x in (it.get("seasons") or []):
-                    try:
+                box = {}
+
+                def _apply_follow_history(cur):
+                    cf = cur.get("follow") or []
+                    it = next((x for x in cf if str(x.get("id")) == str(body.get("id"))), None)
+                    if not it:
+                        box["err"] = "请先开始追番，再添加历史记录"
+                        return
+                    it["baseline_ep"] = 0
+                    it["last_check"] = 0
+                    sb = it.get("season_baselines") if isinstance(it.get("season_baselines"), dict) else {}
+                    _keys = set(sb.keys())
+                    for x in (library.structural_season_numbers(work or {}) or []):
                         _keys.add(str(int(x)))
-                    except (TypeError, ValueError):
-                        pass
-                if _keys:
-                    it["season_baselines"] = {k: 0 for k in _keys}
-                C.patch({"follow": f})
+                    for x in (it.get("seasons") or []):
+                        try:
+                            _keys.add(str(int(x)))
+                        except (TypeError, ValueError):
+                            pass
+                    if _keys:
+                        it["season_baselines"] = {k: 0 for k in _keys}
+                    cur["follow"] = cf
+                    box["it"] = it
+
+                cfg = C.update(_apply_follow_history)
+                if box.get("err"):
+                    return self._send(200, {"ok": False, "error": box["err"]})
                 event_checker.follow_changed("history", wid)
-                log(f"手动添加历史记录：{it.get('name') or body.get('id')}")
-                return self._send(200, {"ok": True, "follow": f})
+                log(f"手动添加历史记录：{box['it'].get('name') or body.get('id')}")
+                return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
             if path == "/api/follow/channel/add":
-                cfg = C.load()
-                f = cfg.get("follow") or []
                 wid = str(body.get("id") or "")
                 ch = body.get("channel") or ""
-                it = next((x for x in f if str(x.get("id")) == wid), None)
-                if not it or not ch:
-                    return self._send(200, {"ok": False, "error": "找不到追番或渠道为空"})
-                it["channels"] = list(dict.fromkeys((it.get("channels") or []) + [ch]))
-                C.patch({"follow": f})
+                box = {}
+
+                def _apply_follow_channel(cur):
+                    cf = cur.get("follow") or []
+                    it = next((x for x in cf if str(x.get("id")) == wid), None)
+                    if not it or not ch:
+                        box["err"] = "找不到追番或渠道为空"
+                        return
+                    it["channels"] = list(dict.fromkeys((it.get("channels") or []) + [ch]))
+                    cur["follow"] = cf
+                    box["it"] = it
+
+                cfg = C.update(_apply_follow_channel)
+                if box.get("err"):
+                    return self._send(200, {"ok": False, "error": box["err"]})
                 event_checker.follow_changed("channel", wid)
-                log(f"追番 {it.get('name') or wid} 追加渠道 {ch}")
-                return self._send(200, {"ok": True, "follow": f})
+                log(f"追番 {box['it'].get('name') or wid} 追加渠道 {ch}")
+                return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
             if path == "/api/jellyfin/users/create":
                 cfg = C.load(); jf = cfg["jellyfin"]
                 if not (jf.get("url") and jf.get("api_key")):
@@ -3910,9 +4008,13 @@ class H(BaseHTTPRequestHandler):
                             nm = (r.get("user") or {}).get("name") or (body.get("name") or "").strip()
                             pwd = body.get("password") or ""
                             if nm and pwd:
-                                ups = dict(jf.get("user_passwords") or {})
-                                ups[nm] = pwd
-                                C.patch({"jellyfin": {"user_passwords": ups}})
+                                def _save_user_pw(cur):
+                                    jf_cur = cur.setdefault("jellyfin", {})
+                                    ups = dict(jf_cur.get("user_passwords") or {})
+                                    ups[nm] = pwd
+                                    jf_cur["user_passwords"] = ups
+
+                                C.update(_save_user_pw)
                         except Exception:
                             pass
                         try:
@@ -3951,23 +4053,31 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load(); jf = cfg["jellyfin"]
                 return self._send(200, jelly.refresh_all(jf["url"], jf["api_key"]))
             if path == "/api/follow":
-                cfg = C.load()
-                f = cfg.get("follow") or []
                 item = body.get("item") or body
-                if item.get("id") and not any(str(x.get("id")) == str(item["id"]) for x in f):
-                    f.append(item)
-                C.patch({"follow": f})
+
+                def _apply_follow_upsert(cur):
+                    cf = cur.get("follow") or []
+                    if item.get("id") and not any(str(x.get("id")) == str(item["id"]) for x in cf):
+                        cf.append(item)
+                    cur["follow"] = cf
+
+                cfg = C.update(_apply_follow_upsert)
                 follow_ops.schedule_user_library_refresh(log=log)
                 if item.get("id"):
                     event_checker.follow_changed("update", str(item["id"]))
-                return self._send(200, {"ok": True, "follow": f})
+                return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
             if path == "/api/follow/remove":
-                cfg = C.load()
                 wid = str(body.get("id") or "")
-                removed = next((x for x in (cfg.get("follow") or [])
-                                if str((x or {}).get("id")) == wid), {})
-                f = [x for x in (cfg.get("follow") or []) if str(x.get("id")) != wid]
-                C.patch({"follow": f})
+                box = {}
+
+                def _apply_follow_remove(cur):
+                    old = cur.get("follow") or []
+                    box["removed"] = next((x for x in old
+                                           if str((x or {}).get("id")) == wid), {})
+                    cur["follow"] = [x for x in old if str(x.get("id")) != wid]
+
+                cfg = C.update(_apply_follow_remove)
+                removed = box.get("removed") or {}
                 event_checker.follow_changed("remove", wid)
                 follow_ops.cancel_favorite_transfer(wid)
                 if wid:
@@ -3977,7 +4087,7 @@ class H(BaseHTTPRequestHandler):
                     except Exception as exc:              # noqa: BLE001
                         log(f"移除追番局部刷新失败：{str(exc)[:120]}")
                 follow_ops.schedule_user_library_refresh(log=log)
-                return self._send(200, {"ok": True, "follow": f})
+                return self._send(200, {"ok": True, "follow": cfg.get("follow") or []})
             if path == "/api/notifications/read":
                 if body.get("all"):
                     notify.mark_read(all_=True)
@@ -3989,14 +4099,20 @@ class H(BaseHTTPRequestHandler):
                 wid = str(body.get("id") or "").strip()
                 if not wid:
                     return self._send(200, {"ok": False, "error": "缺 id"})
-                ig = list(C.load().get("ignored_builtin") or [])
-                if body.get("ignore", True):
-                    if wid not in ig:
-                        ig.append(wid)
-                else:
-                    ig = [x for x in ig if x != wid]
-                C.patch({"ignored_builtin": ig})
-                return self._send(200, {"ok": True, "ignored": ig})
+                box = {}
+
+                def _apply_ignored(cur):
+                    ig = list(cur.get("ignored_builtin") or [])
+                    if body.get("ignore", True):
+                        if wid not in ig:
+                            ig.append(wid)
+                    else:
+                        ig = [x for x in ig if x != wid]
+                    cur["ignored_builtin"] = ig
+                    box["ig"] = ig
+
+                C.update(_apply_ignored)
+                return self._send(200, {"ok": True, "ignored": box["ig"]})
             if path == "/api/notify/channels/add":
                 typ = str(body.get("type") or "").strip()
                 if typ not in ("webhook", "bark", "telegram"):
@@ -4011,16 +4127,31 @@ class H(BaseHTTPRequestHandler):
                     ch["chat"] = str(body.get("chat") or "").strip()
                     if not (ch["token"] and ch["chat"]):
                         return self._send(200, {"ok": False, "error": "请填写 token 和 chat id"})
-                cur = C.load().get("notify") or {}
-                chans = list(cur.get("channels") or []) + [ch]
-                C.patch({"notify": {"enabled": True, "channels": chans}})
-                return self._send(200, {"ok": True, "channels": C.load().get("notify", {}).get("channels") or []})
+                box = {}
+
+                def _apply_channel_add(cur):
+                    ncfg = cur.get("notify") or {}
+                    chans = list(ncfg.get("channels") or []) + [ch]
+                    ncfg["enabled"] = True
+                    ncfg["channels"] = chans
+                    cur["notify"] = ncfg
+                    box["chans"] = chans
+
+                C.update(_apply_channel_add)
+                return self._send(200, {"ok": True, "channels": box["chans"]})
             if path == "/api/notify/channels/remove":
                 cid = str(body.get("id") or "")
-                cur = C.load().get("notify") or {}
-                chans = [x for x in (cur.get("channels") or []) if x.get("id") != cid]
-                C.patch({"notify": {"channels": chans}})
-                return self._send(200, {"ok": True, "channels": chans})
+                box = {}
+
+                def _apply_channel_remove(cur):
+                    ncfg = cur.get("notify") or {}
+                    chans = [x for x in (ncfg.get("channels") or []) if x.get("id") != cid]
+                    ncfg["channels"] = chans
+                    cur["notify"] = ncfg
+                    box["chans"] = chans
+
+                C.update(_apply_channel_remove)
+                return self._send(200, {"ok": True, "channels": box["chans"]})
             if path == "/api/meta/migrate":
                 src = str(body.get("from") or "").strip()
                 dst = str(body.get("to") or "").strip()

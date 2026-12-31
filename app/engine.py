@@ -1592,7 +1592,28 @@ def repair_bili_history_name(cfg, work_id, season, episode, log=_log):
                       mount_id + "~" + fid, wanted, "115", season, episode)
     record.update({"bili_filename": wanted, "bili_variant": variant,
                    "strm": dst or strm_path, "name": wanted})
-    C.save(cfg)
+
+    def _apply_repair(cur):
+        hist = cur.get("history")
+        if not isinstance(hist, list):
+            return
+        target = None
+        for h in reversed(hist):
+            if not isinstance(h, dict):
+                continue
+            if (str(h.get("work") or "") == str(work_id)
+                    and int(h.get("season") or 1) == int(season or 1)
+                    and int(h.get("ep") or 0) == int(episode or 0)
+                    and h.get("status") == "done"
+                    and (h.get("bili_job") or h.get("download_type") == "bili_115")):
+                target = h
+                break
+        if target is not None:
+            for key in ("bili_filename", "bili_variant", "strm", "name"):
+                if key in record:
+                    target[key] = record[key]
+
+    C.update(_apply_repair)
     return {"ok": True, "filename": wanted, "variant": variant,
             "fid": fid, "strm": dst or strm_path}
 

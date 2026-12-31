@@ -593,7 +593,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         with patch.object(library, "get", return_value=self.work), \
              patch.object(DM.DS, "sources_for_work", return_value=side), \
              patch.object(engine, "add_video_download", side_effect=fake_add), \
-             patch.object(DM.C, "save") as save:
+             patch.object(DM.C, "update") as upd:
             r = DM.download_source_season(self.cfg, self.work["id"], season=1,
                                           source="mikan", group="G1", log=lambda *a: None)
         self.assertTrue(r["ok"], r)
@@ -608,7 +608,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
             self.assertEqual(a["work_id"], self.work["id"])
             self.assertEqual(a["rel"], self.work["path"])
             self.assertTrue(a["allow_multi_version"])
-        save.assert_called_once()
+        upd.assert_called_once()
 
     def test_download_source_season_falls_back_to_runtime_collect(self):
         side = []
@@ -623,7 +623,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
              patch.object(engine, "collect_sources", return_value=collected) as collect, \
              patch.object(engine, "add_video_download",
                           side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
-             patch.object(DM.C, "save"):
+             patch.object(DM.C, "update"):
             r = DM.download_source_season(self.cfg, self.work["id"], season=1,
                                           group="G1", log=lambda *a: None)
         self.assertTrue(r["ok"], r)
@@ -643,7 +643,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
              patch.object(DM, "enqueue_trial_episode",
                           side_effect=lambda cfg, wid, **kw:
                           queued.append(kw["episode"]) or {"ok": True}), \
-             patch.object(DM.C, "save"):
+             patch.object(DM.C, "update"):
             result = DM.download_source_season(self.cfg, self.work["id"], season=1,
                                                source="bilibili", group="B站",
                                                log=lambda *a: None)
@@ -668,7 +668,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         with patch.object(library, "get", return_value=self.work), \
              patch.object(engine, "add_video_download",
                           side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
-             patch.object(DM.C, "save"):
+             patch.object(DM.C, "update"):
             r = DM.download_source_season(self.cfg, self.work["id"], season=2,
                                           group="G1", log=lambda *a: None)
         self.assertTrue(r["ok"], r)
@@ -684,7 +684,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
              patch.object(DM.DS, "sources_for_work", return_value=side), \
              patch.object(engine, "add_video_download",
                           side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
-             patch.object(DM.C, "save"):
+             patch.object(DM.C, "update"):
             r = DM.download_source_season(self.cfg, self.work["id"], season=2,
                                           group="G1", log=lambda *a: None)
         self.assertTrue(r["ok"], r)
@@ -749,7 +749,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
              patch.object(DM.DS, "sources_for_work", return_value=side), \
              patch.object(engine, "add_video_download",
                           side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
-             patch.object(DM.C, "save"):
+             patch.object(DM.C, "update"):
             r = DM.download_source_season(self.cfg, self.work["id"], season=1,
                                           group="G1", log=lambda *a: None)
         self.assertTrue(r["ok"], r)
@@ -771,7 +771,7 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
              patch.object(DM.DS, "sources_for_work", return_value=side), \
              patch.object(engine, "add_video_download",
                           side_effect=lambda cfg, args, log=None: added.append(args) or {"ok": True}), \
-             patch.object(DM.C, "save"):
+             patch.object(DM.C, "update"):
             r = DM.download_source_season(self.cfg, self.work["id"], season=1,
                                           group="G1", log=lambda *a: None)
         self.assertTrue(r["ok"], r)

@@ -568,6 +568,51 @@ class FollowApiTests(unittest.TestCase):
         self.assertEqual(efs.call_args.kwargs["season"], 1)
         self.assertEqual(seed.call_args.args[2:], ("w2", [1]))
 
+    def test_follow_start_preserves_concurrent_follow_added_during_route(self):
+        A = self.A
+        work = split_work()
+
+        def start_and_patch(*args, **kwargs):
+            # 模拟 start_follow 执行期间另一处写入追番
+            A.C.patch({"follow": [{"id": "w9", "name": "并发加入", "channels": ["mikan"]}]})
+            return {"ok": True}
+
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", side_effect=start_and_patch), \
+             patch.object(A.engine, "follow_baseline_ep", return_value=0), \
+             patch.object(A, "_default_follow_source_group", return_value="GroupA"), \
+             patch.object(A, "_seed_pending_downloads", return_value=0), \
+             patch.object(A.follow_ops, "schedule_user_library_refresh"), \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             patch.object(A.event_checker, "follow_changed"), \
+             self.threads_inline():
+            r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
+                                                "channels": ["mikan"]})
+        self.assertTrue(r["ok"], r)
+        ids = [x["id"] for x in A.C.load()["follow"]]
+        self.assertEqual(ids, ["w9", "w2"])
+
+    def test_follow_season_download_preserves_concurrent_follow(self):
+        A = self.A
+        work = split_work()
+
+        def start_and_patch(*args, **kwargs):
+            A.C.patch({"follow": [{"id": "w9", "name": "并发加入", "channels": ["mikan"]}]})
+            return {"ok": True}
+
+        with patch.object(A.library, "get", return_value=work), \
+             patch.object(A.follow_ops, "start_follow", side_effect=start_and_patch), \
+             patch.object(A.follow_ops, "ensure_follow_source", return_value="GroupA"), \
+             patch.object(A, "_seed_pending_downloads", return_value=0), \
+             patch.object(A, "_queue_follow_source_refresh"), \
+             patch.object(A.follow_ops, "schedule_user_library_refresh"), \
+             patch.object(A.follow_ops, "sync_follow_to_jellyfin", return_value=None), \
+             self.threads_inline():
+            r = self.post("/api/follow/season_download", {"id": "w2", "season": 2})
+        self.assertTrue(r["ok"], r)
+        ids = [x["id"] for x in A.C.load()["follow"]]
+        self.assertEqual(ids, ["w9", "w2"])
+
     def test_follow_season_download_invalid_params(self):
         A = self.A
         self.assertFalse(self.post("/api/follow/season_download", {"id": "", "season": 1})["ok"])

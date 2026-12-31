@@ -419,7 +419,7 @@ class VodFullFlowTests(HttpAcceptanceBase):
              patch.object(DM.DS, "sources_for_work", return_value=side), \
              patch.object(engine, "add_video_download", side_effect=fake_add), \
              patch.object(DM.BUS, "expand_and_persist", return_value=0), \
-             patch.object(DM.C, "save"), \
+             patch.object(DM.C, "update"), \
              patch.object(A.event_checker, "download_requested"):
             r = self.post("/api/work/download_source", {
                 "id": self.work["id"], "season": 1, "source": "mikan",

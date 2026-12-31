@@ -40,12 +40,16 @@ class BiliHistoryRepairTests(unittest.TestCase):
             adapter = FakeAdapter()
             work = {"id": "w1", "title": "测试作品", "year": "2026", "tmdb": "1",
                     "library": "动漫", "path": "动漫/2026年-秋季番/测试作品 (2026)"}
+            def _run_update(fn):
+                cur = {"history": [record]}
+                fn(cur)
+                return cur
             with patch.object(engine.library, "get", return_value=work), \
                  patch.object(engine.video_manager.VideoManager, "cloud_adapter", return_value=adapter), \
                  patch.object(engine.vbili, "playurl",
                               return_value={"height": 1080, "codecs": "avc1.640032"}), \
                  patch.object(engine, "_write_strm", return_value=str(strm)), \
-                 patch.object(engine.C, "save") as save:
+                 patch.object(engine.C, "update", side_effect=_run_update) as upd:
                 result = engine.repair_bili_history_name(cfg, "w1", 3, 1,
                                                          log=lambda *_: None)
             self.assertTrue(result["ok"])
@@ -53,7 +57,7 @@ class BiliHistoryRepairTests(unittest.TestCase):
                              [("f123", "测试作品 - S03E01 - B站官方 中字 1080p 8bit AVC.mp4")])
             self.assertEqual(record["bili_filename"], adapter.renamed[0][1])
             self.assertEqual(record["bili_variant"], "B站官方 中字 1080p 8bit AVC")
-            save.assert_called_once_with(cfg)
+            upd.assert_called_once()
 
 
 if __name__ == "__main__":

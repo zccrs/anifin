@@ -269,7 +269,7 @@ class EngineBiliLegacyDirTest(unittest.TestCase):
              patch.object(engine.vbili, "playurl", return_value={}), \
              patch.object(engine.vbili, "stream_variant", return_value="1080p"), \
              patch.object(engine, "_write_strm", return_value="/tmp/a.strm"), \
-             patch.object(engine.C, "save"):
+             patch.object(engine.C, "update"):
             res = engine.repair_bili_history_name(cfg, "w1", 1, 1, log=lambda *_: None)
         self.assertTrue(res["ok"])
         self.assertIn(("rename", "f1", res["filename"]), seen)
@@ -319,7 +319,7 @@ class EngineBiliLegacyDirTest(unittest.TestCase):
              patch.object(engine.vbili, "playurl", return_value={}), \
              patch.object(engine.vbili, "stream_variant", return_value="1080p"), \
              patch.object(engine, "_write_strm", return_value="/tmp/a.strm"), \
-             patch.object(engine.C, "save"):
+             patch.object(engine.C, "update"):
             res = engine.repair_bili_history_name(cfg, "w1", 1, 1, log=lambda *_: None)
         self.assertTrue(res["ok"])
         self.assertIn("legacy", seen)
