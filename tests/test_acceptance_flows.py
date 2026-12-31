@@ -6,6 +6,7 @@
 真实凭证验证见 tests/test_real_credentials.py（默认跳过，需 --real/环境开关）。
 """
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -29,6 +30,7 @@ import jf_libraries
 import library
 import main as A
 import placeholder
+import strm_verify
 import video_manager
 import video_store
 
@@ -627,7 +629,10 @@ class DuplicateDetectionAcceptanceTests(unittest.TestCase):
         cfg = {"meta_dir": str(meta), "public_base": "http://anifin.test",
                "video_target": self.target}
         with patch("meta_layout.USER_LAYER_ROOT", str(upper)), \
-             patch("meta_layout.META_ROOT", str(meta)):
+             patch("meta_layout.META_ROOT", str(meta)), \
+             patch.dict(os.environ, {"ANIFIN_STRM_VERIFY_DIR": str(self.root / "verify")}):
+            # 后台核验负责收敛重复 strm；详情读路径只读缓存，不再有写副作用。
+            strm_verify.refresh(cfg, work)
             result = video_manager.VideoManager(cfg).existing_video_map(work)
         self.assertIn((1, 1), result)
         self.assertEqual(len(result[(1, 1)]["videos"]), 2)

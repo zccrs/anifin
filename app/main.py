@@ -4258,6 +4258,12 @@ def initialize_background():
         threading.Thread(target=meta_storage.image_cache_summary, daemon=True).start()
     except Exception:
         pass
+    # 详情页零网盘（B09）：.strm 核验只在这里的后台 worker + 定时 sweep 里跑。
+    try:
+        import strm_verify
+        strm_verify.start(log_fn=log)
+    except Exception as exc:                          # noqa: BLE001
+        log(f"启动 .strm 核验后台任务失败：{str(exc)[:120]}")
     try:
         event_checker.start(log=log)
     except Exception as exc:                          # noqa: BLE001

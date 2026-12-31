@@ -1,0 +1,304 @@
+"""作品详情页 .strm 存在性核验缓存：读路径零网盘、零写副作用。
+
+B09 约束：``/api/work`` 详情只能读本地 ``.strm``，绝不列网盘目录。核验（云端
+视频是否还在）由本模块的后台 worker / 定时 sweep 执行，结果落盘；详情读路径
+只读该缓存，缓存缺失或过期一律按“不可核验 → 保留本地 strm”处理。
+
+删重复 ``.strm``（``VideoManager.cleanup_duplicate_strm``）连同 ``jf_refresh``
+通知也只在后台核验里发生，详情 GET 不再有写副作用。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import queue
+import re
+import threading
+import time
+
+DEFAULT_TTL = 6 * 3600.0
+DEFAULT_SWEEP_INTERVAL = 900.0
+MIN_REFRESH_INTERVAL = 60.0
+
+_Thread = threading.Thread
+
+_LOCK = threading.Lock()
+_PENDING = set()
+_LAST_RUN = {}
+_QUEUE = queue.Queue(maxsize=512)
+_WORKER = None
+_STOP = None
+_LOGGER = None
+_SAFE_KEY = re.compile(r"[^0-9A-Za-z._-]")
+
+
+def log(msg):
+    try:
+        if _LOGGER is not None:
+            _LOGGER(msg)
+            return
+    except Exception:                                   # noqa: BLE001
+        pass
+    try:
+        import logging
+        logging.getLogger("anifin.strm_verify").info(msg)
+    except Exception:                                   # noqa: BLE001
+        pass
+
+
+def ttl_seconds():
+    try:
+        return max(0.0, float(os.environ.get("ANIFIN_STRM_VERIFY_TTL", DEFAULT_TTL)))
+    except (TypeError, ValueError):
+        return DEFAULT_TTL
+
+
+def sweep_seconds():
+    try:
+        return max(60.0, float(os.environ.get("ANIFIN_STRM_VERIFY_SWEEP", DEFAULT_SWEEP_INTERVAL)))
+    except (TypeError, ValueError):
+        return DEFAULT_SWEEP_INTERVAL
+
+
+def cache_root():
+    """核验缓存目录：状态目录而非元数据目录（不能被 JF 扫描/提交）。"""
+    env = str(os.environ.get("ANIFIN_STRM_VERIFY_DIR") or "").strip()
+    if env:
+        return env
+    return "/data/.anifin-overlay/strm-verify"
+
+
+def work_key(work):
+    if not isinstance(work, dict):
+        return ""
+    raw = str(work.get("id") or "").strip() or str(work.get("path") or "").strip()
+    if not raw:
+        return ""
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+    return _SAFE_KEY.sub("_", raw)[:64] + "-" + digest
+
+
+def _snapshot(work):
+    """核验所需的作品快照（不含体积大的 seasons 明细）。"""
+    if not isinstance(work, dict):
+        return {}
+    return {k: v for k, v in work.items()
+            if k not in ("seasons", "videos", "episodes", "detail")}
+
+
+def _cache_path(work):
+    key = work_key(work)
+    if not key:
+        return ""
+    return os.path.join(cache_root(), key + ".json")
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_json(path, payload):
+    tmp = path + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def _decode_targets(payload):
+    out = {}
+    targets = payload.get("targets") if isinstance(payload, dict) else None
+    if not isinstance(targets, dict):
+        return out
+    for key, recs in targets.items():
+        provider, _, mid = str(key).partition("|")
+        if not provider or not isinstance(recs, list):
+            continue
+        out[(provider, mid)] = [r for r in recs if isinstance(r, dict)]
+    return out
+
+
+def _encode_targets(verified):
+    out = {}
+    for key, recs in (verified or {}).items():
+        try:
+            provider, mid = key
+        except (TypeError, ValueError):
+            continue
+        out["%s|%s" % (provider, mid)] = list(recs or [])
+    return out
+
+
+def load(cfg, work, now=None):
+    """读路径唯一入口：只读本地缓存，绝不触发网盘请求。
+
+    返回 ``{(provider, mount_id): [records]}``；缓存缺失/过期返回 ``{}``，
+    调用方据此按“不可核验 → 保留本地 strm”处理。
+    """
+    path = _cache_path(work)
+    if not path:
+        return {}
+    payload = _read_json(path)
+    if not payload:
+        return {}
+    ts = float(payload.get("ts") or 0)
+    ttl = ttl_seconds()
+    now = time.time() if now is None else now
+    if ttl > 0 and (now - ts) > ttl:
+        return {}
+    return _decode_targets(payload)
+
+
+def save(cfg, work, verified, now=None):
+    path = _cache_path(work)
+    if not path:
+        return False
+    return _write_json(path, {
+        "ts": time.time() if now is None else now,
+        "work": _snapshot(work),
+        "targets": _encode_targets(verified),
+    })
+
+
+def refresh(cfg, work, *, cleanup=True):
+    """后台核验：列网盘真实视频 → 落盘缓存 → 收敛重复 .strm。
+
+    只允许后台 worker / 定时任务 / 下载整理调用；详情 GET 不得调用。
+    """
+    import video_manager as VM
+    vm = VM.VideoManager(cfg)
+    files = vm._collect_strm_files(work)
+    verified = vm._verified_target_records(work) if files else {}
+    save(cfg, work, verified)
+    if cleanup and files:
+        try:
+            vm.cleanup_duplicate_strm(work, files=files, verified=verified)
+        except Exception as exc:                        # noqa: BLE001
+            log("清理重复 .strm 失败：%s" % str(exc)[:120])
+    return verified
+
+
+def request_refresh(cfg, work, *, force=False):
+    """把作品排进后台核验队列；同一作品有冷却，重复请求直接丢弃。"""
+    key = work_key(work)
+    if not key:
+        return False
+    now = time.time()
+    with _LOCK:
+        if key in _PENDING:
+            return False
+        last = float(_LAST_RUN.get(key) or 0)
+        if not force and last and (now - last) < MIN_REFRESH_INTERVAL:
+            return False
+        _PENDING.add(key)
+    try:
+        _QUEUE.put_nowait((key, cfg if isinstance(cfg, dict) else None,
+                           _snapshot(work)))
+    except queue.Full:
+        with _LOCK:
+            _PENDING.discard(key)
+        return False
+    return True
+
+
+def pending():
+    with _LOCK:
+        return len(_PENDING)
+
+
+def _worker_loop(stop):
+    while not stop.is_set():
+        try:
+            key, cfg, work = _QUEUE.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        try:
+            refresh(cfg, work)
+        except Exception as exc:                        # noqa: BLE001
+            log("后台核验 .strm 失败：%s" % str(exc)[:120])
+        finally:
+            with _LOCK:
+                _PENDING.discard(key)
+                _LAST_RUN[key] = time.time()
+
+
+def start(log_fn=None):
+    """启动后台核验 worker（幂等）。只在服务启动时调用。"""
+    global _WORKER, _STOP, _LOGGER
+    if log_fn is not None:
+        _LOGGER = log_fn
+    with _LOCK:
+        if _WORKER is not None and _WORKER.is_alive():
+            return True
+        _STOP = threading.Event()
+        stop = _STOP
+        _WORKER = _Thread(target=_worker_loop, args=(stop,), daemon=True,
+                          name="strm-verify")
+    _WORKER.start()
+    return True
+
+
+def stop():
+    global _WORKER, _STOP
+    with _LOCK:
+        worker, stop_ev = _WORKER, _STOP
+        _WORKER, _STOP = None, None
+    if stop_ev is not None:
+        stop_ev.set()
+    if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+        worker.join(timeout=1.0)
+
+
+def reset():
+    """测试钩子：停 worker 并清空队列/冷却状态。"""
+    stop()
+    while True:
+        try:
+            _QUEUE.get_nowait()
+        except queue.Empty:
+            break
+    with _LOCK:
+        _PENDING.clear()
+        _LAST_RUN.clear()
+
+
+def sweep(cfg=None, *, limit=25, now=None):
+    """定时 sweep：把缓存已过期的作品重新排进后台核验。返回入队数量。"""
+    root = cache_root()
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return 0
+    now = time.time() if now is None else now
+    stale_after = max(60.0, ttl_seconds() / 2.0)
+    queued = 0
+    for name in names:
+        if queued >= limit:
+            break
+        if not name.endswith(".json"):
+            continue
+        payload = _read_json(os.path.join(root, name))
+        if not payload:
+            continue
+        work = payload.get("work") if isinstance(payload.get("work"), dict) else {}
+        if not work:
+            continue
+        if (now - float(payload.get("ts") or 0)) < stale_after:
+            continue
+        if request_refresh(cfg, work, force=True):
+            queued += 1
+    return queued

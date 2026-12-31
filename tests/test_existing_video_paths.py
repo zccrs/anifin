@@ -1,10 +1,13 @@
 import unittest
 from pathlib import Path
 import tempfile
+import time
 from unittest import mock
 import os, sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
+import strm_verify
+import video_manager
 import video_store as VS
 import videolayout as VL
 
@@ -45,6 +48,126 @@ class ExistingVideoPathTests(unittest.TestCase):
 
     def test_no_target_returns_empty(self):
         self.assertEqual(VS.existing_video_map({}, {"title": "x"}), {})
+
+
+class DetailReadPathIsLocalOnlyTests(unittest.TestCase):
+    """B09：详情读路径零网盘请求、零写副作用，核验只走后台缓存。"""
+
+    WORK = {"id": "212bcb8bcc2f", "title": "冰之城墙", "year": "2026",
+            "library": "动漫", "tmdb": "283428",
+            "path": "动漫/2026年-春季番/冰之城墙 (2026)"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        for p in (mock.patch("meta_layout.USER_LAYER_ROOT", ""),
+                  mock.patch("meta_layout.META_ROOT", "")):
+            p.start()
+            self.addCleanup(p.stop)
+        env = mock.patch.dict(os.environ, {"ANIFIN_STRM_VERIFY_DIR": str(self.base / "verify")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _cfg(self):
+        return {"meta_dir": str(self.base / "meta"), "public_base": "http://anifin.test",
+                "mounts": [{"id": "m1", "type": "115", "name": "115", "cookies": "ck"}],
+                "video_target": {"mount_id": "m1", "type": "115", "cid": "root",
+                                 "virtual": "/115网盘/视频"}}
+
+    def _season(self, work=None):
+        work = work or self.WORK
+        d = self.base / "meta" / work["path"] / "Season 01"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _strm(self, name, fid, work=None):
+        d = self._season(work)
+        (d / name).write_text(
+            "http://anifin.test/v/115/m1~%s/%s.mkv" % (fid, Path(name).stem),
+            encoding="utf-8")
+        return d / name
+
+    def test_detail_map_never_lists_cloud_directories_and_keeps_local_strm(self):
+        self._strm("冰之城墙 - S01E01.strm", "f1")
+        self._strm("冰之城墙 - S01E02.strm", "f2")
+        cfg = self._cfg()
+        with mock.patch.object(VS, "cookies",
+                               side_effect=AssertionError("detail must not read cloud credentials")) as creds, \
+             mock.patch.object(VS.v115, "list_dir",
+                               side_effect=AssertionError("detail must not list cloud directories")) as ls, \
+             mock.patch.object(video_manager.VideoManager, "_verified_target_records",
+                               side_effect=AssertionError("detail must not run cloud verification")) as verify, \
+             mock.patch.object(strm_verify, "request_refresh", return_value=True) as queued:
+            result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+        # 缓存缺失 = 不可核验 → 保留本地 strm
+        self.assertEqual(sorted(result), [(1, 1), (1, 2)])
+        creds.assert_not_called()
+        ls.assert_not_called()
+        verify.assert_not_called()
+        queued.assert_called_once()
+
+    def test_detail_map_has_no_write_side_effects(self):
+        d = self._season()
+        self._strm("冰之城墙 - S01E01 - 1080p.strm", "f1")
+        self._strm("冰之城墙 - S01E01 - 1080p v2.strm", "f2")
+        cfg = self._cfg()
+        with mock.patch.object(video_manager.VideoManager, "cleanup_duplicate_strm",
+                               side_effect=AssertionError("detail must not delete .strm")) as cleanup, \
+             mock.patch("jf_refresh.notify_path",
+                        side_effect=AssertionError("detail must not notify jellyfin")), \
+             mock.patch("os.remove", side_effect=AssertionError("detail must not remove files")), \
+             mock.patch.object(strm_verify, "request_refresh", return_value=True):
+            result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+        cleanup.assert_not_called()
+        self.assertEqual(len(result[(1, 1)]["videos"]), 2)
+        self.assertEqual(sorted(p.name for p in d.glob("*.strm")), [
+            "冰之城墙 - S01E01 - 1080p v2.strm",
+            "冰之城墙 - S01E01 - 1080p.strm",
+        ])
+
+    def test_detail_map_hides_deleted_strm_from_background_cache_only(self):
+        self._strm("冰之城墙 - S01E01.strm", "f1")
+        self._strm("冰之城墙 - S01E02.strm", "f2")
+        cfg = self._cfg()
+        strm_verify.save(cfg, self.WORK, {("115", "m1"): [{
+            "season": 1, "episode": 2, "name": "冰之城墙 - S01E02.mkv",
+            "size": 100, "path": "/115网盘/视频/动漫/Season 01/冰之城墙 - S01E02.mkv",
+            "provider": "115", "fid": "f2", "pc": "", "mount_id": "m1",
+        }]})
+        with mock.patch.object(VS, "cookies",
+                               side_effect=AssertionError("detail must not read cloud credentials")) as creds, \
+             mock.patch.object(VS.v115, "list_dir",
+                               side_effect=AssertionError("detail must not list cloud directories")) as ls, \
+             mock.patch.object(strm_verify, "request_refresh", return_value=True) as queued:
+            result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+        self.assertEqual(sorted(result), [(1, 2)])
+        creds.assert_not_called()
+        ls.assert_not_called()
+        queued.assert_not_called()   # 缓存命中：不再排队核验
+
+    def test_detail_map_cost_does_not_depend_on_having_videos(self):
+        elapsed = {}
+        for label, count in (("videos", 30), ("empty", 0)):
+            with self.subTest(label=label):
+                work = dict(self.WORK, id="w-" + label,
+                            path="动漫/2026年-春季番/冰之城墙-%s (2026)" % label)
+                for i in range(1, count + 1):
+                    self._strm("冰之城墙 - S01E%02d.strm" % i, "f%d" % i, work)
+                cfg = self._cfg()
+                with mock.patch.object(VS, "cookies",
+                                       side_effect=AssertionError("detail must not read cloud credentials")) as creds, \
+                     mock.patch.object(VS.v115, "list_dir",
+                                       side_effect=AssertionError("detail must not list cloud directories")) as ls, \
+                     mock.patch.object(strm_verify, "request_refresh", return_value=True):
+                    t0 = time.perf_counter()
+                    result = video_manager.VideoManager(cfg).existing_video_map(work)
+                    elapsed[label] = time.perf_counter() - t0
+                creds.assert_not_called()
+                ls.assert_not_called()
+                self.assertEqual(bool(result), bool(count))
+                self.assertLess(elapsed[label], 0.2, "%s 详情读路径耗时 %.3fs" % (label, elapsed[label]))
+        self.assertLess(elapsed["videos"], 10 * max(elapsed["empty"], 0.001) + 0.05)
 
 
 if __name__ == "__main__":

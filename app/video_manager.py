@@ -26,6 +26,7 @@ import urllib.parse
 import config as C
 import cloud_gate
 import meta_layout as ML
+import strm_verify
 import videolayout as layout
 import video_store
 
@@ -1296,8 +1297,9 @@ class VideoManager:
         return list(files.values())
 
     def _verified_target_records(self, work):
-        """只读列举已配置存储的真实视频，用于剔除指向已删视频的 strm。
+        """列举已配置存储的真实视频，用于剔除指向已删视频的 strm。
 
+        会列网盘目录（B09）：只允许后台核验/整理调用；详情读路径严禁调用。
         凭据不可用或列举失败时跳过该目标；绝不把网盘记录当作视频来源。
         """
         verified = {}
@@ -1376,7 +1378,11 @@ class VideoManager:
         return fp
 
     def cleanup_duplicate_strm(self, work, files=None, verified=None):
-        """合并同一集同一来源的历史重复 .strm（仅删重复项，不删唯一文件）。"""
+        """合并同一集同一来源的历史重复 .strm（仅删重复项，不删唯一文件）。
+
+        有写副作用（os.remove + jf_refresh）：只能在后台核验/下载整理里执行，
+        不得挂在详情 GET 上（B09）。
+        """
         if files is None:
             files = self._collect_strm_files(work)
         if verified is None:
@@ -1522,22 +1528,30 @@ class VideoManager:
 
     def _scan_strm_existing_videos(self, work, out):
         files = self._collect_strm_files(work)
-        verified = self._verified_target_records(work) if files else {}
+        # 详情读路径零网盘（B09）：核验结果只从后台落盘缓存读，缓存缺失/过期按
+        # “不可核验 → 保留本地 strm”处理，同时把作品排给后台核验队列。
+        verified = strm_verify.load(self.cfg, work) if files else {}
+        if files and not verified:
+            strm_verify.request_refresh(self.cfg, work)
         records = [f for f in files if self._strm_entry_exists(f, verified)]
         self._add_strm_records(work, records, out)
 
-    def existing_video_map(self, work, cleanup_duplicates=True):
+    def refresh_verified_videos(self, work, *, cleanup=True):
+        """后台核验入口：列网盘真实视频并落盘缓存（详情 GET 不得调用）。"""
+        return strm_verify.refresh(self.cfg, work, cleanup=cleanup)
+
+    def existing_video_map(self, work):
         """详情页视频映射 {(season, ep): {name,size,path,videos}}。
 
         只以真实存在的本地 .strm / 可播放文件为准；strm 指向的存储视频不存在
         时不返回该条，且不从 sidecar/网盘记录或过期缓存凭空生成视频。
+
+        读路径严格只读：不列网盘目录、不删重复 .strm、不发 jf_refresh 通知。
         """
         out = {}
         if not isinstance(work, dict):
             return out
         try:
-            if cleanup_duplicates:
-                self.cleanup_duplicate_strm(work)
             self._scan_strm_existing_videos(work, out)
             self._scan_local_playable_videos(work, out)
         except Exception:

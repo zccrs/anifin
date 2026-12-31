@@ -1,4 +1,5 @@
 """strm 存在性核验、幂等生成与历史重复收敛单测。"""
+import os
 import sys
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import library
+import strm_verify
 import video_manager
 import video_store
 import videolayout as VL
@@ -50,12 +52,19 @@ class StrmDedupTests(unittest.TestCase):
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)
+        # 核验缓存隔离到临时目录：读路径只读缓存，网络只发生在后台核验。
+        env = patch.dict(os.environ, {"ANIFIN_STRM_VERIFY_DIR": str(self.root / "verify")})
+        env.start()
+        self.addCleanup(env.stop)
 
-    def _tree(self, tree, fn):
+    def _tree(self, tree, fn, work=WORK):
         with patch.object(video_store, "cookies", return_value="ck"), \
              patch.object(video_store.v115, "list_dir",
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
-            return fn(video_manager.VideoManager(self.cfg))
+            vm = video_manager.VideoManager(self.cfg)
+            # 核验只在后台跑：先落盘缓存并收敛重复，详情读路径随后只读缓存。
+            strm_verify.refresh(self.cfg, work)
+            return fn(vm)
 
     def _strm(self, name, fid, video_name=None):
         video_name = video_name or (Path(name).stem + ".mkv")
@@ -159,7 +168,7 @@ class StrmDedupTests(unittest.TestCase):
         self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
         self._strm("Test - S01E02.strm", "f2", "Test - S01E02.mkv")
         work = dict(WORK, title="Test New Title")
-        result = self._tree(tree, lambda vm: vm.existing_video_map(work))
+        result = self._tree(tree, lambda vm: vm.existing_video_map(work), work)
         self.assertEqual(sorted(result), [(1, 1), (1, 2)])
         self.assertEqual(result[(1, 1)]["videos"][0]["name"], "Test - S01E01.mkv")
 
@@ -176,7 +185,7 @@ class StrmDedupTests(unittest.TestCase):
         }
         self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
         work = dict(WORK, title="Test New")
-        result = self._tree(tree, lambda vm: vm.existing_video_map(work))
+        result = self._tree(tree, lambda vm: vm.existing_video_map(work), work)
         self.assertEqual(len(result[(1, 1)]["videos"]), 1)
 
     def test_unverifiable_cloud_layout_keeps_local_strm(self):
@@ -198,7 +207,7 @@ class StrmDedupTests(unittest.TestCase):
         self._strm("Test - S01E01.strm", "f1", "Test - S01E01.mkv")
         self._strm("Test - S01E02.strm", "f2", "Test - S01E02.mkv")
         work = dict(WORK, title="Test New")
-        result = self._tree(tree, lambda vm: vm.existing_video_map(work))
+        result = self._tree(tree, lambda vm: vm.existing_video_map(work), work)
         self.assertNotIn((1, 1), result)
         self.assertIn((1, 2), result)
 
