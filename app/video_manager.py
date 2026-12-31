@@ -198,6 +198,15 @@ def _norm_variant_tag(value):
     return re.sub(r"[\s._\-–—]+", " ", str(value or "")).strip().lower()
 
 
+def _variant_match_tag(value):
+    text = str(value or "").strip()
+    # Canonical filename suffixes already use the same separator and order.
+    if re.search(r"\s+-\s+", text):
+        return _norm_variant_tag(text)
+    parsed = layout.version_from_title(text)
+    return _norm_variant_tag(parsed or text)
+
+
 def _strm_variant_from_fname(fname, movie=False, base_std=""):
     """从最终视频文件名提取版本后缀（如 [Group] - 1080p / 2160p）。"""
     stem = os.path.splitext(os.path.basename(str(fname or "")))[0].strip()
@@ -760,11 +769,15 @@ class VideoManager:
     def _record_matches_version(self, rec, work, version=None, source_size=None):
         if layout._category(work) == "电影":
             return True
-        if version is None:
+        if version is None and source_size is None:
             return True
         wanted = _norm_variant_tag(self.version_from_title(version)) if version is not None else ""
-        got = _norm_variant_tag(self.variant_from_fname(rec.get("name"), movie=False))
-        if not wanted:
+        got = _variant_match_tag(self.variant_from_fname(rec.get("name"), movie=False))
+        if wanted and got:
+            return got == wanted
+        # Legacy files without a variant suffix have no reliable version
+        # identity. Match them only when both known file sizes are equal.
+        if not wanted or not got:
             try:
                 source_size = int(source_size or 0)
                 target_size = int(rec.get("size") or 0)
@@ -834,19 +847,20 @@ class VideoManager:
         return self.has_video(work, season, episode)
 
     def check_existing_video(self, work, season, ep, source_title=None, source_size=None):
-        """下载预检：任一可播放版本都满足本集，避免重复下载已存在的 vN。"""
+        """下载预检：带版本来源按标签核对，旧裸名按已知大小兜底。"""
         try:
             self.cleanup_invalid_entries(work, season, ep)
         except Exception:
             pass
-        # Follow checks are episode-level. Version matching here caused a source
-        # release to be downloaded again whenever its existing file had a vN tag.
-        if not self.has_video(work, season, ep):
+        if not self.has_video(work, season, ep, source_title=source_title,
+                              source_size=source_size):
             return False, None
         linked = None
         for tgt in self.targets():
             try:
-                hit = self.find_existing_video(tgt, work, season, ep)
+                hit = self.find_existing_video(tgt, work, season, ep,
+                                               source_title=source_title,
+                                               source_size=source_size)
             except Exception:
                 hit = None
             if hit:

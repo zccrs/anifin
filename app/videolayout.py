@@ -108,14 +108,18 @@ def version_from_title(title):
     low = s.lower()
     res = ""
     for tag, words in (("4320p", ("4320p", "8k")), ("2160p", ("2160p", "4k")),
+                       ("1600p", ("1600p",)),
                        ("1440p", ("1440p",)), ("1080p", ("1080p",)),
                        ("720p", ("720p",)), ("480p", ("480p",))):
         if any(w in low for w in words):
             res = tag
             break
     group = ""
+    bili_group = re.search(r"(?i)(B站官方|B站|Bilibili\s+Official)(?:\s+(中字))?", s)
+    if bili_group:
+        group = " ".join(x for x in bili_group.groups() if x)
     up = re.search(r"(?i)(?:UP主|UP|作者)\s*[:：]\s*([^\s\]】]+)", s)
-    if up:
+    if up and not group:
         group = "UP " + _sanitize(up.group(1))[:24]
     bvid = re.search(r"(?i)\bBV[0-9A-Za-z]{4,20}\b", s)
     if bvid:
@@ -125,7 +129,7 @@ def version_from_title(title):
             break
         g = _sanitize(m.group(1)).strip()
         gl = g.lower()
-        if not g or any(k in gl for k in ("4320p", "2160p", "1440p", "1080p", "720p", "480p", "8k", "4k", "hevc",
+        if not g or any(k in gl for k in ("4320p", "2160p", "1600p", "1440p", "1080p", "720p", "480p", "8k", "4k", "hevc",
                                          "avc", "10bit", "8bit", "web", "bd", "简", "繁", "内封", "字幕",
                                          "hdr", "dolby", "vision")) or re.fullmatch(r"dv", gl):
             continue

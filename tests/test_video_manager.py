@@ -151,16 +151,16 @@ class VideoManagerTest(unittest.TestCase):
              patch.object(video_store.v115, "list_dir",
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             vm = video_manager.VideoManager(cfg)
-            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
-                                                    "[GroupB] Test 01 [1080p]")[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
+                                                     "[GroupB] Test 01 [1080p]")[0])
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
                                                     "[GroupA] Test 01 [1080p]")[0])
-            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
-                                                    "[GroupA] Test 01 [1080p] [8bit HDR]")[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
+                                                     "[GroupA] Test 01 [1080p] [8bit HDR]")[0])
             self.assertTrue(vm.check_existing_video(WORK, 1, 1,
                                                     "[GroupA] Test 01 [1080p] [10bit] HDR")[0])
-            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
-                                                    "[GroupA] Test 01 [1080p] [DV]")[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
+                                                     "[GroupA] Test 01 [1080p] [DV]")[0])
 
     def test_unversioned_precheck_requires_known_equal_size(self):
         tree = make_tree([
@@ -173,8 +173,50 @@ class VideoManagerTest(unittest.TestCase):
                           side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
             vm = video_manager.VideoManager(cfg)
             self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 100)[0])
-            self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 101)[0])
-            self.assertTrue(vm.check_existing_video(WORK, 1, 1, "", 0)[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1, "", 101)[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1, "", 0)[0])
+
+    def test_legacy_unversioned_file_matches_tagged_source_by_equal_size_only(self):
+        tree = make_tree([
+            {"n": "Test - S01E01.mkv", "fid": "legacy", "fc": 1, "s": 100},
+        ])
+        cfg = self._cfg()
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+            vm = video_manager.VideoManager(cfg)
+            source = "[GroupA] Test 01 [1080p]"
+            exists, linked = vm.check_existing_video(WORK, 1, 1, source, 100)
+            self.assertTrue(exists)
+            self.assertEqual(linked["fid"], "legacy")
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1, source, 101)[0])
+
+    def test_same_tagged_version_is_skipped_but_another_group_is_not(self):
+        tree = make_tree([
+            {"n": "Test - S01E01 - GroupA - 1080p.mkv", "fid": "tagged", "fc": 1, "s": 100},
+        ])
+        cfg = self._cfg()
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+            vm = video_manager.VideoManager(cfg)
+            self.assertTrue(vm.check_existing_video(WORK, 1, 1,
+                                                    "[GroupA] Test 01 [1080p]", 999)[0])
+            self.assertFalse(vm.check_existing_video(WORK, 1, 1,
+                                                     "[GroupB] Test 01 [1080p]", 100)[0])
+
+    def test_bilibili_1600p_tagged_filename_matches_same_source_version(self):
+        tree = make_tree([
+            {"n": "Test - S01E01 - B站官方 中字 1600p 8bit AVC.mkv",
+             "fid": "bili", "fc": 1, "s": 100},
+        ])
+        cfg = self._cfg()
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+            vm = video_manager.VideoManager(cfg)
+            self.assertTrue(vm.check_existing_video(
+                WORK, 1, 1, "[B站官方 中字] Test 01 [1600p 8bit AVC]", 999)[0])
 
     def test_bilibili_descriptor_version_uses_up_bvid_and_quality(self):
         descriptor = {"title": "Test S01E01", "size": 0, "direct": True,
