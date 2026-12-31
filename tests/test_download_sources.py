@@ -134,6 +134,29 @@ class DownloadSourcesTest(unittest.TestCase):
         self.assertEqual(by_ep[(1, 1)]["default_index"], 0)
         self.assertEqual(by_ep[(1, 1)]["sources"][0]["torrent"], ep["sources"][0]["torrent"])
 
+    def test_sources_for_work_collapses_repeated_batch_rows(self):
+        rel = "动漫/测试作品 (2024) {tmdb-1}"
+        wd = self.root / rel / "Season 01"
+        wd.mkdir(parents=True)
+        batch = {"source": "dmhy", "release_title": "[组] 测试作品 合集 [1080p]",
+                 "batch": True, "episode_range": [1, 2],
+                 "magnet": "magnet:?xt=urn:btih:" + "a" * 40}
+        for ep in (1, 2):
+            (wd / f"S01E0{ep}.sources.json").write_text(json.dumps({
+                "season": 1, "episode": ep, "default_index": 0,
+                "sources": [batch, {"source": "dmhy",
+                                    "release_title": f"[组] 测试作品 - 0{ep} [720p]",
+                                    "magnet": "magnet:?xt=urn:btih:" + str(ep) * 40}],
+            }, ensure_ascii=False), encoding="utf-8")
+        rows = DS.sources_for_work("w1", meta_dir=str(self.root), rel_path=rel)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum(1 for r in rows if r.get("batch")), 1)
+
+    def test_merge_and_write_sidecars_invalid_season_returns_counts(self):
+        self.assertEqual(
+            DS.merge_and_write_sidecars({"id": "w1"}, str(self.root), "rel", "S1", {1: []}),
+            (0, 0))
+
     def test_resolve_infohash_from_magnet_and_b64(self):
         h = "b" * 40
         self.assertEqual(engine._resolve_infohash({"magnet": "magnet:?xt=urn:btih:" + h}), h)

@@ -34,7 +34,7 @@ def _infohash_value(value):
 
 
 def _magnet_infohash(url):
-    m = re.search(r"xt=urn:btih:([0-9A-Za-z]+)", str(url or ""))
+    m = re.search(r"xt=urn:btih:([0-9A-Za-z]+)", str(url or ""), re.I)
     return _infohash_value(m.group(1)) if m else ""
 
 
@@ -365,9 +365,16 @@ def sources_for_work(wid, meta_dir=None, rel_path=None):
                 continue
         if by_ep:
             break
+    singles, batches = [], []
     for rows in by_ep.values():
-        out.extend(dedupe_candidates(rows))
-    return out
+        for item in dedupe_candidates(rows):
+            if item.get("batch"):
+                batches.append(item)
+            else:
+                singles.append(item)
+    # Batch sidecars repeat the same season-wide release under every covered
+    # episode; collapse them once while keeping per-episode singles distinct.
+    return dedupe_candidates(batches) + singles
 
 
 def summary(wid=None, meta_dir=None, rel_path=None):
@@ -575,6 +582,13 @@ def _default_index_for_group(sources, group):
 
 
 def merge_and_write_sidecars(work, meta_dir, rel_path, season, new_by_ep, drop_sids_by_ep=None):
+    """Serialize the read-modify-write cycle against other sidecar writers."""
+    with _persist_lock:
+        return _merge_and_write_sidecars_locked(
+            work, meta_dir, rel_path, season, new_by_ep, drop_sids_by_ep)
+
+
+def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep, drop_sids_by_ep=None):
     """Merge refreshed candidates with existing sidecars, dedupe, and write upper.
 
     Shared by the background source refresh (``source_refresh``) and detached
@@ -585,7 +599,7 @@ def merge_and_write_sidecars(work, meta_dir, rel_path, season, new_by_ep, drop_s
     try:
         season = int(season)
     except (TypeError, ValueError):
-        return 0
+        return 0, 0
     work = work if isinstance(work, dict) else {}
     wid = str(work.get("id") or "")
     rel_path = str(rel_path or "")
@@ -632,7 +646,9 @@ def merge_and_write_sidecars(work, meta_dir, rel_path, season, new_by_ep, drop_s
     chosen = _choose_season_group(work, season, merged_by_ep)
     written_eps = 0
     merged_rows = 0
-    for ep in sorted(new_clean):
+    # Rewrite every episode of the touched season so its default_index matches
+    # the season-wide default group chosen from the merged candidates.
+    for ep in sorted(merged_by_ep):
         sources = merged_by_ep.get(ep) or []
         if not sources:
             continue

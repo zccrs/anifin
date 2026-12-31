@@ -385,7 +385,7 @@ class DetachedSourceRefreshTest(unittest.TestCase):
         rel = work["path"]
         d = Path(tmp.name) / rel / "Season 01"
         d.mkdir(parents=True)
-        ih1, ih2, ih3 = "1" * 40, "2" * 40, "3" * 40
+        ih1, ih2, ih3, ih4 = "1" * 40, "2" * 40, "3" * 40, "4" * 40
         legacy = {"season": 1, "episode": 1, "default_index": 0, "sources": [
             {"title": "[G2] Test - 01", "size": 123,
              "torrent": f"https://mikanime.tv/Download/20240101/{ih2}.torrent",
@@ -394,19 +394,26 @@ class DetachedSourceRefreshTest(unittest.TestCase):
              "torrent": f"https://mikanani.me/Download/20240101/{ih2}.torrent",
              "season": 1, "episode": 1},
         ]}
-        (d / "S01E01.sources.json").write_text(
-            json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
-        live = [
-            {"title": "[G1] Test - 01",
-             "torrent": f"https://mikanime.tv/Download/20240101/{ih1}.torrent",
-             "season": 1, "episode": 1},
-            {"title": "[G1] Test - 01",
-             "torrent": f"https://mikanani.me/Download/20240101/{ih1}.torrent",
-             "season": 1, "episode": 1},
-            {"title": "[G1] Test - 02",
+        ep2_legacy = {"season": 1, "episode": 2, "default_index": 0, "sources": [
+            {"title": "[G2] Test - 02", "score": 50,
+             "torrent": f"https://mikanime.tv/Download/20240102/{ih4}.torrent",
+             "season": 1, "episode": 2},
+            {"title": "[G1] Test - 02", "score": 200,
              "torrent": f"https://mikanime.tv/Download/20240102/{ih3}.torrent",
              "season": 1, "episode": 2},
-            {"title": "[G2] Test - 01",
+        ]}
+        (d / "S01E01.sources.json").write_text(
+            json.dumps(legacy, ensure_ascii=False), encoding="utf-8")
+        (d / "S01E02.sources.json").write_text(
+            json.dumps(ep2_legacy, ensure_ascii=False), encoding="utf-8")
+        live = [
+            {"title": "[G1] Test - 01", "score": 200,
+             "torrent": f"https://mikanime.tv/Download/20240101/{ih1}.torrent",
+             "season": 1, "episode": 1},
+            {"title": "[G1] Test - 01", "score": 200,
+             "torrent": f"https://mikanani.me/Download/20240101/{ih1}.torrent",
+             "season": 1, "episode": 1},
+            {"title": "[G2] Test - 01", "score": 50,
              "torrent": f"https://mikanime.tv/Download/20240101/{ih2}.torrent",
              "season": 1, "episode": 1, "infohash": ih2},
         ]
@@ -422,8 +429,10 @@ class DetachedSourceRefreshTest(unittest.TestCase):
         self.assertEqual(ep1["default_index"], g1_idx)
         self.assertEqual(ep1["default_index"], 1)
         ep2 = json.loads((d / "S01E02.sources.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(ep2["sources"]), 1)
-        self.assertEqual(ep2["default_index"], 0)
+        self.assertEqual(len(ep2["sources"]), 2)
+        # Untouched episode must also be realigned to the season default group.
+        self.assertEqual(ep2["default_index"], 1)
+        self.assertEqual(engine._item_group(ep2["sources"][ep2["default_index"]]), "G1")
 
     def test_refresh_persists_title_parsed_episode_with_fallback(self):
         tmp = tempfile.TemporaryDirectory()
