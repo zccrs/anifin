@@ -103,8 +103,9 @@
 | B57 | `d676634` | — | OverlayFS lower 元数据 FUSE 未启用 `allow_other`，非挂载进程（overlay 合并层）访问 lower 返回 EACCES | `tests/test_quality_regressions.py::MetaFuseServeRegressionTests.test_serve_allows_other_readers_for_overlay_lower` | **本次补齐** |
 | B58 | `c81a32f` | `c_apz6ti` | 季度库跨季切季缺季：《无职转生》第二季第1/2部分撞季号导致整组放弃聚合，2021 第一季 catalog 缺 series_id/series_title/tmdb 进不了组，第三季入口缺第二季、第二季入口缺第三季 | `tests/test_series_aggregation.py::SeriesAggregationTest.test_quarter_aggregation_merges_same_season_parts_for_all_three_seasons`、`test_quarter_fuse_view_switches_all_three_seasons_from_any_entry` | **本次补齐** |
 | B59 | `c7aee20` | `c_apz6ti` | 季度库虚拟季视图分集 NFO 仍用源 `<season>1</season>`/`<episode>1..N</episode>`：Jellyfin 把三季分集都当季 1，第二季第2部分 12 集与第1部分同集号被去重，Season 02 只剩 13 集、Season 01 混入 S2/S3 | `tests/test_series_aggregation.py::SeriesAggregationTest.test_quarter_virtual_episode_nfo_renumbers_merged_season_parts`、`tests/test_meta_fuse.py::MetaFuseTest.test_virtual_episode_nfo_rewrites_season_and_episode_number` | **本次补齐** |
+| B60 | `c7a5d20`, `0ee334a`, `4492a88` | `c_2dppd8` | 下载布局仍拼 `{tmdb-ID}` 作品目录后缀，与已对齐元数据名的 115 目录分叉；并发下载重建重复目录；删除重复文件后旧 strm pickcode 失效 | `tests/test_video_layout_naming.py::SeriesFolderNamingTest.test_series_folder_follows_metadata_basename_without_tmdb_suffix`、`CloudLayoutLegacyFolderCompatTest.test_new_download_reuses_legacy_tmdb_dir_without_duplicate`、`LocalWorkDirLegacyCompatTest.test_ensure_work_dir_reuses_legacy_tmdb_dir`、`EngineBiliLegacyDirTest`、`VideoManagerLegacyDirTest`；`tests/test_merge_cloud_duplicate_dirs.py::DuplicateDirPlanTest`、`StrmPointerRepairTest` | 已覆盖 |
 
-> 注：第 2 节共 59 项有效回归条目（B01–B59，按关联修复归组覆盖 68 个 `v2.1.0..HEAD` 历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+> 注：第 2 节共 60 项有效回归条目（B01–B60，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 

@@ -154,7 +154,8 @@ def collect_tree(adapter, root_id, root_name):
         for x in adapter.list(cid):
             child_rel = (rel + "/" + x["name"]) if rel else x["name"]
             rec = {"id": x["id"], "name": x["name"], "dir": bool(x.get("dir")),
-                   "size": int(x.get("size") or 0), "parent_id": str(cid),
+                   "size": int(x.get("size") or 0), "pc": str(x.get("pc") or ""),
+                   "parent_id": str(cid),
                    "rel": child_rel, "path": root_name + "/" + child_rel}
             if rec["dir"]:
                 dirs.append(rec)
@@ -196,6 +197,7 @@ def build_pair_plan(adapter, canonical, dup):
         res["actions"].append({
             "kind": "delete_duplicate_file", "id": f["id"],
             "parent_id": f["parent_id"], "name": f["name"], "size": f["size"],
+            "old_pc": f.get("pc") or "", "canonical_pc": c.get("pc") or "",
             "path": f["path"], "canonical_fid": c["id"],
             "canonical_path": c["path"]})
     if res["blocked"]:
@@ -351,16 +353,25 @@ def plan_strm_repairs(backup_path, meta_upper, adapter):
                    if a.get("kind") == "delete_duplicate_file"]
         if not cid or not actions:
             continue
-        pcs = _list_work_pcs(adapter, cid)
+        pcs = _list_work_pcs(adapter, cid) if any(
+            not a.get("canonical_pc") for a in actions) else {}
         for a in actions:
+            old_pc = str(a.get("old_pc") or "")
             cfid = str(a.get("canonical_fid") or "")
-            info = pcs.get(cfid)
-            if not info:
+            new_pc = str(a.get("canonical_pc") or "")
+            if not new_pc:
+                info = pcs.get(cfid)
+                new_pc = str((info or {}).get("pc") or "")
+            if not old_pc:
+                issues.append({"reason": "备份缺少已删文件的旧 pickcode，拒绝按文件名猜测",
+                               "name": a.get("name"), "canonical_fid": cfid})
+                continue
+            if not new_pc:
                 issues.append({"reason": "规范文件缺失，无法修复 strm",
                                "name": a.get("name"), "canonical_fid": cfid})
                 continue
-            key = (str(a.get("name") or ""), int(a.get("size") or 0))
-            repl[key] = {"pc": info["pc"], "name": info["name"], "fid": cfid}
+            repl[old_pc] = {"pc": new_pc, "name": str(a.get("name") or ""),
+                            "size": int(a.get("size") or 0), "fid": cfid}
     changes = []
     root = Path(os.path.expanduser(str(meta_upper or "")))
     if not root.is_dir():
@@ -376,11 +387,14 @@ def plan_strm_repairs(backup_path, meta_upper, adapter):
             continue
         key, nameenc = m.group(2), m.group(3)
         name = urllib.parse.unquote(nameenc)
-        matches = [(k, v) for k, v in repl.items() if k[0] == name]
-        if not matches:
-            continue
         old_pc = key.split("~", 1)[-1]
-        new = matches[0][1]
+        new = repl.get(old_pc)
+        if not new:
+            continue
+        if new["name"] and name != new["name"]:
+            issues.append({"file": str(fp), "old_pc": old_pc,
+                           "reason": "pickcode 相同但文件名不一致，跳过"})
+            continue
         if new["pc"] == old_pc:
             continue
         new_key = (key.split("~", 1)[0] + "~" + new["pc"]) if "~" in key else new["pc"]

@@ -1,4 +1,7 @@
-"""重复 {tmdb-ID} 作品目录清理工具单测（规划安全/应用顺序/回读/备份）。"""
+"""重复 {tmdb-ID} 作品目录清理工具单测（规划安全/应用顺序/回读/备份）。
+
+来源：c_2dppd8（c7a5d20/0ee334a/4492a88 重复目录清理与 strm pickcode 修复）。
+"""
 import json
 import sys
 import tempfile
@@ -129,7 +132,8 @@ class StrmPointerRepairTest(unittest.TestCase):
                 "canonical": {"id": "canon", "name": "愚者之夜 (2026)"},
                 "actions": [{"kind": "delete_duplicate_file",
                              "name": "愚者之夜 - S01E01 - NEST - 1080p.mkv",
-                             "size": 100, "canonical_fid": "c1"}],
+                             "size": 100, "old_pc": "oldpc",
+                             "canonical_fid": "c1"}],
             }]}, ensure_ascii=False), encoding="utf-8")
             upper = Path(td) / "upper"
             season = upper / "动漫" / "愚者之夜 (2026)" / "Season 01"
@@ -155,6 +159,82 @@ class StrmPointerRepairTest(unittest.TestCase):
             # Re-plan finds nothing left to change.
             self.assertEqual(
                 M.plan_strm_repairs(str(backup), str(upper), a)["changes"], [])
+
+    def test_same_filename_across_works_matches_by_recorded_old_pickcode_only(self):
+        a = Fake115()
+        a.data["canon1"] = [{"id": "s1", "name": "Season 01", "dir": True, "size": 0}]
+        a.data["s1"] = [{"id": "c1", "name": "作品 - S01E01.mkv",
+                         "dir": False, "size": 100, "pc": "new1"}]
+        a.data["canon2"] = [{"id": "s2", "name": "Season 01", "dir": True, "size": 0}]
+        a.data["s2"] = [{"id": "c2", "name": "作品 - S01E01.mkv",
+                         "dir": False, "size": 100, "pc": "new2"}]
+        with tempfile.TemporaryDirectory() as td:
+            backup = Path(td) / "before.json"
+            backup.write_text(json.dumps({"plans": [
+                {"canonical": {"id": "canon1"},
+                 "actions": [{"kind": "delete_duplicate_file",
+                              "name": "作品 - S01E01.mkv", "size": 100,
+                              "old_pc": "old1", "canonical_fid": "c1"}]},
+                {"canonical": {"id": "canon2"},
+                 "actions": [{"kind": "delete_duplicate_file",
+                              "name": "作品 - S01E01.mkv", "size": 100,
+                              "old_pc": "old2", "canonical_fid": "c2"}]},
+            ]}, ensure_ascii=False), encoding="utf-8")
+            upper = Path(td) / "upper"
+            season = upper / "动漫" / "作品 (2026)" / "Season 01"
+            season.mkdir(parents=True)
+            f2 = season / "ep2.strm"
+            f2.write_text("http://x/v/115/m~old2/%E4%BD%9C%E5%93%81%20-%20S01E01.mkv",
+                          encoding="utf-8")
+            f1 = season / "ep1.strm"
+            f1.write_text("http://x/v/115/m~old1/%E4%BD%9C%E5%93%81%20-%20S01E01.mkv",
+                          encoding="utf-8")
+            plan = M.plan_strm_repairs(str(backup), str(upper), a)
+            self.assertEqual(len(plan["changes"]), 2)
+            by_file = {c["file"]: c for c in plan["changes"]}
+            self.assertEqual(by_file[str(f2)]["new_pc"], "new2")
+            self.assertEqual(by_file[str(f1)]["new_pc"], "new1")
+
+    def test_backup_without_old_pickcode_blocks_instead_of_guessing(self):
+        a = Fake115()
+        a.data["canon"] = [{"id": "s1", "name": "Season 01", "dir": True, "size": 0}]
+        a.data["s1"] = [{"id": "c1", "name": "作品 - S01E01.mkv",
+                         "dir": False, "size": 100, "pc": "new1"}]
+        with tempfile.TemporaryDirectory() as td:
+            backup = Path(td) / "before.json"
+            backup.write_text(json.dumps({"plans": [{
+                "canonical": {"id": "canon"},
+                "actions": [{"kind": "delete_duplicate_file",
+                             "name": "作品 - S01E01.mkv", "size": 100,
+                             "canonical_fid": "c1"}]}]}, ensure_ascii=False),
+                encoding="utf-8")
+            upper = Path(td) / "upper"
+            season = upper / "动漫" / "作品 (2026)" / "Season 01"
+            season.mkdir(parents=True)
+            (season / "ep1.strm").write_text(
+                "http://x/v/115/m~old1/%E4%BD%9C%E5%93%81%20-%20S01E01.mkv",
+                encoding="utf-8")
+            plan = M.plan_strm_repairs(str(backup), str(upper), a)
+            self.assertEqual(plan["changes"], [])
+            self.assertTrue(plan["issues"])
+
+    def test_apply_mixed_safe_and_blocked_only_deletes_safe(self):
+        a = _fixture()
+        a.add_dir("cat", "solo_can", "只有旧目录 (2026)")
+        a.add_dir("cat", "solo", "只有旧目录 (2026) {tmdb-9}")
+        a.add_dir("solo_can", "sc1", "Season 01")
+        a.add_dir("solo", "ss1", "Season 01")
+        a.add_file("ss1", "s1", "x.mkv", 1)
+        found = M.discover(a, "root")
+        self.assertEqual(sum(1 for p in found["plans"] if p.get("safe")), 1)
+        self.assertEqual(sum(1 for p in found["plans"] if not p.get("safe")), 1)
+        with tempfile.TemporaryDirectory() as td:
+            res = M.apply_plan(a, found["plans"], td)
+        self.assertTrue(res["verified"])
+        self.assertEqual(res["failed"], [])
+        self.assertIn("s1", [x["id"] for x in a.data["ss1"]])
+        self.assertNotIn("dup", [x["id"] for x in a.data["cat"]])
+        self.assertIn("solo", [x["id"] for x in a.data["cat"]])
 
 
 if __name__ == "__main__":

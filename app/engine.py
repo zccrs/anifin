@@ -1605,9 +1605,14 @@ def _bili_upload_115(cfg, mount_id, root_cid, parts, local_path, filename, log=_
     cid = str(root_cid)
     for part in parts or []:
         children = v115.list_dir(cookie, cid)
+        # 规范目录优先；只有规范目录不存在时才复用旧 {tmdb-ID} 目录。
         child = next((x for x in children
-                      if VL.folder_matches(x.get("n") or x.get("name"), part)
+                      if (x.get("n") or x.get("name")) == part
                       and not x.get("fid")), None)
+        if child is None:
+            child = next((x for x in children
+                          if VL.folder_matches(x.get("n") or x.get("name"), part)
+                          and not x.get("fid")), None)
         if child:
             cid = str(child.get("cid") or child.get("fid") or "")
         else:
