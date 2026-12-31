@@ -133,28 +133,24 @@ async function api(path: string, opt?: Any): Promise<Any> {
 }
 const post = (path: string, body: Any) => api(path, { method: 'POST', body: JSON.stringify(body || {}) })
 
-const summarizeLocalSources = (list: Any[]): Any[] => {
-  const map = new Map<string, Any>()
-  for (const s of list || []) {
-    if (!s || typeof s !== 'object') continue
-    const source = String(s.source || '未知来源')
-    const q = (s.quality && typeof s.quality === 'object') ? s.quality : {}
-    const group = String(q.group || s.group || '').trim()
-    const up = String(q.up || (s.bili_ep && s.bili_ep.author) || '').trim()
-    const batch = s.batch === true || (s.episode == null && s.ep == null && Array.isArray(s.episode_range))
-    const key = source + '|' + group + '|' + up + '|' + (batch ? 'b' : 's')
-    const row = map.get(key) || { key, source, group, up, batch, eps: new Set<number>(), count: 0, title: '' }
-    if (batch) row.batch = true
-    else {
-      const ep = Number(s.episode != null ? s.episode : s.ep)
-      if (Number.isFinite(ep) && ep > 0) row.eps.add((Number(s.season) || 1) * 1000 + ep)
+const downloadedEpisodes = (work: Any, season?: number | null): Any[] => {
+  const out: Any[] = []
+  for (const s of (work && work.seasons) || []) {
+    const sn = Number(s.season) || 1
+    if (season != null && sn !== Number(season)) continue
+    for (const e of s.episodes || s.eps || []) {
+      if (e && typeof e === 'object' && !Array.isArray(e) && e.file && !e.placeholder) {
+        out.push({ season: sn, ep: Number(e.ep) || 0, groups: Array.isArray(e.groups) ? e.groups.map(String) : [], file: String(e.file) })
+      }
     }
-    if (!row.title) row.title = String(s.release_title || s.title || '')
-    map.set(key, row)
   }
-  return Array.from(map.values())
-    .map((r: Any) => ({ ...r, count: r.batch ? 1 : r.eps.size }))
-    .sort((a: Any, b: Any) => (b.count - a.count) || String(a.source).localeCompare(String(b.source)))
+  return out
+}
+
+const localCountForGroup = (episodes: Any[], group: unknown): number => {
+  const name = String(group || '').trim()
+  if (!name) return 0
+  return episodes.filter((e: Any) => (e.groups || []).some((g: string) => g.trim() === name)).length
 }
 
 const I = {
@@ -1007,7 +1003,7 @@ export default function App() {
   const [srcOpen, setSrcOpen] = useState(false)
   const [srcPlatform, setSrcPlatform] = useState('')
   const [srcRefresh, setSrcRefresh] = useState<Any>(null)
-  const [srcSources, setSrcSources] = useState<Any[]>([])
+  const [chLocalEpisodes, setChLocalEpisodes] = useState<Any[]>([])
   const [chStarted, setChStarted] = useState(false)
   const srcRefreshPoll = useRef<Any>(null)
   const srcRefreshHandled = useRef<string>('')
@@ -1469,11 +1465,6 @@ export default function App() {
       setCur((prev: Any) => (prev && String(prev.id) === String(wid) ? d.work : prev))
     }
   }
-  const loadLocalSources = async (wid: string, season?: number | null) => {
-    const qs = '?id=' + encodeURIComponent(wid) + (season ? ('&season=' + encodeURIComponent(String(season))) : '')
-    const r = await api('/api/work/sources' + qs)
-    if (r && r.ok) setSrcSources(Array.isArray(r.sources) ? r.sources : [])
-  }
   const stopSrcPoll = () => {
     if (srcRefreshPoll.current) {
       clearInterval(srcRefreshPoll.current)
@@ -1569,13 +1560,11 @@ export default function App() {
     const wid = String(task.work_id || '')
     if (cur && String(cur.id) === wid) void reloadWorkLocal(wid)
     if (chOpen && chTarget && String(chTarget.id) === wid) {
-      void loadLocalSources(wid, chSeason)
       void loadChannelOptions(wid, chSeason, false)
     }
   }
   const openChannel = (w: Any, season?: number | null) => {
     const session = ++srcRefreshSession.current
-    stopSrcPoll()
     srcRefreshTaskId.current = ''
     srcRefreshWorkId.current = String(w.id)
     srcRefreshSeq.current = 0
@@ -1584,9 +1573,12 @@ export default function App() {
     const rawSeason = season != null ? Number(season) : Number(currentSeasonOf(w, quarter))
     const sn = Number.isFinite(rawSeason) && rawSeason > 0 ? rawSeason : null
     setChTarget(w); setChSeason(sn); setChSel([]); setChGroup(''); setChannelOptions([]); setChannelError('')
-    setSrcSources([]); setChStarted(false); setChOpen(true)
+    setChStarted(false); setChOpen(true)
+    setChLocalEpisodes([])
+    void api('/api/work?id=' + encodeURIComponent(String(w.id))).then((r: Any) => {
+      if (session === srcRefreshSession.current && r && r.ok && r.work) setChLocalEpisodes(downloadedEpisodes(r.work, sn))
+    })
     void loadChannelOptions(w.id, sn, true)
-    void loadLocalSources(w.id, sn)
     void startSourceRefresh(String(w.id), sn, session)
   }
   const closeChannelDialog = (open: boolean) => {
@@ -1619,7 +1611,7 @@ export default function App() {
       setChStarted(true)
       if (srcTaskApplyRef.current) srcTaskApplyRef.current(task)
     } else {
-      closeChannelDialog(false)
+      setChOpen(false)
       if (task && srcTaskApplyRef.current) srcTaskApplyRef.current(task)
     }
     void loadFollow()
@@ -2401,7 +2393,7 @@ export default function App() {
                   const q = (src.quality && typeof src.quality === 'object') ? src.quality : {}
                   const up = String(q.up || (src.bili_ep && src.bili_ep.author) || '').trim()
                   const key = sourceName + '|' + group + '|' + up + '|' + batchKey
-                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, up, pageUrl: '', batch: isBatch, batchLabel, count: 0, eps: new Set<number>(), resRank: 0, res: '', bit: 0, hdr: false, score: null }
+                  if (!rowMap[key]) rowMap[key] = { key, source: sourceName, group, up, pageUrl: '', batch: isBatch, batchLabel, count: 0, eps: new Set<number>(), localCount: 0, resRank: 0, res: '', bit: 0, hdr: false, score: null }
                   const row = rowMap[key]
                   if (src.score !== undefined && src.score !== null && Number.isFinite(Number(src.score))) {
                     row.score = row.score === null ? Number(src.score) : Math.max(row.score, Number(src.score))
@@ -2437,7 +2429,8 @@ export default function App() {
                   if (bit > row.bit) row.bit = bit
                   if (/hdr10|hdr|dolby|杜比|dovi|\bdv\b/.test(low)) row.hdr = true
                 }
-                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.batch ? 1 : r.eps.size }))
+                const localEps = downloadedEpisodes(cur, dsn0)
+                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.batch ? 1 : r.eps.size, localCount: localCountForGroup(localEps, r.group) }))
                   .sort((a: any, b: any) => ((a.batch ? 1 : 0) - (b.batch ? 1 : 0)) ||
                     (b.count - a.count) || String(a.source).localeCompare(String(b.source)) ||
                     String(a.batchLabel || '').localeCompare(String(b.batchLabel || '')))
@@ -2556,6 +2549,7 @@ export default function App() {
                                       ? <a href={sourceLinkUrl(row.source, row.pageUrl)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="min-w-0 truncate font-medium text-[var(--accent)] underline underline-offset-2" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</a>
                                       : <span className="min-w-0 truncate font-medium" title={row.group || row.batchLabel || ''}>{row.group || (row.batch ? row.batchLabel : '未命名字幕组')}</span>}
                                     {row.up && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">UP主：{row.up}</span>}
+                                    {row.localCount > 0 && <span title={'该来源对应的本地视频已存在 ' + row.localCount + ' 集'} className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">本地已有 {row.localCount} 集</span>}
                                     {row.batch && row.group && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">{row.batchLabel || '整季合集'}</span>}
                                     {row.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.res}</span>}
                                     {row.bit > 0 && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{row.bit}bit</span>}
@@ -3256,23 +3250,6 @@ export default function App() {
                 {t.running && errs.length > 0 && <div className="mt-0.5 text-[color:var(--text-3)]">失败原因：{errs.slice(0, 2).join('；')}</div>}
               </div>
             })()}
-            <div className="flex flex-col gap-1.5">
-              <div className="text-xs font-semibold text-[color:var(--text-3)]">本地已保存的来源</div>
-              <div className="text-[10px] text-[color:var(--text-3)]">这些来源已记录在本机元数据中；后台刷新会继续查找并补充新来源。</div>
-              {(() => {
-                const rows = summarizeLocalSources(srcSources)
-                if (!rows.length) return <div className="rounded-xl border border-current/10 px-3 py-2 text-xs text-[color:var(--text-3)]">本地暂无来源，正在后台查找新来源…</div>
-                return <div className="flex flex-col gap-1">
-                  {rows.slice(0, 12).map((r: Any) => (
-                    <div key={r.key} className="flex items-center gap-2 rounded-xl border border-current/10 bg-current/[0.03] px-2.5 py-1.5 text-xs">
-                      <span className="min-w-0 flex-1 truncate font-medium">{r.source}{r.group ? (' · ' + r.group) : ''}{r.up ? (' · UP主：' + r.up) : ''}</span>
-                      <span className="shrink-0 text-[10px] text-[color:var(--text-3)]">{r.batch ? '合集' : (r.count + ' 集')}</span>
-                    </div>
-                  ))}
-                  {rows.length > 12 && <div className="text-[10px] text-[color:var(--text-3)]">等 {rows.length} 组来源</div>}
-                </div>
-              })()}
-            </div>
             <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐搜索渠道（单选；优先完整集数，其次按选源分排序）</div>
             {channelLoading && <div role="status" className="text-sm opacity-70">正在加载本地来源…</div>}
             {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions(undefined, undefined, true)}>重试</button></div>}
@@ -3290,7 +3267,10 @@ export default function App() {
                     const bestG = ch ? bestChannelGroup(ch) : null
                     setChGroup(bestG ? String(bestG.name || '') : '')
                   }}>
-                  {channelOptions.map((c: Any) => <option key={c.id} value={c.id} disabled={!c.available}>{shortName(c.name)}{recChannel && c.id === recChannel.id ? '（推荐）' : ''}{!c.available ? '（不可用）' : ''}</option>)}
+                  {channelOptions.map((c: Any) => {
+                    const localCount = (c.groups || []).reduce((n: number, g: Any) => n + localCountForGroup(chLocalEpisodes, g.name), 0)
+                    return <option key={c.id} value={c.id} disabled={!c.available}>{shortName(c.name)}{localCount ? '（本地已有 ' + localCount + ' 集）' : ''}{recChannel && c.id === recChannel.id ? '（推荐）' : ''}{!c.available ? '（不可用）' : ''}</option>
+                  })}
                 </select>
                 {active && (
                   <div className="flex flex-col gap-1.5">
@@ -3306,6 +3286,7 @@ export default function App() {
                         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                           <span className="min-w-0 truncate font-medium" title={g.name}>{g.name || '未命名字幕组'}</span>
                           {gRec && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">推荐</span>}
+                          {localCountForGroup(chLocalEpisodes, g.name) > 0 && <span title="该字幕组的本地视频已存在" className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">本地已有 {localCountForGroup(chLocalEpisodes, g.name)} 集</span>}
                           {g.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.res}</span>}
                           {!!g.bit && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.bit}bit</span>}
                           {g.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}

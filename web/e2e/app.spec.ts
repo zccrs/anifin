@@ -152,8 +152,12 @@ test('notification list displays each notification arrival time', async ({ page 
   await expect(page.getByText(expected, { exact: true })).toBeVisible()
 })
 
-test('follow dialog keeps source refresh status ordered and explains local sources', async ({ page }) => {
+test('follow dialog removes the local source list and marks downloaded groups', async ({ page }) => {
   await mockApi(page)
+  await page.route('**/api/work?id=*', route => route.fulfill({ json: { ok: true, work: {
+    ...work,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', file: 'TestGroup - S01E01.strm', groups: ['测试字幕组'] }] }],
+  } } }))
   let polls = 0
   await page.addInitScript(() => {
     ;(window as any).__sourceEventSources = []
@@ -184,9 +188,10 @@ test('follow dialog keeps source refresh status ordered and explains local sourc
   await page.getByRole('button', { name: /测试作品/ }).last().click()
   await page.getByRole('button', { name: '开始追番', exact: true }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByText('本地已保存的来源')).toBeVisible()
-  await expect(dialog.getByText('这些来源已记录在本机元数据中；后台刷新会继续查找并补充新来源。')).toBeVisible()
+  await expect(dialog.getByText('本地已保存的来源')).toHaveCount(0)
+  await expect(dialog.getByText(/等 \d+ 组来源/)).toHaveCount(0)
   await expect(dialog.getByRole('status').filter({ hasText: /正在刷新来源|已更新 \d+ 条/ })).toContainText(/正在刷新来源 \d+\/\d+|已更新 \d+ 条/)
+  await expect(dialog.getByRole('button', { name: /测试字幕组.*本地已有 1 集/ })).toBeVisible()
   await expect(dialog.getByRole('status').filter({ hasText: '已更新 3 条' })).toContainText('已更新 3 条', { timeout: 15000 })
   await expect.poll(() => polls).toBeGreaterThanOrEqual(2)
   await page.evaluate(() => {
@@ -196,6 +201,21 @@ test('follow dialog keeps source refresh status ordered and explains local sourc
     es.emit('source-refresh', { task_id: 'sr-current', work_id: 'demo1', status: 'running', running: true, seq: 10, done: 0 })
   })
   await expect(dialog.getByRole('status').filter({ hasText: '已更新 3 条' })).toContainText('已更新 3 条')
+})
+
+test('detail source panel marks groups whose downloaded videos are present', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/work?id=*', route => route.fulfill({ json: { ok: true, work: {
+    ...work,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', file: 'TestGroup - S01E01.strm', groups: ['测试字幕组'], sources: [{ source: 'mikan_cn', group: '测试字幕组', episode: 1 }] }] }],
+  } } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: /视频来源/ }).first().click()
+  await expect(page.getByText('本地已有 1 集', { exact: true })).toBeVisible()
 })
 
 test('skip guide and inspect navigation, search, theme and notifications', async ({ page }) => {
@@ -1087,11 +1107,13 @@ test('detail source panel refreshes in background and updates without reload', a
 
 test('follow dialog shows local sources immediately with refresh progress', async ({ page }) => {
   await mockApi(page)
-  await page.route('**/api/work/sources?*', route => route.fulfill({ json: { ok: true, sources: [
-    { source: 'mikan_cn', season: 1, episode: 1,
-      release_title: '[本地组] 测试作品 - 01 [1080p]',
-      quality: { group: '本地组', resolution: '1080p' } },
+  await page.route('**/api/channels?*', route => route.fulfill({ json: { ok: true, channels: [
+    { id: 'mikan_cn', name: '蜜柑计划（国内）', available: true, recommended: true, groups: [{ name: '本地组', count: 3, score: 90 }] },
   ] } }))
+  await page.route('**/api/work?id=*', route => route.fulfill({ json: { ok: true, work: {
+    ...work,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', file: 'TestGroup - S01E01.strm', groups: ['本地组'] }] }],
+  } } }))
   await page.route('**/api/work/sources/refresh', route => route.fulfill({ json: {
     ok: true, task_id: 't2', task: {
       task_id: 't2', work_id: 'demo1', status: 'running', running: true,
@@ -1115,7 +1137,7 @@ test('follow dialog shows local sources immediately with refresh progress', asyn
   await page.getByText('测试作品', { exact: true }).first().click()
   await page.getByRole('button', { name: '开始追番', exact: true }).click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByText(/本地组/)).toBeVisible()
+  await expect(dialog.getByRole('button', { name: /本地组.*本地已有 1 集/ })).toBeVisible()
   await expect(dialog.getByRole('status').filter({ hasText: /正在刷新来源|已更新 \d+ 条/ })).toContainText(/正在刷新来源 \d+\/\d+|已更新 \d+ 条/)
   await expect(dialog.getByText(/已更新 7 条/)).toBeVisible({ timeout: 15000 })
 })
