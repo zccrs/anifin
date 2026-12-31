@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import cleanup_cloud_legacy_dirs as C
@@ -126,6 +127,11 @@ class LegacyCleanupPlanTest(unittest.TestCase):
             self.assertEqual([x["id"] for x in a.list("cs1")], ["f_canon"])
             # 删除顺序：文件 -> Season -> 工作目录
             self.assertEqual(a.deleted, ["f_old", "olds1", "old"])
+            backup = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
+            tree = backup["trees"]["old"]
+            self.assertEqual(len(tree["files"]), 1)
+            self.assertEqual(tree["files"][0]["name"], "冰之城墙 第一季 - S01E05.mkv")
+            self.assertEqual([d["name"] for d in tree["dirs"]], ["Season 01"])
 
     def test_quark_delete_duplicate_blocks_size_or_episode_mismatch_or_strm_ref(self):
         for kwargs in ({"old_size": 101}, {"canon_size": 99}):
@@ -174,6 +180,148 @@ class LegacyCleanupPlanTest(unittest.TestCase):
         plans = C.build_provider_plans(b, "115", spec, [])
         self.assertFalse(plans[0]["safe"])
         self.assertEqual(plans[0]["actions"], [])
+
+    def test_strm_precheck_errors_block_duplicate_delete_plan(self):
+        a, refs = _duplicate_adapter()
+        spec = {"category": "动漫", "actions": [{
+            "kind": "delete_duplicate_dir", "fid": "old",
+            "expect_name": "冰之城墙 第一季 (2026) {tmdb-283428}",
+            "canonical_fid": "canon",
+            "canonical_name": "冰之城墙 (2026) {tmdb-283428}"}]}
+        plans = C.build_provider_plans(
+            a, "quark", spec, refs,
+            strm_errors=[{"file": "x", "reason": "无法解析播放地址"}])
+        self.assertFalse(plans[0]["safe"])
+        self.assertEqual(plans[0]["actions"], [])
+        self.assertTrue(plans[0]["blocked"])
+
+    def test_apply_readback_failure_marks_unverified(self):
+        class NoopRename(FakeAdapter):
+            def rename(self, item_id, new_name):
+                return {"code": 0, "status": 200}
+
+        class NoopDelete(FakeAdapter):
+            def delete(self, item_id):
+                return True
+
+        a = NoopRename("quark")
+        a.add_dir("root", "cat", "动漫")
+        a.add_dir("cat", "old", "作品 (2026) {tmdb-1}")
+        spec = {"category": "动漫", "actions": [{
+            "kind": "rename_dir", "fid": "old",
+            "expect_name": "作品 (2026) {tmdb-1}", "to": "作品 (2026)"}]}
+        plans = C.build_provider_plans(a, "quark", spec, [])
+        with tempfile.TemporaryDirectory() as td:
+            res = C.apply_plans({"quark": a}, plans, td, td)
+        self.assertFalse(res["verified"])
+        self.assertEqual(len(res["failed"]), 1)
+        self.assertEqual(res["failed"][0]["reason"], "改名后回读不一致")
+
+        b, refs = _duplicate_adapter()
+        b.__class__ = NoopDelete
+        spec2 = {"category": "动漫", "actions": [{
+            "kind": "delete_duplicate_dir", "fid": "old",
+            "expect_name": "冰之城墙 第一季 (2026) {tmdb-283428}",
+            "canonical_fid": "canon",
+            "canonical_name": "冰之城墙 (2026) {tmdb-283428}"}]}
+        plans2 = C.build_provider_plans(b, "quark", spec2, refs)
+        with tempfile.TemporaryDirectory() as td:
+            res2 = C.apply_plans({"quark": b}, plans2, td, td)
+        self.assertFalse(res2["verified"])
+        self.assertTrue(res2["failed"])
+        self.assertIn("删除后回读仍存在", res2["failed"][0]["reason"])
+
+    def test_verify_strm_reports_unresolved_and_parse_errors(self):
+        a = FakeAdapter("quark")
+        a.add_dir("root", "cat", "动漫")
+        a.add_dir("cat", "w", "作品 (2026)")
+        a.add_dir("w", "s1", "Season 01")
+        a.add_file("s1", "f_ok", "S01E01.mkv", 100)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            s = root / "动漫" / "作品 (2026)" / "Season 01"
+            s.mkdir(parents=True)
+            ok_file = s / "ok.strm"
+            ok_file.write_text("http://x/v/quark/m~f_ok/S01E01.mkv", encoding="utf-8")
+            res_ok = C._verify_strm(str(root), a, "动漫", {"f_ok"})
+            self.assertTrue(res_ok["ok"], res_ok)
+            self.assertEqual(res_ok["affected_refs_verified"], 1)
+            bad = s / "bad.strm"
+            bad.write_text("http://x/v/quark/m~missing/S01E02.mkv", encoding="utf-8")
+            res_bad = C._verify_strm(str(root), a, "动漫", {"f_ok"})
+            self.assertFalse(res_bad["ok"])
+            self.assertEqual(len(res_bad["unresolved_quark_refs"]), 1)
+            bad.write_text("not-a-url", encoding="utf-8")
+            res_parse = C._verify_strm(str(root), a, "动漫", {"f_ok"})
+            self.assertFalse(res_parse["ok"])
+            self.assertTrue(res_parse["parse_errors"])
+
+    def test_run_apply_post_verify_aggregation(self):
+        q = FakeAdapter("quark", root_cid="qroot")
+        q.add_dir("qroot", "qcat", "动漫")
+        q.add_dir("qcat", "old", "作品 (2026) {tmdb-1}")
+        q.add_dir("old", "olds1", "Season 01")
+        q.add_file("olds1", "f1", "作品 - S01E01.mkv", 100)
+        a115 = FakeAdapter("115", root_cid="r115")
+        a115.add_dir("r115", "c115", "动漫")
+        plan = {
+            "schema": 1,
+            "quark": {"category": "动漫", "actions": [{
+                "kind": "rename_dir", "fid": "old",
+                "expect_name": "作品 (2026) {tmdb-1}", "to": "作品 (2026)"}]},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = root / "config.json"
+            cfg.write_text(json.dumps({
+                "storage": {"quark": {"cookies": "qk"}, "115": {"cookies": "ck"}},
+                "video_target": {"type": "115", "cid": "r115"},
+                "video_fallback_target": {"type": "quark", "cid": "qroot"},
+            }), encoding="utf-8")
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+            upper = root / "upper"
+            s = upper / "动漫" / "作品 (2026)" / "Season 01"
+            s.mkdir(parents=True)
+            (s / "a.strm").write_text(
+                "http://x/v/quark/m~f1/%E4%BD%9C%E5%93%81.mkv", encoding="utf-8")
+
+            def fake_q(config_path, delay=0.25):
+                return q
+
+            def fake_115(config_path, delay=0.25):
+                return a115
+
+            with patch.object(C, "DirectQuarkAdapter", side_effect=fake_q), \
+                 patch.object(C, "Direct115Adapter", side_effect=fake_115), \
+                 patch.object(C, "_fresh_adapters",
+                              return_value={"quark": q, "115": a115}):
+                report = C.run(str(cfg), str(plan_path), meta_upper=str(upper),
+                               apply=True, backup_dir=str(root))
+                self.assertTrue(report["apply_result"]["verified"], report)
+                self.assertTrue(report["post_verify"]["verified"], report["post_verify"])
+                # 不可解析/指向缺失 fid 的 strm 会让 post_verify.verified=False
+                (s / "bad.strm").write_text(
+                    "http://x/v/quark/m~missing_fid/S01E02.mkv", encoding="utf-8")
+                report_bad = C.run(str(cfg), str(plan_path), meta_upper=str(upper),
+                                   apply=True, backup_dir=str(root))
+                self.assertFalse(report_bad["post_verify"]["verified"],
+                                 report_bad["post_verify"])
+
+    def test_pick_provider_target_uses_type_not_order(self):
+        cfg = {
+            "video_target": {"type": "quark", "cid": "qroot"},
+            "video_fallback_target": {"type": "115", "cid": "115root"},
+        }
+        self.assertEqual(C.pick_provider_target(cfg, "quark")["cid"], "qroot")
+        self.assertEqual(C.pick_provider_target(cfg, "115")["cid"], "115root")
+        cfg2 = {
+            "video_target": {"mount_id": "m1", "cid": "a"},
+            "video_fallback_target": {"mount_id": "m2", "cid": "b"},
+            "mounts": [{"id": "m1", "type": "115"}, {"id": "m2", "type": "quark"}],
+        }
+        self.assertEqual(C.pick_provider_target(cfg2, "quark")["cid"], "b")
+        self.assertEqual(C.pick_provider_target(cfg2, "115")["cid"], "a")
 
     def test_scan_strm_parses_refs_and_reports_unparseable(self):
         with tempfile.TemporaryDirectory() as td:

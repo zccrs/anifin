@@ -54,6 +54,26 @@ def _entry_name(x):
     return str(x.get("name") or x.get("n") or "")
 
 
+def _target_type(cfg, target):
+    typ = str((target or {}).get("type") or "").strip().lower()
+    if typ:
+        return typ
+    mid = str((target or {}).get("mount_id") or "")
+    for m in (cfg or {}).get("mounts") or []:
+        if str(m.get("id") or m.get("mount_id") or "") == mid:
+            return str(m.get("type") or "").strip().lower()
+    return ""
+
+
+def pick_provider_target(cfg, provider):
+    """Select target matching provider by type/mount; never reuse another provider's cid."""
+    for key in ("video_target", "video_fallback_target"):
+        target = (cfg or {}).get(key) or {}
+        if isinstance(target, dict) and _target_type(cfg, target) == provider:
+            return target
+    return {}
+
+
 class DirectQuarkAdapter:
     provider = "quark"
 
@@ -68,11 +88,11 @@ class DirectQuarkAdapter:
             raise AdapterError("导入 quark_offline 失败: %s" % str(exc)[:120]) from exc
         cfg = json.loads(Path(config_path).expanduser().read_text(encoding="utf-8"))
         cookies = str((((cfg.get("storage") or {}).get("quark") or {}).get("cookies")) or "")
-        target = cfg.get("video_fallback_target") or cfg.get("video_target") or {}
+        target = pick_provider_target(cfg, "quark")
         if not cookies:
             raise AdapterError("配置中没有夸克 cookie")
         if not target.get("cid"):
-            raise AdapterError("配置缺少夸克视频根目录 cid")
+            raise AdapterError("配置缺少夸克类型的视频根目录 cid")
         self._qo = qo
         self._cookies = cookies
         self._root_cid = str(target["cid"])
@@ -114,9 +134,9 @@ class Direct115Adapter:
         except Exception as exc:  # noqa: BLE001
             raise AdapterError("加载 115 适配器失败: %s" % str(exc)[:120]) from exc
         cfg = json.loads(Path(config_path).expanduser().read_text(encoding="utf-8"))
-        target = cfg.get("video_target") or {}
+        target = pick_provider_target(cfg, "115")
         if not target.get("cid"):
-            raise AdapterError("配置缺少 115 视频根目录 cid")
+            raise AdapterError("配置缺少 115 类型的视频根目录 cid")
         self._inner = _Base115(config_path, delay=delay)
         self._root_cid = str(target["cid"])
 
@@ -205,7 +225,7 @@ def _block(res, reason, **extra):
     return res
 
 
-def build_provider_plans(adapter, provider, spec, strm_refs):
+def build_provider_plans(adapter, provider, spec, strm_refs, strm_errors=None):
     cat_name = str((spec or {}).get("category") or "动漫")
     cat = find_category(adapter, cat_name)
     plans = []
@@ -245,6 +265,11 @@ def build_provider_plans(adapter, provider, spec, strm_refs):
             res["actions"] = [{"kind": "rename_dir", "id": fid, "parent_id": cat["id"],
                                "from": expect, "to": to, "path": expect}]
         elif kind == "delete_duplicate_dir" and provider == "quark":
+            if strm_errors:
+                _block(res, "strm 预检失败或无法读取元数据 upper，拒绝按无引用删除",
+                       strm_errors=list(strm_errors)[:3])
+                plans.append(res)
+                continue
             cfid = str(action.get("canonical_fid") or "")
             cname = str(action.get("canonical_name") or "")
             canon = _find_entry(cat_items, fid=cfid)
@@ -465,7 +490,8 @@ def run(config_path, plan_path, meta_upper="/data/.anifin-overlay/upper",
         spec = plan_data.get(provider)
         if not spec:
             continue
-        plans.extend(build_provider_plans(adapters[provider], provider, spec, refs))
+        plans.extend(build_provider_plans(adapters[provider], provider, spec, refs,
+                                          strm_errors=strm_errors))
     report = {
         "schema": 1,
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
