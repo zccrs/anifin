@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="940" viewBox="0 0 1200 940" role="img" aria-labelledby="title desc">
+  <title id="title">Anifin 点播 STRM 当前流程</title>
+  <desc id="desc">播放器与 Jellyfin 经 Anifin 代理交互；direct 真实链接尝试直连，placeholder 分支后台刷新来源并入队下载，等待十秒后可返回提示视频。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0 0L10 4L0 8Z" fill="#526174"/></marker>
+    <style>
+      text{font:16px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#152238}.small{font-size:14px}.box{fill:#f5f8fc;stroke:#60758f;stroke-width:2}.green{fill:#e8f6ef;stroke:#32805b;stroke-width:2}.amber{fill:#fff4da;stroke:#a87512;stroke-width:2}.blue{fill:#eaf2ff;stroke:#416ca8;stroke-width:2}.line{fill:none;stroke:#526174;stroke-width:2;marker-end:url(#arrow)}.dash{fill:none;stroke:#8269a5;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#arrow)}
+    </style>
+  </defs>
+  <rect width="1200" height="940" fill="#fff"/>
+  <text x="600" y="36" text-anchor="middle" font-size="24" font-weight="700">Anifin 点播 / STRM 代理流程（当前实现）</text>
+  <rect class="box" x="40" y="75" width="190" height="62" rx="12"/><text x="135" y="112" text-anchor="middle">播放器</text>
+  <rect class="box" x="350" y="75" width="190" height="62" rx="12"/><text x="445" y="112" text-anchor="middle">Jellyfin</text>
+  <rect class="blue" x="700" y="75" width="240" height="62" rx="12"/><text x="820" y="112" text-anchor="middle">Anifin jfproxy</text>
+  <path class="line" d="M230 94H350"/><text class="small" x="290" y="86" text-anchor="middle">PlaybackInfo / stream</text>
+  <path class="line" d="M350 122H230"/><text class="small" x="290" y="151" text-anchor="middle">媒体路径 / 响应</text>
+  <path class="line" d="M700 94H540"/><text class="small" x="620" y="84" text-anchor="middle">反代请求</text>
+  <path class="line" d="M540 122H700"/><text class="small" x="620" y="151" text-anchor="middle">Jellyfin 响应</text>
+  <rect class="blue" x="700" y="190" width="240" height="70" rx="12"/><text x="820" y="220" text-anchor="middle">签名媒体 URL</text><text class="small" x="820" y="242" text-anchor="middle">PlaybackInfo URL 改写后</text>
+  <path class="line" d="M820 137V190"/>
+  <path class="line" d="M700 225H230"/><text class="small" x="465" y="215" text-anchor="middle">播放器请求签名 URL</text>
+  <polygon class="amber" points="490,300 590,350 490,400 390,350"/><text class="small" x="490" y="346" text-anchor="middle">真实直连？</text><text class="small" x="490" y="366" text-anchor="middle">direct 模式</text>
+  <path class="line" d="M700 260L590 325"/>
+  <rect class="green" x="80" y="450" width="320" height="94" rx="12"/><text x="240" y="480" text-anchor="middle">直连检查</text><text class="small" x="240" y="504" text-anchor="middle">读取 Item Path 对应本地 .strm</text><text class="small" x="240" y="526" text-anchor="middle">解析 URL + Range 0-0 探测</text>
+  <path class="line" d="M390 350L300 450"/><text class="small" x="325" y="389">是</text>
+  <rect class="green" x="80" y="600" width="320" height="65" rx="12"/><text x="240" y="639" text-anchor="middle">302 返回云盘 HTTPS 直链</text><path class="line" d="M240 544V600"/>
+  <rect class="box" x="470" y="450" width="260" height="65" rx="12"/><text x="600" y="489" text-anchor="middle">Anifin 流代理回退</text>
+  <path class="line" d="M590 350L620 450"/><text class="small" x="615" y="393">否 / 检查失败</text>
+  <polygon class="amber" points="850,300 950,350 850,400 750,350"/><text x="850" y="356" text-anchor="middle">placeholder？</text>
+  <path class="line" d="M820 260L840 300"/>
+  <rect class="box" x="760" y="450" width="300" height="65" rx="12"/><text x="910" y="489" text-anchor="middle">查真实 .strm / 来源状态</text><path class="line" d="M850 400V450"/><text class="small" x="870" y="430">是</text>
+  <rect class="green" x="800" y="565" width="220" height="62" rx="12"/><text x="910" y="603" text-anchor="middle">已有真实 URL → 302</text><path class="line" d="M910 515V565"/>
+  <rect class="amber" x="760" y="680" width="300" height="70" rx="12"/><text x="910" y="710" text-anchor="middle">后台触发单集试看片源入队</text><text class="small" x="910" y="733" text-anchor="middle">同步读取现有 sidecar 选一个来源</text><path class="line" d="M910 627V680"/>
+  <rect class="blue" x="425" y="810" width="300" height="75" rx="12"/><text x="575" y="840" text-anchor="middle">来源刷新后台并行</text><text class="small" x="575" y="864" text-anchor="middle">collect_sources，站点并发最多 6</text>
+  <rect class="blue" x="770" y="810" width="290" height="75" rx="12"/><text x="915" y="840" text-anchor="middle">离线下载异步运行</text><text class="small" x="915" y="864" text-anchor="middle">10 秒内完成则后续可切真流</text>
+  <path class="dash" d="M840 750L690 810"/><path class="line" d="M940 750L930 810"/>
+  <rect class="amber" x="70" y="800" width="290" height="82" rx="12"/><text x="215" y="832" text-anchor="middle">等待默认 10 秒后</text><text class="small" x="215" y="856" text-anchor="middle">动态生成并返回提示 MP4</text>
+  <path class="dash" d="M760 720C520 720 400 780 360 825"/>
+  <text class="small" x="600" y="916" text-anchor="middle">没有自动每秒换源重试；新点击才启动新尝试。虚线表示后台并行/回退分支。</text>
+</svg>
