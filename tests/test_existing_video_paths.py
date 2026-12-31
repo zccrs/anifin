@@ -320,6 +320,16 @@ class EpisodeVerificationTests(unittest.TestCase):
             self.assertNotIn(f22, stated_files)
             self.assertIn(f12, stated_files)
 
+    def test_local_movie_verification_rejects_non_movie_episode_without_scanning(self):
+        movie = {"id": "local-movie", "title": "本地电影", "year": "2025", "library": "电影"}
+        target = {"uid": "u1", "path": "/videos", "virtual": "/local/videos"}
+        vm = video_manager.VideoManager({})
+        with mock.patch.object(video_manager.video_store.drive, "resolve",
+                               side_effect=AssertionError("movie directory must not be scanned")) as resolve:
+            result = list(vm._iter_local_records(target, movie, season=1, episode=2))
+        self.assertEqual(result, [])
+        resolve.assert_not_called()
+
     def test_episode_status_flows_from_in_progress_to_success_for_requested_episode(self):
         started = __import__("threading").Event()
         release = __import__("threading").Event()

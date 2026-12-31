@@ -682,6 +682,13 @@ class VideoManager:
         if not uid or not path:
             return
         movie = layout._category(work) == "电影"
+        if movie:
+            try:
+                if ((season is not None and int(season) != 1) or
+                        (episode is not None and int(episode) != 1)):
+                    return
+            except (TypeError, ValueError):
+                return
         base = self.target_virtual_base(target)
         cat = layout._category(work)
         title_dir = layout.movie_folder_name(work) if movie else layout.series_folder_name(work)
