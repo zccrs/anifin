@@ -555,7 +555,7 @@ class DuplicateDetectionAcceptanceTests(unittest.TestCase):
                                              side_effect=fake_list)}
         )
 
-    def test_precheck_same_version_skips_but_different_group_or_size_does_not(self):
+    def test_precheck_any_playable_episode_version_skips_download(self):
         tree = self._tree([
             {"n": "测试作品 - S01E01 - GroupA - 1080p.mkv", "fid": "f1",
              "fc": 1, "s": 100},
@@ -568,16 +568,15 @@ class DuplicateDetectionAcceptanceTests(unittest.TestCase):
             # 同字幕组/分辨率/位深：跳过。
             self.assertTrue(vm.check_existing_video(
                 self.work, 1, 1, "[GroupA] 测试作品 01 [1080p]")[0])
-            # 不同字幕组：不跳过。
-            self.assertFalse(vm.check_existing_video(
+            # 已有任一可播放版本（包括未带版本名的副本）：都跳过。
+            self.assertTrue(vm.check_existing_video(
                 self.work, 1, 1, "[GroupB] 测试作品 01 [1080p]")[0])
-            # 同位深/HDR 不同：不跳过。
-            self.assertFalse(vm.check_existing_video(
+            self.assertTrue(vm.check_existing_video(
                 self.work, 1, 1, "[GroupA] 测试作品 01 [1080p] [10bit HDR]")[0])
-            # 无版本标签：按 size 判断；同 size 跳过，不同/未知 size 不跳过。
+            # size 不再改变“本集已有可播放视频”的判定。
             self.assertTrue(vm.check_existing_video(self.work, 1, 1, "", 200)[0])
-            self.assertFalse(vm.check_existing_video(self.work, 1, 1, "", 201)[0])
-            self.assertFalse(vm.check_existing_video(self.work, 1, 1, "", 0)[0])
+            self.assertTrue(vm.check_existing_video(self.work, 1, 1, "", 201)[0])
+            self.assertTrue(vm.check_existing_video(self.work, 1, 1, "", 0)[0])
 
     def test_download_precheck_skips_without_creating_new_task(self):
         tree = self._tree([

@@ -122,8 +122,8 @@ class UnifiedVideoManagerEntryTest(unittest.TestCase):
             vm = video_manager.VideoManager(cfg)
             self.assertFalse(vm.check_existing_video(WORK, 1, 1)[0])
             exists, linked = vm.check_existing_video(WORK, 1, 2)
-            self.assertFalse(exists)  # 无来源 size，预检必须继续下载
-            self.assertIsNone(linked)
+            self.assertTrue(exists)  # 本集已有可播放文件，预检跳过下载
+            self.assertEqual(linked["fid"], "keep2")
             self.assertFalse(vm.check_existing_video(WORK, 1, 3)[0])
         # 一次作品目录遍历即可服务本季所有集，而不是每集重复请求 115。
         self.assertLessEqual(len(calls), 4, calls)

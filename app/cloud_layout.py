@@ -142,11 +142,11 @@ def normalize(adapter, root, work, task, items):
             tried = 0
             while name in occupied:
                 tried += 1
+                if tried > 3:
+                    raise ValueError("目标目录同集版本已达上限（3）：" + name)
                 alt = variant if tried == 1 and variant else (
                     f"{variant} v{tried}" if variant else f"v{tried}")
                 name = layout.canonical_video_name(work, season, episode, ext, alt)
-                if tried > 20:
-                    raise ValueError("目标目录已有同名视频：" + name)
         if not current:
             adapter.move(fid, parent)
             current = next((x for x in adapter.entries(parent)

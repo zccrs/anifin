@@ -31,6 +31,7 @@ _SOURCE_REFRESH_LOCK = threading.Lock()
 _SOURCE_REFRESH_ACTIVE = set()
 _SOURCE_REFRESH_COOLDOWN = {}
 _SOURCE_REFRESH_TTL = 60.0
+MAX_NORMALIZE_RETRIES = 3
 
 
 def _engine():
@@ -100,6 +101,25 @@ def _failure_error(task, error):
     return error + ("（" + "；".join(extras) + "）" if extras else "")
 
 
+def _normalization_failed(task, exc, result, record):
+    """Bound post-download normalization retries and persist an actionable terminal failure."""
+    retries = _byte_count(task.get("normalize_retries")) + 1
+    task["normalize_retries"] = retries
+    reason = str(exc or "视频整理失败")[:240]
+    if retries < MAX_NORMALIZE_RETRIES:
+        task["error"] = reason
+        task["progress_text"] = f"视频整理失败，等待重试（{retries}/{MAX_NORMALIZE_RETRIES}）"
+        return False
+    message = f"视频整理失败，已重试 {retries} 次，任务终止：{reason}"
+    task["error"] = message
+    task["progress_text"] = message
+    task["status"] = "failed"
+    task["task_state"] = "failed"
+    result["failed"] += 1
+    record(dict(task, status="failed", error=message))
+    return True
+
+
 # ---------------- 通知 / 历史记录 ----------------
 def done_notify_title(work, task):
     wt = str((work or {}).get("title") or (task or {}).get("title") or "")
@@ -124,6 +144,19 @@ def notify_done(work, task, body=None, extra=None):
     if extra is None:
         extra = {"work": (work or {}).get("id") or (task or {}).get("work"),
                  "season": (task or {}).get("season"), "ep": (task or {}).get("ep")}
+    wid = str(extra.get("work") or "")
+    season = str(extra.get("season") or 1)
+    episode = str(extra.get("ep") or "")
+    if wid and episode:
+        try:
+            prior = (C.load().get("notifications") or [])
+            if any(str(n.get("work") or "") == wid
+                   and str(n.get("season") or 1) == season
+                   and str(n.get("ep") or "") == episode
+                   and n.get("kind") == "download" for n in prior if isinstance(n, dict)):
+                return title
+        except Exception:
+            pass
     notify.push(title, body, kind="download", extra=extra)
     return title
 
@@ -760,13 +793,9 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         try:
             if vm.find_real_url(work, season, episode,
                                 movie=(work.get("library") == "电影")):
-                _source_size = (selected_source_title.get("size")
-                                if isinstance(selected_source_title, dict) else None)
-                if vm.has_video(work, season, episode, source_title=selected_source_title,
-                                **({"source_size": _source_size} if _source_size is not None else {})):
+                if vm.has_video(work, season, episode):
                     return {"ok": True, "already": True}
-                # A different valid variant is not a match and must be kept. Only
-                # repair the real .strm when the target contains no valid video.
+                # Repair a real .strm only when the target has no valid episode video.
                 if not vm.real_video_present(work, season, episode):
                     vm.downgrade_invalid_real_strm(wid, work, season, episode)
         except Exception:
@@ -978,9 +1007,10 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
             record(dict(task, status="failed", error=_failure_error(task, err)))
             continue
         except Exception as exc:
-            task["error"] = str(exc)[:120]
             if task.get("_staged_items"):
-                task["progress_text"] = "视频整理失败，等待重试"
+                if _normalization_failed(task, exc, result, record):
+                    task.pop("_staged_items", None)
+                    continue
         cloud_pending.append(task)
     return cloud_pending, local_requeued
 
@@ -1042,9 +1072,8 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                         fname = item["n"]
                         bili_orig = str(item.get("source_name") or item.get("name") or fname)
                     except Exception as exc:
-                        tk["error"] = str(exc)[:120]
-                        tk["progress_text"] = "视频整理失败，等待重试"
-                        direct_pending.append(tk)
+                        if not _normalization_failed(tk, exc, result, record):
+                            direct_pending.append(tk)
                         continue
                     dst = E._write_strm(cfg, work, tk.get("title", ""),
                                         target["mount_id"] + "~" + fid, fname, "115",
@@ -1083,9 +1112,8 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
                 except Exception:
                     pass
             except Exception as exc:
-                tk["error"] = str(exc)[:140]
-                tk["progress_text"] = "视频整理失败，等待重试"
-                direct_pending.append(tk)
+                if not _normalization_failed(tk, exc, result, record):
+                    direct_pending.append(tk)
             continue
         log(f"B站直下失败 {tk.get('title','')[:40]}: {st.get('error') or tk.get('bili_error') or ''}")
         _cleanup_bili_task_temp(tk)
@@ -1154,8 +1182,8 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
         except Exception as exc:
             if task.get("_normalizing"):
                 task.pop("_transfers", None)
-                task["error"] = str(exc)[:140]
-                task["progress_text"] = "视频整理失败，等待重试"
+                if _normalization_failed(task, exc, result, record):
+                    local_tasks.remove(task)
                 continue
             task.pop("_transfers", None)
             task["error"] = str(exc)[:140]
@@ -1239,9 +1267,8 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                             "n": fid_info.get("name") or ""}])[0]
                         fid_info = dict(fid_info, name=item["n"])
                     except Exception as exc:
-                        tk["error"] = str(exc)[:120]
-                        tk["progress_text"] = "视频整理失败，等待重试"
-                        pending.append(tk)
+                        if not _normalization_failed(tk, exc, result, record):
+                            pending.append(tk)
                         continue
                     dst = E._write_strm(cfg, work, tk.get("title", ""),
                                         fid_info.get("pc") or fid_info["fid"], fid_info.get("name", ""), "115",
