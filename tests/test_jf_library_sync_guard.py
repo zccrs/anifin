@@ -134,6 +134,40 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertEqual(deleted, ["2026年-十月2"])
         self.assertEqual(refreshed, [True])
 
+    def test_sync_uses_long_timeout_when_creating_quarter_library(self):
+        (self.meta / "动漫" / "2026年-秋季番").mkdir()
+        (self.user_lib / "动漫" / "作品 (2026)").mkdir()
+        libs = [
+            {"Name": "动漫", "Locations": ["/media/anif/user-library/动漫"],
+             "ItemId": "u1",
+             "LibraryOptions": {"EnableAutomaticSeriesGrouping": False}},
+        ]
+        posts = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            if method == "POST" and "/Library/VirtualFolders?" in url:
+                posts.append((url, timeout))
+                return 204, ""
+            return 200, {}
+
+        with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries, "_prepare_user_library"), \
+             patch.object(jf_libraries.jelly, "book_library",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries.jelly, "refresh_all",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries, "order_views",
+                          return_value={"ok": True}):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(posts), 1)
+        self.assertIn("2026%E5%B9%B4-%E5%8D%81%E6%9C%88", posts[0][0])
+        self.assertGreaterEqual(posts[0][1], 300)
+
     def test_sync_serializes_concurrent_runs(self):
         active = 0
         peak = 0

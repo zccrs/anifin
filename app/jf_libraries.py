@@ -7,6 +7,7 @@ import threading
 
 import jelly
 import meta_layout as ML
+import timing
 
 USER_CATEGORIES = ("动漫", "电视剧", "电影")
 USER_LIBRARY_NAMES = {cat: cat for cat in USER_CATEGORIES}
@@ -1237,7 +1238,8 @@ def _sync_locked(url, key, user_root, log=print):
         pairs.extend(("paths", p) for p in paths)
         import urllib.parse
         jelly._req(url + "/Library/VirtualFolders?" + urllib.parse.urlencode(pairs), key,
-                   method="POST", body={})
+                   method="POST", body={},
+                   timeout=max(300, timing.seconds("cloud_seconds")))
         by_name[name] = {"Name": name, "Locations": paths}
         changed = True
 
