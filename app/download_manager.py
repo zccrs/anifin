@@ -879,14 +879,33 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
     local_requeued = []
     for task in cloud_tasks:
         try:
-            items = video_store.completed(cfg, task)
-            task.pop("error", None)
             work = library.get(meta_dir, task.get("work"))
             if not work and task.get("rel"):
                 root = os.path.join(meta_dir, task["rel"])
                 work = library._scan_work(root, task["rel"], episode_detail=True)
                 if work:
                     work["library"] = task.get("library", "")
+            # Cloud task status is not authoritative once this episode already
+            # has a valid video in either configured destination. In
+            # particular, providers can later report an old batch task as
+            # failed even though its files were imported and the STRM is live.
+            if work and video_manager.VideoManager(cfg).has_video(
+                    work, task.get("season"), task.get("ep")):
+                task.pop("error", None)
+                task.pop("_staged_items", None)
+                result["done"] += 1
+                existing = next((h for h in reversed(cfg.get("history") or [])
+                                 if isinstance(h, dict)
+                                 and download_history.record_key(h) ==
+                                 download_history.record_key(task)
+                                 and h.get("status") == "done"), {})
+                record(dict(task, status="done", preexisting=True,
+                            **{key: existing[key] for key in
+                               ("strm", "name", "size_bytes", "download_type")
+                               if existing.get(key) not in (None, "")}))
+                continue
+            items = video_store.completed(cfg, task)
+            task.pop("error", None)
             if items and work:
                 provider = (task["cloud_destination"].get("type") or
                             video_store.mount_type(cfg, task["cloud_destination"]["mount_id"]) or "115")
