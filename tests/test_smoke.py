@@ -116,8 +116,8 @@ def test_video_layout_unit():
         anime = {"title": "七叶树王国的七名骑士", "library": "动漫", "year": "2026", "tmdb": "12345"}
         p = VL.target_path(cfg, anime, season=2, episode=3, ext=".mkv")
         rel = os.path.relpath(p, tmp).replace(os.sep, "/")
-        check(rel == "动漫/七叶树王国的七名骑士 (2026) {tmdb-12345}/Season 02/七叶树王国的七名骑士 - S02E03.mkv",
-              "动漫标准目录/文件名: " + rel)
+        check(rel == "动漫/七叶树王国的七名骑士 (2026)/Season 02/七叶树王国的七名骑士 - S02E03.mkv",
+              "动漫标准目录/文件名(不含 tmdb-ID): " + rel)
         wd = VL.ensure_work_dir(cfg, anime, 2)
         check(bool(wd) and os.path.isdir(os.path.join(wd, "Season 02")), "下载完成可建作品/Season 目录")
         movie = {"title": "片:名?", "library": "电影", "year": "2025", "tmdb": "999"}
@@ -127,8 +127,8 @@ def test_video_layout_unit():
         tv = {"title": "想谈一场韩剧般的恋爱", "library": "电视剧", "year": "2023", "tmdb": "232433"}
         pt = VL.target_path(cfg, tv, season=1, episode=1)
         relt = os.path.relpath(pt, tmp).replace(os.sep, "/")
-        check(relt == "电视剧/想谈一场韩剧般的恋爱 (2023) {tmdb-232433}/Season 01/想谈一场韩剧般的恋爱 - S01E01.mkv",
-              "电视剧标准目录/文件名: " + relt)
+        check(relt == "电视剧/想谈一场韩剧般的恋爱 (2023)/Season 01/想谈一场韩剧般的恋爱 - S01E01.mkv",
+              "电视剧标准目录/文件名(不含 tmdb-ID): " + relt)
         weird = VL.target_path(cfg, {"title": "x", "library": "动漫", "year": ""}, season=1, episode=1, ext=".exe")
         check(weird.endswith("/Season 01/x - S01E01.mkv"), "未知扩展名回退 .mkv")
     finally:
