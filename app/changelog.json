@@ -1,7 +1,7 @@
 {
   "versions": [
     {
-      "version": "2.1.90",
+      "version": "2.1.91",
       "date": "2026-12-31",
       "changes": [
         "统一后台来源刷新与点播实时查源的来源落盘：按规范化 infohash、torrent URL 路径与字幕组标题跨站点去重并合并已有字段，修复刷新后 /api/work/sources 仍含重复来源、默认项与默认字幕组不一致的问题。"
