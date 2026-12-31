@@ -215,7 +215,42 @@ test('detail source panel marks groups whose downloaded videos are present', asy
   await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
   await page.getByRole('button', { name: /测试作品/ }).last().click()
   await page.getByRole('button', { name: /视频来源/ }).first().click()
-  await expect(page.getByText('本地已有 1 集', { exact: true })).toBeVisible()
+  await expect(page.getByText('测试字幕组').first()
+    .locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]')
+    .getByText('本地已有 1 集', { exact: true })).toBeVisible()
+})
+
+test('follow dialog replaces source refresh polling and clears it when closed', async ({ page }) => {
+  await mockApi(page)
+  let refreshCalls = 0
+  const polls: Record<string, number> = { t1: 0, t2: 0 }
+  const runningTask = (id: string) => ({
+    task_id: id, work_id: work.id, status: 'running', running: true, seq: 1, total: 2, done: 0, current: '测试来源',
+  })
+  await page.route('**/api/work/sources/refresh', route => {
+    refreshCalls += 1
+    const id = refreshCalls === 1 ? 't1' : 't2'
+    return route.fulfill({ json: { ok: true, task_id: id, task: runningTask(id) } })
+  })
+  await page.route('**/api/work/sources/task?*', route => {
+    const id = new URL(route.request().url()).searchParams.get('task_id') || ''
+    polls[id] = (polls[id] || 0) + 1
+    return route.fulfill({ json: { ok: true, task: runningTask(id) } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByText('测试作品', { exact: true }).first().click()
+  await page.locator('button[aria-expanded]', { hasText: '视频来源' }).click()
+  await expect.poll(() => polls.t1, { timeout: 5000 }).toBeGreaterThan(0)
+  await page.getByRole('button', { name: '开始追番', exact: true }).click()
+  await expect.poll(() => polls.t2, { timeout: 5000 }).toBeGreaterThan(0)
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: '开始追番' }).click()
+  await expect(dialog).toHaveCount(0)
+  const afterClose = { ...polls }
+  await page.waitForTimeout(1600)
+  expect(polls.t1).toBe(afterClose.t1)
+  expect(polls.t2).toBe(afterClose.t2)
 })
 
 test('skip guide and inspect navigation, search, theme and notifications', async ({ page }) => {

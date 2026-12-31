@@ -1565,6 +1565,7 @@ export default function App() {
   }
   const openChannel = (w: Any, season?: number | null) => {
     const session = ++srcRefreshSession.current
+    stopSrcPoll()
     srcRefreshTaskId.current = ''
     srcRefreshWorkId.current = String(w.id)
     srcRefreshSeq.current = 0
@@ -1611,7 +1612,7 @@ export default function App() {
       setChStarted(true)
       if (srcTaskApplyRef.current) srcTaskApplyRef.current(task)
     } else {
-      setChOpen(false)
+      closeChannelDialog(false)
       if (task && srcTaskApplyRef.current) srcTaskApplyRef.current(task)
     }
     void loadFollow()
