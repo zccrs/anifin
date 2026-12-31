@@ -1,3 +1,4 @@
+import io
 import json
 import sys
 import tempfile
@@ -367,29 +368,48 @@ class VideoManagerTest(unittest.TestCase):
                 "/data/meta-view")
         self.assertEqual(got, str(upper / "动漫/Test (2026)/Season 01/Test - S01E01.strm"))
 
-    def test_proxy_stream_failure_records_failed_history_with_reason(self):
-        cfg = {"meta_dir": str(self.root / "meta")}
-        state = {"history": [], "playback_errors": {}}
+    def test_proxy_stream_failure_returns_readable_error_without_persisting_state(self):
+        class Handler:
+            command = "GET"
+            headers = {}
 
-        def load():
-            return json.loads(json.dumps(state))
+            def __init__(self):
+                self.status = None
+                self.sent = {}
+                self.wfile = io.BytesIO()
 
-        def apply_patch(d):
-            state.update(json.loads(json.dumps(d)))
+            def send_response(self, code):
+                self.status = code
 
-        with patch.object(placeholder.C, "load", side_effect=load), \
-             patch.object(placeholder.C, "patch", side_effect=apply_patch), \
-             patch.object(proxy, "_find_strm_for_stream", return_value=("", "")), \
-             patch("video_events.notify"):
-            proxy._record_stream_failure(
-                cfg, "/v/115/m1~f1/Test%20-%20S01E01.mkv", "取流失败: 解析直链失败")
-        self.assertEqual(len(state["history"]), 1)
-        row = state["history"][0]
-        self.assertEqual(row["status"], "failed")
-        self.assertEqual(row["stage"], "取流失败")
-        self.assertEqual(row["provider"], "115")
-        self.assertIn("解析直链失败", row["error"])
-        self.assertIn("/v/115/m1~f1/", row["source_url"])
+            def send_header(self, key, value):
+                self.sent[key] = str(value)
+
+            def end_headers(self):
+                pass
+
+        cfg = {"meta_dir": str(self.root / "meta"),
+               "storage": {"115": {"cookies": "ck"}},
+               "history": [{"work": "old", "ep": 1, "status": "failed"}],
+               "playback_errors": {"old:1:1": {"error": "keep", "at": 1}}}
+        handler = Handler()
+        with patch.object(proxy.C, "load", return_value=cfg), \
+             patch.object(proxy, "open_stream", side_effect=RuntimeError("取流失败: HTTP 403")), \
+             patch.object(proxy, "_serve_missing_stream", return_value=False), \
+             patch.object(proxy.C, "patch", side_effect=AssertionError("must not persist failure state")):
+            proxy.handle_request(handler, "115/f1/Test%20-%20S01E01.mkv")
+        self.assertEqual(handler.status, 502)
+        body = json.loads(handler.wfile.getvalue().decode())
+        self.assertFalse(body["ok"])
+        self.assertIn("获取播放流失败", body["error"])
+        self.assertIn("HTTP 403", body["error"])
+        # A handled fallback (placeholder/补下载 path) must not persist either.
+        handler2 = Handler()
+        with patch.object(proxy.C, "load", return_value=cfg), \
+             patch.object(proxy, "open_stream", side_effect=RuntimeError("取流失败: HTTP 403")), \
+             patch.object(proxy, "_serve_missing_stream", return_value=True), \
+             patch.object(proxy.C, "patch", side_effect=AssertionError("must not persist failure state")):
+            proxy.handle_request(handler2, "115/f1/Test%20-%20S01E01.mkv")
+        self.assertIsNone(handler2.status)
 
 
 if __name__ == "__main__":

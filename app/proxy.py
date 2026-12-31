@@ -259,42 +259,6 @@ def _serve_missing_stream(handler, cfg, stream_path):
     return True
 
 
-def _record_stream_failure(cfg, stream_path, err, parsed=None, hard=True):
-    """Persist a failed playback-attempt history record for proxy stream failures."""
-    try:
-        import placeholder as PH
-        fp, root = "", ""
-        if not parsed:
-            try:
-                fp, root = _find_strm_for_stream(cfg, stream_path)
-                parsed = _resolve_strm_target(cfg, fp, root) if fp else None
-            except Exception:
-                parsed = None
-        parts = [urllib.parse.unquote(x) for x in str(stream_path or "").split("/") if x]
-        provider = parts[1] if len(parts) >= 2 and parts[0] == "v" else ""
-        work = (parsed or {}).get("work") or {}
-        wid = str(work.get("id") or "")
-        season = int((parsed or {}).get("season") or 1)
-        episode = int((parsed or {}).get("episode") or 1)
-        msg = str(err or "取流失败")[:160]
-        PH._record_trial_failure(
-            wid or "", season, episode, msg, str(work.get("title") or ""),
-            stage="取流失败", source_url=str(stream_path or ""), provider=provider)
-        if hard and wid:
-            key = "%s:%s:%s" % (wid, season, episode)
-            errs = dict(C.load().get("playback_errors") or {})
-            errs[key] = {"error": msg, "at": int(time.time())}
-            errs = dict(list(errs.items())[-100:])
-            C.patch({"playback_errors": errs})
-            try:
-                import video_events
-                video_events.notify()
-            except Exception:
-                pass
-    except Exception:
-        pass
-
-
 def handle_request(handler, path):
     """/v/115/<fid>/<name>"""
     parts = path.split("/")
@@ -334,15 +298,11 @@ def handle_request(handler, path):
                 _remember_recovered(recovery_key, recovered)
     except Exception as e:                          # noqa: BLE001
         err = str(e)[:160]
-        served = False
         try:
-            served = _serve_missing_stream(handler, cfg, req_path)
+            if _serve_missing_stream(handler, cfg, req_path):
+                return
         except Exception as fallback_exc:           # noqa: BLE001
             err = (err + "；回退失败: " + str(fallback_exc)[:80])[:200]
-        if served:
-            _record_stream_failure(cfg, req_path, err, hard=False)
-            return
-        _record_stream_failure(cfg, req_path, err, hard=True)
         _jerr(handler, 502, "获取播放流失败：" + err); return
     try:
         handler.send_response(r.status)
