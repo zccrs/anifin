@@ -38,31 +38,19 @@ class ConfigAtomicityTest(unittest.TestCase):
         self.assertFalse(t.is_alive())
         self.assertEqual([x["id"] for x in C.load()["follow"]], ["w1", "w2"])
 
-    def test_engine_save_does_not_clobber_concurrent_follow_patch(self):
+    def test_engine_save_merges_follow_changes_with_concurrent_follow_patch(self):
         C.patch({"follow": [{"id": "w1", "name": "A"}]})
         before = C.load()
         after = C.load()
-        loaded = threading.Event()
-        real_load = C._load_unlocked
-
-        def slow_load():
-            cur = real_load()
-            if threading.current_thread().name == "engine-save":
-                loaded.set()
-                time.sleep(0.1)
-            return cur
-
-        def run_engine_save():
-            engine.save_engine_changes(before, after)
-
-        with patch.object(C, "_load_unlocked", side_effect=slow_load):
-            t = threading.Thread(target=run_engine_save, name="engine-save")
-            t.start()
-            self.assertTrue(loaded.wait(2))
-            C.patch({"follow": [{"id": "w1", "name": "A"}, {"id": "w2", "name": "B"}]})
-            t.join(2)
-            self.assertFalse(t.is_alive())
-        self.assertEqual([x["id"] for x in C.load()["follow"]], ["w1", "w2"])
+        after["follow"][0]["last_check"] = 123456
+        self.assertNotEqual(before["follow"], after["follow"])
+        # 引擎运行期间用户新增追番 w2
+        C.patch({"follow": [{"id": "w1", "name": "A"}, {"id": "w2", "name": "B"}]})
+        engine.save_engine_changes(before, after)
+        follow = C.load()["follow"]
+        self.assertEqual([x["id"] for x in follow], ["w1", "w2"])
+        self.assertEqual(follow[0].get("last_check"), 123456)
+        self.assertEqual(follow[1].get("name"), "B")
 
 
 if __name__ == "__main__":

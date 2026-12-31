@@ -1819,7 +1819,41 @@ def save_engine_changes(before, after):
                 str(t.get("hash") or t.get("cloud_hash") or t.get("downloader_id") or ""))
     def _merge_into(cur):
         if before.get("follow") != after.get("follow"):
-            cur["follow"] = after.get("follow")
+            def _fid(x):
+                return str((x or {}).get("id") or "") if isinstance(x, dict) else ""
+            before_by_id = {_fid(x): x for x in (before.get("follow") or []) if _fid(x)}
+            after_by_id = {_fid(x): x for x in (after.get("follow") or []) if _fid(x)}
+            merged = []
+            seen = set()
+            for rec in (cur.get("follow") or []):
+                wid = _fid(rec)
+                if not wid:
+                    merged.append(rec)
+                    continue
+                if wid not in before_by_id:
+                    # 引擎运行期间新增的追番，保留
+                    merged.append(rec)
+                    seen.add(wid)
+                    continue
+                if wid not in after_by_id:
+                    # 引擎删除了该追番
+                    seen.add(wid)
+                    continue
+                base = before_by_id.get(wid) or {}
+                aft = after_by_id.get(wid) or {}
+                updated = dict(rec) if isinstance(rec, dict) else rec
+                if isinstance(updated, dict):
+                    for k, v in aft.items():
+                        if base.get(k) != v:
+                            updated[k] = v
+                merged.append(updated)
+                seen.add(wid)
+            for rec in (after.get("follow") or []):
+                wid = _fid(rec)
+                if wid and wid not in seen:
+                    merged.append(rec)
+                    seen.add(wid)
+            cur["follow"] = merged
         if before.get("tasks") != after.get("tasks"):
             after_tasks = list(after.get("tasks") or [])
             seen = {_tkey(t) for t in after_tasks}
