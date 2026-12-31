@@ -363,5 +363,36 @@ class VideoManagerLegacyDirTest(unittest.TestCase):
         self.assertEqual(recs[0]["episode"], 1)
 
 
+class CloudWorkDirsCompatTest(unittest.TestCase):
+    def test_cloud_work_dirs_keeps_legacy_tmdb_and_renamed_title_dirs(self):
+        """c_8p1koy 结论：保留旧目录兼容扫描。
+
+        生产仍有大量带 {tmdb-ID} 的云端目录（元数据 path 含 tmdb 或历史目录），
+        去掉 _cloud_work_dirs 会把可播 strm 隐藏；同时保留旧标题目录扫描，
+        规范目录排在前面。
+        """
+        canonical = "你好，我是受心上人所托来做恋爱药的魔女。 (2026)"
+        legacy = canonical + " {tmdb-313068}"
+        old_title = "旧标题 (2026) {tmdb-313068}"
+        work = {
+            "title": "你好，我是受心上人所托来做恋爱药的魔女。",
+            "year": "2026", "tmdb": "313068", "library": "动漫",
+            "path": "动漫/2026年-秋季番/" + canonical,
+        }
+        vm = video_manager.VideoManager({})
+        entries = [
+            {"n": legacy, "cid": "legacy"},
+            {"n": old_title, "cid": "old"},
+            {"n": canonical, "cid": "canon"},
+        ]
+        with patch.object(vm, "_walk_115", return_value="cat"), \
+             patch.object(vm, "_list_115", return_value=entries):
+            dirs = vm._cloud_work_dirs("115", "ck", "root", "动漫",
+                                       canonical, work, False)
+        names = [name for name, _cid in dirs]
+        self.assertEqual(names[0], canonical)
+        self.assertEqual(set(names), {canonical, legacy, old_title})
+
+
 if __name__ == "__main__":
     unittest.main()

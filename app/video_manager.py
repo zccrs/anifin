@@ -488,10 +488,12 @@ class VideoManager:
         return tmdb, stem, year
 
     def _cloud_work_dirs(self, provider, cookie, root, cat, title_dir, work, movie):
-        """列出该作品在云端可能对应的作品目录 [(目录名, cid)]，当前标题目录优先。
+        """列出该作品在云端可能对应的作品目录 [(目录名, cid)]，当前规范目录优先。
 
-        作品改名后，旧的云端目录（同 tmdb 标记 / 同名同年）里仍可能保存着本地
-        .strm 指向的真实视频；只认当前标题推导出的单一目录会把可播 strm 全隐掉。
+        结论（c_8p1koy 复核）：保留旧目录兼容，不删除。生产仍有大量带
+        ``{tmdb-ID}`` 的云端作品目录（元数据 path 含 tmdb 或历史目录）以及改名前的
+        旧标题目录；只认当前单一目录会把本地 .strm 指向的真实视频隐藏。规范目录
+        仍排在最前；写入侧统一复用旧目录（videolayout.folder_matches）。
         """
         list_fn = self._list_115 if provider == "115" else self._list_quark
         walk = self._walk_115 if provider == "115" else self._walk_quark
