@@ -243,7 +243,8 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         with patch.object(vbili, "search_bangumi",
                           return_value=[{"season_id": 5864, "title": "全职法师Q版小剧场"}]), \
                 patch.object(vbili, "season_episodes",
-                             side_effect=AssertionError("spinoff must not be fetched")):
+                             side_effect=AssertionError("spinoff must not be fetched")), \
+                patch.object(vbili, "search_videos", return_value=[]):
             eps, season = vbili.find_work_episodes("cookies", work, log=lambda *_: None)
         self.assertEqual(eps, {})
         self.assertIsNone(season)
