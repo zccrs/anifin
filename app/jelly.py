@@ -85,12 +85,24 @@ def refresh_all(url, token):
         if running:
             return {"ok": True, "skipped": True, "reason": "refresh_library_running"}
         if not known:
+            # Keep fail-closed behavior observable so an operator can repair
+            # Jellyfin task permissions or version compatibility.
+            _log_refresh_warning("scheduled_tasks_unavailable_or_unrecognized")
             return {"ok": False, "skipped": True,
                     "reason": "refresh_library_state_unknown"}
         c, _ = _req(base + "/Library/Refresh", token, method="POST", body={})
         if c in (200, 204):
             _refresh_last[base] = time.monotonic()
         return {"ok": c in (200, 204), "code": c}
+
+
+def _log_refresh_warning(reason):
+    try:
+        import main as _main
+        _main.log("Jellyfin 全库刷新未执行：无法确认 RefreshLibrary 扫描状态；"
+                  f"原因={reason}。请检查 ScheduledTasks 权限和任务名称")
+    except Exception:                               # noqa: BLE001
+        pass
 
 
 def media_updated(url, token, updates, update_type="Modified"):

@@ -1171,12 +1171,11 @@ def _refresh_jellyfin_after_meta_git_update(jf, version=""):
     if local.get("sent"):
         log(f"元数据 git 更新到 {version}，已定向刷新 {local['sent']} 个路径")
         return local
-    full = jelly.refresh_all(jf["url"], jf["api_key"])
-    if full.get("skipped"):
-        log(f"元数据 git 更新到 {version}，跳过全库刷新：{full.get('reason')}")
-    else:
-        log(f"元数据 git 更新到 {version}，已请求刷新媒体库")
-    return full
+    # Meta Git deltas do not expose changed paths. Never fall back to a
+    # periodic full scan here; writers with concrete paths use jf_refresh.
+    result = {"ok": True, "skipped": True, "reason": "no_targeted_paths"}
+    log(f"元数据 git 更新到 {version}，没有待刷新的定向路径，跳过全库刷新")
+    return result
 
 
 def _jf_after_download(jf):
@@ -4203,6 +4202,12 @@ def sync_builtin_meta_visible():
         return False
 
 
+def _startup_jelly_refresh_succeeded(result):
+    """A running scan already satisfies startup; an unknown state does not."""
+    result = result if isinstance(result, dict) else {}
+    return bool(result.get("ok"))
+
+
 def initialize_background():
     # HTTP 服务先启动，元数据服务可能仍在复制内建数据。
     if os.environ.get("ANIFIN_STANDALONE") != "1":
@@ -4265,8 +4270,14 @@ def initialize_background():
         if jf.get("url") and jf.get("api_key"):
             for attempt in range(5):
                 try:
-                    jelly.refresh_all(jf["url"], jf["api_key"])
-                    log("元数据准备完成，已通知 Jellyfin 刷新媒体库")
+                    result = jelly.refresh_all(jf["url"], jf["api_key"])
+                    if not _startup_jelly_refresh_succeeded(result):
+                        log("元数据已准备，但 Jellyfin 刷新未确认成功："
+                            + str(result.get("reason") or result.get("error") or "unknown")[:100])
+                        if attempt < 4:
+                            time.sleep(5)
+                        continue
+                    log("元数据准备完成，Jellyfin 刷新已请求或已有扫描运行")
                     try:
                         with open(marker, "w", encoding="utf-8") as f:
                             f.write("ready")
