@@ -714,6 +714,127 @@ class SeriesAggregationTest(unittest.TestCase):
             (season_dir / name).write_text(
                 "http://real.example/" + name, encoding="utf-8")
 
+    def _write_mushoku_part_with_nfos(self, rel, title, year, season_number, count):
+        """Write a split work whose physical Season 01 NFOs still say season=1."""
+        root = self.meta / rel
+        season_dir = root / "Season 01"
+        season_dir.mkdir(parents=True, exist_ok=True)
+        (root / "tvshow.nfo").write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            "<tvshow>\n"
+            f"  <title>{title}</title>\n"
+            f"  <year>{year}</year>\n"
+            "  <tmdbid>94664</tmdbid>\n"
+            "  <series_title>无职转生</series_title>\n"
+            f"  <season_number>{season_number}</season_number>\n"
+            "  <series_id>tmdb:94664</series_id>\n"
+            "</tvshow>\n",
+            encoding="utf-8")
+        for ep in range(1, count + 1):
+            stem = f"{title} - S01E{ep:02d}"
+            (season_dir / (stem + ".strm")).write_text(
+                "http://real.example/" + stem, encoding="utf-8")
+            (season_dir / (stem + ".nfo")).write_text(
+                '<?xml version="1.0" encoding="utf-8"?>\n'
+                "<episodedetails>\n"
+                f"  <title>第{ep}话</title>\n"
+                f"  <episode>{ep}</episode>\n"
+                "  <season>1</season>\n"
+                "  <aired>2023-07-02</aired>\n"
+                "</episodedetails>\n",
+                encoding="utf-8")
+        return rel
+
+    def test_quarter_virtual_episode_nfo_renumbers_merged_season_parts(self):
+        # Jellyfin reads episode NFO <season>/<episode>; the virtual season view
+        # must renumber split parts consistently without mutating source NFOs.
+        import re
+        s1 = self._write_mushoku_part_with_nfos(
+            "动漫/2021年-冬季番/无职转生～到了异世界就拿出真本事～ (2021)",
+            "无职转生", "2021", 1, 11)
+        s2a = self._write_mushoku_part_with_nfos(
+            "动漫/2023年-夏季番/无职转生 第二季 ～到了异世界就拿出真本事～ (2023)",
+            "无职转生 第二季", "2023", 2, 13)
+        s2b = self._write_mushoku_part_with_nfos(
+            "动漫/2024年-春季番/无职转生 第二季 ～到了异世界就拿出真本事～ 第2部分 (2024)",
+            "无职转生 第二季 第2部分", "2024", 2, 12)
+        s3 = self._write_mushoku_part_with_nfos(
+            "动漫/2026年-夏季番/无职转生 第三季 ～到了异世界就拿出真本事～ (2026)",
+            "无职转生 第三季", "2026", 3, 14)
+        data = jf._build_quarter_series_map(
+            meta_dir=str(self.meta), allowed=[s1, s2a, s2b, s3])
+        qmap = Path(jf._quarter_series_file())
+        qmap.write_text(json.dumps(data), encoding="utf-8")
+        upper = self.base / "upper_mushoku_nfo"
+        upper.mkdir()
+        fs = meta_fuse.ImageFilesystem(
+            self.meta, lower_roots=[self.meta], upper=upper,
+            series_map=qmap, cache_dir=self.base / "cache_mushoku_nfo",
+            fetch=lambda *_: None)
+        self.addCleanup(fs.close_all)
+
+        def read_text(vpath):
+            st = fs.getattr(vpath)
+            fh = fs.open(vpath, os.O_RDONLY)
+            try:
+                return fs.read(vpath, st["st_size"] + 1, 0, fh).decode("utf-8")
+            finally:
+                fs.release(vpath, fh)
+
+        for row in data["series"]:
+            base = "/" + row["dir"]
+            names = {sn: fs.readdir(base + "/" + sn) for sn in ("Season 01", "Season 02", "Season 03")}
+            expected = {
+                "Season 01": 1,
+                "Season 02": 2,
+                "Season 03": 3,
+            }
+            for sn, vsn in expected.items():
+                nfos = [n for n in names[sn] if n.lower().endswith(".nfo")]
+                seen = {}
+                for name in nfos:
+                    text = read_text(base + "/" + sn + "/" + name)
+                    season = int(re.search(r"<season>\s*(\d+)\s*</season>", text).group(1))
+                    ep = int(re.search(r"<episode>\s*(\d+)\s*</episode>", text).group(1))
+                    self.assertEqual(season, vsn, (row["dir"], sn, name, text))
+                    seen[name] = ep
+                if sn == "Season 01":
+                    self.assertEqual(sorted(seen.values()), list(range(1, 12)))
+                elif sn == "Season 03":
+                    self.assertEqual(sorted(seen.values()), list(range(1, 15)))
+                else:
+                    self.assertEqual(len(nfos), 25)
+                    self.assertEqual(sorted(seen.values()), list(range(1, 26)))
+                    part1 = sorted(ep for name, ep in seen.items() if "第2部分" not in name)
+                    part2 = sorted(ep for name, ep in seen.items() if "第2部分" in name)
+                    self.assertEqual(part1, list(range(1, 14)))
+                    self.assertEqual(part2, list(range(14, 26)))
+
+        # Source metadata NFOs stay untouched (season=1 / episode=1..N).
+        for rel, title, n in ((s1, "无职转生", 11),
+                              (s2a, "无职转生 第二季", 13),
+                              (s2b, "无职转生 第二季 第2部分", 12),
+                              (s3, "无职转生 第三季", 14)):
+            src = (self.meta / rel / "Season 01"
+                   / f"{title} - S01E01.nfo").read_text(encoding="utf-8")
+            self.assertIn("<season>1</season>", src)
+            self.assertIn("<episode>1</episode>", src)
+
+        # Writing a virtual episode NFO copies up to the owning real part dir;
+        # reads still derive the virtual season/episode for Jellyfin.
+        applied = "/" + data["series"][0]["dir"] + "/Season 02/无职转生 第二季 第2部分 - S01E12.nfo"
+        fh = fs.open(applied, os.O_WRONLY | os.O_TRUNC)
+        fs.write(applied, b"<episodedetails><title>edited</title></episodedetails>",
+                 0, fh)
+        fs.release(applied, fh)
+        upper_nfo = upper / s2b / "Season 01" / "无职转生 第二季 第2部分 - S01E12.nfo"
+        self.assertTrue(upper_nfo.is_file())
+        self.assertFalse((upper / s2a / "Season 01"
+                          / "无职转生 第二季 第2部分 - S01E12.nfo").exists())
+        derived = read_text(applied)
+        self.assertIn("<season>2</season>", derived)
+        self.assertIn("<episode>25</episode>", derived)
+
     def _mushoku_fixture(self):
         # 212bcb8bcc2f (2021 S1) originally had empty series_id/title/tmdb;
         # the 2021 year catalog/NFO now supplies tmdb + series_title + season_number.

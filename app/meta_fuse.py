@@ -390,6 +390,7 @@ class ImageFilesystem:
         self._mapping_snapshot = None
         self._series_by_dir = {}
         self._series_nfo_overrides = set()
+        self._episode_map_cache = {}
         self._hidden_paths = ()
         self._mapping_stop = None
         self._mapping_thread = None
@@ -637,6 +638,117 @@ class ImageFilesystem:
             },
         }
 
+    @staticmethod
+    def _set_nfo_tag(text, tag, value):
+        pat = re.compile(rf"<{tag}(?:\s[^>]*)?>.*?</{tag}>", re.I | re.S)
+        line = f"<{tag}>{value}</{tag}>"
+        if pat.search(text):
+            return pat.sub(lambda _m: line, text, count=1)
+        m = re.search(r"(</episodedetails>\s*)$", text, re.I | re.S)
+        if m:
+            return text[:m.start()] + f"  {line}\n" + text[m.start():]
+        return text.rstrip() + "\n" + line + "\n"
+
+    def _episode_map_for(self, vname, targets):
+        """Map each virtual-season file to a collision-free virtual episode."""
+        m = re.fullmatch(r"(?i)Season\s+0*(\d+)", str(vname or ""))
+        if not m:
+            return None, {}
+        vsn = int(m.group(1))
+        sig = []
+        for target in targets:
+            res = self._resolve_real(target)
+            st = res.get("stat") if res and res.get("kind") == "dir" else None
+            sig.append((target, res.get("abs") if res else None,
+                        getattr(st, "st_mtime_ns", None),
+                        getattr(st, "st_ino", None)))
+        key = (tuple(targets), str(vname))
+        cached = self._episode_map_cache.get(key)
+        if cached and cached[0] == tuple(sig):
+            return vsn, cached[1]
+        mapping = {}
+        offset = 0
+        for target in targets:
+            names = self._dir_names(target, apply_visible=False)
+            nfo_names = sorted(
+                n for n in names
+                if n.lower().endswith(".nfo")
+                and n.lower() not in ("tvshow.nfo", "season.nfo"))
+            records = []
+            for name in nfo_names:
+                real = self._resolve_real(target + "/" + name)
+                text = ""
+                if real and real.get("kind") != "dir":
+                    try:
+                        with open(real["abs"], "rb") as fh:
+                            text = fh.read(256 * 1024).decode("utf-8", errors="ignore")
+                    except OSError:
+                        text = ""
+                ep_num = None
+                em = re.search(r"<episode(?:\s[^>]*)?>\s*(\d+)\s*</episode>",
+                               text, re.I | re.S)
+                if em:
+                    ep_num = int(em.group(1))
+                if ep_num is None:
+                    fm = (re.search(r"S\d+E(\d+)", name, re.I)
+                          or re.search(r"(?<![A-Za-z0-9])E(\d{1,4})(?![0-9])", name, re.I))
+                    if fm:
+                        ep_num = int(fm.group(1))
+                ep_key = (("n", ep_num) if ep_num is not None
+                          else ("f", os.path.splitext(name)[0]))
+                records.append((name, ep_key))
+            distinct = sorted(
+                {k for _n, k in records},
+                key=lambda k: (0, k[1], "") if k[0] == "n" else (1, 0, k[1]))
+            pos = {k: i + 1 for i, k in enumerate(distinct)}
+            for name, ep_key in records:
+                mapping[(target, name)] = offset + pos[ep_key]
+            offset += len(distinct)
+        self._episode_map_cache[key] = (tuple(sig), mapping)
+        return vsn, mapping
+
+    def _series_episode_nfo_res(self, rel, entry, vname, targets, target, tail):
+        real_rel = target + "/" + tail
+        real = self._resolve_real(real_rel)
+        if not real or real.get("kind") == "dir":
+            return None
+        try:
+            with open(real["abs"], "rb") as fh:
+                raw = fh.read(1024 * 1024)
+        except OSError:
+            return None
+        vsn, mapping = self._episode_map_for(vname, targets)
+        if vsn is None:
+            return None
+        v_ep = mapping.get((target, tail))
+        if v_ep is None:
+            return None
+        text = raw.decode("utf-8", errors="ignore")
+        if not text.strip():
+            text = ('<?xml version="1.0" encoding="utf-8"?>\n<episodedetails>\n'
+                    f"  <season>{vsn}</season>\n  <episode>{v_ep}</episode>\n"
+                    "</episodedetails>\n")
+        else:
+            text = self._set_nfo_tag(text, "season", vsn)
+            text = self._set_nfo_tag(text, "episode", v_ep)
+        content = text.encode("utf-8")
+        st = real.get("stat")
+        mtime = int(getattr(st, "st_mtime", time.time())) if st is not None else int(time.time())
+        return {
+            "kind": "series_episode_nfo", "rel": rel, "real_rel": real_rel,
+            "series": entry, "content": content,
+            "stat": {
+                "st_mode": stat.S_IFREG | 0o644,
+                "st_nlink": 1,
+                "st_uid": os.getuid(),
+                "st_gid": os.getgid(),
+                "st_size": len(content),
+                "st_atime": mtime,
+                "st_mtime": mtime,
+                "st_ctime": mtime,
+            },
+        }
+
     def _map_series_virtual(self, rel):
         entry = self._series_entry_for(rel)
         if not entry:
@@ -658,13 +770,16 @@ class ImageFilesystem:
                 if len(targets) > 1:
                     return ("merged_season", entry, targets)
                 return ("map", entry, targets[0])
-            if len(targets) == 1:
-                return ("map", entry, targets[0] + "/" + tail)
+            chosen = targets[0]
             for target in targets:
-                cand = target + "/" + tail
-                if self._resolve_real(cand):
-                    return ("map", entry, cand)
-            return ("map", entry, targets[0] + "/" + tail)
+                if self._resolve_real(target + "/" + tail):
+                    chosen = target
+                    break
+            name = tail.rsplit("/", 1)[-1].lower()
+            if (tail.lower().endswith(".nfo") and "/" not in tail
+                    and name not in ("tvshow.nfo", "season.nfo")):
+                return ("episode_nfo", entry, (vname, targets, chosen, tail))
+            return ("map", entry, chosen + "/" + tail)
         if first.lower().startswith("season"):
             return ("blocked", entry, None)
         return ("map", entry, entry["root_path"] + "/" + rest)
@@ -815,6 +930,7 @@ class ImageFilesystem:
         else:
             self._visible_paths = None
         self._series_by_dir = series
+        self._episode_map_cache = {}
         self._hidden_paths = tuple(sorted(hidden))
         self._mapping_state_key = key
         new_snapshot = self._mapping_notify_snapshot()
@@ -885,6 +1001,15 @@ class ImageFilesystem:
                 return {"kind": "series_root", "rel": rel,
                         "real_rel": entry["root_path"], "abs": abs_path,
                         "stat": st, "series": entry}
+            if kind == "episode_nfo":
+                if not self._series_root_visible(entry):
+                    return None
+                vname, targets, chosen, tail = target
+                res = self._series_episode_nfo_res(
+                    rel, entry, vname, targets, chosen, tail)
+                if not res:
+                    return None
+                return res
             if kind == "nfo":
                 if not self._series_root_visible(entry):
                     return None
@@ -1034,7 +1159,7 @@ class ImageFilesystem:
         res = self._resolve(path)
         if not res:
             raise FuseOSError(errno.ENOENT)
-        if res["kind"] == "series_nfo":
+        if res["kind"] in ("series_nfo", "series_episode_nfo"):
             return dict(res["stat"])
         st = res.get("stat")
         if res["kind"] in ("dir", "series_root", "merged_season") and st is None:
@@ -1351,13 +1476,19 @@ class ImageFilesystem:
         if res["kind"] in ("dir", "series_root", "merged_season"):
             raise FuseOSError(errno.EISDIR)
         vir_rel = self._rel(path)
-        if res["kind"] == "series_nfo":
+        if res["kind"] in ("series_nfo", "series_episode_nfo"):
             real_rel = res["real_rel"]
             if writing:
-                real_res = self._materialize_series_nfo(vir_rel, res["series"])
+                if res["kind"] == "series_nfo":
+                    real_res = self._materialize_series_nfo(vir_rel, res["series"])
+                else:
+                    real_res = self._resolve_real(real_rel)
+                    if not real_res:
+                        raise FuseOSError(errno.ENOENT)
                 dest = self._copy_up(real_rel, real_res)
                 fd = os.open(dest, flags)
-                self._series_nfo_overrides.add(res["series"]["dir"])
+                if res["kind"] == "series_nfo":
+                    self._series_nfo_overrides.add(res["series"]["dir"])
             else:
                 cached = self._synthetic_file(vir_rel, res["content"])
                 fd = os.open(cached, os.O_RDONLY)

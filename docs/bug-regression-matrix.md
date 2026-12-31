@@ -10,8 +10,8 @@
 
 | 维度 | 数量 | 说明 |
 |---|---:|---|
-| 登记历史 Bug / 关键回归项 | 65 项 | 主仓 `anifin` 有效项 58 项（B01–B58）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
-| 已覆盖（主仓自动化回归用例） | 58 / 58（100%） | 含本次补齐的 8 项最小回归用例，全量本地离线可跑 |
+| 登记历史 Bug / 关键回归项 | 66 项 | 主仓 `anifin` 有效项 59 项（B01–B59）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
+| 已覆盖（主仓自动化回归用例） | 59 / 59（100%） | 含本次补齐的 8 项最小回归用例，全量本地离线可跑 |
 | 已覆盖（跨仓 `anifin-meta` CI/单测） | 3 / 3（100%） | 缩略图错配拦截、`META_SYNC_TOKEN → GITHUB_TOKEN` 流程、元数据 CI 规则 |
 | 本次补齐缺失回归用例 | 8 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900`、`d676634`、`c81a32f`；另 `tests/test_quality_regressions.py` 提供 5 项独立回归（含 FUSE allow_other 与重复校验） |
 | 已失效 / 被架构取代 | 4 组（11 个旧提交） | 见第 4 节（`video_migration` 下线、Jellyfin 收藏解耦、旧三层 whiteout 补丁下线、废弃详情菜单移除） |
@@ -102,8 +102,9 @@
 | B56 | `3c3a900` | — | 引擎完成云端搬运后未清理当轮目录列表缓存，导致紧随其后的追番缺集预检看到过期目录 | `tests/test_unified_video_manager.py::UnifiedVideoManagerEntryTest.test_engine_run_clears_cloud_list_cache_before_follow_precheck`；`tests/test_quality_regressions.py::EngineCloudCacheRegressionTests.test_clear_cloud_list_cache_before_follow_precheck` | **本次补齐** |
 | B57 | `d676634` | — | OverlayFS lower 元数据 FUSE 未启用 `allow_other`，非挂载进程（overlay 合并层）访问 lower 返回 EACCES | `tests/test_quality_regressions.py::MetaFuseServeRegressionTests.test_serve_allows_other_readers_for_overlay_lower` | **本次补齐** |
 | B58 | `c81a32f` | `c_apz6ti` | 季度库跨季切季缺季：《无职转生》第二季第1/2部分撞季号导致整组放弃聚合，2021 第一季 catalog 缺 series_id/series_title/tmdb 进不了组，第三季入口缺第二季、第二季入口缺第三季 | `tests/test_series_aggregation.py::SeriesAggregationTest.test_quarter_aggregation_merges_same_season_parts_for_all_three_seasons`、`test_quarter_fuse_view_switches_all_three_seasons_from_any_entry` | **本次补齐** |
+| B59 | `c7aee20` | `c_apz6ti` | 季度库虚拟季视图分集 NFO 仍用源 `<season>1</season>`/`<episode>1..N</episode>`：Jellyfin 把三季分集都当季 1，第二季第2部分 12 集与第1部分同集号被去重，Season 02 只剩 13 集、Season 01 混入 S2/S3 | `tests/test_series_aggregation.py::SeriesAggregationTest.test_quarter_virtual_episode_nfo_renumbers_merged_season_parts`、`tests/test_meta_fuse.py::MetaFuseTest.test_virtual_episode_nfo_rewrites_season_and_episode_number` | **本次补齐** |
 
-> 注：第 2 节共 58 项有效回归条目（B01–B58，按关联修复归组覆盖 68 个 `v2.1.0..HEAD` 历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+> 注：第 2 节共 59 项有效回归条目（B01–B59，按关联修复归组覆盖 68 个 `v2.1.0..HEAD` 历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 

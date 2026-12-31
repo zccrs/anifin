@@ -416,6 +416,86 @@ class MetaFuseTest(unittest.TestCase):
                          b"http://upper/ep")
         fs2.release("/" + virtual + "/Season 01/ep.strm", fh)
 
+    def test_virtual_episode_nfo_rewrites_season_and_episode_number(self):
+        import re
+        real_a = "动漫/2023年-夏季番/作品A (2023)"
+        real_b = "动漫/2024年-春季番/作品B 第2部分 (2024)"
+        real_c = "动漫/2026年-夏季番/作品C 第三季 (2026)"
+        for rel, title, eps in ((real_a, "作品A", 1),
+                                (real_b, "作品B 第2部分", 2),
+                                (real_c, "作品C 第三季", 1)):
+            season = self.root / rel / "Season 01"
+            season.mkdir(parents=True, exist_ok=True)
+            for ep in range(1, eps + 1):
+                stem = f"{title} - S01E{ep:02d}"
+                (season / (stem + ".strm")).write_text(
+                    "http://real.example/" + stem, encoding="utf-8")
+                body = ('<?xml version="1.0" encoding="utf-8"?>\n'
+                        "<episodedetails>\n"
+                        f"  <title>{title} {ep}</title>\n"
+                        + ("" if rel == real_b and ep == 2 else
+                           f"  <episode>{ep}</episode>\n  <season>1</season>\n")
+                        + "</episodedetails>\n")
+                (season / (stem + ".nfo")).write_text(body, encoding="utf-8")
+        upper = self.base / "upper-episode-nfo"
+        series_map = self.base / "series-episode-nfo.json"
+        series_map.write_text(json.dumps({
+            "version": 1,
+            "series": [
+                {"dir": "动漫/作品 (2021)", "root_path": real_a,
+                 "seasons": {"Season 02": [real_a + "/Season 01",
+                                           real_b + "/Season 01"]},
+                 "nfo": "<tvshow><title>作品</title></tvshow>",
+                 "hide_paths": [real_a, real_b]},
+                {"dir": "动漫/作品C (2026)", "root_path": real_c,
+                 "seasons": {"Season 03": real_c + "/Season 01"},
+                 "nfo": "<tvshow><title>作品C</title></tvshow>",
+                 "hide_paths": [real_c]},
+            ],
+            "hide": [real_a, real_b, real_c],
+        }, ensure_ascii=False), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=upper,
+            series_map=series_map, cache_dir=self.base / "cache-episode-nfo",
+            fetch=lambda *_: None)
+        self.addCleanup(fs.close_all)
+
+        def read_virtual(vpath):
+            st = fs.getattr(vpath)
+            fh = fs.open(vpath, os.O_RDONLY)
+            try:
+                data = fs.read(vpath, st["st_size"] + 1, 0, fh)
+            finally:
+                fs.release(vpath, fh)
+            self.assertEqual(len(data), st["st_size"])
+            return data.decode("utf-8")
+
+        b = "/动漫/作品 (2021)/Season 02/"
+        self.assertIn("作品A - S01E01.nfo", fs.readdir(b.rstrip("/")))
+        a_nfo = read_virtual(b + "作品A - S01E01.nfo")
+        self.assertEqual(int(re.search(r"<season>\s*(\d+)", a_nfo).group(1)), 2)
+        self.assertEqual(int(re.search(r"<episode>\s*(\d+)", a_nfo).group(1)), 1)
+        b1 = read_virtual(b + "作品B 第2部分 - S01E01.nfo")
+        self.assertEqual(int(re.search(r"<season>\s*(\d+)", b1).group(1)), 2)
+        self.assertEqual(int(re.search(r"<episode>\s*(\d+)", b1).group(1)), 2)
+        # Missing <season>/<episode> tags are inserted, not dropped.
+        b2 = read_virtual(b + "作品B 第2部分 - S01E02.nfo")
+        self.assertIn("<season>2</season>", b2)
+        self.assertIn("<episode>3</episode>", b2)
+        c_nfo = read_virtual("/动漫/作品C (2026)/Season 03/作品C 第三季 - S01E01.nfo")
+        self.assertIn("<season>3</season>", c_nfo)
+        self.assertIn("<episode>1</episode>", c_nfo)
+        # Reading the virtual view never modifies the source metadata NFO.
+        raw_a = (self.root / real_a / "Season 01" / "作品A - S01E01.nfo").read_text(
+            encoding="utf-8")
+        self.assertIn("<season>1</season>", raw_a)
+        self.assertNotIn("<season>2</season>", raw_a)
+        # Non-NFO files keep their original content.
+        fh = fs.open(b + "作品A - S01E01.strm", os.O_RDONLY)
+        self.assertEqual(fs.read(b + "作品A - S01E01.strm", 100, 0, fh),
+                         "http://real.example/作品A - S01E01".encode("utf-8"))
+        fs.release(b + "作品A - S01E01.strm", fh)
+
     def test_lower_layer_whiteout_device_is_hidden(self):
         lower = self.base / "official-whiteout"
         lower.mkdir()
