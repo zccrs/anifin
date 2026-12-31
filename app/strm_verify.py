@@ -20,6 +20,7 @@ import time
 DEFAULT_TTL = 6 * 3600.0
 DEFAULT_SWEEP_INTERVAL = 900.0
 MIN_REFRESH_INTERVAL = 60.0
+PRUNE_AGE = 30 * 86400.0
 
 _Thread = threading.Thread
 
@@ -104,7 +105,8 @@ def _read_json(path):
 
 
 def _write_json(path, payload):
-    tmp = path + ".tmp"
+    # 每次唯一临时名：worker / sweep / 手动整理可能并发写同一作品缓存。
+    tmp = "%s.%d.%d.%d.tmp" % (path, os.getpid(), threading.get_ident(), time.time_ns())
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
@@ -144,13 +146,17 @@ def _encode_targets(verified):
 
 
 def _fresh_payload(cfg, work, now=None):
+    """未过期的缓存内容；损坏字段（含坏 ts）按过期处理，绝不抛给读路径。"""
     path = _cache_path(work)
     if not path:
         return None
     payload = _read_json(path)
     if not payload:
         return None
-    ts = float(payload.get("ts") or 0)
+    try:
+        ts = float(payload.get("ts") or 0)
+    except (TypeError, ValueError):
+        return None
     ttl = ttl_seconds()
     now = time.time() if now is None else now
     if ttl > 0 and (now - ts) > ttl:
@@ -173,7 +179,6 @@ def lookup(cfg, work, now=None):
 
 def load(cfg, work, now=None):
     return lookup(cfg, work, now)[0]
-
 
 
 def save(cfg, work, verified, now=None):
@@ -205,17 +210,18 @@ def refresh(cfg, work, *, cleanup=True):
     return verified
 
 
-def request_refresh(cfg, work, *, force=False):
+def request_refresh(cfg, work, *, force=False, cooldown=None):
     """把作品排进后台核验队列；同一作品有冷却，重复请求直接丢弃。"""
     key = work_key(work)
     if not key:
         return False
     now = time.time()
+    wait = MIN_REFRESH_INTERVAL if cooldown is None else max(0.0, float(cooldown))
     with _LOCK:
         if key in _PENDING:
             return False
         last = float(_LAST_RUN.get(key) or 0)
-        if not force and last and (now - last) < MIN_REFRESH_INTERVAL:
+        if not force and last and (now - last) < wait:
             return False
         _PENDING.add(key)
     try:
@@ -290,28 +296,51 @@ def reset():
 
 
 def sweep(cfg=None, *, limit=25, now=None):
-    """定时 sweep：把缓存已过期的作品重新排进后台核验。返回入队数量。"""
+    """定时 sweep：把缓存已过期的作品重新排进后台核验。返回入队数量。
+
+    候选按缓存时间从旧到新；同一作品在一次 sweep 周期内试过就跳过，避免核验
+    一直失败的作品长期占满名额。超龄（作品已不在库里）的缓存顺手清掉。
+    """
     root = cache_root()
     try:
-        names = sorted(os.listdir(root))
+        names = os.listdir(root)
     except OSError:
         return 0
     now = time.time() if now is None else now
     stale_after = max(60.0, ttl_seconds() / 2.0)
-    queued = 0
+    retry_after = 2 * sweep_seconds()
+    candidates = []
     for name in names:
-        if queued >= limit:
-            break
         if not name.endswith(".json"):
             continue
-        payload = _read_json(os.path.join(root, name))
-        if not payload:
+        path = os.path.join(root, name)
+        payload = _read_json(path)
+        work = payload.get("work") if isinstance(payload, dict) else {}
+        if not isinstance(work, dict) or not work:
+            work = {}
+        try:
+            ts = float(payload.get("ts") or 0) if payload else 0.0
+        except (TypeError, ValueError):
+            ts = 0.0
+        if not work or (now - ts) > PRUNE_AGE:
+            # 坏缓存 / 作品已不在库：超龄删除，避免无界增长
+            try:
+                if (now - os.path.getmtime(path)) > PRUNE_AGE:
+                    os.remove(path)
+            except OSError:
+                pass
             continue
-        work = payload.get("work") if isinstance(payload.get("work"), dict) else {}
-        if not work:
-            continue
-        if (now - float(payload.get("ts") or 0)) < stale_after:
-            continue
-        if request_refresh(cfg, work, force=True):
+        if (now - ts) >= stale_after:
+            candidates.append((ts, name, work))
+    candidates.sort()
+    queued = 0
+    for _ts, _name, work in candidates:
+        if queued >= limit:
+            break
+        if request_refresh(cfg, work, cooldown=retry_after):
             queued += 1
+    with _LOCK:
+        cutoff = now - 86400.0
+        for key in [k for k, seen in _LAST_RUN.items() if seen < cutoff]:
+            _LAST_RUN.pop(key, None)
     return queued

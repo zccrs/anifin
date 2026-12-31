@@ -174,6 +174,32 @@ class DetailReadPathIsLocalOnlyTests(unittest.TestCase):
         self.assertEqual(sorted(result), [(1, 1)])
         queued.assert_called_once()
 
+    def test_corrupt_cache_keeps_local_videos_and_requeues(self):
+        # 坏缓存（ts 非数字）只能当过期：详情仍要返回本地 strm 与本地视频。
+        self._strm("冰之城墙 - S01E01.strm", "f1")
+        (self._season() / "冰之城墙 - S01E02.mkv").write_bytes(b"x" * 16)
+        cfg = self._cfg()
+        path = Path(strm_verify._cache_path(self.WORK))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"ts": "not-a-number", "work": {}, "targets": {}}',
+                        encoding="utf-8")
+        with mock.patch.object(strm_verify, "request_refresh", return_value=True) as queued:
+            result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+        self.assertEqual(sorted(result), [(1, 1), (1, 2)])
+        queued.assert_called_once()
+
+    def test_sweep_only_requeues_stale_entries(self):
+        cfg = self._cfg()
+        fresh = dict(self.WORK, id="w-fresh")
+        stale = dict(self.WORK, id="w-stale")
+        strm_verify.save(cfg, fresh, {})
+        strm_verify.save(cfg, stale, {}, now=time.time() - 10 * strm_verify.ttl_seconds())
+        self.addCleanup(strm_verify.reset)
+        strm_verify.reset()
+        self.assertEqual(strm_verify.sweep(cfg), 1)
+        # 同一作品已在队列中，不会重复入队
+        self.assertEqual(strm_verify.sweep(cfg), 0)
+
     def test_detail_map_cost_does_not_depend_on_having_videos(self):
         elapsed = {}
         for label, count in (("videos", 30), ("empty", 0)):

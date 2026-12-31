@@ -1530,7 +1530,11 @@ class VideoManager:
         files = self._collect_strm_files(work)
         # 详情读路径零网盘（B09）：核验结果只从后台落盘缓存读，缓存缺失/过期按
         # “不可核验 → 保留本地 strm”处理，同时把作品排给后台核验队列。
-        verified, current = strm_verify.lookup(self.cfg, work) if files else ({}, True)
+        try:
+            verified, current = strm_verify.lookup(self.cfg, work) if files else ({}, True)
+        except Exception:                               # noqa: BLE001
+            # 缓存损坏也不许影响详情：按不可核验保留本地 strm。
+            verified, current = {}, True
         if files and not current:
             strm_verify.request_refresh(self.cfg, work)
         records = [f for f in files if self._strm_entry_exists(f, verified)]
@@ -1551,11 +1555,12 @@ class VideoManager:
         out = {}
         if not isinstance(work, dict):
             return out
-        try:
-            self._scan_strm_existing_videos(work, out)
-            self._scan_local_playable_videos(work, out)
-        except Exception:
-            pass
+        for scan in (self._scan_strm_existing_videos,
+                     self._scan_local_playable_videos):
+            try:
+                scan(work, out)
+            except Exception:                           # noqa: BLE001
+                pass
         return out
 
     # ---------------- 写入/更新 .strm ----------------
