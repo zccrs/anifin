@@ -10,8 +10,8 @@
 
 | 维度 | 数量 | 说明 |
 |---|---:|---|
-| 登记历史 Bug / 关键回归项 | 67 项 | 主仓 `anifin` 有效项 60 项（B01–B60）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
-| 已覆盖（主仓自动化回归用例） | 60 / 60（100%） | 含本次补齐的 8 项最小回归用例与 B60，全量本地离线可跑 |
+| 登记历史 Bug / 关键回归项 | 68 项 | 主仓 `anifin` 有效项 61 项（B01–B61）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
+| 已覆盖（主仓自动化回归用例） | 61 / 61（100%） | 含本次补齐的 8 项最小回归用例与 B60/B61，全量本地离线可跑 |
 | 已覆盖（跨仓 `anifin-meta` CI/单测） | 3 / 3（100%） | 缩略图错配拦截、`META_SYNC_TOKEN → GITHUB_TOKEN` 流程、元数据 CI 规则 |
 | 本次补齐缺失回归用例 | 8 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900`、`d676634`、`c81a32f`；另 `tests/test_quality_regressions.py` 提供 5 项独立回归（含 FUSE allow_other 与重复校验） |
 | 已失效 / 被架构取代 | 4 组（11 个旧提交） | 见第 4 节（`video_migration` 下线、Jellyfin 收藏解耦、旧三层 whiteout 补丁下线、废弃详情菜单移除） |
@@ -104,8 +104,9 @@
 | B58 | `c81a32f` | `c_apz6ti` | 季度库跨季切季缺季：《无职转生》第二季第1/2部分撞季号导致整组放弃聚合，2021 第一季 catalog 缺 series_id/series_title/tmdb 进不了组，第三季入口缺第二季、第二季入口缺第三季 | `tests/test_series_aggregation.py::SeriesAggregationTest.test_quarter_aggregation_merges_same_season_parts_for_all_three_seasons`、`test_quarter_fuse_view_switches_all_three_seasons_from_any_entry` | **本次补齐** |
 | B59 | `c7aee20` | `c_apz6ti` | 季度库虚拟季视图分集 NFO 仍用源 `<season>1</season>`/`<episode>1..N</episode>`：Jellyfin 把三季分集都当季 1，第二季第2部分 12 集与第1部分同集号被去重，Season 02 只剩 13 集、Season 01 混入 S2/S3 | `tests/test_series_aggregation.py::SeriesAggregationTest.test_quarter_virtual_episode_nfo_renumbers_merged_season_parts`、`tests/test_meta_fuse.py::MetaFuseTest.test_virtual_episode_nfo_rewrites_season_and_episode_number` | **本次补齐** |
 | B60 | `c7a5d20`, `0ee334a`, `4492a88`, `a773ab8` | `c_2dppd8` | 下载布局仍拼 `{tmdb-ID}` 作品目录后缀，与已对齐元数据名的 115 目录分叉；并发下载重建重复目录；删除重复文件后旧 strm pickcode 失效 | `tests/test_video_layout_naming.py::SeriesFolderNamingTest.test_series_folder_follows_metadata_basename_without_tmdb_suffix`、`CloudLayoutLegacyFolderCompatTest.test_new_download_reuses_legacy_tmdb_dir_without_duplicate`、`LocalWorkDirLegacyCompatTest.test_ensure_work_dir_reuses_legacy_tmdb_dir`、`EngineBiliLegacyDirTest`、`VideoManagerLegacyDirTest`；`tests/test_merge_cloud_duplicate_dirs.py::DuplicateDirPlanTest`、`StrmPointerRepairTest` | 已覆盖 |
+| B61 | `69e2b336` | `c_8p1koy` | 夸克旧目录仍带 `{tmdb-ID}`（f85/6c7 需改名、133 旧目录与规范目录重复）；115 侧 133 旧空目录遗留；_cloud_work_dirs 旧目录兼容保留决策 | `tests/test_cleanup_cloud_legacy_dirs.py::LegacyCleanupPlanTest`（显式计划/改名/重复目录按季集+大小安全删除/strm 引用阻断/115 空目录/strm 解析）；`tests/test_video_layout_naming.py::CloudWorkDirsCompatTest.test_cloud_work_dirs_keeps_legacy_tmdb_and_renamed_title_dirs` | 已覆盖 |
 
-> 注：第 2 节共 60 项有效回归条目（B01–B60，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+> 注：第 2 节共 61 项有效回归条目（B01–B61，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 
