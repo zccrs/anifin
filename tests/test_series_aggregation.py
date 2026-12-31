@@ -835,6 +835,45 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertIn("<season>2</season>", derived)
         self.assertIn("<episode>25</episode>", derived)
 
+    def test_quarter_season_parts_order_by_release_season_not_unicode(self):
+        # Unicode puts 夏 < 春; split parts in one year must follow broadcast order.
+        s1 = self._write_mushoku_part_with_nfos(
+            "动漫/2021年-冬季番/无职转生～到了异世界就拿出真本事～ (2021)",
+            "无职转生", "2021", 1, 1)
+        spring = self._write_mushoku_part_with_nfos(
+            "动漫/2023年-春季番/无职转生 第二季 前半 (2023)",
+            "无职转生 第二季 前半", "2023", 2, 1)
+        summer = self._write_mushoku_part_with_nfos(
+            "动漫/2023年-夏季番/无职转生 第二季 后半 (2023)",
+            "无职转生 第二季 后半", "2023", 2, 1)
+        self.assertLess(summer + "/Season 01", spring + "/Season 01")
+        data = jf._build_quarter_series_map(
+            meta_dir=str(self.meta), allowed=[s1, spring, summer])
+        self.assertTrue(data["series"])
+        for row in data["series"]:
+            self.assertEqual(row["seasons"]["Season 02"],
+                             [spring + "/Season 01", summer + "/Season 01"])
+        qmap = Path(jf._quarter_series_file())
+        qmap.write_text(json.dumps(data), encoding="utf-8")
+        upper = self.base / "upper_part_order"
+        upper.mkdir()
+        fs = meta_fuse.ImageFilesystem(
+            self.meta, lower_roots=[self.meta], upper=upper,
+            series_map=qmap, cache_dir=self.base / "cache_part_order",
+            fetch=lambda *_: None)
+        self.addCleanup(fs.close_all)
+        base = "/" + data["series"][0]["dir"] + "/Season 02/"
+        for name, want in (("无职转生 第二季 前半 - S01E01.nfo", 1),
+                           ("无职转生 第二季 后半 - S01E01.nfo", 2)):
+            st = fs.getattr(base + name)
+            fh = fs.open(base + name, os.O_RDONLY)
+            try:
+                text = fs.read(base + name, st["st_size"] + 1, 0, fh).decode("utf-8")
+            finally:
+                fs.release(base + name, fh)
+            self.assertIn(f"<episode>{want}</episode>", text)
+            self.assertIn("<season>2</season>", text)
+
     def _mushoku_fixture(self):
         # 212bcb8bcc2f (2021 S1) originally had empty series_id/title/tmdb;
         # the 2021 year catalog/NFO now supplies tmdb + series_title + season_number.

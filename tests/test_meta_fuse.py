@@ -454,6 +454,9 @@ class MetaFuseTest(unittest.TestCase):
             ],
             "hide": [real_a, real_b, real_c],
         }, ensure_ascii=False), encoding="utf-8")
+        os.utime(self.root / real_a / "Season 01" / "作品A - S01E01.nfo",
+                 (1700000000, 1700000000))
+        os.utime(series_map, (1700000000, 1700000000))
         fs = meta_fuse.ImageFilesystem(
             self.root, lower_roots=[self.root], upper=upper,
             series_map=series_map, cache_dir=self.base / "cache-episode-nfo",
@@ -490,11 +493,84 @@ class MetaFuseTest(unittest.TestCase):
             encoding="utf-8")
         self.assertIn("<season>1</season>", raw_a)
         self.assertNotIn("<season>2</season>", raw_a)
+        st = fs.getattr(b + "作品A - S01E01.nfo")
+        self.assertEqual(st["st_mtime"], meta_fuse.VIRTUAL_EPISODE_NFO_MTIME)
+        self.assertEqual((self.root / real_a / "Season 01" / "作品A - S01E01.nfo")
+                         .stat().st_mtime, 1700000000)
+        newer = meta_fuse.VIRTUAL_EPISODE_NFO_MTIME + 500
+        os.utime(series_map, (newer, newer))
+        self.assertGreaterEqual(fs.getattr(b + "作品A - S01E01.nfo")["st_mtime"], newer)
         # Non-NFO files keep their original content.
         fh = fs.open(b + "作品A - S01E01.strm", os.O_RDONLY)
         self.assertEqual(fs.read(b + "作品A - S01E01.strm", 100, 0, fh),
                          "http://real.example/作品A - S01E01".encode("utf-8"))
         fs.release(b + "作品A - S01E01.strm", fh)
+
+    def test_virtual_episode_nfo_cache_tracks_layer_and_file_changes(self):
+        import re
+        real_a = "动漫/2023年-夏季番/作品A (2023)"
+        real_b = "动漫/2024年-春季番/作品B 第2部分 (2024)"
+        for rel, title, ep in ((real_a, "作品A", 1), (real_a, "作品A", 2),
+                               (real_b, "作品B 第2部分", 1)):
+            season = self.root / rel / "Season 01"
+            season.mkdir(parents=True, exist_ok=True)
+            stem = f"{title} - S01E{ep:02d}"
+            (season / (stem + ".strm")).write_text("http://real.example/x", encoding="utf-8")
+            (season / (stem + ".nfo")).write_text(
+                "<episodedetails><episode>%d</episode><season>1</season></episodedetails>" % ep,
+                encoding="utf-8")
+            os.utime(season / (stem + ".nfo"), (1700000000, 1700000000))
+        upper = self.base / "upper-cache-test"
+        # Upper target dir exists; old signature only sampled the upper dir.
+        (upper / real_a / "Season 01").mkdir(parents=True)
+        series_map = self.base / "series-cache-test.json"
+        series_map.write_text(json.dumps({
+            "version": 1,
+            "series": [{
+                "dir": "动漫/作品缓存 (2021)", "root_path": real_a,
+                "seasons": {"Season 02": [real_a + "/Season 01", real_b + "/Season 01"]},
+                "nfo": "<tvshow><title>作品缓存</title></tvshow>",
+                "hide_paths": [real_a, real_b],
+            }],
+            "hide": [real_a, real_b],
+        }, ensure_ascii=False), encoding="utf-8")
+        fs = meta_fuse.ImageFilesystem(
+            self.root, lower_roots=[self.root], upper=upper,
+            series_map=series_map, cache_dir=self.base / "cache-episode-nfo-2",
+            fetch=lambda *_: None)
+        self.addCleanup(fs.close_all)
+        base = "/动漫/作品缓存 (2021)/Season 02/"
+
+        def read_ep(vpath):
+            st = fs.getattr(vpath)
+            fh = fs.open(vpath, os.O_RDONLY)
+            try:
+                text = fs.read(vpath, st["st_size"] + 1, 0, fh).decode("utf-8")
+            finally:
+                fs.release(vpath, fh)
+            return int(re.search(r"<episode>\s*(\d+)", text).group(1))
+
+        self.assertEqual(read_ep(base + "作品A - S01E01.nfo"), 1)
+        self.assertEqual(read_ep(base + "作品B 第2部分 - S01E01.nfo"), 3)
+        # In-place lower NFO edit (dir mtime unchanged) must reorder episodes.
+        a1 = self.root / real_a / "Season 01" / "作品A - S01E01.nfo"
+        a1.write_text(
+            "<episodedetails><episode>3</episode><season>1</season></episodedetails>",
+            encoding="utf-8")
+        os.utime(a1, (1700000100, 1700000100))
+        self.assertEqual(read_ep(base + "作品A - S01E01.nfo"), 2)
+        self.assertEqual(read_ep(base + "作品A - S01E02.nfo"), 1)
+        # A lower-file addition is visible even when an upper target dir exists.
+        (self.root / real_b / "Season 01" / "作品B 第2部分 - S01E02.strm").write_text(
+            "http://real.example/x", encoding="utf-8")
+        (self.root / real_b / "Season 01" / "作品B 第2部分 - S01E02.nfo").write_text(
+            "<episodedetails><episode>2</episode><season>1</season></episodedetails>",
+            encoding="utf-8")
+        self.assertEqual(read_ep(base + "作品B 第2部分 - S01E02.nfo"), 4)
+        # Stale/partial cache entry without the file must force a recompute.
+        key = ((real_a + "/Season 01", real_b + "/Season 01"), "Season 02")
+        fs._episode_map_cache[key] = (fs._episode_cache_signature(key[0]), {})
+        self.assertEqual(read_ep(base + "作品B 第2部分 - S01E01.nfo"), 3)
 
     def test_lower_layer_whiteout_device_is_hidden(self):
         lower = self.base / "official-whiteout"

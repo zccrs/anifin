@@ -207,6 +207,16 @@ def _series_nfo_text(meta_dir, anchor_rel, title, year, tmdb, series_id):
     return "\n".join(lines) + "\n"
 
 
+_QUARTER_SEASON_ORDER = {"冬季番": 1, "春季番": 2, "夏季番": 3, "秋季番": 4}
+
+
+def _part_release_sort_key(rel):
+    m = re.search(r"/(\d{4})年-(冬季番|春季番|夏季番|秋季番)/", "/" + str(rel or ""))
+    if m:
+        return (int(m.group(1)), _QUARTER_SEASON_ORDER.get(m.group(2), 9), str(rel))
+    return (9999, 9, str(rel))
+
+
 def _series_group_core(members, meta):
     """Shared series identity + full-season map for one aggregated group."""
     import library as L
@@ -234,6 +244,8 @@ def _series_group_core(members, meta):
             parts = season_map.setdefault(vsn, [])
             if target_rel not in parts:
                 parts.append(target_rel)
+    for _vsn, parts in season_map.items():
+        parts.sort(key=_part_release_sort_key)
     if len(season_map) < 2:
         return None
     ordered = sorted(season_map.items())

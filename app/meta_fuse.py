@@ -45,6 +45,9 @@ FuseOSError = _FuseOSError
 DEFAULT_CACHE_DIR = "/data/.anifin-image-cache"
 DEFAULT_TIMEOUT = 30.0
 WORK_CATEGORIES = ("动漫", "电视剧", "电影")
+# Derived episode NFOs are virtual files; keep their mtime newer than any
+# previously scanned item so Jellyfin re-reads season/episode after upgrades.
+VIRTUAL_EPISODE_NFO_MTIME = 1798692000  # 2026-12-31 12:40 +0800
 
 
 class FuseNotifier:
@@ -649,22 +652,44 @@ class ImageFilesystem:
             return text[:m.start()] + f"  {line}\n" + text[m.start():]
         return text.rstrip() + "\n" + line + "\n"
 
-    def _episode_map_for(self, vname, targets):
+    def _episode_cache_signature(self, targets):
+        """Signature over every layer's target dir and effective NFO files."""
+        layers = ([("upper", self.upper)] if self.upper else [])
+        layers.extend(("lower%d" % i, root) for i, root in enumerate(self.lower_roots))
+        sig = []
+        for target in targets:
+            dir_sig = []
+            for tag, root in layers:
+                abs_dir = os.path.join(root, *target.split("/")) if target else root
+                try:
+                    st = os.stat(abs_dir)
+                except OSError:
+                    dir_sig.append((tag, None, None, None))
+                else:
+                    dir_sig.append((tag, st.st_mtime_ns, st.st_ino, st.st_size))
+            nfo_sig = []
+            for name in sorted(self._dir_names(target, apply_visible=False)):
+                low = name.lower()
+                if not low.endswith(".nfo") or low in ("tvshow.nfo", "season.nfo"):
+                    continue
+                real = self._resolve_real(target + "/" + name)
+                st = real.get("stat") if real and real.get("kind") != "dir" else None
+                nfo_sig.append((name,
+                                getattr(st, "st_mtime_ns", None),
+                                getattr(st, "st_size", None)))
+            sig.append((target, tuple(dir_sig), tuple(nfo_sig)))
+        return tuple(sig)
+
+    def _episode_map_for(self, vname, targets, force=False):
         """Map each virtual-season file to a collision-free virtual episode."""
         m = re.fullmatch(r"(?i)Season\s+0*(\d+)", str(vname or ""))
         if not m:
             return None, {}
         vsn = int(m.group(1))
-        sig = []
-        for target in targets:
-            res = self._resolve_real(target)
-            st = res.get("stat") if res and res.get("kind") == "dir" else None
-            sig.append((target, res.get("abs") if res else None,
-                        getattr(st, "st_mtime_ns", None),
-                        getattr(st, "st_ino", None)))
         key = (tuple(targets), str(vname))
+        sig = self._episode_cache_signature(targets)
         cached = self._episode_map_cache.get(key)
-        if cached and cached[0] == tuple(sig):
+        if not force and cached and cached[0] == sig:
             return vsn, cached[1]
         mapping = {}
         offset = 0
@@ -704,7 +729,7 @@ class ImageFilesystem:
             for name, ep_key in records:
                 mapping[(target, name)] = offset + pos[ep_key]
             offset += len(distinct)
-        self._episode_map_cache[key] = (tuple(sig), mapping)
+        self._episode_map_cache[key] = (sig, mapping)
         return vsn, mapping
 
     def _series_episode_nfo_res(self, rel, entry, vname, targets, target, tail):
@@ -722,6 +747,9 @@ class ImageFilesystem:
             return None
         v_ep = mapping.get((target, tail))
         if v_ep is None:
+            vsn, mapping = self._episode_map_for(vname, targets, force=True)
+            v_ep = mapping.get((target, tail))
+        if v_ep is None:
             return None
         text = raw.decode("utf-8", errors="ignore")
         if not text.strip():
@@ -733,7 +761,13 @@ class ImageFilesystem:
             text = self._set_nfo_tag(text, "episode", v_ep)
         content = text.encode("utf-8")
         st = real.get("stat")
-        mtime = int(getattr(st, "st_mtime", time.time())) if st is not None else int(time.time())
+        mtime = int(getattr(st, "st_mtime", 0)) if st is not None else 0
+        if self.series_map_path:
+            try:
+                mtime = max(mtime, int(os.stat(self.series_map_path).st_mtime))
+            except OSError:
+                pass
+        mtime = max(mtime, VIRTUAL_EPISODE_NFO_MTIME)
         return {
             "kind": "series_episode_nfo", "rel": rel, "real_rel": real_rel,
             "series": entry, "content": content,
