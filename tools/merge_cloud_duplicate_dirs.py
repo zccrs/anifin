@@ -22,6 +22,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
@@ -110,6 +111,7 @@ class Direct115Adapter:
                     "name": str(x.get("n") or ""),
                     "dir": not has_fid,
                     "size": int(x.get("s") or 0),
+                    "pc": str(x.get("pc") or x.get("pick_code") or ""),
                 })
             total = int((r or {}).get("count") or 0)
             if len(data) < limit or (total and len(out) >= total) or len(out) >= 10000:
@@ -310,13 +312,132 @@ def build_report(config_path, apply=False, backup_dir="", delay=0.7):
             report["apply_result"] = apply_plan(adapter, found["plans"], backup_dir)
         fresh = Direct115Adapter(config_path, delay=delay)
         after = discover(fresh, root_cid)
+        remaining_safe = sum(1 for p in after["plans"] if p.get("safe"))
         report["post_verify"] = {
             "remaining_pairs": len(after["plans"]),
-            "remaining_safe_pairs": sum(1 for p in after["plans"] if p.get("safe")),
+            "remaining_safe_pairs": remaining_safe,
             "work_dirs": after["work_dirs"],
-            "verified": len(after["plans"]) == 0 and bool(report["apply_result"]["verified"]),
+            # Blocked pairs are intentionally left untouched; only safe duplicates matter.
+            "verified": remaining_safe == 0 and bool(report["apply_result"]["verified"]),
         }
     return report
+
+
+def _list_work_pcs(adapter, work_id):
+    """Map file id -> pickcode for every file under a canonical work dir."""
+    out = {}
+    for season in adapter.list(work_id):
+        if not season.get("dir"):
+            continue
+        for f in adapter.list(season["id"]):
+            if f.get("dir"):
+                continue
+            pc = str(f.get("pc") or "")
+            if f.get("id") and pc:
+                out[str(f["id"])] = {"pc": pc, "name": f["name"],
+                                     "size": int(f.get("size") or 0)}
+    return out
+
+
+def plan_strm_repairs(backup_path, meta_upper, adapter):
+    """Plan .strm URL updates for pickcodes of deleted duplicate files."""
+    backup = json.loads(Path(backup_path).expanduser().read_text(encoding="utf-8"))
+    repl = {}
+    issues = []
+    for plan in backup.get("plans") or []:
+        can = plan.get("canonical") or {}
+        cid = str(can.get("id") or "")
+        actions = [a for a in (plan.get("actions") or [])
+                   if a.get("kind") == "delete_duplicate_file"]
+        if not cid or not actions:
+            continue
+        pcs = _list_work_pcs(adapter, cid)
+        for a in actions:
+            cfid = str(a.get("canonical_fid") or "")
+            info = pcs.get(cfid)
+            if not info:
+                issues.append({"reason": "规范文件缺失，无法修复 strm",
+                               "name": a.get("name"), "canonical_fid": cfid})
+                continue
+            key = (str(a.get("name") or ""), int(a.get("size") or 0))
+            repl[key] = {"pc": info["pc"], "name": info["name"], "fid": cfid}
+    changes = []
+    root = Path(os.path.expanduser(str(meta_upper or "")))
+    if not root.is_dir():
+        issues.append({"reason": "元数据 upper 目录不存在: %s" % str(root)})
+        return {"changes": [], "issues": issues}
+    for fp in sorted(root.rglob("*.strm")):
+        try:
+            text = fp.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            continue
+        m = re.search(r"/v/(115|quark)/([^/]+)/(.+)$", text)
+        if not m or m.group(1) != "115":
+            continue
+        key, nameenc = m.group(2), m.group(3)
+        name = urllib.parse.unquote(nameenc)
+        matches = [(k, v) for k, v in repl.items() if k[0] == name]
+        if not matches:
+            continue
+        old_pc = key.split("~", 1)[-1]
+        new = matches[0][1]
+        if new["pc"] == old_pc:
+            continue
+        new_key = (key.split("~", 1)[0] + "~" + new["pc"]) if "~" in key else new["pc"]
+        new_text = text.replace("/v/115/" + key + "/", "/v/115/" + new_key + "/", 1)
+        changes.append({"file": str(fp), "name": name, "old_pc": old_pc,
+                        "new_pc": new["pc"], "before": text, "after": new_text})
+    return {"changes": changes, "issues": issues}
+
+
+def apply_strm_repairs(repairs, backup_dir):
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_dir = Path(os.path.expanduser(backup_dir or "~/.cache/anifin-repair"))
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_path = backup_dir / ("repair-strm-pickcodes-%s-before.json" % ts)
+    backup_path.write_text(json.dumps({
+        "schema": 1, "kind": "before_strm_repair",
+        "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "files": [{"file": c["file"], "before": c["before"], "after": c["after"]}
+                  for c in repairs]}, ensure_ascii=False, indent=2), encoding="utf-8")
+    applied, failed = [], []
+    for c in repairs:
+        fp = Path(c["file"])
+        try:
+            tmp = fp.with_name(fp.name + ".tmp-writing")
+            tmp.write_text(c["after"], encoding="utf-8")
+            os.replace(tmp, fp)
+            got = fp.read_text(encoding="utf-8", errors="ignore").strip()
+            if got == c["after"]:
+                applied.append({"file": c["file"], "name": c["name"],
+                                "old_pc": c["old_pc"], "new_pc": c["new_pc"]})
+            else:
+                failed.append({"file": c["file"], "reason": "写入后回读不一致"})
+        except OSError as exc:
+            failed.append({"file": c["file"], "reason": str(exc)[:140]})
+    return {"applied": applied, "failed": failed, "verified": not failed,
+            "backup": str(backup_path)}
+
+
+def repair_strm_backup(config_path, backup_path, meta_upper, apply=False,
+                       backup_dir="", delay=0.7):
+    adapter = Direct115Adapter(config_path, delay=delay)
+    planned = plan_strm_repairs(backup_path, meta_upper, adapter)
+    out = {"schema": 1, "mode": "apply" if apply else "dry-run",
+           "kind": "repair_strm_pickcodes",
+           "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+           "summary": {"planned": len(planned["changes"]),
+                       "issues": len(planned["issues"])},
+           "changes": [{k: v for k, v in c.items() if k not in ("before", "after")}
+                       for c in planned["changes"]],
+           "issues": planned["issues"]}
+    if apply and planned["changes"]:
+        out["apply_result"] = apply_strm_repairs(planned["changes"], backup_dir)
+        after = plan_strm_repairs(backup_path, meta_upper, adapter)
+        out["post_verify"] = {"remaining": len(after["changes"]),
+                              "verified": len(after["changes"]) == 0
+                              and bool(out["apply_result"]["verified"])}
+    return out
 
 
 def main(argv=None):
@@ -324,12 +445,21 @@ def main(argv=None):
     ap.add_argument("--config", default="/data/config.json", help="含 115 cookie/video_target 的配置")
     ap.add_argument("--report", default="", help="输出 JSON 报告路径")
     ap.add_argument("--backup-dir", default="", help="--apply 前备份目录")
+    ap.add_argument("--repair-strm-backup", default="",
+                    help="按此前 apply 备份中的已删重复文件，修复 strm 指向的旧 pickcode")
+    ap.add_argument("--meta-upper", default="/data/.anifin-overlay/upper",
+                    help="元数据可写 upper 目录（repair-strm 模式扫描 *.strm）")
     ap.add_argument("--apply", action="store_true", help="执行删除（默认只读）")
     ap.add_argument("--delay", type=float, default=0.7, help="115 API 调用间隔秒")
     args = ap.parse_args(argv)
     try:
-        report = build_report(args.config, apply=args.apply,
-                              backup_dir=args.backup_dir, delay=args.delay)
+        if args.repair_strm_backup:
+            report = repair_strm_backup(args.config, args.repair_strm_backup,
+                                        args.meta_upper, apply=args.apply,
+                                        backup_dir=args.backup_dir, delay=args.delay)
+        else:
+            report = build_report(args.config, apply=args.apply,
+                                  backup_dir=args.backup_dir, delay=args.delay)
     except AdapterError as exc:
         raise SystemExit(str(exc))
     text = json.dumps(report, ensure_ascii=False, indent=2)

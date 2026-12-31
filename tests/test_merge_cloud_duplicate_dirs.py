@@ -115,5 +115,47 @@ class DuplicateDirPlanTest(unittest.TestCase):
         self.assertTrue(second["skipped"])
 
 
+class StrmPointerRepairTest(unittest.TestCase):
+    def test_repairs_115_pickcode_of_deleted_duplicate_and_skips_quark(self):
+        a = Fake115()
+        a.data["canon"] = [
+            {"id": "cs1", "name": "Season 01", "dir": True, "size": 0}]
+        a.data["cs1"] = [
+            {"id": "c1", "name": "愚者之夜 - S01E01 - NEST - 1080p.mkv",
+             "dir": False, "size": 100, "pc": "newpc"}]
+        with tempfile.TemporaryDirectory() as td:
+            backup = Path(td) / "before.json"
+            backup.write_text(json.dumps({"plans": [{
+                "canonical": {"id": "canon", "name": "愚者之夜 (2026)"},
+                "actions": [{"kind": "delete_duplicate_file",
+                             "name": "愚者之夜 - S01E01 - NEST - 1080p.mkv",
+                             "size": 100, "canonical_fid": "c1"}],
+            }]}, ensure_ascii=False), encoding="utf-8")
+            upper = Path(td) / "upper"
+            season = upper / "动漫" / "愚者之夜 (2026)" / "Season 01"
+            season.mkdir(parents=True)
+            strm = season / "愚者之夜 - S01E01 - NEST - 1080p.strm"
+            strm.write_text(
+                "http://x/v/115/m0~oldpc/%E6%84%9A%E8%80%85%E4%B9%8B%E5%A4%9C%20-%20"
+                "S01E01%20-%20NEST%20-%201080p.mkv", encoding="utf-8")
+            qstrm = season / "愚者之夜 - S01E01.strm"
+            qstrm.write_text(
+                "http://x/v/quark/mq~oldpc/%E6%84%9A%E8%80%85%E4%B9%8B%E5%A4%9C%20-%20"
+                "S01E01.mkv", encoding="utf-8")
+            plan = M.plan_strm_repairs(str(backup), str(upper), a)
+            self.assertEqual(len(plan["changes"]), 1)
+            self.assertEqual(plan["changes"][0]["old_pc"], "oldpc")
+            self.assertEqual(plan["changes"][0]["new_pc"], "newpc")
+            with tempfile.TemporaryDirectory() as bd:
+                res = M.apply_strm_repairs(plan["changes"], bd)
+                self.assertTrue(res["verified"], res)
+                self.assertIn("/v/115/m0~newpc/", strm.read_text(encoding="utf-8"))
+                self.assertIn("/v/quark/mq~oldpc/", qstrm.read_text(encoding="utf-8"))
+                self.assertTrue(Path(res["backup"]).is_file())
+            # Re-plan finds nothing left to change.
+            self.assertEqual(
+                M.plan_strm_repairs(str(backup), str(upper), a)["changes"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
