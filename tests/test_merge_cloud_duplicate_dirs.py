@@ -1,6 +1,6 @@
 """重复 {tmdb-ID} 作品目录清理工具单测（规划安全/应用顺序/回读/备份）。
 
-来源：c_2dppd8（c7a5d20/0ee334a/4492a88 重复目录清理与 strm pickcode 修复）。
+来源：c_2dppd8（c7a5d20/0ee334a/4492a88/a773ab8 重复目录清理与 strm pickcode 修复）。
 """
 import json
 import sys
@@ -24,9 +24,11 @@ class Fake115:
             {"id": str(cid), "name": name, "dir": True, "size": 0})
         self.data.setdefault(str(cid), [])
 
-    def add_file(self, parent, fid, name, size):
-        self.data.setdefault(str(parent), []).append(
-            {"id": str(fid), "name": name, "dir": False, "size": size})
+    def add_file(self, parent, fid, name, size, pc=""):
+        rec = {"id": str(fid), "name": name, "dir": False, "size": size}
+        if pc:
+            rec["pc"] = pc
+        self.data.setdefault(str(parent), []).append(rec)
 
     def list(self, parent):
         return [dict(x) for x in self.data.get(str(parent), [])]
@@ -105,6 +107,40 @@ class DuplicateDirPlanTest(unittest.TestCase):
             backup = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
             self.assertEqual(backup["kind"], "before_apply")
             self.assertNotIn("cookie", json.dumps(backup).lower())
+
+    def test_discover_records_pickcodes_and_backup_repairs_strm_end_to_end(self):
+        a = Fake115()
+        a.add_dir("root", "cat", "动漫")
+        a.add_dir("cat", "canon", "愚者之夜 (2026)")
+        a.add_dir("canon", "cs1", "Season 01")
+        a.add_file("cs1", "c1", "愚者之夜 - S01E01.mkv", 100, pc="newpc")
+        a.add_dir("cat", "dup", "愚者之夜 (2026) {tmdb-326247}")
+        a.add_dir("dup", "ds1", "Season 01")
+        a.add_file("ds1", "d1", "愚者之夜 - S01E01.mkv", 100, pc="oldpc")
+        found = M.discover(a, "root")
+        self.assertEqual(len(found["plans"]), 1)
+        plan = found["plans"][0]
+        action = next(x for x in plan["actions"]
+                      if x["kind"] == "delete_duplicate_file")
+        self.assertEqual(action["old_pc"], "oldpc")
+        self.assertEqual(action["canonical_pc"], "newpc")
+        with tempfile.TemporaryDirectory() as td:
+            res = M.apply_plan(a, found["plans"], td)
+            self.assertTrue(res["verified"])
+            backup = json.loads(Path(res["backup"]).read_text(encoding="utf-8"))
+            saved = next(x for x in backup["plans"][0]["actions"]
+                         if x["kind"] == "delete_duplicate_file")
+            self.assertEqual(saved["old_pc"], "oldpc")
+            self.assertEqual(saved["canonical_pc"], "newpc")
+            upper = Path(td) / "upper" / "动漫" / "愚者之夜 (2026)" / "Season 01"
+            upper.mkdir(parents=True)
+            strm = upper / "愚者之夜 - S01E01.strm"
+            strm.write_text(
+                "http://x/v/115/m~oldpc/%E6%84%9A%E8%80%85%E4%B9%8B%E5%A4%9C%20-%20"
+                "S01E01.mkv", encoding="utf-8")
+            repair = M.plan_strm_repairs(res["backup"], str(Path(td) / "upper"), a)
+            self.assertEqual(len(repair["changes"]), 1)
+            self.assertEqual(repair["changes"][0]["new_pc"], "newpc")
 
     def test_apply_plan_is_idempotent_when_already_removed(self):
         a = _fixture()

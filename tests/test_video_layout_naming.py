@@ -1,6 +1,6 @@
 """作品目录统一命名（无 {tmdb-ID} 后缀）与旧 tmdb 目录兼容复用单测。
 
-来源：c_2dppd8（c7a5d20/0ee334a/4492a88 网盘目录命名统一与旧目录复用）。
+来源：c_2dppd8（c7a5d20/0ee334a/4492a88/a773ab8 网盘目录命名统一与旧目录复用）。
 """
 import os
 import sys
@@ -193,6 +193,34 @@ class EngineBiliLegacyDirTest(unittest.TestCase):
         upload = next(c for c in calls if c[0] == "upload_file")
         self.assertEqual(upload[2].get("pid"), "3")
 
+    def test_bili_upload_falls_back_to_legacy_dir_when_canonical_missing(self):
+        calls = []
+        children = {
+            "1": [{"n": "动漫", "cid": "2"}],
+            "2": [{"n": "愚者之夜 (2026) {tmdb-326247}", "cid": "4"}],
+        }
+
+        def fake_list(cookie, cid):
+            return list(children.get(str(cid), []))
+
+        def fake_call(cookie, client, method, *args, **kwargs):
+            calls.append((method, args, kwargs))
+            if method == "upload_file":
+                return {"state": True, "data": {"file_id": "fid-uploaded"}}
+            return {"state": True, "cid": "made"}
+
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(engine.v115, "client", return_value=object()), \
+             patch.object(engine.v115, "list_dir", side_effect=fake_list), \
+             patch.object(engine.v115, "call", side_effect=fake_call):
+            fid = engine._bili_upload_115({}, "m1", "1",
+                                          ["动漫", "愚者之夜 (2026)"],
+                                          "/tmp/x.mp4", "x.mp4")
+        self.assertEqual(fid, "fid-uploaded")
+        upload = next(c for c in calls if c[0] == "upload_file")
+        self.assertEqual(upload[2].get("pid"), "4")
+        self.assertFalse(any(c[0] == "fs_mkdir" for c in calls))
+
     def test_repair_bili_history_uses_exact_canonical_dir(self):
         seen = []
 
@@ -246,6 +274,55 @@ class EngineBiliLegacyDirTest(unittest.TestCase):
         self.assertIn(("rename", "f1", res["filename"]), seen)
         self.assertIn("canon", seen)
         self.assertNotIn("legacy", seen)
+
+    def test_repair_bili_history_falls_back_to_legacy_dir_when_canonical_missing(self):
+        seen = []
+
+        class Adapter:
+            def entries(self, parent):
+                seen.append(str(parent))
+                if str(parent) == "root":
+                    return [{"id": "cat", "name": "动漫", "dir": True}]
+                if str(parent) == "cat":
+                    return [{"id": "legacy",
+                             "name": "愚者之夜 (2026) {tmdb-326247}", "dir": True}]
+                if str(parent) == "legacy":
+                    return [{"id": "f1", "name": "old.mkv", "dir": False}]
+                return []
+
+            def rename(self, fid, name):
+                seen.append(("rename", str(fid), name))
+
+        adapter = Adapter()
+        cfg = {
+            "meta_dir": "/tmp/meta",
+            "history": [{
+                "work": "w1", "season": 1, "ep": 1, "status": "done",
+                "bili_job": "bj", "strm": "/tmp/a.strm",
+                "bili_mount_id": "m1", "bili_cid": "root",
+                "bili_dir_parts": ["动漫", "愚者之夜 (2026)"],
+                "bili_ep": {"ep_id": 1, "cid": 2},
+            }],
+        }
+        work = {
+            "id": "w1", "title": "愚者之夜", "year": "2026", "library": "动漫",
+            "path": "动漫/2026年-秋季番/愚者之夜 (2026)",
+        }
+        vm = MagicMock()
+        vm.parse_strm_file.return_value = {"provider": "115", "fid": "m1~f1"}
+        vm.cloud_adapter.return_value = adapter
+        with patch.object(engine.video_manager, "VideoManager", return_value=vm), \
+             patch.object(library, "get", return_value=work), \
+             patch.object(engine.vbili, "find_work_episodes",
+                          return_value=({1: {"ep_id": 1, "cid": 2}}, None)), \
+             patch.object(engine.vbili, "playurl", return_value={}), \
+             patch.object(engine.vbili, "stream_variant", return_value="1080p"), \
+             patch.object(engine, "_write_strm", return_value="/tmp/a.strm"), \
+             patch.object(engine.C, "save"):
+            res = engine.repair_bili_history_name(cfg, "w1", 1, 1, log=lambda *_: None)
+        self.assertTrue(res["ok"])
+        self.assertIn("legacy", seen)
+        self.assertIn(("rename", "f1", res["filename"]), seen)
 
 
 class VideoManagerLegacyDirTest(unittest.TestCase):
