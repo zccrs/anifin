@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
@@ -129,6 +130,60 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(r1["ok"])
             self.assertEqual(r1["works"], r2["works"])
             self.assertEqual(len(calls), 1)
+
+    def test_library_home_view_is_paginated_without_display_works(self):
+        works = [
+            {"id": "aa0001", "title": f"作品{i}", "year": "2026", "rating": "8.0",
+             "path": f"动漫/2026年-秋季番/作品{i}", "updated": 100 - i,
+             "episodes": 12, "plot": "长简介" * 100,
+             "season_meta": [{"season": 1, "title": f"作品{i}", "rating": "8.0",
+                              "overview": "x" * 600}],
+             "seasons": [{"season": 1, "episodes": []}]}
+            for i in range(5)
+        ]
+        quarter = urllib.parse.quote("2026年-秋季番")
+        with tempfile.TemporaryDirectory() as td, \
+             patch.dict(A._LIBRARY_HOME_CACHE, {"key": None, "visible": None,
+                                                 "by_quarter": {}, "counts": {}, "quarters": []}), \
+             patch.dict(A._LIBRARY_HOME_INFLIGHT, {}, clear=True), \
+             patch.object(A.C, "load", return_value={"meta_dir": td}), \
+             patch.object(A.library, "merged", return_value=(works, False)):
+            r1 = self.call(f"/api/library?view=home&quarter={quarter}&offset=0&limit=2&sort=updated")
+            r2 = self.call(f"/api/library?view=home&quarter={quarter}&offset=2&limit=2&sort=updated")
+            r3 = self.call(f"/api/library?view=home&quarter={quarter}&offset=4&limit=2&sort=updated")
+        self.assertTrue(r1["ok"])
+        self.assertTrue(r1["partial"])
+        self.assertEqual(len(r1["works"]), 2)
+        self.assertEqual(r1["total"], 5)
+        self.assertTrue(r1["has_more"])
+        self.assertNotIn("display_works", r1)
+        self.assertNotIn("plot", r1["works"][0])
+        self.assertNotIn("overview", r1["works"][0]["season_meta"][0])
+        self.assertEqual(len(r2["works"]), 2)
+        self.assertEqual(r2["total"], 5)
+        self.assertTrue(r2["has_more"])
+        self.assertEqual(len(r3["works"]), 1)
+        self.assertEqual(r3["total"], 5)
+        self.assertFalse(r3["has_more"])
+
+    def test_library_index_row_has_poster_and_season_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "动漫/2026年-秋季番/索引示例 (2026)"
+            poster = meta / rel / "poster.jpg"
+            poster.parent.mkdir(parents=True)
+            poster.write_bytes(b"poster-bytes")
+            work = {"id": "7a0df88b94b8", "title": "索引示例", "path": rel,
+                    "year": "2026", "local": True, "episodes": 1,
+                    "seasons": [{"season": 1, "episodes": [
+                        {"ep": 1, "aired": "2026-10-01"}]}]}
+            row = A._library_index_row(work, "map", str(meta))
+        self.assertTrue(row["has_poster"])
+        self.assertEqual(row["poster"], "poster.jpg")
+        self.assertTrue(row["poster_v"])
+        self.assertTrue(row["season_meta"])
+        self.assertTrue(row["season_by_quarter"])
+        self.assertIn("weekdays", row)
 
     def test_library_api_keeps_works_hidden_by_display_preferences(self):
         works = [

@@ -191,6 +191,18 @@ class RecommendationTest(unittest.TestCase):
         self.assertEqual(item["work"]["id"], "a1b2c3")
         self.assertIn("2020年-冬季番", item["work"]["quarters"])
         self.assertTrue(item["work"]["has_poster"])
+        self.assertTrue(item["visible"])
+
+    def test_recommendations_payload_filters_hidden_work(self):
+        with patch.object(mcp, "_resolve_recommend_work", return_value=self.work):
+            mcp.t_recommend({"id": "a1b2c3", "reason": "冷门佳作，值得补番"})
+        C.patch({"filter": {"min_rating": 9}})
+        with patch.object(A.library, "get", return_value=dict(self.work)), \
+             patch.object(A.library, "catalog_entry", return_value=None):
+            payload = A._recommendations_payload(C.load())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["count"], 0)
+        self.assertEqual(payload["items"], [])
 
     def test_assistant_tasks_settings_are_masked(self):
         C.patch({"assistant": {"key": "top-secret-key", "share_watch_history": True}})

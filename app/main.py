@@ -96,8 +96,12 @@ _DOWNLOAD_WORK_INDEX = {"key": None, "data": None}
 _DOWNLOAD_WORK_INDEX_LOCK = threading.Lock()
 _LIBRARY_API_CACHE = {"key": None, "body": None}
 _LIBRARY_API_CACHE_LOCK = threading.Lock()
+_LIBRARY_HOME_LOCK = threading.Lock()
 _LIBRARY_HOME_CACHE = {"key": None, "visible": None, "by_quarter": {}, "counts": {}, "quarters": []}
+_LIBRARY_HOME_INFLIGHT = {}
+_LIBRARY_INDEX_LOCK = threading.Lock()
 _LIBRARY_INDEX_CACHE = {}
+_LIBRARY_INDEX_INFLIGHT = {}
 _QR = {}            # uid -> {time, sign}
 _CHANNEL_CACHE = {} # work_id -> (ts, ranked channels)
 
@@ -647,25 +651,39 @@ def _library_card_work(w, meta_dir=None):
 def _library_home_base(cfg, works, scanning, meta_dir):
     """按当前过滤规则建立季度分组与计数；只缓存引用/计数，不复制全量作品。"""
     key = _library_api_cache_key(cfg, works, scanning, meta_dir)
-    with _LIBRARY_API_CACHE_LOCK:
-        cached = _LIBRARY_HOME_CACHE
-        if cached.get("key") == key and cached.get("visible") is not None:
-            return cached
-    _remember_download_work_index(cfg, works)
-    visible = _apply_work_filter(works, cfg)
-    by_quarter = {}
-    counts = {}
-    for w in visible:
-        for q in library.work_quarters(w):
-            counts[q] = counts.get(q, 0) + 1
-            by_quarter.setdefault(q, []).append(w)
-    quarters = [{"name": q, "count": counts[q]}
-                for q in sorted(counts.keys(), key=library._quarter_sort_key, reverse=True)]
-    data = {"key": key, "visible": visible, "by_quarter": by_quarter,
-            "counts": counts, "quarters": quarters}
-    with _LIBRARY_API_CACHE_LOCK:
-        _LIBRARY_HOME_CACHE.update(data)
-    return data
+    while True:
+        with _LIBRARY_HOME_LOCK:
+            cached = _LIBRARY_HOME_CACHE
+            if cached.get("key") == key and cached.get("visible") is not None:
+                return cached
+            ev = _LIBRARY_HOME_INFLIGHT.get(key)
+            if ev is None:
+                ev = threading.Event()
+                _LIBRARY_HOME_INFLIGHT[key] = ev
+                owner = True
+                break
+        ev.wait()
+    try:
+        _remember_download_work_index(cfg, works)
+        visible = _apply_work_filter(works, cfg)
+        by_quarter = {}
+        counts = {}
+        for w in visible:
+            for q in library.work_quarters(w):
+                counts[q] = counts.get(q, 0) + 1
+                by_quarter.setdefault(q, []).append(w)
+        quarters = [{"name": q, "count": counts[q]}
+                    for q in sorted(counts.keys(), key=library._quarter_sort_key, reverse=True)]
+        data = {"key": key, "visible": visible, "by_quarter": by_quarter,
+                "counts": counts, "quarters": quarters}
+        with _LIBRARY_HOME_LOCK:
+            _LIBRARY_HOME_CACHE.update(data)
+        return data
+    finally:
+        if owner:
+            with _LIBRARY_HOME_LOCK:
+                _LIBRARY_HOME_INFLIGHT.pop(key, None)
+            ev.set()
 
 
 def _library_num(v):
@@ -723,7 +741,7 @@ def _library_home_payload(cfg, quarter="", offset=0, limit=24, sort="updated", f
     }
 
 
-def _library_index_row(w, fields):
+def _library_index_row(w, fields, meta_dir=None):
     sf = library.series_fields(w)
     row = {
         "id": w.get("id"), "title": w.get("title"), "year": w.get("year"),
@@ -732,11 +750,15 @@ def _library_index_row(w, fields):
         "series_id": sf["series_id"], "season_number": sf["season_number"],
         "season_label": sf["season_label"], "series_title": w.get("series_title", ""),
         "path": w.get("path", ""), "quarters": library.work_quarters(w),
+        "weekdays": w.get("weekdays") or library.work_weekdays(w),
+        "season_meta": w.get("season_meta") or library.season_meta(w),
+        "season_by_quarter": w.get("season_by_quarter") or library.work_quarter_seasons(w),
         "has_poster": w.get("has_poster", False),
         "has_fanart": w.get("has_fanart", False),
         "poster": w.get("poster_name") or w.get("poster") or "",
         "poster_cache": w.get("poster_cache", False),
         "poster_v": w.get("poster_v", ""),
+        "local": w.get("local", True),
     }
     if fields == "search":
         row.update({
@@ -745,7 +767,7 @@ def _library_index_row(w, fields):
             "tmdb": w.get("tmdb", ""),
             "imdb": w.get("imdb", ""),
         })
-    return row
+    return _apply_poster_cache(row, meta_dir)
 
 
 def _library_index_payload(cfg, fields="map", force=False):
@@ -754,18 +776,32 @@ def _library_index_payload(cfg, fields="map", force=False):
     meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
     works, scanning = library.merged(meta_dir, force=force)
     key = (_library_api_cache_key(cfg, works, scanning, meta_dir), fields)
-    with _LIBRARY_API_CACHE_LOCK:
-        cached = _LIBRARY_INDEX_CACHE.get(key)
-    if cached is not None:
-        return cached
-    visible = _apply_work_filter(works, cfg)
-    payload = {"ok": True, "works": [_library_index_row(w, fields) for w in visible],
-               "scanning": scanning}
-    with _LIBRARY_API_CACHE_LOCK:
-        if len(_LIBRARY_INDEX_CACHE) > 8:
-            _LIBRARY_INDEX_CACHE.clear()
-        _LIBRARY_INDEX_CACHE[key] = payload
-    return payload
+    while True:
+        with _LIBRARY_INDEX_LOCK:
+            cached = _LIBRARY_INDEX_CACHE.get(key)
+            if cached is not None:
+                return cached
+            ev = _LIBRARY_INDEX_INFLIGHT.get(key)
+            if ev is None:
+                ev = threading.Event()
+                _LIBRARY_INDEX_INFLIGHT[key] = ev
+                owner = True
+                break
+        ev.wait()
+    try:
+        visible = _apply_work_filter(works, cfg)
+        payload = {"ok": True, "works": [_library_index_row(w, fields, meta_dir) for w in visible],
+                   "scanning": scanning}
+        with _LIBRARY_INDEX_LOCK:
+            if len(_LIBRARY_INDEX_CACHE) > 8:
+                _LIBRARY_INDEX_CACHE.clear()
+            _LIBRARY_INDEX_CACHE[key] = payload
+        return payload
+    finally:
+        if owner:
+            with _LIBRARY_INDEX_LOCK:
+                _LIBRARY_INDEX_INFLIGHT.pop(key, None)
+            ev.set()
 
 
 def _app_version():
@@ -1132,6 +1168,7 @@ def _recommendations_payload(cfg=None):
     """小龙猫推荐作品（首页轮播用）：附带完整作品轻量字段与推荐理由，不受季度限制。"""
     cfg = cfg if cfg is not None else C.load()
     meta = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    ignored = set(str(x) for x in (cfg.get("ignored_builtin") or []))
     items = []
     for rec in cfg.get("assistant_recommendations") or []:
         if not isinstance(rec, dict):
@@ -1151,6 +1188,8 @@ def _recommendations_payload(cfg=None):
                 w["local"] = False
         if not w:
             continue
+        if str(w.get("id") or "") in ignored or not _apply_work_filter([w], cfg):
+            continue
         try:
             work = _apply_poster_cache(_library_light_work(w), meta)
         except Exception:
@@ -1162,6 +1201,7 @@ def _recommendations_payload(cfg=None):
                       "source": str(rec.get("source") or "小龙猫"),
                       "created_at": rec.get("created_at") or 0,
                       "updated_at": rec.get("updated_at") or 0,
+                      "visible": True,
                       "work": work})
     return {"ok": True, "items": items, "count": len(items)}
 

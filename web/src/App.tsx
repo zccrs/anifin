@@ -984,6 +984,8 @@ export default function App() {
   const libLoadedKeyRef = useRef('')
   const libReqRef = useRef(0)
   const libInflightRef = useRef<{ key: string, promise: Promise<boolean> } | null>(null)
+  const libraryPartialRef = useRef(false)
+  const indexGenRef = useRef(0)
   const workIndexReqRef = useRef(false)
   const searchIndexReqRef = useRef(false)
   const [page, setPage] = useState<string>('home')
@@ -1174,11 +1176,20 @@ export default function App() {
     setReleaseNotice(false)
   }
   const loadNotes = () => api('/api/notifications').then((d) => { if (d.ok) { setNotes(d.items || []); setUnread(d.unread || 0) } })
+  const resetLibraryIndexes = () => {
+    indexGenRef.current += 1
+    workIndexReqRef.current = false
+    searchIndexReqRef.current = false
+    setWorkIndex([])
+    setSearchIndex([])
+    setSearchIndexLoading(false)
+  }
   const fetchLibraryHome = (opts: { force?: boolean, append?: boolean, quarter?: string | null, sort?: string, skipLoaded?: boolean } = {}): Promise<boolean> => {
+    if (opts.force) resetLibraryIndexes()
     const q = String(opts.quarter || quarterRef.current || quarterForDate())
     const sort = opts.sort || sortRef.current || 'updated'
     const key = q + '|' + sort
-    if (!opts.append && !opts.force && opts.skipLoaded && libLoadedKeyRef.current === key) {
+    if (!opts.append && !opts.force && opts.skipLoaded && libraryPartialRef.current && libLoadedKeyRef.current === key) {
       return Promise.resolve(libraryScanningRef.current)
     }
     if (!opts.append && !opts.force && libInflightRef.current && libInflightRef.current.key === key) {
@@ -1196,6 +1207,8 @@ export default function App() {
       if (!d || !d.ok) return false
       const items = Array.isArray(d.works) ? d.works : []
       const partial = !!d.partial
+      const scanning = !!d.scanning
+      libraryPartialRef.current = partial
       setLibraryPartial(partial)
       if (partial) {
         const total = Number(d.total || 0)
@@ -1221,7 +1234,7 @@ export default function App() {
           setWorks(items)
           setDisplayWorks(items)
         }
-        libLoadedKeyRef.current = String(d.quarter || q) + '|' + sort
+        libLoadedKeyRef.current = (items.length > 0 || !scanning) ? String(d.quarter || q) + '|' + sort : ''
       } else {
         setLibraryTotal(0)
         setLibraryHasMore(false)
@@ -1231,12 +1244,12 @@ export default function App() {
         displayWorksRef.current = disp
         setWorks(items)
         setDisplayWorks(disp)
-        libLoadedKeyRef.current = key
+        libLoadedKeyRef.current = ''
       }
-      const scanning = !!d.scanning
       libraryScanningRef.current = scanning
       setLibraryScanning(scanning)
       setLibraryLoaded(true)
+      if (libInflightRef.current && libInflightRef.current.promise === promise) libInflightRef.current = null
       return scanning
     })
     if (!opts.append && !opts.force) libInflightRef.current = { key, promise }
@@ -1254,7 +1267,9 @@ export default function App() {
   const loadWorkIndex = async () => {
     if (!libraryPartial || workIndexReqRef.current) return
     workIndexReqRef.current = true
+    const gen = indexGenRef.current
     const d = await api('/api/library?view=index&fields=map')
+    if (gen !== indexGenRef.current) return
     if (d && d.ok && Array.isArray(d.works)) setWorkIndex(d.works)
     else workIndexReqRef.current = false
   }
@@ -1262,12 +1277,14 @@ export default function App() {
     if (!libraryPartial || searchIndexReqRef.current) return
     searchIndexReqRef.current = true
     setSearchIndexLoading(true)
+    const gen = indexGenRef.current
     try {
       const d = await api('/api/library?view=index&fields=search')
+      if (gen !== indexGenRef.current) return
       if (d && d.ok && Array.isArray(d.works)) setSearchIndex(d.works)
       else searchIndexReqRef.current = false
     } finally {
-      setSearchIndexLoading(false)
+      if (gen === indexGenRef.current) setSearchIndexLoading(false)
     }
   }
   const loadRecs = () => api('/api/recommendations').then((d) => {
@@ -1340,7 +1357,10 @@ export default function App() {
       if (!active) return
       if (st && st.state === 'ready') {
         setStartupReady(true)
-        const [scanning] = await Promise.all([fetchLibraryHome({ skipLoaded: true }), loadQList()])
+        let [scanning] = await Promise.all([fetchLibraryHome({ skipLoaded: true }), loadQList()])
+        if (active && scanning && !libraryPartialRef.current) {
+          scanning = await fetchLibraryHome({ quarter: quarterRef.current, sort: sortRef.current })
+        }
         if (active && scanning) timer = setTimeout(checkScan, 3000)
       } else if (st && st.ok && !st.state) {
         setStartupReady(true)
@@ -1439,10 +1459,21 @@ export default function App() {
     if (libLoadedKeyRef.current === q + '|' + sortBy) return
     void fetchLibraryHome({ quarter: q, sort: sortBy })
   }, [quarter, sortBy, libraryLoaded, libraryPartial])
+  const filterKey = JSON.stringify((cfg && cfg.filter) || {})
+  const prevFilterKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!libraryPartial) return
+    if (!cfg) return
+    if (prevFilterKeyRef.current === null) { prevFilterKeyRef.current = filterKey; return }
+    if (prevFilterKeyRef.current === filterKey) return
+    prevFilterKeyRef.current = filterKey
+    resetLibraryIndexes()
+    setRecs([])
+    loadRecs()
+  }, [cfg, filterKey])
+  useEffect(() => {
+    if (!libraryPartial || workIndex.length) return
     if (page === 'downloads' || page === 'follow' || page === 'detail') void loadWorkIndex()
-  }, [page, libraryPartial])
+  }, [page, libraryPartial, workIndex.length])
   const sortWorks = (arr: Any[]) => {
     const out = [...arr]
     if (libraryPartial) return out
@@ -1483,6 +1514,8 @@ export default function App() {
       const wid = String((r && (r.work_id || r.id)) || '')
       if (!wid || seen.has(wid)) continue
       const base = byId.get(wid)
+      // 服务端已过滤集合：首页/索引里的作品，或服务端明确标记可见的推荐作品。
+      if (!base && !(r && r.visible === true && r.work)) continue
       const src = base || (r && r.work)
       if (!src) continue
       seen.add(wid)
@@ -3408,7 +3441,7 @@ export default function App() {
               ...(follow.some(f => String(f.id) === String(ctx.w.id))
                 ? [['扫描片头片尾', scanSegments], ['移除追番', () => removeFollow(ctx.w.id)]]
                 : [['开始追番…', () => openChannel(ctx.w)]]),
-              ...(ctx.w && ctx.w.local === false ? [['忽略内置番剧（不再显示）', () => post('/api/builtin/ignore', { id: ctx.w.id, ignore: true }).then(() => { showBanner('已忽略《' + (ctx.w.title || ctx.w.id) + '》'); loadLibrary(true) })]] : []),
+              ...(ctx.w && ctx.w.local === false ? [['忽略内置番剧（不再显示）', () => post('/api/builtin/ignore', { id: ctx.w.id, ignore: true }).then(() => { showBanner('已忽略《' + (ctx.w.title || ctx.w.id) + '》'); setRecs([]); loadLibrary(true); loadRecs() })]] : []),
             ] as Any[]).map((it) => (
               <button key={it[0]} className="block w-full rounded-[10px] px-3 py-2.5 text-left text-sm text-[color:var(--fg,#161d2b)] hover:bg-black/[0.05] active:bg-black/[0.08] dark:text-white dark:hover:bg-white/[0.08]" onClick={() => { closeCtx(); it[1]() }}>{it[0]}</button>
             ))}

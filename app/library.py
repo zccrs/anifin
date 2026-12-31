@@ -12,6 +12,8 @@ _LOCK = threading.Lock()
 _GENERATION = 0
 _CACHE_SCHEMA = 2
 _MERGED_CACHE = {"key": None, "data": None}
+_MERGED_LOCK = threading.Lock()
+_MERGED_INFLIGHT = {}
 # 不再按时间自动重扫本地库（太折腾 FUSE）：缓存常驻，只有事件（写完 strm / 手动刷新 /
 # 首次无缓存）才失效重扫
 def invalidate():
@@ -19,7 +21,8 @@ def invalidate():
     with _LOCK:
         _GENERATION += 1
         _CACHE.update(ts=0, data=None, stale=True, sig=None)
-        _MERGED_CACHE.update(key=None, data=None)
+        with _MERGED_LOCK:
+            _MERGED_CACHE.update(key=None, data=None)
         # 元数据目录/内置 catalog 被更新或删除后，重新读取目录文件
         try:
             _CATALOG["data"] = None
@@ -907,7 +910,8 @@ def revalidate(meta_dir=None):
     with _LOCK:
         _CATALOG["data"] = None
         _CAT_IDX["data"] = None
-        _MERGED_CACHE.update(key=None, data=None)
+        with _MERGED_LOCK:
+            _MERGED_CACHE.update(key=None, data=None)
         if _CACHE.get("data") is not None:
             target = meta_dir or _CACHE.get("dir") or ""
             if target and _CACHE.get("dir") == target:
@@ -1354,46 +1358,62 @@ def merged(meta_dir, force=False):
     cache_key = (meta_dir, _GENERATION, id(_CACHE.get("data")), _CACHE.get("ts") or 0,
                  _CACHE.get("sig"), bool(_CACHE.get("stale")), bool(_SCAN.get("on")),
                  (_CATALOG.get("key"), id(cat_list)), tuple(sorted(_ignored)))
-    cached = _MERGED_CACHE
-    if cached.get("key") == cache_key and cached.get("data") is not None:
-        return cached["data"], scanning
-    out = []
-    ids = set()
-    paths = set()
-    for w in works:
-        if str(w.get("id")) in _ignored:
-            continue
-        w = _enrich_work(dict(w))
-        w["local"] = True
-        ids.add(w["id"])
-        if w.get("path"):
-            paths.add(os.path.normpath(w["path"]))
-        out.append(w)
-    for c in catalog():
-        if c.get("id") in ids or c.get("id") in _ignored:
-            continue
-        cp = os.path.normpath(str(c.get("path") or ""))
-        if cp and cp in paths:
-            continue
-        c = dict(c)
-        try:
-            import translations as _TR
-            c = _TR.apply_work(c)
-        except Exception:
-            pass
-        c["quarters"] = work_quarters(c)
-        attach_season_meta(c)
-        c["local"] = False
-        c.setdefault("updated", 0)
-        out.append(c)
+    while True:
+        with _MERGED_LOCK:
+            cached = _MERGED_CACHE
+            if cached.get("key") == cache_key and cached.get("data") is not None:
+                return cached["data"], scanning
+            ev = _MERGED_INFLIGHT.get(cache_key)
+            if ev is None:
+                ev = threading.Event()
+                _MERGED_INFLIGHT[cache_key] = ev
+                owner = True
+                break
+        ev.wait()
     try:
-        import config as _C
-        _cfg_now = _C.load()
-    except Exception:
-        _cfg_now = {}
-    out.sort(key=lambda w: (w.get("updated") or 0), reverse=True)
-    _MERGED_CACHE.update(key=cache_key, data=out)
-    return out, scanning
+        out = []
+        ids = set()
+        paths = set()
+        for w in works:
+            if str(w.get("id")) in _ignored:
+                continue
+            w = _enrich_work(dict(w))
+            w["local"] = True
+            ids.add(w["id"])
+            if w.get("path"):
+                paths.add(os.path.normpath(w["path"]))
+            out.append(w)
+        for c in catalog():
+            if c.get("id") in ids or c.get("id") in _ignored:
+                continue
+            cp = os.path.normpath(str(c.get("path") or ""))
+            if cp and cp in paths:
+                continue
+            c = dict(c)
+            try:
+                import translations as _TR
+                c = _TR.apply_work(c)
+            except Exception:
+                pass
+            c["quarters"] = work_quarters(c)
+            attach_season_meta(c)
+            c["local"] = False
+            c.setdefault("updated", 0)
+            out.append(c)
+        try:
+            import config as _C
+            _cfg_now = _C.load()
+        except Exception:
+            _cfg_now = {}
+        out.sort(key=lambda w: (w.get("updated") or 0), reverse=True)
+        with _MERGED_LOCK:
+            _MERGED_CACHE.update(key=cache_key, data=out)
+        return out, scanning
+    finally:
+        if owner:
+            with _MERGED_LOCK:
+                _MERGED_INFLIGHT.pop(cache_key, None)
+            ev.set()
 
 
 def catalog_entry(wid):
