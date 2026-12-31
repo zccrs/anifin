@@ -301,7 +301,7 @@ test('follow dialog reports errors and supports retry', async ({ page }) => {
   await page.getByRole('button', { name: /测试作品/ }).last().click()
   await page.getByRole('button', { name: '开始追番', exact: true }).click()
   await page.getByRole('dialog').getByRole('button', { name: '开始追番' }).click()
-  await expect(page.getByText('追番失败：用户库已存在')).toBeVisible()
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('追番失败：用户库已存在')
   await expect(page.getByRole('dialog')).toBeVisible()
 })
 

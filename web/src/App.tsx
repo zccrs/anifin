@@ -988,6 +988,7 @@ export default function App() {
   const [channelOptions, setChannelOptions] = useState<Any[]>([])
   const [channelLoading, setChannelLoading] = useState(false)
   const [channelError, setChannelError] = useState('')
+  const [chFollowError, setChFollowError] = useState('')
   const [dl, setDl] = useState<Any>({ tasks: [], history: [] })
   const [mounts, setMounts] = useState<Any[]>([])
   const [logs, setLogs] = useState<string[]>([])
@@ -1573,7 +1574,7 @@ export default function App() {
     setSrcRefresh(null)
     const rawSeason = season != null ? Number(season) : Number(currentSeasonOf(w, quarter))
     const sn = Number.isFinite(rawSeason) && rawSeason > 0 ? rawSeason : null
-    setChTarget(w); setChSeason(sn); setChSel([]); setChGroup(''); setChannelOptions([]); setChannelError('')
+    setChTarget(w); setChSeason(sn); setChSel([]); setChGroup(''); setChannelOptions([]); setChannelError(''); setChFollowError('')
     setChStarted(false); setChOpen(true)
     setChLocalEpisodes([])
     void api('/api/work?id=' + encodeURIComponent(String(w.id))).then((r: Any) => {
@@ -1591,17 +1592,19 @@ export default function App() {
       srcRefreshSeq.current = 0
       stopSrcPoll()
       setSrcRefresh(null)
+      setChFollowError('')
     }
   }
   const startFollow = async () => {
     if (!chTarget) return
+    setChFollowError('')
     const seasonSn = chSeason != null && chSeason > 0 ? chSeason : currentSeasonOf(chTarget, quarter)
     const r0 = await post('/api/follow/start', {
       id: chTarget.id, name: chTarget.title, season: seasonSn, channels: chSel,
       group: chGroup || '', source: (chSel && chSel[0]) || '',
     })
     if (!r0 || !r0.ok) {
-      showBanner('追番失败：' + ((r0 && r0.error) || '请求失败'))
+      setChFollowError('追番失败：' + ((r0 && r0.error) || '请求失败'))
       return
     }
     if (chGroup && chSel[0]) {
@@ -2039,13 +2042,13 @@ export default function App() {
         onConfigSaved={(next) => setCfg(next)} />
       {(newVer || banner) && (
         <div className="fixed left-1/2 top-[calc(64px+env(safe-area-inset-top,0px))] z-50 -translate-x-1/2">
-          {newVer ? (
-            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={refreshVersion}>
-              发现新版本，点此刷新 ↻
-            </Btn>
-          ) : (
+          {banner ? (
             <Btn size="sm" material="tinted" className="h-auto min-h-9 max-w-[calc(100vw-2rem)] !whitespace-normal break-words py-2 text-center leading-5 bg-[var(--accent)] text-white shadow-lg" onClick={() => setBanner('')}>
               {banner}
+            </Btn>
+          ) : (
+            <Btn size="sm" material="tinted" className="bg-[var(--accent)] text-white shadow-lg" onClick={refreshVersion}>
+              发现新版本，点此刷新 ↻
             </Btn>
           )}
         </div>
@@ -3253,6 +3256,7 @@ export default function App() {
             })()}
             <div className="text-xs font-semibold text-[color:var(--text-3)]">推荐搜索渠道（单选；优先完整集数，其次按选源分排序）</div>
             {channelLoading && <div role="status" className="text-sm opacity-70">正在加载本地来源…</div>}
+            {chFollowError && <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-600 dark:text-red-400">{chFollowError}</div>}
             {channelError && <div role="alert" className="text-sm text-red-500">{channelError} <button type="button" className="underline" onClick={() => loadChannelOptions(undefined, undefined, true)}>重试</button></div>}
             {(() => {
               const recChannel = bestFollowChannel(channelOptions)
