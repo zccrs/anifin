@@ -214,7 +214,8 @@ def episode_sources(root):
                     continue
                 out[key] = {"sources": [{
                     k: s.get(k) for k in
-                    ("source", "release_title", "title", "score", "size", "quality",
+                    ("source", "group", "release_title", "title", "score", "size", "quality",
+                     "infohash", "torrent", "torrent_url", "torrent_b64", "magnet",
                      "page_url", "batch", "episode_range", "episode",
                      "direct", "remaster", "bili_ep")
                     if k in s and (s.get(k) is not None or k in ("batch", "episode_range"))

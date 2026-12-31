@@ -194,6 +194,31 @@ class SourceRefreshTests(unittest.TestCase):
             self.assertEqual(task["status"], "done")
             self.assertEqual(calls["n"], 1)
 
+    def test_refresh_dedupe_collapses_repeated_same_group_release(self):
+        rows = [
+            {"source": "dmhy", "group": "异域字幕组", "release_title": "[异域字幕组] Crystal S01E01 [1080p]",
+             "torrent_url": "https://one.test/a.torrent", "episode": 1},
+            {"source": "dmhy", "group": "异域字幕组", "release_title": "[异域字幕组] Crystal S01E01 [1080p]",
+             "torrent_url": "https://two.test/a.torrent", "episode": 1},
+        ]
+        self.assertEqual(len(SR._dedupe_candidates(rows)), 1)
+
+    def test_episode_api_rows_retain_download_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            season = Path(td) / "Season 01"
+            season.mkdir()
+            (season / "S01E01.sources.json").write_text(json.dumps({
+                "season": 1, "episode": 1, "default_index": 0,
+                "sources": [{"source": "dmhy", "group": "异域字幕组", "title": "Crystal E01",
+                             "size": 123, "score": 45, "infohash": "a" * 40,
+                             "torrent_url": "https://example.test/a.torrent"}],
+            }), encoding="utf-8")
+            row = DS.episode_sources(td)[(1, 1)]["sources"][0]
+            self.assertEqual(row["infohash"], "a" * 40)
+            self.assertEqual(row["torrent_url"], "https://example.test/a.torrent")
+            self.assertEqual(row["group"], "异域字幕组")
+            self.assertEqual(row["score"], 45)
+
     def test_sse_emits_progress_and_completion_events(self):
         gate = threading.Event()
         with tempfile.TemporaryDirectory() as td:

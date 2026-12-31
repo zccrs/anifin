@@ -758,6 +758,30 @@ class SourceSeasonAndTrialTest(unittest.TestCase):
         self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "1" * 40))
         self.assertFalse(added[0].get("batch"))
 
+    def test_enqueue_trial_episode_resolves_torrent_without_infohash_in_default_group(self):
+        side = [{"title": "[G1] Test - 01 [1080p]", "release_title": "[G1] Test - 01 [1080p]",
+                 "torrent_url": "https://example.test/episode.torrent", "episode": 1,
+                 "season": 1, "source": "mikan", "score": 100,
+                 "quality": {"group": "G1"}}]
+        added = []
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.DS, "sources_for_work", return_value=side), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(engine, "_resolve_infohash", return_value="2" * 40) as resolve, \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": {"work": self.work["id"], "ep": 1}}), \
+             patch.object(DM.C, "load", return_value={"tasks": []}), \
+             patch.object(DM.C, "patch"), \
+             patch("video_events.wake"):
+            result = DM.enqueue_trial_episode(self.cfg, self.work["id"], 1, 1,
+                                              log=lambda *a: None, _refresh=False)
+        self.assertTrue(result["ok"], result)
+        resolve.assert_called_once()
+        self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "2" * 40))
+
     def test_enqueue_trial_episode_ignores_bilibili_direct_source(self):
         side = [{"source": "bilibili", "episode": 2, "season": 1,
                  "release_title": "[4K] 第2集 P2", "direct": True,

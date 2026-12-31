@@ -451,14 +451,19 @@ def _fetch_rss_source(cfg, work, src, log):
 def _source_key(cand):
     bili = cand.get("bili_ep") if isinstance(cand.get("bili_ep"), dict) else {}
     rng = cand.get("episode_range")
-    return (
-        str(cand.get("source") or ""),
-        str(cand.get("release_title") or cand.get("title") or ""),
-        str(cand.get("magnet") or cand.get("torrent_url") or cand.get("infohash") or ""),
-        bool(cand.get("batch")),
-        tuple(rng) if isinstance(rng, (list, tuple)) else None,
-        str(cand.get("page_url") or bili.get("bvid") or bili.get("ep_id") or ""),
-    )
+    def norm(value):
+        return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(value or "").lower())
+    ih = str(cand.get("infohash") or "").lower()
+    magnet = str(cand.get("magnet") or cand.get("torrent") or "")
+    if not ih and magnet.startswith("magnet:"):
+        ih = engine.infohash_of_url(magnet)
+    torrent = str(cand.get("torrent_url") or (cand.get("torrent") if not magnet.startswith("magnet:") else "") or "").strip().rstrip("/")
+    title = norm(cand.get("release_title") or cand.get("title") or "")
+    identity = "ih:" + ih if ih else ("torrent:" + torrent.lower() if torrent else "title:" + title)
+    group = norm(cand.get("group") or engine.group_of(cand.get("release_title") or cand.get("title") or ""))
+    scope = (str(cand.get("source") or ""), group, bool(cand.get("batch")),
+             tuple(rng) if isinstance(rng, (list, tuple)) else None)
+    return scope + (identity,), scope + (("title:" + title) if title else identity,)
 
 
 def _dedupe_candidates(items):
@@ -466,10 +471,10 @@ def _dedupe_candidates(items):
     for cand in items or []:
         if not isinstance(cand, dict):
             continue
-        key = _source_key(cand)
-        if key in seen:
+        keys = _source_key(cand)
+        if any(key in seen for key in keys):
             continue
-        seen.add(key)
+        seen.update(keys)
         out.append(cand)
     return out
 
