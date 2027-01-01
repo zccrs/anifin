@@ -713,7 +713,17 @@ def proxy(handler):
                 item_id = match.group(1) if match else ""
                 changed = False
                 if match:
-                    changed = playback_urls.normalize_playback_info(data, cfg)
+                    request_body = {}
+                    if body:
+                        try:
+                            request_body = json.loads(body)
+                        except (ValueError, TypeError):
+                            request_body = {}
+                    device_profile = (
+                        request_body.get("DeviceProfile")
+                        if isinstance(request_body, dict) else None)
+                    changed = playback_urls.normalize_playback_info(
+                        data, cfg, device_profile=device_profile)
                 if user_id:
                     changed = playback_urls.rewrite(
                         data, handler.headers, cfg, user_id=user_id,

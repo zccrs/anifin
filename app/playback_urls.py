@@ -138,7 +138,30 @@ def _is_placeholder_source(source):
         r"/v/placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?", path))
 
 
-def normalize_playback_info(data, cfg):
+def _profile_supports_placeholder_hls(device_profile):
+    """Return whether the requesting client advertises direct HLS playback."""
+    if not isinstance(device_profile, dict):
+        return False
+    profiles = device_profile.get("DirectPlayProfiles")
+    if not isinstance(profiles, list):
+        return False
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        containers = {value.strip().lower() for value in
+                      str(profile.get("Container") or "").split(",")}
+        if str(profile.get("Type") or "").lower() != "video" or "hls" not in containers:
+            continue
+        video_codecs = {value.strip().lower() for value in
+                        str(profile.get("VideoCodec") or "").split(",") if value.strip()}
+        audio_codecs = {value.strip().lower() for value in
+                        str(profile.get("AudioCodec") or "").split(",") if value.strip()}
+        if "h264" in video_codecs and "aac" in audio_codecs:
+            return True
+    return False
+
+
+def normalize_playback_info(data, cfg, device_profile=None):
     """Keep Jellyfin from selecting zero-stream placeholder alternatives.
 
     Jellyfin 12.4 probes remote .strm sources while building PlaybackInfo. If
@@ -181,6 +204,7 @@ def normalize_playback_info(data, cfg):
     width, height = placeholder._hls_dimensions(cfg)
     level = placeholder._hls_h264_level(width, height)
 
+    direct_hls_supported = _profile_supports_placeholder_hls(device_profile)
     for source in placeholders:
         real_info = placeholder.hls_current_stream_info(source.get("Path"))
         profile = str(real_info.get("profile") or "Constrained Baseline")
@@ -215,8 +239,15 @@ def normalize_playback_info(data, cfg):
                 "IsDefault": True, "IsExternal": False,
             })
             changed = True
-        if str(source.get("Container") or "").lower() != "m3u8":
-            source["Container"] = "m3u8"
+        wanted_container = "hls" if direct_hls_supported else "m3u8"
+        if str(source.get("Container") or "").lower() != wanted_container:
+            source["Container"] = wanted_container
+            changed = True
+        # Jellyfin computed these flags from the original STRM probe before our
+        # response normalization. Only override them when the request profile
+        # explicitly advertises the HLS/H.264/AAC direct-play combination.
+        if direct_hls_supported and not source.get("SupportsDirectPlay"):
+            source["SupportsDirectPlay"] = True
             changed = True
     return changed
 
