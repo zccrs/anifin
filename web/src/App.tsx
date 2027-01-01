@@ -249,6 +249,12 @@ const bestChannelGroup = (c: Any): Any | null => {
     String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN')
   )[0]
 }
+const channelGroupKey = (g: Any): string => String(
+  (g && g.selection_key) || (g && g.name) || '',
+)
+const channelGroupName = (g: Any): string => String(
+  (g && (g.group || g.name)) || '',
+)
 const channelRank = (c: Any): Any[] => {
   const g = bestChannelGroup(c)
   if (g) return [0, ...groupRank(g, c)]
@@ -1734,9 +1740,9 @@ export default function App() {
       setChSel(selId ? [selId] : [])
       const activeOpt = options.find((x: Any) => x.id === selId) || null
       const groups = (activeOpt && activeOpt.groups) || []
-      if (reset || !chGroup || !groups.some((g: Any) => g.name === chGroup)) {
+      if (reset || !chGroup || !groups.some((g: Any) => channelGroupKey(g) === chGroup)) {
         const recGroup = activeOpt ? bestChannelGroup(activeOpt) : null
-        setChGroup(recGroup ? String(recGroup.name || '') : '')
+        setChGroup(recGroup ? channelGroupKey(recGroup) : '')
       }
     }
     setChannelLoading(false)
@@ -1827,16 +1833,22 @@ export default function App() {
     if (!chTarget) return
     setChFollowError('')
     const seasonSn = chSeason != null && chSeason > 0 ? chSeason : currentSeasonOf(chTarget, quarter)
+    const activeChannel = channelOptions.find((x: Any) => x.id === (chSel && chSel[0]))
+    const selectedGroup = ((activeChannel && activeChannel.groups) || [])
+      .find((g: Any) => channelGroupKey(g) === chGroup) || null
+    const groupName = selectedGroup ? channelGroupName(selectedGroup) : chGroup || ''
+    const upName = selectedGroup ? String(selectedGroup.up || '') : ''
     const r0 = await post('/api/follow/start', {
       id: chTarget.id, name: chTarget.title, season: seasonSn, channels: chSel,
-      group: chGroup || '', source: (chSel && chSel[0]) || '',
+      group: groupName, up: upName, source: (chSel && chSel[0]) || '',
     })
     if (!r0 || !r0.ok) {
       setChFollowError('追番失败：' + ((r0 && r0.error) || '请求失败'))
       return
     }
-    if (chGroup && chSel[0]) {
-      try { await post('/api/follow/source_pref', { id: chTarget.id, season: seasonSn, source: chSel[0], group: chGroup }) } catch (e) {}
+    if (groupName && chSel[0]) {
+      try { await post('/api/follow/source_pref', { id: chTarget.id, season: seasonSn,
+        source: chSel[0], group: groupName, up: upName }) } catch (e) {}
     }
     const task = r0 && r0.source_refresh && r0.source_refresh.task ? r0.source_refresh.task : null
     if (task && task.running) {
@@ -2684,12 +2696,16 @@ export default function App() {
                   if (/hdr10|hdr|dolby|杜比|dovi|\bdv\b/.test(low)) row.hdr = true
                 }
                 const localEps = downloadedEpisodes(cur, dsn0)
-                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.batch ? 1 : r.eps.size, localCount: localCountForGroup(localEps, r.group) }))
+                const rows = Object.values(rowMap).map((r: any) => ({ ...r, count: r.batch ? 1 : r.eps.size,
+                  localCount: r.source === 'bilibili' && r.up
+                    ? [...r.eps].filter((ep: number) => localEps.some((e: Any) => Number(e.ep) === ep)).length
+                    : localCountForGroup(localEps, r.group) }))
                   .sort((a: any, b: any) => ((a.batch ? 1 : 0) - (b.batch ? 1 : 0)) ||
                     (b.count - a.count) || String(a.source).localeCompare(String(b.source)) ||
                     String(a.batchLabel || '').localeCompare(String(b.batchLabel || '')))
                 const fl = follow.find((x: Any) => String(x.id) === String(cur.id))
                 const _pref = (cur.source_prefs && cur.source_prefs[String(dsn0)]) || null
+                const currentUp = (fl && fl.source_ups && fl.source_ups[String(dsn0)]) || (_pref && _pref.up) || ''
                 let currentGroup = fl ? ((fl.source_groups && fl.source_groups[String(dsn0)]) || fl.source_group || '') : ''
                 if (!currentGroup && _pref && _pref.group) currentGroup = String(_pref.group)
                 if (!currentGroup) {
@@ -2703,7 +2719,8 @@ export default function App() {
                 if (!currentGroup && defGroup) { currentGroup = defGroup; usingDefault = true }
                 const flSource = (fl ? String((fl.source_platforms && fl.source_platforms[String(dsn0)]) || '') : '') || (_pref && _pref.source ? String(_pref.source) : '')
                 const currentRow = currentGroup
-                  ? ((flSource && rows.find((r: any) => r.group === currentGroup && r.source === flSource)) || rows.find((r: any) => r.group === currentGroup))
+                  ? ((currentUp && rows.find((r: any) => r.group === currentGroup && r.up === currentUp && (!flSource || r.source === flSource))) ||
+                     (flSource && rows.find((r: any) => r.group === currentGroup && r.source === flSource)) || rows.find((r: any) => r.group === currentGroup))
                   : (flSource ? rows.find((r: any) => r.source === flSource) : null)
                 const currentLabel = currentRow
                   ? ((usingDefault ? '默认来源：' : '当前来源：') + currentRow.source + (currentRow.group ? ' · ' + currentRow.group : '') + (currentRow.up ? ' · UP主：' + currentRow.up : '') + (currentRow.batch ? ' · ' + (currentRow.batchLabel || '整季合集') : ''))
@@ -2732,12 +2749,12 @@ export default function App() {
                     if (r.ok) setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200)
                   } catch (e) { showBanner('下载触发失败') }
                 }
-                const setDefaultSource = async (source: string, group: string) => {
+                const setDefaultSource = async (source: string, group: string, up = '') => {
                   try {
-                    const r = await post('/api/follow/source_pref', { id: cur.id, season: dsn0, source, group })
+                    const r = await post('/api/follow/source_pref', { id: cur.id, season: dsn0, source, group, up })
                     showBanner(r.ok ? ('已设为默认下载来源：' + source + (group ? ' · ' + group : '')) : ('设置失败：' + (r.error || '')))
                     if (r.ok) {
-                      setCur((c: Any) => c ? { ...c, source_prefs: { ...(c.source_prefs || {}), [String(dsn0)]: { source, group } } } : c)
+                      setCur((c: Any) => c ? { ...c, source_prefs: { ...(c.source_prefs || {}), [String(dsn0)]: { source, group, ...(up ? { up } : {}) } } } : c)
                       const followedNow = follow.some((f: Any) => String(f.id) === String(cur.id))
                       if (followedNow || !r.pending_follow) {
                         await loadFollow()
@@ -2811,7 +2828,7 @@ export default function App() {
                                   </span>
                                   <span className="text-[10px] opacity-60">{row.batch ? '合集来源 · 一次下载' : (row.count + ' 个视频')}{row.score !== null ? ' · 来源评分 ' + row.score : ''}</span>
                                 </span>
-                                {!active && <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group)}>设为默认</button>}
+                                {!active && <button type="button" className="shrink-0 rounded-full border border-current/20 px-2 py-1 text-[10px] font-semibold" onClick={() => setDefaultSource(row.source, row.group, row.up)}>设为默认</button>}
                                 <button type="button" className="shrink-0 rounded-full bg-[var(--accent)] px-2 py-1 text-[10px] font-semibold text-white" onClick={() => downloadSource(row.source, row.group)}>下载</button>
                               </div>
                             })}
@@ -3584,10 +3601,11 @@ export default function App() {
                     setChSel([v])
                     const ch = channelOptions.find((x: Any) => x.id === v)
                     const bestG = ch ? bestChannelGroup(ch) : null
-                    setChGroup(bestG ? String(bestG.name || '') : '')
+                    setChGroup(bestG ? channelGroupKey(bestG) : '')
                   }}>
                   {channelOptions.map((c: Any) => {
-                    const localCount = (c.groups || []).reduce((n: number, g: Any) => n + localCountForGroup(chLocalEpisodes, g.name), 0)
+                    const uniqueGroups = Array.from(new Set((c.groups || []).map((g: Any) => channelGroupName(g)).filter(Boolean)))
+                    const localCount = uniqueGroups.reduce((n: number, group: string) => n + localCountForGroup(chLocalEpisodes, group), 0)
                     return <option key={c.id} value={c.id} disabled={!c.available}>{shortName(c.name)}{localCount ? '（本地已有 ' + localCount + ' 集）' : ''}{recChannel && c.id === recChannel.id ? '（推荐）' : ''}{!c.available ? '（不可用）' : ''}</option>
                   })}
                 </select>
@@ -3598,14 +3616,16 @@ export default function App() {
                       {recChannel && active.id === recChannel.id ? <span className="ml-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">推荐</span> : null}
                     </div>
                     {(active.groups || []).length > 0 ? (active.groups || []).map((g: Any) => {
-                      const gsel = chGroup === g.name
-                      const gRec = !!(recGroup && recGroup.name === g.name)
-                      return <button key={g.name} type="button" onClick={() => { setChSel([active.id]); setChGroup(g.name) }}
+                      const gsel = chGroup === channelGroupKey(g)
+                      const gRec = !!(recGroup && channelGroupKey(recGroup) === channelGroupKey(g))
+                      const groupLocalCount = g.up ? 0 : localCountForGroup(chLocalEpisodes, channelGroupName(g))
+                      return <button key={channelGroupKey(g)} type="button" onClick={() => { setChSel([active.id]); setChGroup(channelGroupKey(g)) }}
                         className={'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors ' + (gsel ? 'border-[var(--accent)] bg-[var(--accent)]/10' : 'border-current/15 bg-current/[0.04]')}>
                         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                           <span className="min-w-0 truncate font-medium" title={g.name}>{g.name || '未命名字幕组'}</span>
+                          {g.up && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">UP主：{g.up}</span>}
                           {gRec && <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">推荐</span>}
-                          {localCountForGroup(chLocalEpisodes, g.name) > 0 && <span title="该字幕组的本地视频已存在" className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">本地已有 {localCountForGroup(chLocalEpisodes, g.name)} 集</span>}
+                          {groupLocalCount > 0 && <span title="该字幕组的本地视频已存在" className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-600 dark:text-emerald-400">本地已有 {groupLocalCount} 集</span>}
                           {g.res && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.res}</span>}
                           {!!g.bit && <span className="rounded bg-current/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none">{g.bit}bit</span>}
                           {g.hdr && <span className="rounded bg-[var(--accent)]/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--accent)]">HDR</span>}

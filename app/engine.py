@@ -404,6 +404,23 @@ def _item_group(it) -> str:
     return re.sub(r"\s+", " ", str(g)).strip() or "source:unknown"
 
 
+def _item_up(it) -> str:
+    q = it.get("quality") if isinstance(it, dict) else None
+    up = q.get("up") if isinstance(q, dict) else ""
+    bili_ep = it.get("bili_ep") if isinstance(it, dict) else None
+    return str(up or (bili_ep.get("author") if isinstance(bili_ep, dict) else "") or "").strip()
+
+
+def _filter_follow_source_up(items, source, up):
+    """Apply a saved UP preference to Bilibili candidates; legacy empty prefs keep old behavior."""
+    target = str(up or "").strip()
+    if str(source or "") != "bilibili" or not target:
+        return items
+    norm = _norm_group_name(target)
+    return [it for it in (items or [])
+            if str(it.get("source") or "") != "bilibili" or _norm_group_name(_item_up(it)) == norm]
+
+
 def _item_score(it) -> float:
     sc = it.get("score")
     if sc is None:
@@ -2385,15 +2402,28 @@ def _run_impl(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, pl
                 items = _normalize_season_items(items, work, season)
                 expected = _season_expected_eps(work, season)
                 pref = ""
+                pref_up = ""
+                pref_source = ""
                 if isinstance(f.get("source_groups"), dict):
                     pref = str(library.follow_season_value(f["source_groups"], work, season) or "")
+                if isinstance(f.get("source_ups"), dict):
+                    pref_up = str(library.follow_season_value(f["source_ups"], work, season) or "")
+                if isinstance(f.get("source_platforms"), dict):
+                    pref_source = str(library.follow_season_value(f["source_platforms"], work, season) or "")
                 if not pref and len(season_nums) == 1:
                     pref = str(f.get("source_group") or "")
                 if not pref:
                     _wp = (cfg.get("source_prefs") or {}).get(wid) or {}
                     _pv = library.follow_season_value(_wp, work, season)
                     pref = str((_pv.get("group") if isinstance(_pv, dict) else "") or "")
+                    if isinstance(_pv, dict):
+                        pref_up = pref_up or str(_pv.get("up") or "")
+                        pref_source = pref_source or str(_pv.get("source") or "")
                 had_pref = bool(pref)
+                if pref_up:
+                    # The follow dialog exposes UP-specific Bilibili rows; honor that choice
+                    # when polling, while old records without source_ups keep legacy behavior.
+                    items = _filter_follow_source_up(items, pref_source or "bilibili", pref_up)
                 _ginfo = {}
                 _follow_batch = None
                 if pref:

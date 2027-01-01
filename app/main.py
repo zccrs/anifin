@@ -2684,6 +2684,7 @@ class H(BaseHTTPRequestHandler):
                         _today = time.strftime("%F")
                         _aired_cnt = 0
                         _has_date = False
+                        _future_cnt = 0
                         for se in _seasons:
                             for e in (se.get("episodes") or se.get("eps") or []):
                                 if not isinstance(e, dict):
@@ -2693,8 +2694,13 @@ class H(BaseHTTPRequestHandler):
                                     _has_date = True
                                     if d <= _today:
                                         _aired_cnt += 1
-                        # 连载中作品：完整集数以「已播出集数」为目标；完结算全部。
-                        _target_eps = _aired_cnt if (_has_date and 0 < _aired_cnt < _expected_eps) else _expected_eps
+                                    else:
+                                        _future_cnt += 1
+                        # 只有元数据明确列出未来播出日期时才按在播集数计算目标。
+                        # 完结作品常有部分 episode 缺 aired；仅按日期计数会把 52 集错算成 13 集。
+                        _target_eps = (_aired_cnt if (_has_date and _future_cnt and
+                                                      0 < _aired_cnt < _expected_eps)
+                                       else _expected_eps)
                     except Exception:
                         _expected_eps = 0
                         _target_eps = 0
@@ -2706,17 +2712,29 @@ class H(BaseHTTPRequestHandler):
                             q0 = s0.get("quality") if isinstance(s0.get("quality"), dict) else {}
                             t0 = str(s0.get("release_title") or s0.get("title") or "")
                             gm = re.match(r"\s*[\[【]([^\]】]{1,32})[\]】]", t0)
-                            if str(s0.get("source") or "") == "bilibili":
+                            source_name = str(s0.get("source") or "")
+                            up = str(q0.get("up") or
+                                     ((s0.get("bili_ep") or {}).get("author")
+                                      if isinstance(s0.get("bili_ep"), dict) else "") or "").strip()
+                            if source_name == "bilibili":
                                 gname = "B站"
                             else:
                                 gname = str(q0.get("group") or (gm.group(1) if gm else "") or "未命名字幕组")
-                            row = groups.setdefault(gname, {"name": gname, "count": 0, "score": 0,
+                            group_key = (gname, up if source_name == "bilibili" else "")
+                            selection_key = "|".join((source_name, gname, group_key[1]))
+                            row = groups.setdefault(group_key, {"name": gname, "group": gname,
+                                                           "source": source_name, "up": group_key[1],
+                                                           "selection_key": selection_key,
+                                                           "count": 0, "score": 0,
                                                            "res": "", "bit": 0, "hdr": False,
                                                            "codec": "", "best_title": t0,
                                                            "eps": set()})
                             row["count"] += 1
                             if s0.get("episode") is not None:
-                                row["eps"].add((s0.get("season") or 1, s0.get("episode")))
+                                try:
+                                    row["eps"].add((int(s0.get("season") or 1), int(s0.get("episode"))))
+                                except (TypeError, ValueError):
+                                    pass
                             row["score"] = max(row["score"], int(s0.get("score") or 0))
                             low = t0.lower()
                             res = str(q0.get("resolution") or "").lower()
@@ -2765,6 +2783,8 @@ class H(BaseHTTPRequestHandler):
                                 tgt = int(_target_eps or 0)
                                 c["groups"] = [{
                                     "name": "B站", "count": lc,
+                                    "group": "B站", "source": "bilibili", "up": "",
+                                    "selection_key": "bilibili|B站|",
                                     "score": int(c.get("score") or 0),
                                     "expected_eps": int(_expected_eps or 0),
                                     "target_eps": tgt,
@@ -3732,9 +3752,20 @@ class H(BaseHTTPRequestHandler):
                         if _chosen:
                             _start_state["chosen"] = _chosen
                             _keys = library.follow_season_keys(_w0 or {}, _sseason)
+                            _up = str(body.get("up") or
+                                      (_old_pref.get("up") if isinstance(_old_pref, dict) and "up" not in body else "") or "").strip()
+                            _up_map = dict(rec.get("source_ups") or {}) if isinstance(rec.get("source_ups"), dict) else {}
                             for _k in _keys:
                                 _sg[_k] = _chosen
+                                if _up:
+                                    _up_map[_k] = _up
+                                elif "up" in body:
+                                    _up_map.pop(_k, None)
                             rec["source_groups"] = _sg
+                            if _up_map:
+                                rec["source_ups"] = _up_map
+                            else:
+                                rec.pop("source_ups", None)
                             if len(_sns) <= 1:
                                 rec["source_group"] = _chosen
                             _sp = str(body.get("source") or "").strip()
@@ -3743,7 +3774,10 @@ class H(BaseHTTPRequestHandler):
                             _prefs = dict(_sp_now)
                             _wp = dict(_wp_old) if isinstance(_wp_old, dict) else {}
                             for _k in _keys:
-                                _wp[_k] = {"source": _sp, "group": _chosen}
+                                _pref = {"source": _sp, "group": _chosen}
+                                if _up:
+                                    _pref["up"] = _up
+                                _wp[_k] = _pref
                             _prefs[wid] = _wp
                             cur["source_prefs"] = _prefs
                     except Exception as _de:
@@ -3909,6 +3943,7 @@ class H(BaseHTTPRequestHandler):
                     season = 1
                 group = str(body.get("group") or "").strip()
                 source = str(body.get("source") or "").strip()
+                up = str(body.get("up") or "").strip()
                 if not group:
                     return self._send(200, {"ok": False, "error": "缺少字幕组"})
                 work = None
@@ -3926,8 +3961,14 @@ class H(BaseHTTPRequestHandler):
                 def _apply_source_pref(cur):
                     prefs = dict(cur.get("source_prefs") or {})
                     wp = dict(prefs.get(wid) or {})
+                    old_pref = library.follow_season_value(wp, work or {}, season)
+                    selected_up = up if "up" in body else (
+                        str(old_pref.get("up") or "") if isinstance(old_pref, dict) else "")
                     for key in keys:
-                        wp[key] = {"source": source, "group": group}
+                        pref = {"source": source, "group": group}
+                        if selected_up:
+                            pref["up"] = selected_up
+                        wp[key] = pref
                     prefs[wid] = wp
                     cur["source_prefs"] = prefs
                     cf = cur.get("follow") or []
@@ -3943,6 +3984,16 @@ class H(BaseHTTPRequestHandler):
                     for key in keys:
                         sp[key] = source
                     it["source_platforms"] = sp
+                    su = dict(it.get("source_ups") or {}) if isinstance(it.get("source_ups"), dict) else {}
+                    for key in keys:
+                        if selected_up:
+                            su[key] = selected_up
+                        elif "up" in body:
+                            su.pop(key, None)
+                    if su:
+                        it["source_ups"] = su
+                    else:
+                        it.pop("source_ups", None)
                     if len(library.structural_season_numbers(work or {}) or [1]) <= 1 and len(it.get("seasons") or [1]) <= 1:
                         it["source_group"] = group
                     cur["follow"] = cf
