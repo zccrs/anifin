@@ -546,7 +546,7 @@ def _download_fallback():
         if not cfg.get("tasks"):
             return
         import engine
-        if engine.STATE.get("running"):
+        if engine.state_snapshot()["running"]:
             return
         request_check("scheduler:download_fallback", force=True, follow_check=False)
     except Exception:                                   # noqa: BLE001

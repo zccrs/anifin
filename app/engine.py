@@ -119,9 +119,30 @@ def _byte_count(value):
 
 def _log(msg):
     line = f"[{time.strftime('%F %T')}] {msg}"
-    STATE["log"].append(line)
-    del STATE["log"][:-100]
+    with _STATE_LOCK:
+        STATE["log"].append(line)
+        del STATE["log"][:-100]
     print(line, flush=True)
+
+
+def state_snapshot(log_limit=None):
+    """Return a consistent, detached view of engine status for API readers."""
+    with _STATE_LOCK:
+        log = list(STATE["log"])
+        if log_limit is not None:
+            log = log[-max(0, int(log_limit)):]
+        result = STATE.get("last_result")
+        return {"running": bool(STATE["running"]),
+                "last_run": int(STATE["last_run"] or 0),
+                "last_result": dict(result) if isinstance(result, dict) else result,
+                "log": log}
+
+
+def _record_result(result, timestamp=None):
+    with _STATE_LOCK:
+        STATE["last_run"] = int(time.time() if timestamp is None else timestamp)
+        STATE["last_result"] = dict(result) if isinstance(result, dict) else result
+        return STATE["last_run"]
 
 
 def _done_notify_title(work, task):
@@ -2655,12 +2676,11 @@ def _run_impl(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, pl
                 _h.update({"status": "failed", "error": "未配置视频存储目录或未找到片源",
                            "stage": "未配置视频存储目录或未找到片源", "at": int(time.time())})
 
-        STATE["last_run"] = int(time.time())
-        STATE["last_result"] = result
+        last_run = _record_result(result)
         cfg["tasks"] = tasks + deferred
         cfg["history"] = hist
         try:
-            TS.cleanup(cfg, now=STATE["last_run"], max_history=TS.DEFAULT_MAX_HISTORY,
+            TS.cleanup(cfg, now=last_run, max_history=TS.DEFAULT_MAX_HISTORY,
                        failed_ttl=None)
         except Exception:
             pass

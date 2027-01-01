@@ -109,13 +109,61 @@ class PlaybackPriorityTest(unittest.TestCase):
             self.assertTrue(follow_entered.wait(1))
             playback.start()
             self.assertTrue(playback_entered.wait(1))
-            self.assertTrue(engine.STATE["running"])
+            self.assertTrue(engine.state_snapshot()["running"])
             release_follow.set()
             follow.join(2)
             playback.join(2)
         self.assertFalse(follow.is_alive())
         self.assertFalse(playback.is_alive())
-        self.assertFalse(engine.STATE["running"])
+        self.assertFalse(engine.state_snapshot()["running"])
+
+    def test_concurrent_follow_playback_state_snapshots_are_consistent(self):
+        stop_reader = threading.Event()
+        read_errors = []
+        snapshots = []
+
+        def run_impl(_cfg, playback_only=False, **_kwargs):
+            for index in range(100):
+                result = {"lane": "playback" if playback_only else "follow",
+                          "index": index}
+                engine._record_result(result, timestamp=index + 1)
+                engine._log("state test %s %d" % (result["lane"], index))
+            return {"ok": True}
+
+        def reader():
+            while not stop_reader.is_set():
+                try:
+                    snap = engine.state_snapshot(log_limit=30)
+                    snapshots.append(snap)
+                    if len(snap["log"]) > 30:
+                        read_errors.append("log limit exceeded")
+                    if snap["last_result"] is not None:
+                        if set(snap["last_result"]) != {"lane", "index"}:
+                            read_errors.append("partial last_result")
+                except Exception as exc:
+                    read_errors.append(str(exc))
+                    return
+
+        with patch.object(engine, "_run_impl", side_effect=run_impl):
+            read_thread = threading.Thread(target=reader)
+            follow = threading.Thread(target=lambda: engine.run({}, follow_check=True))
+            playback = threading.Thread(target=lambda: engine.run(
+                {}, follow_check=False, playback_only=True))
+            read_thread.start()
+            follow.start()
+            playback.start()
+            follow.join(3)
+            playback.join(3)
+            stop_reader.set()
+            read_thread.join(2)
+        self.assertFalse(follow.is_alive())
+        self.assertFalse(playback.is_alive())
+        self.assertFalse(read_thread.is_alive())
+        self.assertTrue(snapshots)
+        self.assertEqual(read_errors, [])
+        snap = engine.state_snapshot(log_limit=30)
+        self.assertEqual(len(snap["log"]), 30)
+        self.assertIn(snap["last_result"]["lane"], ("follow", "playback"))
 
     def test_concurrent_task_fields_survive_engine_save_merge(self):
         base_task = {"work": "work", "season": 1, "ep": 7, "hash": "h",
