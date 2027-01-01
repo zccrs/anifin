@@ -586,6 +586,33 @@ class ApiPathsTest(unittest.TestCase):
             self.assertFalse(eps[1].get("_thumb_poster_fallback"))
             self.assertEqual(len(list(season.iterdir())), 3)
 
+    def test_scan_work_poster_symlink_outside_root_keeps_episode_thumb_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            meta = base / "meta"
+            rel = "动漫/2019年-夏季番/越界海报示例 (2019)"
+            root = meta / rel
+            season = root / "Season 01"
+            season.mkdir(parents=True)
+            (root / "tvshow.nfo").write_text("<tvshow><title>越界海报示例</title></tvshow>",
+                                             encoding="utf-8")
+            outside = base / "outside-poster.jpg"
+            outside.write_bytes(b"outside")
+            (root / "poster.jpg").symlink_to(outside)
+            (season / "S01E01.strm").write_text("https://example/e1", encoding="utf-8")
+            for kwargs in ({"meta_dir": str(meta)}, {}):
+                w = A.library._scan_work(str(root), rel, episode_detail=True, **kwargs)
+                ep = w["seasons"][0]["episodes"][0]
+                self.assertEqual(ep["thumb"], "")
+                self.assertFalse(ep.get("_thumb_poster_fallback"))
+            with patch.object(A.library, "scan", return_value=[w]):
+                got = A.library.get(str(meta), w["id"])
+            self.assertEqual(got["seasons"][0]["episodes"][0]["thumb"], "")
+            self.assertFalse(got["seasons"][0]["episodes"][0].get("_thumb_poster_fallback"))
+            with patch.object(A.library, "_catalog_index", return_value=({}, {})):
+                got_path = A.library.work_at_path(rel, root_dir=str(meta))
+            self.assertEqual(got_path["seasons"][0]["episodes"][0].get("thumb", ""), "")
+
     def test_merge_local_poster_fallback_keeps_catalog_explicit_thumb(self):
         rel = "动漫/2019年-夏季番/合并示例 (2019)"
         local = {

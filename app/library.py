@@ -773,7 +773,7 @@ def work_weekdays(work):
     return {q: max(b, key=b.get) for q, b in counts.items() if b}
 
 
-def _scan_work(root, rel, episode_detail=False):
+def _scan_work(root, rel, episode_detail=False, meta_dir=None):
     """episode_detail=False 时只数集数（快），True 时解析每集 nfo（详情页用）"""
     wname = os.path.basename(root.rstrip("/"))
     tm = re.search(r"\{tmdb-(\d+)\}", wname)
@@ -894,15 +894,21 @@ def _scan_work(root, rel, episode_detail=False):
     poster_name = _poster_name(root)
     poster_v = _file_version(os.path.join(root, poster_name)) if poster_name else ""
     if episode_detail and poster_name:
-        for _s in seasons:
-            if not isinstance(_s, dict):
-                continue
-            for _e in _s.get("episodes") or []:
-                if not isinstance(_e, dict) or str(_e.get("thumb") or "").strip():
+        _rel = str(rel or "").replace("\\", "/").strip("/")
+        _found, _fp = (_img_accessible_rel(_rel + "/" + poster_name,
+                                          _scan_poster_roots(root, rel, meta_dir=meta_dir))
+                       if _rel else ("", ""))
+        if _found:
+            _fallback_v = _file_version(_fp)
+            for _s in seasons:
+                if not isinstance(_s, dict):
                     continue
-                _e["thumb"] = poster_name
-                _e["thumb_v"] = poster_v
-                _e["_thumb_poster_fallback"] = True
+                for _e in _s.get("episodes") or []:
+                    if not isinstance(_e, dict) or str(_e.get("thumb") or "").strip():
+                        continue
+                    _e["thumb"] = _found
+                    _e["thumb_v"] = _fallback_v
+                    _e["_thumb_poster_fallback"] = True
     seasons.sort(key=lambda s: s["season"])
     last_ep = None
     for _s in reversed(seasons):
@@ -969,7 +975,7 @@ def _scan_root(root):
                         continue
                     rel = os.path.relpath(wp, root)
                     try:
-                        w = _scan_work(wp, rel)
+                        w = _scan_work(wp, rel, meta_dir=root)
                     except Exception:
                         w = None
                     if w:
@@ -1154,7 +1160,8 @@ def get(meta_dir, wid):
         if w["id"] == wid:
             root = _work_root(meta_dir, w)
             try:
-                full = _scan_work(root, w["path"], episode_detail=True) if root else None
+                full = (_scan_work(root, w["path"], episode_detail=True, meta_dir=meta_dir)
+                        if root else None)
             except Exception:
                 full = None
             if full:
@@ -1218,6 +1225,29 @@ def _poster_access_roots(meta_dir=None):
         root = os.path.abspath(text)
         if root not in roots:
             roots.append(root)
+    return roots
+
+
+def _scan_poster_roots(root, rel, meta_dir=None):
+    """本地扫描回退 poster 时复用 /api/img 的可服务根目录与 realpath 校验。"""
+    roots = list(_poster_access_roots(meta_dir))
+    if meta_dir is None:
+        # 兼容直接调用 _scan_work 的测试/后台扫描：从 root/rel 反推 meta 根；
+        # 仍然按 realpath 校验，越出该根的符号链接海报不会被采用。
+        base = os.path.abspath(root)
+        parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
+        for part in reversed(parts):
+            if os.path.basename(base) != part:
+                base = ""
+                break
+            base = os.path.dirname(base)
+        if base and os.path.dirname(base) != base:
+            base = os.path.abspath(base)
+            if base not in roots:
+                roots.append(base)
+    bdir = os.path.abspath(builtin_dir())
+    if bdir not in roots:
+        roots.append(bdir)
     return roots
 
 
@@ -1370,7 +1400,8 @@ def work_at_path(rel, root_dir=None):
     if rel in by_path:
         w = _with_episode_poster_fallback(by_path[rel], meta_dir=root_dir)
     else:
-        w = _with_episode_poster_fallback(_scan_work(root, rel), meta_dir=root_dir)
+        w = _with_episode_poster_fallback(
+            _scan_work(root, rel, meta_dir=root_dir), meta_dir=root_dir)
     return attach_series_fields(w) if isinstance(w, dict) else w
 
 

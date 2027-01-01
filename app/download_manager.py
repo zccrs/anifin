@@ -920,7 +920,8 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
             work = library.get(meta_dir, task.get("work"))
             if not work and task.get("rel"):
                 root = os.path.join(meta_dir, task["rel"])
-                work = library._scan_work(root, task["rel"], episode_detail=True)
+                work = library._scan_work(root, task["rel"], episode_detail=True,
+                                          meta_dir=meta_dir)
                 if work:
                     work["library"] = task.get("library", "")
             # Cloud task status is not authoritative once this episode already
@@ -1054,7 +1055,8 @@ def process_direct_tasks(cfg, direct_tasks, meta_dir, result, record, log=None):
             try:
                 work = library.get(meta_dir, tk.get("work"))
                 if not work and tk.get("rel"):
-                    work = library._scan_work(os.path.join(meta_dir, tk["rel"]), tk["rel"], episode_detail=True)
+                    work = library._scan_work(os.path.join(meta_dir, tk["rel"]), tk["rel"],
+                                              episode_detail=True, meta_dir=meta_dir)
                     if work:
                         work["library"] = tk.get("library") or ""
                 if not work:
@@ -1256,7 +1258,8 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                 work = library.get(meta_dir, tk.get("work"))
                 if not work and tk.get("rel"):
                     try:
-                        work = library._scan_work(os.path.join(meta_dir, tk["rel"]), tk["rel"], episode_detail=True)
+                        work = library._scan_work(os.path.join(meta_dir, tk["rel"]), tk["rel"],
+                                                  episode_detail=True, meta_dir=meta_dir)
                         if work:
                             work["library"] = tk.get("library") or ""
                     except Exception:
