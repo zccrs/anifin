@@ -23,7 +23,91 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ChaseAnime/1.
 VIDEO_EXT = (".mkv", ".mp4", ".ts", ".avi", ".m2ts", ".mov", ".flv", ".wmv")
 
 STATE = {"running": False, "last_run": 0, "last_result": None, "log": []}
-RUN_LOCK = threading.RLock()
+# Follow scans and playback passes may overlap, but two passes of the same kind
+# must not mutate their snapshots at the same time.  Config merges and per
+# episode submissions have narrower locks so network/115/ffmpeg work never
+# holds a process-wide lock.
+RUN_LOCK = threading.RLock()  # compatibility name: serializes routine scans
+PLAYBACK_LOCK = threading.RLock()
+_STATE_LOCK = threading.RLock()
+_SAVE_LOCK = threading.RLock()
+_EPISODE_GUARD = threading.Lock()
+_EPISODE_INFLIGHT = set()
+_TASK_INFLIGHT = set()
+_RUN_TLS = threading.local()
+_ACTIVE_RUNS = 0
+
+
+def _claim_episode(work_id, season, episode):
+    key = (str(work_id or ""), str(season or "1"), str(episode or ""))
+    with _EPISODE_GUARD:
+        if key in _EPISODE_INFLIGHT or any(task_key[:3] == key for task_key in _TASK_INFLIGHT):
+            return False
+        if getattr(_RUN_TLS, "defer_episode_release", False):
+            try:
+                persisted = C.load().get("tasks") or []
+                if any(str(t.get("work") or "") == key[0]
+                       and str(t.get("season") or "1") == key[1]
+                       and str(t.get("ep") or "") == key[2]
+                       and str(t.get("status") or "").lower()
+                       not in ("failed", "cancelled", "canceled", "done", "completed", "error")
+                       for t in persisted if isinstance(t, dict)):
+                    return False
+            except Exception:
+                pass
+        _EPISODE_INFLIGHT.add(key)
+        claims = getattr(_RUN_TLS, "episode_claims", None)
+        if claims is None:
+            claims = _RUN_TLS.episode_claims = []
+        claims.append(key)
+        return True
+
+
+def _release_episode_claims():
+    claims = getattr(_RUN_TLS, "episode_claims", ())
+    if claims:
+        with _EPISODE_GUARD:
+            for key in claims:
+                _EPISODE_INFLIGHT.discard(key)
+        claims.clear()
+
+
+def _claim_task(task):
+    key = (str(task.get("work") or ""), str(task.get("season") or "1"),
+           str(task.get("ep") or ""),
+           str(task.get("hash") or task.get("cloud_hash") or task.get("bili_job")
+               or task.get("downloader_id") or ""))
+    with _EPISODE_GUARD:
+        # Task hashes/IDs can differ across snapshots for the same episode.
+        # Reserve the episode identity as well as the full task identity so
+        # only one worker can process or submit it at a time.
+        if (key in _TASK_INFLIGHT
+                or key[:3] in _EPISODE_INFLIGHT
+                or any(task_key[:3] == key[:3] for task_key in _TASK_INFLIGHT)):
+            return False
+        _TASK_INFLIGHT.add(key)
+        claims = getattr(_RUN_TLS, "task_claims", None)
+        if claims is None:
+            claims = _RUN_TLS.task_claims = []
+        claims.append(key)
+        return True
+
+
+def _release_task_claims():
+    claims = getattr(_RUN_TLS, "task_claims", ())
+    if claims:
+        with _EPISODE_GUARD:
+            for key in claims:
+                _TASK_INFLIGHT.discard(key)
+        claims.clear()
+
+
+def _playback_waiting():
+    try:
+        import event_checker
+        return event_checker.playback_request_pending()
+    except Exception:
+        return False
 
 
 def _byte_count(value):
@@ -1852,6 +1936,11 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=_log, trial=True):
         wid, season=season, episode=episode, trial=trial)
 
 def save_engine_changes(before, after):
+    with _SAVE_LOCK:
+        return _save_engine_changes(before, after)
+
+
+def _save_engine_changes(before, after):
     """Merge engine changes back into current config without clobbering unrelated edits."""
     changed = {k: v for k, v in after.items()
                if k not in ("follow", "tasks", "history") and before.get(k) != v}
@@ -1919,16 +2008,37 @@ def save_engine_changes(before, after):
                     seen.add(wid)
             cur["follow"] = merged
         if before.get("tasks") != after.get("tasks"):
-            after_tasks = list(after.get("tasks") or [])
-            seen = {_tkey(t) for t in after_tasks}
-            before_keys = {_tkey(t) for t in (before.get("tasks") or [])}
-            # 保留引擎运行期间由点播/试看并发加入的新任务，不能被本轮快照覆盖
-            for t in (cur.get("tasks") or []):
-                k = _tkey(t)
-                if k not in before_keys and k not in seen:
-                    after_tasks.append(t)
-                    seen.add(k)
-            cur["tasks"] = after_tasks
+            before_tasks = {_tkey(t): t for t in (before.get("tasks") or [])}
+            after_tasks = {_tkey(t): t for t in (after.get("tasks") or [])}
+            merged_tasks = {_tkey(t): t for t in (cur.get("tasks") or [])}
+            # Apply only this run's additions, removals and updates. Preserve
+            # concurrent changes to entries untouched by this snapshot.
+            for key in before_tasks.keys() | after_tasks.keys():
+                if before_tasks.get(key) == after_tasks.get(key):
+                    continue
+                if key not in after_tasks:
+                    merged_tasks.pop(key, None)
+                else:
+                    old = before_tasks.get(key)
+                    new = after_tasks[key]
+                    current = merged_tasks.get(key)
+                    if old is not None and current is None:
+                        # A concurrent lane or user removed this task. Keep the
+                        # removal instead of restoring it from this snapshot.
+                        continue
+                    if isinstance(old, dict) and isinstance(new, dict) and isinstance(current, dict):
+                        updated = dict(current)
+                        for field in old.keys() | new.keys():
+                            if old.get(field) == new.get(field) and (field in old) == (field in new):
+                                continue
+                            if field not in new:
+                                updated.pop(field, None)
+                            else:
+                                updated[field] = new[field]
+                        merged_tasks[key] = updated
+                    else:
+                        merged_tasks[key] = new
+            cur["tasks"] = list(merged_tasks.values())
         if before.get("history") != after.get("history"):
             after_hist = list(after.get("history") or [])
             sset = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in after_hist}
@@ -1944,9 +2054,16 @@ def save_engine_changes(before, after):
 
 def run_and_save(log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False,
                  only_work=None, only_season=None):
-    with RUN_LOCK:
-        return _run_and_save(log, jf_refresh, force, follow_check, playback_only,
-                             only_work=only_work, only_season=only_season)
+    lock = PLAYBACK_LOCK if playback_only else RUN_LOCK
+    with lock:
+        _RUN_TLS.defer_episode_release = True
+        try:
+            return _run_and_save(log, jf_refresh, force, follow_check, playback_only,
+                                 only_work=only_work, only_season=only_season)
+        finally:
+            _RUN_TLS.defer_episode_release = False
+            _release_episode_claims()
+            _release_task_claims()
 
 
 def _run_and_save(log, jf_refresh, force, follow_check, playback_only,
@@ -1967,11 +2084,31 @@ def _run_and_save(log, jf_refresh, force, follow_check, playback_only,
 
 def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False,
         only_work=None, only_season=None):
+    global _ACTIVE_RUNS
+    # A playback-only pass has a separate lane from routine scans. Repeated
+    # playback requests remain serialized so their task snapshots cannot race.
+    lock = PLAYBACK_LOCK if playback_only else RUN_LOCK
+    with lock:
+        with _STATE_LOCK:
+            _ACTIVE_RUNS += 1
+            STATE["running"] = True
+        try:
+            return _run_impl(cfg, log=log, jf_refresh=jf_refresh, force=force,
+                             follow_check=follow_check, playback_only=playback_only,
+                             only_work=only_work, only_season=only_season)
+        finally:
+            with _STATE_LOCK:
+                _ACTIVE_RUNS = max(0, _ACTIVE_RUNS - 1)
+                STATE["running"] = bool(_ACTIVE_RUNS)
+            if not getattr(_RUN_TLS, "defer_episode_release", False):
+                _release_episode_claims()
+                _release_task_claims()
+
+
+def _run_impl(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback_only=False,
+              only_work=None, only_season=None):
     """执行一轮：1) 收尾已完成的离线任务 2) 给追番找缺集并下离线
     force=False 时按每个追番自己的 interval_minutes 判定是否到期（到期才查）"""
-    if STATE["running"]:
-        return {"ok": False, "error": "引擎已在运行"}
-    STATE["running"] = True
     try:
         video_store.rebind_targets(cfg)
         try:
@@ -1996,6 +2133,15 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
             tasks = [t for t in tasks if video_events.requested(t)]
             if not tasks:
                 return {"ok": True, "queued": 0, "done": 0, "works": 0, "failed": 0}
+        claimed_tasks = []
+        for task in tasks:
+            if _claim_task(task):
+                claimed_tasks.append(task)
+            else:
+                deferred.append(task)
+        tasks = claimed_tasks
+        if not tasks and playback_only:
+            return {"ok": True, "queued": 0, "done": 0, "works": 0, "failed": 0}
         hist = cfg.get("history")
         if not isinstance(hist, list):
             hist = []
@@ -2062,13 +2208,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
             # this pass. Yield between works so the worker can start it before
             # continuing the routine follow scan.
             if not playback_only:
-                try:
-                    import event_checker
-                    if event_checker.playback_request_pending():
-                        log("追番巡检让位：有待处理的点播请求")
-                        break
-                except Exception:
-                    pass
+                if _playback_waiting():
+                    log("追番巡检让位：有待处理的点播请求")
+                    break
             wid = str(f.get("id") or "")
             name = f.get("name") or ""
             if not wid or not name:
@@ -2161,6 +2303,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                         items = list(items or []) + list(_extra)
                     elif not items:
                         items = []
+                if not playback_only and _playback_waiting():
+                    log(f"追番巡检在来源查询后让位：{name}")
+                    break
                 items = list(items or [])
                 if chans and "bilibili" in chans and season == season_main:
                     _bili_ck = bb.get("cookies") or ""
@@ -2169,6 +2314,9 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     except Exception as exc:
                         log(f"追番 {name}: B站直下探测失败：{str(exc)[:120]}")
                         bili_eps = {}
+                    if not playback_only and _playback_waiting():
+                        log(f"追番巡检在 B 站查询后让位：{name}")
+                        break
                     # 网盘离线优先；本地目录时 B 站官方源可提高优先级
                     _brole, _btarget, _bkind = _bili_storage_target(cfg)
                     _bili_primary = (_bkind == "local")
@@ -2338,6 +2486,12 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
                     continue
                 queue = [(ep, best[ep][0]) for ep in sorted(best)] + batch_queue
                 for ep, it in queue:
+                    if not playback_only and _playback_waiting():
+                        log(f"追番巡检在单集边界让位：{name} S{season}")
+                        break
+                    if not _claim_episode(wid, season, ep):
+                        log(f"追番/点播 S{season}E{ep} 已由另一条执行通道处理，跳过重复提交")
+                        continue
                     sc = _item_score(it)
                     _is_batch = is_batch_item(it)
                     _batch_extra = ({"batch": True,
@@ -2522,4 +2676,4 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
         log(f"引擎异常 {str(e)[:160]}")
         return {"ok": False, "error": str(e)[:200]}
     finally:
-        STATE["running"] = False
+        pass

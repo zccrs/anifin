@@ -7,8 +7,8 @@
 - event_checker 不轮询。它订阅 events 总线上的元数据更新、追番/点播点击、
   文件落地、任务更新等事件，合并去重后唤醒引擎检查/下载。
 
-引擎自身仍有 ``STATE["running"]`` 互斥；事件在工作线程中串行消费，运行中
-到达的事件会被合并，当前一轮结束后继续处理。
+巡检事件由串行 worker 消费；点播/试看使用独立 worker，可以与正在执行的
+巡检并行。两类请求仍分别合并去重，具体任务状态由引擎做并发合并。
 """
 from __future__ import annotations
 
@@ -52,9 +52,12 @@ _EVENT_ALIASES = {
 _LOCK = threading.RLock()
 _COND = threading.Condition(_LOCK)
 _PENDING: list[dict] = []
+_PLAYBACK_PENDING: list[dict] = []
 _BUSY = False
+_PLAYBACK_BUSY = False
 _ACTIVE_REQ: dict | None = None
 _WORKER: threading.Thread | None = None
+_PLAYBACK_WORKER: threading.Thread | None = None
 _STOP: threading.Event | None = None
 _SUBSCRIBED = False
 _STARTED = False
@@ -317,6 +320,19 @@ def _ensure_worker():
         return _WORKER
 
 
+def _ensure_playback_worker():
+    global _PLAYBACK_WORKER, _STOP
+    with _LOCK:
+        if _PLAYBACK_WORKER is not None and _PLAYBACK_WORKER.is_alive():
+            return _PLAYBACK_WORKER
+        if _STOP is None:
+            _STOP = threading.Event()
+        _PLAYBACK_WORKER = _Thread(target=_playback_worker_loop, args=(_STOP,),
+                                   name="anifin-playback-checker", daemon=True)
+        _PLAYBACK_WORKER.start()
+        return _PLAYBACK_WORKER
+
+
 def request_check(reason="event", *, force=True, follow_check=True,
                   only_work=None, only_season=None, playback_only=False,
                   jf_refresh=True, daily_day="", daily_engine=None):
@@ -334,21 +350,17 @@ def request_check(reason="event", *, force=True, follow_check=True,
     }
     key = (req["only_work"], str(req["only_season"]) if req["only_season"] is not None else "",
            req["playback_only"])
+    queue = _PLAYBACK_PENDING if req["playback_only"] else _PENDING
     with _COND:
         merged = None
-        for item in _PENDING:
+        for item in queue:
             if (item["only_work"],
                     str(item["only_season"]) if item["only_season"] is not None else "",
                     item["playback_only"]) == key:
                 merged = item
                 break
         if merged is None:
-            # Playback requests cut ahead of routine checks queued behind the
-            # currently running engine pass.
-            if req["playback_only"]:
-                _PENDING.insert(0, req)
-            else:
-                _PENDING.append(req)
+            queue.append(req)
         else:
             merged["force"] = merged["force"] or req["force"]
             merged["follow_check"] = merged["follow_check"] or req["follow_check"]
@@ -359,15 +371,17 @@ def request_check(reason="event", *, force=True, follow_check=True,
             if req["reason"] not in merged["reason"]:
                 merged["reason"] = merged["reason"] + "+" + req["reason"]
         _COND.notify_all()
-    _ensure_worker()
+    if req["playback_only"]:
+        _ensure_playback_worker()
+    else:
+        _ensure_worker()
     return req
 
 
 def playback_request_pending():
-    """Return whether a playback-only check is queued or waiting for engine access."""
+    """Return whether a playback-only check is queued or running."""
     with _COND:
-        return bool((_ACTIVE_REQ and _ACTIVE_REQ.get("playback_only"))
-                    or any(item.get("playback_only") for item in _PENDING))
+        return bool(_PLAYBACK_BUSY or _PLAYBACK_PENDING)
 
 
 def _jf_refresh_cb():
@@ -415,6 +429,25 @@ def _worker_loop(stop):
                 _COND.notify_all()
 
 
+def _playback_worker_loop(stop):
+    global _PLAYBACK_BUSY
+    while not stop.is_set():
+        with _COND:
+            while not _PLAYBACK_PENDING and not stop.is_set():
+                _COND.wait(timeout=0.5)
+            if stop.is_set() and not _PLAYBACK_PENDING:
+                return
+            req = _PLAYBACK_PENDING.pop(0)
+            _PLAYBACK_BUSY = True
+            _COND.notify_all()
+        try:
+            _run_request(req, stop)
+        finally:
+            with _COND:
+                _PLAYBACK_BUSY = False
+                _COND.notify_all()
+
+
 def _run_request(req, stop):
     try:
         import engine
@@ -423,10 +456,6 @@ def _run_request(req, stop):
         return
     jf = _jf_refresh_cb if req.get("jf_refresh", True) else None
     while not stop.is_set():
-        if engine.STATE.get("running"):
-            with _COND:
-                _COND.wait(timeout=0.05)
-            continue
         try:
             r = engine.run_and_save(
                 log=_log,
@@ -440,10 +469,6 @@ def _run_request(req, stop):
         except Exception as exc:                        # noqa: BLE001
             _log("事件检查失败（%s）：%s" % (req.get("reason"), str(exc)[:160]))
             return
-        if isinstance(r, dict) and r.get("ok") is False and "引擎已在运行" in str(r.get("error") or ""):
-            with _COND:
-                _COND.wait(timeout=0.05)
-            continue
         _record_daily(req, r if isinstance(r, dict) else {})
         if isinstance(r, dict):
             if r.get("queued") or r.get("done") or r.get("failed") or r.get("works"):
@@ -748,7 +773,7 @@ def wait_idle(timeout=5.0):
     """Wait until queued event checks have finished (useful for tests/shutdown)."""
     deadline = time.time() + float(timeout) if timeout is not None else None
     with _COND:
-        while _PENDING or _BUSY:
+        while _PENDING or _BUSY or _PLAYBACK_PENDING or _PLAYBACK_BUSY:
             remain = 0.05
             if deadline is not None:
                 remain = deadline - time.time()
@@ -761,19 +786,26 @@ def wait_idle(timeout=5.0):
 
 def reset():
     """Test hook: stop worker, uninstall subscriptions, clear queues/scheduler."""
-    global _WORKER, _STOP, _ACTIVE_REQ, _BUSY, _SUBSCRIBED, _STARTED, _LOG, _LAST_MARKER, _MANAGED_TASKS
+    global _WORKER, _PLAYBACK_WORKER, _STOP, _ACTIVE_REQ, _BUSY, _PLAYBACK_BUSY
+    global _SUBSCRIBED, _STARTED, _LOG, _LAST_MARKER, _MANAGED_TASKS
     with _LOCK:
         if _STOP is not None:
             _STOP.set()
         _COND.notify_all()
     worker = _WORKER
+    playback_worker = _PLAYBACK_WORKER
     if worker is not None and worker.is_alive() and worker is not threading.current_thread():
         worker.join(timeout=1.0)
+    if playback_worker is not None and playback_worker.is_alive() and playback_worker is not threading.current_thread():
+        playback_worker.join(timeout=1.0)
     with _LOCK:
         _PENDING.clear()
+        _PLAYBACK_PENDING.clear()
         _ACTIVE_REQ = None
         _BUSY = False
+        _PLAYBACK_BUSY = False
         _WORKER = None
+        _PLAYBACK_WORKER = None
         _STOP = None
         _STARTED = False
         _LOG = None

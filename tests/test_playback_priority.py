@@ -1,5 +1,6 @@
 import sys
 import threading
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -43,6 +44,110 @@ class PlaybackPriorityTest(unittest.TestCase):
             self.assertFalse(video_store._ensure_cloud_ready(task, "115", "115", ["f"], unavailable))
         self.assertEqual(task["_115_check_at"], 103)
 
+    def test_same_episode_has_one_inflight_claim(self):
+        claimed = engine._claim_episode("work", 2, 7)
+        self.assertTrue(claimed)
+        self.assertFalse(engine._claim_episode("work", 2, 7))
+        engine._release_episode_claims()
+        self.assertTrue(engine._claim_episode("work", 2, 7))
+        engine._release_episode_claims()
+
+    def test_same_pending_task_has_one_owner(self):
+        task = {"work": "work", "season": 2, "ep": 7, "hash": "abc"}
+        self.assertTrue(engine._claim_task(task))
+        self.assertFalse(engine._claim_task(dict(task)))
+        # A second snapshot may have resolved the same episode to a different
+        # hash/task identity while the first task is already being processed.
+        self.assertFalse(engine._claim_task(dict(task, hash="different-hash")))
+        self.assertFalse(engine._claim_task(dict(task, downloader_id="different-id", hash="")))
+        engine._release_task_claims()
+        self.assertTrue(engine._claim_task(dict(task)))
+        engine._release_task_claims()
+
+    def test_interleaved_different_hash_claims_for_same_episode(self):
+        first = {"work": "work", "season": 2, "ep": 7, "hash": "hash-a"}
+        second = {"work": "work", "season": 2, "ep": 7, "hash": "hash-b"}
+        acquired = threading.Event()
+        release = threading.Event()
+        outcome = []
+
+        def claim_first():
+            outcome.append(engine._claim_task(first))
+            acquired.set()
+            release.wait(1)
+            engine._release_task_claims()
+
+        owner = threading.Thread(target=claim_first)
+        owner.start()
+        self.assertTrue(acquired.wait(1))
+        self.assertFalse(engine._claim_task(second))
+        release.set()
+        owner.join(1)
+        self.assertFalse(owner.is_alive())
+        self.assertEqual(outcome, [True])
+        self.assertTrue(engine._claim_task(second))
+        engine._release_task_claims()
+
+    def test_playback_engine_lane_runs_while_follow_lane_is_blocked(self):
+        follow_entered = threading.Event()
+        release_follow = threading.Event()
+        playback_entered = threading.Event()
+
+        def run_impl(_cfg, playback_only=False, **_kwargs):
+            if playback_only:
+                playback_entered.set()
+            else:
+                follow_entered.set()
+                release_follow.wait(2)
+            return {"ok": True}
+
+        with patch.object(engine, "_run_impl", side_effect=run_impl):
+            follow = threading.Thread(target=lambda: engine.run({}, follow_check=True))
+            playback = threading.Thread(target=lambda: engine.run(
+                {}, follow_check=False, playback_only=True))
+            follow.start()
+            self.assertTrue(follow_entered.wait(1))
+            playback.start()
+            self.assertTrue(playback_entered.wait(1))
+            self.assertTrue(engine.STATE["running"])
+            release_follow.set()
+            follow.join(2)
+            playback.join(2)
+        self.assertFalse(follow.is_alive())
+        self.assertFalse(playback.is_alive())
+        self.assertFalse(engine.STATE["running"])
+
+    def test_concurrent_task_fields_survive_engine_save_merge(self):
+        base_task = {"work": "work", "season": 1, "ep": 7, "hash": "h",
+                     "status": "running", "progress": 10}
+        changed_task = dict(base_task, status="done")
+        current = {"tasks": [dict(base_task, progress=65),
+                             {"work": "other", "season": 1, "ep": 2,
+                              "hash": "new", "status": "queued"}],
+                   "history": [], "follow": []}
+
+        def update(mutator):
+            mutator(current)
+
+        with patch.object(engine.C, "update", side_effect=update):
+            engine.save_engine_changes({"tasks": [base_task], "history": [], "follow": []},
+                                       {"tasks": [changed_task], "history": [], "follow": []})
+        merged = current["tasks"]
+        self.assertEqual(len(merged), 2)
+        self.assertEqual(merged[0]["status"], "done")
+        self.assertEqual(merged[0]["progress"], 65)
+        self.assertEqual(merged[1]["hash"], "new")
+
+        removed_current = {"tasks": [], "history": [], "follow": []}
+
+        def update_removed(mutator):
+            mutator(removed_current)
+
+        with patch.object(engine.C, "update", side_effect=update_removed):
+            engine.save_engine_changes({"tasks": [base_task], "history": [], "follow": []},
+                                       {"tasks": [changed_task], "history": [], "follow": []})
+        self.assertEqual(removed_current["tasks"], [])
+
     def test_playback_request_yields_follow_scan_at_work_boundary(self):
         follows = [{"id": f"work-{i}", "name": f"work-{i}"} for i in range(6)]
         event_checker.reset()
@@ -62,6 +167,9 @@ class PlaybackPriorityTest(unittest.TestCase):
             entered_work = threading.Event()
             finish_work = threading.Event()
             playback_ran = threading.Event()
+            allow_playback_finish = threading.Event()
+            landed_file = Path(tempfile.gettempdir()) / ("anifin-fake-115-%s" % id(self))
+            landed_file.unlink(missing_ok=True)
             visited = []
             playback_calls = []
             follow_result = []
@@ -79,7 +187,10 @@ class PlaybackPriorityTest(unittest.TestCase):
 
             def run_playback(**kwargs):
                 playback_calls.append(kwargs)
+                # Fake 115 submit + task persistence boundary.
+                landed_file.write_text(str(time.monotonic()), encoding="utf-8")
                 playback_ran.set()
+                allow_playback_finish.wait(2)
                 return {"ok": True, "queued": 1, "done": 0, "works": 0, "failed": 0}
 
             with patch.object(engine, "_have_by_season", side_effect=inspect_work), \
@@ -92,31 +203,27 @@ class PlaybackPriorityTest(unittest.TestCase):
                 event_checker.request_check("playback", playback_only=True,
                                             follow_check=False, only_work="playback",
                                             jf_refresh=False)
-                deadline = time.monotonic() + 1
-                consumed = False
-                while time.monotonic() < deadline:
-                    with event_checker._COND:
-                        consumed = bool(event_checker._ACTIVE_REQ
-                                        and event_checker._ACTIVE_REQ["playback_only"])
-                    if consumed:
-                        break
-                    time.sleep(0.005)
-                # The worker consumed the request; it now waits for engine access.
+                self.assertTrue(playback_ran.wait(1))
+                landed_elapsed = float(landed_file.read_text(encoding="utf-8")) - request_started
                 with event_checker._COND:
-                    queued = bool(event_checker._PENDING)
+                    consumed = event_checker._PLAYBACK_BUSY
+                    queued = bool(event_checker._PLAYBACK_PENDING)
                 finish_work.set()
                 follow_thread.join(2)
                 self.assertFalse(follow_thread.is_alive())
-                self.assertTrue(playback_ran.wait(2))
+                allow_playback_finish.set()
+                self.assertTrue(event_checker.wait_idle(2))
                 preempt_elapsed = time.monotonic() - request_started
                 self.assertTrue(consumed)
                 self.assertFalse(queued)
+                self.assertLess(landed_elapsed, 0.2)
+                landed_file.unlink(missing_ok=True)
 
             self.assertTrue(follow_result[0]["ok"])
             self.assertEqual(visited, ["work-0"])
             self.assertEqual(len(playback_calls), 1)
             self.assertTrue(playback_calls[0]["playback_only"])
-            self.assertLess(preempt_elapsed, baseline_elapsed)
+            self.assertLess(landed_elapsed, baseline_elapsed)
             self.assertLess(preempt_elapsed, 0.2)
             self.assertGreater(baseline_elapsed, 0.25)
         finally:
