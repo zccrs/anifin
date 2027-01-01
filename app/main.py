@@ -1144,30 +1144,6 @@ def _apply_poster_cache(w, meta_dir=None):
     return w
 
 
-def _apply_movie_episode_poster_fallback(w):
-    """电影 catalog 分集没有独立剧照时复用作品海报，已有 thumb（如 -thumb.*）优先保留。"""
-    if not isinstance(w, dict) or not library.is_movie_work(w):
-        return w
-    poster = str(w.get("poster") or w.get("poster_name") or "").strip()
-    if not poster or "/" in poster or "\\" in poster or poster in (".", ".."):
-        return w
-    if w.get("poster_cache") and poster not in _POSTER_BASENAMES:
-        return w
-    poster_v = str(w.get("poster_v") or "")
-    for s in w.get("seasons") or []:
-        if not isinstance(s, dict):
-            continue
-        for e in (s.get("episodes") or s.get("eps") or []):
-            if not isinstance(e, dict):
-                continue
-            if str(e.get("thumb") or "").strip():
-                continue
-            e["thumb"] = poster
-            if not e.get("thumb_v"):
-                e["thumb_v"] = poster_v
-    return w
-
-
 def _library_light_work(w):
     """首页/推荐接口统一的作品轻量字段（不含任何凭据）。"""
     sf = library.series_fields(w)
@@ -2278,7 +2254,7 @@ class H(BaseHTTPRequestHandler):
                     pass
                 w.setdefault("poster", w.get("poster_name") or "")
                 _apply_poster_cache(w, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
-                _apply_movie_episode_poster_fallback(w)
+                library.attach_movie_episode_poster_fallback(w)
                 try:
                     _root = _work_metadata_root(cfg, w)
                     if _root:

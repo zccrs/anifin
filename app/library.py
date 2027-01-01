@@ -1180,6 +1180,118 @@ def builtin_dir():
 BUILTIN_DIR = IMAGE_BUILTIN_DIR
 
 
+def attach_movie_episode_poster_fallback(work):
+    """电影分集没有独立剧照时复用作品海报，已有 thumb（如 -thumb.*）优先保留。"""
+    if not isinstance(work, dict) or not is_movie_work(work):
+        return work
+    poster = str(work.get("poster") or work.get("poster_name") or "").strip()
+    if not poster or "/" in poster or "\\" in poster or poster in (".", ".."):
+        return work
+    if work.get("poster_cache") and poster not in POSTER_NAMES:
+        return work
+    poster_v = str(work.get("poster_v") or "")
+    for s in work.get("seasons") or []:
+        if not isinstance(s, dict):
+            continue
+        for e in (s.get("episodes") or s.get("eps") or []):
+            if not isinstance(e, dict):
+                continue
+            if str(e.get("thumb") or "").strip():
+                continue
+            e["thumb"] = poster
+            if not e.get("thumb_v"):
+                e["thumb_v"] = poster_v
+    return work
+
+
+def _catalog_movie_poster(work, meta_dir=None):
+    """找电影作品目录/内置目录里可被 /api/img 加载的海报名与路径。"""
+    rel = str(work.get("path") or "").strip("/")
+    roots = []
+    seen = set()
+    if rel:
+        for base in (meta_dir, ML.META_ROOT, ML.DEFAULT_USER_ROOT, "/data/meta"):
+            text = str(base or "").strip()
+            if not text:
+                continue
+            path = os.path.abspath(text)
+            directory = os.path.abspath(os.path.join(path, rel))
+            if path in seen or not directory.startswith(path + os.sep):
+                continue
+            seen.add(path)
+            if os.path.isdir(directory):
+                roots.append(directory)
+        p_user = os.path.abspath(os.path.join("/data/user-library", rel))
+        if os.path.isdir(p_user):
+            roots.insert(0, p_user)
+    poster = str(work.get("poster") or work.get("poster_name") or "").strip()
+    if poster and "/" not in poster and "\\" not in poster and poster not in (".", ".."):
+        for root in roots:
+            fp = os.path.join(root, poster)
+            if os.path.isfile(fp):
+                return poster, fp, False
+        return poster, "", False
+    if not rel:
+        return "", "", False
+    for root in roots:
+        name = _poster_name(root)
+        if name:
+            return name, os.path.join(root, name), False
+    bdir = builtin_dir()
+    for name in POSTER_NAMES:
+        fp = os.path.join(bdir, rel, name)
+        if os.path.isfile(fp):
+            return name, fp, True
+    return "", "", False
+
+
+def _copy_movie_episode_thumbs(work):
+    seasons = []
+    for s in work.get("seasons") or []:
+        if not isinstance(s, dict):
+            seasons.append(s)
+            continue
+        ns = dict(s)
+        for key in ("episodes", "eps"):
+            if isinstance(ns.get(key), list):
+                ns[key] = [dict(e) if isinstance(e, dict) else e for e in ns[key]]
+        seasons.append(ns)
+    return seasons
+
+
+def _with_movie_poster_fallback(work, meta_dir=None):
+    """catalog 电影分集无 thumb 时返回带 poster 回退的副本，避免污染共享 catalog。"""
+    if not isinstance(work, dict) or not is_movie_work(work):
+        return work
+    needs = False
+    for s in work.get("seasons") or []:
+        if not isinstance(s, dict):
+            continue
+        for e in (s.get("episodes") or s.get("eps") or []):
+            if isinstance(e, dict) and not str(e.get("thumb") or "").strip():
+                needs = True
+                break
+        if needs:
+            break
+    if not needs:
+        return work
+    poster, fp, from_builtin = _catalog_movie_poster(work, meta_dir=meta_dir)
+    if not poster:
+        return work
+    out = dict(work)
+    out["seasons"] = _copy_movie_episode_thumbs(work)
+    if not out.get("poster"):
+        out["poster"] = poster
+    if not out.get("poster_name"):
+        out["poster_name"] = poster
+    out["has_poster"] = True
+    if not out.get("poster_v") and fp:
+        out["poster_v"] = _file_version(fp)
+    if "poster_cache" not in out:
+        out["poster_cache"] = bool(from_builtin)
+    return attach_movie_episode_poster_fallback(out)
+
+
 def _catalog_file():
     """优先读取 OverlayFS 合并视图里的 catalog（包含官方 Git 增量层），再退回内置目录。"""
     for p in (os.path.join(ML.META_ROOT, "catalog.json.gz"),
@@ -1217,7 +1329,8 @@ def work_at_path(rel, root_dir=None):
     if not any(os.path.isfile(os.path.join(root, n)) for n in ("tvshow.nfo", "movie.nfo")):
         return None
     by_path, _ = _catalog_index()
-    w = dict(by_path[rel]) if rel in by_path else _scan_work(root, rel)
+    w = (_with_movie_poster_fallback(by_path[rel], meta_dir=root_dir)
+         if rel in by_path else _scan_work(root, rel))
     return attach_series_fields(w) if isinstance(w, dict) else w
 
 
@@ -1534,12 +1647,12 @@ def merged(meta_dir, force=False):
             ev.set()
 
 
-def catalog_entry(wid):
+def catalog_entry(wid, meta_dir=None):
     wid = _DUP_ALIAS.get(str(wid), str(wid))
     for c in catalog():
         if c.get("id") == wid:
             if str(wid) in _TITLE_MAP:
                 c = dict(c)
                 c["title"] = _TITLE_MAP[str(wid)]
-            return c
+            return _with_movie_poster_fallback(c, meta_dir=meta_dir)
     return None

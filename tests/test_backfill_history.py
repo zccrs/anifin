@@ -115,6 +115,24 @@ class BackfillHistoryTests(unittest.TestCase):
         self.assertEqual(res2["total"], 0)
         self.assertEqual(res2["unresolved"], ["missing"])
 
+    def test_movie_poster_fallback_does_not_rename_or_copy_episode_metadata(self):
+        rel = "电影/章鱼哔的原罪 -谢谢你，明天见- (2026)"
+        work = {"id": "e9f4b3b7410f", "title": "章鱼哔的原罪 -谢谢你，明天见-",
+                "path": rel, "library": "电影",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "正片", "thumb": "poster.jpg"}]}]}
+        self.assertEqual(BH._episode_base_name(work, 1, {"ep": 1, "thumb": "poster.jpg"}),
+                         "章鱼哔的原罪 -谢谢你，明天见- - S01E01")
+        self.assertEqual(BH._episode_base_name(
+            work, 1, {"ep": 1, "thumb": "Season 01/foo-thumb.webp"}), "foo")
+        rows = BH._catalog_season_rows(work, 1)
+        self.assertEqual(rows[0]["thumb"], "")
+        src = self.builtin / rel
+        src.mkdir(parents=True)
+        (src / "poster.jpg").write_bytes(b"poster")
+        self.assertFalse(BH._copy_thumb_for_row(
+            rel, {"thumb": "poster.jpg"}, str(self.upper / rel / "Season 01"), str(self.upper)))
+
     def test_fill_is_idempotent_and_never_overwrites_user_files(self):
         work = _work()
         # 让 season 1 需要 2 个 nfo；用户层已有第 1 集（带用户修改）
