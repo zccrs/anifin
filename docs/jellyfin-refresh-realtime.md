@@ -203,3 +203,19 @@
   已有 `DanmuID` 的 `a902fcdc114549b818d0de51dedfc1ae`（S01E01）随后经同一入口补齐 XML，`/api/danmu/{id}` 返回非空。
 - 限流核验：`GET https://danmu-api.zccrs.heiyu.space/api/config` 的 `envs.RATE_LIMIT_MAX_REQUESTS=50`。
 - 观察：测试的 user-library `.strm` 剧集直接 `POST /PlaybackInfo` 在当前环境可能长时间无响应（与本次改动无关的媒体探测等待）；本改动的播放检测在后台线程执行，`Sessions/Playing` 路径 204 且弹幕下载不受影响。
+
+## 13. 弹幕下载记录合并与折叠面板（2027-01-01）
+
+### 13.1 实现
+
+- `app/danmu_history.py` 按弹幕任务合并记录：优先以 `item_id` 为任务键，缺少 `item_id` 时以 `series`/`season`/`episode` 为键；同一任务再次 `record()` 时保留首条 `id`、原地更新状态（触发/排队/已保存/失败/跳过）、说明字段（`message`/`error`/`reason`）、来源字段与最新时间/`seq`，并把该条目移到列表末尾（`records()` 返回 newest-updated-first）。
+- SSE 事件流仍按每次状态变化追加事件快照（每条带独立 `seq`，旧快照不会被后续原地合并改写），`latest_seq()` 保持单调递增以驱动 `/api/events` 的 `change` 与 `danmu-download` 推送。
+- 读取旧 `data/danmu_history.json` 时兼容 dict `{seq, records}` 与纯数组格式：按同一任务键合并历史重复记录（保留先出现的 `id` 与后续补全的作品/来源字段），读取不重写文件；下次 `record()` 原子落盘时写入合并后的列表。
+- `/api/downloads` 的 `danmu_history` 返回合并后的列表（新的在前）。
+- 前端下载页「弹幕下载记录」面板移到「元数据刷新」之后、「缓存记录」之前；默认折叠，控件与「缓存记录」一致（`button aria-expanded` + `N 条` 摘要 + ▴/▾），展开后只渲染前 30 条（`DANMU_HISTORY_RECENT_LIMIT=30`），超出时提示「仅显示最近 30 条（共 N 条）」。
+- 前端 `danmu-download` SSE 事件解析事件中的合并记录并按任务键原地替换已有条目（更新后移到首位），不新增重复行；未在列表中的新任务才插入。
+
+### 13.2 自动化验证
+
+- Python 单测：`tests/test_danmu_history.py`（同一任务原地合并、事件快照、newest-first 排序、无 `item_id` 的系列键合并、旧 dict/数组格式兼容与不丢字段、容量上限）；`tests/test_download_history.py`（`/api/downloads` 返回合并列表、SSE 推送同一任务的更新记录）；`tests/test_danmu_refresh.py`（播放触发后各阶段合并为一条最终状态记录）。
+- 前端 Playwright：`web/e2e/danmu-downloads.spec.ts`（默认折叠与摘要、面板顺序、展开仅显示前 30 条、`danmu-download` SSE 原地更新不新增条目）。

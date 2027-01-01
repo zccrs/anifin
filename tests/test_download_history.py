@@ -313,6 +313,53 @@ class DownloadHistoryApiTests(unittest.TestCase):
                 sock.close()
             danmu_history.reset_state()
 
+    def test_downloads_api_and_sse_merge_same_danmu_task_update(self):
+        import socket
+        A = self.A
+        danmu_path = self.tmp.name + "/danmu_history_merge.json"
+        with patch.object(A.danmu_history, "PATH", danmu_path):
+            danmu_history.reset_state()
+            first = danmu_history.record(
+                "triggered", item_id="c" * 32, series="葬送的芙莉莲",
+                season=1, episode=1, message="播放触发弹幕下载检查")
+            payload = self.call("/api/downloads")
+            self.assertEqual(len(payload["danmu_history"]), 1)
+            entry_id = payload["danmu_history"][0]["id"]
+            self.assertEqual(entry_id, first["id"])
+
+            sock = socket.create_connection(
+                ("127.0.0.1", self.server.server_port), timeout=8)
+            try:
+                sock.sendall(
+                    b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                buf = b""
+                while b": connected" not in buf:
+                    buf += sock.recv(4096)
+                danmu_history.record(
+                    "saved", item_id="c" * 32, series="葬送的芙莉莲",
+                    season=1, episode=1, site_id="danmuapi",
+                    comment_id="64057", message="弹幕下载成功")
+                deadline = time.time() + 6
+                seen = b""
+                while (b"event: danmu-download" not in seen
+                       and time.time() < deadline):
+                    seen += sock.recv(4096)
+                self.assertIn(b"event: danmu-download", seen)
+                self.assertIn(b'"status":"saved"', seen)
+                self.assertIn(b'"id":"' + entry_id.encode() + b'"', seen)
+                self.assertIn(b'"provider":"danmuapi:64057"', seen)
+            finally:
+                sock.close()
+            payload = self.call("/api/downloads")
+            self.assertEqual(len(payload["danmu_history"]), 1)
+            row = payload["danmu_history"][0]
+            self.assertEqual(row["id"], entry_id)
+            self.assertEqual(row["status"], "saved")
+            self.assertEqual(row["provider"], "danmuapi:64057")
+            self.assertEqual(row["message"], "弹幕下载成功")
+            self.assertEqual(row["error"], "")
+            danmu_history.reset_state()
+
     def test_library_api_primes_download_work_index(self):
         A = self.A
         A.C.patch({"history": [], "tasks": [], "ignored_builtin": []})

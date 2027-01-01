@@ -10,8 +10,8 @@
 
 | 维度 | 数量 | 说明 |
 |---|---:|---|
-| 登记历史 Bug / 关键回归项 | 76 项 | 主仓 `anifin` 有效项 69 项（B01–B69）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
-| 已覆盖（主仓自动化回归用例） | 69 / 69（100%） | 含 B60–B69，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
+| 登记历史 Bug / 关键回归项 | 77 项 | 主仓 `anifin` 有效项 70 项（B01–B70）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
+| 已覆盖（主仓自动化回归用例） | 70 / 70（100%） | 含 B60–B70，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
 | 已覆盖（跨仓 `anifin-meta` CI/单测） | 3 / 3（100%） | 缩略图错配拦截、`META_SYNC_TOKEN → GITHUB_TOKEN` 流程、元数据 CI 规则 |
 | 本次补齐缺失回归用例 | 8 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900`、`d676634`、`c81a32f`；另 `tests/test_quality_regressions.py` 提供 5 项独立回归（含 FUSE allow_other 与重复校验） |
 | 已失效 / 被架构取代 | 4 组（11 个旧提交） | 见第 4 节（`video_migration` 下线、Jellyfin 收藏解耦、旧三层 whiteout 补丁下线、废弃详情菜单移除） |
@@ -114,8 +114,9 @@
 | B67 | 本次修复 | `c_uy2aaz` | JF 季度库只处理动漫/电视剧、用户库跳过电影：电影未混入对应季度，电影追番不投影到用户库「电影」，电影缺少无 Season 根级 strm 的 FUSE 映射；季度库 `tvshows` 类型也无法按 Movie 语义呈现电影 | `tests/test_movie_projection.py::MovieProjectionTest.test_quarter_map_mixes_movie_by_path_quarter_then_quarters`、`test_quarter_movie_name_collision_gets_suffix`、`test_user_map_projects_followed_movie_without_hiding_its_root`、`test_user_map_flattens_nested_movie_to_movie_library_root`、`test_prepare_user_library_and_plan_publish_movie_maps`、`test_fuse_user_library_projects_movie_root_files_without_seasons`、`test_fuse_quarter_library_exposes_movie_as_movie_not_series`、`test_refresh_maps_movie_change_to_user_and_quarter_library`、`test_sync_migrates_quarter_and_movie_library_collection_types` | **本次补齐** |
 | B68 | 本次修复 | `c_5w0ci1` | 电影 catalog 分集 `thumb` 为空导致详情页 E01 卡片无封面：电影不进本地扫描（`_scan_root` 只认 `动漫/季度/作品` 三层），catalog 路径又没有本地电影扫描的 poster 回退；`/api/work` 对电影空 `thumb` 回退作品 poster（`thumb_v` 用 `poster_v`），已有 `-thumb.*` 保持优先，动漫行为不变 | `tests/test_api_paths.py::ApiPathsTest.test_catalog_movie_episode_thumb_falls_back_to_poster`、`test_catalog_movie_episode_keeps_explicit_thumb`、`test_catalog_anime_episode_thumb_stays_empty`、`test_scan_work_movie_episode_uses_explicit_thumb_then_poster` | **本次修复** |
 | B69 | 本次修复 | `c_5w0ci1` | B68 只在 `/api/work` 做电影 poster 回退，其它直接读 `library.catalog_entry` / `work_at_path` 的入口（MCP、占位流、下载/来源刷新、社区纠错上下文等）仍拿空分集 `thumb`；改为在 library 层统一回退，并避免 backfill_history 把回退海报当作分集剧照命名/复制 | `tests/test_api_paths.py::ApiPathsTest.test_catalog_entry_movie_falls_back_to_poster_without_mutating_catalog`、`test_catalog_entry_movie_keeps_explicit_thumb_and_anime_unchanged`、`test_work_at_path_movie_uses_poster_fallback`、`test_catalog_movie_episode_thumb_falls_back_to_poster`；`tests/test_backfill_history.py::BackfillHistoryTests.test_movie_poster_fallback_does_not_rename_or_copy_episode_metadata` | **本次修复** |
+| B70 | 本次修复 | — | 弹幕下载记录每次状态变化都追加一行、页面平铺且位于元数据刷新之前：后端改为同一任务（`item_id` 或作品/季/集）合并一条并保留最新状态/时间，兼容旧 `danmu_history.json` 重复记录；`/api/downloads` 返回合并列表；前端改为默认折叠 + 最近 30 条，移到元数据刷新后，并让 `danmu-download` SSE 原地更新条目不新增行 | `tests/test_danmu_history.py::DanmuHistoryTests.test_merges_same_task_in_place_and_streams_each_update`、`test_newest_updated_first_and_series_fallback_key`、`test_old_format_duplicate_records_are_merged_without_losing_data`、`test_old_list_only_format_loads`；`tests/test_download_history.py::DownloadHistoryApiTests.test_downloads_api_and_sse_merge_same_danmu_task_update`；`tests/test_danmu_refresh.py::DanmuRefreshTest.test_playback_recovers_when_stored_bilibili_aid_fails`、`test_playback_records_skipped_and_failed_outcomes`、`test_first_match_strips_season_suffix_and_saves_danmu`；`web/e2e/danmu-downloads.spec.ts`（`danmu records collapse by default, follow meta panel, and show latest 30 when expanded`、`danmu-download SSE updates the existing entry in place without adding rows`） | **本次修复** |
 
-> 注：第 2 节共 69 项有效回归条目（B01–B69，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+> 注：第 2 节共 70 项有效回归条目（B01–B70，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 
