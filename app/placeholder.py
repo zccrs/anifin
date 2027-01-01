@@ -832,7 +832,7 @@ def serve(handler, path, query=None, redirect_url=None):
     info = _timed(trace, "status_lookup", lambda: _bounded_call(
         request_deadline,
         lambda: status_for(cfg, parsed["work_id"], parsed["season"],
-                           parsed["episode"], parsed["movie"], trace=trace), None))
+                           parsed["episode"], parsed["movie"], True, trace), None))
     if not isinstance(info, dict):
         info = {"ok": False, "error": "状态查询超时或异常",
                 "text": "播放状态暂时不可用，请稍后重试"}
@@ -912,6 +912,14 @@ def serve(handler, path, query=None, redirect_url=None):
     # 超过等待时间才返回实时提示视频流。
     wait_s = 0
     wait_started = time.perf_counter()
+    wait_config_metrics = [0.0, 0]
+    def _load_wait_config():
+        started = time.perf_counter()
+        try:
+            return C.load()
+        finally:
+            wait_config_metrics[0] += (time.perf_counter() - started) * 1000
+            wait_config_metrics[1] += 1
     if not info.get("real_url") and not info.get("error") and handler.command != "HEAD":
         try:
             import timing as _timing
@@ -931,7 +939,7 @@ def serve(handler, path, query=None, redirect_url=None):
                 ver = video_events.version()
                 while True:
                     try:
-                        cfg_now = _bounded_call(deadline, lambda: _timed(trace, "config_load", C.load), {})
+                        cfg_now = _bounded_call(deadline, _load_wait_config, {})
                         real_now = (_bounded_call(
                             deadline, lambda: _find_real_url(
                                 cfg_now, _w, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
@@ -958,6 +966,8 @@ def serve(handler, path, query=None, redirect_url=None):
     if wait_s > 0:
         print("[playback-timing] trace=%s stage=wait_cloud elapsed_ms=%.1f" %
               (trace, (time.perf_counter() - wait_started) * 1000), flush=True)
+        print("[playback-timing] trace=%s stage=config_load_wait count=%d elapsed_ms=%.1f" %
+              (trace, wait_config_metrics[1], wait_config_metrics[0]), flush=True)
     if real and not info.get("real_url"):
         handler.send_response(302)
         handler.send_header("Location", redirect_url(real) if redirect_url else real)
@@ -975,8 +985,7 @@ def serve(handler, path, query=None, redirect_url=None):
                                # iteration; refresh task text without resolving
                                # the same URL a second time. Keep the final
                                # race-closing lookup when no wait was done.
-                               resolve_real=not (wait_s > 0 and handler.command != "HEAD"),
-                               trace=trace), None))
+                               not (wait_s > 0 and handler.command != "HEAD"), trace), None))
         if isinstance(latest_info, dict) and latest_info.get("real_url"):
             real = latest_info.get("real_url")
             handler.send_response(302)
