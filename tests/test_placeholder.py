@@ -12,6 +12,35 @@ import placeholder
 
 
 class PlaceholderTest(unittest.TestCase):
+    def test_serve_skips_duplicate_real_lookup_after_wait(self):
+        class Handler:
+            command = "GET"
+            path = "/v/placeholder/abcdef123456/S01E01"
+            headers = {}
+
+        cfg = {"timing": {"placeholder_wait_seconds": 1,
+                          "placeholder_request_seconds": 23},
+               "playback_errors": {}, "follow": [],
+               "tasks": [{"id": "fixture-task", "work": "abcdef123456",
+                          "season": 1, "ep": 1, "progress": 25}]}
+        work = {"id": "abcdef123456", "title": "Fixture", "seasons": []}
+        ticks = iter((100, 100.02, 100.03, 100.04))
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(library, "catalog_entry", return_value=work), \
+             patch.object(library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value="") as resolve, \
+             patch("timing.seconds", return_value=0.01), \
+             patch.object(placeholder, "_prompt_clip", return_value="fixture.mp4"), \
+             patch.object(placeholder, "_serve_file"), \
+             patch.object(placeholder.time, "monotonic", side_effect=lambda: next(ticks, 100.03)), \
+             patch.object(placeholder, "_bounded_call", side_effect=lambda _d, fn, default=None: fn()) as bounded:
+            placeholder.serve(Handler(), Handler.path)
+        # Real status_for() resolves once initially, then the wait loop checks
+        # once. Its final status refresh skips the duplicate URL resolution.
+        # The previous flow made 3 full resolver calls for this fixture.
+        self.assertEqual(resolve.call_count, 2)
+        self.assertEqual(bounded.call_args_list[0].args[0], 100.01)
+
     def test_url_parse_and_movie(self):
         u = placeholder.make_url({"public_base": "http://example.test"}, "4b0b3b2e4f0a", 2, 3)
         self.assertEqual(u, "http://example.test/v/placeholder/4b0b3b2e4f0a/S02E03")

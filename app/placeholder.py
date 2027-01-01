@@ -144,12 +144,12 @@ def _trigger_engine(cfg, log=None, follow_check=True, work_id=None, season=None)
         pass
 
 
-def status_for(cfg, wid, season=1, ep=1, movie=False):
+def status_for(cfg, wid, season=1, ep=1, movie=False, resolve_real=True):
     work = library.catalog_entry(wid) or library.get(_meta_dir(cfg), wid)
     if not work:
         return {"ok": False, "error": "找不到作品", "text": "找不到对应的番剧信息"}
     title = str(work.get("title") or wid)
-    real = _find_real_url(cfg, work, season, ep, movie=movie)
+    real = _find_real_url(cfg, work, season, ep, movie=movie) if resolve_real else ""
     if real:
         return {"ok": True, "real_url": real, "title": title}
     epname = _episode_name(work, season, ep)
@@ -777,14 +777,20 @@ def _bounded_call(deadline, callback, default=None):
 
 def serve(handler, path, query=None, redirect_url=None):
     request_started = time.monotonic()
-    request_deadline = request_started + 10.0
     parsed = parse_path(path)
     if not parsed:
         handler.send_error(404)
         return
-    cfg = _bounded_call(request_deadline, C.load, {})
+    # Load once before starting the request budget; timing.seconds accepts this
+    # snapshot so configuring the deadline does not read config a second time.
+    try:
+        cfg = C.load()
+    except Exception:
+        cfg = {}
     if not isinstance(cfg, dict):
         cfg = {}
+    import timing
+    request_deadline = request_started + timing.seconds("placeholder_request_seconds", cfg)
     # A GET starts a fresh playback attempt. Remove the previous attempt's
     # failure before status_for() can turn it into an immediate error clip.
     # _queue_playback also clears this key before enqueueing, but it runs in a
@@ -888,6 +894,7 @@ def serve(handler, path, query=None, redirect_url=None):
     # 点播无真实视频时先触发下载，并短暂等待网盘离线完成（事件唤醒）。
     # 若在等待时间内下载完成写入真实 .strm，直接 302 到视频实现无缝播放；
     # 超过等待时间才返回实时提示视频流。
+    wait_s = 0
     if not info.get("real_url") and not info.get("error") and handler.command != "HEAD":
         try:
             import timing as _timing
@@ -942,7 +949,12 @@ def serve(handler, path, query=None, redirect_url=None):
         latest_info = _bounded_call(
             request_deadline,
             lambda: status_for(cfg_latest, parsed["work_id"], parsed["season"],
-                               parsed["episode"], parsed["movie"]), None)
+                               parsed["episode"], parsed["movie"],
+                               # The wait loop checked the URL on its final
+                               # iteration; refresh task text without resolving
+                               # the same URL a second time. Keep the final
+                               # race-closing lookup when no wait was done.
+                               resolve_real=not (wait_s > 0 and handler.command != "HEAD")), None)
         if isinstance(latest_info, dict) and latest_info.get("real_url"):
             real = latest_info.get("real_url")
             handler.send_response(302)

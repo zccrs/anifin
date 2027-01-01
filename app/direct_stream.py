@@ -84,7 +84,6 @@ def _resolve(cfg, source, ua, force=False):
 
 def redirect_target(handler, cfg=None):
     """返回可用直链或空串。任何鉴权、解析或直连失败均走原 Jellyfin 流程。"""
-    deadline = time.monotonic() + timing.PLAYBACK_DIRECT_BUDGET_SECONDS
     if handler.command not in ("GET", "HEAD"):
         return ""
     route = urllib.parse.urlsplit(handler.path)
@@ -92,7 +91,9 @@ def redirect_target(handler, cfg=None):
     query = {k.lower(): v for k, v in urllib.parse.parse_qs(route.query).items()}
     if not match or (query.get("static") or [""])[0].lower() != "true":
         return ""
+    request_started = time.monotonic()
     cfg = cfg or C.load()
+    deadline = request_started + timing.seconds("playback_direct_budget_seconds", cfg)
     if cfg.get("stream_mode") != "direct":
         return ""
     # 选择字幕、音轨或指定转码参数时交给 Jellyfin。
@@ -120,8 +121,14 @@ def redirect_target(handler, cfg=None):
             return ""
         if not any(s.get("SupportsDirectPlay") or s.get("SupportsDirectStream") for s in sources):
             return ""
-        _, item = jelly._req(base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path", token, timeout=max(0.05, deadline - time.monotonic()))
-        source = _source_file(cfg, (item or {}).get("Path"))
+        # PlaybackInfo often already includes the STRM source path. Reuse it
+        # when safe and avoid a serial Jellyfin round trip; otherwise retain
+        # the authoritative item lookup fallback.
+        item_path = sources[0].get("Path")
+        if not isinstance(item_path, str) or not item_path.lower().endswith(".strm"):
+            _, item = jelly._req(base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path", token, timeout=max(0.05, deadline - time.monotonic()))
+            item_path = (item or {}).get("Path")
+        source = _source_file(cfg, item_path)
         ua = handler.headers.get("User-Agent") or ""
         if not source or not ua:
             return ""
@@ -133,7 +140,7 @@ def redirect_target(handler, cfg=None):
 def _checked_url(cfg, source, ua, deadline=None):
     if not ua:
         return ""
-    deadline = deadline or (time.monotonic() + timing.PLAYBACK_DIRECT_BUDGET_SECONDS)
+    deadline = deadline or (time.monotonic() + timing.seconds("playback_direct_budget_seconds", cfg))
     last = None
     for attempt in range(2):
         if deadline - time.monotonic() <= 0:
@@ -190,7 +197,7 @@ def _checked_url(cfg, source, ua, deadline=None):
 def signed_target(path, item_id, user_id, cfg, ua):
     """Recheck the requesting user's permissions before issuing a cloud redirect."""
     import playback_urls
-    deadline = time.monotonic() + timing.PLAYBACK_DIRECT_BUDGET_SECONDS
+    deadline = time.monotonic() + timing.seconds("playback_direct_budget_seconds", cfg)
     base = ((cfg.get("jellyfin") or {}).get("url") or "").rstrip("/")
     key = (cfg.get("jellyfin") or {}).get("api_key") or ""
     if not base or not key or not ua:
