@@ -342,7 +342,12 @@ def request_check(reason="event", *, force=True, follow_check=True,
                 merged = item
                 break
         if merged is None:
-            _PENDING.append(req)
+            # Playback requests cut ahead of routine checks queued behind the
+            # currently running engine pass.
+            if req["playback_only"]:
+                _PENDING.insert(0, req)
+            else:
+                _PENDING.append(req)
         else:
             merged["force"] = merged["force"] or req["force"]
             merged["follow_check"] = merged["follow_check"] or req["follow_check"]
@@ -355,6 +360,12 @@ def request_check(reason="event", *, force=True, follow_check=True,
         _COND.notify_all()
     _ensure_worker()
     return req
+
+
+def playback_request_pending():
+    """Return whether a playback-only check is waiting for the engine."""
+    with _COND:
+        return any(item.get("playback_only") for item in _PENDING)
 
 
 def _jf_refresh_cb():

@@ -106,6 +106,15 @@ class EventCheckerTest(unittest.TestCase):
     def _start(self):
         event_checker.start(log=lambda *a: None, start_scheduler=False, sync=False)
 
+    def test_playback_request_is_queued_ahead_of_routine_checks(self):
+        with patch.object(event_checker, "_ensure_worker"):
+            event_checker.request_check("follow", follow_check=True)
+            event_checker.request_check("playback", playback_only=True,
+                                        follow_check=False, only_work="w")
+        with event_checker._COND:
+            self.assertEqual([x["reason"] for x in event_checker._PENDING],
+                             ["playback", "follow"])
+
     def test_meta_event_triggers_engine_immediately(self):
         calls = []
 

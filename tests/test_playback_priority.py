@@ -7,6 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import engine
 import video_events as events
 import video_store
+import event_checker
 
 
 class PlaybackPriorityTest(unittest.TestCase):
@@ -39,6 +40,37 @@ class PlaybackPriorityTest(unittest.TestCase):
         with patch.object(video_store.time, "time", return_value=106):
             self.assertFalse(video_store._ensure_cloud_ready(task, "115", "115", ["f"], unavailable))
         self.assertEqual(task["_115_check_at"], 103)
+
+    def test_playback_request_yields_follow_scan_at_work_boundary(self):
+        cfg = {"tasks": [], "follow": [
+            {"id": f"work-{i}", "name": f"work-{i}"} for i in range(6)
+        ]}
+        visited = []
+
+        def have_by_season(_meta, wid):
+            visited.append(wid)
+            __import__("time").sleep(0.05)  # stand in for one slow follow inspection
+            if wid == "work-0":
+                with patch.object(event_checker, "_ensure_worker"):
+                    event_checker.request_check("playback", playback_only=True,
+                                                follow_check=False, only_work="playback")
+                return {}, None
+            return {}, None
+
+        event_checker.reset()
+        try:
+            with patch.object(engine, "_have_by_season", side_effect=have_by_season), \
+                    patch.object(engine.video_store, "target_error", return_value=""):
+                started = __import__("time").monotonic()
+                result = engine.run(cfg, log=lambda *a: None, force=True,
+                                    follow_check=True)
+                elapsed = __import__("time").monotonic() - started
+            self.assertTrue(result["ok"])
+            self.assertEqual(visited, ["work-0"])
+            self.assertLess(elapsed, 0.2)
+            self.assertTrue(event_checker.playback_request_pending())
+        finally:
+            event_checker.reset()
 
 
 if __name__ == "__main__":
