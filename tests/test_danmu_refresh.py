@@ -70,7 +70,7 @@ def _episodes(count=13):
 class FakeJelly:
     def __init__(self, season, candidates, renren_episodes=None, episode=None,
                  episodes=None, danmu_exists=False, fail_downloads=None,
-                 episode_lists=None):
+                 episode_lists=None, search_by_keyword=None):
         self.season = season
         self.candidates = candidates
         self.renren_episodes = renren_episodes or []
@@ -79,6 +79,7 @@ class FakeJelly:
         self.danmu_exists = danmu_exists
         self.fail_downloads = set(fail_downloads or ())
         self.episode_lists = episode_lists or {}
+        self.search_by_keyword = search_by_keyword or {}
         self.calls = []
         self.posted = []
         self.posted_ids = []
@@ -114,7 +115,8 @@ class FakeJelly:
         if parsed.path == f"/Shows/{SERIES_ID}/Seasons":
             return 200, {"Items": [{"Id": SEASON_ID, "IndexNumber": 2}]}
         if parsed.path == "/api/danmu/search":
-            return 200, self.candidates
+            keyword = (parse_qs(parsed.query).get("keyword") or [""])[0]
+            return 200, self.search_by_keyword.get(keyword, self.candidates)
         match = re.fullmatch(r"/api/([a-z0-9]+)/danmu/([^/]+)/episodes/?", parsed.path)
         if match:
             return 200, self.episode_lists.get(
@@ -887,6 +889,133 @@ class DanmuRefreshTest(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "failed")
         self.assertIn("bilibili:1339446971", rows[0]["error"])
         self.assertIn("HTTP 500", rows[0]["error"])
+
+
+    def _kusuriya_season(self, series_name="药屋少女的呢喃 第一季", year=2023):
+        season = _season_item()
+        season["SeriesName"] = series_name
+        season["ProductionYear"] = year
+        return season
+
+    def _kusuriya_episode(self, series_name="药屋少女的呢喃 第一季", year=2023):
+        episode = _episode_item()
+        episode["SeriesName"] = series_name
+        episode["ProductionYear"] = year
+        episode["Name"] = "药屋少女的呢喃"
+        return episode
+
+    def test_rank_candidates_prefers_exact_title_before_stripped_season(self):
+        results = [
+            {"id": "45973", "site_id": "danmuapi",
+             "name": "药屋少女的呢喃(2023)【动画】from renren",
+             "year": "2023", "episode_size": 24},
+            {"id": "exact1", "site_id": "danmuapi",
+             "name": "药屋少女的呢喃 第一季(2023)【动画】from renren",
+             "year": "2023", "episode_size": 24},
+            {"id": "wrong-year", "site_id": "danmuapi",
+             "name": "药屋少女的呢喃 第一季(2024)【动画】from renren",
+             "year": "2024", "episode_size": 24},
+        ]
+        ranked = danmu_refresh.rank_candidates(
+            results, "药屋少女的呢喃 第一季", 2023)
+        self.assertEqual([c["id"] for c in ranked], ["exact1"])
+        ranked = danmu_refresh.rank_candidates(
+            results, "药屋少女的呢喃", 2023)
+        self.assertEqual([c["id"] for c in ranked], ["45973"])
+
+    def test_first_match_strips_season_suffix_and_saves_danmu(self):
+        candidates = [
+            {"id": "45973", "site_id": "danmuapi",
+             "name": "药屋少女的呢喃(2023)【动画】from renren",
+             "year": "2023", "episode_size": 24, "site": "弹幕API"},
+        ]
+        fake = FakeJelly(
+            self._kusuriya_season(), candidates,
+            episode=self._kusuriya_episode(), episodes=_episodes(24),
+            search_by_keyword={"药屋少女的呢喃 第一季": [],
+                               "药屋少女的呢喃": candidates},
+            episode_lists={
+                ("danmuapi", "45973"): [
+                    {"id": str(65088 + i), "commentId": str(65088 + i),
+                     "number": i + 1}
+                    for i in range(24)
+                ],
+            })
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("saved"), result)
+        self.assertEqual(result["site_id"], "danmuapi")
+        self.assertEqual(result["comment_id"], "65088")
+        self.assertEqual(fake.downloads, [("danmuapi", "65088")])
+        self.assertEqual(fake.refreshed_ids, [])
+        rows = danmu_history.records()
+        self.assertEqual([r["status"] for r in reversed(rows)],
+                         ["triggered", "saved"])
+        self.assertEqual(rows[0]["series"], "药屋少女的呢喃 第一季")
+        self.assertEqual(rows[0]["provider"], "danmuapi:65088")
+        self.assertEqual(rows[0]["error"], "")
+
+    def test_first_match_rejects_wrong_season_year_and_episode_count(self):
+        # 同名不同季：第一季候选不得被第二季误命中
+        wrong_season = [
+            {"id": "45973", "site_id": "danmuapi",
+             "name": "药屋少女的呢喃 第一季(2023)【动画】from renren",
+             "year": "2023", "episode_size": 24},
+        ]
+        fake = FakeJelly(
+            self._kusuriya_season("药屋少女的呢喃 第二季"), wrong_season,
+            episode=self._kusuriya_episode("药屋少女的呢喃 第二季"),
+            episodes=_episodes(24),
+            search_by_keyword={"药屋少女的呢喃 第二季": wrong_season,
+                               "药屋少女的呢喃": wrong_season})
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertFalse(result.get("saved"), result)
+        self.assertTrue(result.get("queued"), result)
+        self.assertIn("no matching source", danmu_history.records()[0]["error"])
+        self.assertEqual(fake.downloads, [])
+
+        danmu_history.reset_state()
+        danmu_refresh._PLAYBACK_RECENT.clear()
+        # 集数不同：24 集剧集不得命中 12 集候选
+        wrong_count = [
+            {"id": "45973", "site_id": "danmuapi",
+             "name": "药屋少女的呢喃(2023)【动画】from renren",
+             "year": "2023", "episode_size": 12},
+        ]
+        fake = FakeJelly(
+            self._kusuriya_season(), wrong_count,
+            episode=self._kusuriya_episode(), episodes=_episodes(24),
+            search_by_keyword={"药屋少女的呢喃 第一季": wrong_count,
+                               "药屋少女的呢喃": wrong_count},
+            episode_lists={
+                ("danmuapi", "45973"): [
+                    {"id": str(65088 + i), "number": i + 1}
+                    for i in range(12)
+                ],
+            })
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertFalse(result.get("saved"), result)
+        self.assertEqual(fake.downloads, [])
+
+        danmu_history.reset_state()
+        danmu_refresh._PLAYBACK_RECENT.clear()
+        # 年份不同：2023 剧集不得命中 2024 候选
+        wrong_year = [
+            {"id": "45973", "site_id": "danmuapi",
+             "name": "药屋少女的呢喃(2024)【动画】from renren",
+             "year": "2024", "episode_size": 24},
+        ]
+        fake = FakeJelly(
+            self._kusuriya_season(), wrong_year,
+            episode=self._kusuriya_episode(), episodes=_episodes(24),
+            search_by_keyword={"药屋少女的呢喃 第一季": wrong_year,
+                               "药屋少女的呢喃": wrong_year})
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertFalse(result.get("saved"), result)
+        self.assertEqual(fake.downloads, [])
 
 
 if __name__ == "__main__":

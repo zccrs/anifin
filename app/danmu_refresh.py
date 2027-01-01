@@ -134,9 +134,31 @@ def clean_candidate_title(name):
     return text.strip()
 
 
+_SEASON_SUFFIX = re.compile(
+    r"[\s～~·:：・\-]*"
+    r"(?:第[一二三四五六七八九十百千0-9]+季|Season\s*\d+)\s*$",
+    re.I,
+)
+
+
+def strip_season_suffix(name):
+    """Remove a trailing season label such as ``第一季`` or ``Season 2``."""
+    return _SEASON_SUFFIX.sub("", clean_candidate_title(name)).strip()
+
+
 def _title_key(name):
     text = unicodedata.normalize("NFKC", str(name or "")).casefold()
     return re.sub(r"[\W_]+", "", text)
+
+
+def _season_title_keys(series_name):
+    """Exact title key first, then season-suffix-stripped key if different."""
+    exact = _title_key(series_name)
+    base = _title_key(strip_season_suffix(series_name))
+    keys = [exact] if exact else []
+    if base and base not in keys:
+        keys.append(base)
+    return keys
 
 
 def _year(value):
@@ -148,24 +170,32 @@ def _year(value):
 
 
 def rank_candidates(results, series_name, year=None):
-    """Filter plugin search results to title/year matches, preserving order."""
-    wanted = _title_key(series_name)
-    if not wanted:
+    """Filter plugin search results to title/year matches.
+
+    Exact title matches come first; only if the search results carry no exact
+    match do season-suffix-stripped matches (e.g. ``第一季`` removed) qualify.
+    Both passes enforce the year constraint.  Candidate order is preserved
+    within each pass.
+    """
+    keys = _season_title_keys(series_name)
+    if not keys:
         return []
+    candidates = [c for c in (results or []) if isinstance(c, dict)]
     out = []
-    for candidate in results or []:
-        if not isinstance(candidate, dict):
-            continue
-        candidate_id = str(candidate.get("id") or "").strip()
-        site = str(candidate.get("site_id") or "").strip().lower()
-        if not candidate_id or site not in KNOWN_SITES:
-            continue
-        if _title_key(clean_candidate_title(candidate.get("name"))) != wanted:
-            continue
-        candidate_year = _year(candidate.get("year"))
-        if year and candidate_year and candidate_year != year:
-            continue
-        out.append(candidate)
+    for wanted in keys:
+        for candidate in candidates:
+            candidate_id = str(candidate.get("id") or "").strip()
+            site = str(candidate.get("site_id") or "").strip().lower()
+            if not candidate_id or site not in KNOWN_SITES:
+                continue
+            if _title_key(clean_candidate_title(candidate.get("name"))) != wanted:
+                continue
+            candidate_year = _year(candidate.get("year"))
+            if year and candidate_year and candidate_year != year:
+                continue
+            out.append(candidate)
+        if out:
+            break
     return out
 
 
@@ -277,6 +307,14 @@ def _match_season_source(req, base, token, user_id, item_id, item):
     search = _http_get_json(
         req, f"{base}/api/danmu/search?{urllib.parse.urlencode({'keyword': series_name})}", token)
     candidate = _pick_candidate(req, base, token, search, series_name, year, episode_count)
+    if not candidate:
+        base_name = strip_season_suffix(series_name)
+        if base_name and base_name != series_name:
+            search = _http_get_json(
+                req, f"{base}/api/danmu/search?{urllib.parse.urlencode({'keyword': base_name})}",
+                token)
+            candidate = _pick_candidate(
+                req, base, token, search, base_name, year, episode_count)
     if not candidate:
         return {"ok": False, "error": "no matching source"}
     site = str(candidate.get("site_id") or "").strip().lower()
@@ -612,8 +650,7 @@ def _fallback_series_names(item, season):
         if clean and clean not in names:
             names.append(clean)
     for name in list(names):
-        base = re.sub(r"\s*第[一二三四五六七八九十0-9]+季\s*$", "", name).strip()
-        base = re.sub(r"\s*[～~][^～~]*[～~]\s*$", "", base).strip()
+        base = re.sub(r"\s*[～~][^～~]*[～~]\s*$", "", strip_season_suffix(name)).strip()
         base = clean_candidate_title(base)
         if base and base not in names:
             names.append(base)
