@@ -29,7 +29,7 @@ DEFAULTS = {
     "user_meta_host": "",               # 高级：写入用户元数据 .strm 的地址前缀；空=自动（懒猫内网地址优先，否则 public_base）
     "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "direct",            # direct 或 proxy；直连不可用时自动回退代理
-    "vod_mode": "wait",                  # wait 或 hls；默认等待真实视频，HLS 为占位流先播再续真实
+    "vod_mode": "hls",                   # wait 或 hls；默认 HLS 占位流先播再续真实，wait 为等待真实视频
     "storage": {
         "115": {"enabled": False, "cookies": ""},
         "quark": {"enabled": False, "access_token": "", "refresh_token": "",
@@ -181,7 +181,7 @@ def _sanitize(cfg):
     if not isinstance(cfg, dict):
         return cfg
     if cfg.get("vod_mode") not in VOD_MODES:
-        cfg["vod_mode"] = "wait"
+        cfg["vod_mode"] = "hls"
     timing_cfg = cfg.get("timing")
     if isinstance(timing_cfg, dict):
         cfg["timing"] = {k: v for k, v in timing_cfg.items() if k in timing.LIMITS}

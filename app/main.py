@@ -4682,6 +4682,11 @@ def initialize_background():
     except Exception:
         pass
     try:
+        if str(C.load().get("vod_mode") or "hls") == "hls":
+            placeholder.hls_prewarm_async()
+    except Exception as exc:                          # noqa: BLE001
+        log(f"启动 HLS 提示分片预热失败: {str(exc)[:120]}")
+    try:
         threading.Thread(target=meta_storage.image_cache_summary, daemon=True).start()
     except Exception:
         pass

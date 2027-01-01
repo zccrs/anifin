@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -422,6 +423,9 @@ class PlaceholderServeTest(unittest.TestCase):
         self.addCleanup(placeholder._ACTIVE_CLIPS.clear)
         placeholder._HLS_SESSIONS.clear()
         self.addCleanup(placeholder._HLS_SESSIONS.clear)
+        self._cached_ts = patch.object(placeholder, "_hls_cached_placeholder_ts", return_value="")
+        self._cached_ts.start()
+        self.addCleanup(self._cached_ts.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -1223,7 +1227,8 @@ class PlaceholderServeTest(unittest.TestCase):
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "检索中 10%",
-                                        "task": {"progress": 10}}), \
+                                        "task": {"progress": 10,
+                                                 "progress_text": "下载中 10%"}}), \
              patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
              patch.object(placeholder.library, "get", return_value=None), \
              patch.object(placeholder, "_find_real_url", return_value=""), \
@@ -1235,14 +1240,15 @@ class PlaceholderServeTest(unittest.TestCase):
         hseg0 = FakeHandler()
         with patch.object(placeholder, "_hls_placeholder_ts", side_effect=make_ts):
             placeholder.serve(hseg0, path + "/hls/ph/0.ts")
-        self.assertEqual(hseg0.wfile.getvalue(), "检索中 10%".encode("utf-8"))
+        self.assertEqual(hseg0.wfile.getvalue(), "下载中 10%".encode("utf-8"))
 
         # Manifest refresh picks up the latest progress; later segments use it.
         h2 = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "下载中 50%",
-                                        "task": {"progress": 50}}), \
+                                        "task": {"progress": 50,
+                                                 "progress_text": "下载中 50%"}}), \
              patch.object(placeholder, "_hls_ensure_real"), \
              patch.object(placeholder, "_hls_placeholder_ts", side_effect=make_ts):
             placeholder.serve(h2, path)
@@ -1257,7 +1263,7 @@ class PlaceholderServeTest(unittest.TestCase):
         with patch.object(placeholder, "_hls_placeholder_ts", side_effect=make_ts):
             placeholder.serve(hseg1, path + "/hls/ph/1.ts")
         self.assertEqual(hseg1.wfile.getvalue(), "下载中 50%".encode("utf-8"))
-        self.assertIn("检索中 10%", files)
+        self.assertIn("下载中 10%", files)
         self.assertIn("下载中 50%", files)
 
     def test_hls_failure_falls_back_to_prompt_mp4(self):
@@ -1351,7 +1357,8 @@ class PlaceholderServeTest(unittest.TestCase):
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "检索中 10%",
-                                        "task": {"progress": 10}}), \
+                                        "task": {"progress": 10,
+                                                 "progress_text": "下载中 10%"}}), \
              patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
              patch.object(placeholder.library, "get", return_value=None), \
              patch.object(placeholder, "_find_real_url", return_value=""), \
@@ -1415,6 +1422,156 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertTrue(session["real_done"])
         self.assertTrue(session["fallback"])
         self.assertEqual(session["real_reason"], "多个音轨")
+
+
+class HlsPrewarmTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.cache = self.root / "cache"
+        self.cache.mkdir()
+        placeholder._HLS_SESSIONS.clear()
+        self.addCleanup(placeholder._HLS_SESSIONS.clear)
+        old_prewarmed = set(placeholder._HLS_PREWARMED_NAMES)
+        placeholder._HLS_PREWARMED_NAMES.clear()
+        def restore():
+            placeholder._HLS_PREWARMED_NAMES.clear()
+            placeholder._HLS_PREWARMED_NAMES.update(old_prewarmed)
+        self.addCleanup(restore)
+
+    def _fake_ffmpeg(self):
+        ff = self.root / "ff"
+        ff.write_text(
+            "#!/bin/sh\n"
+            "last=\"\"\n"
+            "for arg in \"$@\"; do last=\"$arg\"; done\n"
+            "head -c 2048 /dev/zero > \"$last\"\n"
+            "exit 0\n",
+            encoding="utf-8")
+        ff.chmod(0o755)
+        return ff
+
+    def test_hls_status_text_space_is_finite_and_bucketed(self):
+        texts = placeholder._hls_prewarm_texts()
+        self.assertIn("正在搜索片源…", texts)
+        self.assertIn("下载中 0%", texts)
+        self.assertIn("下载中 40%", texts)
+        self.assertIn("115 离线下载 100%", texts)
+        self.assertNotIn("下载中 42%", texts)
+        self.assertLessEqual(len(texts), 200)
+        self.assertEqual(len(texts), len(set(texts)))
+        for text in texts:
+            for m in re.finditer(r"(\d{1,3})%", text):
+                self.assertEqual(int(m.group(1)) % 10, 0, text)
+
+    def test_hls_status_text_maps_status_for_branches(self):
+        self.assertEqual(
+            placeholder._hls_status_text({"error": "失败", "text": "试看下载未能开始：失败"}),
+            "试看下载未能开始，请稍后重新点击播放")
+        self.assertEqual(
+            placeholder._hls_status_text({"task": {"progress_text": "115 离线下载 42%"}}),
+            "115 离线下载 40%")
+        self.assertEqual(
+            placeholder._hls_status_text({"task": {"progress_text": "视频整理失败，等待重试（2/5）"}}),
+            "视频整理失败，等待重试")
+        self.assertEqual(
+            placeholder._hls_status_text({"task": {"error": "网络失败"}}),
+            "下载任务出错，请稍后重试")
+        self.assertEqual(
+            placeholder._hls_status_text({"task": {"progress": 42, "downloader_id": "d"}}),
+            "懒猫下载器下载 40%")
+        self.assertEqual(
+            placeholder._hls_status_text({"followed": True, "text": "正在准备下载第 2 季整季"}),
+            "正在准备下载整季")
+        self.assertEqual(
+            placeholder._hls_status_text({"followed": True, "text": "本季下载任务 2 个：第1集 下载中"}),
+            "本季下载任务进行中")
+        self.assertEqual(
+            placeholder._hls_status_text({"text": "尚未下载"}),
+            "尚未下载，请重新点击播放")
+
+    def test_hls_placeholder_ts_prewarm_cache_hit_and_trim_protection(self):
+        ff = self._fake_ffmpeg()
+        with patch.object(placeholder, "_cache_dir", return_value=str(self.cache)), \
+             patch.object(placeholder, "_find_ffmpeg", return_value=str(ff)), \
+             patch.object(placeholder, "_find_font", return_value=""):
+            expected = placeholder._hls_ph_cache_path("115 离线下载 40%")
+            path = placeholder._hls_placeholder_ts("115 离线下载 42%", prewarm=True)
+        self.assertEqual(path, expected)
+        self.assertTrue(os.path.isfile(path))
+        self.assertGreater(os.path.getsize(path), 1000)
+        self.assertIn(os.path.basename(path), placeholder._HLS_PREWARMED_NAMES)
+
+        with patch.object(placeholder, "_cache_dir", return_value=str(self.cache)), \
+             patch.object(placeholder, "_find_ffmpeg",
+                          side_effect=AssertionError("cache hit must not invoke ffmpeg")):
+            hit = placeholder._hls_placeholder_ts("115 离线下载 47%")
+            cached = placeholder._hls_cached_placeholder_ts("115 离线下载 47%")
+        self.assertEqual(hit, path)
+        self.assertEqual(cached, path)
+
+        extras = []
+        for i in range(5):
+            fp = self.cache / ("hls-ph-extra%d.ts" % i)
+            fp.write_bytes(b"x" * 2048)
+            os.utime(fp, (time.time() + i, time.time() + i))
+            extras.append(fp)
+        placeholder._trim_hls_ph_cache(str(self.cache), keep=1)
+        self.assertTrue(os.path.isfile(path))
+        remaining_extras = [p for p in extras if p.exists()]
+        self.assertEqual(len(remaining_extras), 1)
+
+    def test_hls_prewarm_worker_marks_every_text(self):
+        calls = []
+        def fake_ts(text, prewarm=False):
+            calls.append((text, prewarm))
+            return ""
+        with patch.object(placeholder, "_hls_placeholder_ts", side_effect=fake_ts):
+            placeholder._hls_prewarm_worker(texts=["下载中 40%", "正在搜索片源…"])
+        self.assertEqual(calls, [("下载中 40%", True), ("正在搜索片源…", True)])
+
+    def test_hls_uncovered_text_falls_back_to_on_demand(self):
+        fake = self.root / "fallback.ts"
+        fake.write_bytes(b"x" * 2048)
+        session = {"ph_text": "未覆盖文案", "ph_ready_text": "",
+                   "ph_pending_text": "", "ph_ts": ""}
+        with patch.object(placeholder, "_hls_placeholder_ts",
+                          return_value=str(fake)) as make:
+            placeholder._hls_kick_placeholder_ts(session, "未覆盖文案")
+            for _ in range(100):
+                if session.get("ph_ready_text") == "未覆盖文案":
+                    break
+                time.sleep(0.01)
+        self.assertEqual(session.get("ph_ready_text"), "未覆盖文案")
+        self.assertEqual(session.get("ph_ts"), str(fake))
+        make.assert_called_once_with("未覆盖文案")
+
+    def test_hls_serve_uses_prewarmed_cache_without_generating(self):
+        path = "/v/placeholder/abcdef123456/S01E01"
+        ts = self.root / "cached.ts"
+        ts.write_bytes(b"x" * 2048)
+        cfg = {"vod_mode": "hls",
+               "timing": {"placeholder_wait_seconds": 0,
+                          "placeholder_request_seconds": 20}}
+        h = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting"}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch("video_events.request_playback"), \
+             patch.object(placeholder, "_hls_cached_placeholder_ts",
+                          return_value=str(ts)), \
+             patch.object(placeholder, "_hls_placeholder_ts",
+                          side_effect=AssertionError("must hit cache")):
+            placeholder.serve(h, path)
+        self.assertEqual(h.responses, [200])
+        session = placeholder._hls_session(placeholder.parse_path(path))
+        self.assertEqual(session["ph_ts"], str(ts))
+        self.assertEqual(session["ph_text"], "正在搜索片源…")
 
 
 class VideoEventsTest(unittest.TestCase):
