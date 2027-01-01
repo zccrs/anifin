@@ -311,7 +311,7 @@ class DownloadHistoryApiTests(unittest.TestCase):
                 self.assertIn(b"HTTP 500", seen)
             finally:
                 sock.close()
-        danmu_history.reset_state()
+            danmu_history.reset_state()
 
     def test_library_api_primes_download_work_index(self):
         A = self.A

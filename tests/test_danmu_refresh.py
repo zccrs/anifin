@@ -784,5 +784,110 @@ class DanmuRefreshTest(unittest.TestCase):
         self.assertIn("no matching source", rows[0]["error"])
 
 
+    def _frieren_season(self, provider_ids=None, series_name="葬送的芙莉莲 第一季"):
+        season = _season_item(provider_ids)
+        season["SeriesName"] = series_name
+        season["ProductionYear"] = 2023
+        return season
+
+    def _frieren_episode(self, provider_ids=None, series_name="葬送的芙莉莲 第一季"):
+        episode = _episode_item(provider_ids)
+        episode["SeriesName"] = series_name
+        episode["ProductionYear"] = 2023
+        episode["Name"] = "冒险的结束"
+        return episode
+
+    def test_refresh_episode_uses_bilibili_cid_as_provider_and_download_id(self):
+        candidates = [
+            {"id": "46089", "site_id": "bilibili", "name": "葬送的芙莉莲",
+             "year": "2023", "episode_size": 13, "site": "哔哩哔哩"},
+        ]
+        episode_lists = {
+            ("bilibili", "46089"): [
+                {"id": "779775", "cid": "1339446971", "number": 1},
+            ],
+        }
+        fake = FakeJelly(
+            self._frieren_season(series_name="葬送的芙莉莲"), candidates,
+            episode=self._frieren_episode(series_name="葬送的芙莉莲"),
+            fail_downloads={("bilibili", "779775")},
+            episode_lists=episode_lists)
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("saved"), result)
+        self.assertEqual(result["comment_id"], "1339446971")
+        self.assertEqual(fake.downloads, [("bilibili", "1339446971")])
+        self.assertEqual(fake.posted[0]["ProviderIds"]["DanmuID"],
+                         "bilibili:1339446971")
+        rows = danmu_history.records()
+        self.assertEqual(rows[0]["status"], "saved")
+        self.assertEqual(rows[0]["provider"], "bilibili:1339446971")
+        self.assertEqual(rows[0]["error"], "")
+
+    def test_fallback_retries_same_site_cid_when_provider_is_aid(self):
+        candidates = [
+            {"id": "46089", "site_id": "bilibili", "name": "葬送的芙莉莲",
+             "year": "2023", "episode_size": 13, "site": "哔哩哔哩"},
+        ]
+        fake = FakeJelly(
+            self._frieren_season(), candidates,
+            episode=self._frieren_episode({"DanmuID": "bilibili:779775"}),
+            fail_downloads={("bilibili", "779775")},
+            episode_lists={
+                ("bilibili", "46089"): [
+                    {"id": "779775", "cid": "1339446971", "number": 1},
+                ],
+            })
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("saved"), result)
+        self.assertTrue(result.get("fallback"))
+        self.assertEqual(result["site_id"], "bilibili")
+        self.assertEqual(result["comment_id"], "1339446971")
+        self.assertEqual(fake.downloads,
+                         [("bilibili", "779775"), ("bilibili", "1339446971")])
+        self.assertEqual(fake.posted[0]["ProviderIds"]["DanmuID"],
+                         "bilibili:1339446971")
+
+    def test_season_provider_path_writes_cid_as_provider(self):
+        fake = FakeJelly(
+            self._frieren_season({"DanmuID": "bilibili:46089"}), [],
+            fail_downloads={("bilibili", "779775")},
+            episode_lists={
+                ("bilibili", "46089"): [
+                    {"id": "779775", "cid": "1339446971", "number": 1},
+                ],
+            })
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("saved"), result)
+        self.assertEqual(result["comment_id"], "1339446971")
+        self.assertEqual(fake.posted[0]["ProviderIds"]["DanmuID"],
+                         "bilibili:1339446971")
+
+    def test_matched_download_failure_records_http_error(self):
+        candidates = [
+            {"id": "46089", "site_id": "bilibili", "name": "葬送的芙莉莲",
+             "year": "2023", "episode_size": 13, "site": "哔哩哔哩"},
+        ]
+        fake = FakeJelly(
+            self._frieren_season(series_name="葬送的芙莉莲"), candidates,
+            fail_downloads={("bilibili", "779775"), ("bilibili", "1339446971")},
+            episode_lists={
+                ("bilibili", "46089"): [
+                    {"id": "779775", "cid": "1339446971", "number": 1},
+                ],
+            })
+        with patch.object(danmu_refresh, "_trigger_plugin_refresh",
+                          return_value=False):
+            result = danmu_refresh.ensure_playback_danmu(
+                EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertFalse(result.get("ok"))
+        rows = danmu_history.records()
+        self.assertEqual(rows[0]["status"], "failed")
+        self.assertIn("bilibili:1339446971", rows[0]["error"])
+        self.assertIn("HTTP 500", rows[0]["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -394,12 +394,10 @@ def refresh_episode(item_id, base, token, user_id="", item=None, season=None, re
     episodes = _candidate_episodes(
         req, base, token, match["site_id"], match["candidate_id"])
     entry = _episode_entry(episodes, index)
-    episode_source_id = str(
-        (entry or {}).get("id") or (entry or {}).get("commentId") or "").strip()
-    if not episode_source_id:
+    episode_source_id, comment_id = _episode_comment_ids(entry)
+    if not episode_source_id or not comment_id:
         return {"ok": False, "error": "missing episode source id"}
-    comment_id = str((entry or {}).get("commentId") or episode_source_id).strip()
-    provider_value = f"{match['site_id']}:{episode_source_id}"
+    provider_value = f"{match['site_id']}:{_provider_id(match['site_id'], episode_source_id, comment_id)}"
     if not _update_item_provider(req, base, token, item_id, item, provider_value):
         return {"ok": False, "error": "episode metadata update failed"}
     return {
@@ -554,6 +552,17 @@ def _episode_comment_ids(entry):
     return ep_id, comment_id
 
 
+def _provider_id(site, ep_id, comment_id):
+    """DanmuID suffix accepted by /api/{site}/danmu/{id}/download.
+
+    Bilibili's episode ``id`` is the aid while its download API needs the cid;
+    other sites keep their episode/comment id.
+    """
+    if str(site or "").lower() == "bilibili" and comment_id:
+        return comment_id
+    return ep_id or comment_id
+
+
 def _episode_comment_info(req, base, token, user_id, item, season):
     """Resolve site/candidate/comment id for one Episode from its Season."""
     index = _year((item or {}).get("IndexNumber"))
@@ -653,14 +662,13 @@ def _fallback_episode_danmu(req, base, token, user_id, item, season,
             entry = _episode_entry(episodes, index)
             if not entry:
                 continue
-            ep_id, comment_id = _episode_comment_ids(entry)
-            if (site, ep_id) == (failed_site, failed_comment_id) \
-                    or (site, comment_id) == (failed_site, failed_comment_id):
+            _ep_id, comment_id = _episode_comment_ids(entry)
+            if (site, comment_id) == (failed_site, failed_comment_id):
                 continue
             err = {}
             if _save_episode_xml(item, base, token, req, site, comment_id,
                                  error_out=err):
-                provider = f"{site}:{comment_id}"
+                provider = f"{site}:{_provider_id(site, _ep_id, comment_id)}"
                 _update_item_provider(req, base, token, str(item.get("Id") or ""),
                                       item, provider)
                 return {"ok": True, "saved": True, "site_id": site,
@@ -715,14 +723,18 @@ def save_episode_danmu(item_id, base, token, user_id="", item=None, season=None,
             item_id, base, token, user_id=user_id,
             item=item, season=season, req=req)
         if matched.get("ok"):
+            err = {}
             if (matched.get("site_id") and matched.get("comment_id")
                     and _save_episode_xml(
                         item, base, token, req,
-                        matched["site_id"], matched["comment_id"])):
+                        matched["site_id"], matched["comment_id"],
+                        error_out=err)):
                 return {"ok": True, "saved": True,
                         "site_id": matched["site_id"],
                         "comment_id": matched["comment_id"],
                         "item_id": item_id}
+            errors.append(f"{matched['site_id']}:{matched['comment_id']} "
+                          f"{err.get('error') or 'danmu download failed'}")
             return {"ok": False, "error": "danmu download failed",
                     "details": errors}
         if not matched.get("forward"):
@@ -733,7 +745,7 @@ def save_episode_danmu(item_id, base, token, user_id="", item=None, season=None,
                 "error": (info or {}).get("error") or "no matching source",
                 "details": errors}
     if not _has_provider(item):
-        provider_value = f"{info['site_id']}:{info['ep_id']}"
+        provider_value = f"{info['site_id']}:{_provider_id(info['site_id'], info['ep_id'], info['comment_id'])}"
         _update_item_provider(req, base, token, item_id, item, provider_value)
     err = {}
     if not _save_episode_xml(item, base, token, req,
