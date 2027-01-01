@@ -3,7 +3,9 @@ import timing
 import ipaddress
 import os
 import re
+import socket
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import time
@@ -16,6 +18,18 @@ import video_store
 import meta_layout as ML
 
 _RESOLVE_SLOTS = threading.BoundedSemaphore(8)
+# Only verify that the upstream answers headers before redirecting. Waiting for
+# the first body byte here makes the server pay upstream startup latency twice:
+# once in the probe and again when the player follows the 302. Timeouts are
+# treated as inconclusive so the player can connect directly.
+_PROBE_TIMEOUT_SECONDS = 1.0
+
+
+def _timeout_error(exc):
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return True
+    return isinstance(exc, urllib.error.URLError) and isinstance(
+        exc.reason, (TimeoutError, socket.timeout))
 
 
 def _token(headers, query):
@@ -83,7 +97,7 @@ def _resolve(cfg, source, ua, force=False):
     return ""
 
 
-def redirect_target(handler, cfg=None):
+def redirect_target(handler, cfg=None, trace=None):
     """返回可用直链或空串。任何鉴权、解析或直连失败均走原 Jellyfin 流程。"""
     if handler.command not in ("GET", "HEAD"):
         return ""
@@ -93,7 +107,7 @@ def redirect_target(handler, cfg=None):
     if not match or (query.get("static") or [""])[0].lower() != "true":
         return ""
     request_started = time.monotonic()
-    trace = uuid.uuid4().hex[:12]
+    trace = trace or uuid.uuid4().hex[:12]
     total_started = time.perf_counter()
     try:
         if not cfg:
@@ -191,10 +205,25 @@ def _checked_url(cfg, source, ua, deadline=None, trace=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return ""
-            def _probe():
-                with urllib.request.urlopen(request, timeout=remaining) as response:
-                    return response.status in (200, 206) and _https_public(response.geturl()) and bool(response.read(1))
-            if timing.timed(trace, "url_probe", _probe):
+            probe_timeout = min(remaining, _PROBE_TIMEOUT_SECONDS)
+            probe_started = time.perf_counter()
+            try:
+                with urllib.request.urlopen(request, timeout=probe_timeout) as response:
+                    # Status/headers are enough to reject an expired link; do
+                    # not wait for the body, which the player will fetch next.
+                    probe_ok = response.status in (200, 206) and _https_public(response.geturl())
+            except Exception as exc:
+                timing.emit(trace, "url_probe",
+                            (time.perf_counter() - probe_started) * 1000)
+                if _timeout_error(exc):
+                    # Inconclusive: hand the freshly resolved URL to the player
+                    # instead of blocking the 302 on a slow upstream.
+                    timing.emit(trace, "url_probe_optimistic", 0.0)
+                    return url
+                raise
+            timing.emit(trace, "url_probe",
+                        (time.perf_counter() - probe_started) * 1000)
+            if probe_ok:
                 return url
             return ""
         except Exception as exc:
@@ -213,9 +242,9 @@ def _checked_url(cfg, source, ua, deadline=None, trace=None):
     return ""
 
 
-def signed_target(path, item_id, user_id, cfg, ua):
+def signed_target(path, item_id, user_id, cfg, ua, trace=None):
     """Recheck the requesting user's permissions before issuing a cloud redirect."""
-    trace = uuid.uuid4().hex[:12]
+    trace = trace or uuid.uuid4().hex[:12]
     total_started = time.perf_counter()
     try:
         import playback_urls

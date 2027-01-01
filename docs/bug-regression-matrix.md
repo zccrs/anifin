@@ -10,8 +10,8 @@
 
 | 维度 | 数量 | 说明 |
 |---|---:|---|
-| 登记历史 Bug / 关键回归项 | 74 项 | 主仓 `anifin` 有效项 67 项（B01–B67）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
-| 已覆盖（主仓自动化回归用例） | 67 / 67（100%） | 含 B60–B67，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
+| 登记历史 Bug / 关键回归项 | 75 项 | 主仓 `anifin` 有效项 68 项（B01–B68）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
+| 已覆盖（主仓自动化回归用例） | 68 / 68（100%） | 含 B60–B68，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
 | 已覆盖（跨仓 `anifin-meta` CI/单测） | 3 / 3（100%） | 缩略图错配拦截、`META_SYNC_TOKEN → GITHUB_TOKEN` 流程、元数据 CI 规则 |
 | 本次补齐缺失回归用例 | 8 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900`、`d676634`、`c81a32f`；另 `tests/test_quality_regressions.py` 提供 5 项独立回归（含 FUSE allow_other 与重复校验） |
 | 已失效 / 被架构取代 | 4 组（11 个旧提交） | 见第 4 节（`video_migration` 下线、Jellyfin 收藏解耦、旧三层 whiteout 补丁下线、废弃详情菜单移除） |
@@ -44,6 +44,7 @@
 
 | 编号 | 版本 / 提交 | 关联卡片 | 历史 Bug / 回归点 | 对应测试文件与用例名 | 覆盖状态 |
 |---|---|---|---|---|---|
+| B68 | 本次修复 | `c_31n0xg` | 已有真实视频点播 7–8 秒才出画面：direct 探测在返回 302 前同步等待上游响应体首字节，播放器跟随 302 后再取一次，同一段上游启动耗时被计算两次；签名分发、代理取流、本地文件和 JF 回落缺少阶段耗时 | `tests/test_direct_stream.py::DirectStreamTest.test_checked_url_does_not_wait_for_upstream_body`、`test_checked_url_treats_slow_probe_as_usable_without_retry`；`tests/test_playback_urls.py::PlaybackUrlsTest.test_signed_serve_traces_verify_and_shares_trace_with_proxy`；`tests/test_115_playback_ready.py::PlaybackReadyTest.test_proxy_stream_trace_covers_resolve_and_first_chunk` | 已覆盖 |
 | B65 | 本次修复 | `c_469nqj` | 刷新来源清空本地与元数据自带来源：`_persist_rss` 的 `drop_sids_by_ep` 按 source id 删除既有行；FUSE 视图与 writable upper 不一致时只按单侧索引重写整季 sidecar；B站 UGC 刷新删除既有 bilibili 行 | `tests/test_source_refresh.py::SourceRefreshTests.test_empty_and_failed_refresh_preserve_existing_sidecars`、`test_bulk_refresh_appends_without_dropping_local_or_metadata_same_source`、`test_refresh_exception_during_atomic_write_keeps_old_sidecar`、`test_concurrent_rss_refresh_writers_keep_all_sources`、`test_fuse_view_upper_mismatch_keeps_upper_local_sources`、`test_metadata_bundled_sources_with_season_mismatch_are_preserved`；`tests/test_download_sources.py::DownloadSourcesTest.test_ugc_bili_refresh_keeps_existing_bilibili_and_local_sources` | 已覆盖 |
 | B63 | 本次修复 | `c_5w0ci1` | 电影（剧场版）整类无视频来源与分集封面：单集发布标题无集号被 `parse_ep` 丢弃、B 站 UGC 对电影标题/剧场版词误拒且单视频无集号、sidecar 落到 `Season 01/`、根目录单集 `thumb` 写死为空 | `tests/test_source_refresh.py::SourceRefreshTests.test_movie_refresh_persists_single_release_without_episode_number_to_root_sidecar`、`test_custom_rss_channel_live_probe_does_not_crash_and_filters_movie_items`；`tests/test_download_sources.py::DownloadSourcesTest.test_movie_sidecar_is_written_next_to_root_strm`、`test_movie_ugc_sidecar_is_written_next_to_root_strm`、`test_movie_sidecar_without_root_strm_uses_work_dir_name`；`tests/test_bilibili_title_match.py::BilibiliSeasonMatchTests.test_movie_work_accepts_movie_ugc_and_rejects_clips_or_other_works`；`tests/test_engine_episodes.py::NormalizeSeasonItemsTests.test_movie_single_episode_normalizes_item_without_episode_number`；`tests/test_api_paths.py::ApiPathsTest.test_scan_work_movie_episode_uses_explicit_thumb_then_poster` | 已覆盖 |
 | B01 | `0419878` | `c_nxrmgx` | 远端 pinned `builtin_meta` 尚无 `video_sources.older_release` 导致 `prune_mismatched_sources` 抛 `AttributeError` | `tests/test_prune_mismatched_sources.py::PruneMismatchedSourcesTests.test_drops_earlier_season_without_older_release_helper` | 已覆盖 |
@@ -112,7 +113,7 @@
 | B66 | 本次修复 | `c_l520nv` | 小龙猫经 `<public_base>` 重读技能 `/skill` 与读取/上报 `/api/assistant/status` 被懒猫 SSO 重定向；平台导出 skills 实为 `/lzcapp/run/resources/skills/` 本地投影，无需豁免 `/skills` | `tests/test_build_lpk.py::BuildLpkOwnerEnvTests.test_public_path_root_only_with_test_public_switch`、`test_mcp_exemption_covers_exported_endpoint_without_widening_access`、`test_skill_and_status_exemptions_are_exact_and_exclude_plural_skills`；`tests/test_api_paths.py::ApiPathsTest.test_skill_and_status_exemptions_do_not_grant_mcp_or_admin_access` | **本次补齐** |
 | B67 | 本次修复 | `c_uy2aaz` | JF 季度库只处理动漫/电视剧、用户库跳过电影：电影未混入对应季度，电影追番不投影到用户库「电影」，电影缺少无 Season 根级 strm 的 FUSE 映射；季度库 `tvshows` 类型也无法按 Movie 语义呈现电影 | `tests/test_movie_projection.py::MovieProjectionTest.test_quarter_map_mixes_movie_by_path_quarter_then_quarters`、`test_quarter_movie_name_collision_gets_suffix`、`test_user_map_projects_followed_movie_without_hiding_its_root`、`test_user_map_flattens_nested_movie_to_movie_library_root`、`test_prepare_user_library_and_plan_publish_movie_maps`、`test_fuse_user_library_projects_movie_root_files_without_seasons`、`test_fuse_quarter_library_exposes_movie_as_movie_not_series`、`test_refresh_maps_movie_change_to_user_and_quarter_library`、`test_sync_migrates_quarter_and_movie_library_collection_types` | **本次补齐** |
 
-> 注：第 2 节共 67 项有效回归条目（B01–B67，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+> 注：第 2 节共 68 项有效回归条目（B01–B68，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 

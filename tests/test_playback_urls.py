@@ -1,7 +1,9 @@
 import io
 import json
+import re
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -56,10 +58,26 @@ class PlaybackUrlsTest(unittest.TestCase):
                             send_error=MagicMock())
         with patch("config.load", return_value=CFG), patch("proxy.handle_request") as stream:
             P.serve(h)
-            stream.assert_called_once_with(h, "115/abc/test.mkv")
+            self.assertEqual(stream.call_args.args, (h, "115/abc/test.mkv"))
+            trace = stream.call_args.kwargs["trace"]
+            self.assertRegex(trace, r"^[0-9a-f]{12}$")
             h.path = P.PREFIX + "invalid"
             P.serve(h)
             h.send_error.assert_called_once_with(403)
+
+    def test_signed_serve_traces_verify_and_shares_trace_with_proxy(self):
+        url = P.signed_url("/v/115/abc/test.mkv", "https://example.test", CFG)
+        h = SimpleNamespace(path=url.split("example.test")[1], command="GET", headers={},
+                            send_error=MagicMock())
+        output = io.StringIO()
+        with patch("config.load", return_value=CFG), patch("proxy.handle_request") as stream, \
+             redirect_stdout(output):
+            P.serve(h)
+        trace = stream.call_args.kwargs["trace"]
+        stages = set(re.findall(r"stage=([a-z_]+)", output.getvalue()))
+        self.assertTrue({"config_load", "signed_verify", "signed_total"}.issubset(stages))
+        for line in output.getvalue().splitlines():
+            self.assertIn("trace=" + trace + " ", line)
 
     def test_placeholder_redirect_is_signed(self):
         url = P.signed_url(PATH, "https://example.test", CFG)
@@ -91,13 +109,16 @@ class PlaybackUrlsTest(unittest.TestCase):
         with patch("config.load", return_value=cfg), patch.object(direct_stream, "signed_target",
                 return_value="https://cdn.example/video") as resolve, patch("proxy.handle_request") as proxy:
             P.serve(h)
-            resolve.assert_called_once_with("/v/115/m1~123/test.mkv", iid, uid, cfg, "player")
+            self.assertEqual(resolve.call_args.args,
+                             ("/v/115/m1~123/test.mkv", iid, uid, cfg, "player"))
+            self.assertRegex(resolve.call_args.kwargs["trace"], r"^[0-9a-f]{12}$")
             h.send_response.assert_called_once_with(302)
             h.send_header.assert_any_call("Location", "https://cdn.example/video")
             proxy.assert_not_called()
         with patch("config.load", return_value=cfg), patch.object(direct_stream, "signed_target", return_value=""),              patch("proxy.handle_request") as proxy:
             P.serve(h)
-            proxy.assert_called_once_with(h, "115/m1~123/test.mkv")
+            self.assertEqual(proxy.call_args.args, (h, "115/m1~123/test.mkv"))
+            self.assertRegex(proxy.call_args.kwargs["trace"], r"^[0-9a-f]{12}$")
 
     def test_direct_rechecks_user_and_source(self):
         cfg = dict(CFG, jellyfin={"api_key": "secret", "url": "http://jf"})

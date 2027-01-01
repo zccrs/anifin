@@ -1,7 +1,7 @@
 """取流代理：/v/115/{fid}/{name} —— 解析直链并按 115 能接受的 UA 转发，支持 Range。"""
 import timing
 import http.server, json, socketserver, threading, urllib.request, urllib.parse, urllib.error, sys, os
-import hashlib, re, time
+import hashlib, re, time, uuid
 from collections import OrderedDict
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -259,8 +259,17 @@ def _serve_missing_stream(handler, cfg, stream_path):
     return True
 
 
-def handle_request(handler, path):
+def handle_request(handler, path, trace=None):
     """/v/115/<fid>/<name>"""
+    trace = trace or uuid.uuid4().hex[:12]
+    started = time.perf_counter()
+    try:
+        return _handle_request(handler, path, trace)
+    finally:
+        timing.emit(trace, "proxy_total", (time.perf_counter() - started) * 1000)
+
+
+def _handle_request(handler, path, trace):
     parts = path.split("/")
     if len(parts) < 3:
         _jerr(handler, 400, "路径应为 /v/<115|quark>/<fid>/<文件名>"); return
@@ -268,11 +277,12 @@ def handle_request(handler, path):
     if kind not in ("115", "quark"):
         _jerr(handler, 404, "未知取流类型"); return
     req_path = "/v/" + str(path or "").lstrip("/")
-    cfg = C.load()
+    cfg = timing.timed(trace, "config_load", C.load)
     rng = handler.headers.get("Range")
     try:
         if kind == "quark":
-            r, ua = open_stream_quark(cfg, fid, rng)
+            r, ua = timing.timed(trace, "open_stream",
+                                 lambda: open_stream_quark(cfg, fid, rng))
         else:
             mid = ""
             if "~" in fid:
@@ -286,7 +296,8 @@ def handle_request(handler, path):
             recovery_key = _link_key("115-recovery:" + mid, cookies, fid)
             recovered = _recovered_id(recovery_key) if mid else ""
             try:
-                r, ua = open_stream(cookies, recovered or fid, rng)
+                r, ua = timing.timed(trace, "open_stream",
+                                     lambda: open_stream(cookies, recovered or fid, rng))
             except RuntimeError as exc:
                 if not mid or recovered or "文件上传不完整" not in str(exc):
                     raise
@@ -294,7 +305,8 @@ def handle_request(handler, path):
                 recovered = video_store.recover_115_directory(cfg, mid, fid)
                 if not recovered:
                     raise
-                r, ua = open_stream(cookies, recovered, rng)
+                r, ua = timing.timed(trace, "open_stream",
+                                     lambda: open_stream(cookies, recovered, rng))
                 _remember_recovered(recovery_key, recovered)
     except Exception as e:                          # noqa: BLE001
         err = str(e)[:160]
@@ -314,10 +326,16 @@ def handle_request(handler, path):
         if handler.command == "HEAD":
             return
         read = getattr(r, "read1", r.read)
+        first_started = time.perf_counter()
+        first = True
         while True:
             b = read(CHUNK)
             if not b:
                 break
+            if first:
+                timing.emit(trace, "stream_first_chunk",
+                            (time.perf_counter() - first_started) * 1000)
+                first = False
             handler.wfile.write(b)
     except (BrokenPipeError, ConnectionResetError):
         pass

@@ -9,6 +9,7 @@ import secrets
 import shutil
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path("/lzcapp/run/mnt/home")
@@ -255,9 +256,19 @@ def same_content(a, b):
                 return True
 
 
-def stream(handler, key):
+def stream(handler, key, trace=None):
+    trace = trace or uuid.uuid4().hex[:12]
+    started = time.perf_counter()
+    try:
+        return _stream(handler, key, trace)
+    finally:
+        timing.emit(trace, "local_total", (time.perf_counter() - started) * 1000)
+
+
+def _stream(handler, key, trace):
     if not re.fullmatch("[0-9a-f]{48}", key):
         return handler.send_error(404)
+    open_started = time.perf_counter()
     try:
         uid, name = json.loads((PRIVATE / key).read_text())
         path = resolve(uid, name, False)
@@ -266,6 +277,9 @@ def stream(handler, key):
         f = path.open("rb")
     except (ValueError, OSError):
         return handler.send_error(404)
+    finally:
+        timing.emit(trace, "local_open",
+                    (time.perf_counter() - open_started) * 1000)
     with f:
         size = os.fstat(f.fileno()).st_size
         start, end = 0, size - 1
@@ -297,9 +311,15 @@ def stream(handler, key):
         if handler.command == "HEAD":
             return
         f.seek(start)
+        first_started = time.perf_counter()
+        first = True
         while remaining:
             chunk = f.read(min(remaining, 256 * 1024))
             if not chunk:
                 break
+            if first:
+                timing.emit(trace, "local_first_chunk",
+                            (time.perf_counter() - first_started) * 1000)
+                first = False
             handler.wfile.write(chunk)
             remaining -= len(chunk)

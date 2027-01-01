@@ -780,9 +780,9 @@ def _bounded_call(deadline, callback, default=None):
     return result[0] if result else default
 
 
-def serve(handler, path, query=None, redirect_url=None):
+def serve(handler, path, query=None, redirect_url=None, trace=None):
     request_started = time.monotonic()
-    trace = uuid.uuid4().hex[:12]
+    trace = trace or uuid.uuid4().hex[:12]
     total_started = time.perf_counter()
     try:
         return _serve(handler, path, query, redirect_url, request_started, trace)

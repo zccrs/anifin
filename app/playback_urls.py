@@ -8,8 +8,10 @@ import os
 import re
 import time
 import urllib.parse
+import uuid
 
 import config as C
+import timing
 
 PREFIX = "/v/signed/"
 
@@ -171,43 +173,50 @@ def serve(handler):
     import lazy_drive
     import placeholder
     import proxy
-    cfg = C.load()
-    path = urllib.parse.urlsplit(handler.path).path
-    token = path[len(PREFIX):] if path.startswith(PREFIX) else ""
-    values = claims(token, cfg)
-    target = values[1] if values else ""
-    if not target:
-        handler.send_error(403)
-        return
-    if len(values) == 4 and target.startswith(("/v/115/", "/v/quark/")) and cfg.get("stream_mode") == "direct":
-        import direct_stream
-        url = direct_stream.signed_target(target, values[2], values[3], cfg, handler.headers.get("User-Agent") or "")
-        if url:
-            return direct_stream.send_redirect(handler, url)
-    if target.startswith("/v/placeholder/"):
-        if handler.command == "GET":
-            import threading
-            def trigger():
-                try:
-                    placeholder.on_placeholder_playback(target)
-                except Exception:
-                    pass
-            threading.Thread(target=trigger, daemon=True).start()
-        def redirect(url):
-            u = owned_url(url, cfg)
-            if u:
-                context = values[2:] if len(values) == 4 else ["", ""]
-                return signed_url(u.path, origin(handler.headers, cfg), cfg,
-                                  item_id=context[0], user_id=context[1]) or url
-            return url
-        return placeholder.serve(handler, target, redirect_url=redirect)
-    if target.startswith("/v/test302/"):
-        import test302
+    trace = uuid.uuid4().hex[:12]
+    started = time.perf_counter()
+    try:
+        cfg = timing.timed(trace, "config_load", C.load)
+        path = urllib.parse.urlsplit(handler.path).path
+        token = path[len(PREFIX):] if path.startswith(PREFIX) else ""
+        values = timing.timed(trace, "signed_verify", lambda: claims(token, cfg))
+        target = values[1] if values else ""
+        if not target:
+            handler.send_error(403)
+            return
+        if len(values) == 4 and target.startswith(("/v/115/", "/v/quark/")) and cfg.get("stream_mode") == "direct":
+            import direct_stream
+            url = direct_stream.signed_target(
+                target, values[2], values[3], cfg,
+                handler.headers.get("User-Agent") or "", trace=trace)
+            if url:
+                return direct_stream.send_redirect(handler, url)
+        if target.startswith("/v/placeholder/"):
+            if handler.command == "GET":
+                import threading
+                def trigger():
+                    try:
+                        placeholder.on_placeholder_playback(target)
+                    except Exception:
+                        pass
+                threading.Thread(target=trigger, daemon=True).start()
+            def redirect(url):
+                u = owned_url(url, cfg)
+                if u:
+                    context = values[2:] if len(values) == 4 else ["", ""]
+                    return signed_url(u.path, origin(handler.headers, cfg), cfg,
+                                      item_id=context[0], user_id=context[1]) or url
+                return url
+            return placeholder.serve(handler, target, redirect_url=redirect, trace=trace)
+        if target.startswith("/v/test302/"):
+            import test302
 
-        def redirect(url):
-            return signed_url(url, origin(handler.headers, cfg), cfg) or url
+            def redirect(url):
+                return signed_url(url, origin(handler.headers, cfg), cfg) or url
 
-        return test302.serve(handler, target, None, redirect)
-    if target.startswith("/v/local/"):
-        return lazy_drive.stream(handler, target.split("/")[3])
-    return proxy.handle_request(handler, target[3:])
+            return test302.serve(handler, target, None, redirect)
+        if target.startswith("/v/local/"):
+            return lazy_drive.stream(handler, target.split("/")[3], trace=trace)
+        return proxy.handle_request(handler, target[3:], trace=trace)
+    finally:
+        timing.emit(trace, "signed_total", (time.perf_counter() - started) * 1000)
