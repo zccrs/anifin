@@ -439,6 +439,47 @@ class VodFullFlowTests(HttpAcceptanceBase):
         self.assertEqual(saved["tasks"][0]["bili_job"], "bili-retry-api-1-1")
         self.assertEqual(saved["history"][0]["bili_job"], "bili-retry-api-1-1")
 
+    def test_download_history_retry_resolves_annotated_split_work(self):
+        s1 = make_work(wid="old-s1", title="测试作品 第一季",
+                       path="动漫/2026年-春季番/测试作品 第一季 (2026)")
+        s1.update({"series_id": "sid-1", "season_number": 1, "season_label": "第一季"})
+        s2 = make_work(wid="new-s2", title="测试作品 第二季",
+                       path="动漫/2026年-秋季番/测试作品 第二季 (2026)",
+                       seasons=[{"season": 2, "episodes": [{"ep": 1}]}])
+        s2.update({"series_id": "sid-1", "season_number": 2, "season_label": "第二季"})
+        cfg = self._cfg()
+        cfg["history"] = [{
+            "work": "old-s1", "season": 2, "ep": 1, "status": "failed",
+            "error": "boom", "source": "bilibili",
+            "title": "测试作品 - S02E01", "original_name": "测试作品 - S02E01",
+            "bili": True, "bili_job": "bili-split-api",
+            "bili_ep": {"bvid": "BVsplitapi", "cid": 9, "page": 1, "ep_id": 0},
+            "bili_hash": "bili-split-api", "bili_kind": "115",
+            "bili_dest": "/tmp/bili-split-api.mp4", "bili_cid": "cid",
+            "bili_mount_id": "m1",
+            "bili_dir_parts": ["动漫", "测试作品 第二季 (2026)", "Season 02"],
+            "bili_filename": "测试作品 - S02E01 - B站官方.mp4",
+            "source_url": "https://www.bilibili.com/video/BVsplitapi",
+            "rel": s2["path"], "library": "动漫",
+        }]
+        Path(A.C.CFG_PATH).write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        started = []
+        with patch.object(A.library, "get", return_value=s2), \
+             patch.object(A.library, "catalog_entry", return_value=s2), \
+             patch.object(A, "_download_work_index",
+                          return_value=DM.download_history.WorkIndex([s1, s2])), \
+             patch.object(engine, "_bili_start_job",
+                          side_effect=lambda c, task, cookies, log=None: started.append(task)), \
+             patch("video_events.wake"), \
+             patch.object(A.event_checker, "download_requested"):
+            r = self.post("/api/work/download_episode",
+                          {"id": "new-s2", "season": 2, "ep": 1, "retry": True})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]["bili_job"], "bili-split-api")
+        self.assertEqual(started[0]["work"], "new-s2")
+        self.assertEqual(started[0]["ep"], 1)
+
     def test_download_source_season_picks_highest_score_per_group(self):
         self.work["seasons"][0]["episodes"].append({"ep": 2, "name": "第2集"})
         side = [

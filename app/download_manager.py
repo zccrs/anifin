@@ -34,6 +34,18 @@ _SOURCE_REFRESH_COOLDOWN = {}
 _SOURCE_REFRESH_TTL = 60.0
 MAX_NORMALIZE_RETRIES = 3
 
+_BILI_ATTEMPT_KEYS = (
+    "bili", "bili_job", "bili_ep", "bili_hash", "bili_kind", "bili_dest",
+    "bili_dest_rel", "bili_uid", "bili_cid", "bili_mount_id", "bili_dir_parts",
+    "bili_filename", "bili_remaster", "bili_variant", "bili_fid",
+)
+_GENERIC_ATTEMPT_KEYS = (
+    "hash", "infohash", "magnet", "torrent", "torrent_url",
+    "cloud_destination", "cloud_hash", "downloader_id", "destination",
+    "match_name", "storage_role", "using_fallback",
+)
+_ATTEMPT_FLAG_KEYS = ("batch", "episode_range", "batch_episodes")
+
 
 def _engine():
     """延迟导入引擎，避免与 engine 的兼容委托形成循环导入。"""
@@ -262,6 +274,40 @@ def notify_done(work, task, body=None, extra=None):
     return title
 
 
+def _attempt_family(entry):
+    if entry.get("bili_job") or entry.get("bili_ep") or entry.get("bili") is True:
+        return "bili"
+    if (entry.get("hash") or entry.get("infohash") or entry.get("source_url")
+            or entry.get("url") or entry.get("cloud_destination")
+            or entry.get("downloader_id") or entry.get("destination")):
+        return "generic"
+    return ""
+
+
+def _reset_stale_attempt_fields(target, entry):
+    """Drop fields from a previous attempt family when recording a new attempt."""
+    family = _attempt_family(entry)
+    if family == "bili":
+        for key in _GENERIC_ATTEMPT_KEYS:
+            if key not in entry:
+                target.pop(key, None)
+    elif family == "generic":
+        for key in _BILI_ATTEMPT_KEYS:
+            if key not in entry:
+                target.pop(key, None)
+        if target.get("source") == "bilibili" and "source" not in entry:
+            target.pop("source", None)
+    if family:
+        if "source_url" not in entry and "url" not in entry:
+            target.pop("source_url", None)
+            target.pop("url", None)
+        if str(entry.get("status") or "") in (
+                "queued", "failed", "done", "downloading", "searching", "pending"):
+            for key in _ATTEMPT_FLAG_KEYS:
+                if key not in entry:
+                    target.pop(key, None)
+
+
 def record_history(hist, entry):
     """把一条完成/失败/排队记录合并进 history（一集只保留一条并原地更新）。"""
     now = int(time.time())
@@ -276,6 +322,7 @@ def record_history(hist, entry):
                 target = h
                 break
         if target is not None:
+            _reset_stale_attempt_fields(target, entry)
             download_history.merge_record(target, entry, now)
             if st:
                 target["task_state"] = st
@@ -835,13 +882,36 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             "group": group, "error": "" if tasks_added else "未能加入任何集"}
 
 
-def _history_retry_record(cfg, wid, season, episode):
+def _history_retry_record(cfg, wid, season, episode, work_index=None):
     hist = cfg.get("history")
     if not isinstance(hist, list):
         return None
     key = (str(wid), str(season), str(episode))
     for item in reversed(hist):
         if isinstance(item, dict) and download_history.record_key(item) == key:
+            return item
+    # /api/downloads 会把旧多季 work_id 注解成拆分后的单季作品；重试请求带的是
+    # 注解后的 id，需要按同一解析规则找回原始历史记录里的参数。
+    index = work_index
+    if not getattr(index, "by_id", None):
+        try:
+            meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+            works, _scanning = library.merged(meta_dir)
+            index = download_history.WorkIndex(works)
+        except Exception:
+            index = None
+    if not getattr(index, "by_id", None):
+        return None
+    for item in reversed(hist):
+        if not isinstance(item, dict):
+            continue
+        try:
+            row = download_history.annotate_record(item, index)
+        except Exception:
+            continue
+        if (str(row.get("work") or "") == str(wid)
+                and str(row.get("season") or 1) == str(season)
+                and str(row.get("ep") or "") == str(episode)):
             return item
     return None
 
@@ -858,15 +928,13 @@ def _record_bili_hint(record):
         return True
     if record.get("hash") or record.get("infohash"):
         return False
+    url = str(record.get("source_url") or record.get("url") or "").strip().lower()
+    if url:
+        return ("bilibili.com" in url or url.startswith("bilibili:"))
     src = str(record.get("source") or "").strip().lower()
     if src == "bilibili":
         return True
     if src:
-        return False
-    url = str(record.get("source_url") or record.get("url") or "").strip().lower()
-    if "bilibili.com" in url or url.startswith("bilibili:"):
-        return True
-    if url:
         return False
     return None
 
@@ -924,15 +992,14 @@ def _bili_task_from_history(record, work, wid, season, episode):
         surl = (f"https://www.bilibili.com/video/{epinfo.get('bvid')}"
                 if epinfo.get("bvid") else
                 f"https://www.bilibili.com/bangumi/play/ep{epinfo.get('ep_id')}")
-    layout = record.get("layout") if isinstance(record.get("layout"), dict) else VL.layout_work(work)
     tk = {
         "bili": True, "bili_job": job_id, "bili_ep": dict(epinfo),
         "bili_hash": str(record.get("bili_hash") or job_id),
         "title": title, "original_name": original_name,
-        "work": str(record.get("work") or wid),
-        "rel": str(record.get("rel") or work.get("path") or ""),
-        "library": str(record.get("library") or work.get("library") or "动漫"),
-        "season": season, "ep": episode, "layout": layout,
+        "work": str(wid),
+        "rel": str(work.get("path") or record.get("rel") or ""),
+        "library": str(work.get("library") or record.get("library") or "动漫"),
+        "season": season, "ep": episode, "layout": VL.layout_work(work),
         "source_url": surl, "bili_remaster": bool(record.get("bili_remaster")),
         "bili_kind": kind, "bili_dest": dest,
         "trial": False, "added": int(time.time()),
@@ -1129,7 +1196,8 @@ def _retry_generic_download(cfg, work, wid, season, episode, record, log=None):
     return result
 
 
-def retry_failed_download(cfg, wid, season=1, episode=1, log=None, _refresh=True):
+def retry_failed_download(cfg, wid, season=1, episode=1, log=None, _refresh=True,
+                          work_index=None):
     """Retry a failed download-history entry with its original download parameters."""
     log = _resolve_log(log)
     meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
@@ -1144,7 +1212,7 @@ def retry_failed_download(cfg, wid, season=1, episode=1, log=None, _refresh=True
         return {"ok": False, "error": "找不到作品"}
     if not work.get("path"):
         return {"ok": False, "error": "作品缺少元数据路径"}
-    record = _history_retry_record(cfg, wid, season, episode)
+    record = _history_retry_record(cfg, wid, season, episode, work_index=work_index)
     bili_hint = _record_bili_hint(record)
     if bili_hint is True:
         tk = _bili_task_from_history(record, work, wid, season, episode)

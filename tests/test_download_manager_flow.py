@@ -1240,6 +1240,104 @@ class DownloadHistoryRetryTest(unittest.TestCase):
         start_job.assert_not_called()
         trial_enqueue.assert_not_called()
 
+    def test_retry_resolves_split_work_history_record(self):
+        s1 = make_work(id="old-s1", title="Test 第一季",
+                       path="动漫/2026年-春季番/Test 第一季 (2026)",
+                       series_id="sid-1", season_number=1, season_label="第一季")
+        s2 = make_work(id="new-s2", title="Test 第二季",
+                       path="动漫/2026年-秋季番/Test 第二季 (2026)",
+                       series_id="sid-1", season_number=2, season_label="第二季",
+                       seasons=[{"season": 2, "episodes": [{"ep": 1}]}])
+        record = {
+            "work": "old-s1", "season": 2, "ep": 1, "status": "failed",
+            "error": "boom", "source": "bilibili",
+            "title": "Test 第二季 - S02E01", "original_name": "Test 第二季 - S02E01",
+            "bili": True, "bili_job": "bili-split",
+            "bili_ep": {"bvid": "BVsplit", "cid": 77, "page": 1, "ep_id": 0},
+            "bili_hash": "bili-split", "bili_kind": "115",
+            "bili_dest": "/tmp/bili-split.mp4", "bili_cid": "cid-s2",
+            "bili_mount_id": "m1",
+            "bili_dir_parts": ["动漫", "Test 第二季 (2026)", "Season 02"],
+            "bili_filename": "Test - S02E01 - B站官方.mp4",
+            "source_url": "https://www.bilibili.com/video/BVsplit",
+            "rel": s2["path"], "library": "动漫",
+        }
+        self.cfg["history"] = [record]
+        state = {"tasks": []}
+        started = []
+        with patch.object(library, "catalog_entry", return_value=s2), \
+             patch.object(library, "get", return_value=s2), \
+             patch.object(library, "merged", return_value=([s1, s2], False)), \
+             patch.object(DM.C, "load", side_effect=lambda: {"tasks": list(state["tasks"])}), \
+             patch.object(DM.C, "update", side_effect=lambda fn: fn(state)), \
+             patch.object(engine, "_bili_start_job",
+                          side_effect=lambda cfg, task, cookies, log=None: started.append(task)), \
+             patch.object(engine, "_bili_storage_target") as storage, \
+             patch("video_events.wake"):
+            result = DM.retry_failed_download(self.cfg, "new-s2", 2, 1,
+                                              log=lambda *a: None)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]["bili_job"], "bili-split")
+        self.assertEqual(started[0]["bili_ep"]["bvid"], "BVsplit")
+        self.assertEqual(started[0]["work"], "new-s2")
+        self.assertEqual(started[0]["rel"], s2["path"])
+        storage.assert_not_called()
+
+    def test_record_history_clears_stale_attempt_fields_before_retry(self):
+        hist = []
+        with patch.object(DM.time, "time", return_value=100):
+            DM.record_history(hist, {
+                "work": self.work["id"], "season": 1, "ep": 1,
+                "status": "failed", "error": "bili", "source": "bilibili",
+                "bili": True, "bili_job": "old-bili",
+                "bili_ep": {"bvid": "BVold"}, "bili_kind": "115",
+                "bili_cid": "c", "bili_mount_id": "m",
+                "bili_dir_parts": ["a"], "bili_filename": "f.mp4",
+                "source_url": "https://www.bilibili.com/video/BVold",
+                "batch": True, "episode_range": [1, 2], "batch_episodes": [1, 2],
+            })
+            DM.record_history(hist, {
+                "work": self.work["id"], "season": 1, "ep": 1,
+                "status": "failed", "error": "torrent", "hash": "a" * 40,
+            })
+        rec = hist[0]
+        self.assertNotIn("bili_job", rec)
+        self.assertNotIn("bili_ep", rec)
+        self.assertNotIn("source", rec)
+        self.assertNotIn("source_url", rec)
+        self.assertNotIn("batch", rec)
+        self.cfg["history"] = hist
+        state = {"tasks": []}
+        added = []
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(engine, "add_video_download",
+                          side_effect=lambda cfg, args, log=None: added.append(args) or
+                          {"ok": True, "task": {"work": args["work_id"], "season": 1,
+                                                "ep": 1, "hash": "a" * 40}}), \
+             patch.object(engine, "_bili_start_job") as start_job, \
+             patch.object(DM.C, "load", side_effect=lambda: {"tasks": list(state["tasks"])}), \
+             patch.object(DM.C, "update", side_effect=lambda fn: fn(state)), \
+             patch("video_events.wake"):
+            result = DM.retry_failed_download(self.cfg, self.work["id"], 1, 1,
+                                              log=lambda *a: None, _refresh=False)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "a" * 40))
+        self.assertNotIn("batch", added[0])
+        start_job.assert_not_called()
+
+        with patch.object(DM.time, "time", return_value=200):
+            DM.record_history(hist, {
+                "work": self.work["id"], "season": 1, "ep": 1,
+                "status": "failed", "error": "bili2",
+                "bili": True, "bili_job": "new-bili",
+                "bili_ep": {"bvid": "BVnew"},
+            })
+        self.assertEqual(hist[0]["bili_job"], "new-bili")
+        self.assertNotIn("hash", hist[0])
+        self.assertNotIn("source_url", hist[0])
+
     def test_retry_old_generic_record_without_params_falls_back_to_source_lookup(self):
         record = {"work": self.work["id"], "season": 1, "ep": 1,
                   "status": "failed", "error": "boom"}

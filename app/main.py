@@ -4391,7 +4391,8 @@ class H(BaseHTTPRequestHandler):
                     return self._send(400, {"ok": False, "error": "无效的集号"})
                 if body.get("retry"):
                     r = video_manager.VideoManager(cfg).retry_failed_download(
-                        wid, season=season, episode=episode, log=log)
+                        wid, season=season, episode=episode, log=log,
+                        work_index=_download_work_index(cfg))
                 else:
                     r = video_manager.VideoManager(cfg).enqueue_trial_episode(
                         wid, season=season, episode=episode, log=log, trial=False)
