@@ -72,7 +72,7 @@ test('vod mode defaults to hls and saves wait', async ({ page }) => {
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', { name: '设置', exact: true }).click()
   await expect(page.getByLabel('点播模式')).toHaveValue('hls')
-  await expect(page.getByText(/按 10% 进度分档预生成并随检索状态\/下载进度刷新/)).toBeVisible()
+  await expect(page.getByText(/立即返回占位 HLS manifest 并后台触发下载/)).toBeVisible()
   await expect(page.getByText(/多音轨或内嵌字幕等复杂片源回退等待模式/)).toBeVisible()
   await page.getByLabel('点播模式').selectOption('wait')
   await page.getByRole('button', { name: '保存设置' }).click()

@@ -1087,50 +1087,16 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(h5.responses, [302])
         self.assertEqual(h5.header("Location"), "http://x/real")
 
-    def test_hls_waits_for_real_before_manifest(self):
-        path = "/v/placeholder/abcdef123456/S01E01"
-        cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 10,
-                          "placeholder_request_seconds": 20}}
-        h = FakeHandler()
-        def seconds(key, _cfg=None):
-            return 0.15 if key == "placeholder_wait_seconds" else 20
-        with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch("timing.seconds", side_effect=seconds), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "text": "waiting",
-                                        "task": {"progress": 1}}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder.library, "get", return_value=None), \
-             patch.object(placeholder, "_find_real_url",
-                          side_effect=["", "http://x/real"]) as find, \
-             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
-             patch("video_events.request_playback"), \
-             patch("video_events.version", return_value=0), \
-             patch("video_events.wait", return_value=0), \
-             patch.object(placeholder, "_hls_placeholder_ts") as make_ts:
-            placeholder.serve(h, path)
-        self.assertEqual(h.responses, [302])
-        self.assertEqual(h.header("Location"), "http://x/real")
-        self.assertEqual(find.call_count, 2)
-        make_ts.assert_not_called()
-        self.assertEqual(placeholder._HLS_SESSIONS, {})
-
-    def test_hls_waits_full_timeout_before_manifest(self):
+    def test_hls_manifest_returns_immediately_without_waiting(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
         cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 10,
+               "timing": {"placeholder_wait_seconds": 3,
                           "placeholder_request_seconds": 20}}
         h = FakeHandler()
         def seconds(key, _cfg=None):
-            return 0.12 if key == "placeholder_wait_seconds" else 20
-        waits = []
-        def wait(ver, remaining):
-            waits.append(remaining)
-            time.sleep(min(0.03, remaining))
-            return ver
+            return 3 if key == "placeholder_wait_seconds" else 20
         started = time.monotonic()
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch("timing.seconds", side_effect=seconds), \
@@ -1141,18 +1107,54 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder.library, "get", return_value=None), \
              patch.object(placeholder, "_find_real_url", return_value=""), \
              patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch("video_events.request_playback") as request_playback, \
+             patch("video_events.wait",
+                   side_effect=AssertionError("hls manifest must not wait")) as wait, \
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
+            placeholder.serve(h, path)
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(h.responses, [200])
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
+        wait.assert_not_called()
+        request_playback.assert_called_once()
+        self.assertEqual(len(placeholder._HLS_SESSIONS), 1)
+        media = FakeHandler()
+        placeholder.serve(media, path + "/hls/video.m3u8")
+        self.assertIn("#EXT-X-TARGETDURATION:1", media.wfile.getvalue().decode())
+
+    def test_hls_explicit_wait_mode_still_waits(self):
+        path = "/v/placeholder/abcdef123456/S01E01"
+        clip = self.root / "clip.mp4"
+        clip.write_bytes(b"x" * 100)
+        cfg = {"vod_mode": "wait",
+               "timing": {"placeholder_wait_seconds": 3,
+                          "placeholder_request_seconds": 20}}
+        h = FakeHandler()
+        waits = []
+        def wait(ver, remaining):
+            waits.append(remaining)
+            time.sleep(min(0.03, remaining))
+            return ver
+        started = time.monotonic()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("timing.seconds", side_effect=lambda key, _cfg=None: (
+                 0.12 if key == "placeholder_wait_seconds" else 20)), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting",
+                                        "task": {"progress": 1}}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", side_effect=wait), \
-             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
+             patch.object(placeholder, "make_long_clip", return_value=str(clip)):
             placeholder.serve(h, path)
         self.assertGreaterEqual(time.monotonic() - started, 0.08)
         self.assertGreaterEqual(len(waits), 1)
         self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
-        media = FakeHandler()
-        placeholder.serve(media, path + "/hls/video.m3u8")
-        self.assertIn("#EXT-X-TARGETDURATION:1", media.wfile.getvalue().decode())
+        self.assertEqual(h.header("Content-Type"), "video/mp4")
 
     def test_hls_fresh_real_keeps_native_302(self):
         path = "/v/placeholder/abcdef123456/S01E01"
@@ -1175,20 +1177,15 @@ class PlaceholderServeTest(unittest.TestCase):
         make_ts.assert_not_called()
         self.assertEqual(placeholder._HLS_SESSIONS, {})
 
-    def test_hls_head_does_not_bypass_wait_or_trigger_on_followup_get(self):
+    def test_hls_head_does_not_create_session_and_get_triggers_playback(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
         cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 10,
+               "timing": {"placeholder_wait_seconds": 3,
                           "placeholder_request_seconds": 20}}
         def seconds(key, _cfg=None):
-            return 0.12 if key == "placeholder_wait_seconds" else 20
-        waits = []
-        def wait(ver, remaining):
-            waits.append(remaining)
-            time.sleep(min(0.03, remaining))
-            return ver
+            return 3 if key == "placeholder_wait_seconds" else 20
         queued = []
         h_head = FakeHandler()
         h_head.command = "HEAD"
@@ -1202,13 +1199,13 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_queue_playback",
                           side_effect=lambda *a, **k: queued.append(a)), \
              patch("video_events.request_playback") as request_playback, \
-             patch("video_events.version", return_value=0), \
-             patch("video_events.wait", side_effect=wait), \
+             patch("video_events.wait",
+                   side_effect=AssertionError("hls manifest must not wait")) as wait, \
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h_head, path)
         self.assertEqual(h_head.responses, [200])
         self.assertEqual(h_head.header("Content-Type"), "application/vnd.apple.mpegurl")
-        self.assertEqual(waits, [])
+        wait.assert_not_called()
         request_playback.assert_not_called()
         self.assertEqual(placeholder._HLS_SESSIONS, {})
 
@@ -1224,13 +1221,13 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_queue_playback",
                           side_effect=lambda *a, **k: queued.append(a)), \
              patch("video_events.request_playback") as request_playback, \
-             patch("video_events.version", return_value=0), \
-             patch("video_events.wait", side_effect=wait), \
+             patch("video_events.wait",
+                   side_effect=AssertionError("hls manifest must not wait")) as wait, \
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h_get, path)
-        self.assertGreaterEqual(time.monotonic() - started, 0.08)
+        self.assertLess(time.monotonic() - started, 0.5)
         self.assertEqual(h_get.responses, [200])
-        self.assertGreaterEqual(len(waits), 1)
+        wait.assert_not_called()
         request_playback.assert_called_once()
         for _ in range(50):
             if queued:
@@ -1262,42 +1259,6 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(h, path)
         self.assertEqual(h.responses, [200])
         wait.assert_not_called()
-
-    def test_hls_stale_playback_error_does_not_end_wait(self):
-        path = "/v/placeholder/abcdef123456/S01E01"
-        ts = self.root / "ph.ts"
-        ts.write_bytes(b"ts-placeholder")
-        wait_key = "abcdef123456:1:1"
-        stale_error = {"error": "旧错误", "at": int(time.time())}
-        cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 10,
-                          "placeholder_request_seconds": 20},
-               "playback_errors": {wait_key: stale_error}}
-        def seconds(key, _cfg=None):
-            return 0.12 if key == "placeholder_wait_seconds" else 20
-        waits = []
-        def wait(ver, remaining):
-            waits.append(remaining)
-            time.sleep(min(0.03, remaining))
-            return ver
-        h = FakeHandler()
-        with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch.object(placeholder.C, "patch", return_value=cfg), \
-             patch("timing.seconds", side_effect=seconds), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "text": "waiting",
-                                        "task": {"progress": 1}}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder.library, "get", return_value=None), \
-             patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
-             patch("video_events.request_playback"), \
-             patch("video_events.version", return_value=0), \
-             patch("video_events.wait", side_effect=wait), \
-             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
-            placeholder.serve(h, path)
-        self.assertGreaterEqual(len(waits), 1)
-        self.assertEqual(h.responses, [200])
 
     def test_hls_placeholder_segments_follow_latest_status(self):
         path = "/v/placeholder/abcdef123456/S01E01"
