@@ -53,6 +53,7 @@ _LOCK = threading.RLock()
 _COND = threading.Condition(_LOCK)
 _PENDING: list[dict] = []
 _BUSY = False
+_ACTIVE_REQ: dict | None = None
 _WORKER: threading.Thread | None = None
 _STOP: threading.Event | None = None
 _SUBSCRIBED = False
@@ -363,9 +364,10 @@ def request_check(reason="event", *, force=True, follow_check=True,
 
 
 def playback_request_pending():
-    """Return whether a playback-only check is waiting for the engine."""
+    """Return whether a playback-only check is queued or waiting for engine access."""
     with _COND:
-        return any(item.get("playback_only") for item in _PENDING)
+        return bool((_ACTIVE_REQ and _ACTIVE_REQ.get("playback_only"))
+                    or any(item.get("playback_only") for item in _PENDING))
 
 
 def _jf_refresh_cb():
@@ -394,7 +396,7 @@ def _record_daily(req, result):
 
 
 def _worker_loop(stop):
-    global _BUSY
+    global _ACTIVE_REQ, _BUSY
     while not stop.is_set():
         with _COND:
             while not _PENDING and not stop.is_set():
@@ -402,11 +404,13 @@ def _worker_loop(stop):
             if stop.is_set() and not _PENDING:
                 return
             req = _PENDING.pop(0)
+            _ACTIVE_REQ = req
             _BUSY = True
         try:
             _run_request(req, stop)
         finally:
             with _COND:
+                _ACTIVE_REQ = None
                 _BUSY = False
                 _COND.notify_all()
 
@@ -757,7 +761,7 @@ def wait_idle(timeout=5.0):
 
 def reset():
     """Test hook: stop worker, uninstall subscriptions, clear queues/scheduler."""
-    global _WORKER, _STOP, _BUSY, _SUBSCRIBED, _STARTED, _LOG, _LAST_MARKER, _MANAGED_TASKS
+    global _WORKER, _STOP, _ACTIVE_REQ, _BUSY, _SUBSCRIBED, _STARTED, _LOG, _LAST_MARKER, _MANAGED_TASKS
     with _LOCK:
         if _STOP is not None:
             _STOP.set()
@@ -767,6 +771,7 @@ def reset():
         worker.join(timeout=1.0)
     with _LOCK:
         _PENDING.clear()
+        _ACTIVE_REQ = None
         _BUSY = False
         _WORKER = None
         _STOP = None
