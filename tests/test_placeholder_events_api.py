@@ -402,11 +402,13 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertTrue(placeholder.C.DEFAULTS["placeholder_hls_subtitles"])
         self.assertEqual(placeholder.C.DEFAULTS["placeholder_video_width"], 640)
         session = {"started": time.time(), "base_path": "/v/placeholder/abcdef123456/S01E01",
-                   "ph_text": "115 离线下载 42%", "real_done": False, "fallback": False}
+                   "ph_text": "115 离线下载 42%", "subtitle_title": "《葬送的芙莉莲》第 1 集「初始」",
+                   "real_done": False, "fallback": False}
         first = placeholder._hls_subtitle_vtt(session, 0)
         session["ph_text"] = "115 离线下载 53%"
         second = placeholder._hls_subtitle_vtt(session, 1)
         self.assertIn("42%", first)
+        self.assertIn("《葬送的芙莉莲》第 1 集「初始」  115 离线下载 42%", first)
         self.assertIn("53%", second)
         self.assertNotIn("进行中", second)
 
@@ -422,6 +424,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
              patch.object(placeholder, "_cache_dir", return_value=tmp):
             session = {"real_status": "idle", "base_path": "/v/placeholder/abcdef123456/S01E01",
                        "started": time.time(), "ph_count": 2, "ph_text": "115 离线下载 42%",
+                       "subtitle_title": "《Test》第 1 集「第一集」",
                        "ph_ready_text": "", "real_started": False, "fallback": False,
                        "real_done": False, "real_segments": [], "real_dir": "", "proc": None,
                        "real_target_duration": 1, "subtitles": True}
@@ -432,8 +435,24 @@ class PlaceholderHelpersTest(unittest.TestCase):
             self.assertIn("/hls/real/0.ts", video)
             self.assertIn("#EXT-X-ENDLIST", video)
             self.assertIn("#EXTINF:1.000,", subs)
+            spinner = placeholder._hls_placeholder_ts("must not be rendered", static=True,
+                                                       cfg={"placeholder_video_width": 640,
+                                                            "placeholder_video_height": 360})
+            spinner_again = placeholder._hls_placeholder_ts("another title must not be rendered",
+                                                             static=True,
+                                                             cfg={"placeholder_video_width": 640,
+                                                                  "placeholder_video_height": 360})
+            self.assertEqual(spinner_again, spinner)
+            frames = subprocess.run(
+                [ff, "-hide_banner", "-loglevel", "error", "-i", spinner,
+                 "-map", "0:v:0", "-f", "framemd5", "-"],
+                capture_output=True, text=True, check=True).stdout
+            hashes = {line.rsplit(",", 1)[-1].strip() for line in frames.splitlines()
+                      if line.startswith("0,")}
+            self.assertGreater(len(hashes), 4)
             session["ph_text"] = "115 离线下载 53%"
-            self.assertIn("53%", placeholder._hls_subtitle_vtt(session, 0))
+            cue = placeholder._hls_subtitle_vtt(session, 0)
+            self.assertIn("《Test》第 1 集「第一集」  115 离线下载 53%", cue)
 
     def test_long_clip_generation_and_cache_hit_with_ffmpeg(self):
         ff = placeholder._find_ffmpeg()
@@ -997,13 +1016,18 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertNotIn(302, h.responses)
 
         subs = FakeHandler()
-        placeholder.serve(subs, path + "/hls/subs.m3u8")
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder, "status_for", return_value={
+                 "ok": True, "task": {"progress_text": "115 离线下载 42%"}}):
+            placeholder.serve(subs, path + "/hls/subs.m3u8")
         subbody = subs.wfile.getvalue().decode()
         self.assertIn("#EXTINF:1.000,", subbody)
         self.assertIn(path + "/hls/sub/0.vtt", subbody)
         vtt = FakeHandler()
         placeholder.serve(vtt, path + "/hls/sub/0.vtt")
-        self.assertIn("正在搜索片源", vtt.wfile.getvalue().decode())
+        cue = vtt.wfile.getvalue().decode()
+        self.assertIn("115 离线下载 42%", cue)
+        self.assertIn("《Test》第 1 集「第一集」", cue)
 
         hseg = FakeHandler()
         placeholder.serve(hseg, path + "/hls/ph/0.ts")
@@ -1535,7 +1559,7 @@ class HlsPrewarmTest(unittest.TestCase):
             "试看下载未能开始，请稍后重新点击播放")
         self.assertEqual(
             placeholder._hls_status_text({"task": {"progress_text": "115 离线下载 42%"}}),
-            "115 离线下载 40%")
+            "115 离线下载 42%")
         self.assertEqual(
             placeholder._hls_status_text({"task": {"progress_text": "视频整理失败，等待重试（2/5）"}}),
             "视频整理失败，等待重试")
@@ -1544,7 +1568,7 @@ class HlsPrewarmTest(unittest.TestCase):
             "下载任务出错，请稍后重试")
         self.assertEqual(
             placeholder._hls_status_text({"task": {"progress": 42, "downloader_id": "d"}}),
-            "懒猫下载器下载 40%")
+            "懒猫下载器下载 42%")
         self.assertEqual(
             placeholder._hls_status_text({"followed": True, "text": "正在准备下载第 2 季整季"}),
             "正在准备下载整季")
