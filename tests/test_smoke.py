@@ -274,17 +274,13 @@ def main():
     sv2 = rpc("anifin_translation_save", {"work_id": wid, "plot": orig_plot})
     check(sv2.get("ok"), "翻译覆盖恢复")
 
-    # 7) 追番：统一元数据视图（独立/OverlayFS），不另建 user_meta 副本
+    # 7) 未设置视频目标时必须拒绝追番，且不能写入追番状态
     fr = api("/api/follow/start", "POST", {"id": wid, "name": "七叶树王国的七名骑士", "channels": ["mikan"]})
-    check(fr.get("ok"), "开始追番接口返回成功")
-    # 统一元数据视图（独立/懒猫 OverlayFS）下追番直接引用元数据目录，不再另建 user_meta 副本
-    check(any(str(x.get("id")) == wid for x in (fr.get("follow") or [])),
-          "追番响应包含新追番条目")
-    check(os.path.isfile(os.path.join(work_dir, "tvshow.nfo")), "追番作品元数据目录含 tvshow.nfo")
+    check(not fr.get("ok") and "视频存储目录" in (fr.get("error") or ""),
+          "未配置视频存储目录时拒绝追番并返回明确错误")
     fl = api("/api/follow")
-    check(any(str(x.get("id")) == wid for x in (fl.get("follow") or [])), "/api/follow 包含新追番")
-    rr = api("/api/follow/remove", "POST", {"id": wid})
-    check(rr.get("ok"), "取消追番接口成功")
+    check(not any(str(x.get("id")) == wid for x in (fl.get("follow") or [])),
+          "配置缺失时没有新增追番记录")
 
     # 8) 固定网盘入口和未授权拒绝
     mount = api("/api/mounts")["mounts"][0]
