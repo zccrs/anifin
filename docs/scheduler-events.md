@@ -15,7 +15,10 @@
 flowchart LR
   S[计划任务调度器<br/>app/scheduler.py] -->|到点触发回调| E[事件驱动检查器<br/>app/event_checker.py]
   M[元数据同步 / marker / 文件落地 / 追番与点播操作] -->|发布 events 总线事件| E
-  E -->|合并去重 / 串行触发| G[engine.run_and_save 一轮]
+  E -->|合并去重| W[巡检 worker]
+  E -->|点播独立队列| P[点播 worker]
+  W --> G[engine.run_and_save 一轮]
+  P --> G
   G -->|发布 file.landed / 任务结果| M
   U[模块或用户注册计划任务] --> S
 ```
@@ -70,8 +73,9 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 `app/event_checker.py` 订阅 `app/events.py` 进程内事件总线（线程安全发布/订阅）。事件触发后只做合并去重和调度，不直接访问网盘或 Jellyfin：
 
 - 相同 `(work_id, season, playback_only)` 的待处理请求会合并，`force` / `follow_check` 取并集；
-- 通过单个工作线程串行消费；引擎正在运行时等待 `engine.STATE["running"]` 释放后再继续，避免并发轮次；
-- playback_only 请求优先排到待处理队列前面；追番巡检在作品边界检测待处理点播并让出本轮；
+- 巡检请求由单个工作线程串行消费；点播请求由独立 worker 执行，不等待追番巡检完整结束；
+- 两条执行通道分别串行，同类轮次不会互相重入；点播到达后，追番巡检在下一个作品边界让出；
+- 引擎对活动轮次计数；运行中的下载任务与新单集提交都使用进程内单飞标记，任务保存通过配置更新回调做三方字段合并；
 - 每轮结束后按引擎结果补齐 Jellyfin 刷新（`jf_refresh`）和 `jf_follow_pending` 重试；
 - 失败记录日志，不阻塞后续事件。
 
@@ -108,7 +112,7 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 - 高级设置保留网络/搜索/网盘/视频流/通知/扫码/启动/取回等超时时长，包括 `playback_direct_budget_seconds` 与 `placeholder_request_seconds`（默认 20 秒、范围 1–120 秒）；另外保留后台行为参数 `pending_retry_seconds`、`segment_delay_seconds`、`placeholder_wait_seconds` 和追番调度模式、默认追番检查间隔、每日执行时间和时区。只有纯调度器内部轮询节拍 `scheduler_poll_seconds` 已删除，由 `timing.py` 内部固定常量 `META_MARKER_WATCH_SECONDS` 决定，旧配置读取时由 `config._sanitize` 过滤。
 - Jellyfin 每日刷新配置在 `config.DEFAULTS["jellyfin_refresh"]`（`{enabled: true, time: "02:00"}`），`/api/config` 通过 `timing.validate_jellyfin_refresh` 校验布尔开关与 `HH:MM` 时间；设置页「超时与计划任务」可修改，保存后由 `config.changed` 事件同步调度器任务。
 - 追番调度配置在 `config.DEFAULTS["engine"]` 与 `/api/config` 校验中保留，旧配置里的同名调度字段继续生效。
-- 回归测试位于 `tests/test_scheduler_events.py`，覆盖计划任务触发/异常隔离/取消、每日补执行、事件立即触发、事件合并、引擎串行、计划任务同步与兜底任务注册、内部轮询节拍移除兼容。
+- 回归测试位于 `tests/test_scheduler_events.py` 和 `tests/test_playback_priority.py`，覆盖计划任务触发/异常隔离/取消、每日补执行、事件立即触发、双队列隔离、点播并发、单集单飞、计划任务同步与兜底任务注册、内部轮询节拍移除兼容。
 
 ## 启动与兼容
 
