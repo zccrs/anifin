@@ -85,8 +85,7 @@ function notificationTime(ts: unknown) {
 const SETTINGS_INDEX = [
   { id: 'set-basic', label: '基础设置', keys: '对外访问地址 public_base 本地目录 过滤规则 最低评分 儿童剧 R18' },
   { id: 'set-timing', label: '超时与计划任务', keys: '超时 时间 定时 计划任务 追番间隔 轮询 时区 重试 追番历史 阈值 集数' },
-  { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 Jellyfin' },
-  { id: 'set-danmu', label: '弹幕', keys: '弹幕 danmu_api Jellyfin 实时弹幕 平台限制' },
+  { id: 'set-jellyfin', label: '内置媒体服务', keys: '媒体用户 测试连接 复制服务地址 用户列表 新建用户 复制用户名 复制密码 弹幕 danmu_api 实时弹幕 平台限制 Jellyfin' },
   { id: 'set-mounts', label: '存储与下载（挂载）', keys: '挂载 懒猫网盘 视频目录 视频存储目录 懒猫下载器 115 夸克 网盘 挂载向导 扫码登录 添加挂载' },
   { id: 'set-notify', label: '通知渠道', keys: '通知 webhook bark telegram 渠道 发送测试 添加渠道' },
   { id: 'set-bili', label: '视频下载来源：哔哩哔哩', keys: '视频下载来源 哔哩哔哩 bilibili B站 扫码登录 大会员 镜像 站点 RSS 蜜柑 mikan nyaa' },
@@ -3658,9 +3657,11 @@ export default function App() {
   )
 }
 
-const Field = ({ label, className = '', children }: Any) => (
+const Field = ({ label, className = '', htmlFor, children }: Any) => (
   <div className={'flex min-w-0 flex-col gap-1 ' + className}>
-    <div className="text-xs font-medium opacity-80">{label}</div>
+    {htmlFor
+      ? <label htmlFor={htmlFor} className="text-xs font-medium opacity-80">{label}</label>
+      : <div className="text-xs font-medium opacity-80">{label}</div>}
     {children}
   </div>
 )
@@ -3886,7 +3887,7 @@ const TIMING_FIELDS = [
   ['transfer_seconds', '网盘取回总时限', 3600, 30, 86400],
   ['pending_retry_seconds', '收藏转移重试间隔', 300, 5, 86400],
   ['segment_delay_seconds', '下载后片头片尾扫描延迟', 12, 0, 600],
-  ['placeholder_wait_seconds', '点播等待网盘完成', 3, 0, 120],
+  ['placeholder_wait_seconds', '占位等待超时（秒）', 3, 0, 120],
   ['playback_direct_budget_seconds', '点播直连探测时限', 20, 1, 120],
   ['placeholder_request_seconds', '占位流请求时限', 20, 1, 120],
 ] as const
@@ -3903,12 +3904,24 @@ const TIMING_HELP: Record<string, string> = {
   transfer_seconds: '从网盘取回视频的总时限。',
   pending_retry_seconds: '收藏转移失败后，两次重试之间至少等待多久。',
   segment_delay_seconds: '下载完成并刷新媒体库后，等待多久再扫描片头片尾。',
-  placeholder_wait_seconds: '未下载点播先触发网盘下载并等待多久；期间下载完成就直接播放视频，超时才返回提示视频流。',
+  placeholder_wait_seconds: '两种点播模式通用：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）；0 表示不等待。',
   playback_direct_budget_seconds: '点播时校验 Jellyfin 权限、解析网盘直链并探测可用性的总时限；到期后回落 Jellyfin 流。',
   placeholder_request_seconds: '占位流请求处理与等待真实视频的总时限；到期后返回动态提示视频流。',
 }
+const PLACEHOLDER_WAIT_FIELD = TIMING_FIELDS.find(([key]) => key === 'placeholder_wait_seconds')!
+
+function TimingField({ f, set, field }: Any) {
+  const [key, label, , min, max] = field
+  return <Field label={label}>
+    <input aria-label={label} type="number" min={min} max={max} value={f.timing[key]}
+      onChange={(e: Any) => set('timing', { ...f.timing, [key]: e.target.value })}
+      className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+    <span className="text-xs leading-5 opacity-70">{TIMING_HELP[key]}</span>
+  </Field>
+}
+
 const TIMING_GROUPS = [
-  { title: '后台检查与延迟', keys: ['pending_retry_seconds', 'segment_delay_seconds', 'placeholder_wait_seconds'] },
+  { title: '后台检查与延迟', keys: ['pending_retry_seconds', 'segment_delay_seconds'] },
   { title: '点播启动', keys: ['playback_direct_budget_seconds', 'placeholder_request_seconds'] },
   { title: '请求等待上限', keys: ['network_seconds', 'search_seconds', 'cloud_seconds', 'stream_seconds', 'direct_seconds', 'notify_seconds', 'qr_poll_seconds'] },
   { title: '启动与传输时限', keys: ['startup_seconds', 'transfer_seconds'] },
@@ -4198,28 +4211,6 @@ function Settings(p: Any) {
         <div className="mt-2 text-[11px] leading-4 text-[color:var(--text-3)]">元数据统一在三层视图中：上层是用户可写层（用户/小龙猫手动修改所在层）；中层是临时数据写入层——按需下载的图片缓存（FUSE 命中才落盘，按设置的保留天数自动清理）；底层是只读的官方 git 同步与镜像基座。用户库与元数据分离。本地视频目录在「存储与下载」中选择。</div>
       </Panel>
 
-      <Panel id="set-danmu" className="p-4">
-        <div className="mb-1 text-[17px] font-semibold">弹幕</div>
-        <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">通过 Jellyfin Danmu 插件连接 danmu_api，SenPlayer 等客户端可在播放时读取 XML 弹幕。首次启用会安装插件并重启内置 Jellyfin。</div>
-        <Toggle label="启用 danmu_api 弹幕" checked={!!f.danmu_enabled} onChange={(v: boolean) => set('danmu_enabled', v)} />
-        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Field label="danmu_api 地址">
-            <input aria-label="danmu_api 地址" value={f.danmu_server_url}
-              placeholder="https://danmu-api.zccrs.heiyu.space"
-              onChange={e => set('danmu_server_url', e.target.value)}
-              className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
-            <span className="text-xs leading-5 opacity-70">填写 danmu_api 的基础地址；如果服务启用了 TOKEN，把 token 路径一并填入。</span>
-          </Field>
-          <Field label="允许的平台（可选）">
-            <input aria-label="允许的平台（可选）" value={f.danmu_allowed_platforms}
-              placeholder="留空不限制，例如 bilibili1,qq"
-              onChange={e => set('danmu_allowed_platforms', e.target.value)}
-              className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
-            <span className="text-xs leading-5 opacity-70">多个平台 ID 用英文逗号分隔，具体 ID 取决于 danmu_api 配置。</span>
-          </Field>
-        </div>
-      </Panel>
-
       <Panel id="set-timing" className="p-4">
         <div className="mb-3 text-[17px] font-semibold">超时与计划任务</div>
         <Toggle label="启用 Jellyfin 每日媒体库刷新" checked={!!f.jf_refresh_enabled} onChange={(v: boolean) => set('jf_refresh_enabled', v)} />
@@ -4252,12 +4243,7 @@ function Settings(p: Any) {
         {adv && TIMING_GROUPS.map(group => <div key={group.title}>
         <div className="mt-4 text-sm font-semibold">{group.title}（秒）</div>
         <div className="mt-2 grid grid-cols-1 gap-3 md:grid-cols-2">
-          {TIMING_FIELDS.filter(([key]) => group.keys.includes(key)).map(([key, label, , min, max]) => <Field key={key} label={label}>
-            <input aria-label={label} type="number" min={min} max={max} value={f.timing[key]}
-              onChange={e => set('timing', { ...f.timing, [key]: e.target.value })}
-              className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
-            <span className="text-xs leading-5 opacity-70">{TIMING_HELP[key]}</span>
-          </Field>)}
+          {TIMING_FIELDS.filter(([key]) => group.keys.includes(key)).map(field => <TimingField key={field[0]} f={f} set={set} field={field} />)}
         </div>
         </div>)}
       </Panel>
@@ -4273,14 +4259,16 @@ function Settings(p: Any) {
           </select>
           <span className="text-xs opacity-75">直连会向播放器提供网盘临时链接。网盘要求凭据或无法验证时自动使用代理，转码仍由媒体服务处理。</span>
         </div>
-        <div className="mt-3 flex flex-col gap-1 text-sm">
-          <label htmlFor="vod-mode">点播模式</label>
-          <select id="vod-mode" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-            value={f.vod_mode} onChange={(e) => set('vod_mode', e.target.value)}>
-            <option value="hls">占位流先播，就绪后自动续播（HLS，默认）</option>
-            <option value="wait">等待真实视频</option>
-          </select>
-          <span className="text-xs leading-5 opacity-75">默认使用 HLS：不等待网盘完成，立即返回占位 HLS manifest 并后台触发下载，约 1 秒一片的占位分片通过 WebVTT 字幕刷新作品名/集数/检索状态/下载进度，真实视频就绪后在同一个播放地址自动续播，不重新点播；也可选择等待真实视频模式（受点播等待超时约束，短窗口内完成直接播放正片，超时返回提示流）。HLS 模式可能需要短暂缓冲，需播放器支持 HLS，真实视频会分片并优先使用首音轨，多音轨或内嵌字幕等复杂片源回退等待模式。</span>
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Field label="点播模式" htmlFor="vod-mode">
+            <select id="vod-mode" aria-label="点播模式" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+              value={f.vod_mode} onChange={(e) => set('vod_mode', e.target.value)}>
+              <option value="hls">占位流先播，就绪后自动续播（HLS，默认）</option>
+              <option value="wait">等待真实视频</option>
+            </select>
+            <span className="text-xs leading-5 opacity-75">默认使用 HLS：真实视频未就绪时先按「占位等待超时（秒）」等待，期间就绪直接播放正片；超时仍未就绪则返回占位 HLS manifest 并后台触发下载，约 1 秒一片的占位分片通过 WebVTT 字幕刷新作品名/集数/检索状态/下载进度，真实视频就绪后在同一个播放地址自动续播，不重新点播；也可选择等待真实视频模式（同样受「占位等待超时（秒）」约束，超时返回提示流）。HLS 模式可能需要短暂缓冲，需播放器支持 HLS，真实视频会分片并优先使用首音轨，多音轨或内嵌字幕等复杂片源回退等待模式。</span>
+          </Field>
+          <TimingField f={f} set={set} field={PLACEHOLDER_WAIT_FIELD} />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Btn size="sm" onClick={() => copyText(window.location.origin + '/jellyfin', '服务地址')}>复制服务地址</Btn>
@@ -4305,6 +4293,27 @@ function Settings(p: Any) {
           <div className="mt-2 flex items-center gap-2">
             <Btn size="sm" onClick={p.addJfUser}>新建用户</Btn>
             {p.jfMsg && <span className="text-xs text-[color:var(--text-3)]">{p.jfMsg}</span>}
+          </div>
+        </div>
+        <div className="mt-4 border-t border-current/10 pt-3">
+          <div className="mb-1 text-sm font-semibold">弹幕</div>
+          <div className="mb-3 text-xs leading-5 text-[color:var(--text-3)]">通过 Jellyfin Danmu 插件连接 danmu_api，SenPlayer 等客户端可在播放时读取 XML 弹幕。首次启用会安装插件并重启内置 Jellyfin。</div>
+          <Toggle label="启用 danmu_api 弹幕" checked={!!f.danmu_enabled} onChange={(v: boolean) => set('danmu_enabled', v)} />
+          <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+            <Field label="danmu_api 地址">
+              <input aria-label="danmu_api 地址" value={f.danmu_server_url}
+                placeholder="https://danmu-api.zccrs.heiyu.space"
+                onChange={e => set('danmu_server_url', e.target.value)}
+                className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+              <span className="text-xs leading-5 opacity-70">填写 danmu_api 的基础地址；如果服务启用了 TOKEN，把 token 路径一并填入。</span>
+            </Field>
+            <Field label="允许的平台（可选）">
+              <input aria-label="允许的平台（可选）" value={f.danmu_allowed_platforms}
+                placeholder="留空不限制，例如 bilibili1,qq"
+                onChange={e => set('danmu_allowed_platforms', e.target.value)}
+                className="rounded-xl border border-current/20 bg-transparent px-3 py-2" />
+              <span className="text-xs leading-5 opacity-70">多个平台 ID 用英文逗号分隔，具体 ID 取决于 danmu_api 配置。</span>
+            </Field>
           </div>
         </div>
       </Panel>

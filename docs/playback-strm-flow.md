@@ -5,15 +5,16 @@
 1. 播放器向 Jellyfin 请求播放信息或媒体流；Anifin `jfproxy` 反代请求并将 Anifin 媒体 URL 改写为签名 URL。Jellyfin 本地读取 `.strm` 内容，Anifin 不会再向 Jellyfin HTTP 拉取 `.strm` 正文。
 2. 真实 `.strm` 可用时返回真实地址。direct 模式的鉴权、Item Path、地址解析和 Range `0-0` 探测共用 `playback_direct_budget_seconds` deadline，默认 20 秒，可配置为 1–120 秒；失败或超时回退 Anifin 流代理。探测只校验上游响应头（最多 1 秒），不等待响应体首字节：302 之后由播放器直接向真实上游取流，服务端若在此等待首字节会让同一段上游启动耗时被计算两次。探测超时按可用处理并乐观返回 302，HTTP 失效错误（401/403/404/410/412）仍刷新直链后重试一次。
 3. placeholder 没有真实 `.strm` 时，点播入队在后台执行，播放请求不做同步下载。非 B 站来源刷新仍由 `collect_sources` 并行查询，最多 6 个站点任务；B 站候选由独立扩展处理。没有“先非 B 站、再 B 站”的优先保证。
-4. placeholder 请求从入口开始共用 `placeholder_request_seconds` deadline，默认 20 秒，可配置为 1–120 秒；`placeholder_wait_seconds` 默认等待 3 秒，可配置为 0–120 秒，设为 0 时不等待，并单独约束网盘等待。配置/状态读取、等待真实文件和动态提示生成都受请求 deadline 约束；任一调用超时或抛异常时，立即使用内置通用 MP4。等待超时后不会额外延长请求 deadline；默认 20 秒请求预算在 3 秒等待后仍余 17 秒用于状态刷新和提示视频生成，若预算已耗尽则直接回退内置通用 MP4。动态提示依次尝试长片段、短片段和缓存片段；长片段按 1/30 fps 编码（保持 4 小时时长），缓存 key 忽略下载进度百分比变化，避免同一作品反复重生成。下载任务继续在后台进行。
+4. placeholder 请求从入口开始共用 `placeholder_request_seconds` deadline，默认 20 秒，可配置为 1–120 秒；`placeholder_wait_seconds` 默认等待 3 秒，可配置为 0–120 秒，设为 0 时不等待，两种点播模式通用：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）。配置/状态读取、等待真实文件和动态提示生成都受请求 deadline 约束；任一调用超时或抛异常时，立即使用内置通用 MP4。等待超时后不会额外延长请求 deadline；默认 20 秒请求预算在 3 秒等待后仍余 17 秒用于状态刷新和提示视频生成，若预算已耗尽则直接回退内置通用 MP4。动态提示依次尝试长片段、短片段和缓存片段；长片段按 1/30 fps 编码（保持 4 小时时长），缓存 key 忽略下载进度百分比变化，避免同一作品反复重生成。下载任务继续在后台进行。
 5. 如果真实 `.strm` 在等待期内到达，当前请求 302 到真实流；提示 MP4 已经返回后，后续 Range 请求会重新检查真实地址并尝试 302 切换。
 
 一次点播仍只按现有选择逻辑选一个可下载候选。下载失败不会自动换到下一来源。用户重复点击由播放触发节流与下载任务去重保护。
 
 ## 点播模式（`vod_mode`）
 
-- 设置页「内置媒体服务 → 点播模式」提供两个值：`hls`（默认，占位流先播、就绪后自动续播）和 `wait`（等待真实视频模式，仍可选）。旧配置缺少 `vod_mode` 或值非法时按 `hls` 读取/保存，显式保存的 `wait` 保持不变。
-- `hls` 模式：首次 GET manifest **不等待 `placeholder_wait_seconds`**，请求受 `placeholder_request_seconds` 约束；真实 `.strm` 已可用时保持原生 302（已有视频路径不变），否则立即在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放占位 TS 分片（约 1 秒一片，H.264 + 静音 AAC）。`placeholder_wait_seconds` 只作用于显式 `vod_mode=wait` 的等待路径。
+- 设置页「内置媒体服务 → 点播模式」提供两个值：`hls`（默认，先按占位等待超时等待真实视频，超时播占位流、就绪后自动续播）和 `wait`（等待真实视频模式，超时播等待片段，仍可选）。旧配置缺少 `vod_mode` 或值非法时按 `hls` 读取/保存，显式保存的 `wait` 保持不变。
+- 两种点播模式通用 `placeholder_wait_seconds`：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）。设置页中该项与「点播模式」并排显示在「内置媒体服务」面板内。
+- `hls` 模式：真实 `.strm` 已可用时保持原生 302（已有视频路径不变，不等待）；尚未就绪时先按 `placeholder_wait_seconds` 等待（与 `placeholder_request_seconds` 共用请求 deadline），等待期内真实视频就绪直接 302，超时才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放占位 TS 分片（约 1 秒一片，H.264 + 静音 AAC）。HEAD 请求不等待且不创建持久会话。
 - HLS 占位状态文案有限集合：`status_for()` 中的标题、集数、错误详情等动态字段映射为固定状态文案（如「正在搜索片源…」「正在准备播放」「尚未下载，请重新点击播放」「已提交单集试看下载，正在等待开始」「试看下载未能开始，请稍后重新点击播放」「正在准备下载整季」「本季下载任务进行中」「视频整理失败，等待重试」「115 离线已完成，等待定位视频」「夸克离线下载完成，等待文件就绪」「懒猫下载器下载中」等），进度文案使用固定模板（「下载中 %d%%」「115 离线下载 %d%%」「夸克离线下载 %d%%」「夸克离线下载中 %d%%」「懒猫下载器下载 %d%%」「B站直下 %d%%」）并按 10% 一档（0、10、…、100）分档。
 - 默认 `placeholder_hls_subtitles=true` 时，占位画面是缓存的静态深色循环 spinner，作品名/集数/状态与精确下载进度通过每秒更新的单行 WebVTT 字幕显示；`placeholder_hls_subtitles=false` 时回退上述有限文案集合的 1s TS 文本分片。应用启动时（`initialize_background`）在后台调用 `hls_prewarm_async()`，预生成有限文案对应的 1s TS 分片写入 `hls-ph-*` 缓存，不阻塞请求线程；播放时优先命中缓存，未覆盖的文案仍回退 `_hls_kick_placeholder_ts` 按需生成且不报错。`_trim_hls_ph_cache` 保护预生成分片，不因普通分片数量增长而删除它们。每次刷新 manifest 都会更新当前状态；后台继续触发下载。HEAD 请求不持久化 HLS 会话，后续 GET 触发播放事件通知和队列（不等待超时）。
 - 真实 `.strm` 就绪后，服务端用 ffmpeg 探测并生成真实 TS 分片（H.264 视频流复制，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`。活动 HLS 会话不会中途 302；真实视频在首次请求时已可用则保持现有原生 302。
@@ -34,7 +35,9 @@ flowchart TD
     J --> S[签名 URL / placeholder]
     S --> M{vod_mode}
     M -->|wait 可选| R{真实 .strm 已可用?}
-    M -->|hls 默认| H[立即返回 HLS manifest + 占位分片/字幕]
+    M -->|hls 默认| HW[真实未就绪时按占位等待超时等待，受请求 deadline 约束]
+    HW -->|等待期内就绪| D
+    HW -->|超时仍未就绪| H[返回 HLS manifest + 占位分片/字幕]
     H --> HR{真实 .strm 就绪且片源兼容?}
     HR -->|是| HS[追加 DISCONTINUITY + 真实分片 + ENDLIST]
     HR -->|复杂片源 / ffmpeg 失败| G

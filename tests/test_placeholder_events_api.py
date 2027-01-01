@@ -1232,7 +1232,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(h5.responses, [302])
         self.assertEqual(h5.header("Location"), "http://x/real")
 
-    def test_hls_manifest_returns_immediately_without_waiting(self):
+    def test_hls_manifest_waits_until_timeout_before_placeholder(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
@@ -1240,11 +1240,15 @@ class PlaceholderServeTest(unittest.TestCase):
                "timing": {"placeholder_wait_seconds": 3,
                           "placeholder_request_seconds": 20}}
         h = FakeHandler()
-        def seconds(key, _cfg=None):
-            return 3 if key == "placeholder_wait_seconds" else 20
+        waits = []
+        def wait(ver, remaining):
+            waits.append(remaining)
+            time.sleep(min(0.03, remaining))
+            return ver
         started = time.monotonic()
         with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch("timing.seconds", side_effect=seconds), \
+             patch("timing.seconds", side_effect=lambda key, _cfg=None: (
+                 0.12 if key == "placeholder_wait_seconds" else 20)), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting",
                                         "task": {"progress": 1}}), \
@@ -1253,19 +1257,47 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_find_real_url", return_value=""), \
              patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
              patch("video_events.request_playback") as request_playback, \
-             patch("video_events.wait",
-                   side_effect=AssertionError("hls manifest must not wait")) as wait, \
+             patch("video_events.wait", side_effect=wait) as wait_mock, \
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h, path)
-        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertGreaterEqual(time.monotonic() - started, 0.08)
+        self.assertGreaterEqual(len(waits), 1)
+        wait_mock.assert_called()
         self.assertEqual(h.responses, [200])
         self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
-        wait.assert_not_called()
         request_playback.assert_called_once()
         self.assertEqual(len(placeholder._HLS_SESSIONS), 1)
         media = FakeHandler()
         placeholder.serve(media, path + "/hls/video.m3u8")
         self.assertIn("#EXT-X-TARGETDURATION:1", media.wfile.getvalue().decode())
+
+    def test_hls_wait_returns_real_302_when_ready_during_wait(self):
+        path = "/v/placeholder/abcdef123456/S01E01"
+        cfg = {"vod_mode": "hls",
+               "timing": {"placeholder_wait_seconds": 3,
+                          "placeholder_request_seconds": 20}}
+        h = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("timing.seconds", side_effect=lambda key, _cfg=None: (
+                 3 if key == "placeholder_wait_seconds" else 20)), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting",
+                                        "task": {"progress": 1}}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url",
+                          side_effect=["", "http://x/real"]), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch("video_events.request_playback"), \
+             patch("video_events.wait",
+                   side_effect=AssertionError("real is ready on first check")) as wait, \
+             patch.object(placeholder, "_hls_placeholder_ts") as make_ts:
+            placeholder.serve(h, path)
+        self.assertEqual(h.responses, [302])
+        self.assertEqual(h.header("Location"), "http://x/real")
+        wait.assert_not_called()
+        make_ts.assert_not_called()
+        self.assertEqual(placeholder._HLS_SESSIONS, {})
 
     def test_hls_explicit_wait_mode_still_waits(self):
         path = "/v/placeholder/abcdef123456/S01E01"
@@ -1396,7 +1428,7 @@ class PlaceholderServeTest(unittest.TestCase):
                           side_effect=lambda *a, **k: queued.append(a)), \
              patch("video_events.request_playback") as request_playback, \
              patch("video_events.wait",
-                   side_effect=AssertionError("hls manifest must not wait")) as wait, \
+                   side_effect=AssertionError("HEAD must not wait")) as wait, \
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h_head, path)
         self.assertEqual(h_head.responses, [200])
@@ -1406,9 +1438,15 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(placeholder._HLS_SESSIONS, {})
 
         h_get = FakeHandler()
+        waits = []
+        def wait(ver, remaining):
+            waits.append(remaining)
+            time.sleep(min(0.03, remaining))
+            return ver
         started = time.monotonic()
         with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch("timing.seconds", side_effect=seconds), \
+             patch("timing.seconds", side_effect=lambda key, _cfg=None: (
+                 0.12 if key == "placeholder_wait_seconds" else 20)), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting"}), \
              patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
@@ -1417,13 +1455,13 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_queue_playback",
                           side_effect=lambda *a, **k: queued.append(a)), \
              patch("video_events.request_playback") as request_playback, \
-             patch("video_events.wait",
-                   side_effect=AssertionError("hls manifest must not wait")) as wait, \
+             patch("video_events.wait", side_effect=wait) as wait_mock, \
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h_get, path)
-        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertGreaterEqual(time.monotonic() - started, 0.08)
+        self.assertGreaterEqual(len(waits), 1)
+        wait_mock.assert_called()
         self.assertEqual(h_get.responses, [200])
-        wait.assert_not_called()
         request_playback.assert_called_once()
         for _ in range(50):
             if queued:

@@ -62,21 +62,89 @@ test('stream mode is saved and explains fallback', async ({ page }) => {
 
 test('vod mode defaults to hls and saves wait', async ({ page }) => {
   await mockApi(page)
-  let saved: Record<string, unknown> | undefined
+  let saved: { vod_mode?: string; timing?: Record<string, unknown> } | undefined
   await page.route('**/api/config', async route => {
-    saved = route.request().postDataJSON() as Record<string, unknown>
+    saved = route.request().postDataJSON()
     await route.fulfill({ json: { ok: true, config: saved } })
   })
   await page.goto('/')
   const skip = page.getByRole('button', { name: '跳过指南' })
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', { name: '设置', exact: true }).click()
-  await expect(page.getByLabel('点播模式')).toHaveValue('hls')
-  await expect(page.getByText(/立即返回占位 HLS manifest 并后台触发下载/)).toBeVisible()
+  const media = page.locator('#set-jellyfin')
+  await expect(media.getByLabel('点播模式')).toHaveValue('hls')
+  await expect(media.getByLabel('占位等待超时（秒）')).toHaveValue('3')
+  await expect(media.getByText('两种点播模式通用：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）；0 表示不等待。')).toBeVisible()
+  await expect(page.getByText(/超时仍未就绪则返回占位 HLS manifest 并后台触发下载/)).toBeVisible()
   await expect(page.getByText(/多音轨或内嵌字幕等复杂片源回退等待模式/)).toBeVisible()
-  await page.getByLabel('点播模式').selectOption('wait')
+  await media.getByLabel('点播模式').selectOption('wait')
+  await media.getByLabel('占位等待超时（秒）').fill('7')
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect.poll(() => saved?.vod_mode).toBe('wait')
+  expect(saved?.timing?.placeholder_wait_seconds).toBe(7)
+})
+
+test('danmu settings live in built-in media service panel', async ({ page }) => {
+  await mockApi(page)
+  let saved: { danmu?: { enabled?: boolean; server_url?: string; allowed_platforms?: string } } | undefined
+  await page.route('**/api/config', async route => {
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true, config: saved } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await expect(page.locator('#set-danmu')).toHaveCount(0)
+  const panel = page.locator('#set-jellyfin')
+  const toggle = panel.getByRole('switch', { name: '启用 danmu_api 弹幕' })
+  await expect(toggle).not.toBeChecked()
+  await expect(panel.getByLabel('danmu_api 地址')).toHaveValue('https://danmu-api.zccrs.heiyu.space')
+  await expect(panel.getByLabel('允许的平台（可选）')).toHaveValue('')
+  await toggle.click()
+  await panel.getByLabel('danmu_api 地址').fill('https://danmu.example/api')
+  await panel.getByLabel('允许的平台（可选）').fill('platform1,platform2')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect.poll(() => saved?.danmu?.enabled).toBe(true)
+  expect(saved?.danmu).toEqual({ enabled: true, server_url: 'https://danmu.example/api', allowed_platforms: 'platform1,platform2' })
+})
+
+test('merged media settings keep legacy values and search only built-in media service', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/state', route => route.fulfill({ json: { ok: true, config: {
+    meta_dir: '/data/user_meta', jellyfin: {}, notify: {}, filter: {}, engine: {},
+    timing: { placeholder_wait_seconds: 17 },
+    danmu: { enabled: true, server_url: 'https://danmu.example/legacy', allowed_platforms: 'platform1,platform2' },
+  } } }))
+  let saved: { timing?: Record<string, unknown>; danmu?: Record<string, unknown> } | undefined
+  await page.route('**/api/config', async route => {
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true, config: saved } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: '高级选项' })).not.toBeChecked()
+  const panel = page.locator('#set-jellyfin')
+  await expect(panel.getByLabel('点播模式')).toHaveValue('hls')
+  await expect(panel.getByLabel('占位等待超时（秒）')).toHaveValue('17')
+  await expect(panel.getByRole('switch', { name: '启用 danmu_api 弹幕' })).toBeChecked()
+  await expect(panel.getByLabel('danmu_api 地址')).toHaveValue('https://danmu.example/legacy')
+  await expect(panel.getByLabel('允许的平台（可选）')).toHaveValue('platform1,platform2')
+  await panel.getByText('点播模式', { exact: true }).click()
+  await expect(panel.getByLabel('点播模式')).toBeFocused()
+  await page.getByLabel('默认追番检查间隔（分钟）').fill('121')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect.poll(() => saved).toBeTruthy()
+  expect(saved?.timing?.placeholder_wait_seconds).toBe(17)
+  expect(saved?.danmu).toEqual({ enabled: true, server_url: 'https://danmu.example/legacy', allowed_platforms: 'platform1,platform2' })
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('弹幕')
+  await expect(page.getByRole('button', { name: /内置媒体服务/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^弹幕/ })).toHaveCount(0)
+  await page.getByRole('button', { name: /内置媒体服务/ }).click()
+  await expect(panel).toBeVisible()
 })
 
 test('onboarding probes and applies git mirror', async ({ page }) => {
@@ -516,9 +584,10 @@ test('timing settings save daily schedule and request timeouts', async ({ page }
   await expect(page.getByText('Bangumi Token')).toHaveCount(0)
   await expect(page.getByText('后台检查与延迟')).toBeVisible()
   await expect(page.getByLabel('计划任务轮询间隔')).toHaveCount(0)
+  await expect(page.locator('#set-timing').getByLabel('占位等待超时（秒）')).toHaveCount(0)
+  await expect(page.locator('#set-jellyfin').getByLabel('占位等待超时（秒）')).toBeVisible()
   await page.getByLabel('收藏转移重试间隔').fill('240')
   await page.getByLabel('下载后片头片尾扫描延迟').fill('15')
-  await page.getByLabel('点播等待网盘完成').fill('20')
   await page.getByLabel('普通网络请求', { exact: true }).fill('48')
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect.poll(() => saved?.engine?.daily_time).toBe('22:45')
@@ -528,7 +597,7 @@ test('timing settings save daily schedule and request timeouts', async ({ page }
   expect(saved.timing.network_seconds).toBe(48)
   expect(saved.timing.pending_retry_seconds).toBe(240)
   expect(saved.timing.segment_delay_seconds).toBe(15)
-  expect(saved.timing.placeholder_wait_seconds).toBe(20)
+  expect(saved.timing.placeholder_wait_seconds).toBe(3)
   expect(saved.timing.scheduler_poll_seconds).toBeUndefined()
 })
 
