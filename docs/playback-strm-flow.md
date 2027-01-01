@@ -17,9 +17,11 @@
 - 真实 `.strm` 已可用时保持原生 302（已有视频路径不变，不等待）；尚未就绪时先按 `placeholder_wait_seconds` 等待，等待期内真实视频就绪直接 302，超时才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放占位 TS 分片（约 1 秒一片，H.264 + 静音 AAC）。HEAD 请求不等待且不创建持久会话。
 - HLS 占位状态文案有限集合：`status_for()` 中的标题、集数、错误详情等动态字段映射为固定状态文案（如「正在搜索片源…」「正在准备播放」「尚未下载，请重新点击播放」「已提交单集试看下载，正在等待开始」「试看下载未能开始，请稍后重新点击播放」「正在准备下载整季」「本季下载任务进行中」「视频整理失败，等待重试」「115 离线已完成，等待定位视频」「夸克离线下载完成，等待文件就绪」「懒猫下载器下载中」等），进度文案使用固定模板（「下载中 %d%%」「115 离线下载 %d%%」「夸克离线下载 %d%%」「夸克离线下载中 %d%%」「懒猫下载器下载 %d%%」「B站直下 %d%%」），百分比按 10% 分档。
 - 默认 `placeholder_hls_subtitles=true` 时，占位画面是缓存的静态黑底循环 spinner，作品名/集数/状态与精确下载进度通过每秒更新的单行 WebVTT 字幕显示；`placeholder_hls_subtitles=false` 时回退上述有限文案集合的 1s TS 文本分片。应用启动时（`initialize_background`）在后台调用 `hls_prewarm_async()`，预生成有限文案对应的 1s TS 分片写入 `hls-ph-*` 缓存，不阻塞请求线程；播放时优先命中缓存，未覆盖的文案仍回退 `_hls_kick_placeholder_ts` 按需生成且不报错。`_trim_hls_ph_cache` 保护预生成分片，不因普通分片数量增长而删除它们。每次刷新 manifest 都会更新当前状态；后台继续触发下载。HEAD 请求不持久化会话。
-- 真实 `.strm` 就绪后，服务端用 ffmpeg 探测并生成真实 TS 分片（H.264 视频流复制，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`。活动 HLS 会话不会中途 302；真实视频在首次请求时已可用则保持现有原生 302。
-- 复杂片源（非 H.264、多音轨、内嵌字幕）或 ffmpeg 探测/分片失败时，已开始的活动 HLS 会话只在当前 manifest 追加 `#EXT-X-ENDLIST` 结束，不切换为其它格式、不中途 302；下次播放重新检查真实视频。
-- HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和真实分片均支持 Range 与 HEAD。真实分片缓存和会话最多保留 4 小时，结束后清理临时目录；缓存目录下过期的 `hls-*` 临时目录会在启动/定时清理（活动会话目录除外）。
+- 「HLS 真实就绪处理」由顶层配置 `placeholder_hls_ready_mode` 选择（设置页「HLS 真实就绪处理」，默认 `endlist`；老配置缺省或非法值读取/保存取默认值，不报错）。两种模式均在真实 `.strm` 写好、`_find_real_url` 能直出（直连模式等直连链接可拿到或 fallback 可播）后触发就绪处理：
+  - `endlist`（默认，提示后结束）：占位 HLS 会话不用 ffmpeg 切真实视频分片、不追加 `#EXT-X-DISCONTINUITY`；字幕流提示「视频已就绪，请重新点击播放」并保持约 2 秒，随后视频与字幕 manifest 追加 `#EXT-X-ENDLIST` 结束本次播放流。之后用户重新点播走已有真实视频的原路径（302 直连或原路径播放）。
+  - `continue`（续播）：服务端用 ffmpeg 探测并生成真实 TS 分片（`-c:v copy`，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`；活动 HLS 会话不中途 302，真实 `.strm` 已可用时首次请求仍保持原生 302。该模式严格校验真实 H.264 参数与占位 master 一致。
+- 复杂片源（非 H.264、多视频、多音轨、内嵌字幕）或 ffmpeg/ffprobe 不可用/就绪检查失败时，两种模式都保留 fallback 结束行为：当前活动 HLS 会话只在 manifest 追加 `#EXT-X-ENDLIST` 立即结束，不切换为其它格式、不中途 302；下次播放重新检查真实视频或按原路径播放。
+- HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和 `continue` 模式真实分片均支持 Range 与 HEAD。会话最多保留 4 小时，结束后清理临时目录（`continue` 真实分片缓存与 `hls-*` 目录）；`endlist` 模式不生成真实分片缓存或临时目录。
 - 已移除旧 wait 模式的提示 MP4 与 JF 字幕流代理拦截；占位字幕统一通过 HLS WebVTT 轨道刷新。
 
 ## 兜底边界
@@ -38,10 +40,12 @@ flowchart TD
     Q --> W[按 placeholder_wait_seconds 等待，受请求 deadline 约束]
     W -->|等待期内就绪| D
     W -->|超时仍未就绪 / 异常| H[返回 HLS manifest + 占位分片/字幕]
-    H --> HR{真实 .strm 就绪且片源兼容?}
-    HR -->|是| HS[追加 DISCONTINUITY + 真实分片 + ENDLIST]
-    HR -->|复杂片源 / ffmpeg 失败| E[ENDLIST 结束当前占位会话]
+    H --> HR{真实 .strm 就绪?}
     HR -->|尚未就绪| H
+    HR -->|复杂片源 / ffmpeg 不可用| E[ENDLIST 结束当前占位会话]
+    HR -->|是| RM{placeholder_hls_ready_mode}
+    RM -->|endlist 默认| HS[字幕提示「视频已就绪，请重新点击播放」约 2s → ENDLIST → 重新点播 302]
+    RM -->|continue| HC[追加 DISCONTINUITY + 2s 真实分片 → ENDLIST]
     X[非 B 站刷新并发最多 6] -.异步.-> Q
     B[B 站独立扩展] -.异步.-> Q
 ```

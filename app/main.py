@@ -3335,6 +3335,9 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": False, "error": str(exc)})
                 if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
                     return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
+                if ("placeholder_hls_ready_mode" in patch
+                        and patch["placeholder_hls_ready_mode"] not in C.PLACEHOLDER_HLS_READY_MODES):
+                    return self._send(200, {"ok": False, "error": "无效的 HLS 真实就绪处理模式"})
                 old_cfg_for_host = C.load()
                 old_meta_host = C.user_meta_host(old_cfg_for_host)
                 if "user_meta_host" in patch:
