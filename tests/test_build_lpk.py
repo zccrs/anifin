@@ -4,6 +4,7 @@ import re
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 
@@ -98,8 +99,7 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
             remote = (Path(td) / "manifest.yml").read_text(encoding="utf-8")
         for text in (embedded, remote):
             lines = self.public_path_lines(text)
-            self.assertIn("- /jellyfin", lines)
-            self.assertIn("- /v/signed", lines)
+            self.assertCountEqual(lines, ["- /jellyfin", "- /v/signed", "- /mcp"])
             self.assertNotIn("- /", lines)
 
         with tempfile.TemporaryDirectory() as td, patch.dict(
@@ -111,9 +111,32 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
             remote = (Path(td) / "manifest.yml").read_text(encoding="utf-8")
         for text in (embedded, remote):
             lines = self.public_path_lines(text)
-            self.assertIn("- /", lines)
-            self.assertIn("- /jellyfin", lines)
-            self.assertIn("- /v/signed", lines)
+            self.assertCountEqual(lines, ["- /jellyfin", "- /v/signed", "- /mcp", "- /"])
+
+    def test_mcp_exemption_covers_exported_endpoint_without_widening_access(self):
+        """c_7jyczp：/mcp 必须精确豁免（SSO 委托携带票据），且不得开放根/管理/文件接口。"""
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, clean_env()):
+            mod = self.load_with_env({})
+            td_path = Path(td)
+            mod.step_write_exports(td_path)
+            endpoint = (td_path / "exports" / "mcp-providers" / "default" / "mcp.yml").read_text(
+                encoding="utf-8").strip().removeprefix("endpoint: ")
+            mcp_path = urllib.parse.urlparse(endpoint).path
+            self.assertEqual(mcp_path, "/mcp")
+
+            mod.step_write_manifest(td_path, {"image_id": "sha256:test"})
+            embedded = (td_path / "manifest.yml").read_text(encoding="utf-8")
+            mod.step_write_manifest_remote(td_path)
+            remote = (td_path / "manifest.yml").read_text(encoding="utf-8")
+
+        expected = ["- /jellyfin", "- /v/signed", "- /mcp"]
+        for text in (embedded, remote, (ROOT / "lzc-manifest.yml").read_text(encoding="utf-8")):
+            lines = self.public_path_lines(text)
+            self.assertEqual(lines, expected)
+            self.assertIn("- " + mcp_path, lines)
+            self.assertNotIn("- /", lines)
+            for forbidden in ("- /api", "- /admin", "- /v/signed/", "- /settings", "- /data"):
+                self.assertNotIn(forbidden, lines)
 
 
 if __name__ == "__main__":

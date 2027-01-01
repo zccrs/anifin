@@ -155,4 +155,5 @@
 - 设置页增加弹幕区块，默认使用 `https://danmu-api.zccrs.heiyu.space` 并同步 Jellyfin Danmu 插件；点播触发即异步查询新来源，先用既有来源，失败时以新来源兜底。
 - 来源支持 `batch: true`、`episode_range` 合集标记；追番优先推荐合集，界面区分合集和单集。
 - FUSE 通过 kernel cache invalidation 通知刷新 inode 和目录项缓存。Onboarding 增加 Git 加速源探测步骤；测试版 `ANIFIN_TEST_PUBLIC=1` 可公开根路径 `/`，正式包不包含该路径。
+- 懒猫 SSO `public_path` 仅精确豁免 `/jellyfin`、`/v/signed`、`/mcp`；`/mcp` 供小龙猫/平台代理委托访问携带票据绕过 SSO 重定向，应用层仍强制校验连接 key（断开即轮换），不因路径可访问或身份 Header 被清空而视为已登录。
 - 应用版本为 2.0.0。

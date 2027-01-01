@@ -314,6 +314,7 @@ application:
   public_path:__TEST_PUBLIC_PATH__
     - /jellyfin
     - /v/signed
+    - /mcp
   routes:
     - /=http://nginx.__PKG__.lzcapp:80/
 services:

@@ -25,6 +25,7 @@ application:
   public_path:
     - /jellyfin
     - /v/signed
+    - /mcp
   routes:
     - /=http://chaseanime.cloud.lazycat.app.chaseanime.lzcapp:8787/
 services:

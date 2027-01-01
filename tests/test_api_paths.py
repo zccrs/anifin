@@ -1,6 +1,7 @@
 """HTTP 路由生命周期测试。所有配置均写入临时目录，外部服务使用替身。"""
 import json
 import os
+import secrets
 import sys
 import tempfile
 import threading
@@ -38,10 +39,11 @@ class ApiPathsTest(unittest.TestCase):
             A._LAYOUT_READY.clear()
         cls.tmp.cleanup()
 
-    def call(self, path, body=None):
+    def call(self, path, body=None, headers=None):
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.url + path, data=data,
-            headers={"Content-Type": "application/json"} if data else {})
+        req_headers = {"Content-Type": "application/json"} if data else {}
+        req_headers.update(headers or {})
+        req = urllib.request.Request(self.url + path, data=data, headers=req_headers)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return json.load(r)
@@ -641,6 +643,35 @@ class ApiPathsTest(unittest.TestCase):
         self.assertTrue(first.get("ok"), first)
         self.assertTrue(second.get("ok"), second)
         self.assertTrue(second.get("channels"))
+
+    def test_mcp_public_path_requires_app_key_not_identity_headers(self):
+        """c_7jyczp：/mcp 豁免 SSO 后仍须应用层 key 鉴权；身份 Header 被清空不等于已登录。"""
+        key = "mcp-key-" + secrets.token_hex(4)
+        A.C.patch({"assistant": {"key": key, "connection": {"connected": False, "disconnected": False}}})
+        rpc = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+        identity_headers = {"X-HC-User-ID": "admin-uid", "X-HC-User-Role": "ADMIN",
+                            "X-HC-USER-TICKET": "delegated-ticket"}
+        ok = self.call("/mcp?view=default&key=" + key, rpc)
+        self.assertIn("result", ok)
+        for path in ("/mcp?view=default", "/mcp?view=default&key=wrong-key"):
+            with self.subTest(path=path):
+                bad = self.call(path, rpc, headers=identity_headers)
+                self.assertEqual(bad.get("error", {}).get("code"), -32001)
+                self.assertIn("key", bad["error"]["message"])
+        tool_rpc = {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                    "params": {"name": "anifin_community_read", "arguments": {"path": "README.md"}}}
+        denied = self.call("/mcp?view=default&key=wrong-key", tool_rpc, headers=identity_headers)
+        self.assertEqual(denied.get("error", {}).get("code"), -32001)
+        # 断开连接轮换 key 后旧 key 失效
+        A.C.patch({"assistant": {"key": secrets.token_hex(8),
+                                 "connection": {"disconnected": True}}})
+        stale = self.call("/mcp?view=default&key=" + key, rpc, headers=identity_headers)
+        self.assertEqual(stale.get("error", {}).get("code"), -32001)
+        # 未生成 key 时拒绝所有 /mcp 请求
+        A.C.patch({"assistant": {"key": ""}})
+        unconfigured = self.call("/mcp?view=default", rpc, headers=identity_headers)
+        self.assertEqual(unconfigured.get("error", {}).get("code"), -32001)
+        self.assertIn("尚未生成连接 key", unconfigured["error"]["message"])
 
 if __name__ == "__main__":
     unittest.main()
