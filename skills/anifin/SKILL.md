@@ -24,7 +24,7 @@ Anifin 是懒猫微服上的番剧媒体库与追番应用，包名 `cloud.lazyc
 ## 连接状态通道（无需 key，仅状态，不授权任何操作）
 
 - 读取状态：`GET <base>/api/assistant/status` → `status` 为 `online` / `offline` / `key_invalid` / `disconnected` / `never`；只有 `online=true` 才算当前在线。
-- 上报状态：`POST <base>/api/assistant/status`（或 `/api/assistant/client-status`），Body：
+- 上报状态：`POST <base>/api/assistant/status`，Body：
   `{"state":"online|key_invalid|disconnected|offline","client":"hermes 1.0","detail":"说明"}`
   该接口不需要 key，只更新连接状态；**所有工具操作仍然必须通过带 key 的 `/mcp`**。
 - 通信规则（双向活跃检查）：

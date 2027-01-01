@@ -158,6 +158,18 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
             self.assertIn("GET <public_base>/skill", skill_md)
             self.assertIn("/api/assistant/status", skill_md)
             self.assertNotIn("/skills", skill_md)
+            self.assertNotIn("/api/assistant/client-status", skill_md)
+
+            # 运行时 /skill 副本、lzc-build.yml resource_exports 副本与 LPK 导出副本必须一致
+            runtime_skill = (ROOT / "skills" / "anifin" / "SKILL.md").read_text(encoding="utf-8")
+            exported_src = (ROOT / "resources" / "skills" / "anifin" / "SKILL.md").read_text(
+                encoding="utf-8")
+            self.assertEqual(runtime_skill, exported_src)
+            self.assertEqual(runtime_skill, skill_md)
+            # 文档里推荐的 <base>/<public_base> 路径都必须已豁免，否则小龙猫会命中 SSO 重定向
+            allowed_paths = {line[2:] for line in EXPECTED_PUBLIC_PATH}
+            for doc_path in re.findall(r"<(?:base|public_base)>(/[A-Za-z0-9_/-]+)", skill_md):
+                self.assertIn(doc_path, allowed_paths)
 
             mod.step_write_manifest(td_path, {"image_id": "sha256:test"})
             embedded = (td_path / "manifest.yml").read_text(encoding="utf-8")
