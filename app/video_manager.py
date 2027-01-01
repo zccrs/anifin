@@ -2045,6 +2045,9 @@ class VideoManager:
             self.cfg, wid, season=season, episode=episode,
             log=self._orch_log(log), work_index=work_index)
 
+    def source_refresh_state(self, wid, season=1, episode=1):
+        return self._downloads().source_refresh_state(wid, season, episode)
+
     def run_engine(self, log=None, jf_refresh=None, force=False, follow_check=True,
                    playback_only=False, only_work=None, only_season=None):
         return self._downloads().run_engine(

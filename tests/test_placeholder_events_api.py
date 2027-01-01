@@ -1730,6 +1730,9 @@ class HlsPrewarmTest(unittest.TestCase):
         self.assertEqual(
             placeholder._hls_status_text({"refreshing": True, "text": "已触发来源刷新，正在刷新"}),
             "已触发来源刷新，正在刷新")
+        self.assertEqual(
+            placeholder._hls_status_text({"error": "来源刷新完成，未找到可下载的这一集片源"}),
+            "来源刷新完成，未找到可下载片源")
 
     def test_hls_placeholder_ts_prewarm_cache_hit_and_trim_protection(self):
         ff = self._fake_ffmpeg()

@@ -379,6 +379,14 @@ class ValidationAndCreationTest(unittest.TestCase):
 
 
 class DetachedSourceRefreshTest(unittest.TestCase):
+    def setUp(self):
+        with DM._SOURCE_REFRESH_LOCK:
+            DM._SOURCE_REFRESH_STATE.clear()
+
+    def tearDown(self):
+        with DM._SOURCE_REFRESH_LOCK:
+            DM._SOURCE_REFRESH_STATE.clear()
+
     def test_empty_sidecar_refresh_persists_then_automatically_enqueues_download(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -458,7 +466,7 @@ class DetachedSourceRefreshTest(unittest.TestCase):
         with patch.object(library, "catalog_entry", return_value=work), \
              patch.object(library, "get", return_value=work), \
              patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch.object(DM, "source_refresh_state", return_value={
+             patch.object(video_manager.VideoManager, "source_refresh_state", return_value={
                  "status": "running", "done": 2, "total": 5,
                  "current": "正在搜索可用来源"}):
             info = placeholder.status_for(cfg, work["id"], 1, 1)
@@ -466,7 +474,7 @@ class DetachedSourceRefreshTest(unittest.TestCase):
         with patch.object(library, "catalog_entry", return_value=work), \
              patch.object(library, "get", return_value=work), \
              patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch.object(DM, "source_refresh_state", return_value={
+             patch.object(video_manager.VideoManager, "source_refresh_state", return_value={
                  "status": "failed", "error": "来源刷新完成，未找到可下载的这一集片源"}):
             info = placeholder.status_for(cfg, work["id"], 1, 1)
         self.assertIn("来源刷新完成，但未能开始下载", info["text"])

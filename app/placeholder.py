@@ -241,8 +241,8 @@ def status_for(cfg, wid, season=1, ep=1, movie=False, resolve_real=True, trace=N
         return {"ok": True, "text": "\n".join(lines), "task": task, "followed": followed}
     if not followed:
         try:
-            import download_manager as _dm
-            refresh = _dm.source_refresh_state(wid, season, ep)
+            import video_manager as _vm
+            refresh = _vm.VideoManager(cfg).source_refresh_state(wid, season, ep)
         except Exception:
             refresh = {}
         if refresh.get("status") == "running":
@@ -828,6 +828,7 @@ def _hls_probe_source(ff, source, cfg=None, require_placeholder_format=False):
 _HLS_STATIC_STATUS_TEXTS = (
     "正在搜索片源…",
     "已触发来源刷新，正在刷新",
+    "来源刷新完成，未找到可下载片源",
     "正在准备播放",
     "找不到对应的番剧信息",
     "尚未下载，请重新点击播放",
@@ -941,6 +942,8 @@ def _hls_status_text(info):
     """
     if isinstance(info, dict):
         if info.get("error"):
+            if "片源" in str(info.get("error") or ""):
+                return "来源刷新完成，未找到可下载片源"
             return "试看下载未能开始，请稍后重新点击播放"
         task = info.get("task")
         if isinstance(task, dict):
