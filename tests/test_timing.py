@@ -1,9 +1,13 @@
 import datetime
+import io
 import os
+import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
@@ -76,6 +80,54 @@ class TimingTest(unittest.TestCase):
                          timing.META_MARKER_WATCH_SECONDS)
         self.assertEqual(timing.META_MARKER_WATCH_SECONDS, 60)
         self.assertEqual(timing.DEFAULT_FOLLOW_INTERVAL_MINUTES, 120)
+
+    def test_playback_timing_lines_are_atomic_under_concurrency(self):
+        class SlowStream(io.StringIO):
+            def write(self, text):
+                time.sleep(0.0005)
+                return super().write(text)
+
+        output = SlowStream()
+        per_thread = 20
+        thread_count = 8
+        errors = []
+
+        def worker(n):
+            trace = "%012x" % (n + 1)
+            stage = "stage_%s" % chr(ord("a") + n)
+            try:
+                for i in range(per_thread):
+                    timing.timed(trace, stage, lambda: None)
+                    timing.emit(trace, "config_load_wait", 1.5, count=i)
+            except Exception as exc:  # pragma: no cover - surfaced below
+                errors.append(exc)
+
+        with redirect_stdout(output):
+            threads = [threading.Thread(target=worker, args=(n,))
+                       for n in range(thread_count)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+                self.assertFalse(thread.is_alive(), "timing worker did not finish")
+        self.assertEqual(errors, [])
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len(lines), thread_count * per_thread * 2)
+        pattern = re.compile(
+            r"^\[playback-timing\] trace=[0-9a-f]{12} stage=[a-z_]+"
+            r"(?: count=\d+)? elapsed_ms=[0-9.]+$")
+        for line in lines:
+            self.assertRegex(line, pattern)
+            self.assertEqual(line.count("[playback-timing]"), 1)
+
+        exact = io.StringIO()
+        with redirect_stdout(exact):
+            timing.emit("a" * 12, "config_load_wait", 1.5, count=3)
+            timing.emit("b" * 12, "direct_total", 2.5)
+        self.assertEqual(exact.getvalue().splitlines(), [
+            "[playback-timing] trace=%s stage=config_load_wait count=3 elapsed_ms=1.5" % ("a" * 12),
+            "[playback-timing] trace=%s stage=direct_total elapsed_ms=2.5" % ("b" * 12),
+        ])
 
     def test_jellyfin_refresh_validation(self):
         timing.validate_jellyfin_refresh({"enabled": True, "time": "02:00"})

@@ -101,8 +101,7 @@ def redirect_target(handler, cfg=None):
         return _redirect_target_valid(handler, cfg, match.group(1), query,
                                       request_started, trace)
     finally:
-        print("[playback-timing] trace=%s stage=direct_total elapsed_ms=%.1f" %
-              (trace, (time.perf_counter() - total_started) * 1000), flush=True)
+        timing.emit(trace, "direct_total", (time.perf_counter() - total_started) * 1000)
 
 
 def _redirect_target_valid(handler, cfg, item_id, query, request_started, trace):
@@ -253,8 +252,7 @@ def signed_target(path, item_id, user_id, cfg, ua):
         except Exception:
             return ""
     finally:
-        print("[playback-timing] trace=%s stage=direct_total elapsed_ms=%.1f" %
-              (trace, (time.perf_counter() - total_started) * 1000), flush=True)
+        timing.emit(trace, "direct_total", (time.perf_counter() - total_started) * 1000)
 
 
 def send_redirect(handler, url):
