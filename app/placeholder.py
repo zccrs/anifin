@@ -507,6 +507,17 @@ def _cache_dir():
     return d
 
 
+def _stable_clip_text(text):
+    """把会频繁变化的下载进度文字收敛为固定文案，避免提示视频反复重生成。"""
+    lines = []
+    for line in str(text or "").splitlines():
+        if "下载" in line:
+            line = re.sub(r"（\s*\d{1,3}\s*%）", "", line)
+            line = re.sub(r"\s*\d{1,3}\s*%", "进行中", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _wrap(text, width=20):
     out = []
     for line in str(text).splitlines():
@@ -522,7 +533,7 @@ def _wrap(text, width=20):
 
 
 def make_clip(text, cache_dir=None):
-    text = _wrap(text)
+    text = _wrap(_stable_clip_text(text))
     cdir = cache_dir or _cache_dir()
     os.makedirs(cdir, exist_ok=True)
     key = hashlib.sha1(text.encode("utf-8")).hexdigest()
@@ -572,6 +583,8 @@ def make_clip(text, cache_dir=None):
 
 
 PLACEHOLDER_SECONDS = 4 * 3600
+_LONG_CLIP_FPS = "1/30"
+_LONG_CLIP_GOP = 30
 
 
 def _long_clip_seconds():
@@ -586,11 +599,11 @@ def _long_clip_seconds():
 def make_long_clip(text, cache_dir=None):
     """生成一个超长（默认 4 小时）且带当前下载状态的占位视频。
 
-    使用 1fps 静态画面，编码很快（约 1-2 秒）、文件仅几百 KB；
-    关键是向播放器/媒体服务器报告一个很长的时间长度，避免播放完 6 秒短片
-    后自动跳到下一集并误触发下一集下载。
+    静态画面按 1/30 fps 编码（4 小时共 480 帧），编码约 0.1 秒、文件几十 KB；
+    降低帧率不改变静态画面观感，时长仍向播放器/媒体服务器报告 4 小时，
+    避免播放完短片后自动跳到下一集并误触发下一集下载。
     """
-    text = _wrap(text)
+    text = _wrap(_stable_clip_text(text))
     seconds = _long_clip_seconds()
     cdir = cache_dir or _cache_dir()
     os.makedirs(cdir, exist_ok=True)
@@ -614,12 +627,15 @@ def make_long_clip(text, cache_dir=None):
             filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
         tmp = out + ".tmp.mp4"
         cmds = [
-            [ff, "-y", "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:r=1:d=%d" % seconds,
+            [ff, "-y", "-f", "lavfi",
+             "-i", "color=c=0x0f172a:s=640x360:r=%s:d=%d" % (_LONG_CLIP_FPS, seconds),
              "-vf", filt, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
-             "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-t", str(seconds), tmp],
-            [ff, "-y", "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:r=1:d=%d" % seconds,
-             "-vf", filt, "-c:v", "mpeg4", "-q:v", "8", "-pix_fmt", "yuv420p",
-             "-t", str(seconds), tmp],
+             "-g", str(_LONG_CLIP_GOP), "-pix_fmt", "yuv420p",
+             "-movflags", "+faststart", "-t", str(seconds), tmp],
+            [ff, "-y", "-f", "lavfi",
+             "-i", "color=c=0x0f172a:s=640x360:r=%s:d=%d" % (_LONG_CLIP_FPS, seconds),
+             "-vf", filt, "-c:v", "mpeg4", "-q:v", "8", "-g", str(_LONG_CLIP_GOP),
+             "-pix_fmt", "yuv420p", "-t", str(seconds), tmp],
         ]
         env = _ffmpeg_env(ff)
         for cmd in cmds:

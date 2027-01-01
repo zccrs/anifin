@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -370,6 +371,44 @@ class PlaceholderHelpersTest(unittest.TestCase):
             long_out.write_bytes(b"x" * 2000)
             with patch.object(placeholder, "_find_ffmpeg", return_value=""):
                 self.assertEqual(placeholder.make_long_clip("cached", cache_dir=tmp), str(long_out))
+
+    def test_clip_cache_ignores_progress_percentage(self):
+        self.assertEqual(placeholder._stable_clip_text("115 离线下载 45%"), "115 离线下载进行中")
+        self.assertEqual(placeholder._stable_clip_text("夸克离线下载 30%"), "夸克离线下载进行中")
+        self.assertEqual(placeholder._stable_clip_text("懒猫下载器下载 60%"), "懒猫下载器下载进行中")
+        self.assertEqual(placeholder._stable_clip_text("等待开始下载（0%）"), "等待开始下载")
+        self.assertEqual(placeholder._stable_clip_text("第1集 115 离线下载 45%"),
+                         "第1集 115 离线下载进行中")
+        self.assertEqual(placeholder._stable_clip_text("《100% 恋爱》第 1 集"),
+                         "《100% 恋爱》第 1 集")
+        with tempfile.TemporaryDirectory() as tmp:
+            text = placeholder._wrap(placeholder._stable_clip_text("115 离线下载 45%"))
+            seconds = placeholder._long_clip_seconds()
+            key = placeholder.hashlib.sha1((text + "\n" + str(seconds)).encode("utf-8")).hexdigest()
+            cached = Path(tmp) / ("long-" + key + "-%d.mp4" % seconds)
+            cached.write_bytes(b"x" * 2000)
+            with patch.object(placeholder, "_find_ffmpeg", return_value=""):
+                self.assertEqual(placeholder.make_long_clip("115 离线下载 90%", cache_dir=tmp),
+                                 str(cached))
+
+    def test_long_clip_generation_and_cache_hit_with_ffmpeg(self):
+        ff = placeholder._find_ffmpeg()
+        if not ff or not os.path.isfile(ff) or not os.access(ff, os.X_OK):
+            self.skipTest("ffmpeg unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            first = placeholder.make_long_clip(
+                "《Test》第 1 集\n115 离线下载 45%\n正在为你试看下载这一集", cache_dir=tmp)
+            self.assertTrue(first and os.path.isfile(first))
+            self.assertGreater(os.path.getsize(first), 1000)
+            info = subprocess.run([ff, "-i", first], capture_output=True, text=True).stderr
+            self.assertIn("Duration: 04:00:00.00", info)
+            mtime = os.path.getmtime(first)
+            again = placeholder.make_long_clip(
+                "《Test》第 1 集\n115 离线下载 90%\n正在为你试看下载这一集", cache_dir=tmp)
+            self.assertEqual(again, first)
+            self.assertEqual(os.path.getmtime(first), mtime)
+            other = placeholder.make_long_clip("《Test》第 1 集\n尚未下载", cache_dir=tmp)
+            self.assertNotEqual(other, first)
 
 
 class PlaceholderServeTest(unittest.TestCase):

@@ -5,7 +5,7 @@
 1. 播放器向 Jellyfin 请求播放信息或媒体流；Anifin `jfproxy` 反代请求并将 Anifin 媒体 URL 改写为签名 URL。Jellyfin 本地读取 `.strm` 内容，Anifin 不会再向 Jellyfin HTTP 拉取 `.strm` 正文。
 2. 真实 `.strm` 可用时返回真实地址。direct 模式的鉴权、Item Path、地址解析和 Range `0-0` 探测共用 `playback_direct_budget_seconds` deadline，默认 20 秒，可配置为 1–120 秒；失败或超时回退 Anifin 流代理。
 3. placeholder 没有真实 `.strm` 时，点播入队在后台执行，播放请求不做同步下载。非 B 站来源刷新仍由 `collect_sources` 并行查询，最多 6 个站点任务；B 站候选由独立扩展处理。没有“先非 B 站、再 B 站”的优先保证。
-4. placeholder 请求从入口开始共用 `placeholder_request_seconds` deadline，默认 20 秒，可配置为 1–120 秒；`placeholder_wait_seconds` 可设置更短的网盘等待（0–120 秒）。配置/状态读取、等待真实文件和动态提示生成都受请求 deadline 约束；任一调用超时或抛异常时，立即使用内置通用 MP4。动态提示依次尝试长片段、短片段和缓存片段。下载任务继续在后台进行。
+4. placeholder 请求从入口开始共用 `placeholder_request_seconds` deadline，默认 20 秒，可配置为 1–120 秒；`placeholder_wait_seconds` 可设置更短的网盘等待（0–120 秒）。配置/状态读取、等待真实文件和动态提示生成都受请求 deadline 约束；任一调用超时或抛异常时，立即使用内置通用 MP4。动态提示依次尝试长片段、短片段和缓存片段；长片段按 1/30 fps 编码（保持 4 小时时长），缓存 key 忽略下载进度百分比变化，避免同一作品反复重生成。下载任务继续在后台进行。
 5. 如果真实 `.strm` 在等待期内到达，当前请求 302 到真实流；提示 MP4 已经返回后，后续 Range 请求会重新检查真实地址并尝试 302 切换。
 
 一次点播仍只按现有选择逻辑选一个可下载候选。下载失败不会自动换到下一来源。用户重复点击由播放触发节流与下载任务去重保护。
