@@ -2558,6 +2558,18 @@ class H(BaseHTTPRequestHandler):
                                         c["score"] = -1
                                         c["note"] = "B站探测失败：" + str(exc)[:60]
                                 return
+                            def _channel_item_ok(item):
+                                text = str(item.get("title") or "")
+                                if library.is_single_episode_movie(work):
+                                    if not library.movie_release_matches(work, text):
+                                        return False
+                                    ep = _E.parse_ep(text)
+                                    if ep is not None and not (ep == 1 or 1900 <= ep <= 2099):
+                                        return False
+                                    return library.candidate_season_ok(
+                                        work, 1, {"title": text})
+                                return bool(_E.parse_ep(text))
+
                             if cid.startswith("src:"):
                                 _saved = _meta_by_source.get(cid) or []
                                 if _saved:
@@ -2602,18 +2614,6 @@ class H(BaseHTTPRequestHandler):
                                 base_q = re.sub(r"\s*第\s*[0-9一二三四五六七八九十]+\s*[季期部].*$", "", stripped).strip()
                                 if base_q and base_q not in queries:
                                     queries.append(base_q)
-                                def _channel_item_ok(item):
-                                    text = str(item.get("title") or "")
-                                    if library.is_single_episode_movie(work):
-                                        if not library.movie_release_matches(work, text):
-                                            return False
-                                        ep = _E.parse_ep(text)
-                                        if ep is not None and not (ep == 1 or 1900 <= ep <= 2099):
-                                            return False
-                                        return library.candidate_season_ok(
-                                            work, 1, {"title": text})
-                                    return bool(_E.parse_ep(text))
-
                                 for q in queries[:2]:
                                     try:
                                         items = _E.search_site(cfg, cid, q, log=lambda *a: None,

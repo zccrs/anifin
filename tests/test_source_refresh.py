@@ -672,6 +672,41 @@ class SourceRefreshTests(unittest.TestCase):
             self.assertEqual(dmhy2["note"], "找到 1 条资源")
             self.assertEqual(dmhy2["best_title"], good_items[0]["title"])
 
+    def test_custom_rss_channel_live_probe_does_not_crash_and_filters_movie_items(self):
+        # /api/channels 的 src: 自定义 RSS 分支与内置站点共用 _channel_item_ok。
+        work = {
+            "id": "1b34a261e9cc",
+            "title": "青春猪头少年不会梦到亲爱好朋友",
+            "library": "电影", "path": "电影/青春猪头少年不会梦到亲爱好朋友 (2026)",
+            "seasons": [{"season": 1, "episodes": [{"ep": 1}]}],
+        }
+        A.C.patch({"sources": {"bilibili": {"cookies": ""},
+                               "custom": [{"id": "myrss", "name": "My RSS",
+                                           "url": "https://example.test/rss"}]}})
+        valid = "[Group] 青春猪头少年不会梦到亲爱好朋友 (2026) [1080p]"
+        bad = "[Group] 青春猪头少年不会梦到亲爱好朋友 (2026) [PV]"
+        A._CHANNEL_CACHE.clear()
+        with patch.object(A.library, "catalog_entry", return_value=work), \
+             patch.object(DS, "sources_for_work", return_value=[]), \
+             patch.object(A.vbili, "find_work_episodes", return_value=({}, None)), \
+             patch.object(A.engine, "search_site", return_value=[]), \
+             patch.object(A.engine, "rss_search", return_value=[
+                 {"title": valid}, {"title": bad}]):
+            r = self.get("/api/channels?id=" + work["id"])
+        self.assertTrue(r["ok"], r)
+        ch = next(c for c in r["channels"] if c["id"] == "src:myrss")
+        self.assertEqual(ch["note"], "找到 1 条资源")
+        self.assertEqual(ch["best_title"], valid)
+        A._CHANNEL_CACHE.clear()
+        with patch.object(A.library, "catalog_entry", return_value=work), \
+             patch.object(DS, "sources_for_work", return_value=[]), \
+             patch.object(A.vbili, "find_work_episodes", return_value=({}, None)), \
+             patch.object(A.engine, "search_site", return_value=[]), \
+             patch.object(A.engine, "rss_search", return_value=[{"title": bad}]):
+            r2 = self.get("/api/channels?id=" + work["id"])
+        ch2 = next(c for c in r2["channels"] if c["id"] == "src:myrss")
+        self.assertEqual(ch2["note"], "未找到当前候选")
+
 
 if __name__ == "__main__":
     unittest.main()
