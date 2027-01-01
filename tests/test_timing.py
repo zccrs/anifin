@@ -43,7 +43,6 @@ class TimingTest(unittest.TestCase):
                 with self.assertRaises(ValueError):timing.validate({"network_seconds":value})
             for key, value in (("pending_retry_seconds", 4),
                                ("segment_delay_seconds", -1),
-                               ("placeholder_wait_seconds", 0),
                                ("placeholder_wait_seconds", 121),
                                ("playback_direct_budget_seconds", 0),
                                ("playback_direct_budget_seconds", 121),
@@ -85,6 +84,8 @@ class TimingTest(unittest.TestCase):
     def test_placeholder_wait_default_for_legacy_config(self):
         with tempfile.TemporaryDirectory() as d, patch.object(config, "CFG_PATH", d + "/config.json"):
             self.assertEqual(timing.seconds("placeholder_wait_seconds"), 3)
+            config.patch({"timing": {"placeholder_wait_seconds": 0}})
+            self.assertEqual(timing.seconds("placeholder_wait_seconds"), 0)
             config.patch({"timing": {"placeholder_wait_seconds": 20}})
             self.assertEqual(timing.seconds("placeholder_wait_seconds"), 20)
 
