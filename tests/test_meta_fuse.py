@@ -156,12 +156,16 @@ class MetaFuseTest(unittest.TestCase):
             self.root, state_path=str(self.state_path), owner="zccrs",
             cache_dir=str(self.cache), fetch=fetch or self.fetch)
 
-    def test_image_cache_expiry_never_expiry_and_touch(self):
+    def test_image_cache_expiry_covers_synthetic_files_and_ignores_access_time(self):
         cache = self.cache / "old" / "cached"
         cache.parent.mkdir(parents=True)
         cache.write_bytes(b"old")
+        synthetic = self.cache / ".series-nfo" / "series.nfo"
+        synthetic.parent.mkdir(parents=True)
+        synthetic.write_bytes(b"synthetic")
         old = time.time() - 100 * 86400
-        os.utime(cache, (old, old))
+        os.utime(cache, (time.time(), old))
+        os.utime(synthetic, (time.time(), old))
         cfg = self.base / "cfg.json"
         cfg.write_text(json.dumps({"image_cache_ttl_days": 90}), encoding="utf-8")
         fs = meta_fuse.ImageFilesystem(self.root, cache_dir=str(self.cache),
@@ -169,6 +173,8 @@ class MetaFuseTest(unittest.TestCase):
         fs._maybe_clean_image_cache(force=True)
         self.assertFalse(cache.exists())
         self.assertFalse(cache.parent.exists())
+        self.assertFalse(synthetic.exists())
+        self.assertFalse(synthetic.parent.exists())
 
         cache.parent.mkdir(parents=True)
         cache.write_bytes(b"keep")
@@ -193,20 +199,23 @@ class MetaFuseTest(unittest.TestCase):
         self.assertFalse(cache_file.exists())
         self.assertGreater(meta_storage.image_cache_revision(str(self.cache)), after_write)
 
-    def test_default_image_cache_ttl_and_recent_touch_are_preserved(self):
+    def test_cache_hit_does_not_touch_times_and_ttl_is_download_age(self):
         self.assertEqual(config.DEFAULTS["image_cache_ttl_days"], 90)
         doc = json.loads((self.root / (REL + ".anifin-stat")).read_text(encoding="utf-8"))
         cache = Path(self.fs.ensure_cached(REL, doc))
-        old = time.time() - 100 * 86400
-        os.utime(cache, (old, old))
-        self.fs._cache_last_sweep = time.time()
+        before = cache.stat()
+        revision = meta_storage.image_cache_revision(str(self.cache))
         self.fs.ensure_cached(REL, doc)
-        self.assertEqual(cache.stat().st_mtime, old)
-        self.assertGreater(cache.stat().st_atime, old)
+        after = cache.stat()
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual(after.st_atime_ns, before.st_atime_ns)
+        self.assertEqual(meta_storage.image_cache_revision(str(self.cache)), revision)
+        old = time.time() - 100 * 86400
+        os.utime(cache, (time.time(), old))
         fs = meta_fuse.ImageFilesystem(self.root, cache_dir=str(self.cache),
                                        config_path=str(self.base / "missing-config"), fetch=self.fetch)
         fs._maybe_clean_image_cache(force=True)
-        self.assertTrue(cache.exists())
+        self.assertFalse(cache.exists())
 
     def test_root_and_directory_getattr_are_directories(self):
         st = self.fs.getattr("/")

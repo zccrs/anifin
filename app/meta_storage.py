@@ -75,10 +75,14 @@ def _scan_image_cache(root, collect_items):
                     continue
                 if not stat.S_ISREG(st.st_mode):
                     continue
+                rel = os.path.relpath(fp, root).replace(os.sep, "/")
+                # .series-nfo entries are synthesized metadata used by FUSE, not
+                # downloaded image-cache records shown in the downloads page.
+                if rel == ".series-nfo" or rel.startswith(".series-nfo/"):
+                    continue
                 count += 1
                 total += int(st.st_size)
                 if collect_items:
-                    rel = os.path.relpath(fp, root).replace(os.sep, "/")
                     items.append({
                         "path": rel,
                         "relative_path": rel,

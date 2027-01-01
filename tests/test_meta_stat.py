@@ -321,8 +321,10 @@ class ImageCacheListTest(unittest.TestCase):
             cache = root / "cache"
             a = cache / "动漫" / "2026年-秋季番" / "作品" / "poster.webp"
             b = cache / "动漫" / "2026年-秋季番" / "作品" / "fanart.jpg"
+            synthetic = cache / ".series-nfo" / "abc.nfo"
             tmp = cache / "动漫" / "poster.webp.tmp-1"
-            for p, data in ((a, b"abc"), (b, b"12345"), (tmp, b"xx")):
+            for p, data in ((a, b"abc"), (b, b"12345"),
+                            (synthetic, b"synthetic metadata"), (tmp, b"xx")):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(data)
             os.utime(a, (1700000200, 1700000100))
@@ -339,6 +341,7 @@ class ImageCacheListTest(unittest.TestCase):
             "动漫/2026年-秋季番/作品/fanart.jpg",
         })
         self.assertNotIn("动漫/poster.webp.tmp-1", by_path)
+        self.assertNotIn(".series-nfo/abc.nfo", by_path)
         self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["size"], 3)
         self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["downloaded_at"], 1700000100)
         self.assertNotIn("atime", by_path["动漫/2026年-秋季番/作品/poster.webp"])
