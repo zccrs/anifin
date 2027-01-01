@@ -1,7 +1,10 @@
 import os
 import sys
 import io
+import re
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -21,6 +24,7 @@ class ProxyHandler:
         self.wfile = io.BytesIO()
         self.responses = []
         self.sent_headers = []
+        self.close_connection = False
 
     def send_response(self, status, _reason=None):
         self.responses.append(status)
@@ -72,6 +76,27 @@ class ProxyConnection:
 
     def close(self):
         pass
+
+
+def _decode_chunks(raw):
+    out = bytearray()
+    pos = 0
+    while pos < len(raw):
+        end = raw.find(b"\r\n", pos)
+        if end < 0:
+            break
+        size = int(raw[pos:end], 16)
+        pos = end + 2
+        if size == 0:
+            break
+        out.extend(raw[pos:pos + size])
+        pos += size + 2
+    return out.decode("utf-8")
+
+
+def _vtt_seconds(value):
+    h, m, s = value.split(":")
+    return int(h) * 3600 + int(m) * 60 + float(s)
 
 
 class FollowTests(unittest.TestCase):
@@ -128,17 +153,18 @@ class FollowTests(unittest.TestCase):
 
     def test_proxy_serves_wait_subtitle_and_preserves_non_placeholder_subtitle(self):
         iid = "d" * 32
-        path = f"/jellyfin/Videos/{iid}/ms1/Subtitles/0/Stream.vtt?UserId=user"
+        path = f"/jellyfin/Videos/{iid}/ms1/Subtitles/0/Stream.vtt?UserId=spoofed"
         generated = ProxyHandler(path)
         with patch("direct_stream.redirect_target", return_value=""), \
+             patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+             patch.object(jfproxy, "_playback_identity", return_value="real-user") as identity, \
              patch.object(placeholder, "wait_subtitle_for_item", side_effect=[
                  {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
                   "text": "status 42%"},
                  {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
                   "text": "status 53%"},
-                 None]), \
-             patch("jfproxy.time.sleep"), \
-             patch.object(jfproxy, "upstream", side_effect=AssertionError("should intercept")):
+                 None]) as wait, \
+             patch("jfproxy.time.sleep"):
             jfproxy.proxy(generated)
         self.assertEqual(generated.responses, [200])
         self.assertIn(("Transfer-Encoding", "chunked"), generated.sent_headers)
@@ -146,21 +172,207 @@ class FollowTests(unittest.TestCase):
                              for name, _ in generated.sent_headers))
         self.assertIn(b"status 42%", generated.wfile.getvalue())
         self.assertIn(b"status 53%", generated.wfile.getvalue())
-        self.assertIn(("Cache-Control", "no-store, no-cache, must-revalidate"),
+        self.assertIn(("Cache-Control",
+                       "no-store, no-cache, must-revalidate, no-transform"),
                       generated.sent_headers)
+        self.assertIn(("X-Accel-Buffering", "no"), generated.sent_headers)
+        identity.assert_called_once()
+        self.assertEqual(wait.call_args_list[0].args[:2], (iid, "real-user"))
+        # Every refresh gets a fresh trace instead of reusing the request trace.
+        traces = [call.kwargs.get("trace") for call in wait.call_args_list]
+        self.assertEqual(len(traces), 3)
+        self.assertEqual(len(set(traces)), 3)
+
+        # Unauthenticated subtitle requests must not be intercepted.
+        placeholder._WAIT_SUBTITLE_SESSIONS.clear()
+        unauthenticated = ProxyHandler(path)
+        upstream = ProxyConnection("jf", 8096)
+        with patch("direct_stream.redirect_target", return_value=""), \
+             patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+             patch.object(jfproxy, "_playback_identity", return_value=""), \
+             patch.object(placeholder, "wait_subtitle_for_item") as wait, \
+             patch("danmu_refresh.intercept", return_value=False), \
+             patch("http.client.HTTPConnection", return_value=upstream):
+            jfproxy.proxy(unauthenticated)
+        wait.assert_not_called()
+        self.assertEqual(unauthenticated.responses, [200])
+        self.assertEqual(unauthenticated.wfile.getvalue(), b"JF original subtitle")
+        self.assertTrue(upstream.requested)
 
         # Without an active placeholder session, preserve the Jellyfin response.
-        placeholder._WAIT_SUBTITLE_SESSIONS.clear()
         normal = ProxyHandler(path)
         upstream = ProxyConnection("jf", 8096)
         with patch("direct_stream.redirect_target", return_value=""), \
              patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+             patch.object(jfproxy, "_playback_identity", return_value="real-user"), \
+             patch.object(placeholder, "wait_subtitle_for_item", return_value=None), \
              patch("danmu_refresh.intercept", return_value=False), \
              patch("http.client.HTTPConnection", return_value=upstream):
             jfproxy.proxy(normal)
         self.assertEqual(normal.responses, [200])
         self.assertEqual(normal.wfile.getvalue(), b"JF original subtitle")
         self.assertTrue(upstream.requested)
+
+        # A transient initial failure (retry marker) must not start an empty
+        # subtitle stream; forward to JF instead.
+        retrying = ProxyHandler(path)
+        upstream = ProxyConnection("jf", 8096)
+        with patch("direct_stream.redirect_target", return_value=""), \
+             patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+             patch.object(jfproxy, "_playback_identity", return_value="real-user"), \
+             patch.object(placeholder, "wait_subtitle_for_item",
+                          return_value={"retry": True, "format": "vtt",
+                                        "session_token": "tok"}), \
+             patch("danmu_refresh.intercept", return_value=False), \
+             patch("http.client.HTTPConnection", return_value=upstream):
+            jfproxy.proxy(retrying)
+        self.assertEqual(retrying.responses, [200])
+        self.assertEqual(retrying.wfile.getvalue(), b"JF original subtitle")
+        self.assertTrue(upstream.requested)
+
+    def test_wait_subtitle_cues_track_monotonic_time_during_slow_refresh(self):
+        response = {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                    "text": "status 1", "start_offset": 0}
+        refreshed = {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                     "text": "status 2", "start_offset": 0}
+        release = threading.Event()
+        calls = []
+
+        def refresh():
+            calls.append(time.monotonic())
+            if len(calls) == 1:
+                release.wait(0.05)
+                return refreshed
+            return None
+
+        def releaser():
+            time.sleep(0.05)
+            release.set()
+
+        threading.Thread(target=releaser, daemon=True).start()
+        handler = ProxyHandler("/jellyfin/Videos/" + "a" * 32 + "/ms/Subtitles/0/Stream.vtt")
+        started = time.monotonic()
+        jfproxy._send_wait_subtitle(handler, response, refresh=refresh,
+                                    refresh_interval=0.02)
+        elapsed = time.monotonic() - started
+        body = _decode_chunks(handler.wfile.getvalue())
+        self.assertIn("status 2", body)
+        cues = [(m.group(1), m.group(2), m.group(3)) for m in re.finditer(
+            r"(\d\d:\d\d:\d\d\.\d\d\d) --> (\d\d:\d\d:\d\d\.\d\d\d)\n([^\n]+)", body)]
+        self.assertGreaterEqual(len(cues), 4)
+        starts = [_vtt_seconds(c[0]) for c in cues]
+        ends = [_vtt_seconds(c[1]) for c in cues]
+        # Timestamps follow real monotonic time, not an index++ counter.
+        self.assertLess(starts[-1], elapsed + 0.1)
+        for idx in range(1, len(cues)):
+            self.assertGreaterEqual(starts[idx], ends[idx - 1] - 0.002)
+            self.assertLessEqual(starts[idx], ends[idx - 1] + 0.1)
+        self.assertTrue(handler.wfile.getvalue().endswith(b"0\r\n\r\n"))
+
+    def test_wait_subtitle_refresh_errors_retry_and_terminate(self):
+        response = {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                    "text": "status 1", "start_offset": 0}
+        refreshed = {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                     "text": "status 2", "start_offset": 0}
+        attempts = []
+
+        def refresh():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise RuntimeError("transient")
+            if len(attempts) == 2:
+                return refreshed
+            return None
+
+        handler = ProxyHandler("/jellyfin/Videos/" + "b" * 32 + "/ms/Subtitles/0/Stream.vtt")
+        jfproxy._send_wait_subtitle(handler, response, refresh=refresh,
+                                    refresh_interval=0.01)
+        body = _decode_chunks(handler.wfile.getvalue())
+        self.assertIn("status 1", body)
+        self.assertIn("status 2", body)
+        self.assertTrue(handler.wfile.getvalue().endswith(b"0\r\n\r\n"))
+
+        failing = ProxyHandler("/jellyfin/Videos/" + "c" * 32 + "/ms/Subtitles/0/Stream.vtt")
+        with patch.object(jfproxy, "_WAIT_SUBTITLE_MAX_REFRESH_ERRORS", 2):
+            jfproxy._send_wait_subtitle(
+                failing, response,
+                refresh=lambda: (_ for _ in ()).throw(RuntimeError("persistent")),
+                refresh_interval=0.005)
+        self.assertTrue(failing.wfile.getvalue().endswith(b"0\r\n\r\n"))
+        self.assertTrue(failing.close_connection)
+
+    def test_wait_subtitle_disconnect_closes_and_clears_session(self):
+        item_id = "e" * 32
+        parsed = placeholder.parse_path("/v/placeholder/abcdef123456/S01E01")
+        self.assertTrue(placeholder._register_wait_subtitle(
+            item_id, "user1", parsed, {"id": "abcdef123456", "title": "Test",
+                                       "seasons": []}))
+        session = placeholder._WAIT_SUBTITLE_SESSIONS[placeholder._wait_subtitle_key(item_id)]
+        token = session["token"]
+
+        class BrokenWfile:
+            def __init__(self):
+                self.writes = 0
+
+            def write(self, _data):
+                self.writes += 1
+                if self.writes > 1:
+                    raise BrokenPipeError("gone")
+
+            def flush(self):
+                pass
+
+        handler = ProxyHandler("/jellyfin/Videos/" + item_id + "/ms/Subtitles/0/Stream.vtt")
+        handler.wfile = BrokenWfile()
+        jfproxy._send_wait_subtitle(
+            handler, {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                      "text": "status", "start_offset": 0},
+            refresh=None, item_id=item_id, session_token=token)
+        self.assertTrue(handler.close_connection)
+        self.assertNotIn(placeholder._wait_subtitle_key(item_id),
+                         placeholder._WAIT_SUBTITLE_SESSIONS)
+
+    def test_wait_subtitle_head_and_ass_headers_and_text(self):
+        response = {
+            "content_type": "text/x-ssa; charset=utf-8", "format": "ass",
+            "header": "[Script Info]\nScriptType: v4.00+\n",
+            "text": "《T》第 1 集  status\r\nsecond,line", "start_offset": 0,
+        }
+        head = ProxyHandler("/jellyfin/Videos/" + "f" * 32 + "/ms/Subtitles/0/Stream.ass",
+                            command="HEAD")
+        get = ProxyHandler("/jellyfin/Videos/" + "f" * 32 + "/ms/Subtitles/0/Stream.ass")
+        jfproxy._send_wait_subtitle(head, response)
+        jfproxy._send_wait_subtitle(get, response)
+        self.assertEqual(head.responses, [200])
+        self.assertEqual(get.responses, [200])
+        self.assertEqual(head.sent_headers, get.sent_headers)
+        self.assertIn(("Transfer-Encoding", "chunked"), head.sent_headers)
+        self.assertFalse(any(name.lower() == "content-length"
+                             for name, _ in head.sent_headers))
+        self.assertIn(("X-Accel-Buffering", "no"), head.sent_headers)
+        self.assertTrue(any(name == "Cache-Control" and "no-transform" in value
+                            for name, value in head.sent_headers))
+        self.assertEqual(head.wfile.getvalue(), b"")
+        body = _decode_chunks(get.wfile.getvalue())
+        self.assertIn("[Script Info]", body)
+        self.assertIn(
+            "Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,"
+            "《T》第 1 集  status\\Nsecond，line", body)
+        self.assertTrue(get.wfile.getvalue().endswith(b"0\r\n\r\n"))
+        vtt = jfproxy._wait_subtitle_cue("line1\r\nline2 --> x", 0, 1, "vtt")
+        self.assertEqual(vtt, "00:00:00.000 --> 00:00:01.000\nline1 line2 → x\n\n")
+
+    def test_wait_subtitle_refresh_interval_is_one_second(self):
+        handler = ProxyHandler("/jellyfin/Videos/" + "1" * 32 + "/ms/Subtitles/0/Stream.vtt")
+        sleeps = []
+        with patch.object(jfproxy.time, "sleep", side_effect=lambda delay: sleeps.append(delay)):
+            jfproxy._send_wait_subtitle(
+                handler, {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                          "text": "status", "start_offset": 0},
+                refresh=lambda: None)
+        self.assertTrue(sleeps)
+        self.assertAlmostEqual(sleeps[0], 1.0, delta=0.05)
+        self.assertTrue(handler.wfile.getvalue().endswith(b"0\r\n\r\n"))
 
     def test_proxy_routes(self):
         uid, iid = "a" * 32, "b" * 32
