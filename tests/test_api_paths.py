@@ -61,6 +61,17 @@ class ApiPathsTest(unittest.TestCase):
         Path(A.C.CFG_PATH).unlink(missing_ok=True)
         A.C.load()
 
+    def catalog_work_detail(self, meta, entry):
+        with patch.object(A.C, "load", return_value={"meta_dir": str(meta)}), \
+             patch.object(A.library, "get", return_value=None), \
+             patch.object(A.library, "catalog_entry", return_value=entry), \
+             patch.object(A, "_work_metadata_root", return_value=str(meta)), \
+             patch("platforms.for_work", return_value=[]), \
+             patch("download_sources.episode_sources", return_value={}), \
+             patch("danmaku.files", return_value=set()), \
+             patch.object(A.video_manager.VideoManager, "existing_video_map", return_value={}):
+            return self.call("/api/work?id=" + str(entry.get("id") or ""))
+
     def test_about_info(self):
         r = self.call("/api/about")
         self.assertTrue(r["ok"])
@@ -262,6 +273,76 @@ class ApiPathsTest(unittest.TestCase):
             self.assertEqual(w3["seasons"][0]["episodes"][0]["ep"], 1)
             self.assertEqual(w3["seasons"][0]["episodes"][0]["thumb"], explicit)
 
+    def test_catalog_movie_episode_thumb_falls_back_to_poster(self):
+        # 线上电影详情（章鱼哔的原罪，e9f4b3b7410f）：catalog 分集 thumb 为空，
+        # 电影又走 catalog 路径不进本地扫描，详情页剧集卡片必须回退作品 poster。
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "电影/章鱼哔的原罪 -谢谢你，明天见- (2026)"
+            poster = meta / rel / "poster.jpg"
+            poster.parent.mkdir(parents=True)
+            poster.write_bytes(b"movie-poster")
+            entry = {
+                "id": "e9f4b3b7410f", "title": "章鱼哔的原罪 -谢谢你，明天见-",
+                "year": "2026", "library": "电影", "path": rel,
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "章鱼哔的罪孽 -谢谢你，明天见-", "thumb": ""}]}],
+            }
+            r = self.catalog_work_detail(meta, entry)
+            self.assertTrue(r["ok"])
+            work = r["work"]
+            ep = work["seasons"][0]["episodes"][0]
+            self.assertEqual(ep["thumb"], "poster.jpg")
+            self.assertEqual(ep["thumb_v"], work["poster_v"])
+            self.assertTrue(ep["thumb_v"])
+            with patch.object(A.C, "load", return_value={"meta_dir": str(meta)}):
+                st, ct, body = self.raw_get(
+                    "/api/img?path=" + urllib.parse.quote(rel + "/poster.jpg"))
+            self.assertEqual(st, 200)
+            self.assertEqual(body, b"movie-poster")
+            self.assertEqual(ct, "image/jpeg")
+
+    def test_catalog_movie_episode_keeps_explicit_thumb(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "电影/显式剧照示例 (2026)"
+            root = meta / rel
+            root.mkdir(parents=True)
+            (root / "poster.jpg").write_bytes(b"movie-poster")
+            explicit = "Season 01/ep01-thumb.webp"
+            (root / explicit).parent.mkdir(parents=True)
+            (root / explicit).write_bytes(b"episode-thumb")
+            entry = {
+                "id": "b0b000000001", "title": "显式剧照示例", "year": "2026",
+                "library": "电影", "path": rel,
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "正片", "thumb": explicit}]}],
+            }
+            r = self.catalog_work_detail(meta, entry)
+            self.assertTrue(r["ok"])
+            ep = r["work"]["seasons"][0]["episodes"][0]
+            self.assertEqual(ep["thumb"], explicit)
+            self.assertTrue(ep["thumb_v"])
+
+    def test_catalog_anime_episode_thumb_stays_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "动漫/2026年-冬季番/番剧示例 (2026)"
+            poster = meta / rel / "poster.jpg"
+            poster.parent.mkdir(parents=True)
+            poster.write_bytes(b"anime-poster")
+            entry = {
+                "id": "a11ce0000001", "title": "番剧示例", "year": "2026",
+                "library": "动漫", "path": rel,
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "第1集", "thumb": ""}]}],
+            }
+            r = self.catalog_work_detail(meta, entry)
+            self.assertTrue(r["ok"])
+            ep = r["work"]["seasons"][0]["episodes"][0]
+            self.assertEqual(ep["thumb"], "")
+            self.assertTrue(r["work"]["has_poster"])
+
     def test_poster_api_resolves_metadata_view_for_catalog_entry(self):
         with tempfile.TemporaryDirectory() as td:
             meta = Path(td)
@@ -314,6 +395,19 @@ class ApiPathsTest(unittest.TestCase):
                               ("last_daily", "2026-12-20")):
             self.assertEqual(cfg["engine"][key], expected)
         self.assertNotIn("favorite_download_mode", cfg["engine"])
+
+    def test_vod_mode_default_legacy_and_validation(self):
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "wait")
+        Path(A.C.CFG_PATH).write_text(json.dumps({"stream_mode": "proxy"}), encoding="utf-8")
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "wait")
+        Path(A.C.CFG_PATH).write_text(json.dumps({"vod_mode": "invalid"}), encoding="utf-8")
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "wait")
+        self.assertTrue(self.call("/api/config", {"vod_mode": "hls"})["ok"])
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "hls")
+        bad = self.call("/api/config", {"vod_mode": "bad"})
+        self.assertFalse(bad["ok"])
+        self.assertIn("点播模式", bad["error"])
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "hls")
 
     def test_events_snapshot_covers_download_page_data_sources(self):
         with tempfile.TemporaryDirectory() as td:

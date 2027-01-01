@@ -90,6 +90,27 @@ class PlaybackUrlsTest(unittest.TestCase):
             self.assertTrue(redirect.startswith("https://anifin.example/v/signed/"))
             self.assertEqual(P.verify(redirect.split(P.PREFIX)[1], CFG), "/v/115/abc/test.mkv")
 
+    def test_hls_segment_paths_are_signed_and_do_not_trigger_playback(self):
+        seg = PATH + "/hls/ph/0.ts"
+        self.assertTrue(P.valid_path(seg))
+        self.assertTrue(P.owned_url("http://evil.example" + seg, CFG))
+        url = P.signed_url(seg, "https://example.test", CFG)
+        self.assertTrue(url)
+        self.assertEqual(P.verify(url.split(P.PREFIX)[1], CFG), seg)
+        h = SimpleNamespace(path=url.split("example.test")[1], command="GET",
+                            headers={"Host": "anifin.example"})
+        with patch("config.load", return_value=CFG), \
+             patch("placeholder.serve") as serve, \
+             patch.object(placeholder, "on_placeholder_playback") as trigger:
+            P.serve(h)
+            args, kwargs = serve.call_args
+            self.assertEqual(args, (h, seg))
+            signed = kwargs["sign_url"](PATH + "/hls/real/1.ts")
+            self.assertTrue(signed.startswith("https://anifin.example/v/signed/"))
+            self.assertEqual(P.verify(signed.split(P.PREFIX)[1], CFG),
+                             PATH + "/hls/real/1.ts")
+            trigger.assert_not_called()
+
     def test_placeholder_direct_play_queues_work(self):
         work = {"id": "336d316f770c"}
         with patch("library.catalog_entry", return_value=work), patch.object(placeholder, "_queue_playback") as queue:

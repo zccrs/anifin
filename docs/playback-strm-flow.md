@@ -5,10 +5,19 @@
 1. 播放器向 Jellyfin 请求播放信息或媒体流；Anifin `jfproxy` 反代请求并将 Anifin 媒体 URL 改写为签名 URL。Jellyfin 本地读取 `.strm` 内容，Anifin 不会再向 Jellyfin HTTP 拉取 `.strm` 正文。
 2. 真实 `.strm` 可用时返回真实地址。direct 模式的鉴权、Item Path、地址解析和 Range `0-0` 探测共用 `playback_direct_budget_seconds` deadline，默认 20 秒，可配置为 1–120 秒；失败或超时回退 Anifin 流代理。探测只校验上游响应头（最多 1 秒），不等待响应体首字节：302 之后由播放器直接向真实上游取流，服务端若在此等待首字节会让同一段上游启动耗时被计算两次。探测超时按可用处理并乐观返回 302，HTTP 失效错误（401/403/404/410/412）仍刷新直链后重试一次。
 3. placeholder 没有真实 `.strm` 时，点播入队在后台执行，播放请求不做同步下载。非 B 站来源刷新仍由 `collect_sources` 并行查询，最多 6 个站点任务；B 站候选由独立扩展处理。没有“先非 B 站、再 B 站”的优先保证。
-4. placeholder 请求从入口开始共用 `placeholder_request_seconds` deadline，默认 20 秒，可配置为 1–120 秒；`placeholder_wait_seconds` 可设置更短的网盘等待（0–120 秒）。配置/状态读取、等待真实文件和动态提示生成都受请求 deadline 约束；任一调用超时或抛异常时，立即使用内置通用 MP4。动态提示依次尝试长片段、短片段和缓存片段。下载任务继续在后台进行。
+4. placeholder 请求从入口开始共用 `placeholder_request_seconds` deadline，默认 20 秒，可配置为 1–120 秒；`placeholder_wait_seconds` 可设置更短的网盘等待（0–120 秒）。配置/状态读取、等待真实文件和动态提示生成都受请求 deadline 约束；任一调用超时或抛异常时，立即使用内置通用 MP4。动态提示依次尝试长片段、短片段和缓存片段；长片段按 1/30 fps 编码（保持 4 小时时长），缓存 key 忽略下载进度百分比变化，避免同一作品反复重生成。下载任务继续在后台进行。
 5. 如果真实 `.strm` 在等待期内到达，当前请求 302 到真实流；提示 MP4 已经返回后，后续 Range 请求会重新检查真实地址并尝试 302 切换。
 
 一次点播仍只按现有选择逻辑选一个可下载候选。下载失败不会自动换到下一来源。用户重复点击由播放触发节流与下载任务去重保护。
+
+## 点播模式（`vod_mode`）
+
+- 设置页「内置媒体服务 → 点播模式」提供两个值：`wait`（默认，当前等待真实视频模式）和 `hls`（占位流先播，就绪后自动续播）。旧配置缺少 `vod_mode` 或值非法时按 `wait` 读取/保存，`wait` 路径行为不变。
+- `hls` 模式：首次请求仍先等待真实视频，受 `placeholder_wait_seconds` 与 `placeholder_request_seconds` 约束；等待期内真实 `.strm` 到达则直接原生 302（已有视频路径不变）。等待超时后仍无真实视频，才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`）并播放占位 TS 分片（约 1 秒一片，H.264 + 静音 AAC）。
+- 占位分片按当前检索状态/下载进度动态生成：每次刷新 manifest 都会更新状态文案，并在后台预生成对应 TS（状态不变时复用缓存）；新的占位分片请求使用最新就绪的状态分片，因此播放器可看到「视频检索状态/下载进度」持续刷新。后台继续触发下载。HEAD 请求不持久化 HLS 会话，后续 GET 仍会执行等待超时、播放事件通知和队列触发。
+- 真实 `.strm` 就绪后，服务端用 ffmpeg 探测并生成真实 TS 分片（H.264 视频流复制，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`。活动 HLS 会话不会中途 302；真实视频在首次请求时已可用则保持现有原生 302。
+- 复杂片源（非 H.264、多音轨、内嵌字幕）或 ffmpeg 探测/分片失败时，回退 `wait` 路径（真实可用时原生 302，否则提示 MP4），不返回 500/502；**已开始的活动 HLS 会话回退时只在当前 manifest 追加 `#EXT-X-ENDLIST` 结束，不切换为 MP4、不中途 302**，下次播放按 `wait` 路径处理。等待超时后 HLS 生成失败也不会再次等待。
+- HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和真实分片均支持 Range 与 HEAD。真实分片缓存和会话最多保留 4 小时，结束后清理临时目录；缓存目录下过期的 `hls-*` 临时目录会在启动/定时清理（活动会话目录除外）。
 
 ## 兜底边界
 
@@ -20,7 +29,13 @@
 flowchart TD
     P[播放器] --> J[Jellyfin 经 jfproxy]
     J --> S[签名 URL / placeholder]
-    S --> R{真实 .strm 已可用?}
+    S --> M{vod_mode}
+    M -->|wait 默认| R{真实 .strm 已可用?}
+    M -->|hls| H[同一 URL 返回 HLS manifest + 占位分片]
+    H --> HR{真实 .strm 就绪且片源兼容?}
+    HR -->|是| HS[追加 DISCONTINUITY + 真实分片 + ENDLIST]
+    HR -->|复杂片源 / ffmpeg 失败| G
+    HR -->|尚未就绪| H
     R -->|是| D[302 真实流]
     R -->|否| Q[后台入队一个候选]
     Q --> W[等待真实文件，受请求 deadline 限制]

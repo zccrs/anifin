@@ -9,6 +9,8 @@ CFG_PATH = os.environ.get("CHASEANIME_CFG", "/data/config.json")
 UNIFIED_META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
 _lock = threading.RLock()
 
+VOD_MODES = ("wait", "hls")
+
 DEFAULTS = {
     # 统一元数据目录 = Git/镜像只读下层 + 持久化用户可写上层
     "meta_dir": UNIFIED_META_ROOT,
@@ -27,6 +29,7 @@ DEFAULTS = {
     "user_meta_host": "",               # 高级：写入用户元数据 .strm 的地址前缀；空=自动（懒猫内网地址优先，否则 public_base）
     "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "direct",            # direct 或 proxy；直连不可用时自动回退代理
+    "vod_mode": "wait",                  # wait 或 hls；默认等待真实视频，HLS 为占位流先播再续真实
     "storage": {
         "115": {"enabled": False, "cookies": ""},
         "quark": {"enabled": False, "access_token": "", "refresh_token": "",
@@ -177,6 +180,8 @@ def _sanitize(cfg):
     """Drop removed scheduling settings while keeping old config readable."""
     if not isinstance(cfg, dict):
         return cfg
+    if cfg.get("vod_mode") not in VOD_MODES:
+        cfg["vod_mode"] = "wait"
     timing_cfg = cfg.get("timing")
     if isinstance(timing_cfg, dict):
         cfg["timing"] = {k: v for k, v in timing_cfg.items() if k in timing.LIMITS}
