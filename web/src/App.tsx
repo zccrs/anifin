@@ -2835,7 +2835,9 @@ export default function App() {
                       const segs = skip[key] || []
                       const fmt = (t: number) => Math.floor(t / 60) + ':' + String(Math.round(t % 60)).padStart(2, '0')
                       const open = epOpen === key
-                      const thumbUrl = e.thumb ? imgUrl((cur.path || '') + '/' + e.thumb, e.thumb_v) : ''
+                      const thumbUrl = e.thumb
+                        ? imgUrl((cur.path || '') + '/' + e.thumb, e.thumb_v)
+                        : ((cur.has_poster || cur.poster) ? posterUrl(cur) : '')
                       const epVideos = (Array.isArray(e.videos) && e.videos.length)
                         ? e.videos
                         : (e.video_path ? [{ path: e.video_path, name: e.video_name || '', size: e.video_size || 0, source_label: e.download_source_label || '' }] : [])
