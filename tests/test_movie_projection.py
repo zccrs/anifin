@@ -465,6 +465,36 @@ class MovieProjectionTest(unittest.TestCase):
         self.assertEqual(booked, [])
         self.assertEqual(libs, [original])
 
+    def test_sync_preserves_stale_movie_library_nested_in_user_tree(self):
+        self._write_anime_work("动漫/2026年-秋季番/番剧 (2026)")
+        user_root = self.base / "user-root"
+        custom_dir = user_root / "电影" / "自建电影库"
+        custom_dir.mkdir(parents=True)
+        original = {"Name": "电影", "Locations": [str(custom_dir)],
+                    "CollectionType": "tvshows"}
+        libs = [original]
+        deleted = []
+        booked = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        with patch.object(jf.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf.jelly, "delete_library",
+                          side_effect=lambda *a, **k: (deleted.append(a[2]) or {"ok": True})), \
+             patch.object(jf.jelly, "book_library",
+                          side_effect=lambda *a, **k: (booked.append(a[2]) or {"ok": True})), \
+             patch.object(jf, "_followed_paths", return_value={MOVIE_REL}), \
+             patch.object(jf, "order_views", return_value={"ok": True}):
+            result = jf.sync("http://jf", "key", str(user_root), log=lambda *_: None)
+        self.assertFalse(result["ok"])
+        self.assertIn("电影", [e["name"] for e in result["errors"]])
+        self.assertEqual(deleted, [])
+        self.assertNotIn("电影", [b[0] for b in booked])
+        self.assertEqual(libs, [original])
+
     def test_sync_preserves_non_owned_quarter_library_with_stale_type(self):
         self._write_anime_work("动漫/2026年-秋季番/番剧 (2026)")
         libs = [{"Name": "2026年-十月",
