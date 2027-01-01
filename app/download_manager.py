@@ -31,6 +31,8 @@ import lazy_drive
 _SOURCE_REFRESH_LOCK = threading.Lock()
 _SOURCE_REFRESH_ACTIVE = set()
 _SOURCE_REFRESH_COOLDOWN = {}
+_SOURCE_REFRESH_STATE = {}
+_SOURCE_REFRESH_WAITERS = {}
 _SOURCE_REFRESH_TTL = 60.0
 MAX_NORMALIZE_RETRIES = 3
 
@@ -610,6 +612,12 @@ def _source_refresh_key(wid, season):
     return (str(wid), int(season))
 
 
+def source_refresh_state(wid, season, episode):
+    """Return playback refresh state for one episode, if a detached search ran."""
+    with _SOURCE_REFRESH_LOCK:
+        return dict(_SOURCE_REFRESH_STATE.get((str(wid), int(season), int(episode))) or {})
+
+
 def _persist_live_sources(work, meta_dir, rel, season, items):
     """Merge live-search candidates into sidecars without dropping dedupe state.
 
@@ -643,18 +651,36 @@ def _persist_live_sources(work, meta_dir, rel, season, items):
     return DS.merge_and_write_sidecars(work, meta_dir, rel, season, grouped)
 
 
-def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallback=False):
-    """Launch one detached live search; persist it and use it as failure fallback."""
+def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallback=False,
+                              episodes=None):
+    """Launch/reuse one season search and retry every waiting episode after it persists."""
     key = _source_refresh_key(wid, season)
+    try:
+        waiting_eps = {int(episode)}
+        waiting_eps.update(int(ep) for ep in (episodes or []) if int(ep) > 0)
+    except (TypeError, ValueError):
+        waiting_eps = {int(episode)}
     now = time.monotonic()
     with _SOURCE_REFRESH_LOCK:
         last = _SOURCE_REFRESH_COOLDOWN.get(key)
-        if key in _SOURCE_REFRESH_ACTIVE or (last is not None and now - last < _SOURCE_REFRESH_TTL):
+        if key in _SOURCE_REFRESH_ACTIVE:
+            _SOURCE_REFRESH_WAITERS.setdefault(key, set()).update(waiting_eps)
+            for ep in waiting_eps:
+                _SOURCE_REFRESH_STATE[(str(wid), int(season), ep)] = {
+                    "status": "running", "done": 0, "total": 0,
+                    "current": "正在搜索可用来源"}
+            return True
+        if last is not None and now - last < _SOURCE_REFRESH_TTL:
             return False
         _SOURCE_REFRESH_ACTIVE.add(key)
         _SOURCE_REFRESH_COOLDOWN[key] = now
+        _SOURCE_REFRESH_WAITERS[key] = set(waiting_eps)
+        for ep in waiting_eps:
+            _SOURCE_REFRESH_STATE[(str(wid), int(season), ep)] = {
+                "status": "running", "done": 0, "total": 0, "current": "正在搜索可用来源"}
 
     def run():
+        queued_any = False
         try:
             E = _engine()
             title = work.get("title") or ""
@@ -666,40 +692,71 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
             fresh = E._normalize_season_items(fresh, work, season)
             _persist_live_sources(work, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
                                   work.get("path") or "", season, fresh)
-            if fallback and fresh:
+            refresh_error = "" if fresh else "来源刷新完成，未找到可下载的这一集片源"
+        except Exception as exc:
+            if log:
+                log("后台刷新点播来源失败：" + str(exc)[:100])
+            fresh = []
+            refresh_error = "来源刷新失败：" + str(exc)[:120]
+        # Requests may join this active season refresh while it runs. Drain the
+        # waiter set until empty, then remove active+waiters atomically.
+        while True:
+            with _SOURCE_REFRESH_LOCK:
+                eps = sorted(_SOURCE_REFRESH_WAITERS.get(key) or [])
+                if eps:
+                    _SOURCE_REFRESH_WAITERS[key].clear()
+                else:
+                    _SOURCE_REFRESH_WAITERS.pop(key, None)
+                    _SOURCE_REFRESH_ACTIVE.discard(key)
+                    break
+            for ep in eps:
+                state_key = (str(wid), int(season), ep)
+                if not fallback or refresh_error:
+                    with _SOURCE_REFRESH_LOCK:
+                        _SOURCE_REFRESH_STATE[state_key] = {
+                            "status": "failed", "done": len(fresh), "total": len(fresh),
+                            "error": refresh_error or "来源刷新未能完成"}
+                    continue
                 current = C.load()
                 already_queued = any(
                     str(task.get("work") or "") == str(wid)
                     and str(task.get("season") or "1") == str(season)
-                    and str(task.get("ep") or "") == str(episode)
+                    and str(task.get("ep") or "") == str(ep)
                     and str(task.get("status") or "queued") not in ("failed", "cancelled", "done")
                     for task in current.get("tasks") or [] if isinstance(task, dict))
-                if not already_queued:
+                if already_queued:
+                    result = {"ok": True, "already": True}
+                else:
                     retry_cfg = dict(current)
                     retry_cfg.setdefault("meta_dir", cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
-                    result = enqueue_trial_episode(retry_cfg, wid, season, episode,
+                    result = enqueue_trial_episode(retry_cfg, wid, season, ep,
                                                    log=log, trial=True, _refresh=False)
-                    if result.get("ok"):
-                        if log:
-                            log(f"在线来源兜底已加入下载：{title} S{season:02d}E{episode:02d}")
-                        try:
-                            import video_events
-                            video_events.wake()
-                        except Exception:
-                            pass
-                        try:
-                            import event_checker
-                            event_checker.download_requested(
-                                "source_fallback", work_id=wid, season=season,
-                                ep=episode, follow_check=False)
-                        except Exception:
-                            pass
-        except Exception as exc:
-            if log:
-                log("后台刷新点播来源失败：" + str(exc)[:100])
-        finally:
-            with _SOURCE_REFRESH_LOCK:
-                _SOURCE_REFRESH_ACTIVE.discard(key)
+                if result.get("ok"):
+                    queued_any = queued_any or not result.get("already")
+                    with _SOURCE_REFRESH_LOCK:
+                        _SOURCE_REFRESH_STATE[state_key] = {
+                            "status": "queued", "done": len(fresh), "total": len(fresh),
+                            "current": ("已存在下载任务" if result.get("already")
+                                        else "新来源已找到，已自动加入下载")}
+                    if log and not result.get("already"):
+                        log(f"在线来源兜底已加入下载：{title} S{season:02d}E{ep:02d}")
+                else:
+                    with _SOURCE_REFRESH_LOCK:
+                        _SOURCE_REFRESH_STATE[state_key] = {
+                            "status": "failed", "done": len(fresh), "total": len(fresh),
+                            "error": str(result.get("error") or "新来源未能加入下载")}
+        if queued_any:
+            try:
+                import video_events
+                video_events.wake()
+            except Exception:
+                pass
+            try:
+                import event_checker
+                event_checker.download_requested(
+                    "source_fallback", work_id=wid, season=season, follow_check=False)
+            except Exception:
+                pass
 
     threading.Thread(target=run, name=f"source-refresh-{wid}-{season}", daemon=True).start()
     return True
@@ -1295,6 +1352,10 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
                            and E._item_episode(it) == episode]
         if direct_pool:
             direct_item = max(direct_pool, key=lambda it: E._item_score(it))
+    if not url and not direct_item and _refresh:
+        state = source_refresh_state(wid, season, episode)
+        if state.get("status") == "running":
+            return {"ok": True, "refreshing": True, "message": "已触发来源刷新，正在刷新"}
     if best:
         selected_source_title = str(best[2] or title)
     elif batch_item:
@@ -1362,6 +1423,61 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         pass
     log(f"单集{'试看' if trial else '下载'}已排队：{title} S{season:02d}E{episode:02d}")
     return result
+
+
+def enqueue_trial_season(cfg, wid, season=1, episodes=None, log=None):
+    """Queue a season from current sidecars and defer missing episodes to one refresh."""
+    log = _resolve_log(log)
+    try:
+        season = int(season)
+        eps = sorted({int(ep) for ep in (episodes or []) if int(ep) > 0})
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "无效的季号或集号"}
+    if season < 0:
+        return {"ok": False, "error": "无效的季号或集号"}
+    work = library.catalog_entry(wid) or library.get(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid)
+    if not work:
+        return {"ok": False, "error": "找不到作品"}
+    if not eps:
+        eps = _engine()._season_episode_numbers(work, season) or [1]
+    queued = exist = 0
+    pending = []
+    errors = []
+    for ep in eps:
+        result = enqueue_trial_episode(cfg, wid, season, ep, log=log,
+                                       trial=False, _refresh=False)
+        if result.get("ok"):
+            if result.get("already"):
+                exist += 1
+            else:
+                queued += 1
+        elif str(result.get("error") or "") == "未找到这一集的片源":
+            pending.append(ep)
+        else:
+            errors.append(f"E{ep}:{result.get('error') or '失败'}")
+    if pending:
+        started = _refresh_sources_detached(
+            cfg, wid, work, season, pending[0], log=log, fallback=True, episodes=pending)
+        if started:
+            pending_count = 0
+            for ep in pending:
+                refresh = source_refresh_state(wid, season, ep)
+                if refresh.get("status") == "queued":
+                    queued += 1
+                elif refresh.get("status") == "failed":
+                    errors.append(f"E{ep}:{refresh.get('error') or '来源刷新失败'}")
+                else:
+                    pending_count += 1
+        else:
+            pending_count = 0
+            errors.extend(f"E{ep}:来源刷新暂不可用，请稍后重试" for ep in pending)
+    else:
+        pending_count = 0
+    return {"ok": bool(queued or exist or pending_count), "queued": queued,
+            "pending": pending_count, "exist": exist, "total": len(eps),
+            "errors": errors[:5],
+            "error": "" if (queued or exist or pending_count) else
+                     ("；".join(errors[:3]) or "未能加入任何集")}
 
 
 # ---------------- 完成后的收尾（由引擎委托调用） ----------------

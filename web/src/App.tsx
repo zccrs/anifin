@@ -1635,15 +1635,20 @@ export default function App() {
   const retryDownloads = async (items: Any[]) => {
     const list = (items || []).filter((h: Any) => h && h.work && Number(h.ep || 0) > 0)
     if (!list.length) { showBanner('没有可重试的失败项'); return }
-    let ok = 0; const errs: string[] = []
+    let ok = 0; const errs: string[] = []; const refreshing: string[] = []
     for (const h of list) {
       try {
         const r = await post('/api/work/download_episode', { id: String(h.work), season: Number(h.season || 1) || 1, ep: Number(h.ep), retry: true })
-        if (r && r.ok) ok += 1
+        if (r && r.ok) {
+          ok += 1
+          if (r.refreshing) refreshing.push((h.title || ('E' + h.ep)) + '：' + (r.message || '已触发来源刷新，正在刷新'))
+        }
         else errs.push((h.title || ('E' + h.ep)) + '：' + ((r && r.error) || '失败'))
       } catch (e) { errs.push((h.title || ('E' + h.ep)) + '：请求失败') }
     }
-    showBanner(ok ? ('已重新触发 ' + ok + ' 个失败项' + (errs.length ? ('，' + errs.length + ' 个失败') : '')) : ('重试失败：' + (errs[0] || '请求失败')))
+    showBanner(refreshing.length ? (refreshing.join('；') + (errs.length ? ('；' + errs.length + ' 个失败') : ''))
+      : ok ? ('已重新触发 ' + ok + ' 个失败项' + (errs.length ? ('，' + errs.length + ' 个失败') : ''))
+        : ('重试失败：' + (errs[0] || '请求失败')))
     try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
   }
   const openDetail = async (id: string, season?: number | null) => {
@@ -2371,7 +2376,7 @@ export default function App() {
                         const itemCls = 'block w-full rounded-xl px-3 py-2 text-left text-sm hover:bg-current/[0.06]'
                         return <>
                           {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(() => downloadSeason(cur.id, dsn0))}>检查更新</button>}
-                          {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(async () => { showBanner('正在核对本季视频文件…'); const r = await post('/api/work/complete_season', { id: cur.id, season: dsn0 }); showBanner(r.ok ? ('已检查本季：现有 ' + (r.exist || 0) + ' 集，已排队下载 ' + (r.queued || 0) + ' 集' + (r.errors && r.errors.length ? ('；部分失败：' + r.errors.join(', ')) : '')) : ('补全本季视频失败：' + (r.error || ''))); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} })}>补全本季视频</button>}
+                          {so0 && cur.library !== '电影' && <button className={itemCls} onClick={act(async () => { showBanner('正在核对本季视频文件…'); const r = await post('/api/work/complete_season', { id: cur.id, season: dsn0 }); showBanner(r.ok ? ('已检查本季：现有 ' + (r.exist || 0) + ' 集，已排队下载 ' + (r.queued || 0) + ' 集' + (r.pending ? ('；来源刷新中，刷新后自动加入 ' + r.pending + ' 集') : '') + (r.errors && r.errors.length ? ('；部分失败：' + r.errors.join(', ')) : '')) : ('补全本季视频失败：' + (r.error || ''))); try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {} })}>补全本季视频</button>}
                           {isFollowed && <button className={itemCls} onClick={act(scanSegments)}>扫描片头片尾</button>}
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品详情' }, communityMode: 'issue' }))}>纠错</button>
                           <button className={itemCls} onClick={act(() => setCommunityWork({ ...cur, contributionTarget: { kind: 'work', label: '作品资料' }, communityMode: 'pr' }))}>贡献元数据</button>
@@ -3438,7 +3443,7 @@ export default function App() {
                       <button type="button" className="mt-2 rounded-full bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white"
                         onClick={async () => {
                           const r = await post('/api/work/download_episode', { id: cur && cur.id, season: videoPopup.season, ep: videoPopup.ep })
-                          showBanner(r.ok ? (r.already ? '该集已有视频' : '已开始下载本期视频') : ('下载失败：' + (r.error || '请求失败')))
+                          showBanner(r.ok ? (r.message || (r.already ? '该集已有视频' : '已开始下载本期视频')) : ('下载失败：' + (r.error || '请求失败')))
                           if (r.ok) { setVideoPopup(null); refreshDownloads() }
                         }}>下载本期视频</button>
                     </td></tr>
