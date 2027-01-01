@@ -34,7 +34,7 @@ def allowed_hosts(cfg=None):
     if um:
         hosts.add(urllib.parse.urlsplit(um).netloc.lower())
     return hosts
-_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
+_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?(?:/hls/(?:ph|real)/\d+\.ts)?|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
 
 
 def valid_path(path):
@@ -185,7 +185,8 @@ def serve(handler):
         if url:
             return direct_stream.send_redirect(handler, url)
     if target.startswith("/v/placeholder/"):
-        if handler.command == "GET":
+        context = values[2:] if len(values) == 4 else ["", ""]
+        if handler.command == "GET" and placeholder.parse_path(target):
             import threading
             def trigger():
                 try:
@@ -196,11 +197,16 @@ def serve(handler):
         def redirect(url):
             u = owned_url(url, cfg)
             if u:
-                context = values[2:] if len(values) == 4 else ["", ""]
                 return signed_url(u.path, origin(handler.headers, cfg), cfg,
                                   item_id=context[0], user_id=context[1]) or url
             return url
-        return placeholder.serve(handler, target, redirect_url=redirect)
+        def sign_target(target_path):
+            try:
+                return signed_url(target_path, origin(handler.headers, cfg), cfg,
+                                  item_id=context[0], user_id=context[1]) or ""
+            except Exception:
+                return ""
+        return placeholder.serve(handler, target, redirect_url=redirect, sign_url=sign_target)
     if target.startswith("/v/test302/"):
         import test302
 
