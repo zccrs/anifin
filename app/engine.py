@@ -78,7 +78,12 @@ def _claim_task(task):
            str(task.get("hash") or task.get("cloud_hash") or task.get("bili_job")
                or task.get("downloader_id") or ""))
     with _EPISODE_GUARD:
-        if key in _TASK_INFLIGHT or key[:3] in _EPISODE_INFLIGHT:
+        # Task hashes/IDs can differ across snapshots for the same episode.
+        # Reserve the episode identity as well as the full task identity so
+        # only one worker can process or submit it at a time.
+        if (key in _TASK_INFLIGHT
+                or key[:3] in _EPISODE_INFLIGHT
+                or any(task_key[:3] == key[:3] for task_key in _TASK_INFLIGHT)):
             return False
         _TASK_INFLIGHT.add(key)
         claims = getattr(_RUN_TLS, "task_claims", None)

@@ -56,8 +56,36 @@ class PlaybackPriorityTest(unittest.TestCase):
         task = {"work": "work", "season": 2, "ep": 7, "hash": "abc"}
         self.assertTrue(engine._claim_task(task))
         self.assertFalse(engine._claim_task(dict(task)))
+        # A second snapshot may have resolved the same episode to a different
+        # hash/task identity while the first task is already being processed.
+        self.assertFalse(engine._claim_task(dict(task, hash="different-hash")))
+        self.assertFalse(engine._claim_task(dict(task, downloader_id="different-id", hash="")))
         engine._release_task_claims()
         self.assertTrue(engine._claim_task(dict(task)))
+        engine._release_task_claims()
+
+    def test_interleaved_different_hash_claims_for_same_episode(self):
+        first = {"work": "work", "season": 2, "ep": 7, "hash": "hash-a"}
+        second = {"work": "work", "season": 2, "ep": 7, "hash": "hash-b"}
+        acquired = threading.Event()
+        release = threading.Event()
+        outcome = []
+
+        def claim_first():
+            outcome.append(engine._claim_task(first))
+            acquired.set()
+            release.wait(1)
+            engine._release_task_claims()
+
+        owner = threading.Thread(target=claim_first)
+        owner.start()
+        self.assertTrue(acquired.wait(1))
+        self.assertFalse(engine._claim_task(second))
+        release.set()
+        owner.join(1)
+        self.assertFalse(owner.is_alive())
+        self.assertEqual(outcome, [True])
+        self.assertTrue(engine._claim_task(second))
         engine._release_task_claims()
 
     def test_playback_engine_lane_runs_while_follow_lane_is_blocked(self):
