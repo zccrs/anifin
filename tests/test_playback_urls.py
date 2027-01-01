@@ -16,6 +16,10 @@ import placeholder
 CFG = {"public_base": "https://anifin.example", "jellyfin": {"api_key": "secret"}}
 INTERNAL = "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787"
 PATH = "/v/placeholder/336d316f770c/S01E01"
+WEB_HLS_PROFILE = {"DirectPlayProfiles": [{
+    "Type": "Video", "Container": "hls", "VideoCodec": "h264",
+    "AudioCodec": "aac",
+}]}
 
 
 class PlaybackUrlsTest(unittest.TestCase):
@@ -25,23 +29,43 @@ class PlaybackUrlsTest(unittest.TestCase):
         placeholder_source = {
             "Id": "placeholder", "Path": INTERNAL + PATH,
             "Container": "strm", "MediaStreams": [],
-            "SupportsDirectPlay": True, "SupportsDirectStream": True,
         }
         data = {"MediaSources": [placeholder_source]}
-        self.assertTrue(P.normalize_playback_info(data, cfg))
-        self.assertEqual(placeholder_source["Container"], "m3u8")
+        self.assertTrue(P.normalize_playback_info(data, cfg, WEB_HLS_PROFILE))
+        self.assertEqual(placeholder_source["Container"], "hls")
         # Jellyfin Web's direct-play chooser requires the rewritten remote HLS
         # endpoint to be an HTTP source with a supported direct-play path.
         self.assertEqual(placeholder_source["Protocol"], "Http")
         self.assertTrue(placeholder_source["SupportsDirectPlay"])
         self.assertTrue(placeholder_source["SupportsDirectStream"])
-        self.assertFalse(placeholder_source["SupportsTranscoding"])
         self.assertEqual([(s["Type"], s["Codec"]) for s in placeholder_source["MediaStreams"]],
                          [("Video", "h264"), ("Audio", "aac")])
         self.assertEqual((placeholder_source["MediaStreams"][0]["Width"],
                           placeholder_source["MediaStreams"][0]["Height"]), (1280, 720))
         self.assertEqual(placeholder_source["MediaStreams"][0]["Level"], 31)
         self.assertEqual(placeholder_source["MediaStreams"][1]["SampleRate"], 48000)
+
+        unsupported = {"MediaSources": [{
+            "Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": [],
+            "SupportsDirectPlay": True, "SupportsDirectStream": True,
+        }]}
+        no_hls_profile = {"DirectPlayProfiles": [{
+            "Type": "Video", "Container": "mp4", "VideoCodec": "h264",
+            "AudioCodec": "aac",
+        }]}
+        self.assertTrue(P.normalize_playback_info(unsupported, cfg, no_hls_profile))
+        unsupported_source = unsupported["MediaSources"][0]
+        self.assertFalse(unsupported_source["SupportsDirectPlay"])
+        self.assertFalse(unsupported_source["SupportsDirectStream"])
+
+        conservative = {"MediaSources": [{
+            "Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": [],
+        }]}
+        self.assertTrue(P.normalize_playback_info(conservative, cfg))
+        conservative_source = conservative["MediaSources"][0]
+        self.assertEqual(conservative_source["Container"], "m3u8")
+        self.assertNotIn("SupportsDirectPlay", conservative_source)
+        self.assertNotIn("SupportsDirectStream", conservative_source)
 
         real_source = {
             "Id": "real", "Path": INTERNAL + "/v/115/m1~fid/episode.mkv",
@@ -332,12 +356,15 @@ class PlaybackUrlsTest(unittest.TestCase):
                 return self.data.read(size)
 
         item_id = "b" * 32
-        def run(sources):
+        def run(sources, device_profile=None):
+            request_body = (json.dumps({"DeviceProfile": device_profile}).encode()
+                            if device_profile is not None else b"")
             body = json.dumps({"MediaSources": sources}).encode()
             handler = SimpleNamespace(
                 command="POST", path=f"/jellyfin/Items/{item_id}/PlaybackInfo",
-                headers={"Host": "anifin.example", "Content-Length": "0"},
-                rfile=io.BytesIO(), wfile=io.BytesIO(),
+                headers={"Host": "anifin.example",
+                         "Content-Length": str(len(request_body))},
+                rfile=io.BytesIO(request_body), wfile=io.BytesIO(),
                 send_response=MagicMock(), send_header=MagicMock(), end_headers=MagicMock())
             conn = MagicMock()
             conn.getresponse.return_value = Response(body)
@@ -362,17 +389,25 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertEqual(result["MediaSources"][0]["Id"], "real")
         self.assertTrue(result["MediaSources"][0]["Path"].startswith(
             "https://anifin.example" + P.PREFIX))
-        result = run([placeholder_source])
+        result = run([placeholder_source], WEB_HLS_PROFILE)
         stream_source = result["MediaSources"][0]
-        self.assertEqual(stream_source["Container"], "m3u8")
+        self.assertEqual(stream_source["Container"], "hls")
         self.assertEqual(stream_source["Protocol"], "Http")
         self.assertTrue(stream_source["SupportsDirectPlay"])
         self.assertTrue(stream_source["SupportsDirectStream"])
-        self.assertFalse(stream_source["SupportsTranscoding"])
         self.assertEqual([(s["Type"], s["Codec"]) for s in stream_source["MediaStreams"]],
                          [("Video", "h264"), ("Audio", "aac")])
         self.assertTrue(stream_source["Path"].startswith(
             "https://anifin.example" + P.PREFIX))
+        unsupported_profile = {"DirectPlayProfiles": [{
+            "Type": "Video", "Container": "mp4", "VideoCodec": "h264",
+            "AudioCodec": "aac",
+        }]}
+        result = run([placeholder_source], unsupported_profile)
+        stream_source = result["MediaSources"][0]
+        self.assertFalse(stream_source["SupportsDirectPlay"])
+        self.assertFalse(stream_source["SupportsDirectStream"])
+        self.assertEqual(stream_source["Container"], "m3u8")
 
 
 if __name__ == "__main__":
