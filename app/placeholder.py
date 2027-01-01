@@ -1819,6 +1819,8 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
             return
         if isinstance(latest_info, dict):
             info = latest_info
+    # 提示视频生成与等待共用同一个请求 deadline，不额外延长；等待耗尽预算时
+    # _bounded_call 立即返回空并回退内置通用 MP4。
     clip = timing.timed(trace, "clip_generate", lambda: _bounded_call(
         request_deadline, lambda: _prompt_clip(info.get("text") or "正在准备播放"), ""))
     if not clip:

@@ -640,6 +640,7 @@ class PlaceholderServeTest(unittest.TestCase):
         def timing_seconds(key, _cfg=None):
             # The request budget, rather than the wait window, ends this case.
             return 10 if key == "placeholder_request_seconds" else 30
+        fallback = Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"
         with patch.object(placeholder.C, "load", return_value={}), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting", "task": {"progress": 1}}), \
@@ -652,13 +653,50 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", side_effect=expire_at_deadline), \
              patch("timing.seconds", side_effect=timing_seconds), \
-             patch.object(placeholder.time, "monotonic", side_effect=lambda: clock[0]):
+             patch.object(placeholder.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(placeholder, "_prompt_clip") as prompt_clip:
             placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
         self.assertEqual(waited, [10.0])
+        prompt_clip.assert_not_called()
         self.assertEqual(handler.responses, [200])
         self.assertEqual(handler.header("Content-Type"), "video/mp4")
-        self.assertGreater(len(handler.wfile.getvalue()), 0)
-        self.assertEqual(handler.wfile.getvalue()[4:8], b"ftyp")
+        self.assertEqual(handler.header("Content-Length"), str(fallback.stat().st_size))
+        self.assertEqual(handler.wfile.getvalue(), fallback.read_bytes())
+
+    def test_wait_timeout_with_remaining_request_budget_serves_dynamic_clip(self):
+        handler = FakeHandler()
+        clock = [0.0]
+        waited = []
+        dynamic = self.root / "dynamic.mp4"
+        dynamic.write_bytes(b"dynamic-prompt")
+        def expire_at_wait_deadline(version, remaining):
+            waited.append(remaining)
+            clock[0] = 10.0
+            return version
+        def timing_seconds(key, _cfg=None):
+            return {"placeholder_request_seconds": 10.5,
+                    "placeholder_wait_seconds": 10}.get(key, 10)
+        with patch.object(placeholder.C, "load", return_value={}), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "115 离线下载 45%",
+                                        "task": {"progress": 45}}), \
+             patch.object(placeholder, "parse_path",
+                          return_value={"work_id": WORK["id"], "season": 1,
+                                        "episode": 1, "movie": False}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch("video_events.request_playback"), \
+             patch("video_events.version", return_value=0), \
+             patch("video_events.wait", side_effect=expire_at_wait_deadline), \
+             patch("timing.seconds", side_effect=timing_seconds), \
+             patch.object(placeholder.time, "monotonic", side_effect=lambda: clock[0]), \
+             patch.object(placeholder, "_prompt_clip", return_value=str(dynamic)) as prompt_clip, \
+             patch.object(placeholder, "_serve_file") as serve_file:
+            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
+        self.assertEqual(waited, [10.0])
+        prompt_clip.assert_called_once_with("115 离线下载 45%")
+        serve_file.assert_called_once()
+        self.assertEqual(serve_file.call_args.args[1], str(dynamic))
 
     def test_serve_ignores_non_string_range_header(self):
         """Regression for ccaeae7 (v2.1.26): non-string/mocked Range header must not crash serve()."""
