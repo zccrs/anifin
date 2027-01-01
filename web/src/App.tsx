@@ -3657,9 +3657,11 @@ export default function App() {
   )
 }
 
-const Field = ({ label, className = '', children }: Any) => (
+const Field = ({ label, className = '', htmlFor, children }: Any) => (
   <div className={'flex min-w-0 flex-col gap-1 ' + className}>
-    <div className="text-xs font-medium opacity-80">{label}</div>
+    {htmlFor
+      ? <label htmlFor={htmlFor} className="text-xs font-medium opacity-80">{label}</label>
+      : <div className="text-xs font-medium opacity-80">{label}</div>}
     {children}
   </div>
 )
@@ -3902,7 +3904,7 @@ const TIMING_HELP: Record<string, string> = {
   transfer_seconds: '从网盘取回视频的总时限。',
   pending_retry_seconds: '收藏转移失败后，两次重试之间至少等待多久。',
   segment_delay_seconds: '下载完成并刷新媒体库后，等待多久再扫描片头片尾。',
-  placeholder_wait_seconds: '两种点播模式通用：过了这个时间还没取到真实视频就播占位视频，只是占位播放模式不同；0 表示不等待。',
+  placeholder_wait_seconds: '两种点播模式通用：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）；0 表示不等待。',
   playback_direct_budget_seconds: '点播时校验 Jellyfin 权限、解析网盘直链并探测可用性的总时限；到期后回落 Jellyfin 流。',
   placeholder_request_seconds: '占位流请求处理与等待真实视频的总时限；到期后返回动态提示视频流。',
 }
@@ -4258,13 +4260,13 @@ function Settings(p: Any) {
           <span className="text-xs opacity-75">直连会向播放器提供网盘临时链接。网盘要求凭据或无法验证时自动使用代理，转码仍由媒体服务处理。</span>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Field label="点播模式">
+          <Field label="点播模式" htmlFor="vod-mode">
             <select id="vod-mode" aria-label="点播模式" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
               value={f.vod_mode} onChange={(e) => set('vod_mode', e.target.value)}>
               <option value="hls">占位流先播，就绪后自动续播（HLS，默认）</option>
               <option value="wait">等待真实视频</option>
             </select>
-            <span className="text-xs leading-5 opacity-75">默认使用 HLS：不等待网盘完成，立即返回占位 HLS manifest 并后台触发下载，约 1 秒一片的占位分片通过 WebVTT 字幕刷新作品名/集数/检索状态/下载进度，真实视频就绪后在同一个播放地址自动续播，不重新点播；也可选择等待真实视频模式（受点播等待超时约束，短窗口内完成直接播放正片，超时返回提示流）。HLS 模式可能需要短暂缓冲，需播放器支持 HLS，真实视频会分片并优先使用首音轨，多音轨或内嵌字幕等复杂片源回退等待模式。</span>
+            <span className="text-xs leading-5 opacity-75">默认使用 HLS：真实视频未就绪时先按「占位等待超时（秒）」等待，期间就绪直接播放正片；超时仍未就绪则返回占位 HLS manifest 并后台触发下载，约 1 秒一片的占位分片通过 WebVTT 字幕刷新作品名/集数/检索状态/下载进度，真实视频就绪后在同一个播放地址自动续播，不重新点播；也可选择等待真实视频模式（同样受「占位等待超时（秒）」约束，超时返回提示流）。HLS 模式可能需要短暂缓冲，需播放器支持 HLS，真实视频会分片并优先使用首音轨，多音轨或内嵌字幕等复杂片源回退等待模式。</span>
           </Field>
           <TimingField f={f} set={set} field={PLACEHOLDER_WAIT_FIELD} />
         </div>

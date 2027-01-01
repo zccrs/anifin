@@ -74,8 +74,8 @@ test('vod mode defaults to hls and saves wait', async ({ page }) => {
   const media = page.locator('#set-jellyfin')
   await expect(media.getByLabel('点播模式')).toHaveValue('hls')
   await expect(media.getByLabel('占位等待超时（秒）')).toHaveValue('3')
-  await expect(media.getByText('两种点播模式通用：过了这个时间还没取到真实视频就播占位视频，只是占位播放模式不同；0 表示不等待。')).toBeVisible()
-  await expect(page.getByText(/立即返回占位 HLS manifest 并后台触发下载/)).toBeVisible()
+  await expect(media.getByText('两种点播模式通用：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）；0 表示不等待。')).toBeVisible()
+  await expect(page.getByText(/超时仍未就绪则返回占位 HLS manifest 并后台触发下载/)).toBeVisible()
   await expect(page.getByText(/多音轨或内嵌字幕等复杂片源回退等待模式/)).toBeVisible()
   await media.getByLabel('点播模式').selectOption('wait')
   await media.getByLabel('占位等待超时（秒）').fill('7')
@@ -107,6 +107,44 @@ test('danmu settings live in built-in media service panel', async ({ page }) => 
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect.poll(() => saved?.danmu?.enabled).toBe(true)
   expect(saved?.danmu).toEqual({ enabled: true, server_url: 'https://danmu.example/api', allowed_platforms: 'platform1,platform2' })
+})
+
+test('merged media settings keep legacy values and search only built-in media service', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/state', route => route.fulfill({ json: { ok: true, config: {
+    meta_dir: '/data/user_meta', jellyfin: {}, notify: {}, filter: {}, engine: {},
+    timing: { placeholder_wait_seconds: 17 },
+    danmu: { enabled: true, server_url: 'https://danmu.example/legacy', allowed_platforms: 'platform1,platform2' },
+  } } }))
+  let saved: { timing?: Record<string, unknown>; danmu?: Record<string, unknown> } | undefined
+  await page.route('**/api/config', async route => {
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true, config: saved } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await expect(page.getByRole('checkbox', { name: '高级选项' })).not.toBeChecked()
+  const panel = page.locator('#set-jellyfin')
+  await expect(panel.getByLabel('点播模式')).toHaveValue('hls')
+  await expect(panel.getByLabel('占位等待超时（秒）')).toHaveValue('17')
+  await expect(panel.getByRole('switch', { name: '启用 danmu_api 弹幕' })).toBeChecked()
+  await expect(panel.getByLabel('danmu_api 地址')).toHaveValue('https://danmu.example/legacy')
+  await expect(panel.getByLabel('允许的平台（可选）')).toHaveValue('platform1,platform2')
+  await panel.getByText('点播模式', { exact: true }).click()
+  await expect(panel.getByLabel('点播模式')).toBeFocused()
+  await page.getByLabel('默认追番检查间隔（分钟）').fill('121')
+  await page.getByRole('button', { name: '保存设置' }).click()
+  await expect.poll(() => saved).toBeTruthy()
+  expect(saved?.timing?.placeholder_wait_seconds).toBe(17)
+  expect(saved?.danmu).toEqual({ enabled: true, server_url: 'https://danmu.example/legacy', allowed_platforms: 'platform1,platform2' })
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('弹幕')
+  await expect(page.getByRole('button', { name: /内置媒体服务/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^弹幕/ })).toHaveCount(0)
+  await page.getByRole('button', { name: /内置媒体服务/ }).click()
+  await expect(panel).toBeVisible()
 })
 
 test('onboarding probes and applies git mirror', async ({ page }) => {

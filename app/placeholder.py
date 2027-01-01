@@ -2031,8 +2031,60 @@ def _serve_hls_segment(handler, seg):
         print("[placeholder] HLS 分片写入中断: %s" % str(exc)[:120], flush=True)
 
 
+def _hls_wait_for_real(parsed, cfg, request_started, trace, request_deadline,
+                       stale_playback_error=None):
+    """Wait up to placeholder_wait_seconds for a real video in HLS mode."""
+    try:
+        import video_events
+        wait_s = timing.seconds("placeholder_wait_seconds", cfg)
+    except Exception:
+        return ""
+    if wait_s <= 0:
+        return ""
+    deadline = min(request_deadline, request_started + max(0.0, float(wait_s)))
+    wait_started = time.perf_counter()
+    real = ""
+    try:
+        work = _bounded_call(
+            deadline,
+            lambda: library.catalog_entry(parsed["work_id"]) or
+            library.get(_meta_dir(cfg), parsed["work_id"]), None)
+        wait_key = "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])
+        start_sec = int(time.time())
+        ver = video_events.version()
+        while True:
+            try:
+                cfg_now = _bounded_call(deadline, C.load, {})
+                real_now = (_bounded_call(
+                    deadline, lambda: _find_real_url(
+                        cfg_now, work, parsed["season"], parsed["episode"],
+                        parsed["movie"], trace), "")
+                    if work else "")
+                if real_now:
+                    real = real_now
+                    break
+                perr = ((cfg_now.get("playback_errors") or {}).get(wait_key) or {})
+                try:
+                    err_at = int(perr.get("at") or 0)
+                except (TypeError, ValueError):
+                    err_at = 0
+                if (perr.get("error") and err_at >= start_sec
+                        and perr != stale_playback_error):
+                    break
+            except Exception:
+                pass
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            ver = video_events.wait(ver, remaining)
+    except Exception as exc:
+        print("[placeholder] HLS 等待真实视频异常，直接返回占位流: %s" % str(exc)[:120], flush=True)
+    timing.emit(trace, "wait_cloud", (time.perf_counter() - wait_started) * 1000)
+    return real
+
+
 def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
-               request_started, trace, request_deadline):
+               request_started, trace, request_deadline, stale_playback_error=None):
     _hls_cleanup_stale()
     key = _hls_key(parsed)
     now = time.time()
@@ -2101,8 +2153,18 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
                 info["text"] = "《%s》%s\n正在准备播放，请稍候" % (title, ep_label)
         except Exception:
             pass
-    # HLS manifest returns immediately; placeholder_wait_seconds only applies
-    # to explicit vod_mode=wait (handled by the wait path below).
+    # placeholder_wait_seconds is shared by both vod modes: wait for a real
+    # video up to the configured timeout (bounded by request deadline) before
+    # serving the HLS placeholder stream.
+    if handler.command != "HEAD" and not info.get("error"):
+        real = _hls_wait_for_real(parsed, cfg, request_started, trace,
+                                  request_deadline, stale_playback_error)
+        if real:
+            handler.send_response(302)
+            handler.send_header("Location", redirect_url(real) if redirect_url else real)
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return True
     text = _hls_status_text(info)
     use_static = bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
         cfg.get("placeholder_legacy_text_video", False))
@@ -2262,7 +2324,8 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
         hls_attempted = True
         try:
             if _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
-                          request_started, trace, request_deadline):
+                          request_started, trace, request_deadline,
+                          stale_playback_error):
                 return
         except Exception as exc:
             print("[placeholder] HLS 模式异常，回退提示 MP4: %s" % str(exc)[:120], flush=True)
