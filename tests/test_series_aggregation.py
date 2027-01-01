@@ -362,6 +362,34 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertTrue(any(e[0] == "entry" and e[1] == "动漫/2026年-春季番/冰之城墙 (2026)"
                             for e in rec.events))
 
+    def test_quarter_fuse_keeps_2020_work_visible_without_episode_thumbnails(self):
+        rel = "动漫/2020年-冬季番/封面目录 (2020)"
+        _write_work(self.meta, rel, "封面目录", 1, "coveronly2020", "2020001",
+                    "封面目录 - S01E01.strm")
+        season = self.meta / rel / "Season 01"
+        self.assertFalse(any(p.suffix.lower() == ".webp" for p in season.iterdir()))
+
+        data = jf._build_quarter_series_map(meta_dir=str(self.meta))
+        self.assertNotIn(rel, data["hide"])
+        self.assertFalse(any(row["root_path"] == rel for row in data["series"]))
+        qmap = Path(jf._quarter_series_file())
+        qmap.write_text(json.dumps(data), encoding="utf-8")
+        upper = self.base / "upper_2020_no_thumbs"
+        upper.mkdir()
+        fs = meta_fuse.ImageFilesystem(
+            self.meta, lower_roots=[self.meta], upper=upper,
+            series_map=qmap, cache_dir=self.base / "cache_2020_no_thumbs",
+            fetch=lambda *_: None)
+        self.addCleanup(fs.close_all)
+
+        qdir = "/动漫/2020年-冬季番"
+        self.assertIn("封面目录 (2020)", fs.readdir(qdir))
+        work = qdir + "/封面目录 (2020)"
+        self.assertIn("Season 01", fs.readdir(work))
+        entries = fs.readdir(work + "/Season 01")
+        self.assertIn("封面目录 - S01E01.strm", entries)
+        self.assertFalse(any(name.lower().endswith(".webp") for name in entries))
+
     def test_plan_points_user_category_library_to_category_root(self):
         (self.user_lib / "动漫" / "冰之城墙 (2026) {tmdb-283428}" / "Season 02").mkdir(parents=True)
         with patch.object(ML, "meta_quarters", return_value=[]):
