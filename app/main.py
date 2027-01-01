@@ -22,6 +22,7 @@ import assistant as AST
 import source_sites
 import videolayout as VL
 import source_refresh
+import danmu_history
 
 
 def _queue_follow_source_refresh(wid, work=None, season=None):
@@ -126,6 +127,7 @@ def _events_snapshot():
         except OSError:
             vals.append(0)
     vals.extend(meta_storage.image_cache_snapshot())
+    vals.append(danmu_history.latest_seq())
     try:
         state = engine.STATE
         vals.append((1 if state.get("running") else 0, int(state.get("last_run") or 0)))
@@ -1521,6 +1523,7 @@ class H(BaseHTTPRequestHandler):
                 _snap = _events_snapshot
                 _sr_seq = source_refresh.latest_seq()
                 _sr_last = source_refresh.latest_event()
+                _dm_seq = danmu_history.latest_seq()
                 try:
                     self.wfile.write(b": connected\n\n")
                     if _sr_last:
@@ -1544,6 +1547,16 @@ class H(BaseHTTPRequestHandler):
                             self.wfile.write(
                                 ("event: source-refresh\ndata: " +
                                  json.dumps(_ev, ensure_ascii=False, separators=(",", ":")) +
+                                 "\n\n").encode("utf-8"))
+                            wrote = True
+                        for _dm in danmu_history.events_after(_dm_seq):
+                            try:
+                                _dm_seq = max(_dm_seq, int(_dm.get("seq") or 0))
+                            except (TypeError, ValueError):
+                                pass
+                            self.wfile.write(
+                                ("event: danmu-download\ndata: " +
+                                 json.dumps(_dm, ensure_ascii=False, separators=(",", ":")) +
                                  "\n\n").encode("utf-8"))
                             wrote = True
                         if wrote:
@@ -2393,6 +2406,7 @@ class H(BaseHTTPRequestHandler):
                         pass
                 return self._send(200, {"ok": True, "tasks": tasks_view,
                                         "history": hist[:200],
+                                        "danmu_history": danmu_history.records(),
                                         "engine": {"running": engine.STATE["running"],
                                                    "last_run": engine.STATE["last_run"],
                                                    "last_result": engine.STATE["last_result"]}})

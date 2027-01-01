@@ -2,11 +2,13 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import danmu_history
 import download_history as dh
 import engine
 
@@ -268,6 +270,48 @@ class DownloadHistoryApiTests(unittest.TestCase):
             p4 = self.call("/api/downloads")
             self.assertTrue(p4["ok"])
             self.assertEqual(len(calls), 3)
+
+    def test_downloads_api_exposes_danmu_history_separately_and_sse_pushes_it(self):
+        import socket
+        A = self.A
+        danmu_path = self.tmp.name + "/danmu_history.json"
+        with patch.object(A.danmu_history, "PATH", danmu_path):
+            danmu_history.reset_state()
+            A.C.patch({"history": [
+                {"work": "w1", "season": 1, "ep": 1, "status": "done", "at": 10},
+            ], "tasks": []})
+            danmu_history.record("saved", item_id="a" * 32,
+                                 series="葬送的芙莉莲", season=1, episode=1,
+                                 site_id="danmuapi", comment_id="64057")
+            payload = self.call("/api/downloads")
+            self.assertEqual(len(payload["history"]), 1)
+            self.assertEqual(payload["history"][0]["status"], "done")
+            self.assertEqual(len(payload["danmu_history"]), 1)
+            row = payload["danmu_history"][0]
+            self.assertEqual(row["status"], "saved")
+            self.assertEqual(row["provider"], "danmuapi:64057")
+            self.assertEqual(row["series"], "葬送的芙莉莲")
+
+            sock = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=8)
+            try:
+                sock.sendall(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                buf = b""
+                while b": connected" not in buf:
+                    buf += sock.recv(4096)
+                danmu_history.record("failed", item_id="b" * 32,
+                                     series="葬送的芙莉莲", season=1, episode=2,
+                                     site_id="bilibili", comment_id="779775",
+                                     error="HTTP 500")
+                deadline = time.time() + 6
+                seen = b""
+                while b"event: danmu-download" not in seen and time.time() < deadline:
+                    seen += sock.recv(4096)
+                self.assertIn(b"event: danmu-download", seen)
+                self.assertIn(b'"comment_id":"779775"', seen)
+                self.assertIn(b"HTTP 500", seen)
+            finally:
+                sock.close()
+        danmu_history.reset_state()
 
     def test_library_api_primes_download_work_index(self):
         A = self.A

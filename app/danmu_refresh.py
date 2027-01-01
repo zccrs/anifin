@@ -20,6 +20,7 @@ import unicodedata
 import urllib.parse
 
 import config
+import danmu_history
 import jelly
 
 
@@ -52,6 +53,8 @@ _REFRESH_LOCK = threading.Lock()
 PLAYBACK_COOLDOWN_SECONDS = 300
 _PLAYBACK_RECENT = {}
 _PLAYBACK_LOCK = threading.Lock()
+_ITEM_META_CACHE = {}
+_ITEM_META_LOCK = threading.Lock()
 
 
 def info_item_id(path, method="GET"):
@@ -485,18 +488,25 @@ def _write_danmu_xml(item, xml_bytes):
                 pass
 
 
-def _download_danmu_xml(req, base, token, site, comment_id):
+def _download_danmu_xml(req, base, token, site, comment_id, error_out=None):
     site = urllib.parse.quote(str(site or ""), safe="")
     comment_id = urllib.parse.quote(str(comment_id or ""), safe="")
     if not site or not comment_id:
+        if error_out is not None:
+            error_out["error"] = "missing site or comment id"
         return b""
     try:
         code, data = req(
             f"{base}/api/{site}/danmu/{comment_id}/download", token)
     except Exception as exc:  # noqa: BLE001
-        print(f"[jfproxy] danmu download failed: {str(exc)[:120]}", flush=True)
+        detail = str(exc)[:160]
+        if error_out is not None:
+            error_out["error"] = detail
+        print(f"[jfproxy] danmu download failed: {detail[:120]}", flush=True)
         return b""
     if not (200 <= int(code) < 300):
+        if error_out is not None:
+            error_out["error"] = f"HTTP {code}"
         return b""
     if isinstance(data, str):
         raw = data.encode("utf-8")
@@ -504,7 +514,11 @@ def _download_danmu_xml(req, base, token, site, comment_id):
         raw = bytes(data)
     else:
         raw = b""
-    return raw if raw.strip() else b""
+    if not raw.strip():
+        if error_out is not None:
+            error_out["error"] = "empty danmu xml"
+        return b""
+    return raw
 
 
 def _split_provider(item):
@@ -524,6 +538,20 @@ def _split_provider(item):
             if pid:
                 return lkey[:-2], pid
     return "", ""
+
+
+def _episode_comment_ids(entry):
+    """Return (provider_id, download_comment_id) for a candidate episode entry.
+
+    Bilibili exposes the aid as ``id`` and the cid used by the danmu download
+    API as ``cid``; other sites use ``commentId`` or ``id``.  Passing the aid to
+    /api/bilibili/danmu/{cid}/download fails with HTTP 500 (the exact Frieren
+    playback failure), so prefer ``commentId`` and ``cid`` for downloads.
+    """
+    ep_id = str((entry or {}).get("id") or (entry or {}).get("commentId") or "").strip()
+    comment_id = str((entry or {}).get("commentId")
+                     or (entry or {}).get("cid") or ep_id).strip()
+    return ep_id, comment_id
 
 
 def _episode_comment_info(req, base, token, user_id, item, season):
@@ -547,8 +575,7 @@ def _episode_comment_info(req, base, token, user_id, item, season):
     entry = _episode_entry(episodes, index)
     if not entry:
         return {"ok": False, "error": "missing episode source id"}
-    ep_id = str(entry.get("id") or entry.get("commentId") or "").strip()
-    comment_id = str(entry.get("commentId") or ep_id).strip()
+    ep_id, comment_id = _episode_comment_ids(entry)
     if not ep_id or not comment_id:
         return {"ok": False, "error": "missing episode source id"}
     return {
@@ -560,11 +587,89 @@ def _episode_comment_info(req, base, token, user_id, item, season):
     }
 
 
-def _save_episode_xml(item, base, token, req, site, comment_id):
-    xml = _download_danmu_xml(req, base, token, site, comment_id)
+def _save_episode_xml(item, base, token, req, site, comment_id, error_out=None):
+    xml = _download_danmu_xml(
+        req, base, token, site, comment_id, error_out=error_out)
     if not xml:
         return False
     return _write_danmu_xml(item, xml)
+
+
+def _fallback_series_names(item, season):
+    """Candidate search keywords for one item, stripping season suffixes."""
+    names = []
+    for name in ((item or {}).get("SeriesName"), (season or {}).get("SeriesName")):
+        clean = clean_candidate_title(name)
+        if clean and clean not in names:
+            names.append(clean)
+    for name in list(names):
+        base = re.sub(r"\s*第[一二三四五六七八九十0-9]+季\s*$", "", name).strip()
+        base = re.sub(r"\s*[～~][^～~]*[～~]\s*$", "", base).strip()
+        base = clean_candidate_title(base)
+        if base and base not in names:
+            names.append(base)
+    return names[:3]
+
+
+def _fallback_episode_danmu(req, base, token, user_id, item, season,
+                            failed_site, failed_comment_id, errors):
+    """Try other plugin-matched sources for one Episode when its provider fails."""
+    series_id = str((item or {}).get("SeriesId") or "").strip()
+    season_id = str((item or {}).get("SeasonId") or "").strip()
+    index = _year((item or {}).get("IndexNumber"))
+    if not series_id or not season_id or index <= 0:
+        return None
+    ep_query = {"seasonId": season_id, "Fields": "ProviderIds"}
+    if user_id:
+        ep_query["userId"] = user_id
+    episodes_data = _http_get_json(
+        req, f"{base}/Shows/{series_id}/Episodes?{urllib.parse.urlencode(ep_query)}",
+        token)
+    episode_count = _episode_count(
+        episodes_data.get("Items") if isinstance(episodes_data, dict) else None)
+    year = _year((item or {}).get("ProductionYear")) or _year((season or {}).get("ProductionYear"))
+    seen = set()
+    tried = 0
+    for keyword in _fallback_series_names(item, season):
+        search = _http_get_json(
+            req, f"{base}/api/danmu/search?{urllib.parse.urlencode({'keyword': keyword})}",
+            token)
+        ranked = rank_candidates(search, keyword, year)
+        # Prefer candidates whose episode count matches the Season, then try the
+        # remaining ranked ones (bounded) if the first download fails.
+        ranked.sort(key=lambda c: int(_year(c.get("episode_size"))) == episode_count,
+                    reverse=True)
+        for candidate in ranked:
+            site = str(candidate.get("site_id") or "").strip().lower()
+            candidate_id = str(candidate.get("id") or "").strip()
+            key = (site, candidate_id)
+            if site not in KNOWN_SITES or not candidate_id or key in seen:
+                continue
+            seen.add(key)
+            tried += 1
+            if tried > 8:
+                return None
+            episodes = _candidate_episodes(req, base, token, site, candidate_id)
+            entry = _episode_entry(episodes, index)
+            if not entry:
+                continue
+            ep_id, comment_id = _episode_comment_ids(entry)
+            if (site, ep_id) == (failed_site, failed_comment_id) \
+                    or (site, comment_id) == (failed_site, failed_comment_id):
+                continue
+            err = {}
+            if _save_episode_xml(item, base, token, req, site, comment_id,
+                                 error_out=err):
+                provider = f"{site}:{comment_id}"
+                _update_item_provider(req, base, token, str(item.get("Id") or ""),
+                                      item, provider)
+                return {"ok": True, "saved": True, "site_id": site,
+                        "comment_id": comment_id, "provider": provider,
+                        "item_id": str(item.get("Id") or ""), "fallback": True,
+                        "candidate_id": candidate_id}
+            errors.append(f"{site}:{comment_id} "
+                          f"{err.get('error') or 'danmu download failed'}")
+    return None
 
 
 def save_episode_danmu(item_id, base, token, user_id="", item=None, season=None,
@@ -588,13 +693,23 @@ def save_episode_danmu(item_id, base, token, user_id="", item=None, season=None,
             season = _fetch_item(req, base, token, user_id, season_id, SEASON_FIELDS)
     if not isinstance(season, dict):
         season = {}
+    errors = []
     site, provider_id = _split_provider(item)
     if site and provider_id:
-        if _save_episode_xml(item, base, token, req, site, provider_id):
+        err = {}
+        if _save_episode_xml(item, base, token, req, site, provider_id,
+                             error_out=err):
             return {"ok": True, "saved": True, "site_id": site,
                     "comment_id": provider_id, "item_id": item_id}
+        errors.append(f"{site}:{provider_id} "
+                      f"{err.get('error') or 'danmu download failed'}")
+        fallback = _fallback_episode_danmu(
+            req, base, token, user_id, item, season, site, provider_id, errors)
+        if fallback:
+            return fallback
     if not isinstance(season, dict) or season.get("Type") != "Season":
-        return {"ok": False, "error": "missing season item"}
+        return {"ok": False, "error": "missing season item",
+                "details": errors}
     if not _has_provider(season) and not _has_provider(item):
         matched = refresh_episode(
             item_id, base, token, user_id=user_id,
@@ -608,19 +723,25 @@ def save_episode_danmu(item_id, base, token, user_id="", item=None, season=None,
                         "site_id": matched["site_id"],
                         "comment_id": matched["comment_id"],
                         "item_id": item_id}
-            return {"ok": False, "error": "danmu download failed"}
+            return {"ok": False, "error": "danmu download failed",
+                    "details": errors}
         if not matched.get("forward"):
-            return matched
+            return dict(matched, details=errors)
     info = _episode_comment_info(req, base, token, user_id, item, season)
     if not isinstance(info, dict) or not info.get("ok"):
         return {"ok": False,
-                "error": (info or {}).get("error") or "no matching source"}
+                "error": (info or {}).get("error") or "no matching source",
+                "details": errors}
     if not _has_provider(item):
         provider_value = f"{info['site_id']}:{info['ep_id']}"
         _update_item_provider(req, base, token, item_id, item, provider_value)
+    err = {}
     if not _save_episode_xml(item, base, token, req,
-                             info["site_id"], info["comment_id"]):
-        return {"ok": False, "error": "danmu download failed"}
+                             info["site_id"], info["comment_id"], error_out=err):
+        errors.append(f"{info['site_id']}:{info['comment_id']} "
+                      f"{err.get('error') or 'danmu download failed'}")
+        return {"ok": False, "error": "danmu download failed",
+                "details": errors}
     return {"ok": True, "saved": True, "site_id": info["site_id"],
             "comment_id": info["comment_id"], "item_id": item_id}
 
@@ -670,27 +791,85 @@ def _playback_throttled(item_id, now=None):
         return False
 
 
+def _cache_item_meta(item_id, item):
+    if not isinstance(item, dict):
+        return None
+    meta = {
+        "series": str(item.get("SeriesName") or ""),
+        "season": _year(item.get("ParentIndexNumber")) or None,
+        "episode": _year(item.get("IndexNumber")) or None,
+        "episode_name": str(item.get("Name") or ""),
+    }
+    with _ITEM_META_LOCK:
+        if len(_ITEM_META_CACHE) > 512:
+            _ITEM_META_CACHE.clear()
+        _ITEM_META_CACHE[item_id] = meta
+    return meta
+
+
+def _record_playback(item_id, status, *, item=None, result=None, error="",
+                     message="", reason=""):
+    _cache_item_meta(item_id, item)
+    with _ITEM_META_LOCK:
+        meta = dict(_ITEM_META_CACHE.get(item_id) or {})
+    result = result or {}
+    details = result.get("details") or []
+    err = "；".join(p for p in (
+        str(error or ""),
+        str(result.get("error") or ""),
+        "；".join(str(d) for d in details),
+    ) if p)
+    return danmu_history.record(
+        status,
+        item_id=item_id,
+        series=meta.get("series", ""),
+        season=meta.get("season"),
+        episode=meta.get("episode"),
+        episode_name=meta.get("episode_name", ""),
+        site_id=result.get("site_id", ""),
+        comment_id=result.get("comment_id", ""),
+        provider=result.get("provider", ""),
+        message=message,
+        error=err[:500],
+        reason=reason,
+    )
+
+
 def ensure_playback_danmu(item_id, base, token, user_id="", req=None, now=None):
     """Ensure an Episode has danmu when playback starts.
 
     Skips items that already have a danmu XML, throttles repeated playbacks of
     the same item, resolves the Season source when needed, downloads the XML
     through the plugin and writes it into the writable upper layer. Falls back
-    to the plugin's ForceSingle download when the file cannot be written.
+    to alternative plugin-matched sources and then the plugin's ForceSingle
+    download. Every trigger and outcome is recorded for the downloads page.
     """
     req = req or jelly._req
     base = str(base or "").rstrip("/")
     item_id = str(item_id or "").strip()
     if not base or not token or not GUID_RE.fullmatch(item_id):
-        return {"ok": False, "error": "missing jellyfin connection"}
+        out = {"ok": False, "error": "missing jellyfin connection"}
+        _record_playback(item_id, "failed", result=out, message="播放触发失败")
+        return out
+    _record_playback(item_id, "triggered", message="播放触发弹幕下载检查")
     try:
         if _danmu_exists(req, base, token, item_id):
-            return {"ok": True, "skipped": True, "reason": "exists"}
+            out = {"ok": True, "skipped": True, "reason": "exists"}
+            _record_playback(item_id, "skipped", result=out,
+                             reason="exists", message="已有弹幕 XML，跳过下载")
+            return out
     except Exception as exc:  # noqa: BLE001
         print(f"[jfproxy] danmu playback check failed: {str(exc)[:120]}", flush=True)
-        return {"ok": False, "error": "danmu check failed"}
+        out = {"ok": False, "error": "danmu check failed"}
+        _record_playback(item_id, "failed", result=out,
+                         error=str(exc)[:160], message="弹幕状态检查失败")
+        return out
     if _playback_throttled(item_id, now=now):
-        return {"ok": True, "skipped": True, "reason": "throttled"}
+        out = {"ok": True, "skipped": True, "reason": "throttled"}
+        _record_playback(item_id, "skipped", result=out,
+                         reason="throttled",
+                         message=f"{PLAYBACK_COOLDOWN_SECONDS} 秒内已检查，跳过重复下载")
+        return out
     with _REFRESH_LOCK:
         try:
             item = _fetch_item(
@@ -698,20 +877,40 @@ def ensure_playback_danmu(item_id, base, token, user_id="", req=None, now=None):
                 "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,SeriesId,"
                 "SeriesName,ProductionYear,Name,Type,Path")
             if not isinstance(item, dict):
-                return {"ok": False, "error": "item not found"}
+                out = {"ok": False, "error": "item not found"}
+                _record_playback(item_id, "failed", result=out,
+                                 message="未找到剧集元数据")
+                return out
+            _cache_item_meta(item_id, item)
             if item.get("Type") != "Episode":
-                return {"ok": True, "skipped": True, "reason": "not an episode"}
+                out = {"ok": True, "skipped": True, "reason": "not an episode"}
+                _record_playback(item_id, "skipped", item=item, result=out,
+                                 reason="not an episode", message="非剧集，跳过弹幕下载")
+                return out
             saved = save_episode_danmu(
                 item_id, base, token, user_id=user_id, item=item, req=req)
             if saved.get("ok") and saved.get("saved"):
+                _record_playback(item_id, "saved", item=item, result=saved,
+                                 message="弹幕下载成功并写入元数据层"
+                                 + ("（已自动切换可用源）" if saved.get("fallback") else ""))
                 return saved
             if _trigger_plugin_refresh(req, base, token, item_id):
-                return {"ok": True, "queued": True, "fallback": True,
-                        "item_id": item_id}
-            return saved if not saved.get("ok") else {
+                out = {"ok": True, "queued": True, "fallback": True,
+                       "item_id": item_id}
+                _record_playback(item_id, "queued", item=item, result=saved,
+                                 message="已回退为插件 ForceSingle 排队下载",
+                                 reason="plugin refresh")
+                return out
+            out = saved if not saved.get("ok") else {
                 "ok": False, "error": "plugin refresh failed"}
+            _record_playback(item_id, "failed", item=item, result=out,
+                             message="弹幕下载失败")
+            return out
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)[:160]}
+            out = {"ok": False, "error": str(exc)[:160]}
+            _record_playback(item_id, "failed", result=out,
+                             message="弹幕下载异常")
+            return out
 
 
 def _send_json(handler, status, payload):

@@ -1,3 +1,4 @@
+import os
 import re
 import sys
 import tempfile
@@ -7,6 +8,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import danmu_history
 import danmu_refresh
 
 SEASON_ID = "21cc2011b4acc6f84349ad72c0e244c4"
@@ -67,13 +69,16 @@ def _episodes(count=13):
 
 class FakeJelly:
     def __init__(self, season, candidates, renren_episodes=None, episode=None,
-                 episodes=None, danmu_exists=False):
+                 episodes=None, danmu_exists=False, fail_downloads=None,
+                 episode_lists=None):
         self.season = season
         self.candidates = candidates
         self.renren_episodes = renren_episodes or []
         self.episode = episode or _episode_item()
         self.episodes = episodes if episodes is not None else _episodes()
         self.danmu_exists = danmu_exists
+        self.fail_downloads = set(fail_downloads or ())
+        self.episode_lists = episode_lists or {}
         self.calls = []
         self.posted = []
         self.posted_ids = []
@@ -110,12 +115,17 @@ class FakeJelly:
             return 200, {"Items": [{"Id": SEASON_ID, "IndexNumber": 2}]}
         if parsed.path == "/api/danmu/search":
             return 200, self.candidates
-        if re.fullmatch(r"/api/[a-z0-9]+/danmu/[^/]+/episodes", parsed.path):
-            return 200, self.renren_episodes
+        match = re.fullmatch(r"/api/([a-z0-9]+)/danmu/([^/]+)/episodes/?", parsed.path)
+        if match:
+            return 200, self.episode_lists.get(
+                (match.group(1), match.group(2)), self.renren_episodes)
         match = re.fullmatch(r"/api/([a-z0-9]+)/danmu/([^/]+)/download/?",
                              parsed.path)
         if match:
-            self.downloads.append((match.group(1), match.group(2)))
+            site, cid = match.group(1), match.group(2)
+            self.downloads.append((site, cid))
+            if (site, cid) in self.fail_downloads:
+                return 500, "Error processing request."
             return 200, '<?xml version="1.0" encoding="utf-8"?><i><chatid>0</chatid></i>'
         match = re.fullmatch(r"/api/danmu/([0-9a-fA-F-]{32,36})(/refresh)?/?", parsed.path)
         if match:
@@ -130,12 +140,18 @@ class FakeJelly:
 class DanmuRefreshTest(unittest.TestCase):
     def setUp(self):
         danmu_refresh._PLAYBACK_RECENT.clear()
+        danmu_refresh._ITEM_META_CACHE.clear()
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         upper = patch.object(danmu_refresh, "_writable_meta_root",
                              return_value=self._tmp.name)
         upper.start()
         self.addCleanup(upper.stop)
+        hist = patch.object(danmu_history, "PATH",
+                            os.path.join(self._tmp.name, "danmu_history.json"))
+        hist.start()
+        self.addCleanup(hist.stop)
+        danmu_history.reset_state()
 
     def test_refresh_item_id_parses_supported_paths(self):
         self.assertEqual(
@@ -661,6 +677,111 @@ class DanmuRefreshTest(unittest.TestCase):
         self.assertTrue(result.get("skipped"))
         self.assertEqual(result.get("reason"), "not an episode")
         self.assertEqual(fake.refreshed_ids, [])
+
+
+    def test_episode_comment_ids_prefer_cid_for_download(self):
+        season = _season_item({"DanmuID": "bilibili:46089"})
+        fake = FakeJelly(
+            season, [],
+            episode_lists={
+                ("bilibili", "46089"): [
+                    {"id": "779775", "cid": "1339446971", "number": 1},
+                ],
+            })
+        info = danmu_refresh._episode_comment_info(
+            fake, "http://jf", "token", "uid", _episode_item(), season)
+        self.assertTrue(info["ok"], info)
+        self.assertEqual(info["ep_id"], "779775")
+        self.assertEqual(info["comment_id"], "1339446971")
+
+    def test_playback_recovers_when_stored_bilibili_aid_fails(self):
+        season = _season_item({"DanmuID": "bilibili:46089"})
+        season["SeriesName"] = "葬送的芙莉莲 第一季"
+        season["ProductionYear"] = 2023
+        episode = _episode_item({"DanmuID": "bilibili:779775"})
+        episode["SeriesName"] = "葬送的芙莉莲 第一季"
+        episode["ProductionYear"] = 2023
+        episode["Name"] = "冒险的结束"
+        candidates = [
+            {"id": "ss46089", "site_id": "danmuapi",
+             "name": "葬送的芙莉莲(2023)【日番】from bilibili",
+             "year": "2023", "episode_size": 13, "site": "弹幕API"},
+            {"id": "46089", "site_id": "bilibili",
+             "name": "葬送的芙莉莲", "year": "2023",
+             "episode_size": 13, "site": "哔哩哔哩"},
+        ]
+        fake = FakeJelly(
+            season, candidates, episode=episode,
+            fail_downloads={("bilibili", "779775"), ("bilibili", "1339446971")},
+            episode_lists={
+                ("danmuapi", "ss46089"): [
+                    {"id": "64057", "cid": "64057", "number": 1},
+                ],
+                ("bilibili", "46089"): [
+                    {"id": "779775", "cid": "1339446971", "number": 1},
+                ],
+            })
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertTrue(result.get("saved"), result)
+        self.assertTrue(result.get("fallback"))
+        self.assertEqual(result["site_id"], "danmuapi")
+        self.assertEqual(result["comment_id"], "64057")
+        self.assertEqual(fake.downloads[:2],
+                         [("bilibili", "779775"), ("danmuapi", "64057")])
+        self.assertEqual(fake.posted[0]["ProviderIds"]["DanmuID"],
+                         "danmuapi:64057")
+        self.assertTrue((Path(self._tmp.name) / "Season 02" / "东京 - S02E01.xml").is_file())
+        rows = danmu_history.records()
+        self.assertEqual([r["status"] for r in reversed(rows)],
+                         ["triggered", "saved"])
+        self.assertEqual(rows[0]["series"], "葬送的芙莉莲 第一季")
+        self.assertEqual(rows[0]["episode"], 1)
+        self.assertEqual(rows[0]["provider"], "danmuapi:64057")
+        self.assertEqual(rows[1]["status"], "triggered")
+        self.assertEqual(len(danmu_history.events_after(0)), 2)
+
+    def test_playback_records_skipped_and_failed_outcomes(self):
+        fake = FakeJelly(_season_item(), [], danmu_exists=True)
+        danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        rows = danmu_history.records()
+        self.assertEqual([r["status"] for r in reversed(rows)],
+                         ["triggered", "skipped"])
+        self.assertEqual(rows[0]["reason"], "exists")
+
+        danmu_history.reset_state()
+        fake = FakeJelly(_season_item(), [])
+        with patch.object(danmu_refresh, "_download_danmu_xml",
+                          return_value=b""), \
+             patch.object(danmu_refresh, "_match_season_source",
+                          return_value={"ok": False, "error": "no matching source"}), \
+             patch.object(danmu_refresh, "_trigger_plugin_refresh",
+                          return_value=False):
+            result = danmu_refresh.ensure_playback_danmu(
+                EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertFalse(result.get("ok"))
+        rows = danmu_history.records()
+        self.assertEqual([r["status"] for r in reversed(rows)],
+                         ["triggered", "failed"])
+        self.assertIn("no matching source", rows[0]["error"])
+        self.assertEqual(rows[0]["item_id"], EPISODE_ID)
+
+        danmu_history.reset_state()
+        fake = FakeJelly(_season_item(), [])
+        with patch.object(danmu_refresh, "_download_danmu_xml",
+                          return_value=b""), \
+             patch.object(danmu_refresh, "_match_season_source",
+                          return_value={"ok": False, "error": "no matching source"}), \
+             patch.object(danmu_refresh, "_trigger_plugin_refresh",
+                          return_value=True):
+            result = danmu_refresh.ensure_playback_danmu(
+                EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=500)
+        self.assertTrue(result.get("queued"))
+        rows = danmu_history.records()
+        self.assertEqual([r["status"] for r in reversed(rows)],
+                         ["triggered", "queued"])
+        self.assertIn("no matching source", rows[0]["error"])
 
 
 if __name__ == "__main__":
