@@ -146,6 +146,7 @@
     - 电影类作品按单集（Season 1 / Episode 1）采集来源：RSS/BT 单集发布标题不带集号时按第 1 集匹配；B 站 UGC 单视频允许片名中的“剧场版/电影版/映画”等词，仅接受单 P 视频并过滤预告/片段/语音直播等非正片，同片名小差异（如“亲爱好朋友/亲爱的朋友”）可匹配；分 P 标题指向其它作品时丢弃。
     - 电影根目录占位 strm 的 `.sources.json` 与 strm 同目录同主干（不创建 `Season 01/`），`/api/work/sources` 与下载选源直接读取。
     - 电影单集封面优先读取根目录 `<strm 主干>-thumb.*`，没有时回退作品海报 `poster.*`；电影元数据不单独生成分集 NFO/剧照。
+    - 跨仓边界：`anifin-meta` 的 `builtin_meta/automation/video_sources.py::episode_files` 正则仅识别 `Season NN/*.strm`，不会发现或刷新电影根目录 strm 与同名 sidecar；电影来源由本仓的 `/api/work/sources/refresh` 及点播/选源触发的实时刷新维护。若后续需要内置电影来源随元数据分发，需另在 `anifin-meta` 侧扩展 `episode_files` 识别根目录单集电影 strm（独立跨仓改动，本卡未改 `anifin-meta`）。
 
 ## 2.0.0 版本变更摘要
 

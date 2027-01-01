@@ -489,7 +489,7 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         self.assertEqual([c["bili_ep"]["bvid"] for c in got[(1, 1)]], ["BVvariant"])
 
         videos = [
-            {"bvid": "BVtheatrical", "author": "UP", "play": 50, "duration": 6000,
+            {"bvid": "BVtheatrical", "author": "UP", "play": 100, "duration": 6000,
              "title": "青春猪头少年不会梦到亲爱好朋友 剧场版 1080P"},
             {"bvid": "BVlive", "author": "UP", "play": 9, "duration": 3026,
              "title": "【AI中字】《青春猪头少年不会梦到亲爱好朋友》～樱岛麻衣生日纪念语音直播～"},
@@ -497,18 +497,19 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
              "title": "青春猪头少年不会梦到亲爱好朋友后60分钟#春猪"},
             {"bvid": "BVother", "author": "UP", "play": 9, "duration": 1400,
              "title": "【青春猪头少年不会梦到圣诞服女郎】全13集"},
-            {"bvid": "BVmulti", "author": "UP", "play": 9, "duration": 6000,
+            {"bvid": "BVmulti", "author": "UP", "play": 9999, "duration": 6000,
              "title": "青春猪头少年不会梦到亲爱好朋友 1080P"},
-            {"bvid": "BVwrongpart", "author": "UP", "play": 9999, "duration": 2760,
-             "title": "青春猪头少年不会梦到亲爱好朋友"},
-            {"bvid": "BVtrailerpart", "author": "UP", "play": 9999, "duration": 6000,
-             "title": "青春猪头少年不会梦到亲爱好朋友"},
+            {"bvid": "BVwrongpart", "author": "UP", "play": 9998, "duration": 2760,
+             "title": "青春猪头少年不会梦到亲爱好朋友 1080P"},
+            {"bvid": "BVtrailerpart", "author": "UP", "play": 9997, "duration": 6000,
+             "title": "青春猪头少年不会梦到亲爱好朋友 1080P"},
         ]
 
         def fake_mixed(*args, **kwargs):
             return videos if kwargs.get("page", 1) == 1 else []
 
-        def pages_for(bvid, *args, **kwargs):
+        def pages_for(cookies, bvid, **kwargs):
+            # Must match _ugc_pages(cookies, bvid): real bvid is the 2nd arg.
             if bvid == "BVmulti":
                 return [{"page": 1, "cid": 1, "part": "上", "duration": 3000},
                         {"page": 2, "cid": 2, "part": "下", "duration": 3000}]

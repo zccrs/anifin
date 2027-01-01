@@ -397,6 +397,16 @@ class SourceRefreshTests(unittest.TestCase):
                          "torrent": "https://example.test/other-movie.torrent", "size": 100},
                         {"title": "[Group] 青春猪头少年不会梦到亲爱好朋友 (2026) [PV]",
                          "torrent": "https://example.test/pv.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到亲爱好朋友 (2026) [全角ＰＶ]",
+                         "torrent": "https://example.test/fullwidth-pv.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到亲爱好朋友 (2026) 全1集 特典 [1080p]",
+                         "torrent": "https://example.test/batch-special.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到亲爱好朋友 (2026) 第1-2集 PV [1080p]",
+                         "torrent": "https://example.test/batch-pv.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到亲爱好朋友 续集 [1080p]",
+                         "torrent": "https://example.test/sequel.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到亲爱好朋友 剧场版2 [1080p]",
+                         "torrent": "https://example.test/sequel2.torrent", "size": 100},
                     ]
                 return []
 
@@ -426,6 +436,41 @@ class SourceRefreshTests(unittest.TestCase):
             self.assertTrue(srcs["ok"])
             self.assertEqual(srcs["count"], 3)
             self.assertTrue(all(s["episode"] == 1 for s in srcs["sources"]))
+
+            # /api/channels scoring must apply the same movie guards.
+            A._CHANNEL_CACHE.clear()
+            bad_items = [
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 直播 [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 访谈 [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 特别篇 [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 混剪 [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 切片 [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 速看 [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 舞台见面会 [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 (2026) [ＰＶ]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 第2季 [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友2 [1080p]"},
+            ]
+            with patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=[]), \
+                 patch.object(A.vbili, "find_work_episodes", return_value=({}, None)), \
+                 patch.object(A.engine, "search_site", return_value=bad_items):
+                r1 = self.get("/api/channels?id=" + work["id"])
+            dmhy1 = next(c for c in r1["channels"] if c["id"] == "dmhy")
+            self.assertEqual(dmhy1["note"], "未找到当前候选")
+            A._CHANNEL_CACHE.clear()
+            good_items = [
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 (2026) [1080p]"},
+                {"title": "[G] 青春猪头少年不会梦到亲爱好朋友 直播 [1080p]"},
+            ]
+            with patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=[]), \
+                 patch.object(A.vbili, "find_work_episodes", return_value=({}, None)), \
+                 patch.object(A.engine, "search_site", return_value=good_items):
+                r2 = self.get("/api/channels?id=" + work["id"])
+            dmhy2 = next(c for c in r2["channels"] if c["id"] == "dmhy")
+            self.assertEqual(dmhy2["note"], "找到 1 条资源")
+            self.assertEqual(dmhy2["best_title"], good_items[0]["title"])
 
 
 if __name__ == "__main__":

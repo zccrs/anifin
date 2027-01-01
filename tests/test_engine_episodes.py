@@ -190,11 +190,35 @@ class NormalizeSeasonItemsTests(unittest.TestCase):
             {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 - 02 [1080p]", "ep": 2},
             {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 (2026) [PV]"},
             {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 生日纪念语音"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 (2026) [ＰＶ]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 (2026) 全1集 特典 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 直播 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 访谈 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 特别篇 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 混剪 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 切片 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 速看 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 舞台见面会 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 第2季 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 剧场版2 [1080p]"},
         ]
         out = engine._normalize_season_items(raw, work, 1)
         self.assertEqual([(x["ep"], x["season"]) for x in out],
                          [(1, 1), (1, 1), (1, 1)])
         self.assertNotIn("ep", raw[0])
+        # Bounded English tokens must not reject English film titles containing "ost".
+        for name, year, title in (
+                ("Lost in Translation", "2003", "[Group] Lost in Translation (2003) [1080p]"),
+                ("Ghost in the Shell", "1995", "[Group] Ghost in the Shell (1995) [1080p]")):
+            english = {"title": name, "library": "电影",
+                       "path": f"电影/{name} ({year})",
+                       "seasons": [{"season": 1, "episodes": [{"ep": 1}]}]}
+            self.assertTrue(library.movie_release_matches(english, title), title)
+            self.assertIsNone(library._MOVIE_NON_FEATURE_RE.search(
+                library._movie_feature_title(title)), title)
+            self.assertFalse(library.movie_release_matches(english, title + " [OST]"))
+            self.assertIsNotNone(library._MOVIE_NON_FEATURE_RE.search(
+                library._movie_feature_title(title + " [ＯＳＴ]")))
 
 
 class FollowBaselineTests(unittest.TestCase):

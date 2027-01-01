@@ -1,7 +1,7 @@
 """元数据/媒体库：扫描 meta_dir 下的作品，解析 nfo，供首页与详情页使用。
 扫描在后台线程进行并落盘缓存（FUSE 上全量扫描较慢）。
 """
-import difflib, gzip, hashlib, json, os, re, threading, time
+import difflib, gzip, hashlib, json, os, re, threading, time, unicodedata
 import meta_layout as ML
 import meta_stat as MS
 import xml.etree.ElementTree as ET
@@ -289,26 +289,60 @@ def is_single_episode_movie(work):
     return count <= 1
 
 
+def _movie_feature_title(text):
+    """Normalize fullwidth ASCII (ＰＶ, ＯＳＴ, …) before release filtering."""
+    return unicodedata.normalize("NFKC", str(text or ""))
+
+
 def _norm_movie_title(text):
-    s = str(text or "").lower()
+    s = _movie_feature_title(text).lower()
     s = s.replace("：", ":").replace("（", "(").replace("）", ")")
     s = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", s)
     return re.sub(r"[^\w\u3040-\u30ff\u4e00-\u9fff]+", "", s)
 
 
 _MOVIE_NON_FEATURE_RE = re.compile(
-    r"(?:预告|預告|特报|特報|teaser|(?<![a-z])pv(?![a-z])|(?<![a-z])cm(?![a-z])|"
-    r"片段|解说|解說|reaction|(?<![a-z])op(?![a-z])|(?<![a-z])ed(?![a-z])|"
-    r"ost|原声|原聲|主题曲|主題曲|片头|片頭|片尾|花絮|生配信|音声|"
-    r"バースデー|誕生日|記念|纪念|"
-    r"剧场公开前|劇場公開前|特别番組|特別番組|舞台挨拶|舞台问候|"
-    r"(?:前|后)\s*\d+\s*分钟)", re.I)
+    r"(?:總集篇|总集篇|全[两兩三四五六七八九十\d]+季|一口气|一口氣|"
+    r"解说|解說|混剪|切片|reaction|预告|預告|特报|特報|teaser|"
+    r"(?<![a-z])pv(?![a-z])|(?<![a-z])op(?![a-z])|(?<![a-z])ed(?![a-z])|"
+    r"(?<![a-z])ost(?![a-z])|(?<![a-z])ncop(?![a-z])|(?<![a-z])nced(?![a-z])|"
+    r"(?<![a-z])menu(?![a-z])|(?<![a-z])mad(?![a-z])|(?<![a-z])amv(?![a-z])|"
+    r"(?<![a-z])cm(?![a-z])|(?<![a-z])cut(?![a-z])|(?<![a-z])tts(?![a-z])|"
+    r"原声|原聲|主题曲|主題曲|片头|片頭|片尾|特典|片段|速看|"
+    r"配音后谈|配音後談|后谈|後談|广播剧|廣播劇|广播第|廣播第|广播回|廣播回|"
+    r"访谈|訪談|採訪|采访|座谈|座談|主创|主創|声优|聲優|"
+    r"有声书|有聲書|有声小说|有聲小說|有声剧|有聲劇|听书|聽書|"
+    r"ai朗读|ai朗讀|ai配音|朗读版|朗讀版|"
+    r"(?:前|后)\s*\d+\s*分钟|语音|直播|生放送|生配信|音声|舞台|见面会|"
+    r"上映会|上映纪念|花絮|バースデー|誕生日|記念|纪念|新番|补番|追番|盘点|"
+    r"特别篇|特別篇|特别番組|特別番組|舞台挨拶|舞台问候|剧场公开前|劇場公開前|"
+    r"第?\d{1,3}\s*[-~–]\s*\d{1,3}\s*[话話集回])", re.I)
+
+_MOVIE_SEQUEL_RE = re.compile(
+    r"(?:续集|續集|续作|續作|第[二三四五六七八九十\d]+部|"
+    r"剧场版\s*[2-9]|劇場版\s*[2-9]|电影版\s*[2-9]|電影版\s*[2-9]|"
+    r"第\s*[2-9\d]+\s*(?:季|期)|(?<![a-z0-9])(?:season\s*|s)[2-9](?![0-9])|"
+    r"(?<![0-9a-z])[2-9](?![0-9a-z]))", re.I)
+
+
+def _movie_non_feature_text(work, norm):
+    """Strip canonical title spans so film titles containing generic words pass."""
+    aliases = []
+    for key in ("title", "original_title", "originaltitle", "name"):
+        alias = _movie_feature_title((work or {}).get(key))
+        if alias:
+            aliases.append(alias)
+    for alias in sorted(set(aliases), key=len, reverse=True):
+        norm = norm.replace(alias, " ")
+    return norm
 
 
 def movie_release_matches(work, title):
     """Strict main-feature match for a single-episode movie release."""
-    return (not _MOVIE_NON_FEATURE_RE.search(title)
-            and movie_title_matches(work, title))
+    check = _movie_non_feature_text(work, _movie_feature_title(title))
+    if _MOVIE_NON_FEATURE_RE.search(check) or _MOVIE_SEQUEL_RE.search(check):
+        return False
+    return movie_title_matches(work, title)
 
 
 def movie_title_matches(work, title, threshold=0.85):

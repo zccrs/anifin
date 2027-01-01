@@ -17,6 +17,7 @@
 
 电影（根目录单集 strm，无 `Season NN/`）的 `.sources.json` 与根目录 strm 同主干放在作品目录下，
 例如 `电影/片名 (2026)/片名 (2026).sources.json`；不会创建 `Season 01/`。
+跨仓 `anifin-meta` 的 `builtin_meta/automation/video_sources.py::episode_files` 只扫描 `Season NN/*.strm`，不会发现或刷新根目录电影 sidecar；电影来源由本仓刷新任务与实时搜索维护。
 
 ## 单集文件结构
 

@@ -2594,7 +2594,10 @@ class H(BaseHTTPRequestHandler):
                                         if not library.movie_release_matches(work, text):
                                             return False
                                         ep = _E.parse_ep(text)
-                                        return ep is None or ep == 1 or 1900 <= ep <= 2099
+                                        if ep is not None and not (ep == 1 or 1900 <= ep <= 2099):
+                                            return False
+                                        return library.candidate_season_ok(
+                                            work, 1, {"title": text})
                                     return bool(_E.parse_ep(text))
 
                                 for q in queries[:2]:
