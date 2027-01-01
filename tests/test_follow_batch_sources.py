@@ -49,6 +49,17 @@ def batch(group="GroupBatch", episode_range=(1, 3), score=900, title=None,
 
 
 class FollowBatchHelperTests(unittest.TestCase):
+    def test_saved_bilibili_up_preference_filters_follow_candidates(self):
+        items = [
+            {"source": "bilibili", "bili_ep": {"author": "Iris艾莉丝"}, "ep": 1},
+            {"source": "bilibili", "quality": {"up": "默默爱分享"}, "ep": 2},
+            {"source": "mikan", "quality": {"group": "字幕组"}, "ep": 3},
+        ]
+        filtered = engine._filter_follow_source_up(items, "bilibili", "默默爱分享")
+        self.assertEqual([item["ep"] for item in filtered], [2, 3])
+        # A legacy follow with no stored UP keeps the original candidate set.
+        self.assertIs(engine._filter_follow_source_up(items, "bilibili", ""), items)
+
     def test_whole_season_range_and_null_cover_season(self):
         work = make_work(3)
         expected = {1, 2, 3}
