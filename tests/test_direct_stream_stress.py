@@ -556,6 +556,32 @@ class DirectStreamRecoveryTest(_V115StateMixin, unittest.TestCase):
         clearer.assert_called_once()
         self.assertEqual(clearer.call_args.kwargs, {"fid": ""})
 
+    def test_checked_url_retries_once_for_expired_status_codes(self):
+        for code in (401, 403, 404, 410, 412):
+            with self.subTest(code=code):
+                resolve_calls = []
+                probes = []
+
+                def fake_resolve(cfg, source, ua, force=False):
+                    resolve_calls.append(force)
+                    return OLD_URL
+
+                def fake_urlopen(request, timeout=None):
+                    probes.append(request.full_url)
+                    raise urllib.error.HTTPError(
+                        request.full_url, code, "Expired", Message(), None)
+
+                with patch.object(D, "_resolve", side_effect=fake_resolve), \
+                        patch.object(D.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                        patch.object(v115, "clear_download_cache",
+                                     wraps=v115.clear_download_cache) as clearer:
+                    result = D._checked_url(self.cfg, SOURCE, "player-1")
+
+                self.assertEqual(result, "")
+                self.assertEqual(resolve_calls, [False, True])
+                self.assertEqual(probes, [OLD_URL, OLD_URL])
+                self.assertEqual(clearer.call_count, 1)
+
     def test_checked_url_gives_up_after_two_failed_probes(self):
         resolve_calls = []
         probes = []

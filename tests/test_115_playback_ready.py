@@ -1,7 +1,9 @@
 import sys
 import tempfile
 import io
+import re
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -36,6 +38,22 @@ class PlaybackReadyTest(unittest.TestCase):
                 placeholder.serve(handler, "/v/placeholder/abcdef123456/S02E03")
                 handler.send_response.assert_called_once_with(302)
                 handler.send_header.assert_any_call("Location", strm.read_text())
+
+    def test_proxy_stream_trace_covers_resolve_and_first_chunk(self):
+        response = Mock(status=206, headers={})
+        response.read1.side_effect = [b"video", b""]
+        handler = Mock(command="GET", headers={}, wfile=io.BytesIO())
+        output = io.StringIO()
+        with patch.object(proxy.C, "load",
+                          return_value={"storage": {"115": {"cookies": "test-cookie"}}}), \
+             patch.object(proxy, "open_stream", return_value=(response, "ua")), \
+             redirect_stdout(output):
+            proxy.handle_request(handler, "115/f1/a.mkv")
+        lines = [line for line in output.getvalue().splitlines()
+                 if line.startswith("[playback-timing]")]
+        stages = set(re.findall(r"stage=([a-z_]+)", "\n".join(lines)))
+        self.assertTrue({"config_load", "open_stream", "stream_first_chunk",
+                         "proxy_total"}.issubset(stages), stages)
 
     def test_video_named_folder_is_not_a_file(self):
         rows = [{"cid": "10", "pc": "folder", "fc": 0, "n": "Episode.mkv"},

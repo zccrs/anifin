@@ -6,7 +6,9 @@ import os
 import re
 import socket
 import threading
+import time
 import urllib.parse
+import uuid
 
 HOP = ("connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade")
@@ -191,7 +193,7 @@ def _playback_event(path, method):
     p = route.path
     if p.startswith("/jellyfin/"):
         p = p[len("/jellyfin"):]
-    m = re.match(r"^/(?:Items|Videos)/([0-9a-fA-F-]{32,36})/(?:PlaybackInfo|stream)(?:/|$)", p, re.I)
+    m = re.match(r"^/(?:Items|Videos)/([0-9a-fA-F-]{32,36})/(?:PlaybackInfo|stream(?:\.[A-Za-z0-9]+)?)(?:/|$)", p, re.I)
     if not m:
         return None
     qs = urllib.parse.parse_qs(route.query)
@@ -290,7 +292,11 @@ def _playback_identity(handler, host, port):
 
 def proxy(handler):
     import direct_stream
-    target = direct_stream.redirect_target(handler)
+    trace = uuid.uuid4().hex[:12]
+    playback_related = bool(re.search(
+        r"/(?:Items|Videos)/[0-9a-fA-F-]{32,36}/(?:PlaybackInfo|stream(?:\.[A-Za-z0-9]+)?)(?:/|$)",
+        urllib.parse.urlsplit(handler.path).path, re.I))
+    target = direct_stream.redirect_target(handler, trace=trace)
     if target:
         return direct_stream.send_redirect(handler, target)
     up = upstream()
@@ -386,12 +392,16 @@ def proxy(handler):
             pass
 
     conn = http.client.HTTPConnection(host, port, timeout=timing.seconds("stream_seconds"))
+    forward_started = time.perf_counter()
     try:
         conn.request(handler.command, fwd_path(handler.path), body=body, headers=headers)
         r = conn.getresponse()
     except Exception:
         handler.send_error(502)
         return
+    if playback_related:
+        timing.emit(trace, "jf_headers",
+                    (time.perf_counter() - forward_started) * 1000)
 
     if event and 200 <= r.status < 300:
         threading.Thread(target=_dispatch_favorite, args=(event, host, port, headers), daemon=True).start()
@@ -403,7 +413,11 @@ def proxy(handler):
     if (handler.command != "HEAD" and r.status == 200 and
             "application/json" in content_type and
             not r.getheader("Content-Encoding")):
+        body_started = time.perf_counter()
         prefix = r.read(16 * 1024 * 1024 + 1)
+        if playback_related:
+            timing.emit(trace, "jf_body",
+                        (time.perf_counter() - body_started) * 1000)
         if len(prefix) <= 16 * 1024 * 1024:
             try:
                 import json
@@ -452,10 +466,16 @@ def proxy(handler):
             else:
                 handler.wfile.write(prefix)
         read = getattr(r, "read1", r.read)
+        first_chunk = not prefix
+        first_started = time.perf_counter()
         while True:
             chunk = read(65536)
             if not chunk:
                 break
+            if first_chunk and playback_related:
+                timing.emit(trace, "jf_first_chunk",
+                            (time.perf_counter() - first_started) * 1000)
+                first_chunk = False
             if cl is None:
                 handler.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
             else:

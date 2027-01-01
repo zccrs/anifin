@@ -1,6 +1,7 @@
 import sys
 import io
 import re
+import socket
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -127,6 +128,48 @@ class DirectStreamTest(unittest.TestCase):
         self.assertEqual(checked.call_args.kwargs["trace"], trace)
         for secret in ("private-api-key", "private-alice", "private-agent", "http"):
             self.assertNotIn(secret, line.lower())
+
+    def test_checked_url_does_not_wait_for_upstream_body(self):
+        response = MagicMock()
+        response.status = 206
+        response.geturl.return_value = "https://cdn.example/video"
+        response.read.side_effect = AssertionError("probe must not wait for body")
+        response.__enter__.return_value = response
+        source = "https://anifin.example/v/115/m1~123/video"
+        with patch.object(D, "_resolve", return_value="https://cdn.example/video"), \
+             patch.object(D.urllib.request, "urlopen", return_value=response) as opener:
+            self.assertEqual(D._checked_url(self.cfg, source, "player"),
+                             "https://cdn.example/video")
+        response.read.assert_not_called()
+        self.assertEqual(opener.call_args.kwargs["timeout"], D._PROBE_TIMEOUT_SECONDS)
+
+    def test_checked_url_treats_connect_timeout_as_usable_without_retry(self):
+        source = "https://anifin.example/v/115/m1~123/video"
+        exc = D.urllib.error.URLError(socket.timeout("connect timed out"))
+        output = io.StringIO()
+        with patch.object(D, "_resolve", return_value="https://cdn.example/video") as resolve, \
+             patch.object(D.urllib.request, "urlopen", side_effect=exc), \
+             patch.object(D.v115, "clear_download_cache") as clearer, \
+             redirect_stdout(output):
+            self.assertEqual(D._checked_url(self.cfg, source, "player"),
+                             "https://cdn.example/video")
+        self.assertEqual(resolve.call_count, 1)
+        clearer.assert_not_called()
+        self.assertIn("stage=url_probe_optimistic", output.getvalue())
+
+    def test_checked_url_treats_header_timeout_as_usable_without_retry(self):
+        source = "https://anifin.example/v/115/m1~123/video"
+        exc = socket.timeout("response headers timed out")
+        output = io.StringIO()
+        with patch.object(D, "_resolve", return_value="https://cdn.example/video") as resolve, \
+             patch.object(D.urllib.request, "urlopen", side_effect=exc), \
+             patch.object(D.v115, "clear_download_cache") as clearer, \
+             redirect_stdout(output):
+            self.assertEqual(D._checked_url(self.cfg, source, "player"),
+                             "https://cdn.example/video")
+        self.assertEqual(resolve.call_count, 1)
+        clearer.assert_not_called()
+        self.assertIn("stage=url_probe_optimistic", output.getvalue())
 
     def test_playback_info_strm_path_skips_serial_item_lookup(self):
         info = {"MediaSources": [{"Id": "s", "SupportsDirectPlay": True,

@@ -3,7 +3,7 @@
 路由：/ 界面；/api/* 配置与操作；/v/115/<fid>/<name> 取流代理
 """
 import timing
-import gzip, json, os, re, secrets, sys, threading, time, urllib.parse
+import gzip, json, os, re, secrets, sys, threading, time, urllib.parse, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1501,7 +1501,8 @@ class H(BaseHTTPRequestHandler):
                 import playback_urls
                 return playback_urls.serve(self)
             if path.startswith("/v/local/"):
-                return lazy_drive.stream(self, path.split("/")[3])
+                return lazy_drive.stream(self, path.split("/")[3],
+                                         trace=uuid.uuid4().hex[:12])
             if path.startswith("/v/placeholder/"):
                 return placeholder.serve(self, path, q)
             if path.startswith("/v/test302/"):

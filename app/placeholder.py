@@ -1580,9 +1580,9 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
     return True
 
 
-def serve(handler, path, query=None, redirect_url=None, sign_url=None):
+def serve(handler, path, query=None, redirect_url=None, trace=None, sign_url=None):
     request_started = time.monotonic()
-    trace = uuid.uuid4().hex[:12]
+    trace = trace or uuid.uuid4().hex[:12]
     total_started = time.perf_counter()
     try:
         return _serve(handler, path, query, redirect_url, request_started, trace,
