@@ -108,6 +108,10 @@ class V115GateTest(unittest.TestCase):
         self.assertTrue(cloud_gate.is_transient_error(cloud_gate.CloudRateLimited("冷却中")))
         self.assertTrue(cloud_gate.is_transient_error(TimeoutError("timed out")))
         self.assertTrue(cloud_gate.is_transient_error(ConnectionResetError("reset")))
+        self.assertTrue(cloud_gate.is_transient_error(
+            "115 账号并发等待超时，请稍后重试"))
+        self.assertTrue(cloud_gate.is_transient_error(
+            cloud_gate.CloudBusy("115 账号并发等待超时，请稍后重试")))
         for message in ("未找到片源", "115 文件不存在", "无权限访问该文件",
                         "115 账号已失效", "invalid pickcode", "视频大小超出限制"):
             self.assertFalse(cloud_gate.is_transient_error(message), message)
@@ -122,6 +126,73 @@ class V115GateTest(unittest.TestCase):
             "115 账号限流冷却中")
         self.assertEqual(cloud_gate.transient_error_label(TimeoutError("timed out")),
                          "网络超时")
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号并发等待超时，请稍后重试"),
+            "115 并发等待超时")
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号写操作并发等待超时，请稍后重试"),
+            "115 并发等待超时")
+
+    def test_acquire_timeout_configuration_semantics(self):
+        p = cloud_gate._provider("timeout-config-test")
+        for raw in ("", "0", "-1", "not-a-number"):
+            with patch.dict(os.environ, {"ANIFIN_CLOUD_ACQUIRE_TIMEOUT": raw}):
+                self.assertIsNone(cloud_gate._acquire_timeout(p), raw)
+        with patch.dict(os.environ, {"ANIFIN_CLOUD_ACQUIRE_TIMEOUT": "2.5"}):
+            self.assertEqual(cloud_gate._acquire_timeout(p), 2.5)
+
+    def test_explicit_acquire_timeout_raises_cloud_busy(self):
+        entered = threading.Event()
+        release = threading.Event()
+        errors = []
+
+        def hold():
+            try:
+                cloud_gate.call("timeout-test", "acct", lambda: (
+                    entered.set(), release.wait(timeout=3), "held")[2], kind="read")
+            except Exception as exc:                  # noqa: BLE001
+                errors.append(exc)
+
+        cloud_gate.reset("timeout-test")
+        try:
+            with patch.dict(os.environ, {
+                    "ANIFIN_CLOUD_MAX_CONCURRENCY": "1",
+                    "ANIFIN_CLOUD_WRITE_INTERVAL": "0",
+                    "ANIFIN_CLOUD_ACQUIRE_TIMEOUT": "0.05"}):
+                thread = threading.Thread(target=hold)
+                thread.start()
+                self.assertTrue(entered.wait(timeout=2))
+                with self.assertRaises(cloud_gate.CloudBusy) as cm:
+                    cloud_gate.call("timeout-test", "acct",
+                                    lambda: "second", kind="read")
+                self.assertIn("等待超时", str(cm.exception))
+                release.set()
+                thread.join(timeout=3)
+                self.assertFalse(thread.is_alive())
+
+                # Same deadline also bounds a blocked write lock.
+                write_entered = threading.Event()
+                write_release = threading.Event()
+
+                def hold_write():
+                    cloud_gate.call("timeout-test", "write-acct", lambda: (
+                        write_entered.set(), write_release.wait(timeout=3),
+                        "write")[2], kind="write")
+
+                wt = threading.Thread(target=hold_write)
+                wt.start()
+                self.assertTrue(write_entered.wait(timeout=2))
+                with self.assertRaises(cloud_gate.CloudBusy) as cm2:
+                    cloud_gate.call("timeout-test", "write-acct",
+                                    lambda: "second-write", kind="write")
+                self.assertIn("写操作并发等待超时", str(cm2.exception))
+                write_release.set()
+                wt.join(timeout=3)
+                self.assertFalse(wt.is_alive())
+        finally:
+            release.set()
+            cloud_gate.reset("timeout-test")
+        self.assertEqual(errors, [])
 
     def test_saturated_slots_queue_and_writes_do_not_starve_reads(self):
         results = []

@@ -207,7 +207,7 @@ def is_transient_error(exc):
     text = str(exc)
     low = text.lower()
     if any(x in low for x in ("并发已达上限", "并发已满", "写操作并发",
-                              "concurrency limit")):
+                              "等待超时", "concurrency limit")):
         return True
     return any(x in low for x in _TRANSIENT_NETWORK_MARKERS)
 
@@ -222,6 +222,8 @@ def transient_error_label(exc):
         provider = "115"
     else:
         provider = ""
+    if "等待超时" in low and "并发" in low:
+        return ("%s 并发等待超时" % provider).strip()
     if any(x in low for x in ("并发已达上限", "并发已满", "写操作并发",
                               "concurrency limit")):
         return ("%s 并发已满" % provider).strip()
@@ -302,7 +304,12 @@ def _semaphore(provider, account):
 
 
 def _acquire_timeout(p):
-    """Wait limit for a free slot; None (default) queues until a slot frees up."""
+    """Wait limit for a free slot.
+
+    Empty/unset, 0, negative and invalid values mean queue until a slot is
+    free (``None``); a positive number is a finite wait shared by both the
+    write-lock and semaphore acquisition of one attempt.
+    """
     limit = p.get("acquire_timeout")
     if limit is None:
         raw = os.environ.get("ANIFIN_CLOUD_ACQUIRE_TIMEOUT", "").strip()
@@ -377,25 +384,35 @@ def _execute_once(provider, account, fn, kind, retries):
         tried = False
         try:
             timeout = _acquire_timeout(p)
-            # Writes wait for the serialized write slot *before* taking a
-            # concurrency slot, so queued writes cannot occupy every semaphore
-            # slot and starve reads. Default timeout is queue-until-free.
+            deadline = (time.time() + timeout) if timeout is not None else None
+
+            def _wait(obj, message):
+                if deadline is None:
+                    obj.acquire()
+                    return
+                remaining = deadline - time.time()
+                if remaining <= 0 or not obj.acquire(timeout=remaining):
+                    raise CloudBusy(message)
+
+            # Lock order is write_lock -> semaphore so queued writes do not
+            # occupy semaphore slots and starve reads. Reentrant calls on the
+            # same thread skip slots already in ``held``; callers must not
+            # nest a write inside an outer read on the same account.
             if write and write_key not in held:
                 write_lock = _write_lock(provider, account)
-                if timeout is None:
-                    write_lock.acquire()
-                elif not write_lock.acquire(timeout=timeout):
-                    raise CloudBusy("%s 账号写操作并发等待超时，请稍后重试" % label)
+                _wait(write_lock, "%s 账号写操作并发等待超时，请稍后重试" % label)
                 held.add(write_key)
                 acquired_write = True
             if sem_key not in held:
                 sem = _semaphore(provider, account)
-                if timeout is None:
-                    sem.acquire()
-                elif not sem.acquire(timeout=timeout):
-                    raise CloudBusy("%s 账号并发等待超时，请稍后重试" % label)
+                _wait(sem, "%s 账号并发等待超时，请稍后重试" % label)
                 held.add(sem_key)
                 acquired_sem = True
+            if attempt == 0 and not reentrant:
+                remaining = cooldown_remaining(provider, account)
+                if remaining > 0:
+                    raise CloudRateLimited(
+                        "%s 账号限流冷却中，请 %.0f 秒后重试" % (label, remaining))
             if write and acquired_write:
                 interval = _write_interval(p)
                 if interval > 0:

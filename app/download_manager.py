@@ -157,6 +157,37 @@ def _direct_task_account(cfg, task):
     return _cloud_account(cfg, "115", (task or {}).get("bili_mount_id") or "")
 
 
+def _retry_waiting(task):
+    try:
+        return float((task or {}).get("retry_after") or 0) > time.time()
+    except (TypeError, ValueError):
+        return False
+
+
+def _video_target_account(cfg, exc):
+    """Provider/account key of the configured video target matching *exc*."""
+    text = str(exc or "")
+    low = text.lower()
+    targets = []
+    for key in ("video_target", "video_fallback_target"):
+        target = (cfg or {}).get(key)
+        if isinstance(target, dict) and target:
+            targets.append(target)
+    for target in targets:
+        mid = str(target.get("mount_id") or "")
+        typ = target.get("type") or (video_store.mount_type(cfg, mid) if mid else "") or ""
+        if typ == "115" and "115" in text:
+            return _cloud_account(cfg, "115", mid)
+        if typ == "quark" and ("夸克" in text or "quark" in low):
+            return _cloud_account(cfg, "quark", mid)
+    for target in targets:
+        mid = str(target.get("mount_id") or "")
+        typ = target.get("type") or (video_store.mount_type(cfg, mid) if mid else "") or ""
+        if typ in ("115", "quark"):
+            return _cloud_account(cfg, typ, mid)
+    return "", ""
+
+
 def _failure_error(task, error):
     """把主用失败原因和备用目录失败原因合并进最终错误，避免回退后信息丢失。"""
     error = str(error or "")
@@ -433,7 +464,9 @@ def add_video_download(cfg, args, log=None):
                 return {"ok": True, "duplicate": True, "message": "目标目录已有视频，已跳过下载",
                         "linked": linked, "strm": repaired}
         except (ValueError, OSError, RuntimeError) as exc:
-            return {"ok": False, "error": "检查视频目录失败：" + str(exc)}
+            if not cloud_gate.is_transient_error(exc):
+                return {"ok": False, "error": "检查视频目录失败：" + str(exc)}
+            log("检查视频目录瞬态失败，跳过预检继续下载：" + str(exc)[:120])
     if found:
         wid, rel = found["id"], found["path"]
     else:
@@ -487,11 +520,16 @@ def add_video_download(cfg, args, log=None):
         return {"ok": True, "duplicate": True, "task": dup}
     local = {}
     offline_pending = None
+    submit_pending = None
     if targets:
         try:
             local = E._submit_video_target(cfg, url, log=log)
-        except (ValueError, OSError, RuntimeError) as e:
-            return {"ok": False, "error": str(e)}
+        except Exception as e:                         # noqa: BLE001
+            if cloud_gate.is_transient_error(e):
+                submit_pending = e
+                local = {}
+            else:
+                return {"ok": False, "error": str(e)}
     else:
         try:
             _added = bool(E.offline_add_url(cookies, title, url, log=log))
@@ -520,14 +558,19 @@ def add_video_download(cfg, args, log=None):
     tk.update(local)
     if not ih:
         tk["match_name"] = name
-    if offline_pending is not None:
-        tk["offline_add_pending"] = True
+    pending_exc = offline_pending if offline_pending is not None else submit_pending
+    if pending_exc is not None:
         TS.init_record(tk, "queued", now=tk.get("added"))
-        _account = cloud_gate.account_key("115", cookies or "") if cookies else ""
-        if not TS.defer_transient(tk, offline_pending, provider="115",
-                                  account=_account):
-            TS.transient_failure_error(tk, offline_pending)
-            return {"ok": False, "error": "115 离线添加失败（检查链接/115 登录）"}
+        if offline_pending is not None:
+            tk["offline_add_pending"] = True
+            provider, account = "115", (
+                cloud_gate.account_key("115", cookies or "") if cookies else "")
+        else:
+            tk["submit_pending"] = True
+            provider, account = _video_target_account(cfg, pending_exc)
+        if not TS.defer_transient(tk, pending_exc, provider=provider,
+                                  account=account):
+            return {"ok": False, "error": TS.transient_failure_error(tk, pending_exc)}
     else:
         TS.init_record(tk, "queued", now=tk.get("added"))
     tasks.append(tk)
@@ -998,6 +1041,51 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
 
 
 # ---------------- 完成后的收尾（由引擎委托调用） ----------------
+def process_submit_pending_tasks(cfg, tasks, result, record, log=None):
+    """Retry video-target submissions deferred by a self-healing error."""
+    E = _engine()
+    log = _resolve_log(log)
+    pending = []
+    for task in tasks:
+        if _retry_waiting(task):
+            pending.append(task)
+            continue
+        task.pop("retry_after", None)
+        url = str(task.get("source_url") or task.get("url") or "").strip()
+        if not url:
+            ih = str(task.get("hash") or "").strip()
+            url = "magnet:?xt=urn:btih:" + ih if ih else ""
+        if not url:
+            _clear_transient_fields(task, clear_progress=True)
+            result["failed"] += 1
+            record(dict(task, status="failed", error="缺少下载提交链接"))
+            continue
+        try:
+            local = E._submit_video_target(cfg, url, log=log)
+        except Exception as exc:                       # noqa: BLE001
+            provider, account = _video_target_account(cfg, exc)
+            transient, deferred = _defer_transient(
+                task, exc, provider=provider, account=account, log=log)
+            if transient:
+                if deferred:
+                    pending.append(task)
+                    continue
+                _clear_transient_fields(task, clear_progress=True)
+                result["failed"] += 1
+                record(dict(task, status="failed",
+                            error=TS.transient_failure_error(task, exc)))
+                continue
+            _clear_transient_fields(task, clear_progress=True)
+            result["failed"] += 1
+            record(dict(task, status="failed", error=str(exc)[:160]))
+            continue
+        task.pop("submit_pending", None)
+        _clear_transient_fields(task, clear_progress=True)
+        task.update(local)
+        pending.append(task)
+    return pending
+
+
 def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
     E = _engine()
     log = _resolve_log(log)
@@ -1005,7 +1093,7 @@ def process_cloud_tasks(cfg, cloud_tasks, meta_dir, result, record, log=None):
     local_requeued = []
     for task in cloud_tasks:
         try:
-            if float(task.get("retry_after") or 0) > time.time():
+            if _retry_waiting(task):
                 cloud_pending.append(task)
                 continue
             task.pop("retry_after", None)
@@ -1332,7 +1420,7 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
     cloud_requeued = []
     for task in list(local_tasks):
         try:
-            if float(task.get("retry_after") or 0) > time.time():
+            if _retry_waiting(task):
                 continue
             task.pop("retry_after", None)
             # 上一轮失败残留的标记不能影响本轮异常分类（否则后续下载器错误永远不会触发备用目录）。
@@ -1344,6 +1432,17 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             if task.get("status") != "error":
                 task.pop("error", None)
             if task.get("status") == "error":
+                err = str(task.get("error") or "")
+                transient, deferred = _defer_transient(task, err, log=log)
+                if transient:
+                    if deferred:
+                        continue
+                    _clear_transient_fields(task, clear_progress=True)
+                    result["failed"] += 1
+                    record(dict(task, status="failed",
+                                error=TS.transient_failure_error(task, err)))
+                    local_tasks.remove(task)
+                    continue
                 _cleanup_task_temp(cfg, task, force=True)
                 kind = E._submit_video_fallback(cfg, task, log=log,
                                                 primary_error=task.get("error") or "")
@@ -1448,14 +1547,19 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
     dl_cid = E.offline_dir_cid(cookies)
     pending = []
     for tk in tasks:
-        if float(tk.get("retry_after") or 0) > time.time():
+        if _retry_waiting(tk):
             pending.append(tk)
             continue
         tk.pop("retry_after", None)
         if tk.get("offline_add_pending"):
             try:
-                ok = E.offline_add(cookies, tk.get("title") or "",
-                                   tk.get("hash") or "", log=log)
+                url = str(tk.get("source_url") or tk.get("url") or "").strip()
+                if url:
+                    ok = E.offline_add_url(cookies, tk.get("title") or "",
+                                           url, log=log)
+                else:
+                    ok = E.offline_add(cookies, tk.get("title") or "",
+                                       tk.get("hash") or "", log=log)
             except Exception as exc:                   # noqa: BLE001
                 transient, deferred = _defer_transient(
                     tk, exc, provider=provider, account=account, log=log)
@@ -1619,12 +1723,33 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                 pending.append(tk)
         elif ot and str(ot.get("status")) == "-1":
             log(f"离线任务失败 {tk.get('title','')[:40]}")
-            result["failed"] += 1
             _detail = str(ot.get("status_text") or "").strip()
+            _err = "115 离线任务失败" + (("：" + _detail) if _detail else "")
+            transient, deferred = _defer_transient(
+                tk, _err, provider=provider, account=account, log=log)
+            if transient:
+                if deferred:
+                    try:
+                        _client = E._client(cookies)
+                        if ih:
+                            __import__("v115").call(
+                                cookies, _client, "clouddownload_task_del", ih)
+                    except Exception:                   # noqa: BLE001
+                        pass
+                    tk["offline_add_pending"] = True
+                    tk.pop("cloud_status", None)
+                    pending.append(tk)
+                    continue
+                _clear_transient_fields(tk, clear_progress=True)
+                result["failed"] += 1
+                record(dict(tk, status="failed", cloud_status="-1",
+                            error=TS.transient_failure_error(tk, _err)))
+                continue
+            _clear_transient_fields(tk, clear_progress=True)
+            result["failed"] += 1
             record({"status": "failed", "title": tk.get("title", ""),
                     "ep": tk.get("ep"), "work": tk.get("work"),
-                    "cloud_status": "-1",
-                    "error": "115 离线任务失败" + (("：" + _detail) if _detail else "")})
+                    "cloud_status": "-1", "error": _err})
         else:
             pending.append(tk)
     return pending

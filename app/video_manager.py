@@ -2047,6 +2047,13 @@ class VideoManager:
             follow_check=follow_check, playback_only=playback_only,
             only_work=only_work, only_season=only_season)
 
+    def process_submit_pending_tasks(self, tasks, result, record, log=None):
+        return self._downloads().process_submit_pending_tasks(
+            self.cfg, tasks, result, record, log=self._orch_log(log))
+
+    def video_target_account(self, exc):
+        return self._downloads()._video_target_account(self.cfg, exc)
+
     def process_cloud_tasks(self, cloud_tasks, meta_dir, result, record, log=None):
         return self._downloads().process_cloud_tasks(
             self.cfg, cloud_tasks, meta_dir, result, record, log=self._orch_log(log))

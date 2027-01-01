@@ -1831,6 +1831,7 @@ def _submit_video_target(cfg, url, log=_log):
     if not targets:
         raise ValueError("请配置视频存储目录")
     errors = []
+    transient = None
     for role, target in targets:
         try:
             local = _submit_target(cfg, target, url)
@@ -1841,9 +1842,13 @@ def _submit_video_target(cfg, url, log=_log):
                 log("主用视频存储目录不可用，已改用备用视频存储目录")
             return local
         except Exception as exc:                  # noqa: BLE001
+            if transient is None and cloud_gate.is_transient_error(exc):
+                transient = exc
             errors.append(str(exc)[:120])
             if role == "primary":
                 log("主用视频存储目录提交失败：" + str(exc)[:140])
+    if transient is not None:
+        raise transient
     raise ValueError("视频存储目录不可用：" + (errors[0] if errors else "提交失败"))
 
 
@@ -1877,7 +1882,8 @@ def _submit_video_fallback(cfg, task, log=_log, primary_error=""):
                 "submitted_ns", "status", "progress", "progress_text", "retrieved", "_transfers",
                 "_staged_items", "_legacy_staged", "_normalizing", "_115_check_at",
                 "_115_ready_since", "_quark_check_at", "_quark_ready_since",
-                "error", "fallback_error"):
+                "error", "fallback_error", "retries", "retry_after",
+                "last_transient_error", "submit_pending"):
         task.pop(key, None)
     task.update(local)
     task["storage_role"] = "fallback"
@@ -2191,6 +2197,11 @@ def _run_impl(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, pl
             return changed
 
         # ---- 1) 收尾（由下载管理者执行验证/整理/写 strm/记录/通知） ----
+        submit_tasks = [t for t in tasks if t.get("submit_pending")]
+        tasks = [t for t in tasks if not t.get("submit_pending")]
+        if submit_tasks:
+            tasks.extend(vm.process_submit_pending_tasks(
+                submit_tasks, result, _record))
         cloud_tasks = [t for t in tasks if t.get("cloud_destination")]
         tasks = [t for t in tasks if not t.get("cloud_destination")]
         cloud_pending, cloud_requeued = vm.process_cloud_tasks(
@@ -2555,9 +2566,12 @@ def _run_impl(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, pl
                                                  "preexisting": True, "strm": dst})
                                 continue
                         except (ValueError, OSError, RuntimeError) as exc:
-                            log("检查视频目录失败：" + str(exc)[:120])
-                            result["failed"] += 1
-                            continue
+                            if cloud_gate.is_transient_error(exc):
+                                log("检查视频目录瞬态失败，继续排队下载：" + str(exc)[:120])
+                            else:
+                                log("检查视频目录失败：" + str(exc)[:120])
+                                result["failed"] += 1
+                                continue
                     if it.get("direct"):
                         brole, btarget, bkind = _bili_storage_target(cfg)
                         if not btarget:
@@ -2633,10 +2647,29 @@ def _run_impl(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, pl
                         continue
                     if (cfg.get("video_target") or cfg.get("video_fallback_target")) and not any(str(c).startswith("mount:") and
                             any(m["id"] == c[6:] and m["type"] == "115" for m in cfg.get("mounts", [])) for c in chans):
+                        url = "magnet:?xt=urn:btih:" + ih
                         try:
-                            url = "magnet:?xt=urn:btih:" + ih
                             local = _submit_video_target(cfg, url, log=log)
-                        except (ValueError, OSError) as exc:
+                        except Exception as exc:           # noqa: BLE001
+                            if cloud_gate.is_transient_error(exc):
+                                _tk = TS.init_record(dict(
+                                    hash=ih, title=it.get("title", ""), work=wid,
+                                    layout={k: work.get(k) for k in ("title", "year", "tmdb", "library")},
+                                    rel=work["path"], library=work.get("library", "动漫"),
+                                    season=season, ep=ep, added=int(time.time()),
+                                    source_url=url, submit_pending=True, **_batch_extra),
+                                    "queued")
+                                _provider, _account = vm.video_target_account(exc)
+                                if TS.defer_transient(_tk, exc, provider=_provider,
+                                                      account=_account):
+                                    log(f"追番 {name}: 视频目录提交瞬态失败，{_tk.get('progress_text')}")
+                                    tasks.append(_tk)
+                                    result["queued"] += 1
+                                else:
+                                    _record({"work": wid, "season": season, "ep": ep,
+                                             "title": str(it.get("title") or ""), "status": "failed",
+                                             "error": TS.transient_failure_error(_tk, exc)})
+                                continue
                             log("视频目录提交失败：" + str(exc)[:140])
                             result["failed"] += 1
                             _record({"work": wid, "season": season, "ep": ep,
