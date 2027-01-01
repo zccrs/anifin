@@ -182,6 +182,14 @@ def normalize_playback_info(data, cfg):
     level = placeholder._hls_h264_level(width, height)
 
     for source in placeholders:
+        real_info = placeholder.hls_current_stream_info(source.get("Path"))
+        profile = str(real_info.get("profile") or "Constrained Baseline")
+        stream_level = int(real_info.get("level") or level)
+        stream_width = int(real_info.get("width") or width)
+        stream_height = int(real_info.get("height") or height)
+        frame_rate = float(real_info.get("frame_rate") or 24.0)
+        pixel_format = str(real_info.get("pixel_format") or "yuv420p")
+        audio_count = int(real_info.get("audio_streams") or 0) if real_info else 1
         streams = source.get("MediaStreams")
         if not isinstance(streams, list):
             streams = []
@@ -192,14 +200,14 @@ def normalize_playback_info(data, cfg):
         if "video" not in kinds:
             streams.append({
                 "Index": 0, "Type": "Video", "Codec": "h264",
-                "Profile": "Constrained Baseline", "Level": level,
-                "Width": width, "Height": height,
-                "AverageFrameRate": 24.0, "RealFrameRate": 24.0,
-                "BitRate": 1500000, "PixelFormat": "yuv420p",
+                "Profile": profile, "Level": stream_level,
+                "Width": stream_width, "Height": stream_height,
+                "AverageFrameRate": frame_rate, "RealFrameRate": frame_rate,
+                "BitRate": 1500000, "PixelFormat": pixel_format,
                 "IsDefault": True, "IsExternal": False,
             })
             changed = True
-        if "audio" not in kinds:
+        if audio_count and "audio" not in kinds:
             streams.append({
                 "Index": 1, "Type": "Audio", "Codec": "aac",
                 "Profile": "LC", "Channels": 2, "SampleRate": 48000,

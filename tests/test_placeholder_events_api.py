@@ -1239,17 +1239,13 @@ class PlaceholderServeTest(unittest.TestCase):
         if not ffmpeg or not ffprobe:
             self.skipTest("real ffmpeg and ffprobe binaries are required")
         base = "/v/placeholder/abcdef123456/S01E01"
-        ts = self.root / "http-ph.ts"
-        subprocess.run([
-            ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-f", "lavfi", "-i", "color=c=0x000000:s=640x360:r=24:d=1",
-            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
-            "-pix_fmt", "yuv420p", "-g", "24", "-keyint_min", "24",
-            "-sc_threshold", "0", "-c:a", "aac", "-b:a", "64k",
-            "-ar", "48000", "-ac", "2", "-f", "mpegts", str(ts),
-        ], check=True, timeout=30)
+        with patch.object(placeholder, "_find_ffmpeg", return_value=ffmpeg), \
+             patch.object(placeholder, "_cache_dir", return_value=str(self.root)):
+            generated = placeholder._hls_placeholder_ts(
+                "", static=True, cfg={"placeholder_video_width": 640,
+                                      "placeholder_video_height": 360})
+        self.assertTrue(generated and os.path.isfile(generated))
+        ts = Path(generated)
         session = {
             "key": placeholder._hls_key(placeholder.parse_path(base)),
             "base_path": base, "work_id": "abcdef123456", "season": 1,
@@ -1309,16 +1305,43 @@ class PlaceholderServeTest(unittest.TestCase):
 
         probe = subprocess.run([
             ffprobe, "-v", "error", "-rw_timeout", "5000000",
-            "-show_entries", "stream=codec_name,codec_type,profile,width,height,avg_frame_rate,sample_rate,channels",
+            "-show_entries", "stream=codec_name,codec_type,profile,level,width,height,pix_fmt,avg_frame_rate,sample_rate,channels",
             "-of", "json", url,
         ], capture_output=True, text=True, timeout=15)
         self.assertEqual(probe.returncode, 0, probe.stderr)
         streams = json.loads(probe.stdout)["streams"]
         self.assertEqual({s["codec_type"] for s in streams}, {"video", "audio", "subtitle"},
                          probe.stdout + probe.stderr + repr(HlsHandler.requests))
-        self.assertIn("h264", {s.get("codec_name") for s in streams})
-        self.assertIn("aac", {s.get("codec_name") for s in streams})
-        self.assertIn("webvtt", {s.get("codec_name") for s in streams})
+        video = next(s for s in streams if s["codec_type"] == "video")
+        audio = next(s for s in streams if s["codec_type"] == "audio")
+        subtitle = next(s for s in streams if s["codec_type"] == "subtitle")
+        self.assertEqual(video["codec_name"], "h264")
+        self.assertEqual(video["profile"], "Constrained Baseline")
+        self.assertEqual(video["level"], placeholder._hls_h264_level(640, 360))
+        self.assertEqual((video["width"], video["height"]), (640, 360))
+        self.assertEqual(video["avg_frame_rate"], "24/1")
+        self.assertEqual(video["pix_fmt"], "yuv420p")
+        self.assertEqual(audio["codec_name"], "aac")
+        self.assertEqual(audio["profile"], "LC")
+        self.assertEqual(audio["sample_rate"], "48000")
+        self.assertEqual(audio["channels"], 2)
+        self.assertEqual(subtitle["codec_name"], "webvtt")
+        with urllib.request.urlopen(url, timeout=5) as response:
+            master = response.read().decode()
+        codecs_match = re.search(r'CODECS="([^"]+)"', master)
+        resolution_match = re.search(r"RESOLUTION=(\d+)x(\d+)", master)
+        frame_rate_match = re.search(r"FRAME-RATE=([0-9.]+)", master)
+        self.assertIsNotNone(codecs_match, master)
+        self.assertIsNotNone(resolution_match, master)
+        self.assertIsNotNone(frame_rate_match, master)
+        self.assertIn(placeholder._hls_h264_codec_string(
+            video["profile"], video["level"]), codecs_match.group(1).split(","))
+        self.assertIn("mp4a.40.2", codecs_match.group(1).split(","))
+        self.assertEqual((int(resolution_match.group(1)), int(resolution_match.group(2))),
+                         (video["width"], video["height"]))
+        numerator, denominator = video["avg_frame_rate"].split("/", 1)
+        self.assertAlmostEqual(float(frame_rate_match.group(1)),
+                               int(numerator) / int(denominator), places=3)
         self.assertTrue(any(method == "GET" and path.endswith("/hls/video.m3u8")
                             for method, path, _rng in HlsHandler.requests))
 
@@ -1660,27 +1683,52 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(h.header("Content-Type"), "video/mp4")
         self.assertEqual(h.wfile.getvalue(), b"x" * 100)
 
-    def test_hls_probe_rejects_complex_and_accepts_h264_single_audio(self):
+    def test_hls_probe_rejects_complex_and_reports_avc_master_parameters(self):
         class Res:
-            def __init__(self, stderr):
-                self.stderr = stderr
-        ok = ("Stream #0:0: Video: h264 (High), yuv420p, 1920x1080\n"
-              "Stream #0:1: Audio: aac (LC), 48000 Hz, stereo\n")
-        with patch.object(placeholder.subprocess, "run", return_value=Res(ok)):
-            self.assertTrue(placeholder._hls_probe_source("/ff", "src")["ok"])
+            returncode = 0
+            stderr = ""
+            def __init__(self, streams):
+                self.stdout = json.dumps({"streams": streams})
+        video = {"codec_type": "video", "codec_name": "h264",
+                 "profile": "Constrained Baseline", "level": 30,
+                 "width": 640, "height": 360, "pix_fmt": "yuv420p",
+                 "avg_frame_rate": "24/1", "bit_rate": "1500000"}
+        audio = {"codec_type": "audio", "codec_name": "aac", "profile": "LC",
+                 "channels": 2, "sample_rate": "48000"}
+        with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
+             patch.object(placeholder.subprocess, "run", return_value=Res([video, audio])):
+            result = placeholder._hls_probe_source("/ff", "src")
+        self.assertEqual(result["codec"], "avc1.42c01e")
+        self.assertEqual(result["profile"], "Constrained Baseline")
+        self.assertEqual(result["level"], 30)
+        self.assertEqual((result["width"], result["height"]), (640, 360))
+        self.assertEqual(result["frame_rate"], 24.0)
         cases = [
-            ("Stream #0:0: Video: hevc (Main), yuv420p, 1920x1080\n", "不是 H.264"),
-            ("Stream #0:0: Video: h264 (High), yuv420p\n"
-             "Stream #0:1: Audio: aac, 48000 Hz, stereo\n"
-             "Stream #0:2: Audio: aac, 48000 Hz, stereo\n", "多个音轨"),
-            ("Stream #0:0: Video: h264 (High), yuv420p\n"
-             "Stream #0:1: Subtitle: ass\n", "内嵌字幕"),
+            ([dict(video, codec_name="hevc")], "不是 H.264"),
+            ([video, audio, audio], "多个音轨"),
+            ([video, dict(audio, codec_type="subtitle", codec_name="ass")], "内嵌字幕"),
+            ([dict(video, profile="High", level=40), audio], "与占位 HLS master 不一致"),
+            ([dict(video, width=1920, height=1080), audio], "与占位 HLS master 不一致"),
+            ([dict(video, avg_frame_rate="24000/1001"), audio], "与占位 HLS master 不一致"),
         ]
-        for stderr, reason in cases:
-            with patch.object(placeholder.subprocess, "run", return_value=Res(stderr)):
+        for streams, reason in cases:
+            with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
+                 patch.object(placeholder.subprocess, "run", return_value=Res(streams)):
                 res = placeholder._hls_probe_source("/ff", "src")
             self.assertFalse(res["ok"])
             self.assertIn(reason, res["reason"])
+
+    def test_hls_master_tracks_real_source_format_after_switch(self):
+        session = {"base_path": "/v/placeholder/abcdef123456/S01E01",
+                   "width": 640, "height": 360, "subtitles": True,
+                   "real_started": True, "real_segments": ["real/0.ts"],
+                   "real_stream_info": {"codec": "avc1.640028", "width": 1920,
+                                       "height": 1080, "frame_rate": 23.976,
+                                       "audio_streams": 1}}
+        master = placeholder._hls_manifest(session)
+        self.assertIn('CODECS="avc1.640028,mp4a.40.2"', master)
+        self.assertIn("RESOLUTION=1920x1080", master)
+        self.assertIn("FRAME-RATE=23.976", master)
 
     def test_hls_real_worker_success_segments_and_endlist(self):
         ff = self.root / "ff"

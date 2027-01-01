@@ -52,6 +52,22 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertTrue(P.normalize_playback_info(data, cfg))
         self.assertEqual(data["MediaSources"], [real_source])
 
+    def test_playback_info_uses_active_real_hls_stream_metadata(self):
+        cfg = dict(CFG, vod_mode="hls", placeholder_video_width=640,
+                   placeholder_video_height=360)
+        source = {"Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": []}
+        data = {"MediaSources": [source]}
+        with patch.object(placeholder, "hls_current_stream_info", return_value={
+                "profile": "Constrained Baseline", "level": 30, "width": 640,
+                "height": 360, "frame_rate": 24.0, "pixel_format": "yuv420p",
+                "audio_streams": 0}):
+            self.assertTrue(P.normalize_playback_info(data, cfg))
+        streams = source["MediaStreams"]
+        self.assertEqual(len(streams), 1)
+        self.assertEqual((streams[0]["Profile"], streams[0]["Level"],
+                          streams[0]["Width"], streams[0]["Height"]),
+                         ("Constrained Baseline", 30, 640, 360))
+
     def test_placeholder_stream_metadata_is_only_added_for_hls_mode(self):
         data = {"MediaSources": [{"Path": INTERNAL + PATH, "Container": "strm",
                                   "MediaStreams": []}]}
