@@ -8,6 +8,7 @@ type Step = {
   flow: string[]
   detail: string
   mirrorProbe?: boolean
+  settingsJump?: boolean
 }
 
 type ProbeResult = { id: string; label: string; ok: boolean; ms: number; error?: string }
@@ -75,6 +76,13 @@ const steps: Step[] = [
     description: '打开作品详情，选择发布渠道和需要补齐的历史季度。追番页也可以立即检查更新。',
     flow: ['选作品', '追番', '自动入库'],
     detail: '在 Jellyfin 中收藏元数据作品也会触发追番。用户库扫描到对应作品后，收藏会转移过去。',
+  },
+  {
+    title: '用播放器观看',
+    description: '在设置里建好媒体用户，把服务地址和账号填进 Jellyfin 播放器就能看。',
+    flow: ['打开设置', '新建媒体用户', '复制服务地址', '播放器登录'],
+    detail: '① 打开「设置 → 内置媒体服务」；② 新建媒体用户，点「复制用户名」「复制密码」记下账号；③ 点「复制服务地址」；④ 在 Jellyfin 播放器客户端（如 SenPlayer、Infuse 或 Jellyfin 官方 App）添加服务器，填入服务地址、用户名和密码登录。同一个账号也用于弹幕和直连播放。',
+    settingsJump: true,
   },
   {
     title: '连接小龙猫',
@@ -213,6 +221,14 @@ export function Onboarding({ open, onClose, onNavigate, onConfigSaved }: {
           </div>)}
         </div>
         <p className="onboarding-detail">{current.detail}</p>
+        {current.settingsJump && (
+          <div className="onboarding-probe">
+            <p className="onboarding-detail">服务地址：<code className="break-all">{typeof window !== 'undefined' ? window.location.origin + '/jellyfin' : '/jellyfin'}</code></p>
+            <div className="onboarding-probe-actions" style={{ marginTop: 10 }}>
+              <button type="button" className="onboarding-primary" onClick={() => navigate('settings')}>去设置配置</button>
+            </div>
+          </div>
+        )}
         {current.mirrorProbe && (
           <div className="onboarding-probe">
             <div className="onboarding-probe-actions">

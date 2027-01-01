@@ -1,5 +1,9 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
 
+declare global {
+  interface Window { __copied?: string }
+}
+
 const work = {
   id: 'demo1', title: '测试作品', path: '动漫/2024年-冬季番/测试作品',
   year: 2024, rating: '8.5', plot: '用于界面测试的作品简介', episodes: 1,
@@ -88,6 +92,25 @@ test('onboarding probes and applies git mirror', async ({ page }) => {
   await expect(guide.getByRole('status')).toContainText('已应用：gh-proxy.com 加速')
 })
 
+test('onboarding explains jellyfin player setup and jumps to settings', async ({ page }) => {
+  await mockApi(page)
+  await page.goto('/')
+  const guide = page.getByRole('dialog')
+  await expect(guide).toBeVisible()
+  await guide.getByRole('button', { name: '第 7 步，用播放器观看' }).click()
+  await expect(guide.getByRole('heading', { name: '用播放器观看' })).toBeVisible()
+  for (const node of ['打开设置', '新建媒体用户', '复制服务地址', '播放器登录']) {
+    await expect(guide.getByText(node, { exact: true })).toBeVisible()
+  }
+  await expect(guide.locator('.onboarding-detail').first()).toContainText('设置 → 内置媒体服务')
+  await expect(guide.locator('.onboarding-detail').first()).toContainText('复制用户名')
+  await expect(guide.locator('.onboarding-detail').first()).toContainText('复制密码')
+  await expect(guide.getByText(new URL(page.url()).origin + '/jellyfin')).toBeVisible()
+  await guide.getByRole('button', { name: '去设置配置' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('#set-jellyfin')).toBeVisible()
+})
+
 test('first visit guide, navigation, persistence and help replay', async ({ page }) => {
   await mockApi(page)
   await page.goto('/')
@@ -97,7 +120,7 @@ test('first visit guide, navigation, persistence and help replay', async ({ page
   await guide.getByRole('button', { name: '下一步' }).click()
   await expect(page.getByRole('heading', { name: '准备存储' })).toBeFocused()
   await page.getByRole('button', { name: '上一步' }).click()
-  await page.getByRole('button', { name: '第 8 步，接收更新通知' }).click()
+  await page.getByRole('button', { name: '第 9 步，接收更新通知' }).click()
   await page.getByRole('button', { name: '前往设置' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.reload()
@@ -595,6 +618,30 @@ test('video picker creates and enters a virtual directory', async ({ page }) => 
   await expect(dialog.getByText('/懒猫网盘/新视频')).toBeVisible()
 })
 
+
+test('about page explains jellyfin player setup, copies address and jumps to settings', async ({ page }) => {
+  await mockApi(page)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { window.__copied = text } } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '设置', exact: true }).click()
+  await page.getByRole('button', { name: /关于/ }).click()
+  const section = page.locator('section', { hasText: '用 Jellyfin 播放器观看' })
+  await expect(section.getByRole('heading', { name: '用 Jellyfin 播放器观看' })).toBeVisible()
+  await expect(section).toContainText('设置 → 内置媒体服务')
+  await expect(section).toContainText('新建媒体用户')
+  await expect(section).toContainText('复制用户名')
+  await expect(section).toContainText('复制密码')
+  await expect(section).toContainText('添加服务器')
+  await expect(section).toContainText(new URL(page.url()).origin + '/jellyfin')
+  await section.getByRole('button', { name: '复制服务地址' }).click()
+  expect(await page.evaluate(() => window.__copied)).toBe(new URL(page.url()).origin + '/jellyfin')
+  await section.getByRole('button', { name: '去设置' }).click()
+  await expect(page.locator('#set-jellyfin')).toBeVisible()
+})
 
 test('help page shows project info and stats', async ({ page }) => {
   await mockApi(page)

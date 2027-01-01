@@ -792,6 +792,27 @@ const Btn = ({ size = 'md', material, className = '', children, ...rest }: Any) 
   </button>
 )
 
+function JellyfinPlayerGuide({ onOpenSettings }: { onOpenSettings: () => void }) {
+  const address = typeof window !== 'undefined' ? window.location.origin + '/jellyfin' : '/jellyfin'
+  return (
+    <section className="mt-4 rounded-[16px] border border-[color:var(--hairline)] bg-black/[0.02] p-4 dark:bg-white/[0.03]">
+      <h3 className="mb-1 text-[15px] font-semibold">用 Jellyfin 播放器观看</h3>
+      <p className="opacity-85">内置媒体服务就是 Jellyfin 兼容服务。先在设置里建好媒体用户，再把服务地址和账号填进 Jellyfin 播放器客户端就能观看。</p>
+      <ol className="mt-2 list-inside list-decimal space-y-1 opacity-85">
+        <li>打开「设置 → 内置媒体服务」。</li>
+        <li>新建媒体用户（或选择已有用户），点「复制用户名」「复制密码」记下账号。</li>
+        <li>点「复制服务地址」，当前地址是 <code className="break-all">{address}</code>。</li>
+        <li>在 Jellyfin 播放器客户端（如 SenPlayer、Infuse 或 Jellyfin 官方 App）添加服务器，填入服务地址、用户名和密码登录。</li>
+      </ol>
+      <p className="mt-2 text-xs opacity-75">同一个媒体用户账号也可用于弹幕和直连播放。</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Btn size="sm" onClick={() => copyText(address, '服务地址')}>复制服务地址</Btn>
+        <Btn size="sm" material="tinted" onClick={onOpenSettings}>去设置</Btn>
+      </div>
+    </section>
+  )
+}
+
 const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any) => (
   <button
     type="button"
@@ -3253,6 +3274,8 @@ export default function App() {
               <p className="mt-1 opacity-80">在媒体客户端收藏元数据作品即可触发追番。用户库扫描到对应作品后，收藏会转移到用户库。</p>
             </section>
 
+            <JellyfinPlayerGuide onOpenSettings={() => { goPage('settings'); scrollToSetting('set-jellyfin') }} />
+
             <section className="mt-4 rounded-[16px] border border-[color:var(--hairline)] bg-black/[0.02] p-4 dark:bg-white/[0.03]">
               <h3 className="mb-1 text-[15px] font-semibold">致谢与许可</h3>
               <p className="opacity-80">应用代码采用 MIT 许可。前端界面使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT），支持明暗主题与液态玻璃外观。元数据来自 Bangumi、TMDB、AniList 等公开来源，详见项目仓库的 NOTICE 与 REUSE 声明。</p>
@@ -3270,6 +3293,7 @@ export default function App() {
             <p>版本 {about?.version || '1.0'} · 懒猫应用 {about?.project?.package || 'cloud.lazycat.app.anifin'}</p>
             <p className="mt-2">项目地址：<a className="underline decoration-current/30 underline-offset-2" href={about?.project?.repo || '#'} target="_blank" rel="noreferrer">{about?.project?.repo || 'GitHub'}</a></p>
             <p className="mt-2 text-[color:var(--text-3)]">前端使用 Liquid Glass 控件库（bilalgursen/liquid-glass，MIT）。</p>
+            <JellyfinPlayerGuide onOpenSettings={() => { goPage('settings'); scrollToSetting('set-jellyfin') }} />
             <section className="mt-4 border-t border-current/10 pt-3">
               <h3 className="font-semibold">v{about?.current_changelog?.version || about?.version || ''} 更新内容</h3>
               {about?.current_changelog?.changes?.length ? <ul className="mt-1 list-inside list-disc text-[color:var(--text-2)]">{about.current_changelog.changes.map((line: string, i: number) => <li key={i}>{line}</li>)}</ul> : <p className="text-[color:var(--text-3)]">当前版本暂无已登记的中文变更说明。</p>}
