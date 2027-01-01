@@ -25,7 +25,7 @@ def build(root, title, year, season, episodes):
         gzip.compress(json.dumps(catalog, ensure_ascii=False).encode(), mtime=0))
     (root / "automation").mkdir(exist_ok=True)
     src_auto = Path(__file__).resolve().parents[1] / "builtin_meta" / "automation"
-    for name in ("video_sources.py", "meta_core.py"):
+    for name in ("video_sources.py", "meta_core.py", "bilibili_sources.py"):
         src = src_auto / name
         if src.is_file():
             (root / "automation" / name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
