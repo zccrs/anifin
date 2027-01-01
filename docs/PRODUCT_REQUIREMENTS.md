@@ -41,7 +41,7 @@
    - 占位提示流不记入已播放记录。
    - 网盘点播先尝试触发离线下载，短窗口内完成直接 302 到正片；超时返回提示流并持续更新进度；下载完成后占位流终止或 302 到正片。
    - 点播直连鉴权/解析/探测总时限 `playback_direct_budget_seconds` 与占位流请求总时限 `placeholder_request_seconds` 可在高级设置中配置，默认均为 20 秒，范围均为 1–120 秒；旧配置缺少字段时使用默认值。点播直连到期回落 Jellyfin 流，占位流请求到期返回动态提示流。
-   - 占位流中的 `placeholder_wait_seconds` 仅用于显式 `vod_mode=wait` 的等待网盘短窗口（默认 3 秒，范围 0–120 秒；设为 0 表示不等待），并受占位流请求总时限约束；默认 `vod_mode=hls` 不等待。
+   - 占位流中的 `placeholder_wait_seconds` 仅用于显式 `vod_mode=wait` 的等待网盘短窗口（默认 3 秒，范围 0–120 秒；设为 0 表示不等待），并受占位流请求总时限约束；默认 `vod_mode=hls` 不等待。设置页中该项位于「内置媒体服务 → 点播模式」旁（不再在「超时与计划任务」重复显示），说明文字按两种模式通用含义描述：超过该时间仍未取到真实视频就播放占位视频，只是占位播放模式不同。
    - 设置页「内置媒体服务 → 点播模式」对应顶层配置 `vod_mode`：默认 `hls`（旧配置缺省或非法值归一为 `hls`，兼容 v2.1.107+ 旧配置；显式保存的 `wait` 仍保留等待真实视频模式）。`hls` 模式首次 GET manifest 不等待 `placeholder_wait_seconds`：真实 `.strm` 已可用时保持原生 302；否则立即在同一占位 URL 返回 HLS manifest，并在后台触发播放事件与下载队列（仍受 `placeholder_request_seconds` 约束）。占位分片约 1 秒一片；默认使用静态深色循环画面 + 每秒更新的单行 WebVTT 字幕显示作品名/集数/检索状态/精确下载进度（`placeholder_hls_subtitles=false` 时回退有限文案集合的 1s TS 文本分片，进度按 10% 分档、启动预生成缓存，未覆盖文案回退 `_hls_kick_placeholder_ts` 按需生成，预生成分片受 `_trim_hls_ph_cache` 保护）。真实 `.strm` 就绪后在 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片并以 `#EXT-X-ENDLIST` 结束；活动 HLS 会话不中途 302，已有真实视频走原代码路径。ffmpeg 不可用、分片失败、非 H.264、多音轨或内嵌字幕等复杂片源回退 `wait` 路径（真实可用时原生 302，否则提示 MP4），不返回 500/502；活动 HLS 会话回退时只追加 `#EXT-X-ENDLIST` 结束，不中途 302；音轨优先首音轨并转码为 AAC，复杂片源回退等待模式。HEAD 请求不创建持久 HLS 会话，后续 GET 触发播放事件与队列（不等待）。
    - 显式 `wait` 且无真实视频时也返回与 HLS 相同的纯黑底 spinner 长 MP4；作品名、集/集名、状态和精确进度由 Jellyfin 字幕流请求在代理层以 chunked VTT/ASS 流即时生成，每秒追加刷新 cue，不落字幕文件。字幕流保持打开并重新读取状态，直到真实视频就绪或播放器断开；后续字幕请求恢复转发原响应。非占位项目与没有活动 wait 占位会话的字幕请求不拦截。
    - 点播链路记录带 trace 标识的阶段耗时（签名校验与分发、直连鉴权/PlaybackInfo/STRM 路径/地址解析与探测、JF 回落转发、代理取流与首块、本地文件打开与首块、配置读取、真实地址查找、网盘等待、占位 clip 生成及响应），用耗时分布决定后续优化方向；日志不记录令牌或播放 URL。302 之后的拉流由播放器完成，不计入服务端耗时。
@@ -118,7 +118,7 @@
     - 追番优先推荐覆盖目标的合集，界面清楚区分合集与单集；点播单集优先，缺少可用单集时才回退合集，并按合集整季只提交一次下载。
 
 23. **弹幕设置与 Jellyfin 集成**
-    - 设置页提供弹幕开关、`danmu_api` 地址和平台限制配置，默认地址为 `https://danmu-api.zccrs.heiyu.space`。
+    - 设置页「内置媒体服务」面板内提供弹幕开关、`danmu_api` 地址和平台限制配置（不单独设置弹幕面板与导航项），默认地址为 `https://danmu-api.zccrs.heiyu.space`。
     - Anifin 同步安装/配置 Jellyfin Danmu 插件并关闭插件 `EnableAutoDownload`，媒体库扫描不触发弹幕请求。
     - 播放时按需下载：`/jellyfin` 代理检测 `PlaybackInfo` 或 `Sessions/Playing` 开始播放请求，仅在目标集尚无弹幕 XML 时解析来源并触发单集 ForceSingle 下载；同一集去重节流 5 分钟，避免重复请求。
     - Anifin 同步安装/配置 Jellyfin Danmu 插件；`/api/danmu/{itemId}` 与 `/api/danmu/{itemId}/raw` 提供项目弹幕读取，支持单集与整季刷新。实时 `danmu_api` 为主要来源，历史弹幕侧车保留兼容。
@@ -172,7 +172,7 @@
 
 - 元数据由只读 Git 基座/官方年度仓库下层与用户可写 upper 两层合并；FUSE 提供 `meta-view` 和 `user-library`。图片按需下载至 `/data/.anifin-image-cache`，作为独立临时缓存第三层展示，不参与元数据合并；默认 90 天过期，支持 1、30、90、180、365 天及永不清理。
 - 播放默认直连（`stream_mode=direct`），显式旧配置 `proxy` 继续兼容。
-- 设置页增加弹幕区块，默认使用 `https://danmu-api.zccrs.heiyu.space` 并同步 Jellyfin Danmu 插件；点播触发即异步查询新来源，先用既有来源，失败时以新来源兜底。
+- 设置页「内置媒体服务」内增加弹幕区块，默认使用 `https://danmu-api.zccrs.heiyu.space` 并同步 Jellyfin Danmu 插件；点播触发即异步查询新来源，先用既有来源，失败时以新来源兜底。
 - 来源支持 `batch: true`、`episode_range` 合集标记；追番优先推荐合集，界面区分合集和单集。
 - FUSE 通过 kernel cache invalidation 通知刷新 inode 和目录项缓存。Onboarding 增加 Git 加速源探测步骤；测试版 `ANIFIN_TEST_PUBLIC=1` 可公开根路径 `/`，正式包不包含该路径。
 - 懒猫 SSO `public_path` 仅精确豁免 `/jellyfin`、`/v/signed`、`/mcp`、`/skill`、`/api/assistant/status`；`/mcp` 供小龙猫/平台代理委托访问携带票据绕过 SSO 重定向，应用层仍强制校验连接 key（断开即轮换），不因路径可访问或身份 Header 被清空而视为已登录；`/skill` 提供静态技能文档重读，`/api/assistant/status` 仅提供连接状态读取/上报，均不授权工具操作或管理接口；平台导出的 skills 走 `/lzcapp/run/resources/skills/` 本地投影，不豁免 `/skills`。
