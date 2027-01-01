@@ -28,6 +28,7 @@ PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
 _HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real|sub)/(\d+)\.(ts|vtt)$")
 _HLS_SEG_DURATION = 1.0
+_HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
@@ -1348,8 +1349,9 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                     filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
             cmd = [
                 ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-f", "lavfi", "-i", "color=c=%s:s=%dx%d:r=24:d=1" % (
-                    "0x000000" if static else "0x0f172a", *_hls_dimensions(cfg)),
+                "-f", "lavfi", "-i", "color=c=%s:s=%dx%d:r=%d:d=1" % (
+                    "0x000000" if static else "0x0f172a",
+                    *_hls_dimensions(cfg), _HLS_FRAME_RATE),
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
                 "-vf", filt, "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
@@ -1391,6 +1393,21 @@ def _hls_dimensions(cfg=None):
     width = max(320, min(width, 3840))
     height = max(180, min(height, 2160))
     return width - width % 2, height - height % 2
+
+
+def _hls_h264_level(width, height, frame_rate=_HLS_FRAME_RATE):
+    """Lowest H.264 level that can carry the generated dimensions and rate."""
+    width = max(16, int(width))
+    height = max(16, int(height))
+    fps = max(1, int(frame_rate))
+    macroblocks = math.ceil(width / 16) * math.ceil(height / 16)
+    for level, max_fs, max_mbps in (
+            (30, 1620, 40500), (31, 3600, 108000), (32, 5120, 216000),
+            (40, 8192, 245760), (41, 8192, 245760), (42, 8704, 522240),
+            (50, 22080, 589824), (51, 36864, 983040), (52, 36864, 2073600)):
+        if macroblocks <= max_fs and macroblocks * fps <= max_mbps:
+            return level
+    return 52
 
 
 def _hls_subtitle_title(work, parsed):
@@ -1902,19 +1919,17 @@ def _hls_manifest(session, sign_url=None):
     base = str(session.get("base_path") or "")
     sub = _hls_sign_path(base + "/hls/subs.m3u8", sign_url)
     video = _hls_sign_path(base + "/hls/video.m3u8", sign_url)
-    # Players such as Jellyfin's HLS stream selector may reject a variant
-    # before opening its media playlist when the master omits CODECS. The
-    # placeholder TS generator below always emits H.264 Constrained Baseline
-    # at 24 fps plus stereo AAC-LC; keep these attributes in sync with that
-    # encoder and the session's configured dimensions.
+    # Describe the streams produced by the placeholder TS encoder in the
+    # master so clients can select the variant before opening its segments.
     width = max(320, int(session.get("width") or 640))
     height = max(180, int(session.get("height") or 360))
+    level = _hls_h264_level(width, height)
     return ("#EXTM3U\n#EXT-X-VERSION:3\n"
             '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="status",NAME="播放状态",'
             'DEFAULT=YES,AUTOSELECT=YES,URI="%s"\n'
-            '#EXT-X-STREAM-INF:BANDWIDTH=1500000,CODECS="avc1.42c01e,mp4a.40.2",'
-            'RESOLUTION=%dx%d,FRAME-RATE=24.000,SUBTITLES="status"\n%s\n' %
-            (sub, width, height, video))
+            '#EXT-X-STREAM-INF:BANDWIDTH=1500000,CODECS="avc1.42c0%02x,mp4a.40.2",'
+            'RESOLUTION=%dx%d,FRAME-RATE=%d.000,SUBTITLES="status"\n%s\n' %
+            (sub, level, width, height, _HLS_FRAME_RATE, video))
 
 
 def _hls_subtitle_manifest(session, sign_url=None):

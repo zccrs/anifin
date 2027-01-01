@@ -127,6 +127,92 @@ def claims(token, cfg, now=None):
         return []
 
 
+def _is_placeholder_source(source):
+    if not isinstance(source, dict):
+        return False
+    try:
+        path = urllib.parse.urlsplit(str(source.get("Path") or "")).path
+    except ValueError:
+        return False
+    return bool(re.fullmatch(
+        r"/v/placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?", path))
+
+
+def normalize_playback_info(data, cfg):
+    """Keep Jellyfin from selecting zero-stream placeholder alternatives.
+
+    Jellyfin 12.4 probes remote .strm sources while building PlaybackInfo. If
+    that probe returns no streams, provide the format emitted by our HLS
+    placeholder encoder. When an actual alternate already has video metadata,
+    remove placeholder alternatives from this response so clients cannot pick
+    the zero-stream source instead.
+    """
+    if not isinstance(data, dict):
+        return False
+    sources = data.get("MediaSources")
+    if not isinstance(sources, list):
+        return False
+    placeholders = [s for s in sources if _is_placeholder_source(s)]
+    if not placeholders:
+        return False
+    changed = False
+
+    def has_video(source):
+        streams = source.get("MediaStreams")
+        return isinstance(streams, list) and any(
+            isinstance(stream, dict)
+            and str(stream.get("Type") or "").lower() == "video"
+            and bool(stream.get("Codec"))
+            for stream in streams)
+
+    if any(not _is_placeholder_source(source) and has_video(source)
+           and (source.get("SupportsDirectPlay")
+                or source.get("SupportsDirectStream")
+                or source.get("SupportsTranscoding"))
+           for source in sources if isinstance(source, dict)):
+        kept = [source for source in sources if not _is_placeholder_source(source)]
+        if len(kept) != len(sources):
+            data["MediaSources"] = kept
+            return True
+
+    if str(cfg.get("vod_mode") or "hls") != "hls":
+        return False
+    import placeholder
+    width, height = placeholder._hls_dimensions(cfg)
+    level = placeholder._hls_h264_level(width, height)
+
+    for source in placeholders:
+        streams = source.get("MediaStreams")
+        if not isinstance(streams, list):
+            streams = []
+            source["MediaStreams"] = streams
+            changed = True
+        kinds = {str(s.get("Type") or "").lower()
+                 for s in streams if isinstance(s, dict)}
+        if "video" not in kinds:
+            streams.append({
+                "Index": 0, "Type": "Video", "Codec": "h264",
+                "Profile": "Constrained Baseline", "Level": level,
+                "Width": width, "Height": height,
+                "AverageFrameRate": 24.0, "RealFrameRate": 24.0,
+                "BitRate": 1500000, "PixelFormat": "yuv420p",
+                "IsDefault": True, "IsExternal": False,
+            })
+            changed = True
+        if "audio" not in kinds:
+            streams.append({
+                "Index": 1, "Type": "Audio", "Codec": "aac",
+                "Profile": "LC", "Channels": 2, "SampleRate": 48000,
+                "ChannelLayout": "stereo", "BitRate": 64000,
+                "IsDefault": True, "IsExternal": False,
+            })
+            changed = True
+        if str(source.get("Container") or "").lower() != "m3u8":
+            source["Container"] = "m3u8"
+            changed = True
+    return changed
+
+
 def verify(token, cfg, now=None):
     values = claims(token, cfg, now)
     return values[1] if values else ""

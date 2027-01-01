@@ -711,7 +711,14 @@ def proxy(handler):
                     user_id = _playback_identity(handler, host, port)
                 match = re.search(r"/(?:Items|Videos)/([0-9a-fA-F-]{32,36})/PlaybackInfo(?:\?|$)", handler.path, re.I)
                 item_id = match.group(1) if match else ""
-                if user_id and playback_urls.rewrite(data, handler.headers, cfg, user_id=user_id, item_id=item_id):
+                changed = False
+                if match:
+                    changed = playback_urls.normalize_playback_info(data, cfg)
+                if user_id:
+                    changed = playback_urls.rewrite(
+                        data, handler.headers, cfg, user_id=user_id,
+                        item_id=item_id) or changed
+                if changed:
                     out = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
                     handler.send_response(r.status, r.reason)
                     handler.send_header("Content-Type", "application/json; charset=utf-8")
