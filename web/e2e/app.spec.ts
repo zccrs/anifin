@@ -263,6 +263,47 @@ test('follow dialog uses configured source channels', async ({ page }) => {
   await expect.poll(() => sent?.channels).toEqual(['src:demo'])
 })
 
+test('follow dialog lists Bilibili UP groups separately and persists the selected UP', async ({ page }) => {
+  await mockApi(page)
+  let followBody: any
+  let prefBody: any
+  await page.route('**/api/channels*', route => route.fulfill({ json: { ok: true, channels: [
+    { id: 'bilibili', name: '哔哩哔哩（大会员）', available: true, note: '本地已有 52 条 B站来源',
+      expected_eps: 52, target_eps: 52, groups: [
+        { name: 'B站', group: 'B站', source: 'bilibili', up: 'Iris艾莉丝',
+          selection_key: 'bilibili|B站|Iris艾莉丝', count: 29, score: 0,
+          expected_eps: 52, target_eps: 52, complete: false, recommended: true },
+        { name: 'B站', group: 'B站', source: 'bilibili', up: '默默爱分享',
+          selection_key: 'bilibili|B站|默默爱分享', count: 23, score: 0,
+          expected_eps: 52, target_eps: 52, complete: false },
+      ] },
+  ] } }))
+  await page.route('**/api/follow/start', async route => {
+    followBody = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.route('**/api/follow/source_pref', async route => {
+    prefBody = route.request().postDataJSON()
+    await route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: '开始追番', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('UP主：Iris艾莉丝')).toBeVisible()
+  await expect(dialog.getByText('UP主：默默爱分享')).toBeVisible()
+  await expect(dialog.getByText('缺 23 集')).toBeVisible()
+  await dialog.getByRole('button').filter({ hasText: 'UP主：默默爱分享' }).click()
+  await dialog.getByRole('button', { name: '开始追番' }).click()
+  await expect.poll(() => followBody?.up).toBe('默默爱分享')
+  await expect.poll(() => followBody?.group).toBe('B站')
+  await expect.poll(() => prefBody?.up).toBe('默默爱分享')
+  await expect.poll(() => prefBody?.group).toBe('B站')
+})
+
 test('notification list displays each notification arrival time', async ({ page }) => {
   await mockApi(page)
   const ts = 1798676078

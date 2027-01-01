@@ -275,6 +275,72 @@ class FollowApiTests(unittest.TestCase):
             A._CHANNEL_CACHE.update(old_cache)
             A.source_sites.BUILTIN_SOURCES = old_sources
 
+    def test_channels_bilibili_local_sources_group_by_up_and_use_full_finished_work_target(self):
+        A = self.A
+        import download_sources as DS
+        work = {"id": "baobei", "title": "宝贝赳赳", "year": "2019", "rating": "5.9",
+                "path": "动漫/2019年-夏季番/宝贝赳赳 (2019)",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": ep, "aired": "2019-08-16" if ep == 1 else
+                     "2019-09-10" if ep == 13 else ""}
+                    for ep in range(1, 53)]}]}
+        side = [{"source": "bilibili", "season": 1, "episode": ep, "score": 0,
+                 "release_title": "宝贝赳赳 第%d话" % ep, "quality": {
+                     "group": "B站", "up": "Iris艾莉丝" if ep <= 29 else "默默爱分享"}}
+                for ep in range(1, 53)]
+        old_cache = dict(A._CHANNEL_CACHE)
+        old_sources = A.source_sites.BUILTIN_SOURCES
+        A._CHANNEL_CACHE.clear()
+        try:
+            with patch.object(A.source_sites, "BUILTIN_SOURCES", []), \
+                 patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=side), \
+                 patch.object(A.vbili, "find_work_episodes", return_value=({}, None)), \
+                 patch.object(A.engine, "_bili_storage_target", return_value=("", None, "")):
+                result = self.get("/api/channels?id=baobei&season=1&local=1")
+        finally:
+            A._CHANNEL_CACHE.clear()
+            A._CHANNEL_CACHE.update(old_cache)
+            A.source_sites.BUILTIN_SOURCES = old_sources
+        self.assertTrue(result["ok"], result)
+        bili = next(c for c in result["channels"] if c["id"] == "bilibili")
+        self.assertEqual((bili["expected_eps"], bili["target_eps"]), (52, 52))
+        groups = {g["up"]: g for g in bili["groups"]}
+        self.assertEqual(set(groups), {"Iris艾莉丝", "默默爱分享"})
+        self.assertEqual(groups["Iris艾莉丝"]["count"], 29)
+        self.assertEqual(groups["默默爱分享"]["count"], 23)
+        for up, group in groups.items():
+            self.assertEqual((group["name"], group["group"], group["source"]),
+                             ("B站", "B站", "bilibili"))
+            self.assertEqual(group["selection_key"], "bilibili|B站|" + up)
+            self.assertEqual((group["expected_eps"], group["target_eps"], group["score"]),
+                             (52, 52, 0))
+            self.assertFalse(group["complete"])
+
+    def test_channels_keeps_airing_target_when_future_air_dates_are_explicit(self):
+        A = self.A
+        import download_sources as DS
+        today = time.strftime("%Y-%m-%d")
+        future = time.strftime("%Y-%m-%d", time.localtime(time.time() + 86400 * 30))
+        work = {"id": "airing", "title": "正在播出", "seasons": [{"season": 1, "episodes": [
+            {"ep": ep, "aired": today if ep <= 13 else future} for ep in range(1, 53)]}]}
+        old_cache = dict(A._CHANNEL_CACHE)
+        old_sources = A.source_sites.BUILTIN_SOURCES
+        A._CHANNEL_CACHE.clear()
+        try:
+            with patch.object(A.source_sites, "BUILTIN_SOURCES", []), \
+                 patch.object(A.library, "catalog_entry", return_value=work), \
+                 patch.object(DS, "sources_for_work", return_value=[]), \
+                 patch.object(A.vbili, "find_work_episodes", return_value=({}, None)), \
+                 patch.object(A.engine, "_bili_storage_target", return_value=("", None, "")):
+                result = self.get("/api/channels?id=airing&season=1&local=1")
+        finally:
+            A._CHANNEL_CACHE.clear()
+            A._CHANNEL_CACHE.update(old_cache)
+            A.source_sites.BUILTIN_SOURCES = old_sources
+        bili = next(c for c in result["channels"] if c["id"] == "bilibili")
+        self.assertEqual((bili["expected_eps"], bili["target_eps"]), (52, 13))
+
     def test_follow_start_seeds_pending_and_triggers_engine(self):
         A = self.A
         work = split_work(eps=3)
@@ -290,13 +356,14 @@ class FollowApiTests(unittest.TestCase):
              self.threads_inline():
             r = self.post("/api/follow/start", {"id": "w2", "name": "无职转生 第二季",
                                                 "channels": ["dmhy"], "group": "ChosenGroup",
-                                                "source": "dmhy"})
+                                                "source": "dmhy", "up": "测试 UP"})
             self.A.event_checker.wait_idle(2)
         self.assertTrue(r["ok"], r)
         rec = r["follow"][0]
         self.assertEqual(rec["source_groups"]["1"], "ChosenGroup")
+        self.assertEqual(rec["source_ups"]["1"], "测试 UP")
         self.assertEqual(A.C.load()["source_prefs"]["w2"]["1"],
-                         {"source": "dmhy", "group": "ChosenGroup"})
+                         {"source": "dmhy", "group": "ChosenGroup", "up": "测试 UP"})
         hist = A.C.load().get("history") or []
         self.assertEqual(len(hist), 3)
         self.assertEqual(sorted(x["ep"] for x in hist), [1, 2, 3])
@@ -409,16 +476,20 @@ class FollowApiTests(unittest.TestCase):
                                "source_group": "Old"}]})
         with patch.object(A.library, "get", return_value=work):
             r = self.post("/api/follow/source_pref", {"id": "w2", "season": 2,
-                                                      "source": "mikan", "group": "New"})
+                                                      "source": "mikan", "group": "New",
+                                                      "up": "测试 UP"})
         self.assertTrue(r["ok"])
         self.assertEqual(r["season"], 1)
         saved = A.C.load()
         rec = saved["follow"][0]
         self.assertEqual(rec["source_groups"], {"1": "New", "2": "New"})
         self.assertEqual(rec["source_group"], "New")
+        self.assertEqual(rec["source_ups"], {"1": "测试 UP", "2": "测试 UP"})
         self.assertEqual(rec["source_platforms"], {"1": "mikan", "2": "mikan"})
-        self.assertEqual(saved["source_prefs"]["w2"]["1"], {"source": "mikan", "group": "New"})
-        self.assertEqual(saved["source_prefs"]["w2"]["2"], {"source": "mikan", "group": "New"})
+        self.assertEqual(saved["source_prefs"]["w2"]["1"],
+                         {"source": "mikan", "group": "New", "up": "测试 UP"})
+        self.assertEqual(saved["source_prefs"]["w2"]["2"],
+                         {"source": "mikan", "group": "New", "up": "测试 UP"})
 
     def test_follow_source_pref_migrated_record_and_multi_season(self):
         A = self.A
