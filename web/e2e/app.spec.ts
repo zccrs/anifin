@@ -1306,6 +1306,26 @@ test('failed download retry button only appears on the downloads page', async ({
   expect(retried[0]).toMatchObject({ id: 'demo1', season: 1, ep: 1 })
 })
 
+test('transient download retry status replaces old failure without retry button', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/downloads', route => route.fulfill({ json: { ok: true,
+    tasks: [{ work: 'demo1', season: 1, ep: 1, title: '测试作品', status: 'queued',
+      progress_text: '115 并发已满，等待自动重试（第 2 次）', added: 1700000200 }],
+    history: [
+      { work: 'demo1', work_name: '测试作品', season: 1, ep: 1, title: '测试作品',
+        status: 'failed', error: '旧失败', at: 1700000100 },
+    ],
+  } }))
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  await page.getByRole('button', { name: /测试作品 第一季/ }).click()
+  await expect(page.getByText('115 并发已满，等待自动重试（第 2 次）')).toBeVisible()
+  await expect(page.getByText('旧失败')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+})
+
 test('detail source panel refreshes in background and updates without reload', async ({ page }) => {
   await mockApi(page)
   let refreshPosts = 0

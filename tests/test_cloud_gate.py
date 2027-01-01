@@ -193,8 +193,10 @@ class V115GateTest(unittest.TestCase):
                 calls.append(("list", payload))
                 return {"data": []}
 
-        v115._DL_MAX_CONCURRENCY = 1
-        with patch.object(v115, "client", return_value=Client()):
+        with patch.object(v115, "_DL_MAX_CONCURRENCY", 1), \
+             patch.object(v115, "client", return_value=Client()):
+            with v115._DL_GUARD:
+                v115._DL_SEMAPHORES.clear()
             pool = ThreadPoolExecutor(max_workers=2)
             try:
                 link_future = pool.submit(v115.download_link, "UID=slot", "f1", "ua")
