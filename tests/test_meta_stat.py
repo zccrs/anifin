@@ -433,6 +433,25 @@ class ImageCacheListTest(unittest.TestCase):
                     self.assertEqual(fresh["count"], 2)
                     self.assertEqual(fresh["total_bytes"], 8)
 
+    def test_old_persisted_summary_is_not_served_after_counting_semantics_change(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            cache.mkdir(parents=True)
+            (cache / "poster.webp").write_bytes(b"img")
+            synthetic = cache / ".series-nfo" / "series.nfo"
+            synthetic.parent.mkdir()
+            synthetic.write_bytes(b"synthetic nfo")
+            (Path(td) / "cache.summary.json").write_text(json.dumps({
+                "ok": True, "exists": True, "count": 2, "total_bytes": 16,
+                "generated_at": 1700000000,
+            }), encoding="utf-8")
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(meta_storage._image_cache_summary,
+                            {"root": "", "at": 0.0, "data": None}):
+                summary = meta_storage.image_cache_summary()
+        self.assertEqual(summary["count"], 1)
+        self.assertEqual(summary["total_bytes"], 3)
+
     def test_summary_scans_without_items_and_caches(self):
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td) / "cache"
