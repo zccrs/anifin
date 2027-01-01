@@ -1365,6 +1365,39 @@ test('failed download retry button only appears on the downloads page', async ({
   expect(retried[0]).toMatchObject({ id: 'demo1', season: 1, ep: 1, retry: true })
 })
 
+test('download history group retry retries all failed items in that group only', async ({ page }) => {
+  await mockApi(page)
+  const retried: Record<string, unknown>[] = []
+  await page.route('**/api/downloads', route => route.fulfill({ json: { ok: true, tasks: [],
+    history: [
+      { status: 'failed', error: '下载失败', work: 'demo1', work_name: '测试作品', season: 1, ep: 1, at: 1700000300 },
+      { status: 'failed', error: '下载失败', work: 'demo1', work_name: '测试作品', season: 1, ep: 2, at: 1700000200 },
+      { status: 'done', work: 'demo1', work_name: '测试作品', season: 1, ep: 3, at: 1700000100 },
+      { status: 'done', work: 'demo1', work_name: '测试作品', season: 2, ep: 1, at: 1700000050 },
+    ],
+  } }))
+  await page.route('**/api/work/download_episode', route => {
+    const body: unknown = route.request().postDataJSON()
+    if (body && typeof body === 'object') retried.push(body as Record<string, unknown>)
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  const failedGroup = page.locator('div.border-b', { has: page.getByRole('button', { name: /测试作品 第1季|测试作品 第一季/ }) })
+  const okGroup = page.locator('div.border-b', { has: page.getByRole('button', { name: /测试作品 第2季|测试作品 第二季/ }) })
+  await expect(failedGroup.getByRole('button', { name: '重试', exact: true })).toBeVisible()
+  await expect(okGroup.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+  await failedGroup.getByRole('button', { name: '重试', exact: true }).click()
+  await expect.poll(() => retried.length).toBe(2)
+  expect(retried).toEqual(expect.arrayContaining([
+    { id: 'demo1', season: 1, ep: 1, retry: true },
+    { id: 'demo1', season: 1, ep: 2, retry: true },
+  ]))
+  expect(retried.some((x) => Number(x.ep) === 3 || Number(x.season) === 2)).toBeFalsy()
+})
+
 test('transient download retry status replaces old failure without retry button', async ({ page }) => {
   await mockApi(page)
   await page.route('**/api/downloads', route => route.fulfill({ json: { ok: true,

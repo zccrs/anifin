@@ -3162,15 +3162,22 @@ export default function App() {
               </div>
               {historyGroups.map((g: Any) => {
                 const open = !!histOpen[g.key]
-                const failed = (g.items as Any[]).filter((h: Any) => h.status === 'failed' || h.error).length
+                const failedItems = (g.items as Any[]).filter((h: Any) => h && (h.status === 'failed' || h.error))
+                const failed = failedItems.length
                 const latest = g.latestItem || g.items[0] || {}
                 return (
                   <div key={g.key} className="border-b border-current/10">
-                    <button type="button" className="flex w-full items-center gap-2 py-1.5 text-left" onClick={() => setHistOpen((m) => ({ ...m, [g.key]: !m[g.key] }))}>
-                      <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{g.title}</span>
-                      <span className="shrink-0 text-[11px] text-[color:var(--text-3)]">{latest.at ? fmtHistTime(Number(latest.at)) + ' · ' : ''}{(g.items as Any[]).length} 条{failed ? ' · ' + failed + ' 失败' : ''}</span>
-                    </button>
+                    <div className="flex w-full items-center gap-2 py-1.5">
+                      <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={() => setHistOpen((m) => ({ ...m, [g.key]: !m[g.key] }))}>
+                        <svg viewBox="0 0 24 24" className={'size-3.5 shrink-0 transition-transform ' + (open ? 'rotate-90' : '')} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m9 6 6 6-6 6" /></svg>
+                        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{g.title}</span>
+                        <span className="shrink-0 text-[11px] text-[color:var(--text-3)]">{latest.at ? fmtHistTime(Number(latest.at)) + ' · ' : ''}{(g.items as Any[]).length} 条{failed ? ' · ' + failed + ' 失败' : ''}</span>
+                      </button>
+                      {failed ? (
+                        <button type="button" className="shrink-0 rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-500"
+                          onClick={(e: Any) => { e.stopPropagation(); retryDownloads(failedItems) }}>重试</button>
+                      ) : null}
+                    </div>
                     {open && (
                       <div className="pb-1 pl-5">
                         {(g.items as Any[]).map((h: Any, i: number) => (

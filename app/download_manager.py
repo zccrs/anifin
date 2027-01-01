@@ -34,18 +34,6 @@ _SOURCE_REFRESH_COOLDOWN = {}
 _SOURCE_REFRESH_TTL = 60.0
 MAX_NORMALIZE_RETRIES = 3
 
-_BILI_ATTEMPT_KEYS = (
-    "bili", "bili_job", "bili_ep", "bili_hash", "bili_kind", "bili_dest",
-    "bili_dest_rel", "bili_uid", "bili_cid", "bili_mount_id", "bili_dir_parts",
-    "bili_filename", "bili_remaster", "bili_variant", "bili_fid",
-)
-_GENERIC_ATTEMPT_KEYS = (
-    "hash", "infohash", "magnet", "torrent", "torrent_url",
-    "cloud_destination", "cloud_hash", "downloader_id", "destination",
-    "match_name", "storage_role", "using_fallback",
-)
-_ATTEMPT_FLAG_KEYS = ("batch", "episode_range", "batch_episodes")
-
 
 def _engine():
     """延迟导入引擎，避免与 engine 的兼容委托形成循环导入。"""
@@ -274,53 +262,6 @@ def notify_done(work, task, body=None, extra=None):
     return title
 
 
-def _attempt_family(entry):
-    if entry.get("bili_job") or entry.get("bili_ep") or entry.get("bili") is True:
-        return "bili"
-    if (entry.get("hash") or entry.get("infohash") or entry.get("source_url")
-            or entry.get("url") or entry.get("cloud_destination")
-            or entry.get("downloader_id") or entry.get("destination")):
-        return "generic"
-    return ""
-
-
-def reset_stale_attempt_fields(target, entry):
-    """Drop fields from a previous attempt family when recording a new attempt."""
-    state = TS.state_from_status(entry.get("status"))
-    family = _attempt_family(entry)
-    new_attempt = state in ("searching", "queued")
-    if new_attempt:
-        for key in _BILI_ATTEMPT_KEYS + _GENERIC_ATTEMPT_KEYS:
-            if key not in entry:
-                target.pop(key, None)
-        if "source_url" not in entry and "url" not in entry:
-            target.pop("source_url", None)
-            target.pop("url", None)
-        if target.get("source") == "bilibili" and "source" not in entry:
-            target.pop("source", None)
-        for key in _ATTEMPT_FLAG_KEYS:
-            if key not in entry:
-                target.pop(key, None)
-    if family == "bili":
-        for key in _GENERIC_ATTEMPT_KEYS:
-            if key not in entry:
-                target.pop(key, None)
-    elif family == "generic":
-        for key in _BILI_ATTEMPT_KEYS:
-            if key not in entry:
-                target.pop(key, None)
-        if target.get("source") == "bilibili" and "source" not in entry:
-            target.pop("source", None)
-    if family:
-        if "source_url" not in entry and "url" not in entry:
-            target.pop("source_url", None)
-            target.pop("url", None)
-        if state in TS.STAGES:
-            for key in _ATTEMPT_FLAG_KEYS:
-                if key not in entry:
-                    target.pop(key, None)
-
-
 def record_history(hist, entry):
     """把一条完成/失败/排队记录合并进 history（一集只保留一条并原地更新）。"""
     now = int(time.time())
@@ -335,7 +276,7 @@ def record_history(hist, entry):
                 target = h
                 break
         if target is not None:
-            reset_stale_attempt_fields(target, entry)
+            download_history.reset_stale_attempt_fields(target, entry)
             download_history.merge_record(target, entry, now)
             if st:
                 target["task_state"] = st
@@ -929,28 +870,6 @@ def _history_retry_record(cfg, wid, season, episode, work_index=None):
     return None
 
 
-def _latest_attempt_family(record):
-    """Infer the latest attempt from legacy mixed history records by key order.
-
-    merge_record updates keys in place and appends new ones; the family whose
-    marker keys were added last is the most recent attempt.
-    """
-    last_bili = last_generic = -1
-    for idx, key in enumerate(record.keys()):
-        value = record.get(key)
-        if key in _BILI_ATTEMPT_KEYS and value not in (None, "", [], {}):
-            last_bili = idx
-        elif key in _GENERIC_ATTEMPT_KEYS and value not in (None, "", [], {}):
-            last_generic = idx
-    if last_bili >= 0 and last_generic >= 0:
-        return "bili" if last_bili > last_generic else "generic"
-    if last_bili >= 0:
-        return "bili"
-    if last_generic >= 0:
-        return "generic"
-    return ""
-
-
 def _record_bili_hint(record):
     """True/False/None: whether a failed history record was a B站 direct job."""
     if not isinstance(record, dict):
@@ -958,7 +877,7 @@ def _record_bili_hint(record):
     dt = str(record.get("download_type") or "").strip().lower()
     if dt.startswith("bili"):
         return True
-    family = _latest_attempt_family(record)
+    family = download_history.latest_attempt_family(record)
     url = str(record.get("source_url") or record.get("url") or "").strip().lower()
     if family == "bili":
         if url and "bilibili.com" not in url and not url.startswith("bilibili:"):

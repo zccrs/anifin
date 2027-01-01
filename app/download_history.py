@@ -15,6 +15,8 @@ mapped to the sibling work.  Records are annotated with ``series_id`` /
 import re
 import unicodedata
 
+import task_state as TS
+
 
 _SEASON_CN_RE = re.compile(r"第\s*([0-9一二三四五六七八九十百两]+)\s*[季部期]")
 _SEASON_EN_RE = re.compile(r"(?:season\s*(\d+)|(?<![A-Za-z0-9])S(\d{1,2})(?!\d))", re.I)
@@ -50,6 +52,86 @@ _VOLATILE = (
     "strm", "size_bytes", "download_type", "preexisting",
     "done_at", "finished_at", "started_at",
 )
+_BILI_ATTEMPT_KEYS = (
+    "bili", "bili_job", "bili_ep", "bili_hash", "bili_kind", "bili_dest",
+    "bili_dest_rel", "bili_uid", "bili_cid", "bili_mount_id", "bili_dir_parts",
+    "bili_filename", "bili_remaster", "bili_variant", "bili_fid",
+)
+_GENERIC_ATTEMPT_KEYS = (
+    "hash", "infohash", "magnet", "torrent", "torrent_url",
+    "cloud_destination", "cloud_hash", "downloader_id", "destination",
+    "match_name", "storage_role", "using_fallback",
+)
+_ATTEMPT_FLAG_KEYS = ("batch", "episode_range", "batch_episodes")
+
+
+def attempt_family(entry):
+    if entry.get("bili_job") or entry.get("bili_ep") or entry.get("bili") is True:
+        return "bili"
+    if (entry.get("hash") or entry.get("infohash") or entry.get("source_url")
+            or entry.get("url") or entry.get("cloud_destination")
+            or entry.get("downloader_id") or entry.get("destination")):
+        return "generic"
+    return ""
+
+
+def latest_attempt_family(record):
+    """Infer the latest attempt from legacy mixed history records by key order.
+
+    merge_record updates keys in place and appends new ones; the family whose
+    marker keys were added last is the most recent attempt.
+    """
+    last_bili = last_generic = -1
+    for idx, key in enumerate(record.keys()):
+        value = record.get(key)
+        if key in _BILI_ATTEMPT_KEYS and value not in (None, "", [], {}):
+            last_bili = idx
+        elif key in _GENERIC_ATTEMPT_KEYS and value not in (None, "", [], {}):
+            last_generic = idx
+    if last_bili >= 0 and last_generic >= 0:
+        return "bili" if last_bili > last_generic else "generic"
+    if last_bili >= 0:
+        return "bili"
+    if last_generic >= 0:
+        return "generic"
+    return ""
+
+
+def reset_stale_attempt_fields(target, entry):
+    """Drop fields from a previous attempt family when recording a new attempt."""
+    state = TS.state_from_status(entry.get("status"))
+    family = attempt_family(entry)
+    new_attempt = state in ("searching", "queued")
+    if new_attempt:
+        for key in _BILI_ATTEMPT_KEYS + _GENERIC_ATTEMPT_KEYS:
+            if key not in entry:
+                target.pop(key, None)
+        if "source_url" not in entry and "url" not in entry:
+            target.pop("source_url", None)
+            target.pop("url", None)
+        if target.get("source") == "bilibili" and "source" not in entry:
+            target.pop("source", None)
+        for key in _ATTEMPT_FLAG_KEYS:
+            if key not in entry:
+                target.pop(key, None)
+    if family == "bili":
+        for key in _GENERIC_ATTEMPT_KEYS:
+            if key not in entry:
+                target.pop(key, None)
+    elif family == "generic":
+        for key in _BILI_ATTEMPT_KEYS:
+            if key not in entry:
+                target.pop(key, None)
+        if target.get("source") == "bilibili" and "source" not in entry:
+            target.pop("source", None)
+    if family:
+        if "source_url" not in entry and "url" not in entry:
+            target.pop("source_url", None)
+            target.pop("url", None)
+        if state in TS.STAGES:
+            for key in _ATTEMPT_FLAG_KEYS:
+                if key not in entry:
+                    target.pop(key, None)
 
 
 def merge_record(current, entry, now):
