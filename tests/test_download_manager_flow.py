@@ -1338,6 +1338,33 @@ class DownloadHistoryRetryTest(unittest.TestCase):
         self.assertNotIn("hash", hist[0])
         self.assertNotIn("source_url", hist[0])
 
+        # 无参数的新失败记录（来源查找/提交阶段失败）也要清掉上一次 B站尝试与批次标记。
+        with patch.object(DM.time, "time", return_value=300):
+            DM.record_history(hist, {
+                "work": self.work["id"], "season": 1, "ep": 1,
+                "status": "failed", "error": "没有可用的 115 账号",
+            })
+        self.assertNotIn("bili_job", hist[0])
+        self.assertNotIn("bili_ep", hist[0])
+        self.assertNotIn("source", hist[0])
+        self.assertNotIn("batch", hist[0])
+
+    def test_record_bili_hint_classifies_legacy_mixed_records_by_attempt_order(self):
+        bili_then_generic = {
+            "work": "w", "season": 1, "ep": 1, "status": "failed",
+            "bili": True, "bili_job": "j", "bili_ep": {"bvid": "BV1"},
+            "source": "bilibili", "hash": "a" * 40,
+            "source_url": "https://www.bilibili.com/video/BV1",
+        }
+        generic_then_bili = {
+            "work": "w", "season": 1, "ep": 1, "status": "failed",
+            "hash": "a" * 40,
+            "source_url": "https://www.bilibili.com/video/BV1",
+            "bili": True, "bili_job": "j", "bili_ep": {"bvid": "BV1"},
+        }
+        self.assertFalse(DM._record_bili_hint(bili_then_generic))
+        self.assertTrue(DM._record_bili_hint(generic_then_bili))
+
     def test_retry_old_generic_record_without_params_falls_back_to_source_lookup(self):
         record = {"work": self.work["id"], "season": 1, "ep": 1,
                   "status": "failed", "error": "boom"}
