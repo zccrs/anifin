@@ -644,6 +644,21 @@ class ApiPathsTest(unittest.TestCase):
         self.assertTrue(second.get("ok"), second)
         self.assertTrue(second.get("channels"))
 
+    def test_assistant_disconnect_notices_use_safe_callback_sender(self):
+        A.C.patch({"assistant": {"key": "old-key", "endpoint": "https://cat.example/hook"}})
+        with patch.object(A.AST, "send_callback", return_value=200) as send:
+            self.assertTrue(self.call("/api/assistant/disconnect")["ok"])
+            st, _ct, _body = self.raw_get("/api/assistant/disconnect")
+            self.assertEqual(st, 200)
+        self.assertEqual(send.call_count, 2)
+        for args in (c.args for c in send.call_args_list):
+            self.assertEqual(args[0], "https://cat.example/hook")
+            self.assertEqual(args[1]["event"], "assistant_disconnected")
+        # 安全发送失败不影响断开本身
+        A.C.patch({"assistant": {"key": "old-key", "endpoint": "https://cat.example/hook"}})
+        with patch.object(A.AST, "send_callback", side_effect=ValueError("blocked")):
+            self.assertTrue(self.call("/api/assistant/disconnect")["ok"])
+
     def test_mcp_public_path_requires_app_key_not_identity_headers(self):
         """c_7jyczp：/mcp 豁免 SSO 后仍须应用层 key 鉴权；身份 Header 被清空不等于已登录。"""
         key = "mcp-key-" + secrets.token_hex(4)

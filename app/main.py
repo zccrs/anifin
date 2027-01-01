@@ -3,7 +3,7 @@
 路由：/ 界面；/api/* 配置与操作；/v/115/<fid>/<name> 取流代理
 """
 import timing
-import gzip, json, os, re, secrets, sys, threading, time, urllib.parse, urllib.request
+import gzip, json, os, re, secrets, sys, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1796,11 +1796,10 @@ class H(BaseHTTPRequestHandler):
                 ep = str(a.get("endpoint") or "").strip()
                 if ep:
                     try:
-                        rq = urllib.request.Request(ep, data=json.dumps({
+                        AST.send_callback(ep, {
                             "text": "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效。请等待用户重新发送新的 Anifin 连接说明。",
-                            "event": "assistant_disconnected"}, ensure_ascii=False).encode(),
-                            headers={"Content-Type": "application/json"}, method="POST")
-                        urllib.request.urlopen(rq, timeout=timing.seconds("notify_seconds")).read()
+                            "event": "assistant_disconnected"},
+                            timeout=timing.seconds("notify_seconds"))
                     except Exception:
                         pass
                 return self._send(200, {"ok": True, "message": "已断开小龙猫连接；重新连接需把新的连接说明发给小龙猫"})
@@ -3233,11 +3232,10 @@ class H(BaseHTTPRequestHandler):
                 ep = str(a.get("endpoint") or "").strip()
                 if ep:
                     try:
-                        rq = urllib.request.Request(ep, data=json.dumps({
+                        AST.send_callback(ep, {
                             "text": "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效。请等待用户重新发送新的 Anifin 连接说明。",
-                            "event": "assistant_disconnected"}, ensure_ascii=False).encode(),
-                            headers={"Content-Type": "application/json"}, method="POST")
-                        urllib.request.urlopen(rq, timeout=timing.seconds("notify_seconds")).read()
+                            "event": "assistant_disconnected"},
+                            timeout=timing.seconds("notify_seconds"))
                     except Exception:
                         pass
                 return self._send(200, {"ok": True, "message": "已断开小龙猫连接；重新连接需把新的连接说明发给小龙猫"})

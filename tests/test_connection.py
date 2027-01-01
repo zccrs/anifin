@@ -10,6 +10,14 @@ import config as C
 import mcp
 
 
+class _FakeResponse:
+    def __init__(self, status):
+        self.status = status
+
+    def read(self):
+        return b""
+
+
 class ConnectionStatusTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -85,10 +93,10 @@ class ConnectionStatusTest(unittest.TestCase):
     def test_new_probe_keeps_earliest_deadline(self):
         C.patch({"assistant": {"endpoint": "http://127.0.0.1:9/hook"}})
         with patch.object(AST.time, "time", return_value=3000), \
-                patch.object(AST.urllib.request, "urlopen", return_value=self._mock_http()):
+                patch.object(AST, "send_callback", return_value=self._mock_http()):
             AST.enqueue("connection_test", "第一次", "正文", notify_user=False)
         with patch.object(AST.time, "time", return_value=3100), \
-                patch.object(AST.urllib.request, "urlopen", return_value=self._mock_http()):
+                patch.object(AST, "send_callback", return_value=self._mock_http()):
             AST.enqueue("connection_test", "第二次", "正文", notify_user=False)
         st = AST.connection_status(C.load(), now=3100)
         self.assertTrue(st["waiting"])
@@ -110,7 +118,7 @@ class ConnectionStatusTest(unittest.TestCase):
             }})
             return self._mock_http()
         with patch.object(AST.time, "time", return_value=3000), \
-                patch.object(AST.urllib.request, "urlopen", side_effect=deliver_side_effect):
+                patch.object(AST, "send_callback", side_effect=deliver_side_effect):
             AST.enqueue("connection_test", "测试", "正文", notify_user=False)
         st = AST.connection_status(C.load(), now=3001)
         self.assertEqual(st["status"], "disconnected")
@@ -130,7 +138,7 @@ class ConnectionStatusTest(unittest.TestCase):
                                "disconnected_at": 4000},
             }})
             return self._mock_http()
-        with patch.object(AST.urllib.request, "urlopen", side_effect=send_side_effect):
+        with patch.object(AST, "send_callback", side_effect=send_side_effect):
             r = AST.ping_client(now=3000)
         self.assertTrue(r["sent"])
         self.assertEqual(r["deadline"], 0)
@@ -145,7 +153,7 @@ class ConnectionStatusTest(unittest.TestCase):
             # 小龙猫在 ping HTTP 返回前已上报 online
             AST.report_client_status({"state": "online", "client": "hermes 1.0"}, now=3001)
             return self._mock_http()
-        with patch.object(AST.urllib.request, "urlopen", side_effect=send_side_effect):
+        with patch.object(AST, "send_callback", side_effect=send_side_effect):
             r = AST.ping_client(now=3000)
         self.assertTrue(r["sent"])
         st = AST.connection_status(C.load(), now=3180)
@@ -181,14 +189,14 @@ class ConnectionStatusTest(unittest.TestCase):
         self.assertEqual(C.load()["assistant"]["endpoint"], "https://cat.example/hook")
         response = MagicMock()
         response.__enter__.return_value = response
-        with patch.object(AST.urllib.request, "urlopen", return_value=response) as send:
+        with patch.object(AST, "send_callback", return_value=response) as send:
             _, sent = AST.enqueue("test", "hello", notify_user=False)
         self.assertTrue(sent)
-        self.assertEqual(send.call_args.args[0].full_url, "https://cat.example/hook")
+        self.assertEqual(send.call_args.args[0], "https://cat.example/hook")
 
     def test_missing_webhook_keeps_task_in_mcp_queue(self):
         C.patch({"assistant": {"endpoint": ""}})
-        with patch.object(AST.urllib.request, "urlopen") as send:
+        with patch.object(AST, "send_callback") as send:
             task, sent = AST.enqueue("test", "hello", notify_user=False)
         self.assertFalse(sent)
         self.assertEqual(C.load()["assistant_tasks"][0]["id"], task["id"])
@@ -223,17 +231,175 @@ class ConnectionStatusTest(unittest.TestCase):
         self.assertFalse(AST.save_callback_endpoint("https://localhost/hook"))
 
     def test_public_webhook_is_saved_and_delivered(self):
-        url = "https://203.0.113.10/hook"
         # Documentation-only address blocks are intentionally non-global; use a public hostname
         # with deterministic DNS resolution for this unit test.
         with patch.object(AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]):
             self.assertTrue(AST.save_callback_endpoint("https://cat.example/hook"))
         response = MagicMock()
         response.__enter__.return_value = response
-        with patch.object(AST.urllib.request, "urlopen", return_value=response) as send:
+        with patch.object(AST, "send_callback", return_value=response) as send:
             _, sent = AST.enqueue("test", "hello", notify_user=False)
         self.assertTrue(sent)
-        self.assertEqual(send.call_args.args[0].full_url, "https://cat.example/hook")
+        self.assertEqual(send.call_args.args[0], "https://cat.example/hook")
+
+    def test_ipv6_private_targets_rejected_and_public_ipv6_allowed(self):
+        for url in ("http://[::1]/hook", "http://[fc00::1]/hook", "http://[fe80::1]/hook"):
+            with self.subTest(url=url):
+                self.assertFalse(AST.save_callback_endpoint(url))
+                with self.assertRaises(ValueError):
+                    AST.send_callback(url, {"text": "hi"}, timeout=1)
+        with patch.object(AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]):
+            self.assertTrue(AST.save_callback_endpoint("https://[2001:4860:4860::8888]/hook"))
+        created = []
+
+        class FakeConn:
+            def __init__(self, host, port, pinned_ip, timeout):
+                created.append((host, port, pinned_ip))
+
+            def connect(self):
+                pass
+
+            def request(self, method, path, body=None, headers=None):
+                pass
+
+            def getresponse(self):
+                return _FakeResponse(200)
+
+            def close(self):
+                pass
+
+        with patch.object(AST, "_PinnedHTTPSConnection", FakeConn):
+            self.assertEqual(AST.send_callback("https://[2001:4860:4860::8888]/hook",
+                                               {"text": "hi"}, timeout=1), 200)
+        self.assertEqual(created, [("2001:4860:4860::8888", 443, "2001:4860:4860::8888")])
+
+    def test_dns_private_and_mixed_addresses_are_rejected(self):
+        for addr in ("127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "fc00::1"):
+            with self.subTest(addr=addr), patch.object(
+                    AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", (addr, 443))]):
+                self.assertFalse(AST.save_callback_endpoint("https://rebind.example/hook"))
+                with self.assertRaises(ValueError):
+                    AST.send_callback("https://rebind.example/hook", {"text": "hi"}, timeout=1)
+        mixed = [(2, 1, 6, "", ("8.8.8.8", 443)), (2, 1, 6, "", ("10.0.0.5", 443))]
+        with patch.object(AST.socket, "getaddrinfo", return_value=mixed):
+            self.assertFalse(AST.save_callback_endpoint("https://rebind.example/hook"))
+            with self.assertRaises(ValueError):
+                AST.send_callback("https://rebind.example/hook", {"text": "hi"}, timeout=1)
+
+    def test_dns_resolution_failure_rejects_save_and_send(self):
+        with patch.object(AST.socket, "getaddrinfo", side_effect=AST.socket.gaierror("nxdomain")):
+            self.assertFalse(AST.save_callback_endpoint("https://nx.example/hook"))
+            with self.assertRaises(ValueError):
+                AST.send_callback("https://nx.example/hook", {"text": "hi"}, timeout=1)
+
+    def test_metadata_hostname_is_rejected_without_dns_lookup(self):
+        for url in ("http://metadata.google.internal/computeMetadata/v1/",
+                    "http://metadata.google.internal.:80/latest/meta-data/"):
+            with self.subTest(url=url), patch.object(
+                    AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 80))]) as dns:
+                self.assertFalse(AST.save_callback_endpoint(url))
+                with self.assertRaises(ValueError):
+                    AST.send_callback(url, {"text": "hi"}, timeout=1)
+                dns.assert_not_called()
+
+    def test_invalid_ports_are_rejected_for_ip_literals_and_hostnames(self):
+        bad_urls = ("http://8.8.8.8:99999/hook", "http://8.8.8.8:abc/hook",
+                    "http://8.8.8.8:0/hook", "http://cat.example:99999/hook",
+                    "https://[2001:4860:4860::8888]:65536/hook")
+        for url in bad_urls:
+            with self.subTest(url=url), patch.object(
+                    AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]):
+                self.assertFalse(AST.save_callback_endpoint(url))
+                with self.assertRaises(ValueError):
+                    AST.send_callback(url, {"text": "hi"}, timeout=1)
+        with patch.object(AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]):
+            self.assertTrue(AST.save_callback_endpoint("http://8.8.8.8:8080/hook"))
+            self.assertTrue(AST.save_callback_endpoint("https://cat.example:8443/hook"))
+
+    def test_callback_redirects_are_not_followed(self):
+        created = []
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status):
+                created.clear()
+
+                class FakeConn:
+                    def __init__(self, host, port, pinned_ip, timeout):
+                        self.requests = []
+                        created.append(self)
+
+                    def connect(self):
+                        pass
+
+                    def request(self, method, path, body=None, headers=None):
+                        self.requests.append((method, path))
+
+                    def getresponse(self):
+                        return _FakeResponse(status)
+
+                    def close(self):
+                        pass
+
+                with patch.object(AST.socket, "getaddrinfo",
+                                  return_value=[(2, 1, 6, "", ("8.8.8.8", 80))]), \
+                        patch.object(AST, "_PinnedHTTPConnection", FakeConn):
+                    with self.assertRaises(ValueError):
+                        AST.send_callback("http://cat.example/hook", {"text": "hi"}, timeout=1)
+                self.assertEqual(len(created), 1)
+                self.assertEqual(created[0].requests, [("POST", "/hook")])
+
+    def test_callback_pins_resolved_public_ip_and_does_not_reresolve(self):
+        created = []
+
+        class FakeConn:
+            def __init__(self, host, port, pinned_ip, timeout):
+                created.append((host, port, pinned_ip))
+
+            def connect(self):
+                pass
+
+            def request(self, method, path, body=None, headers=None):
+                pass
+
+            def getresponse(self):
+                return _FakeResponse(200)
+
+            def close(self):
+                pass
+
+        dns = MagicMock(side_effect=[
+            [(2, 1, 6, "", ("8.8.8.8", 443))],
+            [(2, 1, 6, "", ("127.0.0.1", 443))],
+        ])
+        with patch.object(AST.socket, "getaddrinfo", dns), \
+                patch.object(AST, "_PinnedHTTPSConnection", FakeConn):
+            status = AST.send_callback("https://rebind.example/hook", {"text": "hi"}, timeout=1)
+        self.assertEqual(status, 200)
+        self.assertEqual(dns.call_count, 1)
+        self.assertEqual(created, [("rebind.example", 443, "8.8.8.8")])
+
+    def test_pinned_connections_use_verified_ip_not_hostname(self):
+        with patch.object(AST.socket, "create_connection", return_value=MagicMock()) as create:
+            conn = AST._PinnedHTTPConnection("rebind.example", 8080, "8.8.8.8", 5)
+            conn.connect()
+        create.assert_called_once_with(("8.8.8.8", 8080), 5, None)
+        raw, wrapped, ctx = MagicMock(), MagicMock(), MagicMock()
+        ctx.wrap_socket.return_value = wrapped
+        with patch.object(AST.socket, "create_connection", return_value=raw) as create, \
+                patch.object(AST.ssl, "create_default_context", return_value=ctx):
+            conn = AST._PinnedHTTPSConnection("cat.example", 443, "8.8.8.8", 5)
+            conn.connect()
+        create.assert_called_once_with(("8.8.8.8", 443), 5, None)
+        ctx.wrap_socket.assert_called_once_with(raw, server_hostname="cat.example")
+
+    def test_delivery_revalidates_dns_after_save(self):
+        with patch.object(AST.socket, "getaddrinfo",
+                          return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]):
+            self.assertTrue(AST.save_callback_endpoint("https://rebind.example/hook"))
+        with patch.object(AST.socket, "getaddrinfo",
+                          return_value=[(2, 1, 6, "", ("127.0.0.1", 443))]), \
+                patch.object(AST, "_PinnedHTTPSConnection", side_effect=AssertionError("must not connect")):
+            _, sent = AST.enqueue("test", "hi", notify_user=False)
+        self.assertFalse(sent)
 
     def test_valid_key_clears_offline_reason(self):
         C.patch({"assistant": {"connection": {"connected": False, "offline_reason": "key_invalid",
@@ -247,7 +413,7 @@ class ConnectionStatusTest(unittest.TestCase):
     def test_message_no_response_timeout_then_mcp_recovers(self):
         C.patch({"assistant": {"endpoint": "http://127.0.0.1:9/hook"}})
         with patch.object(AST.time, "time", return_value=3000), \
-                patch.object(AST.urllib.request, "urlopen", return_value=self._mock_http()):
+                patch.object(AST, "send_callback", return_value=self._mock_http()):
             _task, sent = AST.enqueue("connection_test", "测试", "正文", notify_user=False)
         self.assertTrue(sent)
         st = AST.connection_status(C.load(), now=3000)
@@ -286,7 +452,7 @@ class ConnectionStatusTest(unittest.TestCase):
 
     def test_check_no_response_timeout_then_online_report_recovers(self):
         C.patch({"assistant": {"endpoint": "http://127.0.0.1:9/hook"}})
-        with patch.object(AST.urllib.request, "urlopen", return_value=self._mock_http()):
+        with patch.object(AST, "send_callback", return_value=self._mock_http()):
             r = AST.ping_client(now=3000)
         self.assertTrue(r["sent"])
         self.assertEqual(r["deadline"], 3000 + AST.PROBE_TIMEOUT)
@@ -308,13 +474,13 @@ class ConnectionStatusTest(unittest.TestCase):
     def test_new_message_after_timeout_stays_offline_until_response(self):
         C.patch({"assistant": {"endpoint": "http://127.0.0.1:9/hook"}})
         with patch.object(AST.time, "time", return_value=3000), \
-                patch.object(AST.urllib.request, "urlopen", return_value=self._mock_http()):
+                patch.object(AST, "send_callback", return_value=self._mock_http()):
             AST.enqueue("connection_test", "第一次", "正文", notify_user=False)
         self.assertEqual(AST.connection_status(C.load(), now=3180)["offline_reason"],
                          "message_no_response")
         # 超时后再发消息只重新开始等待，不会凭空恢复在线；仍需小龙猫回应
         with patch.object(AST.time, "time", return_value=3200), \
-                patch.object(AST.urllib.request, "urlopen", return_value=self._mock_http()):
+                patch.object(AST, "send_callback", return_value=self._mock_http()):
             AST.enqueue("connection_test", "第二次", "正文", notify_user=False)
         st = AST.connection_status(C.load(), now=3200)
         self.assertFalse(st["online"])
@@ -327,12 +493,12 @@ class ConnectionStatusTest(unittest.TestCase):
 
     def test_ping_client_sends_probe_to_endpoint_and_records(self):
         C.patch({"assistant": {"endpoint": "http://127.0.0.1:9/hook"}})
-        with patch.object(AST.urllib.request, "urlopen", return_value=self._mock_http()) as send:
+        with patch.object(AST, "send_callback", return_value=self._mock_http()) as send:
             r = AST.ping_client(now=3000)
         self.assertTrue(r["ok"])
         self.assertTrue(r["sent"])
         self.assertTrue(r["endpoint"])
-        payload = AST.json.loads(send.call_args.args[0].data)
+        payload = send.call_args.args[1]
         self.assertEqual(payload["event"], "assistant_ping")
         self.assertIn("/api/assistant/status", payload["status_url"])
         conn = C.load()["assistant"]["connection"]

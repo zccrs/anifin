@@ -6,14 +6,16 @@
     若配置了 assistant.endpoint 则同时 POST 一条文本消息过去；
     小龙猫读取技能后可用 MCP 工具 anifin_assistant_tasks 拉取并处理。
 """
-import timing
-import json
-import time
-import urllib.request
-import urllib.parse
+import http.client
 import ipaddress
+import json
 import socket
+import ssl
+import time
+import urllib.parse
 import uuid
+
+import timing
 
 import config as C
 
@@ -63,13 +65,125 @@ def _deliver(cfg, task):
         return False, "未配置消息接口，消息已加入 MCP 待办，需小龙猫主动读取"
     try:
         payload = {"text": (task["title"] + ("\n" + task["body"] if task["body"] else "")).strip(), "task": task}
-        rq = urllib.request.Request(ep, data=json.dumps(payload, ensure_ascii=False).encode(),
-                                    headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(rq, timeout=timing.seconds("notify_seconds")) as response:
-            response.read()
+        send_callback(ep, payload, timeout=timing.seconds("notify_seconds"))
         return True, ""
     except Exception as exc:
         return False, "消息接口请求失败（" + type(exc).__name__ + "），消息仍可通过 MCP 读取"
+
+
+_BLOCKED_CALLBACK_HOSTS = {"localhost", "metadata.google.internal"}
+
+
+def _parse_callback_url(url):
+    """校验回调 URL 的结构与端口，返回 (parsed, host, port)。"""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("callback url must be http or https")
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host:
+        raise ValueError("callback url has no host")
+    if host in _BLOCKED_CALLBACK_HOSTS or host.endswith(".localhost"):
+        raise ValueError("callback host is not allowed")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("callback port is invalid") from exc
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    if not 1 <= port <= 65535:
+        raise ValueError("callback port is invalid")
+    return parsed, host, port
+
+
+def _resolve_public_ips(host, port):
+    """解析目标并确认全部地址都是公网地址，返回固定 IP 列表。"""
+    try:
+        addresses = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except (OSError, UnicodeError) as exc:
+            raise ValueError("callback hostname resolution failed") from exc
+        addresses = []
+        for info in infos:
+            try:
+                addr = ipaddress.ip_address(info[4][0])
+            except (ValueError, IndexError):
+                continue
+            if addr not in addresses:
+                addresses.append(addr)
+    if not addresses:
+        raise ValueError("callback hostname resolution failed")
+    if any(not addr.is_global for addr in addresses):
+        raise ValueError("callback target is not public")
+    return addresses
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port, pinned_ip, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout,
+                                             self.source_address)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port, pinned_ip, timeout):
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        sock = socket.create_connection((self._pinned_ip, self.port), self.timeout,
+                                        self.source_address)
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except Exception:
+            sock.close()
+            raise
+
+
+def send_callback(endpoint, payload, timeout=None):
+    """向 assistant.endpoint 发送 JSON POST 的唯一出口。
+
+    每次发送都重新解析并校验全部解析结果为公网 IP，连接时固定到已校验 IP
+    （避免保存时快照与连接时的 DNS rebinding/TOCTOU）；不跟随任何重定向。
+    """
+    parsed, host, port = _parse_callback_url(str(endpoint or "").strip())
+    addresses = _resolve_public_ips(host, port)
+    body = json.dumps(payload, ensure_ascii=False).encode()
+    path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+    timeout = timing.seconds("notify_seconds") if timeout is None else timeout
+    last_error = None
+    for addr in addresses:
+        conn_cls = _PinnedHTTPSConnection if parsed.scheme == "https" else _PinnedHTTPConnection
+        conn = conn_cls(host, port, str(addr), timeout)
+        try:
+            conn.connect()
+        except OSError as exc:
+            last_error = exc
+            conn.close()
+            continue
+        try:
+            conn.request("POST", path, body=body, headers={
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body)),
+                "Connection": "close",
+            })
+            response = conn.getresponse()
+            status = response.status
+            response.read()
+            if 300 <= status < 400:
+                raise ValueError("callback redirect is not allowed")
+            if not 200 <= status < 300:
+                raise ValueError("callback returned HTTP %d" % status)
+            return status
+        finally:
+            conn.close()
+    if last_error is not None:
+        raise last_error
+    raise ValueError("callback connection failed")
 
 
 def test_connection():
@@ -303,24 +417,10 @@ def save_callback_endpoint(endpoint):
     if len(callback) > 2048:
         return False
     if callback:
-        parsed = urllib.parse.urlparse(callback)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc:
-            return False
-        hostname = (parsed.hostname or "").rstrip(".").lower()
-        if not hostname:
-            return False
-        if hostname == "localhost" or hostname.endswith(".localhost") or hostname == "metadata.google.internal":
-            return False
         try:
-            addresses = [ipaddress.ip_address(hostname)]
+            _, host, port = _parse_callback_url(callback)
+            _resolve_public_ips(host, port)
         except ValueError:
-            try:
-                addresses = [ipaddress.ip_address(info[4][0]) for info in
-                             socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80),
-                                                type=socket.SOCK_STREAM)]
-            except (OSError, ValueError):
-                return False
-        if not addresses or any(not addr.is_global for addr in addresses):
             return False
     cfg = C.load()
     a = dict(cfg.get("assistant") or {})
@@ -367,9 +467,7 @@ def ping_client(body=None, now=None):
                 deadline = 0
     if ep:
         try:
-            rq = urllib.request.Request(ep, data=json.dumps(payload, ensure_ascii=False).encode(),
-                                        headers={"Content-Type": "application/json"}, method="POST")
-            urllib.request.urlopen(rq, timeout=timing.seconds("notify_seconds")).read()
+            send_callback(ep, payload, timeout=timing.seconds("notify_seconds"))
             sent = True
         except Exception as e:                      # noqa: BLE001
             err = str(e)[:160]

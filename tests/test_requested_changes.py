@@ -123,16 +123,15 @@ class RequestedChanges(unittest.TestCase):
         self.assertEqual(library._parse_nfo(nfo)["rating"], "8.4")
 
     def test_assistant_test_queues_and_delivers(self):
-        cfg = {"assistant": {"endpoint": "http://localhost/test"}, "assistant_tasks": []}
+        cfg = {"assistant": {"endpoint": "https://cat.example/test"}, "assistant_tasks": []}
         response = MagicMock()
-        response.__enter__.return_value = response
         with patch.object(assistant.C, "load", return_value=cfg), patch.object(assistant.C, "patch") as save, \
-             patch.object(assistant.urllib.request, "urlopen", return_value=response) as send, \
+             patch.object(assistant, "send_callback", return_value=response) as send, \
              patch("notify.push"):
             result = assistant.test_connection()
             self.assertTrue(result["sent"])
             self.assertEqual(save.call_args.args[0]["assistant_tasks"][0]["type"], "connection_test")
-            payload = json.loads(send.call_args.args[0].data)
+            payload = send.call_args.args[1]
             self.assertIn("联动测试", payload["text"])
         with patch.object(assistant.C, "load", return_value={"assistant": {}}), \
              patch.object(assistant.C, "patch"), patch("notify.push"):
