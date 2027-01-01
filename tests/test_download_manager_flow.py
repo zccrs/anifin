@@ -1131,6 +1131,37 @@ class DownloadHistoryRetryTest(unittest.TestCase):
         add.assert_not_called()
         wake.assert_called_once()
 
+    def test_retry_bili_history_without_cookie_reports_error_and_no_queued_record(self):
+        record = {
+            "work": self.work["id"], "season": 1, "ep": 2, "status": "failed",
+            "error": "115 并发上限", "source": "bilibili",
+            "title": "BeiBei - S01E02", "original_name": "BeiBei - S01E02",
+            "bili": True, "bili_job": "bili-no-cookie",
+            "bili_ep": {"bvid": "BV1nocookie", "cid": 9002, "page": 2, "ep_id": 0},
+            "bili_hash": "bili-no-cookie",
+            "bili_kind": "115", "bili_dest": "/tmp/bili-no-cookie.mp4",
+            "bili_cid": "dir-season-1", "bili_mount_id": "m1",
+            "bili_dir_parts": ["动漫", "BeiBei (2026)", "Season 01"],
+            "bili_filename": "BeiBei - S01E02 - B站官方.mp4",
+            "source_url": "https://www.bilibili.com/video/BV1nocookie",
+            "rel": self.work["path"], "library": "动漫",
+        }
+        self.cfg["history"] = [record]
+        self.cfg["sources"] = {"bilibili": {"cookies": ""}}
+        with patch.object(library, "catalog_entry", return_value=self.work), \
+             patch.object(library, "get", return_value=self.work), \
+             patch.object(DM.C, "update") as update, \
+             patch.object(engine, "_bili_start_job") as start, \
+             patch.object(engine, "add_video_download") as add:
+            result = DM.retry_failed_download(self.cfg, self.work["id"], 1, 2,
+                                              log=lambda *a: None)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("B站", result["error"])
+        self.assertIn("登录", result["error"])
+        update.assert_not_called()
+        start.assert_not_called()
+        add.assert_not_called()
+
     def test_retry_old_bili_only_record_without_source_uses_bili_fallback(self):
         record = {"work": self.work["id"], "season": 1, "ep": 1,
                   "status": "failed", "error": "boom", "title": "BeiBei - 1"}

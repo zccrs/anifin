@@ -1014,6 +1014,9 @@ def _plan_bili_direct_task(cfg, work, wid, season, episode, direct_item, trial=F
 
 
 def _queue_bili_direct_task(cfg, tk, log=None):
+    cookies = ((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies") or ""
+    if not cookies:
+        return {"ok": False, "error": "B站直下需要登录哔哩哔哩（缺少登录 cookie）"}
     job_id = tk.get("bili_job") or ""
     cur_cfg = C.load()
     existing_task = next((t for t in (cur_cfg.get("tasks") or [])
@@ -1022,7 +1025,6 @@ def _queue_bili_direct_task(cfg, tk, log=None):
                          None)
     if existing_task:
         return {"ok": True, "duplicate": True, "task": existing_task, "direct": True}
-    cookies = ((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies") or ""
     try:
         _engine()._bili_start_job(cfg, tk, cookies, log=log)
     except Exception as exc:

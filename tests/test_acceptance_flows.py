@@ -273,6 +273,7 @@ class VodFullFlowTests(HttpAcceptanceBase):
                         "cookies": "ck", "root": "root"}],
             "video_target": {"mount_id": "m1", "type": "115", "cid": "root",
                              "virtual": "/115网盘/视频"},
+            "sources": {"bilibili": {"cookies": "bk"}},
             "tasks": [], "history": [], "follow": [], "source_prefs": {},
         }
 
