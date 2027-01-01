@@ -276,6 +276,7 @@ def record_history(hist, entry):
                 target = h
                 break
         if target is not None:
+            download_history.reset_stale_attempt_fields(target, entry)
             download_history.merge_record(target, entry, now)
             if st:
                 target["task_state"] = st
@@ -835,6 +836,379 @@ def download_source_season(cfg, wid, season=1, source="", group="", log=None):
             "group": group, "error": "" if tasks_added else "未能加入任何集"}
 
 
+def _history_retry_record(cfg, wid, season, episode, work_index=None):
+    hist = cfg.get("history")
+    if not isinstance(hist, list):
+        return None
+    key = (str(wid), str(season), str(episode))
+    for item in reversed(hist):
+        if isinstance(item, dict) and download_history.record_key(item) == key:
+            return item
+    # /api/downloads 会把旧多季 work_id 注解成拆分后的单季作品；重试请求带的是
+    # 注解后的 id，需要按同一解析规则找回原始历史记录里的参数。
+    index = work_index
+    if not getattr(index, "by_id", None):
+        try:
+            meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+            works, _scanning = library.merged(meta_dir)
+            index = download_history.WorkIndex(works)
+        except Exception:
+            index = None
+    if not getattr(index, "by_id", None):
+        return None
+    for item in reversed(hist):
+        if not isinstance(item, dict):
+            continue
+        try:
+            row = download_history.annotate_record(item, index)
+        except Exception:
+            continue
+        if (str(row.get("work") or "") == str(wid)
+                and str(row.get("season") or 1) == str(season)
+                and str(row.get("ep") or "") == str(episode)):
+            return item
+    return None
+
+
+def _record_bili_hint(record):
+    """True/False/None: whether a failed history record was a B站 direct job."""
+    if not isinstance(record, dict):
+        return None
+    dt = str(record.get("download_type") or "").strip().lower()
+    if dt.startswith("bili"):
+        return True
+    family = download_history.latest_attempt_family(record)
+    url = str(record.get("source_url") or record.get("url") or "").strip().lower()
+    if family == "bili":
+        if url and "bilibili.com" not in url and not url.startswith("bilibili:"):
+            return False
+        return True
+    if family == "generic":
+        return False
+    if url:
+        return ("bilibili.com" in url or url.startswith("bilibili:"))
+    src = str(record.get("source") or "").strip().lower()
+    if src == "bilibili":
+        return True
+    if src:
+        return False
+    return None
+
+
+def _work_bili_only_follow(cfg, wid):
+    for f in cfg.get("follow") or []:
+        if isinstance(f, dict) and str(f.get("id")) == str(wid):
+            chans = [str(c or "").strip().lower() for c in (f.get("channels") or [])
+                     if str(c or "").strip()]
+            return bool(chans) and all(c == "bilibili" for c in chans)
+    return False
+
+
+def _bili_task_from_history(record, work, wid, season, episode):
+    """Rebuild the exact B站直下 task saved in a failed history record."""
+    if not isinstance(record, dict):
+        return None
+    epinfo = record.get("bili_ep")
+    if not isinstance(epinfo, dict) or not epinfo:
+        return None
+    if not (epinfo.get("bvid") or epinfo.get("ep_id") or epinfo.get("cid")):
+        return None
+    job_id = str(record.get("bili_job") or "").strip() or f"bili-{wid}-{season}-{episode}"
+    kind = str(record.get("bili_kind") or "").strip().lower()
+    dest = str(record.get("bili_dest") or "").strip()
+    mount_id = str(record.get("bili_mount_id") or "").strip()
+    cid = str(record.get("bili_cid") or "").strip()
+    parts = record.get("bili_dir_parts")
+    filename = str(record.get("bili_filename") or "").strip()
+    uid = str(record.get("bili_uid") or "").strip()
+    dest_rel = str(record.get("bili_dest_rel") or "").strip()
+    if not kind:
+        if mount_id and cid:
+            kind = "115"
+        elif dest or uid or dest_rel:
+            kind = "local"
+        else:
+            return None
+    if kind == "115":
+        if not (mount_id and cid and isinstance(parts, (list, tuple))
+                and parts and filename):
+            return None
+        if not dest:
+            dest = _engine()._bili_temp_path(job_id)
+    elif kind == "local":
+        if not (dest and uid and dest_rel):
+            return None
+    else:
+        return None
+    title = str(record.get("title") or record.get("original_name")
+                or work.get("title") or "")
+    original_name = str(record.get("original_name") or record.get("title") or title)
+    surl = str(record.get("source_url") or "").strip()
+    if not surl:
+        surl = (f"https://www.bilibili.com/video/{epinfo.get('bvid')}"
+                if epinfo.get("bvid") else
+                f"https://www.bilibili.com/bangumi/play/ep{epinfo.get('ep_id')}")
+    tk = {
+        "bili": True, "bili_job": job_id, "bili_ep": dict(epinfo),
+        "bili_hash": str(record.get("bili_hash") or job_id),
+        "title": title, "original_name": original_name,
+        "work": str(wid),
+        "rel": str(work.get("path") or record.get("rel") or ""),
+        "library": str(work.get("library") or record.get("library") or "动漫"),
+        "season": season, "ep": episode, "layout": VL.layout_work(work),
+        "source_url": surl, "bili_remaster": bool(record.get("bili_remaster")),
+        "bili_kind": kind, "bili_dest": dest,
+        "trial": False, "added": int(time.time()),
+    }
+    if kind == "115":
+        tk.update({"bili_cid": cid, "bili_mount_id": mount_id,
+                   "bili_dir_parts": list(parts), "bili_filename": filename})
+    else:
+        tk.update({"bili_dest_rel": dest_rel, "bili_uid": uid,
+                   "bili_filename": filename or os.path.basename(dest_rel or dest)})
+    return tk
+
+
+def _plan_bili_direct_task(cfg, work, wid, season, episode, direct_item, trial=False):
+    """Plan a B站直下 task from the current storage target and a direct source item."""
+    E = _engine()
+    title = work.get("title") or ""
+    lib = work.get("library") or "动漫"
+    rel = work.get("path") or ""
+    _brole, btarget, bkind = E._bili_storage_target(cfg)
+    if not btarget:
+        msg = ("B站源试看需要配置本地或 115 视频存储目录（也可加入追番等待整季下载）"
+               if trial else
+               "B站直下需要配置本地或 115 视频存储目录（也可加入追番等待整季下载）")
+        return None, {"ok": False, "error": msg}
+    job_id = f"bili-{wid}-{season}-{episode}"
+    item_title = str(direct_item.get("title") or direct_item.get("release_title") or title)
+    extra = {"bili_kind": bkind}
+    if bkind == "local":
+        try:
+            bdest, brel = E._bili_dest_path(btarget, work, season, episode, item_title)
+        except Exception as exc:
+            return None, {"ok": False, "error": f"B站直下目标路径无效：{str(exc)[:120]}"}
+        if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
+            return None, {"ok": True, "already": True, "message": "本地目标已有视频"}
+        extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
+                      "bili_filename": os.path.basename(brel)})
+    else:
+        parts, fname = E._bili_115_plan(work, season, episode, item_title)
+        bdest = E._bili_temp_path(job_id)
+        extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
+                      "bili_mount_id": btarget.get("mount_id") or "",
+                      "bili_dir_parts": parts, "bili_filename": fname})
+    bili_ep = direct_item.get("bili_ep") or {}
+    surl = (f"https://www.bilibili.com/video/{bili_ep.get('bvid')}"
+            if bili_ep.get("bvid") else
+            f"https://www.bilibili.com/bangumi/play/ep{bili_ep.get('ep_id')}")
+    tk = {"bili": True, "bili_job": job_id, "bili_ep": bili_ep, "bili_hash": job_id,
+          "title": item_title, "original_name": item_title,
+          "work": wid, "rel": rel, "library": lib, "season": season, "ep": episode,
+          "layout": VL.layout_work(work), "source_url": surl,
+          "bili_remaster": bool(direct_item.get("remaster")),
+          "trial": bool(trial), "added": int(time.time())}
+    tk.update(extra)
+    return tk, None
+
+
+def _queue_bili_direct_task(cfg, tk, log=None):
+    cookies = ((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies") or ""
+    if not cookies:
+        return {"ok": False, "error": "B站直下需要登录哔哩哔哩（缺少登录 cookie）"}
+    job_id = tk.get("bili_job") or ""
+    cur_cfg = C.load()
+    existing_task = next((t for t in (cur_cfg.get("tasks") or [])
+                          if isinstance(t, dict) and t.get("bili_job") == job_id
+                          and str(t.get("status") or "queued") not in ("failed", "cancelled", "done")),
+                         None)
+    if existing_task:
+        return {"ok": True, "duplicate": True, "task": existing_task, "direct": True}
+    try:
+        _engine()._bili_start_job(cfg, tk, cookies, log=log)
+    except Exception as exc:
+        return {"ok": False, "error": f"B站直下启动失败：{str(exc)[:120]}"}
+    TS.init_record(tk, "queued", now=tk.get("added"))
+
+    def _put(cur):
+        tasks = [t for t in (cur.get("tasks") or [])
+                 if not (isinstance(t, dict) and t.get("bili_job") == job_id
+                         and str(t.get("status") or "queued") in ("failed", "cancelled", "done"))]
+        if not any(isinstance(t, dict) and t.get("bili_job") == job_id for t in tasks):
+            tasks.append(tk)
+        cur["tasks"] = tasks
+
+    C.update(_put)
+    import video_events
+    video_events.wake()
+    return {"ok": True, "task": tk, "work": tk.get("work"), "rel": tk.get("rel"),
+            "library": tk.get("library"), "direct": True}
+
+
+def _find_bili_direct_item(cfg, work, wid, season, episode, record=None, log=None):
+    """Find a B站 direct item when a failed history record lacks original params."""
+    E = _engine()
+    if isinstance(record, dict):
+        epinfo = record.get("bili_ep")
+        if isinstance(epinfo, dict) and (epinfo.get("bvid") or epinfo.get("ep_id")
+                                        or epinfo.get("cid")):
+            title = str(record.get("title") or record.get("original_name")
+                        or work.get("title") or "")
+            return {"source": "bilibili", "direct": True, "bili_ep": epinfo,
+                    "title": title, "release_title": title,
+                    "remaster": bool(record.get("bili_remaster")), "score": 0,
+                    "ep": episode, "season": season}
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    rel = work.get("path") or ""
+    side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel, work=work)
+    bili_cfg = ((cfg.get("sources") or {}).get("bilibili") or {})
+    cookies = bili_cfg.get("cookies") or ""
+    if BUS.expand_and_persist(work, cookies, side_all, meta_dir, rel):
+        side_all = DS.sources_for_work(wid, meta_dir=meta_dir, rel_path=rel, work=work)
+    items = E._items_from_sidecars(side_all, season_filter=season)
+    items = E._normalize_season_items(items, work, season)
+    pool = [it for it in items if it.get("direct") and it.get("bili_ep")
+            and E._item_episode(it) == episode]
+    if not pool:
+        try:
+            found, _errors = vbili.collect_for_work(work, cookies=cookies, log=log)
+        except Exception:
+            found = {}
+        for key in ((season, episode),
+                    (library.resolve_season_number(work, season), episode)):
+            for it in (found or {}).get(key) or []:
+                if isinstance(it, dict) and it.get("bili_ep") and it.get("direct"):
+                    pool.append(it)
+    if not pool:
+        return None
+    return max(pool, key=lambda it: E._item_score(it))
+
+
+def _history_original_url(record):
+    for key in ("source_url", "url", "magnet", "torrent", "torrent_url", "link"):
+        val = str(record.get(key) or "").strip()
+        if val:
+            return val
+    ih = str(record.get("hash") or record.get("infohash") or "").strip()
+    if ih:
+        return _engine()._magnet(ih, str(record.get("source_title") or record.get("title") or ""))
+    return ""
+
+
+def _retry_generic_download(cfg, work, wid, season, episode, record, log=None):
+    E = _engine()
+    url = _history_original_url(record)
+    if not url:
+        return None
+    work_title = str(work.get("title") or "").strip()
+    record_title = str(record.get("title") or "").strip()
+    title = work_title or record_title
+    source_title = str(record.get("source_title") or record.get("release_title")
+                       or record_title or title).strip()
+    lib = str(work.get("library") or record.get("library") or "动漫")
+    args = {
+        "title": title,
+        "source_title": source_title or title,
+        "url": url,
+        "library": lib,
+        "year": str(work.get("year") or record.get("year") or ""),
+        "tmdb": str(work.get("tmdb") or record.get("tmdb") or ""),
+        "season": season, "episode": episode,
+        "work_id": str(wid),
+        "rel": str(work.get("path") or record.get("rel") or ""),
+        "trial": False,
+    }
+    for key in ("batch", "episode_range", "batch_episodes"):
+        if record.get(key) not in (None, "", False):
+            args[key] = record.get(key)
+    result = E.add_video_download(cfg, args, log=log)
+    if not result.get("ok"):
+        return result
+    if result.get("duplicate") and not result.get("task"):
+        return {"ok": True, "already": True,
+                "message": result.get("message") or "目标目录已有视频",
+                "strm": result.get("strm") or "", "linked": result.get("linked")}
+    if result.get("duplicate"):
+        return result
+    try:
+        tk = result.get("task") or {}
+        key = (str(tk.get("work") or ""), str(tk.get("season") or ""),
+               str(tk.get("ep") or ""), str(tk.get("hash") or tk.get("cloud_hash") or ""))
+
+        def _put(cur):
+            cur_tasks = list(cur.get("tasks") or [])
+            if tk and not any(
+                    (str(t.get("work") or ""), str(t.get("season") or ""),
+                     str(t.get("ep") or ""), str(t.get("hash") or t.get("cloud_hash") or "")) == key
+                    for t in cur_tasks if isinstance(t, dict)):
+                cur_tasks.append(tk)
+            cur["tasks"] = cur_tasks
+
+        C.update(_put)
+        import video_events
+        video_events.wake()
+        log(f"失败任务已按原链接重新排队：{title} S{season:02d}E{episode:02d}")
+    except Exception:
+        pass
+    return result
+
+
+def retry_failed_download(cfg, wid, season=1, episode=1, log=None, _refresh=True,
+                          work_index=None):
+    """Retry a failed download-history entry with its original download parameters."""
+    log = _resolve_log(log)
+    meta_dir = cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT
+    try:
+        season, episode = int(season), int(episode)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "无效的集号"}
+    if season < 0 or episode < 1:
+        return {"ok": False, "error": "无效的集号"}
+    work = library.catalog_entry(wid) or library.get(meta_dir, wid)
+    if not work:
+        return {"ok": False, "error": "找不到作品"}
+    if not work.get("path"):
+        return {"ok": False, "error": "作品缺少元数据路径"}
+    record = _history_retry_record(cfg, wid, season, episode, work_index=work_index)
+    bili_hint = _record_bili_hint(record)
+    if bili_hint is True:
+        tk = _bili_task_from_history(record, work, wid, season, episode)
+        if tk is not None:
+            out = _queue_bili_direct_task(cfg, tk, log=log)
+            if out.get("ok"):
+                log(f"B站直下失败记录已按原参数重新入队：{work.get('title') or ''} "
+                    f"S{season:02d}E{episode:02d}")
+            return out
+        direct_item = _find_bili_direct_item(cfg, work, wid, season, episode, record, log=log)
+        if not direct_item:
+            return {"ok": False, "error": "未找到这一集的B站片源"}
+        tk, err = _plan_bili_direct_task(cfg, work, wid, season, episode,
+                                         direct_item, trial=False)
+        if err:
+            return err
+        out = _queue_bili_direct_task(cfg, tk, log=log)
+        if out.get("ok"):
+            log(f"B站直下失败记录已按来源补齐后重新入队：{work.get('title') or ''} "
+                f"S{season:02d}E{episode:02d}")
+        return out
+    if record is not None:
+        out = _retry_generic_download(cfg, work, wid, season, episode, record, log=log)
+        if out is not None:
+            return out
+    # 旧记录缺少原始参数：B站专用追番仍补齐 B站直下，其余走来源查找。
+    if bili_hint is None and _work_bili_only_follow(cfg, wid):
+        direct_item = _find_bili_direct_item(cfg, work, wid, season, episode, record, log=log)
+        if direct_item:
+            tk, err = _plan_bili_direct_task(cfg, work, wid, season, episode,
+                                             direct_item, trial=False)
+            if err:
+                return err
+            return _queue_bili_direct_task(cfg, tk, log=log)
+    return enqueue_trial_episode(cfg, wid, season, episode, log=log,
+                                 trial=False, _refresh=_refresh)
+
+
 def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _refresh=True):
     """Queue one episode for a single-episode playback trial without following the series."""
     E = _engine()
@@ -942,65 +1316,14 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
         except Exception:
             pass
     if direct_item:
-        brole, btarget, bkind = E._bili_storage_target(cfg)
-        if not btarget:
-            return {"ok": False,
-                    "error": "B站源试看需要配置本地或 115 视频存储目录（也可加入追番等待整季下载）"}
-        job_id = f"bili-{wid}-{season}-{episode}"
-        cur_cfg = C.load()
-        existing_task = next((t for t in (cur_cfg.get("tasks") or [])
-                              if isinstance(t, dict) and t.get("bili_job") == job_id
-                              and str(t.get("status") or "queued") not in ("failed", "cancelled", "done")),
-                             None)
-        if existing_task:
-            return {"ok": True, "duplicate": True, "task": existing_task}
-        cookies = ((cfg.get("sources") or {}).get("bilibili") or {}).get("cookies") or ""
-        extra = {"bili_kind": bkind}
-        if bkind == "local":
-            try:
-                bdest, brel = E._bili_dest_path(
-                    btarget, work, season, episode,
-                    direct_item.get("title") or direct_item.get("release_title") or "")
-            except Exception as exc:
-                return {"ok": False, "error": f"B站直下目标路径无效：{str(exc)[:120]}"}
-            if os.path.isfile(bdest) and os.path.getsize(bdest) > 0:
-                return {"ok": True, "already": True, "message": "本地目标已有视频"}
-            extra.update({"bili_dest": bdest, "bili_dest_rel": brel, "bili_uid": btarget["uid"],
-                          "bili_filename": os.path.basename(brel)})
-        else:
-            parts, fname = E._bili_115_plan(
-                work, season, episode,
-                direct_item.get("title") or direct_item.get("release_title") or "")
-            bdest = E._bili_temp_path(job_id)
-            extra.update({"bili_dest": bdest, "bili_cid": str(btarget.get("cid") or ""),
-                          "bili_mount_id": btarget.get("mount_id") or "",
-                          "bili_dir_parts": parts, "bili_filename": fname})
-        bili_ep = direct_item.get("bili_ep") or {}
-        surl = (f"https://www.bilibili.com/video/{bili_ep.get('bvid')}"
-                if bili_ep.get("bvid") else
-                f"https://www.bilibili.com/bangumi/play/ep{bili_ep.get('ep_id')}")
-        tk = {"bili": True, "bili_job": job_id, "bili_ep": bili_ep, "bili_hash": job_id,
-              "title": str(direct_item.get("title") or direct_item.get("release_title") or title),
-              "original_name": str(direct_item.get("title") or direct_item.get("release_title") or title),
-              "work": wid, "rel": rel, "library": lib, "season": season, "ep": episode,
-              "layout": VL.layout_work(work), "source_url": surl,
-              "bili_remaster": bool(direct_item.get("remaster")),
-              "trial": bool(trial), "added": int(time.time())}
-        tk.update(extra)
-        try:
-            E._bili_start_job(cfg, tk, cookies, log=log)
-        except Exception as exc:
-            return {"ok": False, "error": f"B站直下启动失败：{str(exc)[:120]}"}
-        TS.init_record(tk, "queued", now=tk.get("added"))
-        cur_tasks = list(C.load().get("tasks") or [])
-        if not any(t.get("bili_job") == job_id for t in cur_tasks if isinstance(t, dict)):
-            cur_tasks.append(tk)
-        C.patch({"tasks": cur_tasks})
-        import video_events
-        video_events.wake()
-        log(f"B站源单集{'试看' if trial else '下载'}已排队：{title} S{season:02d}E{episode:02d}")
-        return {"ok": True, "task": tk, "work": wid, "rel": rel, "library": lib,
-                "direct": True}
+        tk, err = _plan_bili_direct_task(cfg, work, wid, season, episode,
+                                         direct_item, trial=trial)
+        if err:
+            return err
+        out = _queue_bili_direct_task(cfg, tk, log=log)
+        if out.get("ok"):
+            log(f"B站源单集{'试看' if trial else '下载'}已排队：{title} S{season:02d}E{episode:02d}")
+        return out
     if not url:
         return {"ok": False, "error": "未找到这一集的片源"}
     args = {"title": title, "source_title": selected_source_title,

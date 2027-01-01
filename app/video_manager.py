@@ -2040,6 +2040,11 @@ class VideoManager:
             self.cfg, wid, season=season, episode=episode,
             log=self._orch_log(log), trial=trial)
 
+    def retry_failed_download(self, wid, season=1, episode=1, log=None, work_index=None):
+        return self._downloads().retry_failed_download(
+            self.cfg, wid, season=season, episode=episode,
+            log=self._orch_log(log), work_index=work_index)
+
     def run_engine(self, log=None, jf_refresh=None, force=False, follow_check=True,
                    playback_only=False, only_work=None, only_season=None):
         return self._downloads().run_engine(
