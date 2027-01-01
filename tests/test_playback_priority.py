@@ -118,6 +118,10 @@ class PlaybackPriorityTest(unittest.TestCase):
         self.assertFalse(engine.state_snapshot()["running"])
 
     def test_concurrent_follow_playback_state_snapshots_are_consistent(self):
+        with engine._STATE_LOCK:
+            engine.STATE["last_run"] = 0
+            engine.STATE["last_result"] = None
+            engine.STATE["log"].clear()
         stop_reader = threading.Event()
         read_errors = []
         snapshots = []

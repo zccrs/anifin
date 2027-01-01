@@ -1,7 +1,7 @@
 """追番下载引擎：找源（蜜柑 / Nyaa）→ 懒猫下载器或 115 离线下载 → 生成 strm → 刷 Jellyfin"""
 import timing
 import config as C
-import base64, datetime, email.utils, hashlib, json, os, re, threading, time, urllib.parse, urllib.request
+import base64, copy, datetime, email.utils, hashlib, json, os, re, threading, time, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
@@ -131,17 +131,16 @@ def state_snapshot(log_limit=None):
         log = list(STATE["log"])
         if log_limit is not None:
             log = log[-max(0, int(log_limit)):]
-        result = STATE.get("last_result")
         return {"running": bool(STATE["running"]),
                 "last_run": int(STATE["last_run"] or 0),
-                "last_result": dict(result) if isinstance(result, dict) else result,
+                "last_result": copy.deepcopy(STATE.get("last_result")),
                 "log": log}
 
 
 def _record_result(result, timestamp=None):
     with _STATE_LOCK:
         STATE["last_run"] = int(time.time() if timestamp is None else timestamp)
-        STATE["last_result"] = dict(result) if isinstance(result, dict) else result
+        STATE["last_result"] = copy.deepcopy(result)
         return STATE["last_run"]
 
 
