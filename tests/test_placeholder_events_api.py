@@ -515,9 +515,7 @@ class PlaceholderServeTest(unittest.TestCase):
             if clock_calls[0] == 1:
                 return 0.0  # request entry
             if clock_calls[0] == 2:
-                return 0.0  # config load gets the full budget
-            if clock_calls[0] == 3:
-                return 9.99  # status refresh starts with only 10ms left
+                return 9.99  # initial status lookup starts with only 10ms left
             return 10.0
         def late_status(*args):
             started.set()
@@ -532,6 +530,7 @@ class PlaceholderServeTest(unittest.TestCase):
                                             "episode": 1, "movie": False}), \
                  patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
                  patch("video_events.request_playback"), \
+                 patch("timing.seconds", return_value=10), \
                  patch.object(placeholder.time, "monotonic", side_effect=boundary_clock):
                 placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
                 self.assertTrue(started.wait(1))
@@ -592,6 +591,9 @@ class PlaceholderServeTest(unittest.TestCase):
             waited.append(remaining)
             clock[0] = 10.0
             return version
+        def timing_seconds(key, _cfg=None):
+            # The request budget, rather than the wait window, ends this case.
+            return 10 if key == "placeholder_request_seconds" else 30
         with patch.object(placeholder.C, "load", return_value={}), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting", "task": {"progress": 1}}), \
@@ -603,7 +605,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", side_effect=expire_at_deadline), \
-             patch("timing.seconds", return_value=30), \
+             patch("timing.seconds", side_effect=timing_seconds), \
              patch.object(placeholder.time, "monotonic", side_effect=lambda: clock[0]):
             placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
         self.assertEqual(waited, [10.0])
@@ -652,7 +654,10 @@ class PlaceholderServeTest(unittest.TestCase):
                                         "episode": 1, "movie": False}), \
              patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
              patch.object(placeholder, "_queue_playback", side_effect=queue), \
-             patch("timing.seconds", return_value=0), \
+             patch("timing.seconds", side_effect=lambda key, _cfg=None: {
+                 "placeholder_request_seconds": 10,
+                 "placeholder_wait_seconds": 0,
+             }.get(key, 10)), \
              patch("video_events.request_playback") as request, \
              patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
              patch.object(placeholder, "_serve_file") as serve_file:
@@ -679,7 +684,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", return_value=1), \
-             patch("timing.seconds", return_value=10):
+             patch("timing.seconds", side_effect=lambda key, _cfg=None: 10):
             placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
         self.assertEqual(h.responses, [302])
         self.assertEqual(h.header("Location"), "http://x/real")
@@ -713,7 +718,10 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", side_effect=lambda ver, rem: waits.append(rem) or min(0.05, rem)), \
-             patch("timing.seconds", return_value=0.15), \
+             patch("timing.seconds", side_effect=lambda key, _cfg=None: {
+                 "placeholder_request_seconds": 10,
+                 "placeholder_wait_seconds": 0.15,
+             }.get(key, 10)), \
              patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
              patch.object(placeholder, "_serve_file") as serve_file:
             placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
@@ -743,7 +751,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", side_effect=wait_and_fail), \
-             patch("timing.seconds", return_value=10), \
+             patch("timing.seconds", side_effect=lambda key, _cfg=None: 10), \
              patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
              patch.object(placeholder, "_serve_file") as serve_file:
             placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")

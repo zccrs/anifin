@@ -18,12 +18,10 @@ LIMITS = {
     "pending_retry_seconds": (300, 5, 86400),
     "segment_delay_seconds": (12, 0, 600),
     "placeholder_wait_seconds": (10, 0, 120),
+    "playback_direct_budget_seconds": (20, 1, 120),
+    "placeholder_request_seconds": (20, 1, 120),
 }
 DEFAULTS = {key: values[0] for key, values in LIMITS.items()}
-
-# Playback has a fixed end-to-end direct-check budget. `direct_seconds` remains
-# a per-operation timeout for unrelated direct stream connections.
-PLAYBACK_DIRECT_BUDGET_SECONDS = 10
 
 # 调度器内部固定常量：不暴露为用户设置。
 META_MARKER_WATCH_SECONDS = 60
@@ -35,12 +33,14 @@ INTERNAL_DEFAULTS = {
 }
 
 
-def seconds(key):
+def seconds(key, cfg=None):
     # 延迟导入避免与配置模块循环依赖。
-    import config
     if key in LIMITS:
         try:
-            value = (config.load().get("timing") or {}).get(key, DEFAULTS[key])
+            if cfg is None:
+                import config
+                cfg = config.load()
+            value = ((cfg or {}).get("timing") or {}).get(key, DEFAULTS[key])
             _, low, high = LIMITS[key]
             return value if type(value) is int and low <= value <= high else DEFAULTS[key]
         except (OSError, ValueError, TypeError):
