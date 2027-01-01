@@ -26,6 +26,8 @@ application:
     - /jellyfin
     - /v/signed
     - /mcp
+    - /skill
+    - /api/assistant/status
   routes:
     - /=http://chaseanime.cloud.lazycat.app.chaseanime.lzcapp:8787/
 services:

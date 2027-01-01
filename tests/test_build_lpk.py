@@ -18,6 +18,17 @@ ENV_KEYS = (
     "ANIFIN_IMAGE", "ANIFIN_META_IMAGE", "ANIFIN_TEST_PUBLIC",
 )
 
+EXPECTED_PUBLIC_PATH = [
+    "- /jellyfin", "- /v/signed", "- /mcp", "- /skill", "- /api/assistant/status",
+]
+FORBIDDEN_PUBLIC_PATH = (
+    "- /", "- /skills", "- /api", "- /admin", "- /v/signed/",
+    "- /settings", "- /data",
+    "- /api/assistant/connect", "- /api/assistant/disconnect",
+    "- /api/assistant/ping", "- /api/assistant/test",
+    "- /api/assistant/client-status",
+)
+
 
 def clean_env(**extra):
     return {key: "" for key in ENV_KEYS} | extra
@@ -99,7 +110,7 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
             remote = (Path(td) / "manifest.yml").read_text(encoding="utf-8")
         for text in (embedded, remote):
             lines = self.public_path_lines(text)
-            self.assertCountEqual(lines, ["- /jellyfin", "- /v/signed", "- /mcp"])
+            self.assertCountEqual(lines, EXPECTED_PUBLIC_PATH)
             self.assertNotIn("- /", lines)
 
         with tempfile.TemporaryDirectory() as td, patch.dict(
@@ -111,7 +122,7 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
             remote = (Path(td) / "manifest.yml").read_text(encoding="utf-8")
         for text in (embedded, remote):
             lines = self.public_path_lines(text)
-            self.assertCountEqual(lines, ["- /jellyfin", "- /v/signed", "- /mcp", "- /"])
+            self.assertCountEqual(lines, EXPECTED_PUBLIC_PATH + ["- /"])
 
     def test_mcp_exemption_covers_exported_endpoint_without_widening_access(self):
         """c_7jyczp：/mcp 必须精确豁免（SSO 委托携带票据），且不得开放根/管理/文件接口。"""
@@ -129,13 +140,37 @@ class BuildLpkOwnerEnvTests(unittest.TestCase):
             mod.step_write_manifest_remote(td_path)
             remote = (td_path / "manifest.yml").read_text(encoding="utf-8")
 
-        expected = ["- /jellyfin", "- /v/signed", "- /mcp"]
         for text in (embedded, remote, (ROOT / "lzc-manifest.yml").read_text(encoding="utf-8")):
             lines = self.public_path_lines(text)
-            self.assertEqual(lines, expected)
+            self.assertEqual(lines, EXPECTED_PUBLIC_PATH)
             self.assertIn("- " + mcp_path, lines)
-            self.assertNotIn("- /", lines)
-            for forbidden in ("- /api", "- /admin", "- /v/signed/", "- /settings", "- /data"):
+            for forbidden in FORBIDDEN_PUBLIC_PATH:
+                self.assertNotIn(forbidden, lines)
+
+    def test_skill_and_status_exemptions_are_exact_and_exclude_plural_skills(self):
+        """c_l520nv：只豁免 /skill 与 /api/assistant/status；平台导出 skill 走本地资源投影，无 /skills HTTP 入口。"""
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, clean_env()):
+            mod = self.load_with_env({})
+            td_path = Path(td)
+            mod.step_write_exports(td_path)
+            skill_md = (td_path / "exports" / "skills" / "anifin" / "SKILL.md").read_text(
+                encoding="utf-8")
+            self.assertIn("GET <public_base>/skill", skill_md)
+            self.assertIn("/api/assistant/status", skill_md)
+            self.assertNotIn("/skills", skill_md)
+
+            mod.step_write_manifest(td_path, {"image_id": "sha256:test"})
+            embedded = (td_path / "manifest.yml").read_text(encoding="utf-8")
+            mod.step_write_manifest_remote(td_path)
+            remote = (td_path / "manifest.yml").read_text(encoding="utf-8")
+
+        for text in (embedded, remote, (ROOT / "lzc-manifest.yml").read_text(encoding="utf-8")):
+            lines = self.public_path_lines(text)
+            self.assertEqual(lines, EXPECTED_PUBLIC_PATH)
+            self.assertIn("- /skill", lines)
+            self.assertIn("- /api/assistant/status", lines)
+            self.assertNotIn("- /skills", lines)
+            for forbidden in FORBIDDEN_PUBLIC_PATH:
                 self.assertNotIn(forbidden, lines)
 
 

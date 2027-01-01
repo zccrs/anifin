@@ -673,5 +673,42 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(unconfigured.get("error", {}).get("code"), -32001)
         self.assertIn("尚未生成连接 key", unconfigured["error"]["message"])
 
+    def test_skill_and_status_exemptions_do_not_grant_mcp_or_admin_access(self):
+        """c_l520nv：/skill、/api/assistant/status 豁免 SSO 后只提供只读技能与状态通告，不能绕过 /mcp key 或改配置。"""
+        key = "mcp-key-" + secrets.token_hex(4)
+        A.C.patch({"assistant": {"key": key, "connection": {"connected": False, "disconnected": False}}})
+        cleared_identity = {"X-HC-User-ID": "", "X-HC-USER-TICKET": ""}
+        forged_identity = {"X-HC-User-ID": "admin-uid", "X-HC-User-Role": "ADMIN",
+                           "X-HC-USER-TICKET": "delegated-ticket"}
+
+        code, ctype, body = self.raw_get("/skill")
+        self.assertEqual(code, 200)
+        self.assertIn("text/markdown", ctype)
+        self.assertIn(b"/api/assistant/status", body)
+        self.assertIn(b"GET <public_base>/skill", body)
+
+        # 平台导出 skill 不存在 /skills HTTP 入口，避免误豁免放大文件读取面
+        self.assertEqual(self.raw_get("/skills")[0], 404)
+        self.assertEqual(self.raw_get("/skills/anifin/SKILL.md")[0], 404)
+
+        status = self.call("/api/assistant/status", headers=cleared_identity)
+        self.assertTrue(status["ok"])
+        self.assertIn("status", status)
+        self.assertNotIn("key", status)
+
+        reported = self.call("/api/assistant/status", {"state": "online", "client": "test-agent"},
+                             headers=cleared_identity)
+        self.assertTrue(reported["ok"])
+        self.assertEqual(reported["status"]["client_report"]["state"], "online")
+
+        # 状态通告与伪造身份 Header 都不能替换连接 key 或执行 MCP 工具
+        self.assertEqual(A.C.load()["assistant"]["key"], key)
+        rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "anifin_status", "arguments": {}}}
+        denied = self.call("/mcp?view=default", rpc, headers=forged_identity)
+        self.assertEqual(denied.get("error", {}).get("code"), -32001)
+        allowed = self.call("/mcp?view=default&key=" + key, rpc, headers=cleared_identity)
+        self.assertIn("result", allowed)
+
 if __name__ == "__main__":
     unittest.main()

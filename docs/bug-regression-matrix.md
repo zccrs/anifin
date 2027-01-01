@@ -10,8 +10,8 @@
 
 | 维度 | 数量 | 说明 |
 |---|---:|---|
-| 登记历史 Bug / 关键回归项 | 72 项 | 主仓 `anifin` 有效项 65 项（B01–B65）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
-| 已覆盖（主仓自动化回归用例） | 65 / 65（100%） | 含 B60–B65，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
+| 登记历史 Bug / 关键回归项 | 73 项 | 主仓 `anifin` 有效项 66 项（B01–B66）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
+| 已覆盖（主仓自动化回归用例） | 66 / 66（100%） | 含 B60–B66，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
 | 已覆盖（跨仓 `anifin-meta` CI/单测） | 3 / 3（100%） | 缩略图错配拦截、`META_SYNC_TOKEN → GITHUB_TOKEN` 流程、元数据 CI 规则 |
 | 本次补齐缺失回归用例 | 8 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900`、`d676634`、`c81a32f`；另 `tests/test_quality_regressions.py` 提供 5 项独立回归（含 FUSE allow_other 与重复校验） |
 | 已失效 / 被架构取代 | 4 组（11 个旧提交） | 见第 4 节（`video_migration` 下线、Jellyfin 收藏解耦、旧三层 whiteout 补丁下线、废弃详情菜单移除） |
@@ -109,8 +109,9 @@
 | B61 | `69e2b336`, `52b6ceac` | `c_8p1koy` | 夸克旧目录仍带 `{tmdb-ID}`（f85/6c7 需改名、133 旧目录与规范目录重复）；115 侧 133 旧空目录遗留；_cloud_work_dirs 旧目录兼容保留决策 | `tests/test_cleanup_cloud_legacy_dirs.py::LegacyCleanupPlanTest`（显式计划/改名/重复目录按季集+大小安全删除/strm 引用阻断/115 空目录/strm 解析）；`tests/test_video_layout_naming.py::CloudWorkDirsCompatTest.test_cloud_work_dirs_keeps_legacy_tmdb_and_renamed_title_dirs` | 已覆盖 |
 | B62 | v2.1.104 | `c_apz6ti` | 用户库仍用 `_flat_series_row` 做单作品单季投影，追番目录只见入口所在季（冰之城墙第二季缺第一季、无职转生缺季），与季度库已聚合的多季映射不一致 | `tests/test_series_aggregation.py::SeriesAggregationTest.test_user_library_mirrors_quarter_series_seasons`、`test_user_library_exposes_all_series_seasons_for_any_followed_work`、`test_user_work_with_duplicate_season_folders_only_exposes_real_season`、`test_prepare_user_library_publishes_projection_map_and_helper`、`test_fuse_view_exposes_each_followed_work_independently`、`test_user_map_mirrors_quarter_series_grouping`、`test_fuse_mapped_writes_copy_up_whiteout_and_notify_virtual_paths`、`test_mapping_change_notifies_fuse` | 已覆盖 |
 | B64 | 待合并 | `c_7jyczp` | `/mcp` 未加入懒猫 SSO `public_path` 豁免，平台代理委托请求被重定向登录页、拿不到 `X-HC-USER-TICKET`，MCP 连接失败 | `tests/test_build_lpk.py::BuildLpkOwnerEnvTests.test_public_path_root_only_with_test_public_switch`、`test_mcp_exemption_covers_exported_endpoint_without_widening_access`；`tests/test_api_paths.py::ApiPathsTest.test_mcp_public_path_requires_app_key_not_identity_headers` | **本次补齐** |
+| B66 | 本次修复 | `c_l520nv` | 小龙猫经 `<public_base>` 重读技能 `/skill` 与读取/上报 `/api/assistant/status` 被懒猫 SSO 重定向；平台导出 skills 实为 `/lzcapp/run/resources/skills/` 本地投影，无需豁免 `/skills` | `tests/test_build_lpk.py::BuildLpkOwnerEnvTests.test_public_path_root_only_with_test_public_switch`、`test_mcp_exemption_covers_exported_endpoint_without_widening_access`、`test_skill_and_status_exemptions_are_exact_and_exclude_plural_skills`；`tests/test_api_paths.py::ApiPathsTest.test_skill_and_status_exemptions_do_not_grant_mcp_or_admin_access` | **本次补齐** |
 
-> 注：第 2 节共 65 项有效回归条目（B01–B65，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+> 注：第 2 节共 66 项有效回归条目（B01–B66，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 

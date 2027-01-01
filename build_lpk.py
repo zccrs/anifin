@@ -315,6 +315,8 @@ application:
     - /jellyfin
     - /v/signed
     - /mcp
+    - /skill
+    - /api/assistant/status
   routes:
     - /=http://nginx.__PKG__.lzcapp:80/
 services:
