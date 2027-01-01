@@ -147,7 +147,7 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertEqual(deleted, ["2026年-十月2"])
         self.assertEqual(refreshed, [True])
 
-    def test_sync_uses_long_timeout_when_creating_quarter_library(self):
+    def test_sync_uses_short_timeout_when_creating_quarter_library(self):
         self._empty_quarter("2026年-秋季番")
         (self.user_lib / "动漫" / "作品 (2026)").mkdir()
         libs = [
@@ -179,7 +179,7 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(len(posts), 1)
         self.assertIn("2026%E5%B9%B4-%E5%8D%81%E6%9C%88", posts[0][0])
-        self.assertGreaterEqual(posts[0][1], 300)
+        self.assertEqual(posts[0][1], jf_libraries._QUARTER_CREATE_TIMEOUT)
 
     def test_partial_visible_quarters_preserves_invisible_library_and_map(self):
         self._empty_quarter("2026年-秋季番")
@@ -400,7 +400,7 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
             result = jf_libraries.sync(
                 "http://jf", "key", str(self.meta), log=lambda *_: None)
         self.assertTrue(result["ok"])
-        self.assertEqual(posts, [600])
+        self.assertEqual(posts, [jf_libraries._QUARTER_CREATE_TIMEOUT])
         self.assertIn(("动漫", 600), book_calls)
 
     def test_collection_migration_timeout_does_not_block_later_quarters_and_resumes(self):
@@ -474,7 +474,8 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertEqual([name for name, _, _ in posts],
                          ["2026年-十月", "2026年-七月", "2026年-十月"])
         self.assertTrue(all(refresh == ["false"] for _, refresh, _ in posts))
-        self.assertTrue(all(timeout >= 300 for _, _, timeout in posts))
+        self.assertTrue(all(timeout == jf_libraries._QUARTER_CREATE_TIMEOUT
+                            for _, _, timeout in posts))
         self.assertEqual(len(refresh_calls), 2)
 
     def test_existing_quarter_path_update_uses_long_timeout(self):

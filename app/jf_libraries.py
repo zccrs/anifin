@@ -25,6 +25,52 @@ def _library_timeout():
     return max(300, timing.seconds("cloud_seconds"))
 
 
+# refreshLibrary=false avoids starting a full library scan, but Jellyfin's
+# AddVirtualFolder handler still awaits folder validation and watcher restart.
+# Bound that work so one slow create cannot serialize quarter migration for
+# five minutes.
+_QUARTER_CREATE_TIMEOUT = 5
+
+
+def _create_quarter_library(url, key, name, paths, kind):
+    """Create a quarter folder quickly, verifying ambiguous timeouts.
+
+    Jellyfin may commit the virtual folder and then stall while returning from
+    POST. A follow-up list makes that case idempotent; if it is not visible,
+    the caller records a per-library error and the next sync can retry safely.
+    """
+    import urllib.parse
+
+    pairs = [("name", name), ("collectionType", kind),
+             ("refreshLibrary", "false")]
+    pairs.extend(("paths", path) for path in paths)
+    endpoint = url.rstrip("/") + "/Library/VirtualFolders?" + urllib.parse.urlencode(pairs)
+    try:
+        code, _ = jelly._req(endpoint, key, method="POST", body={},
+                             timeout=_QUARTER_CREATE_TIMEOUT)
+        if code in (200, 204):
+            return {"ok": True, "paths": len(paths)}
+        raise ValueError(f"季度媒体库创建失败：{name} HTTP{code}")
+    except Exception as exc:  # noqa: BLE001
+        # Never infer failure from the POST alone: Jellyfin can have committed
+        # it before the client-side timeout. Keep the verification bounded too.
+        try:
+            _code, libraries = jelly._req(
+                url.rstrip("/") + "/Library/VirtualFolders", key,
+                timeout=_QUARTER_CREATE_TIMEOUT)
+        except Exception:
+            libraries = None
+        found = next((lib for lib in (libraries or [])
+                      if isinstance(lib, dict) and lib.get("Name") == name), None)
+        expected = {os.path.normpath(str(path)) for path in paths}
+        actual = {os.path.normpath(str(path))
+                  for path in (found or {}).get("Locations", [])}
+        if found and expected == actual:
+            return {"ok": True, "existed": True, "confirmed_after_error": True,
+                    "paths": len(paths)}
+        raise exc
+
+
 def _meta_view_ready(meta_dir=None):
     root = str(meta_dir or ML.META_ROOT)
     if not os.path.isdir(os.path.join(root, "动漫")):
@@ -1484,15 +1530,9 @@ def _sync_locked(url, key, user_root, log=print):
                     by_name[name] = lib
                     changed = True
                 continue
-            pairs = [("name", name), ("collectionType", kind),
-                     ("refreshLibrary", "false")]
-            pairs.extend(("paths", p) for p in paths)
-            import urllib.parse
-            code, _ = jelly._req(
-                url + "/Library/VirtualFolders?" + urllib.parse.urlencode(pairs), key,
-                method="POST", body={}, timeout=_library_timeout())
-            if code not in (200, 204):
-                raise ValueError(f"季度媒体库创建失败：{name} HTTP{code}")
+            created = _create_quarter_library(url, key, name, paths, kind)
+            if created.get("confirmed_after_error"):
+                log("媒体库创建请求超时，但已确认建库成功：" + name)
             by_name[name] = {"Name": name, "Locations": paths}
             changed = True
 
