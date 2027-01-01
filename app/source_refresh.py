@@ -520,27 +520,23 @@ def _persist_rss(work, meta_dir, rel_path, per_source):
     merged_rows = 0
     for sn, eps in sorted(by_season.items()):
         new_by_ep = {}
-        drop_by_ep = {}
         for ep in sorted(eps):
             items = []
-            sids = set()
             for sid, data in per_source.items():
                 new_singles = (data.get("singles") or {}).get((sn, ep), [])
                 new_batches = [b for b in (data.get("batches") or [])
                                if _batch_covers(b, sn, ep)]
                 if not new_singles and not new_batches:
                     continue
-                sids.add(sid)
                 items.extend(new_singles)
                 items.extend(new_batches)
             if not items:
                 continue
             new_by_ep[ep] = items
-            drop_by_ep[ep] = sids
         if not new_by_ep:
             continue
         eps_written, rows_written = DS.merge_and_write_sidecars(
-            work, meta_dir, rel_path, sn, new_by_ep, drop_by_ep)
+            work, meta_dir, rel_path, sn, new_by_ep)
         written_eps += eps_written
         merged_rows += rows_written
     return merged_rows, written_eps

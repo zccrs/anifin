@@ -254,6 +254,31 @@ class DownloadSourcesTest(unittest.TestCase):
         self.assertIn("b" * 40, infohashes)
         self.assertIn("bilibili", sources)
 
+    def test_ugc_bili_refresh_keeps_existing_bilibili_and_local_sources(self):
+        """c_469nqj: B站刷新必须只增不删，保留元数据/本地同名来源。"""
+        rel = "动漫/增量作品 (2024) {tmdb-1}"
+        wd = self.root / rel / "Season 01"
+        wd.mkdir(parents=True)
+        sidecar = wd / "S01E01.sources.json"
+        before = [
+            {"source": "bilibili", "release_title": "[元数据B站] 01",
+             "bili_ep": {"bvid": "BVOLD", "page": 1, "cid": 1}, "season": 1, "episode": 1},
+            {"source": "dmhy", "release_title": "[本地] 01",
+             "infohash": "a" * 40, "season": 1, "episode": 1},
+        ]
+        sidecar.write_text(json.dumps({
+            "season": 1, "episode": 1, "default_index": 0, "sources": before,
+        }, ensure_ascii=False), encoding="utf-8")
+        DS.persist_ugc_bili_sources("w1", str(self.root), rel, [{
+            "source": "bilibili", "release_title": "[新B站] 01", "season": 1, "episode": 1,
+            "bili_ep": {"bvid": "BVNEW", "page": 1, "cid": 2},
+        }])
+        saved = json.loads(sidecar.read_text(encoding="utf-8"))["sources"]
+        bvids = {(s.get("bili_ep") or {}).get("bvid") for s in saved}
+        self.assertIn("BVOLD", bvids)
+        self.assertIn("BVNEW", bvids)
+        self.assertIn("a" * 40, {s.get("infohash") for s in saved})
+
     def test_merge_and_write_sidecars_invalid_season_returns_counts(self):
         self.assertEqual(
             DS.merge_and_write_sidecars({"id": "w1"}, str(self.root), "rel", "S1", {1: []}),

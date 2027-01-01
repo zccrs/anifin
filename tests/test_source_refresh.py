@@ -251,6 +251,196 @@ class SourceRefreshTests(unittest.TestCase):
             self.assertEqual(saved["sources"][0].get("infohash"), ih)
             self.assertEqual(saved["sources"][0].get("source"), "mikan_cn")
 
+    def test_empty_and_failed_refresh_preserve_existing_sidecars(self):
+        """c_469nqj: empty/timeout/failed refresh must never write an empty payload."""
+        with tempfile.TemporaryDirectory() as td:
+            meta, work = self._meta(td)
+            sidecar = meta / work["path"] / "Season 01" / "S01E01.sources.json"
+            initial = {"schema": 1, "season": 1, "episode": 1, "default_index": 0,
+                       "sources": [
+                           {"source": "metadata", "release_title": "[元数据] 01",
+                            "infohash": "a" * 40, "season": 1, "episode": 1},
+                           {"source": "local", "release_title": "[本地] 01",
+                            "infohash": "b" * 40, "season": 1, "episode": 1},
+                       ]}
+            raw = json.dumps(initial, ensure_ascii=False, separators=(",", ":"))
+            sidecar.write_text(raw, encoding="utf-8")
+
+            self.assertEqual(SR._persist_rss(work, str(meta), work["path"], {}), (0, 0))
+            self.assertEqual(SR._persist_rss(work, str(meta), work["path"], {
+                "nyaa": {"singles": {}, "batches": [], "count": 0, "errors": ["timeout"]},
+            }), (0, 0))
+            self.assertEqual(sidecar.read_text(encoding="utf-8"), raw)
+
+            with patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.library, "catalog_entry", return_value=None), \
+                 patch.object(A.vbili, "collect_for_work", side_effect=TimeoutError(" bilibili timeout")), \
+                 patch.object(SR, "_search_source", side_effect=TimeoutError("rss timeout")):
+                started = SR.start_refresh("w1", season=1)
+                task = self.wait_task(started["task_id"])
+            self.assertEqual(task["status"], "failed")
+            self.assertEqual(sidecar.read_text(encoding="utf-8"), raw)
+
+    def test_bulk_refresh_appends_without_dropping_local_or_metadata_same_source(self):
+        """c_469nqj: 1000+ refreshed rows must not clear same-source local/metadata rows."""
+        with tempfile.TemporaryDirectory() as td:
+            meta, work = self._meta(td)
+            d = meta / work["path"] / "Season 01"
+            sidecar = d / "S01E01.sources.json"
+            before = [
+                {"source": "nyaa", "release_title": "[元数据] 芙莉莲 - 01",
+                 "infohash": "1" * 40, "season": 1, "episode": 1},
+                {"source": "dmhy", "release_title": "[本地] 芙莉莲 - 01",
+                 "infohash": "2" * 40, "season": 1, "episode": 1},
+                {"source": "nyaa", "release_title": "[本地nyaa] 芙莉莲 - 01",
+                 "infohash": "3" * 40, "season": 1, "episode": 1},
+            ]
+            sidecar.write_text(json.dumps({
+                "schema": 1, "season": 1, "episode": 1, "default_index": 0, "sources": before,
+            }, ensure_ascii=False), encoding="utf-8")
+            refreshed = [{"source": "nyaa", "release_title": f"[刷新{i}] 芙莉莲 - 01",
+                          "infohash": "%040x" % i, "season": 1, "episode": 1}
+                         for i in range(10, 1010)]
+            per_source = {"nyaa": {"singles": {(1, 1): refreshed}, "batches": [], "count": len(refreshed)}}
+            SR._persist_rss(work, str(meta), work["path"], per_source)
+            saved = json.loads(sidecar.read_text(encoding="utf-8"))["sources"]
+            hashes = {s.get("infohash") for s in saved}
+            for row in before:
+                self.assertIn(row["infohash"], hashes,
+                              "pre-existing local/metadata source must survive same-source refresh")
+            self.assertIn("%040x" % 1009, hashes)
+            self.assertGreaterEqual(len(saved), len(before) + len(refreshed) - 1)
+
+    def test_refresh_exception_during_atomic_write_keeps_old_sidecar(self):
+        """c_469nqj: exception mid-write preserves the old file and leaves no temp."""
+        with tempfile.TemporaryDirectory() as td:
+            meta, work = self._meta(td)
+            d = meta / work["path"] / "Season 01"
+            sidecar = d / "S01E01.sources.json"
+            raw = json.dumps({"schema": 1, "season": 1, "episode": 1, "default_index": 0,
+                              "sources": [{"source": "local", "release_title": "[本地] 01",
+                                           "infohash": "a" * 40, "season": 1, "episode": 1}]},
+                             ensure_ascii=False, separators=(",", ":"))
+            sidecar.write_text(raw, encoding="utf-8")
+            orig_dump = DS.json.dump
+            calls = {"n": 0}
+
+            def failing_dump(obj, fh, **kwargs):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise RuntimeError("simulated crash while writing sidecar")
+                return orig_dump(obj, fh, **kwargs)
+
+            with patch.object(DS.json, "dump", side_effect=failing_dump):
+                with self.assertRaises(RuntimeError):
+                    DS.merge_and_write_sidecars(work, str(meta), work["path"], 1, {
+                        1: [{"source": "nyaa", "release_title": "[新] 01",
+                             "infohash": "b" * 40, "season": 1, "episode": 1}],
+                    })
+            self.assertEqual(sidecar.read_text(encoding="utf-8"), raw)
+            self.assertEqual(list(d.glob(".sources.*.tmp")), [])
+
+    def test_concurrent_rss_refresh_writers_keep_all_sources(self):
+        """c_469nqj: concurrent same-sidecar refreshes must never delete each other's rows."""
+        with tempfile.TemporaryDirectory() as td:
+            meta, work = self._meta(td)
+            d = meta / work["path"] / "Season 01"
+            sidecar = d / "S01E01.sources.json"
+            sidecar.write_text(json.dumps({
+                "schema": 1, "season": 1, "episode": 1, "default_index": 0,
+                "sources": [
+                    {"source": "dmhy", "release_title": "[元数据] 01",
+                     "infohash": "a" * 40, "season": 1, "episode": 1},
+                    {"source": "nyaa", "release_title": "[本地] 01",
+                     "infohash": "b" * 40, "season": 1, "episode": 1},
+                ],
+            }, ensure_ascii=False), encoding="utf-8")
+            errors = []
+
+            def run(sid, ih):
+                try:
+                    SR._persist_rss(work, str(meta), work["path"], {
+                        sid: {"singles": {(1, 1): [{"source": sid,
+                                                    "release_title": f"[{sid}] 01",
+                                                    "infohash": ih, "season": 1, "episode": 1}]},
+                              "batches": [], "count": 1},
+                    })
+                except Exception as exc:                  # noqa: BLE001
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=run, args=("dmhy", "c" * 40)),
+                       threading.Thread(target=run, args=("nyaa", "d" * 40))]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(5)
+            self.assertFalse(errors)
+            hashes = {s.get("infohash") for s in
+                      json.loads(sidecar.read_text(encoding="utf-8"))["sources"]}
+            self.assertTrue({"a" * 40, "b" * 40, "c" * 40, "d" * 40} <= hashes)
+
+    def test_fuse_view_upper_mismatch_keeps_upper_local_sources(self):
+        """c_469nqj: stale FUSE view must not overwrite writable upper sidecars."""
+        import meta_layout as ML
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            meta, upper = root / "meta", root / "upper"
+            _, work = self._meta(str(root))
+            rel = work["path"]
+            vis = meta / rel / "Season 01"
+            up = upper / rel / "Season 01"
+            vis.mkdir(parents=True, exist_ok=True)
+            up.mkdir(parents=True, exist_ok=True)
+            meta_row = {"source": "nyaa", "release_title": "[元数据] 01",
+                        "infohash": "a" * 40, "season": 1, "episode": 1}
+            local_rows = [
+                {"source": "local", "release_title": "[本地] 01",
+                 "infohash": "b" * 40, "season": 1, "episode": 1},
+                {"source": "nyaa", "release_title": "[本地nyaa] 01",
+                 "infohash": "c" * 40, "season": 1, "episode": 1},
+            ]
+            ep2_local = {"source": "local", "release_title": "[本地] 02",
+                         "infohash": "e" * 40, "season": 1, "episode": 2}
+            for d, rows in ((vis, [meta_row]), (up, [meta_row] + local_rows)):
+                (d / "S01E01.sources.json").write_text(json.dumps({
+                    "schema": 1, "season": 1, "episode": 1, "default_index": 0, "sources": rows,
+                }, ensure_ascii=False), encoding="utf-8")
+            (up / "S01E02.sources.json").write_text(json.dumps({
+                "schema": 1, "season": 1, "episode": 2, "default_index": 0, "sources": [ep2_local],
+            }, ensure_ascii=False), encoding="utf-8")
+            with patch.object(ML, "writable_meta_root", return_value=str(upper)):
+                DS.merge_and_write_sidecars(work, str(meta), rel, 1, {
+                    1: [{"source": "nyaa", "release_title": "[刷新] 01",
+                         "infohash": "d" * 40, "season": 1, "episode": 1}],
+                    2: [{"source": "nyaa", "release_title": "[刷新] 02",
+                         "infohash": "f" * 40, "season": 1, "episode": 2}],
+                })
+            ep1 = {s.get("infohash") for s in
+                   json.loads((up / "S01E01.sources.json").read_text(encoding="utf-8"))["sources"]}
+            ep2 = {s.get("infohash") for s in
+                   json.loads((up / "S01E02.sources.json").read_text(encoding="utf-8"))["sources"]}
+            self.assertTrue({"a" * 40, "b" * 40, "c" * 40, "d" * 40} <= ep1, ep1)
+            self.assertTrue({"e" * 40, "f" * 40} <= ep2, ep2)
+
+    def test_metadata_bundled_sources_with_season_mismatch_are_preserved(self):
+        """c_469nqj: strict additive merge keeps existing rows even if season differs."""
+        with tempfile.TemporaryDirectory() as td:
+            meta, work = self._meta(td)
+            sidecar = meta / work["path"] / "Season 01" / "S01E01.sources.json"
+            sidecar.write_text(json.dumps({
+                "schema": 1, "season": 1, "episode": 1, "default_index": 0,
+                "sources": [{"source": "metadata", "release_title": "[元数据] 01",
+                             "infohash": "a" * 40, "season": 2, "episode": 1}],
+            }, ensure_ascii=False), encoding="utf-8")
+            SR._persist_rss(work, str(meta), work["path"], {
+                "nyaa": {"singles": {(1, 1): [{"source": "nyaa", "release_title": "[刷新] 01",
+                                               "infohash": "b" * 40, "season": 1, "episode": 1}]},
+                         "batches": [], "count": 1},
+            })
+            hashes = {s.get("infohash") for s in
+                      json.loads(sidecar.read_text(encoding="utf-8"))["sources"]}
+            self.assertTrue({"a" * 40, "b" * 40} <= hashes, hashes)
+
     def test_episode_api_rows_retain_download_fields(self):
         with tempfile.TemporaryDirectory() as td:
             season = Path(td) / "Season 01"

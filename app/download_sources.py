@@ -545,6 +545,38 @@ def read_sidecar_index(visible_root):
     return side_index, ep_stem_rel
 
 
+def _read_sidecar_sources(path):
+    """Read one sidecar's source rows; unreadable or invalid files yield []."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            obj = json.load(fh)
+        return [s for s in (obj.get("sources") or []) if isinstance(s, dict)]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+
+
+def _combined_sidecar_index(visible_root, writable_root):
+    """Index sidecars in both the FUSE view and the writable upper layer.
+
+    The visible view can lag behind (or disagree with) the upper layer during
+    metadata reloads. Reading only one root would let a refresh rewrite an
+    upper sidecar with a subset of its sources.
+    """
+    side_index, ep_stem_rel = read_sidecar_index(visible_root)
+    if os.path.abspath(str(visible_root or "")) == os.path.abspath(str(writable_root or "")):
+        return side_index, ep_stem_rel
+    up_index, up_stem = read_sidecar_index(writable_root)
+    for key, entry in up_index.items():
+        cur = side_index.setdefault(key, {"rels": [], "sources": []})
+        for rel in entry.get("rels") or []:
+            if rel not in cur["rels"]:
+                cur["rels"].append(rel)
+        cur["sources"].extend(entry.get("sources") or [])
+    for key, rel in up_stem.items():
+        ep_stem_rel.setdefault(key, rel)
+    return side_index, ep_stem_rel
+
+
 def _write_sidecar_atomic(path, payload):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".sources.", suffix=".tmp",
@@ -650,19 +682,21 @@ def _default_index_for_group(sources, group):
     return 0
 
 
-def merge_and_write_sidecars(work, meta_dir, rel_path, season, new_by_ep, drop_sids_by_ep=None):
+def merge_and_write_sidecars(work, meta_dir, rel_path, season, new_by_ep):
     """Serialize the read-modify-write cycle against other sidecar writers."""
     with _persist_lock:
         return _merge_and_write_sidecars_locked(
-            work, meta_dir, rel_path, season, new_by_ep, drop_sids_by_ep)
+            work, meta_dir, rel_path, season, new_by_ep)
 
 
-def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep, drop_sids_by_ep=None):
-    """Merge refreshed candidates with existing sidecars, dedupe, and write upper.
+def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep):
+    """Append refreshed candidates to existing sidecars, dedupe, and write upper.
 
-    Shared by the background source refresh (``source_refresh``) and detached
-    live-search refresh (``download_manager``) so whichever runs last cannot
-    overwrite the other with un-deduped or partial source rows.
+    Strictly additive: existing local and metadata-bundled sources are never
+    dropped, even when the same source id is refreshed or the visible FUSE view
+    disagrees with the writable upper layer. Shared by the background source
+    refresh (``source_refresh``) and detached live-search refresh
+    (``download_manager``).
     """
     import meta_layout as ML
     try:
@@ -681,7 +715,7 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
     visible_dirs = _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path)
     visible_root = visible_dirs[0] if visible_dirs else os.path.join(meta_dir, rel_path)
     writable_root = os.path.join(ML.writable_meta_root(meta_dir), rel_path)
-    side_index, ep_stem_rel = read_sidecar_index(visible_root)
+    side_index, ep_stem_rel = _combined_sidecar_index(visible_root, writable_root)
     merged_by_ep = {}
     rels_by_ep = {}
     def _season_ok(src):
@@ -696,8 +730,8 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
         if sn != season:
             continue
         merged_by_ep[ep] = [s for s in (entry.get("sources") or [])
-                            if isinstance(s, dict) and _season_ok(s)]
-        rels_by_ep[ep] = list(entry.get("rels") or [])
+                            if isinstance(s, dict)]
+        rels_by_ep[ep] = list(dict.fromkeys(entry.get("rels") or []))
     new_clean = {}
     for ep, items in (new_by_ep or {}).items():
         try:
@@ -708,21 +742,10 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
                 if isinstance(it, dict) and _season_ok(it)]
         if rows:
             new_clean[ep] = rows
-    drop_clean = {}
-    for ep, sids in (drop_sids_by_ep or {}).items():
-        try:
-            ep = int(ep)
-        except (TypeError, ValueError):
-            continue
-        drop_clean[ep] = {str(sid) for sid in (sids or []) if sid not in (None, "")}
     if not new_clean:
         return 0, 0
     for ep, rows in new_clean.items():
         existing = merged_by_ep.get(ep, [])
-        drop = drop_clean.get(ep) or set()
-        if drop:
-            existing = [s for s in existing
-                        if str(s.get("source") or "") not in drop]
         merged_by_ep[ep] = dedupe_candidates(
             _scope_rows(existing, season, ep) + _scope_rows(rows, season, ep))
     merged_by_ep = {ep: dedupe_candidates(_scope_rows(rows, season, ep))
@@ -744,20 +767,25 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
             stem_rel = ep_stem_rel.get((season, ep))
             rels = [stem_rel] if stem_rel else [
                 _default_sidecar_rel(work, visible_root, season, ep)]
-        payload = {
-            "schema": 1,
-            "work_id": wid,
-            "title": str(work.get("title") or ""),
-            "year": str(work.get("year") or ""),
-            "tmdb": str(work.get("tmdb") or ""),
-            "path": rel_path,
-            "season": season,
-            "episode": ep,
-            "default_index": _default_index_for_group(sources, chosen),
-            "sources": sources,
-        }
         for rel in rels:
             target = os.path.join(writable_root, rel)
+            target_sources = _read_sidecar_sources(target)
+            if target_sources:
+                sources = dedupe_candidates(
+                    _scope_rows(sources, season, ep) +
+                    _scope_rows(target_sources, season, ep))
+            payload = {
+                "schema": 1,
+                "work_id": wid,
+                "title": str(work.get("title") or ""),
+                "year": str(work.get("year") or ""),
+                "tmdb": str(work.get("tmdb") or ""),
+                "path": rel_path,
+                "season": season,
+                "episode": ep,
+                "default_index": _default_index_for_group(sources, chosen),
+                "sources": sources,
+            }
             _write_sidecar_atomic(target, payload)
         written_eps += 1
         merged_rows += len(sources)
@@ -788,12 +816,28 @@ def _scan_sidecars(visible_root):
     return sidecars
 
 
+def _merge_scans(primary, secondary, visible_root, writable_root):
+    """Union two sidecar scans, mapping secondary paths into visible_root rels."""
+    out = {key: {"paths": list(entry.get("paths") or []),
+                 "sources": list(entry.get("sources") or []),
+                 "default_index": entry.get("default_index", 0)}
+           for key, entry in (primary or {}).items()}
+    for key, entry in (secondary or {}).items():
+        cur = out.setdefault(key, {"paths": [], "sources": [], "default_index": 0})
+        for path in entry.get("paths") or []:
+            mapped = os.path.join(visible_root, os.path.relpath(path, writable_root))
+            if mapped not in cur["paths"]:
+                cur["paths"].append(mapped)
+        cur["sources"].extend(entry.get("sources") or [])
+    return out
+
+
 def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
-    """Merge expanded UGC page rows into writable per-episode sidecars.
+    """Append expanded UGC page rows into writable per-episode sidecars.
 
     The public metadata path can be a read-only FUSE view. Write to its upper
     layer at the same relative file path so normal sidecar readers see the
-    update and retain all non-Bilibili sources.
+    update and retain all existing Bilibili and non-Bilibili sources.
     """
     if not items:
         return 0
@@ -837,25 +881,18 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
         return 0
 
     written = 0
+    same_root = (os.path.abspath(visible_root) == os.path.abspath(writable_root))
     with _persist_lock:
         sidecars = _scan_sidecars(visible_root)
+        if not same_root:
+            sidecars = _merge_scans(sidecars, _scan_sidecars(writable_root),
+                                    visible_root, writable_root)
         for (season, episode), candidates in grouped.items():
             existing = sidecars.get((season, episode), {"paths": [], "sources": []})
             paths = list(existing["paths"])
-            old_sources = existing["sources"]
-            sources = []
-            for old in old_sources:
-                if str(old.get("source") or "").lower() == "bilibili":
-                    continue
-                if work is not None:
-                    try:
-                        import library as L
-                        if not L.candidate_season_ok(work, season, old):
-                            continue
-                    except Exception:                     # noqa: BLE001
-                        pass
-                sources.append(old)
-            sources.extend(candidates)
+            old_sources = [s for s in (existing.get("sources") or [])
+                           if isinstance(s, dict)]
+            sources = list(old_sources) + list(candidates)
             unique = dedupe_candidates(
                 _scope_rows(sources, season, episode))
             default_idx = 0
@@ -873,23 +910,17 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
                     visible_root,
                     _default_sidecar_rel(work, visible_root, season, episode,
                                          ".ugc.sources.json"))]
-            payload = {"schema": 1, "work_id": str(wid or ""), "path": str(rel_path or ""),
-                       "season": season, "episode": episode,
-                       "default_index": default_idx, "sources": unique}
             rels = {os.path.relpath(path, visible_root) for path in paths}
             for rel in rels:
                 target = os.path.join(writable_root, rel)
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                fd, tmp = tempfile.mkstemp(prefix=".sources.", suffix=".tmp",
-                                           dir=os.path.dirname(target))
-                try:
-                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                        json.dump(payload, fh, ensure_ascii=False)
-                    os.replace(tmp, target)
-                finally:
-                    try:
-                        os.unlink(tmp)
-                    except OSError:
-                        pass
+                target_sources = _read_sidecar_sources(target)
+                if target_sources:
+                    unique = dedupe_candidates(
+                        _scope_rows(unique, season, episode) +
+                        _scope_rows(target_sources, season, episode))
+                payload = {"schema": 1, "work_id": str(wid or ""), "path": str(rel_path or ""),
+                           "season": season, "episode": episode,
+                           "default_index": default_idx, "sources": unique}
+                _write_sidecar_atomic(target, payload)
                 written += 1
     return written
