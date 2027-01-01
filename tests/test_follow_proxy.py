@@ -31,6 +31,9 @@ class FollowTests(unittest.TestCase):
         )
         self.assertEqual(
             jfproxy._playback_start_item(f"/jellyfin/Videos/{iid}/stream", "GET"), "")
+        self.assertEqual(
+            jfproxy._playback_event(f"/jellyfin/Videos/{iid}/stream.mkv?static=true", "GET"),
+            (iid, ""))
         body = ('{"ItemId":"%s"}' % iid).encode()
         self.assertEqual(
             jfproxy._playback_start_item("/jellyfin/Sessions/Playing", "POST", body),

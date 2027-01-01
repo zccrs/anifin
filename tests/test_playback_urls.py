@@ -155,6 +155,46 @@ class PlaybackUrlsTest(unittest.TestCase):
             self.assertEqual(direct_stream.redirect_target(handler), "")
         self.assertEqual(events[:2], ["deadline", "config"])
 
+    def test_proxy_traces_extension_stream_route(self):
+        class Response:
+            status = 200
+            reason = "OK"
+            def __init__(self):
+                self.data = io.BytesIO(b"video")
+            def getheader(self, k):
+                return {"Content-Type": "video/mp4", "Content-Length": "5"}.get(k)
+            def getheaders(self):
+                return [("Content-Type", "video/mp4"), ("Content-Length", "5")]
+            def read(self, n=-1):
+                return self.data.read(n)
+            def read1(self, n):
+                return self.data.read(n)
+
+        handler = SimpleNamespace(
+            command="GET",
+            path="/jellyfin/Videos/" + "a" * 32 + "/stream.mkv?static=true",
+            headers={"Host": "anifin.example"},
+            rfile=io.BytesIO(), wfile=io.BytesIO(),
+            send_response=MagicMock(), send_header=MagicMock(),
+            end_headers=MagicMock())
+        conn = MagicMock()
+        conn.getresponse.return_value = Response()
+        output = io.StringIO()
+        with patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+             patch("jfproxy.http.client.HTTPConnection", return_value=conn), \
+             patch("direct_stream.redirect_target", return_value=""), \
+             patch("config.load", return_value=CFG), \
+             patch.object(jfproxy, "_dispatch_playback") as dispatch, \
+             patch.object(jfproxy.threading, "Thread") as thread_cls, \
+             redirect_stdout(output):
+            jfproxy.proxy(handler)
+        stages = set(re.findall(r"stage=([a-z_]+)", output.getvalue()))
+        self.assertTrue({"jf_headers", "jf_first_chunk"}.issubset(stages), stages)
+        thread_cls.assert_called_once_with(
+            target=dispatch, args=(("a" * 32, ""),), daemon=True)
+        thread_cls.return_value.start.assert_called_once()
+        self.assertEqual(handler.wfile.getvalue(), b"video")
+
     def test_proxy_rewrites_json_and_preserves_binary(self):
         class Response:
             status = 200

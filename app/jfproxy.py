@@ -193,7 +193,7 @@ def _playback_event(path, method):
     p = route.path
     if p.startswith("/jellyfin/"):
         p = p[len("/jellyfin"):]
-    m = re.match(r"^/(?:Items|Videos)/([0-9a-fA-F-]{32,36})/(?:PlaybackInfo|stream)(?:/|$)", p, re.I)
+    m = re.match(r"^/(?:Items|Videos)/([0-9a-fA-F-]{32,36})/(?:PlaybackInfo|stream(?:\.[A-Za-z0-9]+)?)(?:/|$)", p, re.I)
     if not m:
         return None
     qs = urllib.parse.parse_qs(route.query)
@@ -294,7 +294,7 @@ def proxy(handler):
     import direct_stream
     trace = uuid.uuid4().hex[:12]
     playback_related = bool(re.search(
-        r"/(?:Items|Videos)/[0-9a-fA-F-]{32,36}/(?:PlaybackInfo|stream)(?:/|$)",
+        r"/(?:Items|Videos)/[0-9a-fA-F-]{32,36}/(?:PlaybackInfo|stream(?:\.[A-Za-z0-9]+)?)(?:/|$)",
         urllib.parse.urlsplit(handler.path).path, re.I))
     target = direct_stream.redirect_target(handler, trace=trace)
     if target:
