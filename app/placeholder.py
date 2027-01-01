@@ -1815,7 +1815,7 @@ def _serve_hls_segment(handler, seg):
 
 
 def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
-               request_started, trace, request_deadline, stale_playback_error=None):
+               request_started, trace, request_deadline):
     _hls_cleanup_stale()
     key = _hls_key(parsed)
     now = time.time()
@@ -1884,66 +1884,8 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
                 info["text"] = "《%s》%s\n正在准备播放，请稍候" % (title, ep_label)
         except Exception:
             pass
-    # Keep today's wait timeout effective before switching to the HLS prompt
-    # stream: if the real .strm arrives during the wait, use the native 302.
-    waited = False
-    wait_s = 0
-    if handler.command != "HEAD" and not info.get("error"):
-        try:
-            wait_s = timing.seconds("placeholder_wait_seconds")
-        except Exception:
-            wait_s = 0
-    if wait_s > 0:
-        waited = True
-        try:
-            import video_events
-            deadline = min(request_deadline, request_started + max(0.0, float(wait_s)))
-            wait_key = "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])
-            start_sec = int(time.time())
-            ver = video_events.version()
-            while True:
-                cfg_now = _bounded_call(deadline, C.load, cfg)
-                if not isinstance(cfg_now, dict):
-                    cfg_now = cfg
-                real_now = (_bounded_call(
-                    deadline,
-                    lambda: _find_real_url(
-                        cfg_now, work, parsed["season"], parsed["episode"],
-                        parsed["movie"], trace), "") if work else "")
-                if real_now:
-                    real = real_now
-                    break
-                perr = ((cfg_now.get("playback_errors") or {}).get(wait_key) or {})
-                try:
-                    err_at = int(perr.get("at") or 0)
-                except (TypeError, ValueError):
-                    err_at = 0
-                if (perr.get("error") and err_at >= start_sec
-                        and perr != stale_playback_error):
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                ver = video_events.wait(ver, remaining)
-        except Exception as exc:
-            print("[placeholder] HLS 等待真实视频时异常，直接返回占位流: %s" % str(exc)[:120], flush=True)
-    if real:
-        handler.send_response(302)
-        handler.send_header("Location", redirect_url(real) if redirect_url else real)
-        handler.send_header("Content-Length", "0")
-        handler.end_headers()
-        return True
-    if waited:
-        try:
-            latest = _bounded_call(
-                request_deadline,
-                lambda: status_for(cfg, parsed["work_id"], parsed["season"],
-                                   parsed["episode"], parsed["movie"], False, trace),
-                None)
-            if isinstance(latest, dict) and latest.get("text"):
-                info = latest
-        except Exception:
-            pass
+    # HLS manifest returns immediately; placeholder_wait_seconds only applies
+    # to explicit vod_mode=wait (handled by the wait path below).
     text = _hls_status_text(info)
     use_static = bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
         cfg.get("placeholder_legacy_text_video", False))
@@ -1987,8 +1929,8 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "real_error": "",
         "proc": None,
     }
-    # HEAD must not persist a session: a following GET still needs the wait
-    # timeout, playback event and queue trigger. Only GET creates a session.
+    # HEAD must not persist a session: a following GET still needs the
+    # playback event and queue trigger. Only GET creates a session.
     if handler.command != "HEAD":
         with _HLS_LOCK:
             _HLS_SESSIONS[key] = session
@@ -2099,8 +2041,7 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
         hls_attempted = True
         try:
             if _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
-                          request_started, trace, request_deadline,
-                          stale_playback_error=stale_playback_error):
+                          request_started, trace, request_deadline):
                 return
         except Exception as exc:
             print("[placeholder] HLS 模式异常，回退提示 MP4: %s" % str(exc)[:120], flush=True)

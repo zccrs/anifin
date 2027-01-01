@@ -4280,7 +4280,7 @@ function Settings(p: Any) {
             <option value="hls">占位流先播，就绪后自动续播（HLS，默认）</option>
             <option value="wait">等待真实视频</option>
           </select>
-          <span className="text-xs leading-5 opacity-75">默认使用 HLS：先等待真实视频（受点播等待超时约束），超时仍无真实视频时播放约 1 秒一片、按 10% 进度分档预生成并随检索状态/下载进度刷新的占位 HLS 分片，真实视频就绪后在同一个播放地址自动续播，不重新点播；也可选择等待真实视频模式（短窗口内完成直接播放正片，超时返回提示流）。HLS 模式可能需要短暂缓冲，需播放器支持 HLS，真实视频会分片并优先使用首音轨，多音轨或内嵌字幕等复杂片源回退等待模式。</span>
+          <span className="text-xs leading-5 opacity-75">默认使用 HLS：不等待网盘完成，立即返回占位 HLS manifest 并后台触发下载，约 1 秒一片的占位分片通过 WebVTT 字幕刷新作品名/集数/检索状态/下载进度，真实视频就绪后在同一个播放地址自动续播，不重新点播；也可选择等待真实视频模式（受点播等待超时约束，短窗口内完成直接播放正片，超时返回提示流）。HLS 模式可能需要短暂缓冲，需播放器支持 HLS，真实视频会分片并优先使用首音轨，多音轨或内嵌字幕等复杂片源回退等待模式。</span>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Btn size="sm" onClick={() => copyText(window.location.origin + '/jellyfin', '服务地址')}>复制服务地址</Btn>

@@ -13,11 +13,11 @@
 ## 点播模式（`vod_mode`）
 
 - 设置页「内置媒体服务 → 点播模式」提供两个值：`hls`（默认，占位流先播、就绪后自动续播）和 `wait`（等待真实视频模式，仍可选）。旧配置缺少 `vod_mode` 或值非法时按 `hls` 读取/保存，显式保存的 `wait` 保持不变。
-- `hls` 模式：首次请求仍先等待真实视频，受 `placeholder_wait_seconds` 与 `placeholder_request_seconds` 约束；等待期内真实 `.strm` 到达则直接原生 302（已有视频路径不变）。等待超时后仍无真实视频，才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`）并播放占位 TS 分片（约 1 秒一片，H.264 + 静音 AAC）。
+- `hls` 模式：首次 GET manifest **不等待 `placeholder_wait_seconds`**，请求受 `placeholder_request_seconds` 约束；真实 `.strm` 已可用时保持原生 302（已有视频路径不变），否则立即在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放占位 TS 分片（约 1 秒一片，H.264 + 静音 AAC）。`placeholder_wait_seconds` 只作用于显式 `vod_mode=wait` 的等待路径。
 - HLS 占位状态文案有限集合：`status_for()` 中的标题、集数、错误详情等动态字段映射为固定状态文案（如「正在搜索片源…」「正在准备播放」「尚未下载，请重新点击播放」「已提交单集试看下载，正在等待开始」「试看下载未能开始，请稍后重新点击播放」「正在准备下载整季」「本季下载任务进行中」「视频整理失败，等待重试」「115 离线已完成，等待定位视频」「夸克离线下载完成，等待文件就绪」「懒猫下载器下载中」等），进度文案使用固定模板（「下载中 %d%%」「115 离线下载 %d%%」「夸克离线下载 %d%%」「夸克离线下载中 %d%%」「懒猫下载器下载 %d%%」「B站直下 %d%%」）并按 10% 一档（0、10、…、100）分档。
-- 应用启动时（`initialize_background`）在后台调用 `hls_prewarm_async()`，预生成上述有限文案集合对应的 1s TS 分片写入 `hls-ph-*` 缓存，不阻塞请求线程；播放时优先命中缓存，未覆盖的文案仍回退 `_hls_kick_placeholder_ts` 按需生成且不报错。`_trim_hls_ph_cache` 保护预生成分片，不因普通分片数量增长而删除它们。每次刷新 manifest 都会更新当前状态；后台继续触发下载。HEAD 请求不持久化 HLS 会话，后续 GET 仍会执行等待超时、播放事件通知和队列触发。
+- 默认 `placeholder_hls_subtitles=true` 时，占位画面是缓存的静态深色循环 spinner，作品名/集数/状态与精确下载进度通过每秒更新的单行 WebVTT 字幕显示；`placeholder_hls_subtitles=false` 时回退上述有限文案集合的 1s TS 文本分片。应用启动时（`initialize_background`）在后台调用 `hls_prewarm_async()`，预生成有限文案对应的 1s TS 分片写入 `hls-ph-*` 缓存，不阻塞请求线程；播放时优先命中缓存，未覆盖的文案仍回退 `_hls_kick_placeholder_ts` 按需生成且不报错。`_trim_hls_ph_cache` 保护预生成分片，不因普通分片数量增长而删除它们。每次刷新 manifest 都会更新当前状态；后台继续触发下载。HEAD 请求不持久化 HLS 会话，后续 GET 触发播放事件通知和队列（不等待超时）。
 - 真实 `.strm` 就绪后，服务端用 ffmpeg 探测并生成真实 TS 分片（H.264 视频流复制，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`。活动 HLS 会话不会中途 302；真实视频在首次请求时已可用则保持现有原生 302。
-- 复杂片源（非 H.264、多音轨、内嵌字幕）或 ffmpeg 探测/分片失败时，回退 `wait` 路径（真实可用时原生 302，否则提示 MP4），不返回 500/502；**已开始的活动 HLS 会话回退时只在当前 manifest 追加 `#EXT-X-ENDLIST` 结束，不切换为 MP4、不中途 302**，下次播放按 `wait` 路径处理。等待超时后 HLS 生成失败也不会再次等待。
+- 复杂片源（非 H.264、多音轨、内嵌字幕）或 ffmpeg 探测/分片失败时，回退 `wait` 路径（真实可用时原生 302，否则提示 MP4），不返回 500/502；**已开始的活动 HLS 会话回退时只在当前 manifest 追加 `#EXT-X-ENDLIST` 结束，不切换为 MP4、不中途 302**，下次播放按 `wait` 路径处理。
 - HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和真实分片均支持 Range 与 HEAD。真实分片缓存和会话最多保留 4 小时，结束后清理临时目录；缓存目录下过期的 `hls-*` 临时目录会在启动/定时清理（活动会话目录除外）。
 
 ## 兜底边界
@@ -32,9 +32,7 @@ flowchart TD
     J --> S[签名 URL / placeholder]
     S --> M{vod_mode}
     M -->|wait 可选| R{真实 .strm 已可用?}
-    M -->|hls 默认| W2[先等待真实视频，受 placeholder_wait_seconds 限制]
-    W2 -->|真实到达| D
-    W2 -->|超时仍无真实| H[同一 URL 返回 HLS manifest + 预热/占位分片]
+    M -->|hls 默认| H[立即返回 HLS manifest + 占位分片/字幕]
     H --> HR{真实 .strm 就绪且片源兼容?}
     HR -->|是| HS[追加 DISCONTINUITY + 真实分片 + ENDLIST]
     HR -->|复杂片源 / ffmpeg 失败| G
