@@ -2045,6 +2045,11 @@ class VideoManager:
             self.cfg, wid, season=season, episode=episode,
             log=self._orch_log(log), work_index=work_index)
 
+    def enqueue_trial_season(self, wid, season=1, episodes=None, log=None):
+        return self._downloads().enqueue_trial_season(
+            self.cfg, wid, season=season, episodes=episodes,
+            log=self._orch_log(log))
+
     def source_refresh_state(self, wid, season=1, episode=1):
         return self._downloads().source_refresh_state(wid, season, episode)
 

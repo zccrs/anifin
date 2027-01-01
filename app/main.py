@@ -4423,25 +4423,12 @@ class H(BaseHTTPRequestHandler):
                             pass
                 if not eps:
                     eps = [1]
-                queued = 0
-                exist = 0
-                errors = []
-                for ep in sorted(set(eps)):
-                    r = video_manager.VideoManager(cfg).enqueue_trial_episode(
-                        wid, season=season, episode=ep, log=log, trial=False)
-                    if r.get("ok") and r.get("already"):
-                        exist += 1
-                    elif r.get("ok"):
-                        queued += 1
-                    else:
-                        errors.append(f"E{ep}:{r.get('error') or '失败'}")
-                if queued:
+                result = video_manager.VideoManager(cfg).enqueue_trial_season(
+                    wid, season=season, episodes=sorted(set(eps)), log=log)
+                if result.get("queued"):
                     event_checker.download_requested("complete_season", work_id=wid,
                                                      season=season, follow_check=False)
-                return self._send(200, {"ok": bool(exist or queued), "exist": exist, "queued": queued,
-                                       "errors": errors[:5], "total": len(eps),
-                                       "error": "" if (exist or queued) else
-                                                ("；".join(errors[:3]) or "未能加入任何集")})
+                return self._send(200, result)
             if path == "/api/meta/refresh_work":
                 wid = str(body.get("id") or "")
                 cfg = C.load()

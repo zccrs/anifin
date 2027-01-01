@@ -328,6 +328,63 @@ class VodFullFlowTests(HttpAcceptanceBase):
                 time.sleep(0.01)
             self.assertEqual(DM.source_refresh_state(self.work["id"], 1, 1)["status"], "queued")
 
+    def test_complete_season_empty_sidecars_waits_then_enqueues_every_episode(self):
+        self.work = make_work(eps=3)
+        season_dir = self.meta / self.work["path"] / "Season 01"
+        season_dir.mkdir(parents=True, exist_ok=True)
+        for sidecar in season_dir.glob("*.sources.json"):
+            sidecar.unlink()
+        cfg = self._cfg()
+        self.save_cfg(**cfg)
+        candidates = [single_source(ep, "GroupA", 500, ih=(hex(ep)[2:] * 40)[:40])
+                      for ep in (1, 2, 3)]
+        release = threading.Event()
+        all_queued = threading.Event()
+        added = []
+
+        def collect(*_args, **_kwargs):
+            release.wait(3)
+            return candidates
+
+        def fake_add(_cfg, args, log=None):
+            added.append(args)
+            if len(added) == 3:
+                all_queued.set()
+            return {"ok": True, "task": {"work": self.work["id"],
+                                           "season": 1, "ep": args["episode"]}}
+
+        with patch.dict(DM._SOURCE_REFRESH_COOLDOWN, {}, clear=True), \
+             patch.object(DM, "_SOURCE_REFRESH_ACTIVE", set()), \
+             patch.object(DM, "_SOURCE_REFRESH_STATE", {}), \
+             patch.object(DM, "_SOURCE_REFRESH_WAITERS", {}), \
+             patch.object(engine, "collect_sources", side_effect=collect), \
+             patch.object(engine, "add_video_download", side_effect=fake_add), \
+             patch.object(A.library, "get", return_value=self.work), \
+             patch.object(A.library, "catalog_entry", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=False), \
+             patch.object(A.event_checker, "download_requested") as requested:
+            response = self.post("/api/work/complete_season",
+                                 {"id": self.work["id"], "season": 1})
+            self.assertEqual(response["total"], 3)
+            self.assertTrue(response["ok"])
+            self.assertEqual((response["queued"], response["pending"], response["exist"]),
+                             (0, 3, 0))
+            self.assertEqual(response["errors"], [])
+            requested.assert_not_called()
+            release.set()
+            self.assertTrue(all_queued.wait(4), "refresh did not retry all season episodes")
+            self.assertEqual(sorted(arg["episode"] for arg in added), [1, 2, 3])
+            self.assertTrue(all((season_dir / f"S01E{ep:02d}.sources.json").is_file()
+                                for ep in (1, 2, 3)))
+            deadline = time.monotonic() + 2
+            while any(DM.source_refresh_state(self.work["id"], 1, ep).get("status") == "running"
+                      for ep in (1, 2, 3)) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual([DM.source_refresh_state(self.work["id"], 1, ep)["status"]
+                              for ep in (1, 2, 3)], ["queued", "queued", "queued"])
+
     def test_download_episode_end_to_end_writes_real_strm(self):
         cfg = self._cfg()
         Path(A.C.CFG_PATH).write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")

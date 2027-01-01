@@ -2030,29 +2030,22 @@ class ApiEndpointsTest(unittest.TestCase):
     def test_api_complete_season_counts_and_errors(self):
         work = {"id": "w1", "title": "Test", "library": "动漫",
                 "seasons": [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}, {"ep": 3}]}]}
-        results = {
-            1: {"ok": True, "already": True},
-            2: {"ok": True},
-            3: {"ok": False, "error": "no source"},
-        }
-        def enqueue(self_vm, wid, season=1, episode=1, log=None, trial=True):
-            return results[episode]
+        result = {"ok": True, "exist": 1, "queued": 1, "pending": 0,
+                  "errors": ["E3:no source"], "total": 3, "error": ""}
         done = threading.Event()
         with patch.object(self.A.library, "get", return_value=work), \
              patch.object(self.A.library, "catalog_entry", return_value=None), \
-             patch.object(video_manager.VideoManager, "enqueue_trial_episode",
-                          autospec=True, side_effect=enqueue) as enq, \
+             patch.object(video_manager.VideoManager, "enqueue_trial_season",
+                          return_value=result) as enq, \
              patch.object(self.A.engine, "run_and_save",
                           side_effect=lambda **kw: done.set() or {"ok": True}):
             status, r = self.call("/api/work/complete_season", {"id": "w1", "season": 1})
             self.assertEqual(status, 200)
             self.assertTrue(done.wait(2))
-        self.assertTrue(r["ok"])
-        self.assertEqual((r["exist"], r["queued"], r["total"]), (1, 1, 3))
+        self.assertEqual(r, result)
         self.assertEqual(r["errors"], ["E3:no source"])
-        self.assertEqual(enq.call_count, 3)
-        for c in enq.call_args_list:
-            self.assertFalse(c.kwargs["trial"])
+        enq.assert_called_once()
+        self.assertEqual(enq.call_args.kwargs["episodes"], [1, 2, 3])
 
         with patch.object(self.A.library, "get", return_value=None), \
              patch.object(self.A.library, "catalog_entry", return_value=None):
@@ -2064,8 +2057,10 @@ class ApiEndpointsTest(unittest.TestCase):
         work_no_eps = {"id": "w2", "title": "Test", "library": "动漫", "seasons": []}
         with patch.object(self.A.library, "get", return_value=work_no_eps), \
              patch.object(self.A.library, "catalog_entry", return_value=None), \
-             patch.object(video_manager.VideoManager, "enqueue_trial_episode",
-                          return_value={"ok": False, "error": "no source"}), \
+             patch.object(video_manager.VideoManager, "enqueue_trial_season",
+                          return_value={"ok": False, "total": 1,
+                                        "errors": ["E1:no source"],
+                                        "error": "E1:no source"}), \
              patch.object(self.A.engine, "run_and_save") as run:
             status, r = self.call("/api/work/complete_season", {"id": "w2", "season": 1})
             self.A.event_checker.wait_idle(2)

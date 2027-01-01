@@ -1380,7 +1380,8 @@ test('download history group retry retries all failed items in that group only',
   await page.route('**/api/work/download_episode', route => {
     const body: unknown = route.request().postDataJSON()
     if (body && typeof body === 'object') retried.push(body as Record<string, unknown>)
-    return route.fulfill({ json: { ok: true } })
+    return route.fulfill({ json: { ok: true, refreshing: true,
+      message: '已触发来源刷新，正在刷新' } })
   })
   await page.goto('/')
   const skip = page.getByRole('button', { name: '跳过指南' })
