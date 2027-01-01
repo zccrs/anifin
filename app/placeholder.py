@@ -26,7 +26,7 @@ import timing
 
 PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
-_HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real)/(\d+)\.ts$")
+_HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real|sub)/(\d+)\.(ts|vtt)$")
 _HLS_SEG_DURATION = 1.0
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
@@ -80,6 +80,9 @@ def parse_hls_path(path):
         return None
     wid, season, ep = m.group(1).lower(), m.group(2), m.group(3)
     kind, index = m.group(4), int(m.group(5))
+    ext = m.group(6)
+    if (kind == "sub") != (ext == "vtt"):
+        return None
     if season is None:
         return {"work_id": wid, "movie": True, "season": 1, "episode": 1,
                 "kind": kind, "index": index}
@@ -546,8 +549,8 @@ def _stable_clip_text(text):
     lines = []
     for line in str(text or "").splitlines():
         if "下载" in line:
-            line = re.sub(r"（\s*\d{1,3}\s*%）", "", line)
-            line = re.sub(r"\s*\d{1,3}\s*%", "进行中", line)
+            # Keep progress percentages visible in the subtitle rendition.
+            line = re.sub(r"（\s*(\d{1,3})\s*%）", r"（\1%）", line)
         lines.append(line)
     return "\n".join(lines)
 
@@ -1183,7 +1186,7 @@ def _hls_placeholder_ts_via_clip(text, out, prewarm=False):
             "-stream_loop", "-1", "-i", clip,
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
             "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
-            "-vf", "fps=24,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
+            "-vf", "fps=24",
             "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
             "-g", "24", "-keyint_min", "24", "-sc_threshold", "0",
             "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
@@ -1209,16 +1212,22 @@ def _hls_placeholder_ts_via_clip(text, out, prewarm=False):
     return ""
 
 
-def _hls_placeholder_ts(text, prewarm=False):
-    """Return a cached 1s H.264 + silent AAC TS segment for a status text.
+def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
+    """Return a cached 1s H.264 + silent AAC TS segment.
 
     Direct generation uses lavfi + drawtext so bucket percentages are preserved
     (make_clip collapses download percentages for the long prompt MP4).
     """
-    text = _hls_status_text(text)
+    text = str(text or "") if static else _hls_status_text(text)
     wrapped = _wrap(text)
     try:
-        out = _hls_ph_cache_path(text)
+        if static:
+            dimensions = _hls_dimensions(cfg)
+            key = hashlib.sha1(("hls-ph-static-v1|%dx%d|%s" % (
+                dimensions[0], dimensions[1], wrapped)).encode("utf-8")).hexdigest()
+            out = os.path.join(_cache_dir(), "hls-ph-static-%s.ts" % key)
+        else:
+            out = _hls_ph_cache_path(text)
     except Exception:
         return ""
     if os.path.isfile(out) and os.path.getsize(out) > 1000:
@@ -1251,7 +1260,7 @@ def _hls_placeholder_ts(text, prewarm=False):
                 filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
             cmd = [
                 ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:r=24:d=1",
+                "-f", "lavfi", "-i", "color=c=0x0f172a:s=%dx%d:r=24:d=1" % _hls_dimensions(cfg),
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
                 "-vf", filt, "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
@@ -1283,8 +1292,34 @@ def _hls_placeholder_ts(text, prewarm=False):
     return _hls_placeholder_ts_via_clip(wrapped, out, prewarm=prewarm)
 
 
+def _hls_dimensions(cfg=None):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    try:
+        width = int(cfg.get("placeholder_video_width", 640))
+        height = int(cfg.get("placeholder_video_height", 360))
+    except (TypeError, ValueError):
+        width, height = 640, 360
+    width = max(320, min(width, 3840))
+    height = max(180, min(height, 2160))
+    return width - width % 2, height - height % 2
+
+
+def _hls_public_text(work, parsed):
+    title = str((work or {}).get("title") or parsed.get("work_id") or "Anifin")
+    ep = "本片" if parsed.get("movie") else "第 %d 集" % int(parsed.get("episode") or 1)
+    return "《%s》%s\n占位画面：动态状态与进度请查看字幕\n下载完成后重新播放即可观看正片" % (title, ep)
+
+
 def _hls_prewarm_worker(texts=None):
     try:
+        if texts is None:
+            try:
+                cfg = C.load()
+            except Exception:
+                cfg = {}
+            if (cfg.get("placeholder_hls_subtitles", True)
+                    and not cfg.get("placeholder_legacy_text_video", False)):
+                return
         items = list(texts) if texts is not None else _hls_prewarm_texts()
         for text in items:
             try:
@@ -1528,13 +1563,17 @@ def _hls_refresh_status(session, cfg, trace, deadline):
         if text:
             with _HLS_LOCK:
                 session["ph_text"] = text
-                changed = text != session.get("ph_ready_text")
-            if changed:
+            changed = text != session.get("ph_ready_text")
+            if changed and not session.get("subtitles", True):
                 _hls_kick_placeholder_ts(session, text)
 
 
 def _hls_segment_url(base_path, kind, index, sign_url=None):
     path = "%s/hls/%s/%d.ts" % (base_path, kind, int(index))
+    return _hls_sign_path(path, sign_url)
+
+
+def _hls_sign_path(path, sign_url=None):
     if sign_url:
         try:
             signed = sign_url(path)
@@ -1545,7 +1584,7 @@ def _hls_segment_url(base_path, kind, index, sign_url=None):
     return path
 
 
-def _hls_manifest(session, sign_url=None):
+def _hls_video_manifest(session, sign_url=None):
     now = time.time()
     with _HLS_LOCK:
         segments = list(session.get("real_segments") or [])
@@ -1591,6 +1630,44 @@ def _hls_manifest(session, sign_url=None):
     if endlist:
         lines.append("#EXT-X-ENDLIST")
     return "\n".join(lines) + "\n"
+
+
+def _hls_manifest(session, sign_url=None):
+    if not session.get("subtitles", True):
+        return _hls_video_manifest(session, sign_url)
+    base = str(session.get("base_path") or "")
+    sub = _hls_sign_path(base + "/hls/subs.m3u8", sign_url)
+    video = _hls_sign_path(base + "/hls/video.m3u8", sign_url)
+    return ("#EXTM3U\n#EXT-X-VERSION:3\n"
+            '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="status",NAME="播放状态",'
+            'DEFAULT=YES,AUTOSELECT=YES,URI="%s"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=1500000,SUBTITLES="status"\n%s\n' % (sub, video))
+
+
+def _hls_subtitle_manifest(session, sign_url=None):
+    now = time.time()
+    with _HLS_LOCK:
+        started = float(session.get("started") or now)
+        count = max(_HLS_INITIAL_SEGMENTS, min(int(max(0, now - started)) + 1,
+                                               _HLS_MAX_PLACEHOLDER_SEGMENTS))
+        session["sub_count"] = max(count, int(session.get("sub_count") or 0))
+        count = session["sub_count"]
+        ended = bool(session.get("real_done") or session.get("fallback"))
+        base = str(session.get("base_path") or "")
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:1",
+             "#EXT-X-MEDIA-SEQUENCE:0"]
+    for i in range(count):
+        lines.extend(("#EXTINF:1.000,", _hls_sign_path("%s/hls/sub/%d.vtt" % (base, i), sign_url)))
+    if ended:
+        lines.append("#EXT-X-ENDLIST")
+    return "\n".join(lines) + "\n"
+
+
+def _hls_subtitle_vtt(session, index):
+    with _HLS_LOCK:
+        status = str(session.get("ph_text") or "正在准备播放")
+    safe = status.replace("-->", "→")
+    return "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n%s\n" % safe
 
 
 def _send_hls_manifest(handler, body):
@@ -1820,9 +1897,16 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         except Exception:
             pass
     text = _hls_status_text(info)
-    ts = _hls_cached_placeholder_ts(text)
-    if not ts:
-        ts = _bounded_call(request_deadline, lambda: _hls_placeholder_ts(text), "")
+    use_static = bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
+        cfg.get("placeholder_legacy_text_video", False))
+    if not use_static:
+        ts = _hls_cached_placeholder_ts(text)
+        if not ts:
+            ts = _bounded_call(request_deadline, lambda: _hls_placeholder_ts(text), "")
+    else:
+        public_text = _hls_public_text(work, parsed)
+        ts = _bounded_call(request_deadline,
+                           lambda: _hls_placeholder_ts(public_text, static=True, cfg=cfg), "")
     if not ts or not os.path.isfile(ts):
         return False
     session_started = time.time()
@@ -1837,6 +1921,9 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "last_seen": session_started,
         "ph_ts": ts,
         "ph_text": text,
+        "public_text": _hls_public_text(work, parsed),
+        "subtitles": bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
+            cfg.get("placeholder_legacy_text_video", False)),
         "ph_ready_text": text,
         "ph_pending_text": "",
         "ph_count": _HLS_INITIAL_SEGMENTS,
@@ -1875,10 +1962,38 @@ def serve(handler, path, query=None, redirect_url=None, trace=None, sign_url=Non
 
 
 def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=None):
+    path_only = urllib.parse.urlsplit(str(path or "")).path
+    aux = re.match(r"^(/v/placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie))/hls/(video|subs)\.m3u8$", path_only)
+    if aux:
+        parsed_aux = parse_path(aux.group(1))
+        session_aux = _hls_session(parsed_aux or {})
+        if not session_aux:
+            handler.send_error(404)
+            return
+        with _HLS_LOCK:
+            session_aux["last_seen"] = time.time()
+        body_aux = (_hls_video_manifest(session_aux, sign_url) if aux.group(2) == "video"
+                    else _hls_subtitle_manifest(session_aux, sign_url))
+        _send_hls_manifest(handler, body_aux)
+        return
     hls_seg = parse_hls_path(path)
     if hls_seg:
         try:
-            _serve_hls_segment(handler, hls_seg)
+            if hls_seg.get("kind") == "sub":
+                session_sub = _hls_session(hls_seg)
+                if not session_sub:
+                    handler.send_error(404)
+                    return
+                payload = _hls_subtitle_vtt(session_sub, hls_seg["index"]).encode("utf-8")
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/vtt; charset=utf-8")
+                handler.send_header("Cache-Control", "no-store")
+                handler.send_header("Content-Length", str(len(payload)))
+                handler.end_headers()
+                if getattr(handler, "command", "") != "HEAD":
+                    handler.wfile.write(payload)
+            else:
+                _serve_hls_segment(handler, hls_seg)
         except Exception as exc:
             print("[placeholder] HLS 分片响应失败: %s" % str(exc)[:120], flush=True)
             try:
