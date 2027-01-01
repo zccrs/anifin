@@ -1,6 +1,13 @@
 {
   "versions": [
     {
+      "version": "2.1.122",
+      "date": "2027-01-02",
+      "changes": [
+        "修复同一条 STRM 同时从追番用户库和季度库投影时，Jellyfin PlaybackInfo 将其显示成重复版本的问题；按 Anifin 网盘文件身份去重，保留不同文件 ID 对应的真实清晰度版本。"
+      ]
+    },
+    {
       "version": "2.1.121",
       "date": "2027-01-01",
       "changes": [
