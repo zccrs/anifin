@@ -181,7 +181,7 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertIn("2026%E5%B9%B4-%E5%8D%81%E6%9C%88", posts[0][0])
         self.assertGreaterEqual(posts[0][1], 300)
 
-    def test_empty_quarter_directory_still_runs_user_sync_and_old_cleanup(self):
+    def test_partial_visible_quarters_preserves_invisible_library_and_map(self):
         self._empty_quarter("2026年-秋季番")
         (self.user_lib / "动漫" / "作品 (2026)").mkdir()
         autumn_view = ML.jf_visible_path(
@@ -192,6 +192,8 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
             {"Name": "2026年-十月", "Locations": [autumn_view]},
             {"Name": "2026年-七月", "Locations": [summer_view]},
         ]
+        quarter_map = self.overlay / "quarter-series.json"
+        quarter_map.write_text('{"sentinel": true}', encoding="utf-8")
         deleted = []
         booked = []
 
@@ -221,7 +223,8 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertTrue(result["ok"])
         prepare.assert_called_once()
         self.assertIn("动漫", booked)
-        self.assertEqual(deleted, ["2026年-七月"])
+        self.assertEqual(deleted, [])
+        self.assertEqual(quarter_map.read_text(encoding="utf-8"), '{"sentinel": true}')
 
     def test_legitimately_empty_meta_runs_user_sync_and_quarter_cleanup(self):
         (self.user_lib / "动漫" / "作品 (2026)").mkdir()
@@ -258,6 +261,83 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         prepare.assert_called_once()
         self.assertIn("动漫", booked)
         self.assertEqual(deleted, ["2026年-十月"])
+
+    def test_missing_meta_anime_root_with_marker_preserves_quarters_and_map(self):
+        (self.meta / "动漫").rmdir()
+        autumn_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-秋季番"))
+        summer_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-夏季番"))
+        libs = [
+            {"Name": "2026年-十月", "Locations": [autumn_view]},
+            {"Name": "2026年-七月", "Locations": [summer_view]},
+        ]
+        quarter_map = self.overlay / "quarter-series.json"
+        quarter_map.write_text('{"sentinel": true}', encoding="utf-8")
+        marker = self.base / "mounted_version"
+        marker.write_text("official", encoding="utf-8")
+        deleted = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        with patch.object(ML, "is_fuse_view_path", return_value=True), \
+             patch.object(ML, "MOUNT_MARKER", str(marker)), \
+             patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries.jelly, "delete_library",
+                          side_effect=lambda *a, **k: deleted.append(a[2])):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result.get("skipped"))
+        self.assertEqual(deleted, [])
+        self.assertEqual(quarter_map.read_text(encoding="utf-8"), '{"sentinel": true}')
+
+    def test_fuse_marker_present_with_empty_quarter_runs_sync(self):
+        self._empty_quarter("2026年-秋季番")
+        (self.user_lib / "动漫" / "作品 (2026)").mkdir()
+        autumn_view = ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / "2026年-秋季番"))
+        libs = [
+            {"Name": "2026年-十月", "Locations": [autumn_view]},
+            {"Name": "2026年-十月2", "Locations": [autumn_view]},
+        ]
+        marker = self.base / "mounted_version"
+        marker.write_text("official", encoding="utf-8")
+        deleted = []
+        booked = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders"):
+                return 200, libs
+            return 200, {}
+
+        def fake_book(url, token, name, paths, kind, owned_root=None, timeout=None):
+            booked.append(name)
+            return {"ok": True}
+
+        with patch.object(ML, "is_fuse_view_path", return_value=True), \
+             patch.object(ML, "MOUNT_MARKER", str(marker)), \
+             patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries, "_prepare_user_library") as prepare, \
+             patch.object(jf_libraries.jelly, "book_library", side_effect=fake_book), \
+             patch.object(jf_libraries.jelly, "disable_automatic_series_grouping",
+                          return_value={"ok": True, "changed": False}), \
+             patch.object(jf_libraries.jelly, "delete_library",
+                          side_effect=lambda *a, **k: (deleted.append(a[2]) or {"ok": True})), \
+             patch.object(jf_libraries.jelly, "refresh_all",
+                          return_value={"ok": True}), \
+             patch.object(jf_libraries, "order_views",
+                          return_value={"ok": True}):
+            result = jf_libraries.sync(
+                "http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertTrue(result["ok"])
+        prepare.assert_called_once()
+        self.assertIs(prepare.call_args.kwargs.get("update_quarter"), True)
+        self.assertIn("动漫", booked)
+        self.assertEqual(deleted, ["2026年-十月2"])
 
     def test_unready_mount_marker_does_not_overwrite_quarter_series_map(self):
         self._empty_quarter("2026年-秋季番")
