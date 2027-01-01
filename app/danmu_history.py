@@ -66,40 +66,42 @@ def _merge_into(base, rec):
 
 def _load():
     global _LOADED, _SEQ
-    if _LOADED:
-        return
-    _LOADED = True
-    try:
-        with open(PATH, encoding="utf-8") as stream:
-            data = json.load(stream)
-    except (OSError, ValueError):
-        return
-    records = data.get("records") if isinstance(data, dict) else data
-    if isinstance(records, list):
-        loaded = [dict(r) for r in records if isinstance(r, dict)]
-        # Legacy files (v2.1.107+) appended one row per status change; fold
-        # duplicate rows of the same task into the first slot, latest state wins.
-        merged = []
-        by_key = {}
-        for rec in loaded:
-            key = _record_task_key(rec)
-            if key and key in by_key:
-                _merge_into(merged[by_key[key]], rec)
-            else:
-                if key:
-                    by_key[key] = len(merged)
-                merged.append(rec)
-        _RECORDS[:] = merged[-MAX_RECORDS:]
-    if isinstance(data, dict):
+    with _LOCK:
+        if _LOADED:
+            return
         try:
-            _SEQ = int(data.get("seq") or 0)
-        except (TypeError, ValueError):
-            _SEQ = 0
-    for rec in _RECORDS:
-        try:
-            _SEQ = max(_SEQ, int(rec.get("seq") or 0))
-        except (TypeError, ValueError):
-            pass
+            with open(PATH, encoding="utf-8") as stream:
+                data = json.load(stream)
+        except (OSError, ValueError):
+            _LOADED = True
+            return
+        records = data.get("records") if isinstance(data, dict) else data
+        if isinstance(records, list):
+            loaded = [dict(r) for r in records if isinstance(r, dict)]
+            # Legacy files (v2.1.107+) appended one row per status change; fold
+            # duplicate rows of the same task into the first slot, latest state wins.
+            merged = []
+            by_key = {}
+            for rec in loaded:
+                key = _record_task_key(rec)
+                if key and key in by_key:
+                    _merge_into(merged[by_key[key]], rec)
+                else:
+                    if key:
+                        by_key[key] = len(merged)
+                    merged.append(rec)
+            _RECORDS[:] = merged[-MAX_RECORDS:]
+        if isinstance(data, dict):
+            try:
+                _SEQ = int(data.get("seq") or 0)
+            except (TypeError, ValueError):
+                _SEQ = 0
+        for rec in _RECORDS:
+            try:
+                _SEQ = max(_SEQ, int(rec.get("seq") or 0))
+            except (TypeError, ValueError):
+                pass
+        _LOADED = True
 
 
 def _save():

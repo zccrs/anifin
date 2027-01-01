@@ -1,7 +1,9 @@
+import builtins
 import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -134,6 +136,68 @@ class DanmuHistoryTests(unittest.TestCase):
             self.assertEqual(merged["status"], "failed")
             self.assertEqual(merged["seq"], 8)
             self.assertEqual(danmu_history.latest_seq(), 8)
+
+    def test_concurrent_first_load_and_write_keeps_both_records(self):
+        legacy = {
+            "seq": 1,
+            "records": [
+                {"id": "dm-old", "seq": 1, "at": 1, "time": "t1",
+                 "status": "skipped", "item_id": "o" * 32, "series": "旧任务",
+                 "season": 1, "episode": 1, "episode_name": "",
+                 "site_id": "", "comment_id": "", "provider": "",
+                 "message": "", "error": "", "reason": "exists"},
+            ],
+        }
+        with open(danmu_history.PATH, "w", encoding="utf-8") as stream:
+            json.dump(legacy, stream, ensure_ascii=False)
+        real_open = builtins.open
+        load_started = threading.Event()
+        release_load = threading.Event()
+        write_done = threading.Event()
+
+        def slow_open(file, *args, **kwargs):
+            stream = real_open(file, *args, **kwargs)
+            mode = args[0] if args else kwargs.get("mode", "r")
+            if str(file) == danmu_history.PATH and "r" in str(mode):
+                load_started.set()
+                release_load.wait(3)
+            return stream
+
+        errors = []
+
+        def reader():
+            try:
+                danmu_history.records()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        def writer():
+            try:
+                danmu_history.record("saved", item_id="n" * 32, series="新任务",
+                                     season=1, episode=1)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+            finally:
+                write_done.set()
+
+        with patch.object(danmu_history, "_LOADED", False), \
+             patch("builtins.open", side_effect=slow_open):
+            t_reader = threading.Thread(target=reader)
+            t_reader.start()
+            self.assertTrue(load_started.wait(3))
+            t_writer = threading.Thread(target=writer)
+            t_writer.start()
+            write_done.wait(0.3)
+            release_load.set()
+            t_reader.join(5)
+            t_writer.join(5)
+        self.assertFalse(t_reader.is_alive())
+        self.assertFalse(t_writer.is_alive())
+        self.assertEqual(errors, [])
+        rows = danmu_history.records()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({r["item_id"] for r in rows}, {"o" * 32, "n" * 32})
+        self.assertEqual(danmu_history.latest_seq(), 2)
 
     def test_records_are_bounded(self):
         for _ in range(danmu_history.MAX_RECORDS + 25):
