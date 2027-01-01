@@ -773,7 +773,7 @@ def work_weekdays(work):
     return {q: max(b, key=b.get) for q, b in counts.items() if b}
 
 
-def _scan_work(root, rel, episode_detail=False):
+def _scan_work(root, rel, episode_detail=False, meta_dir=None):
     """episode_detail=False 时只数集数（快），True 时解析每集 nfo（详情页用）"""
     wname = os.path.basename(root.rstrip("/"))
     tm = re.search(r"\{tmdb-(\d+)\}", wname)
@@ -884,12 +884,6 @@ def _scan_work(root, rel, episode_detail=False):
                         thumb = base + suf
                         thumb_v = _file_version(os.path.join(root, thumb))
                         break
-                if not thumb:
-                    poster = _poster_name(root)
-                    if poster:
-                        thumb = poster
-                        thumb_v = _file_version(os.path.join(root, poster))
-                        ep["_thumb_poster_fallback"] = True
                 ep.update(name=en.get("title") or base, plot=en.get("plot") or "",
                           aired=en.get("aired") or "", rating=en.get("rating") or "",
                           thumb=thumb, thumb_v=thumb_v)
@@ -897,6 +891,24 @@ def _scan_work(root, rel, episode_detail=False):
         if root_eps:
             seasons = [s for s in seasons if s.get("episodes")]
             seasons.append({"season": 1, "episodes": root_eps})
+    poster_name = _poster_name(root)
+    poster_v = _file_version(os.path.join(root, poster_name)) if poster_name else ""
+    if episode_detail and poster_name:
+        _rel = str(rel or "").replace("\\", "/").strip("/")
+        _found, _fp = (_img_accessible_rel(_rel + "/" + poster_name,
+                                          _scan_poster_roots(root, rel, meta_dir=meta_dir))
+                       if _rel else ("", ""))
+        if _found:
+            _fallback_v = _file_version(_fp)
+            for _s in seasons:
+                if not isinstance(_s, dict):
+                    continue
+                for _e in _s.get("episodes") or []:
+                    if not isinstance(_e, dict) or str(_e.get("thumb") or "").strip():
+                        continue
+                    _e["thumb"] = _found
+                    _e["thumb_v"] = _fallback_v
+                    _e["_thumb_poster_fallback"] = True
     seasons.sort(key=lambda s: s["season"])
     last_ep = None
     for _s in reversed(seasons):
@@ -908,7 +920,6 @@ def _scan_work(root, rel, episode_detail=False):
             break
 
     wid = hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12]
-    poster_name = _poster_name(root)
     fanart_file = "fanart.jpg" if os.path.exists(os.path.join(root, "fanart.jpg")) else ""
     rec = {
         "id": wid, "path": rel, "title": disp, "year": year,
@@ -921,7 +932,7 @@ def _scan_work(root, rel, episode_detail=False):
         "groups": sorted(groups)[:8], "quality": sorted(quals)[:3],
         "updated": latest,
         "has_poster": bool(poster_name), "poster_name": poster_name,
-        "poster_v": _file_version(os.path.join(root, poster_name)) if poster_name else "",
+        "poster_v": poster_v,
         "has_fanart": bool(fanart_file), "fanart": fanart_file,
         "fanart_v": _file_version(os.path.join(root, fanart_file)) if fanart_file else "",
         "last_ep": last_ep,
@@ -964,7 +975,7 @@ def _scan_root(root):
                         continue
                     rel = os.path.relpath(wp, root)
                     try:
-                        w = _scan_work(wp, rel)
+                        w = _scan_work(wp, rel, meta_dir=root)
                     except Exception:
                         w = None
                     if w:
@@ -1149,7 +1160,8 @@ def get(meta_dir, wid):
         if w["id"] == wid:
             root = _work_root(meta_dir, w)
             try:
-                full = _scan_work(root, w["path"], episode_detail=True) if root else None
+                full = (_scan_work(root, w["path"], episode_detail=True, meta_dir=meta_dir)
+                        if root else None)
             except Exception:
                 full = None
             if full:
@@ -1157,11 +1169,11 @@ def get(meta_dir, wid):
                 out = _enrich_work(full)
                 if str(wid) in _TITLE_MAP:
                     out["title"] = _TITLE_MAP[str(wid)]
-                return out
+                return _with_episode_poster_fallback(out, meta_dir=meta_dir)
             out = _enrich_work(dict(w))
             if str(wid) in _TITLE_MAP:
                 out["title"] = _TITLE_MAP[str(wid)]
-            return out
+            return _with_episode_poster_fallback(out, meta_dir=meta_dir)
     return None
 
 
@@ -1204,7 +1216,7 @@ def _img_accessible_rel(rel, roots):
     return "", ""
 
 
-def _movie_poster_access_roots(meta_dir=None):
+def _poster_access_roots(meta_dir=None):
     roots = []
     for base in (meta_dir, ML.DEFAULT_USER_ROOT, ML.META_ROOT, "/data/meta"):
         text = str(base or "").strip()
@@ -1216,19 +1228,42 @@ def _movie_poster_access_roots(meta_dir=None):
     return roots
 
 
+def _scan_poster_roots(root, rel, meta_dir=None):
+    """本地扫描回退 poster 时复用 /api/img 的可服务根目录与 realpath 校验。"""
+    roots = list(_poster_access_roots(meta_dir))
+    if meta_dir is None:
+        # 兼容直接调用 _scan_work 的测试/后台扫描：从 root/rel 反推 meta 根；
+        # 仍然按 realpath 校验，越出该根的符号链接海报不会被采用。
+        base = os.path.abspath(root)
+        parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
+        for part in reversed(parts):
+            if os.path.basename(base) != part:
+                base = ""
+                break
+            base = os.path.dirname(base)
+        if base and os.path.dirname(base) != base:
+            base = os.path.abspath(base)
+            if base not in roots:
+                roots.append(base)
+    bdir = os.path.abspath(builtin_dir())
+    if bdir not in roots:
+        roots.append(bdir)
+    return roots
+
+
 def _poster_accessible(work, poster, meta_dir=None):
     rel = str(work.get("path") or "").strip("/")
     if not rel or not poster:
         return "", ""
-    found, fp = _img_accessible_rel(rel + "/" + poster, _movie_poster_access_roots(meta_dir))
+    found, fp = _img_accessible_rel(rel + "/" + poster, _poster_access_roots(meta_dir))
     if found:
         return found, fp
     return _img_accessible_rel(rel + "/" + poster, [os.path.abspath(builtin_dir())])
 
 
-def attach_movie_episode_poster_fallback(work, meta_dir=None):
-    """电影分集没有独立剧照时复用作品海报，已有 thumb（如 -thumb.*）优先保留。"""
-    if not isinstance(work, dict) or not is_movie_work(work):
+def attach_episode_poster_fallback(work, meta_dir=None):
+    """分集没有独立剧照时复用作品海报，已有 thumb（如 -thumb.*）优先保留。"""
+    if not isinstance(work, dict):
         return work
     poster = str(work.get("poster") or work.get("poster_name") or "").strip()
     if not poster or "/" in poster or "\\" in poster or poster in (".", ".."):
@@ -1253,12 +1288,16 @@ def attach_movie_episode_poster_fallback(work, meta_dir=None):
     return work
 
 
-def _catalog_movie_poster(work, meta_dir=None):
-    """找电影作品海报：只返回 /api/img 实际可加载且通过路径安全规则的文件。"""
+# 兼容 PR #10 引入的旧调用名：现在对所有 library 生效。
+attach_movie_episode_poster_fallback = attach_episode_poster_fallback
+
+
+def _catalog_episode_poster(work, meta_dir=None):
+    """找作品海报：只返回 /api/img 实际可加载且通过路径安全规则的文件。"""
     rel = str(work.get("path") or "").strip("/")
     if not rel:
         return "", "", False
-    meta_roots = _movie_poster_access_roots(meta_dir)
+    meta_roots = _poster_access_roots(meta_dir)
     bdir = os.path.abspath(builtin_dir())
     candidates = []
     poster = str(work.get("poster") or work.get("poster_name") or "").strip()
@@ -1277,7 +1316,7 @@ def _catalog_movie_poster(work, meta_dir=None):
     return "", "", False
 
 
-def _copy_movie_episode_thumbs(work):
+def _copy_episode_thumbs(work):
     seasons = []
     for s in work.get("seasons") or []:
         if not isinstance(s, dict):
@@ -1291,9 +1330,9 @@ def _copy_movie_episode_thumbs(work):
     return seasons
 
 
-def _with_movie_poster_fallback(work, meta_dir=None):
-    """catalog 电影分集无 thumb 时返回带 poster 回退的副本，避免污染共享 catalog。"""
-    if not isinstance(work, dict) or not is_movie_work(work):
+def _with_episode_poster_fallback(work, meta_dir=None):
+    """分集无 thumb 时返回带 poster 回退的副本，避免污染共享 catalog。"""
+    if not isinstance(work, dict):
         return work
     needs = False
     for s in work.get("seasons") or []:
@@ -1307,18 +1346,18 @@ def _with_movie_poster_fallback(work, meta_dir=None):
             break
     if not needs:
         return work
-    poster, fp, from_builtin = _catalog_movie_poster(work, meta_dir=meta_dir)
+    poster, fp, from_builtin = _catalog_episode_poster(work, meta_dir=meta_dir)
     if not poster:
         return work
     out = dict(work)
-    out["seasons"] = _copy_movie_episode_thumbs(work)
+    out["seasons"] = _copy_episode_thumbs(work)
     out["poster"] = poster
     out["poster_name"] = poster
     out["has_poster"] = True
     if not out.get("poster_v") and fp:
         out["poster_v"] = _file_version(fp)
     out["poster_cache"] = bool(from_builtin)
-    return attach_movie_episode_poster_fallback(out, meta_dir=meta_dir)
+    return attach_episode_poster_fallback(out, meta_dir=meta_dir)
 
 
 def _catalog_file():
@@ -1358,8 +1397,11 @@ def work_at_path(rel, root_dir=None):
     if not any(os.path.isfile(os.path.join(root, n)) for n in ("tvshow.nfo", "movie.nfo")):
         return None
     by_path, _ = _catalog_index()
-    w = (_with_movie_poster_fallback(by_path[rel], meta_dir=root_dir)
-         if rel in by_path else _scan_work(root, rel))
+    if rel in by_path:
+        w = _with_episode_poster_fallback(by_path[rel], meta_dir=root_dir)
+    else:
+        w = _with_episode_poster_fallback(
+            _scan_work(root, rel, meta_dir=root_dir), meta_dir=root_dir)
     return attach_series_fields(w) if isinstance(w, dict) else w
 
 
@@ -1429,7 +1471,12 @@ def _merge_episodes(local_seasons, cat_seasons):
             le = lmap.get(key)
             if le:
                 used.add(key)
+                local_fallback = bool(le.get("_thumb_poster_fallback"))
+                catalog_has_thumb = bool(str(ep.get("thumb") or "").strip())
                 for k, v in le.items():
+                    if (local_fallback and catalog_has_thumb
+                            and k in ("thumb", "thumb_v", "_thumb_poster_fallback")):
+                        continue
                     if v not in (None, "", []):
                         ep[k] = v
                 if le.get("file"):
@@ -1683,5 +1730,5 @@ def catalog_entry(wid, meta_dir=None):
             if str(wid) in _TITLE_MAP:
                 c = dict(c)
                 c["title"] = _TITLE_MAP[str(wid)]
-            return _with_movie_poster_fallback(c, meta_dir=meta_dir)
+            return _with_episode_poster_fallback(c, meta_dir=meta_dir)
     return None

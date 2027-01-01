@@ -2255,7 +2255,7 @@ class H(BaseHTTPRequestHandler):
                     pass
                 w.setdefault("poster", w.get("poster_name") or "")
                 _apply_poster_cache(w, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
-                library.attach_movie_episode_poster_fallback(
+                library.attach_episode_poster_fallback(
                     w, meta_dir=cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
                 try:
                     _root = _work_metadata_root(cfg, w)

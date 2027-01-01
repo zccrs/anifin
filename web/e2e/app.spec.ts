@@ -623,6 +623,27 @@ test('detail shows cast, source candidates and episode rating', async ({ page })
   await expect(page.getByText(/测试片源/)).toBeVisible()
 })
 
+test('detail episode without thumb falls back to work poster', async ({ page }) => {
+  await mockApi(page)
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+  await page.route('**/api/img*', route => route.fulfill({ status: 200, contentType: 'image/png', body: png }))
+  await page.route('**/api/work?*', route => route.fulfill({ json: { ok: true, work: {
+    ...work, has_poster: true, poster: 'poster.jpg', poster_v: 'pv1',
+    seasons: [{ season: 1, episodes: [
+      { ep: 1, name: '第一集' },
+      { ep: 2, name: '第二集', thumb: 'Season 01/S01E02-thumb.webp', thumb_v: 'tv2' },
+    ] }],
+  } } }))
+  await page.goto('/')
+  const skip = page.getByRole('button', { name: '跳过指南' })
+  if (await skip.isVisible()) await skip.click()
+  await page.getByText('测试作品', { exact: true }).first().click()
+  await expect(page.getByRole('button', { name: '查看第1集视频信息' }).locator('img'))
+    .toHaveAttribute('src', /poster\.jpg&v=pv1/)
+  await expect(page.getByRole('button', { name: '查看第2集视频信息' }).locator('img'))
+    .toHaveAttribute('src', /S01E02-thumb\.webp&v=tv2/)
+})
+
 test('settings explain timers and send assistant test', async ({ page }) => {
   await mockApi(page)
   await page.route('**/api/assistant/status', route => route.fulfill({ json: { ok: true, connected: true, online: true } }))

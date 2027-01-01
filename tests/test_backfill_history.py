@@ -144,6 +144,36 @@ class BackfillHistoryTests(unittest.TestCase):
         self.assertTrue(BH._copy_thumb_for_row(
             rel, {"thumb": "poster.jpg"}, str(dst), str(self.upper)))
 
+    def test_anime_poster_fallback_does_not_rename_or_copy_episode_metadata(self):
+        rel = "动漫/2019年-夏季番/宝贝赳赳 (2019)"
+        work = {"id": "1cbb7f58c15e", "title": "宝贝赳赳", "path": rel,
+                "library": "动漫",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "第1集", "thumb": "poster.jpg",
+                     "_thumb_poster_fallback": True},
+                    {"ep": 2, "name": "第2集", "thumb": "Season 01/E02-thumb.webp"}]}]}
+        self.assertEqual(BH._episode_base_name(
+            work, 1, {"ep": 1, "thumb": "poster.jpg", "_thumb_poster_fallback": True}),
+            "宝贝赳赳 - S01E01")
+        self.assertEqual(BH._episode_base_name(
+            work, 1, {"ep": 2, "thumb": "Season 01/E02-thumb.webp"}), "E02")
+        rows = BH._catalog_season_rows(work, 1)
+        self.assertEqual(rows[0]["thumb"], "")
+        self.assertEqual(rows[1]["thumb"], "Season 01/E02-thumb.webp")
+        src = self.builtin / rel
+        src.mkdir(parents=True)
+        (src / "poster.jpg").write_bytes(b"poster")
+        explicit = src / "Season 01" / "E02-thumb.webp"
+        explicit.parent.mkdir(parents=True)
+        explicit.write_bytes(b"thumb")
+        dst = self.upper / rel / "Season 01"
+        dst.mkdir(parents=True)
+        self.assertFalse(BH._copy_thumb_for_row(
+            rel, {"thumb": "poster.jpg", "_thumb_poster_fallback": True},
+            str(dst), str(self.upper)))
+        self.assertTrue(BH._copy_thumb_for_row(
+            rel, {"thumb": "Season 01/E02-thumb.webp"}, str(dst), str(self.upper)))
+
     def test_fill_is_idempotent_and_never_overwrites_user_files(self):
         work = _work()
         # 让 season 1 需要 2 个 nfo；用户层已有第 1 集（带用户修改）
