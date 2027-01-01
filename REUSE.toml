@@ -21,3 +21,9 @@ path = ["README.md"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 zccrs"
 SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["app/assets/placeholder-wait-spinner.mp4"]
+precedence = "override"
+SPDX-FileCopyrightText = "2027 zccrs"
+SPDX-License-Identifier = "MIT"

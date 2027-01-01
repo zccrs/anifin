@@ -713,7 +713,20 @@ def make_long_clip(text, cache_dir=None):
 
 
 def make_long_spinner_clip(cache_dir=None, cfg=None):
-    """Reuse the status-free HLS spinner as a long MP4 for wait-mode playback."""
+    """Use the packaged wait spinner, generating it on older/broken installs."""
+    asset = os.path.join(os.path.dirname(__file__), "assets",
+                         "placeholder-wait-spinner.mp4")
+    try:
+        size = os.path.getsize(asset)
+        if size > 1000:
+            with open(asset, "rb") as fh:
+                header = fh.read(min(size, 1024 * 1024))
+            if header[4:8] == b"ftyp" and b"moov" in header and b"mdat" in header:
+                return asset
+    except OSError:
+        pass
+
+    # Keep this generation path for old deployments and damaged package files.
     seconds = _long_clip_seconds()
     width, height = _hls_dimensions(cfg)
     cdir = cache_dir or _cache_dir()

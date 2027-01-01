@@ -77,6 +77,40 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.addCleanup(placeholder._ACTIVE_CLIPS.clear)
         self.addCleanup(placeholder._WAIT_SUBTITLE_SESSIONS.clear)
 
+    def test_wait_spinner_uses_packaged_asset_without_ffmpeg(self):
+        with patch.object(placeholder, "_find_ffmpeg",
+                          side_effect=AssertionError("packaged spinner needs no ffmpeg")):
+            path = placeholder.make_long_spinner_clip()
+        self.assertEqual(os.path.basename(path), "placeholder-wait-spinner.mp4")
+        self.assertGreater(os.path.getsize(path), 1000)
+
+    def test_wait_spinner_generation_fallback_for_missing_or_damaged_asset(self):
+        for asset_bytes in (None, b"not an mp4"):
+            with self.subTest(asset=asset_bytes), tempfile.TemporaryDirectory() as tmp:
+                app_dir = Path(tmp) / "app"
+                assets = app_dir / "assets"
+                assets.mkdir(parents=True)
+                if asset_bytes is not None:
+                    (assets / "placeholder-wait-spinner.mp4").write_bytes(asset_bytes)
+                ff = app_dir / "ffmpeg"
+                ff.write_bytes(b"fake ffmpeg")
+                spinner_ts = app_dir / "spinner.ts"
+                spinner_ts.write_bytes(b"ts")
+                cache = app_dir / "cache"
+
+                def fake_run(cmd, **_kwargs):
+                    Path(cmd[-1]).write_bytes(b"generated mp4" * 200)
+
+                with patch.object(placeholder, "__file__", str(app_dir / "placeholder.py")), \
+                     patch.object(placeholder, "_find_ffmpeg", return_value=str(ff)), \
+                     patch.object(placeholder, "_hls_placeholder_ts", return_value=str(spinner_ts)), \
+                     patch.object(placeholder, "_long_clip_seconds", return_value=600), \
+                     patch.object(placeholder.subprocess, "run", side_effect=fake_run) as run:
+                    path = placeholder.make_long_spinner_clip(cache_dir=str(cache))
+                self.assertTrue(path.endswith(".mp4"))
+                self.assertTrue(os.path.isfile(path))
+                run.assert_called_once()
+
     def test_make_url_and_parse_path_edge_cases(self):
         cfg = {"public_base": "http://example.test"}
         self.assertEqual(placeholder.make_url(cfg, "ABCDEF123456", 0, -3),
