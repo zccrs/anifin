@@ -2254,7 +2254,8 @@ class H(BaseHTTPRequestHandler):
                     pass
                 w.setdefault("poster", w.get("poster_name") or "")
                 _apply_poster_cache(w, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
-                library.attach_movie_episode_poster_fallback(w)
+                library.attach_movie_episode_poster_fallback(
+                    w, meta_dir=cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
                 try:
                     _root = _work_metadata_root(cfg, w)
                     if _root:
@@ -2268,7 +2269,10 @@ class H(BaseHTTPRequestHandler):
                     pass
                 for _s in w.get("seasons") or []:
                     for _e in (_s.get("episodes") or _s.get("eps") or []):
-                        if isinstance(_e, dict) and _e.get("thumb") and not _e.get("thumb_v"):
+                        if not isinstance(_e, dict):
+                            continue
+                        _e.pop("_thumb_poster_fallback", None)
+                        if _e.get("thumb") and not _e.get("thumb_v"):
                             _e["thumb_v"] = str(w.get("poster_v") or "0")
                 return self._send(200, {"ok": True, "work": w})
             if path == "/api/img":

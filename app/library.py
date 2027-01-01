@@ -889,6 +889,7 @@ def _scan_work(root, rel, episode_detail=False):
                     if poster:
                         thumb = poster
                         thumb_v = _file_version(os.path.join(root, poster))
+                        ep["_thumb_poster_fallback"] = True
                 ep.update(name=en.get("title") or base, plot=en.get("plot") or "",
                           aired=en.get("aired") or "", rating=en.get("rating") or "",
                           thumb=thumb, thumb_v=thumb_v)
@@ -1180,15 +1181,62 @@ def builtin_dir():
 BUILTIN_DIR = IMAGE_BUILTIN_DIR
 
 
-def attach_movie_episode_poster_fallback(work):
+_IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+
+
+def _img_accessible_rel(rel, roots):
+    """按 /api/img 同款路径安全规则返回可加载文件的 (basename, realpath)。"""
+    rel = str(rel or "").replace("\\", "/")
+    if os.path.splitext(rel)[1].lower() not in _IMG_EXTS:
+        return "", ""
+    for base in roots:
+        text = str(base or "").strip()
+        if not text:
+            continue
+        root = os.path.abspath(text)
+        fp = os.path.abspath(os.path.join(root, rel))
+        if not fp.startswith(root + os.sep):
+            continue
+        rp, rr = os.path.realpath(fp), os.path.realpath(root)
+        if not rp.startswith(rr + os.sep) or not os.path.isfile(rp):
+            continue
+        return os.path.basename(rel), rp
+    return "", ""
+
+
+def _movie_poster_access_roots(meta_dir=None):
+    roots = []
+    for base in (meta_dir, ML.DEFAULT_USER_ROOT, ML.META_ROOT, "/data/meta"):
+        text = str(base or "").strip()
+        if not text:
+            continue
+        root = os.path.abspath(text)
+        if root not in roots:
+            roots.append(root)
+    return roots
+
+
+def _poster_accessible(work, poster, meta_dir=None):
+    rel = str(work.get("path") or "").strip("/")
+    if not rel or not poster:
+        return "", ""
+    found, fp = _img_accessible_rel(rel + "/" + poster, _movie_poster_access_roots(meta_dir))
+    if found:
+        return found, fp
+    return _img_accessible_rel(rel + "/" + poster, [os.path.abspath(builtin_dir())])
+
+
+def attach_movie_episode_poster_fallback(work, meta_dir=None):
     """电影分集没有独立剧照时复用作品海报，已有 thumb（如 -thumb.*）优先保留。"""
     if not isinstance(work, dict) or not is_movie_work(work):
         return work
     poster = str(work.get("poster") or work.get("poster_name") or "").strip()
     if not poster or "/" in poster or "\\" in poster or poster in (".", ".."):
         return work
-    if work.get("poster_cache") and poster not in POSTER_NAMES:
+    found, _fp = _poster_accessible(work, poster, meta_dir=meta_dir)
+    if not found:
         return work
+    poster = found
     poster_v = str(work.get("poster_v") or "")
     for s in work.get("seasons") or []:
         if not isinstance(s, dict):
@@ -1199,49 +1247,33 @@ def attach_movie_episode_poster_fallback(work):
             if str(e.get("thumb") or "").strip():
                 continue
             e["thumb"] = poster
+            e["_thumb_poster_fallback"] = True
             if not e.get("thumb_v"):
                 e["thumb_v"] = poster_v
     return work
 
 
 def _catalog_movie_poster(work, meta_dir=None):
-    """找电影作品目录/内置目录里可被 /api/img 加载的海报名与路径。"""
+    """找电影作品海报：只返回 /api/img 实际可加载且通过路径安全规则的文件。"""
     rel = str(work.get("path") or "").strip("/")
-    roots = []
-    seen = set()
-    if rel:
-        for base in (meta_dir, ML.META_ROOT, ML.DEFAULT_USER_ROOT, "/data/meta"):
-            text = str(base or "").strip()
-            if not text:
-                continue
-            path = os.path.abspath(text)
-            directory = os.path.abspath(os.path.join(path, rel))
-            if path in seen or not directory.startswith(path + os.sep):
-                continue
-            seen.add(path)
-            if os.path.isdir(directory):
-                roots.append(directory)
-        p_user = os.path.abspath(os.path.join("/data/user-library", rel))
-        if os.path.isdir(p_user):
-            roots.insert(0, p_user)
-    poster = str(work.get("poster") or work.get("poster_name") or "").strip()
-    if poster and "/" not in poster and "\\" not in poster and poster not in (".", ".."):
-        for root in roots:
-            fp = os.path.join(root, poster)
-            if os.path.isfile(fp):
-                return poster, fp, False
-        return poster, "", False
     if not rel:
         return "", "", False
-    for root in roots:
-        name = _poster_name(root)
-        if name:
-            return name, os.path.join(root, name), False
-    bdir = builtin_dir()
+    meta_roots = _movie_poster_access_roots(meta_dir)
+    bdir = os.path.abspath(builtin_dir())
+    candidates = []
+    poster = str(work.get("poster") or work.get("poster_name") or "").strip()
+    if poster and "/" not in poster and "\\" not in poster and poster not in (".", ".."):
+        candidates.append(poster)
     for name in POSTER_NAMES:
-        fp = os.path.join(bdir, rel, name)
-        if os.path.isfile(fp):
-            return name, fp, True
+        if name not in candidates:
+            candidates.append(name)
+    for name in candidates:
+        found, fp = _img_accessible_rel(rel + "/" + name, meta_roots)
+        if found:
+            return found, fp, False
+        found, fp = _img_accessible_rel(rel + "/" + name, [bdir])
+        if found:
+            return found, fp, True
     return "", "", False
 
 
@@ -1280,16 +1312,13 @@ def _with_movie_poster_fallback(work, meta_dir=None):
         return work
     out = dict(work)
     out["seasons"] = _copy_movie_episode_thumbs(work)
-    if not out.get("poster"):
-        out["poster"] = poster
-    if not out.get("poster_name"):
-        out["poster_name"] = poster
+    out["poster"] = poster
+    out["poster_name"] = poster
     out["has_poster"] = True
     if not out.get("poster_v") and fp:
         out["poster_v"] = _file_version(fp)
-    if "poster_cache" not in out:
-        out["poster_cache"] = bool(from_builtin)
-    return attach_movie_episode_poster_fallback(out)
+    out["poster_cache"] = bool(from_builtin)
+    return attach_movie_episode_poster_fallback(out, meta_dir=meta_dir)
 
 
 def _catalog_file():
