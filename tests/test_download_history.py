@@ -313,6 +313,56 @@ class DownloadHistoryApiTests(unittest.TestCase):
                 sock.close()
             danmu_history.reset_state()
 
+    def test_downloads_api_merges_same_danmu_task_and_sse_pushes_updates(self):
+        import socket
+        A = self.A
+        danmu_path = self.tmp.name + "/danmu_history.json"
+        with patch.object(A.danmu_history, "PATH", danmu_path):
+            danmu_history.reset_state()
+            A.C.patch({"history": [], "tasks": []})
+            first = danmu_history.record("triggered", item_id="c" * 32,
+                                         series="葬送的芙莉莲", season=1, episode=1)
+            payload = self.call("/api/downloads")
+            self.assertEqual(len(payload["danmu_history"]), 1)
+            self.assertEqual(payload["danmu_history"][0]["status"], "triggered")
+            self.assertEqual(payload["danmu_history"][0]["id"], first["id"])
+
+            saved = danmu_history.record("saved", item_id="c" * 32,
+                                         series="葬送的芙莉莲", season=1, episode=1,
+                                         site_id="danmuapi", comment_id="64057")
+            self.assertEqual(saved["id"], first["id"])
+            payload = self.call("/api/downloads")
+            self.assertEqual(len(payload["danmu_history"]), 1)
+            self.assertEqual(payload["danmu_history"][0]["id"], first["id"])
+            self.assertEqual(payload["danmu_history"][0]["status"], "saved")
+            self.assertEqual(payload["danmu_history"][0]["provider"], "danmuapi:64057")
+
+            sock = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=8)
+            try:
+                sock.sendall(b"GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                buf = b""
+                while b": connected" not in buf:
+                    buf += sock.recv(4096)
+                failed = danmu_history.record("failed", item_id="c" * 32,
+                                              series="葬送的芙莉莲", season=1, episode=1,
+                                              error="HTTP 500")
+                self.assertEqual(failed["id"], first["id"])
+                deadline = time.time() + 6
+                seen = b""
+                while b"event: danmu-download" not in seen and time.time() < deadline:
+                    seen += sock.recv(4096)
+                self.assertIn(b"event: danmu-download", seen)
+                self.assertIn(('"id":"' + first["id"] + '"').encode(), seen)
+                self.assertIn(b'"status":"failed"', seen)
+            finally:
+                sock.close()
+            payload = self.call("/api/downloads")
+            self.assertEqual(len(payload["danmu_history"]), 1)
+            self.assertEqual(payload["danmu_history"][0]["id"], first["id"])
+            self.assertEqual(payload["danmu_history"][0]["status"], "failed")
+            self.assertEqual(payload["danmu_history"][0]["error"], "HTTP 500")
+            danmu_history.reset_state()
+
     def test_library_api_primes_download_work_index(self):
         A = self.A
         A.C.patch({"history": [], "tasks": [], "ignored_builtin": []})
@@ -348,3 +398,4 @@ class FrontendHistoryGroupingTests(unittest.TestCase):
                        for ref in refs if (assets / ref[2:]).is_file())
         self.assertIn("按作品/系列分组", blob)
         self.assertIn("group_key", blob)
+        self.assertIn("仅显示最近", blob)

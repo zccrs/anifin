@@ -735,21 +735,21 @@ class DanmuRefreshTest(unittest.TestCase):
                          "danmuapi:64057")
         self.assertTrue((Path(self._tmp.name) / "Season 02" / "东京 - S02E01.xml").is_file())
         rows = danmu_history.records()
-        self.assertEqual([r["status"] for r in reversed(rows)],
-                         ["triggered", "saved"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "saved")
         self.assertEqual(rows[0]["series"], "葬送的芙莉莲 第一季")
         self.assertEqual(rows[0]["episode"], 1)
         self.assertEqual(rows[0]["provider"], "danmuapi:64057")
-        self.assertEqual(rows[1]["status"], "triggered")
-        self.assertEqual(len(danmu_history.events_after(0)), 2)
+        self.assertEqual([r["status"] for r in danmu_history.events_after(0)],
+                         ["triggered", "saved"])
 
     def test_playback_records_skipped_and_failed_outcomes(self):
         fake = FakeJelly(_season_item(), [], danmu_exists=True)
         danmu_refresh.ensure_playback_danmu(
             EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
         rows = danmu_history.records()
-        self.assertEqual([r["status"] for r in reversed(rows)],
-                         ["triggered", "skipped"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "skipped")
         self.assertEqual(rows[0]["reason"], "exists")
 
         danmu_history.reset_state()
@@ -764,8 +764,8 @@ class DanmuRefreshTest(unittest.TestCase):
                 EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
         self.assertFalse(result.get("ok"))
         rows = danmu_history.records()
-        self.assertEqual([r["status"] for r in reversed(rows)],
-                         ["triggered", "failed"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "failed")
         self.assertIn("no matching source", rows[0]["error"])
         self.assertEqual(rows[0]["item_id"], EPISODE_ID)
 
@@ -781,8 +781,8 @@ class DanmuRefreshTest(unittest.TestCase):
                 EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=500)
         self.assertTrue(result.get("queued"))
         rows = danmu_history.records()
-        self.assertEqual([r["status"] for r in reversed(rows)],
-                         ["triggered", "queued"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "queued")
         self.assertIn("no matching source", rows[0]["error"])
 
 
@@ -949,8 +949,8 @@ class DanmuRefreshTest(unittest.TestCase):
         self.assertEqual(fake.downloads, [("danmuapi", "65088")])
         self.assertEqual(fake.refreshed_ids, [])
         rows = danmu_history.records()
-        self.assertEqual([r["status"] for r in reversed(rows)],
-                         ["triggered", "saved"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "saved")
         self.assertEqual(rows[0]["series"], "药屋少女的呢喃 第一季")
         self.assertEqual(rows[0]["provider"], "danmuapi:65088")
         self.assertEqual(rows[0]["error"], "")

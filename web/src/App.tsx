@@ -833,7 +833,25 @@ const Toggle = ({ checked, onChange, label, labelSide = 'right', disabled }: Any
 )
 
 const IMAGE_CACHE_RECENT_LIMIT = 30
+const DANMU_HISTORY_RECENT_LIMIT = 30
+const DANMU_HISTORY_MAX = 200
 const HOME_PAGE_SIZE = 24
+
+const applyDanmuEvent = (prev: Any, rec: Any) => {
+  if (!rec || typeof rec !== 'object') return prev
+  const list = Array.isArray(prev && prev.danmu_history) ? prev.danmu_history as Any[] : []
+  let idx = rec.id ? list.findIndex((r: Any) => r && r.id === rec.id) : -1
+  if (idx < 0 && rec.item_id) idx = list.findIndex((r: Any) => r && r.item_id === rec.item_id)
+  let next: Any[]
+  if (idx >= 0) {
+    next = list.slice()
+    next[idx] = { ...list[idx], ...rec }
+  } else {
+    next = [rec, ...list]
+  }
+  if (next.length > DANMU_HISTORY_MAX) next = next.slice(0, DANMU_HISTORY_MAX)
+  return { ...(prev || {}), danmu_history: next }
+}
 
 const cnSeasonNum = (n: any) => {
   const v = Number(n || 1)
@@ -1065,6 +1083,7 @@ export default function App() {
   const [metaHist, setMetaHist] = useState<Any[]>([])
   const [metaHistOpen, setMetaHistOpen] = useState(false)
   const [metaLabels, setMetaLabels] = useState<Any>({})
+  const [danmuOpen, setDanmuOpen] = useState(false)
   const [imageCache, setImageCache] = useState<Any>({ items: [], total: 0, count: 0, total_bytes: 0 })
   const [imageCacheSummary, setImageCacheSummary] = useState<Any>(null)
   const [imageCacheOpen, setImageCacheOpen] = useState(false)
@@ -1431,7 +1450,13 @@ export default function App() {
           if (t && srcTaskApplyRef.current) srcTaskApplyRef.current(t)
         } catch (e) {}
       })
-      es.addEventListener('danmu-download', () => { if (!document.hidden) scheduleRefresh() })
+      es.addEventListener('danmu-download', (ev: Any) => {
+        if (document.hidden) return
+        let rec: Any = null
+        try { rec = JSON.parse((ev && ev.data) || '{}') } catch (e) {}
+        if (rec && (rec.id || rec.seq || rec.item_id)) setDl((prev: Any) => applyDanmuEvent(prev, rec))
+        else scheduleRefresh()
+      })
     } catch (e) {}
     const onVis = () => { if (active && !document.hidden) refresh() }
     document.addEventListener('visibilitychange', onVis)
@@ -2970,33 +2995,6 @@ export default function App() {
               <div className="mt-2 text-xs text-[color:var(--text-3)]">任务 {((dl && dl.tasks) || []).length} 个 · 历史 {((dl && dl.history) || []).length} 条 · 弹幕记录 {((dl && dl.danmu_history) || []).length} 条</div>
             </Panel>
             <Panel className="p-4">
-              <div className="mb-2 flex items-baseline justify-between gap-2">
-                <div className="text-sm font-semibold">弹幕下载记录</div>
-                <div className="text-[11px] text-[color:var(--text-3)]">播放触发 / 跳过 / 成功 / 插件排队 / 失败 · SSE 实时刷新</div>
-              </div>
-              {(((dl && dl.danmu_history) || []) as Any[]).map((r: Any) => {
-                const st = String(r.status || '')
-                const cls = st === 'failed' ? 'text-red-500' : st === 'saved' ? 'text-emerald-500' : st === 'queued' ? 'text-amber-500' : 'opacity-60'
-                const label = st === 'triggered' ? '触发' : st === 'saved' ? '已保存' : st === 'queued' ? '插件排队' : st === 'skipped' ? '跳过' : st === 'failed' ? '失败' : st
-                return (
-                  <div key={r.id || r.seq} className="border-t border-current/5 py-1.5 text-xs" data-danmu-status={st}>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={'shrink-0 font-semibold ' + cls}>{label}</span>
-                      <span className="min-w-0 flex-1 break-words">{r.series || '未知作品'}{r.season || r.episode ? ' · ' + (r.season ? 'S' + String(r.season).padStart(2, '0') : '') + (r.episode ? 'E' + String(r.episode).padStart(2, '0') : '') : ''}{r.episode_name ? ' · ' + r.episode_name : ''}</span>
-                      <span className="shrink-0 text-[10px] text-[color:var(--text-3)]">{r.time || (r.at ? fmtHistTime(Number(r.at)) : '')}</span>
-                    </div>
-                    <div className="mt-0.5 break-words text-[10px] text-[color:var(--text-3)]">
-                      {r.provider ? ('源站 ' + r.provider) : ''}
-                      {r.item_id ? (' · item_id ' + r.item_id) : ''}
-                      {r.message ? (' · ' + r.message) : ''}
-                    </div>
-                    {r.error ? <div className="mt-0.5 break-words text-[10px] text-red-500">错误：{r.error}</div> : null}
-                  </div>
-                )
-              })}
-              {!((dl && dl.danmu_history) || []).length && <div className="text-xs text-[color:var(--text-3)]">暂无弹幕下载记录（播放剧集时会自动触发并记录）</div>}
-            </Panel>
-            <Panel className="p-4">
               <div className="mb-2 text-sm font-semibold">元数据刷新</div>
               {metaJob ? (
                 <div className="text-xs leading-6">
@@ -3045,6 +3043,49 @@ export default function App() {
                       </div>
                     )
                   })}
+                </div>
+              )}
+            </Panel>
+            <Panel className="p-4">
+              <button type="button" aria-expanded={danmuOpen}
+                className="flex w-full items-center gap-2 text-left"
+                onClick={() => setDanmuOpen((v) => !v)}>
+                <span className="shrink-0 text-sm font-semibold">弹幕下载记录</span>
+                <span className="min-w-0 flex-1 truncate text-right text-xs text-[color:var(--text-3)]">
+                  {((dl && dl.danmu_history) || []).length} 条 · SSE 实时刷新
+                </span>
+                <span className="shrink-0 text-xs text-[color:var(--text-3)]">{danmuOpen ? '▴' : '▾'}</span>
+              </button>
+              {danmuOpen && (
+                <div className="mt-3 border-t border-current/10">
+                  <div className="max-h-80 overflow-auto">
+                    {(((dl && dl.danmu_history) || []) as Any[]).slice(0, DANMU_HISTORY_RECENT_LIMIT).map((r: Any) => {
+                      const st = String(r.status || '')
+                      const cls = st === 'failed' ? 'text-red-500' : st === 'saved' ? 'text-emerald-500' : st === 'queued' ? 'text-amber-500' : 'opacity-60'
+                      const label = st === 'triggered' ? '触发' : st === 'saved' ? '已保存' : st === 'queued' ? '插件排队' : st === 'skipped' ? '跳过' : st === 'failed' ? '失败' : st
+                      return (
+                        <div key={r.id || r.seq} className="border-t border-current/5 py-1.5 text-xs first:border-t-0" data-danmu-status={st}>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={'shrink-0 font-semibold ' + cls}>{label}</span>
+                            <span className="min-w-0 flex-1 break-words">{r.series || '未知作品'}{r.season || r.episode ? ' · ' + (r.season ? 'S' + String(r.season).padStart(2, '0') : '') + (r.episode ? 'E' + String(r.episode).padStart(2, '0') : '') : ''}{r.episode_name ? ' · ' + r.episode_name : ''}</span>
+                            <span className="shrink-0 text-[10px] text-[color:var(--text-3)]">{r.time || (r.at ? fmtHistTime(Number(r.at)) : '')}</span>
+                          </div>
+                          <div className="mt-0.5 break-words text-[10px] text-[color:var(--text-3)]">
+                            {r.provider ? ('源站 ' + r.provider) : ''}
+                            {r.item_id ? (' · item_id ' + r.item_id) : ''}
+                            {r.message ? (' · ' + r.message) : ''}
+                          </div>
+                          {r.error ? <div className="mt-0.5 break-words text-[10px] text-red-500">错误：{r.error}</div> : null}
+                        </div>
+                      )
+                    })}
+                    {!((dl && dl.danmu_history) || []).length && <div className="py-2 text-xs text-[color:var(--text-3)]">暂无弹幕下载记录（播放剧集时会自动触发并记录）</div>}
+                  </div>
+                  {((dl && dl.danmu_history) || []).length > 0 && (
+                    <div className="border-t border-current/10 py-2 text-xs text-[color:var(--text-3)]">
+                      仅显示最近 {DANMU_HISTORY_RECENT_LIMIT} 条{((dl && dl.danmu_history) || []).length > DANMU_HISTORY_RECENT_LIMIT ? ('（共 ' + ((dl && dl.danmu_history) || []).length + ' 条）') : ''}
+                    </div>
+                  )}
                 </div>
               )}
             </Panel>
