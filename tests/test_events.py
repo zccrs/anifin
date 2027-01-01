@@ -34,6 +34,8 @@ class EventBusTests(unittest.TestCase):
 
     def test_publish_advances_sse_revision(self):
         before = events.revision()
+        events.publish("download.progress.internal", {"ep": 1})
+        self.assertEqual(events.revision(), before)
         events.publish("download.requested", {"work_id": "demo1", "ep": 1})
         self.assertEqual(events.revision(), before + 1)
 

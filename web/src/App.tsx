@@ -1365,7 +1365,7 @@ export default function App() {
   const refreshDownloads = async () => {
     try {
       const d = await api('/api/downloads')
-      if (d && d.ok) setDl((prev: Any) => {
+      if (d && d.ok) {
         const tasks = d.tasks || []
         const history = d.history || []
         const realKeys = new Set([...tasks, ...history].filter((x: Any) => x.work && x.ep).map((x: Any) => String(x.work) + ':' + String(x.season || 1) + ':' + String(x.ep)))
@@ -1373,8 +1373,8 @@ export default function App() {
           ? !realKeys.has(String(x.work) + ':' + String(x.season || 1) + ':' + String(x.ep))
           : ![...tasks, ...history].some((item: Any) => String(item.work || '') === String(x.work) && Number(item.season || 1) === Number(x.season || 1)))
         const pending = optimisticDownloads.current.filter((x: Any) => x.ep || !history.some((h: Any) => h.work === x.work && h.title === x.title))
-        return { ...d, history: [...pending, ...history] }
-      })
+        setDl((prev: Any) => ({ ...(prev || {}), ...d, history: [...pending, ...history] }))
+      }
     } catch (e) {}
   }
   const showDownloadPlaceholder = (workId: string, season: number, ep: number, name = '') => {
@@ -1392,10 +1392,16 @@ export default function App() {
   }
   const showSourcePlaceholder = (workId: string, season: number, label: string) => {
     const work = works.find((w: Any) => String(w.id) === String(workId))
+    const placeholderId = 'source:' + String(workId) + ':' + String(season) + ':' + Date.now() + ':' + Math.random().toString(36).slice(2)
     const row = { work: String(workId), work_name: (work && work.title) || '下载任务', title: label || '整季来源下载', season,
-      status: 'searching', state: '请求已发送，等待任务入队…', at: Date.now() / 1000, _optimistic: true }
+      status: 'searching', state: '请求已发送，等待任务入队…', at: Date.now() / 1000, _optimistic: true, _optimistic_id: placeholderId }
     optimisticDownloads.current = [row, ...optimisticDownloads.current]
     setDl((prev: Any) => ({ ...(prev || {}), tasks: (prev && prev.tasks) || [], history: [row, ...((prev && prev.history) || [])] }))
+    return placeholderId
+  }
+  const clearSourcePlaceholder = (placeholderId: string) => {
+    optimisticDownloads.current = optimisticDownloads.current.filter((x: Any) => x._optimistic_id !== placeholderId)
+    setDl((prev: Any) => ({ ...(prev || {}), history: ((prev && prev.history) || []).filter((h: Any) => h._optimistic_id !== placeholderId) }))
   }
   const failDownloadPlaceholder = (workId: string, season: number, ep: number, error: string) => {
     const key = String(workId) + ':' + String(season || 1) + ':' + String(ep)
@@ -1403,12 +1409,6 @@ export default function App() {
     setDl((prev: Any) => ({ ...(prev || {}), history: ((prev && prev.history) || []).map((h: Any) =>
       String(h.work || '') + ':' + String(h.season || 1) + ':' + String(h.ep || '') === key
         ? { ...h, status: 'failed', error, state: error } : h) }))
-  }
-  const failSourcePlaceholder = (workId: string, season: number, label: string, error: string) => {
-    optimisticDownloads.current = optimisticDownloads.current.filter((x: Any) => !(x.work === String(workId) && x.season === season && x.title === label))
-    setDl((prev: Any) => ({ ...(prev || {}), history: ((prev && prev.history) || []).filter((h: Any) =>
-      !(h.work === String(workId) && h.season === season && h.title === label)) }))
-    showBanner('下载失败：' + error)
   }
   const refreshDownloadsPage = () => Promise.all([
     refreshDownloads(),
@@ -1472,6 +1472,9 @@ export default function App() {
   useEffect(() => {
     let active = true
     let throttleTimer: ReturnType<typeof setTimeout> | null = null
+    let downloadsRefreshTimer: ReturnType<typeof setTimeout> | null = null
+    let downloadsRefreshInFlight = false
+    let downloadsRefreshPending = false
     let dirty = false
     const refresh = () => {
       loadNotes()
@@ -1492,12 +1495,29 @@ export default function App() {
         if (dirty) { dirty = false; scheduleRefresh() }
       }, 400)
     }
+    const scheduleDownloadsRefresh = () => {
+      if (downloadsRefreshInFlight) { downloadsRefreshPending = true; return }
+      if (downloadsRefreshTimer) return
+      downloadsRefreshTimer = setTimeout(async () => {
+        downloadsRefreshTimer = null
+        if (!active || document.hidden) return
+        downloadsRefreshInFlight = true
+        try { await Promise.all([refreshDownloads(), loadNotes()]) } catch (e) {}
+        finally {
+          downloadsRefreshInFlight = false
+          if (downloadsRefreshPending) {
+            downloadsRefreshPending = false
+            scheduleDownloadsRefresh()
+          }
+        }
+      }, 100)
+    }
     let es: EventSource | null = null
     try {
       es = new EventSource('/api/events')
       es.addEventListener('change', () => {
         if (document.hidden) return
-        if (page === 'downloads') { void refreshDownloads(); void loadNotes() }
+        if (page === 'downloads') scheduleDownloadsRefresh()
         else scheduleRefresh()
       })
       es.addEventListener('source-refresh', (ev: Any) => {
@@ -1522,6 +1542,7 @@ export default function App() {
     return () => {
       active = false
       clearTimeout(throttleTimer)
+      clearTimeout(downloadsRefreshTimer)
       clearInterval(poll)
       try { es?.close() } catch (e) {}
       document.removeEventListener('visibilitychange', onVis)
@@ -2805,13 +2826,16 @@ export default function App() {
                 const vp = ((eps0.find((e: Any) => e && e.video_path) || {}) as Any).video_path || ''
                 const vdir = vp ? String(vp).replace(/\/[^\/]+$/, '') : ''
                 const downloadSource = async (source: string, group: string) => {
+                  const placeholderId = showSourcePlaceholder(cur.id, dsn0, source + (group ? ' · ' + group : ''))
                   try {
-                    showSourcePlaceholder(cur.id, dsn0, source + (group ? ' · ' + group : ''))
                     const r = await post('/api/work/download_source', { id: cur.id, season: dsn0, source, group })
                     showBanner(r.ok ? ('已加入下载：' + source + (group ? ' · ' + group : '') + (r.added ? ('（' + r.added + ' 集）') : '')) : ('下载失败：' + (r.error || '')))
+                    clearSourcePlaceholder(placeholderId)
                     if (r.ok) setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200)
-                    else failSourcePlaceholder(cur.id, dsn0, source + (group ? ' · ' + group : ''), r.error || '请求失败')
-                  } catch (e) { failSourcePlaceholder(cur.id, dsn0, source + (group ? ' · ' + group : ''), '请求失败') }
+                  } catch (e) {
+                    clearSourcePlaceholder(placeholderId)
+                    showBanner('下载触发失败')
+                  }
                 }
                 const setDefaultSource = async (source: string, group: string, up = '') => {
                   try {
@@ -3245,7 +3269,7 @@ export default function App() {
                     {open && (
                       <div className="pb-1 pl-5">
                         {(g.items as Any[]).map((h: Any, i: number) => (
-                          <div key={i} className="flex items-start gap-2 border-t border-current/5 py-1.5 text-xs">
+                          <div key={i} data-testid="download-history-row" className="flex items-start gap-2 border-t border-current/5 py-1.5 text-xs">
                             <div className="min-w-0 flex-1">
                               <div className="break-words" title={h.name || h.title || ''}>
                                 {h.ep ? ('第' + h.ep + '集') : (h.title || h.name || '未知文件')}

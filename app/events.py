@@ -15,6 +15,14 @@ _LOCK = threading.RLock()
 _SUBS: dict[str, list] = {}
 _TIMERS: dict[str, threading.Timer] = {}
 _REVISION = 0
+_SSE_CHANGE_EVENTS = frozenset({
+    "download.requested", "tasks.changed", "config.changed", "meta.updated",
+    "library.changed", "library.updated", "library.invalidated",
+    "follow.changed", "follow.refresh", "follow.refresh_requested",
+    "file.landed", "file_created", "download.completed",
+    "playback.requested", "check.requested", "meta.marker.changed",
+    "meta_changed", "metadata.updated",
+})
 
 
 def subscribe(event: str, callback, *, once: bool = False):
@@ -34,7 +42,8 @@ def publish(event: str, payload=None) -> int:
     """Call subscribers synchronously; a failing subscriber never breaks others."""
     global _REVISION
     with _LOCK:
-        _REVISION += 1
+        if str(event) in _SSE_CHANGE_EVENTS:
+            _REVISION += 1
         entries = list(_SUBS.get(str(event)) or [])
         if entries:
             remaining = []

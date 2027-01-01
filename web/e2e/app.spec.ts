@@ -352,6 +352,9 @@ test('retry shows an immediate download placeholder and replaces it with the bac
   const retry = page.getByRole('button', { name: '重试', exact: true })
   await expect(retry).toBeVisible()
   const triggerStartedAt = Date.now()
+  const historyRow = page.getByTestId('download-history-row').first()
+  await expect(historyRow).toHaveCount(1)
+  await historyRow.evaluate((el) => { (window as any).__downloadHistoryRow = el })
   const placeholderMs = await page.evaluate(() => new Promise<number>((resolve, reject) => {
     const started = performance.now()
     const observer = new MutationObserver(() => {
@@ -369,9 +372,40 @@ test('retry shows an immediate download placeholder and replaces it with the bac
   }))
   expect(placeholderMs).toBeLessThan(200)
   console.log(`download placeholder DOM render: ${placeholderMs.toFixed(1)} ms`)
+  await expect(page.getByText('查找片源中…')).toBeVisible()
+  await expect(page.getByTestId('download-history-row')).toHaveCount(1)
   await expect(page.getByText(/第1集 · S01E01/)).toBeVisible()
   await expect(page.getByText('已找到片源，准备下载', { exact: true })).toBeVisible()
+  await expect(page.getByText('查找片源中…')).toHaveCount(0)
+  expect(await page.evaluate(() => (window as any).__downloadHistoryRow === document.querySelector('[data-testid="download-history-row"]'))).toBe(true)
   console.log(`backend task replaced placeholder in ${(Date.now() - triggerStartedAt).toFixed(1)} ms`)
+})
+
+test('successful season-source request clears its placeholder when no server row matches', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/work?id=*', route => route.fulfill({ json: { ok: true, work: {
+    ...work,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', sources: [
+      { source: 'dmhy', group: '测试字幕组', title: '测试字幕组 - S01E01 1080p' },
+    ] }] }],
+  } } }))
+  await page.route('**/api/work/download_source', async route => {
+    await new Promise(resolve => setTimeout(resolve, 600))
+    await route.fulfill({ json: { ok: true, added: 1 } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: /视频来源 可下载 1 个来源/ }).click()
+  await expect(page.getByText('测试字幕组', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下载', exact: true }).last().click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  await expect(page.getByRole('button', { name: /测试作品.*1 条/ })).toBeVisible()
+  await expect(page.getByText('测试字幕组')).toBeVisible()
+  await expect(page.getByText('暂无记录')).toBeVisible({ timeout: 3000 })
+  await expect(page.getByRole('button', { name: /测试作品.*1 条/ })).toHaveCount(0)
 })
 
 test('follow dialog removes the local source list and marks downloaded groups', async ({ page }) => {
