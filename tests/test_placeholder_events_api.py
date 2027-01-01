@@ -412,6 +412,28 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertIn("53%", second)
         self.assertNotIn("进行中", second)
 
+    def test_static_hls_spinner_uses_black_background(self):
+        ff = "/tmp/anifin-pr6-audit/ffmpeg"
+        if not (os.path.isfile(ff) and os.access(ff, os.X_OK)):
+            self.skipTest("audit ffmpeg unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            commands = []
+            def fake_run(cmd, **_kwargs):
+                commands.append(cmd)
+                Path(cmd[-1]).write_bytes(b"x" * 2048)
+            with patch.object(placeholder, "_find_ffmpeg", return_value=ff), \
+                 patch.object(placeholder, "_cache_dir", return_value=tmp), \
+                 patch.object(placeholder.subprocess, "run", side_effect=fake_run):
+                path = placeholder._hls_placeholder_ts("", static=True, cfg={})
+            self.assertTrue(path)
+            cmd = commands[0]
+            input_spec = cmd[cmd.index("-i") + 1]
+            spinner_filter = cmd[cmd.index("-vf") + 1]
+            self.assertEqual(input_spec, "color=c=0x000000:s=640x360:r=24:d=1")
+            self.assertIn("0x38bdf8", spinner_filter)
+            self.assertIn("iw/2", spinner_filter)
+            self.assertNotIn("drawtext", spinner_filter)
+
     def test_hls_real_mp4_12s_integration(self):
         ff = "/tmp/anifin-pr6-audit/ffmpeg"
         source = "/tmp/anifin-pr6-audit/input-12s.mp4"
@@ -450,6 +472,15 @@ class PlaceholderHelpersTest(unittest.TestCase):
             hashes = {line.rsplit(",", 1)[-1].strip() for line in frames.splitlines()
                       if line.startswith("0,")}
             self.assertGreater(len(hashes), 4)
+            rgb = subprocess.run(
+                [ff, "-hide_banner", "-loglevel", "error", "-i", spinner,
+                 "-map", "0:v:0", "-frames:v", "1", "-f", "rawvideo",
+                 "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+            self.assertLessEqual(max(rgb[:3]), 2)  # top-left pixel remains pure black
+            cyan = [(i // 3 % 640, i // 3 // 640) for i in range(0, len(rgb), 3)
+                    if rgb[i + 2] > 130 and rgb[i + 1] > 120 and rgb[i] < 100]
+            self.assertGreater(len(cyan), 100)
+            self.assertTrue(all(220 <= x <= 420 and 80 <= y <= 280 for x, y in cyan))
             session["ph_text"] = "115 离线下载 53%"
             cue = placeholder._hls_subtitle_vtt(session, 0)
             self.assertIn("《Test》第 1 集「第一集」  115 离线下载 53%", cue)
