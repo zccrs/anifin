@@ -1216,11 +1216,8 @@ for _tool in _COMMUNITY_TOOLS:
 
 
 def _connection_gate(rpc, key=None):
-    """断开后只允许携带新 key 的连接重新接入；错误 key 一律拒绝。"""
+    """断开后只允许携带新 key 的连接重新接入；错误 key 一律拒绝（通知也不豁免）。"""
     try:
-        method = (rpc or {}).get("method") or ""
-        if method.startswith("notifications/"):
-            return ""
         cfg = C.load()
         a = cfg.get("assistant") or {}
         conn = a.get("connection") or {}
@@ -1248,23 +1245,29 @@ def _touch_connection(rpc, key=None):
         cfg = C.load()
         a = dict(cfg.get("assistant") or {})
         conn = dict(a.get("connection") or {})
+        akey = str(a.get("key") or "")
+        # 只有带有效 key 的 MCP 调用才算小龙猫回应；通知也不能绕过 key 校验
+        if not akey or str(key or "") != akey:
+            return
         now = int(time.time())
         prev = int(conn.get("last_seen") or 0)
         changed = False
         if conn.get("disconnected"):
-            if str(key or "") != str(a.get("key") or ""):
-                return
             conn["disconnected"] = False
             conn["disconnected_at"] = 0
             conn["connected"] = True
             conn["first_at"] = now
             changed = True
         if not conn.get("connected"):
-            conn["connected"] = True; conn.setdefault("first_at", now); changed = True
+            conn["connected"] = True
+            if not conn.get("first_at"):
+                conn["first_at"] = now
+            changed = True
+        # 任意带有效 key 的 MCP 调用都是小龙猫的回应：清除待回应探测并恢复在线
         if conn.get("offline_reason"):
             conn["offline_reason"] = ""; changed = True
-        if conn.get("disconnected"):
-            conn["disconnected"] = False; conn["disconnected_at"] = 0; changed = True
+        if conn.get("pending_probe"):
+            conn["pending_probe"] = None; changed = True
         if client and conn.get("client") != client:
             conn["client"] = client; changed = True
         if now - prev >= 5:

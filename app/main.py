@@ -1782,6 +1782,8 @@ class H(BaseHTTPRequestHandler):
                     a["key"] = secrets.token_hex(8)
                     a["connection"] = {"connected": False, "disconnected": True, "last_seen": 0,
                                        "first_at": 0, "client": "", "calls": 0,
+                                       "offline_reason": "", "pending_probe": None,
+                                       "last_client_report": None,
                                        "disconnected_at": int(time.time())}
                     a["disconnect_notice"] = "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效；请让用户重新发送新的 Anifin 连接说明。"
                     cur["assistant"] = a
@@ -3218,6 +3220,8 @@ class H(BaseHTTPRequestHandler):
                     a["key"] = secrets.token_hex(8)
                     a["connection"] = {"connected": False, "disconnected": True, "last_seen": 0,
                                        "first_at": 0, "client": "", "calls": 0,
+                                       "offline_reason": "", "pending_probe": None,
+                                       "last_client_report": None,
                                        "disconnected_at": int(time.time())}
                     a["disconnect_notice"] = "用户已在 Anifin 中断开小龙猫连接，旧连接 key 已失效；请让用户重新发送新的 Anifin 连接说明。"
                     cur["assistant"] = a

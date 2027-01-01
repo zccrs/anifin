@@ -4000,6 +4000,7 @@ function Settings(p: Any) {
   const [asstStatus, setAsstStatus] = useState<Any>(null)
   const [asstPing, setAsstPing] = useState<Any>(null)
   const asstPingRef = useRef(0)
+  const asstPingTimerRef = useRef<number | null>(null)
   const reloadConnectInfo = () => api('/api/assistant/connect').then((d) => { if (d && d.ok) setConnectInfo(d); return d })
   useEffect(() => { reloadConnectInfo() }, [])
   useEffect(() => {
@@ -4009,29 +4010,46 @@ function Settings(p: Any) {
     const t = setInterval(load, 4000)
     return () => { live = false; clearInterval(t) }
   }, [])
+  const runAssistantPing = async (manual: boolean) => {
+    try {
+      const r: Any = await post('/api/assistant/ping', {})
+      setAsstPing(r)
+      clearTimeout(asstPingTimerRef.current ?? undefined)
+      asstPingTimerRef.current = setTimeout(() => {
+        asstPingTimerRef.current = null
+        setAsstPing(null)
+      }, 10000)
+      if (manual) {
+        if (r && r.sent) showBanner('已向小龙猫发送连接检查，等待回应…')
+        else if (r && r.endpoint === false) showBanner('尚未配置小龙猫消息接口，无法发送连接检查')
+        else showBanner('连接检查发送失败：' + ((r && r.error) || '未知错误'))
+      }
+      const st = await api('/api/assistant/status')
+      if (st && st.ok) setAsstStatus(st)
+    } catch {
+      if (manual) showBanner('连接检查请求失败')
+      else setAsstPing({ sent: false, endpoint: null, error: 'ping failed' })
+    }
+  }
+  useEffect(() => () => clearTimeout(asstPingTimerRef.current ?? undefined), [])
   useEffect(() => {
     const el = document.getElementById('set-assistant')
     if (!el || typeof IntersectionObserver === 'undefined') return
     let live = true
-    let clearTimer: any = null
     const obs = new IntersectionObserver((entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return
+      if (!live || !entries.some((e) => e.isIntersecting)) return
       const now = Date.now()
       if (now - asstPingRef.current < 30000) return
       asstPingRef.current = now
-      post('/api/assistant/ping', {}).then((r: Any) => {
-        if (!live) return
-        setAsstPing(r)
-        if (clearTimer) clearTimeout(clearTimer)
-        clearTimer = setTimeout(() => { if (live) setAsstPing(null) }, 10000)
-        setTimeout(() => { if (live) api('/api/assistant/status').then((d) => { if (live && d && d.ok) setAsstStatus(d) }) }, 1500)
-      }).catch(() => { if (live) setAsstPing({ sent: false, endpoint: false, error: 'ping failed' }) })
+      runAssistantPing(false)
     }, { threshold: 0.15 })
     obs.observe(el)
-    return () => { live = false; obs.disconnect(); if (clearTimer) clearTimeout(clearTimer) }
+    return () => { live = false; obs.disconnect() }
   }, [])
   useEffect(() => { if (connectDlg) reloadConnectInfo() }, [connectDlg])
   const agoText = (sec: number) => sec == null ? '' : sec < 60 ? sec + ' 秒' : sec < 3600 ? Math.floor(sec / 60) + ' 分钟' : Math.floor(sec / 3600) + ' 小时'
+  const asstTimeoutMin = Math.max(1, Math.round(((asstStatus && (asstStatus.probe_timeout || asstStatus.offline_timeout)) || 180) / 60))
+  const asstCheckWaiting = !!(asstStatus && asstStatus.waiting && asstStatus.pending_probe && asstStatus.pending_probe.kind === 'check')
   const copyConnect = async () => {
     let t = connectInfo && connectInfo.text
     if (!t) {
@@ -4462,14 +4480,18 @@ function Settings(p: Any) {
 
       <Panel id="set-assistant" className="p-4">
         <div className="mb-2 text-[17px] font-semibold tracking-[-0.01em]">小龙猫联动</div>
-        {asstStatus && (asstStatus.status === 'key_invalid' || (asstStatus.client_report && asstStatus.client_report.state === 'key_invalid')) && (
+        {asstStatus && asstStatus.status === 'key_invalid' && (
           <div role="alert" className="mb-3 rounded-xl border border-red-400/40 bg-red-500/10 px-3 py-2 text-xs leading-5 text-red-500">
-            小龙猫已报告连接 key 失效/连接断开，当前不视为已连接。请重新复制连接说明发给小龙猫。
+            小龙猫已报告连接 key 失效，连接已断开。请重新复制连接说明发给小龙猫；收到新的有效 MCP 调用或在线状态上报后会自动恢复。
           </div>
         )}
         {asstStatus && asstStatus.status === 'offline' && (
           <div role="alert" className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs leading-5 text-amber-600">
-            小龙猫当前离线（已超过 {Math.round((asstStatus.offline_timeout || 600) / 60)} 分钟无活动{asstStatus.ago != null ? '，最近活动 ' + agoText(asstStatus.ago) + '前' : ''}），连接已视为断开。可重新复制连接说明唤醒它。
+            {asstStatus.offline_reason === 'message_no_response'
+              ? `向小龙猫发送消息后等待 ${asstTimeoutMin} 分钟无回应，已视为断开。小龙猫下次调用 MCP 或上报在线后会自动恢复。`
+                : asstStatus.offline_reason === 'check_no_response'
+                ? `连接检查发出后等待 ${asstTimeoutMin} 分钟无回应，已视为断开。小龙猫下次调用 MCP 或上报在线后会自动恢复。`
+                : '小龙猫当前离线。小龙猫下次调用 MCP 或上报在线后会自动恢复。'}
           </div>
         )}
         {asstStatus && asstStatus.status === 'disconnected' && (
@@ -4477,16 +4499,20 @@ function Settings(p: Any) {
             已与小龙猫断开连接；需要重新发送新的连接说明才能再次连接。
           </div>
         )}
+        {asstStatus && asstStatus.waiting && asstStatus.pending_probe && (
+          <div role="status" className="mb-3 rounded-xl border border-current/20 bg-current/5 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
+            {asstStatus.pending_probe.kind === 'check' ? '连接检查已发送' : '消息已发送'}，等待回应…（约 {Math.max(1, Math.ceil((asstStatus.pending_probe.remaining || 0) / 60))} 分钟内无回应将视为断开）
+          </div>
+        )}
         {asstPing && asstPing.endpoint === false && (
           <div role="status" className="mb-3 rounded-xl border border-current/20 bg-current/5 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
             尚未配置小龙猫消息接口，无法主动发探测消息；可在下方填写“小龙猫消息接口”并保存。
           </div>
         )}
-        {asstPing && asstPing.sent && !(asstStatus && asstStatus.online) && (
-          <div role="status" className="mb-3 rounded-xl border border-current/20 bg-current/5 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
-            已向小龙猫发送探测消息，正在等待它上报状态…
-          </div>
-        )}
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Btn size="sm" material="tinted" disabled={asstCheckWaiting} onClick={() => runAssistantPing(true)}>{asstCheckWaiting ? '等待回应…' : '检查连接'}</Btn>
+          <span className="text-xs text-[color:var(--text-3)]">主动向小龙猫消息接口发送连接检查；{asstTimeoutMin} 分钟无回应将视为断开。平时无通信不会自动离线。</span>
+        </div>
         <div className="mb-4 flex flex-col gap-1 rounded-xl border border-current/10 bg-current/[0.02] px-3 py-2">
           <Toggle label="允许小龙猫读取我的观看历史（已看剧集、观看时长）与偏好" labelSide="left" checked={!!f.asst_share_history} onChange={(v: boolean) => set('asst_share_history', v as Any)} />
           <div className="text-xs leading-5 text-[color:var(--text-3)]">默认开启。开启后小龙猫可通过 MCP 读取你看过哪些剧、各看了多少分钟与题材偏好，用于推荐；关闭后相关接口会拒绝返回。</div>
@@ -4516,7 +4542,7 @@ function Settings(p: Any) {
               <span className="inline-block size-2.5 rounded-full bg-emerald-500" />
               <span className="font-semibold">已连接小龙猫</span>
               <span className="text-xs text-[color:var(--text-3)]">
-                在线{asstStatus.client ? ' · ' + asstStatus.client : ''}{asstStatus.ago != null ? ' · 最近活动 ' + agoText(asstStatus.ago) + '前' : ''}
+                在线{asstStatus.client ? ' · ' + asstStatus.client : ''}{asstStatus.ago != null ? ' · 最近活动 ' + agoText(asstStatus.ago) + '前' : ''}{asstStatus.waiting ? ' · 等待回应…' : ''}
               </span>
               <button className="ml-auto text-xs font-medium text-[var(--accent)]" onClick={() => setConnectDlg(true)}>连接说明</button>
               <button className="text-xs font-medium text-red-500" onClick={() => {

@@ -38,8 +38,11 @@ def enqueue(kind, title, body="", extra=None, notify_user=True):
     if extra:
         t.update(extra)
     tasks.insert(0, t)
-    C.patch({"assistant_tasks": tasks[:100]})
 
+    now = int(time.time())
+    conn = dict(((cfg.get("assistant") or {}).get("connection") or {}))
+    conn_patch = _probe_patch(conn, "message", now, _probe_timeout(cfg), t["id"])
+    C.patch({"assistant_tasks": tasks[:100], "assistant": {"connection": conn_patch}})
     sent, _ = _deliver(cfg, t)
     if notify_user:
         try:
@@ -105,7 +108,12 @@ def record_result(kind, data):
     return item
 
 
-ONLINE_TIMEOUT = 600
+# 连接过（有效 MCP 调用或 online 上报）即保持在线，不因静默自动降级。
+# 只有三种情况视为断开：key_invalid 上报、发消息无回应超时、手动检查无回应超时。
+PROBE_TIMEOUT = 180  # 秒：消息/检查发出后等待小龙猫回应的时限（默认 3 分钟）
+PROBE_REASONS = {"message": "message_no_response", "check": "check_no_response"}
+TIMEOUT_REASONS = tuple(PROBE_REASONS.values())
+LEGACY_CLIENT_REASONS = ("client_offline", "client_disconnected")
 CLIENT_STATES = {
     "online": "online", "connected": "online", "alive": "online", "ok": "online",
     "key_invalid": "key_invalid", "invalid_key": "key_invalid", "auth_failed": "key_invalid",
@@ -114,36 +122,116 @@ CLIENT_STATES = {
 }
 
 
+def _probe_timeout(cfg):
+    try:
+        v = int(((cfg or {}).get("assistant") or {}).get("probe_timeout") or 0)
+    except Exception:
+        v = 0
+    return v if v > 0 else PROBE_TIMEOUT
+
+
+def _probe_patch(conn, kind, now, timeout, probe_id):
+    """生成 pending_probe 补丁。
+
+    已有未过期的探测时保留最早的截止时间，避免重复发消息/检查无限延长超时；
+    已过期则先把原因固化为 offline_reason，避免新消息让断开状态凭空恢复在线。
+    """
+    old = conn.get("pending_probe")
+    patch = {}
+    if isinstance(old, dict):
+        old_kind = str(old.get("kind") or "")
+        try:
+            old_deadline = int(old.get("deadline") or 0)
+        except Exception:
+            old_deadline = 0
+        if old_kind in PROBE_REASONS and old_deadline:
+            if now < old_deadline:
+                return patch
+            if not conn.get("offline_reason") and not conn.get("disconnected"):
+                patch["offline_reason"] = PROBE_REASONS[old_kind]
+    patch["pending_probe"] = {"kind": kind, "started_at": now,
+                              "deadline": now + timeout, "id": probe_id}
+    return patch
+
+
 def connection_status(cfg=None, now=None):
-    """返回给 UI/小龙猫的统一连接状态；connected 仅在最近有活动时为真。"""
+    """返回给 UI/小龙猫的统一连接状态。
+
+    连接过即保持在线；只有 key_invalid 上报、发消息无回应超时、手动检查无回应超时判为断开。
+    """
     cfg = cfg if cfg is not None else C.load()
     now = int(now if now is not None else time.time())
     conn = dict(((cfg.get("assistant") or {}).get("connection") or {}))
-    raw_connected = bool(conn.get("connected")) and not bool(conn.get("disconnected"))
+    user_disconnected = bool(conn.get("disconnected"))
     ls = int(conn.get("last_seen") or 0)
     ago = (now - ls) if ls else None
-    online = bool(raw_connected and ago is not None and 0 <= ago < ONLINE_TIMEOUT)
-    offline_reason = str(conn.get("offline_reason") or "")
-    if online:
-        status = "online"
-    elif conn.get("disconnected"):
+    stored_reason = str(conn.get("offline_reason") or "")
+    legacy_client_report = stored_reason in LEGACY_CLIENT_REASONS
+    if legacy_client_report:
+        # 旧版本会把客户端 offline/disconnected 上报持久化为 offline_reason；
+        # 新策略下它们不再触发断开，按既有连接记录恢复在线。
+        stored_reason = ""
+    raw_connected = bool(
+        conn.get("connected")
+        or (legacy_client_report and (conn.get("first_at") or ls))
+    ) and not user_disconnected
+    timeout = _probe_timeout(cfg)
+
+    probe = conn.get("pending_probe")
+    probe = probe if isinstance(probe, dict) else None
+    probe_kind = str(probe.get("kind") or "") if probe else ""
+    try:
+        probe_deadline = int(probe.get("deadline") or 0) if probe else 0
+    except Exception:
+        probe_deadline = 0
+    probe_valid = probe_kind in PROBE_REASONS and probe_deadline > 0
+    probe_expired = bool(probe_valid and now >= probe_deadline)
+    probe_active = bool(probe_valid and now < probe_deadline)
+    waiting = bool(probe_active and not user_disconnected and stored_reason != "key_invalid")
+
+    if user_disconnected:
         status = "disconnected"
-        offline_reason = offline_reason or "user_disconnected"
-    elif offline_reason == "key_invalid":
+        offline_reason = "user_disconnected"
+        online = False
+    elif stored_reason == "key_invalid":
         status = "key_invalid"
-    elif raw_connected:
+        offline_reason = "key_invalid"
+        online = False
+    elif probe_expired:
         status = "offline"
-        offline_reason = offline_reason or "stale"
-    elif offline_reason:
-        status = offline_reason
+        offline_reason = PROBE_REASONS[probe_kind]
+        online = False
+    elif stored_reason in TIMEOUT_REASONS:
+        status = "offline"
+        offline_reason = stored_reason
+        online = False
+    elif raw_connected:
+        status = "online"
+        offline_reason = ""
+        online = True
+    elif stored_reason:
+        status = "offline"
+        offline_reason = stored_reason
+        online = False
     else:
         status = "never"
+        offline_reason = ""
+        online = False
+
     report = conn.get("last_client_report") or {}
+    probe_out = None
+    if probe_valid:
+        probe_out = {"kind": probe_kind,
+                     "started_at": int(probe.get("started_at") or 0),
+                     "deadline": probe_deadline,
+                     "remaining": max(0, probe_deadline - now),
+                     "expired": probe_expired,
+                     "id": str(probe.get("id") or "")}
     return {
         "connected": bool(online),
         "online": bool(online),
         "raw_connected": bool(raw_connected),
-        "disconnected": bool(conn.get("disconnected")),
+        "disconnected": user_disconnected,
         "status": status,
         "offline_reason": offline_reason,
         "last_seen": ls,
@@ -151,7 +239,10 @@ def connection_status(cfg=None, now=None):
         "client": conn.get("client") or "",
         "first_at": conn.get("first_at") or 0,
         "disconnected_at": conn.get("disconnected_at") or 0,
-        "offline_timeout": ONLINE_TIMEOUT,
+        "offline_timeout": timeout,
+        "probe_timeout": timeout,
+        "pending_probe": probe_out,
+        "waiting": waiting,
         "client_report": report,
         "client_reported_at": int(report.get("at") or 0) if isinstance(report, dict) else 0,
         "server_time": now,
@@ -173,28 +264,30 @@ def report_client_status(body, now=None):
     client = str(body.get("client") or "").strip()[:80]
     detail = str(body.get("detail") or "").strip()[:300]
     conn["last_client_report"] = {"at": now, "state": mapped, "client": client, "detail": detail}
+    user_disconnected = bool(conn.get("disconnected"))
     if mapped == "online":
-        conn["connected"] = True
-        conn["disconnected"] = False
-        conn["disconnected_at"] = 0
-        conn["offline_reason"] = ""
-        if not conn.get("first_at"):
-            conn["first_at"] = now
-        conn["last_seen"] = now
-        if client:
-            conn["client"] = client
-    elif mapped == "key_invalid":
-        # 客户端可能只是探测时漏带 key；保留服务端有效连接状态，不据此误报失效
-        conn["client_key_invalid_at"] = now
-        if conn.get("offline_reason") == "key_invalid":
+        if not user_disconnected:
+            conn["connected"] = True
+            conn["disconnected"] = False
+            conn["disconnected_at"] = 0
             conn["offline_reason"] = ""
+            conn["pending_probe"] = None
+            if not conn.get("first_at"):
+                conn["first_at"] = now
+            conn["last_seen"] = now
+            if client:
+                conn["client"] = client
+    elif mapped == "key_invalid":
+        # 小龙猫 MCP 调用发现 key 不对后主动上报：这是三种判连情况之一，立即视为断开
+        conn["client_key_invalid_at"] = now
+        if not user_disconnected:
+            conn["connected"] = False
+            conn["offline_reason"] = "key_invalid"
+            conn["pending_probe"] = None
     elif mapped == "disconnected":
-        conn["connected"] = False
-        conn["offline_reason"] = "client_disconnected"
+        # 新策略只按 key_invalid / 消息无回应 / 检查无回应判断开；offline/disconnected 上报仅记录
         conn["client_disconnected_at"] = now
     else:
-        conn["connected"] = False
-        conn["offline_reason"] = "client_offline"
         conn["client_offline_at"] = now
     a["connection"] = conn
     C.patch({"assistant": a})
@@ -221,6 +314,22 @@ def ping_client(body=None, now=None):
                  "{\"state\":\"online\",\"client\":\"hermes 1.0\"}；"
                  "如果 MCP key 已失效，请上报 state=key_invalid。"),
     }
+    conn0 = dict(a.get("connection") or {})
+    deadline = 0
+    armed = False
+    if ep and not conn0.get("disconnected"):
+        pp = _probe_patch(conn0, "check", now, _probe_timeout(cfg), ping_id)
+        if pp.get("pending_probe"):
+            # 先登记探测再发 HTTP：小龙猫可能在请求返回前就上报 online / 调 MCP，
+            # 若等发送完再写探测会覆盖这次回应并误判超时。
+            C.patch({"assistant": {"connection": pp}})
+            armed = True
+            deadline = int(pp["pending_probe"].get("deadline") or 0)
+        elif isinstance(conn0.get("pending_probe"), dict):
+            try:
+                deadline = int(conn0["pending_probe"].get("deadline") or 0)
+            except Exception:
+                deadline = 0
     if ep:
         try:
             rq = urllib.request.Request(ep, data=json.dumps(payload, ensure_ascii=False).encode(),
@@ -229,8 +338,27 @@ def ping_client(body=None, now=None):
             sent = True
         except Exception as e:                      # noqa: BLE001
             err = str(e)[:160]
-    conn = dict(a.get("connection") or {})
-    conn["last_ping"] = {"at": now, "id": ping_id, "sent": sent, "endpoint": bool(ep), "error": err}
-    a["connection"] = conn
-    C.patch({"assistant": a})
-    return {"ok": True, "sent": sent, "ping_id": ping_id, "endpoint": bool(ep), "error": err}
+    if armed and not sent:
+        # 发送失败时撤回本次探测（仅在仍是本次探测时），不覆盖期间收到的回应或新状态
+        fresh = C.load()
+        cur = dict(((fresh.get("assistant") or {}).get("connection") or {}))
+        probe = cur.get("pending_probe")
+        if isinstance(probe, dict) and str(probe.get("id") or "") == ping_id:
+            C.patch({"assistant": {"connection": {"pending_probe": None}}})
+        deadline = 0
+    # 发送后重新读取配置再记录 last_ping，避免用旧快照覆盖并发的断开/key_invalid 更新
+    fresh = C.load()
+    cur = dict(((fresh.get("assistant") or {}).get("connection") or {}))
+    probe = cur.get("pending_probe")
+    if sent and isinstance(probe, dict):
+        try:
+            deadline = int(probe.get("deadline") or 0)
+        except Exception:
+            deadline = 0
+    else:
+        deadline = 0
+    C.patch({"assistant": {"connection": {
+        "last_ping": {"at": now, "id": ping_id, "sent": sent, "endpoint": bool(ep), "error": err},
+    }}})
+    return {"ok": True, "sent": sent, "ping_id": ping_id, "endpoint": bool(ep), "error": err,
+            "deadline": deadline}

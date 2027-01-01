@@ -48,6 +48,15 @@
 
 10. **小龙猫/接口与设置**
     - 小龙猫连接 key 持久化，升级不重置；错误 key 只拒绝当次请求。
+    - 连接状态策略：连接过（有过带有效 key 的 MCP 调用或上报 `state=online`）即保持「已连接/在线」，不因长时间无通信自动降级。
+    - 只有三种情况判为断开：
+      1) 小龙猫 MCP 调用发现 key 不对后主动上报 `state=key_invalid`（`POST /api/assistant/status` 或 `/api/assistant/client-status`）→ `status=key_invalid`；
+      2) 应用给小龙猫发消息（`assistant.endpoint` 推送或 enqueue 消息）后长时间无回应 → `status=offline`、`offline_reason=message_no_response`；
+      3) 用户手动触发连接检查（`POST /api/assistant/ping`，或设置页滚动到小龙猫区域自动触发）后长时间无回应 → `status=offline`、`offline_reason=check_no_response`。
+    - 回应 = 任意带有效 key 的 MCP 调用，或客户端上报 `state=online`；收到回应即清除待回应探测并恢复在线，之后再无通信仍保持在线。
+    - 客户端上报 `state=offline` / `state=disconnected` 仅记录，不作为断开判定。
+    - 等待回应超时默认 180 秒（`assistant.probe_timeout` 可配置，范围建议 2-5 分钟），状态接口返回 `probe_timeout`、`pending_probe`、`waiting`，设置页显示「等待回应…」并提供「检查连接」按钮。
+    - 用户手动点「断开连接」仍立即让旧 key 失效（轮换新 key）并置 `disconnected`；需新 key 重连。
     - 高级选项默认关闭，放设置页顶部独立项；不增加无意义布局改动。
     - 长短设置项保持现状布局，新增设置项遵循已有风格。
 

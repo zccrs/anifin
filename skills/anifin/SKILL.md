@@ -18,7 +18,7 @@ Anifin 是懒猫微服上的番剧媒体库与追番应用，包名 `cloud.lazyc
 
 协议：Streamable HTTP / JSON-RPC 2.0，无状态，支持 `initialize`、`tools/list`、`tools/call`、`ping`。
 
-> 凭证与断开：用户发来的 Anifin 连接说明里会带 `key=...`（例如 `/mcp?view=default&key=xxxx`），调用 MCP 时请使用说明里的完整地址并保留 key。用户在 Anifin 设置里点「断开连接」后旧 key 会失效，MCP 会返回「用户已在 Anifin 中断开小龙猫连接」，此时请告知用户重新复制新的连接说明并发送给你，再用新 key 重连；不要继续用旧地址重试。
+> 凭证与断开：用户发来的 Anifin 连接说明里会带 `key=...`（例如 `/mcp?view=default&key=xxxx`），调用 MCP 时请使用说明里的完整地址并保留 key。用户在 Anifin 设置里点「断开连接」后旧 key 会失效，MCP 会返回 key 无效/连接已断开，此时请告知用户重新复制新的连接说明并发送给你，再用新 key 重连；不要继续用旧地址重试。
 返回格式：`{"jsonrpc":"2.0","id":N,"result":{"content":[{"type":"text","text":"<JSON 字符串>"}]}}`，把 `text` 再 JSON 解析一次即可。
 
 ## 连接状态通道（无需 key，仅状态，不授权任何操作）
@@ -27,12 +27,11 @@ Anifin 是懒猫微服上的番剧媒体库与追番应用，包名 `cloud.lazyc
 - 上报状态：`POST <base>/api/assistant/status`，Body：
   `{"state":"online|key_invalid|disconnected|offline","client":"hermes 1.0","detail":"说明"}`
   该接口不需要 key，只更新连接状态；**所有工具操作仍然必须通过带 key 的 `/mcp`**。
-- 通信规则（双向活跃检查）：
-  - MCP 调用成功：服务端自动更新 `last_seen/online`；小龙猫也可 POST `state=online`。
+- 通信规则（连接过即保持在线，不因静默自动离线）：
+  - MCP 调用成功：服务端自动更新 `last_seen/online` 并清除待回应探测；小龙猫也可 POST `state=online`。
   - MCP 返回「key 无效或已失效」：立刻 POST `state=key_invalid` 告知 Anifin 侧连接已断开，再让用户重新发送连接说明；不要继续用旧 key 重试。
-  - 无法访问/连接失败但状态通道可通：POST `state=offline`；恢复后 POST `state=online`。
-  - 超过 10 分钟无任何活动，Anifin 侧会显示离线，不再显示「已连接」。
-  - 设置页滚到小龙猫区域时 Anifin 会向消息接口发 `{"event":"assistant_ping","ping_id":...,"status_url":...}`；
+  - 平时没有通信不会判为离线；只有 key_invalid 上报、Anifin 发消息后 180 秒无回应、手动连接检查后 180 秒无回应这三种情况会显示断开（`state=offline` / `state=disconnected` 上报仅记录，不触发断开）。之后任意有效 MCP 调用或 POST `state=online` 即自动恢复在线。
+  - 设置页滚到小龙猫区域或用户点「检查连接」时 Anifin 会向消息接口发 `{"event":"assistant_ping","ping_id":...,"status_url":...}`；
     收到后应立即 `GET <base>/api/assistant/status`，并按结果用工况 POST `state=online`（或 `key_invalid`）让它显示当前响应状态。
   - 该状态通道只用于状态通告，不能调用任何工具；工具调用一律走带 `key` 的 `/mcp`。
 

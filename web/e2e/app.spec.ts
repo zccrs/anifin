@@ -531,6 +531,44 @@ test('settings explain timers and send assistant test', async ({ page }) => {
   await expect(page.getByText(/消息已加入 MCP 待办/)).toBeVisible()
 })
 
+test('assistant connection shows waiting, reasons and manual check', async ({ page }) => {
+  await mockApi(page)
+  let status: Record<string, unknown> = { ok: true, connected: true, online: true, status: 'online', probe_timeout: 180, waiting: false, pending_probe: null }
+  let pings = 0
+  await page.route('**/api/assistant/status', route => route.fulfill({ json: status }))
+  await page.route('**/api/assistant/ping', route => {
+    pings += 1
+    return route.fulfill({ json: { ok: true, sent: true, endpoint: true, deadline: 999 } })
+  })
+  const openAssistant = async () => {
+    await page.goto('/')
+    const skip = page.getByRole('button', { name: '跳过指南' })
+    if (await skip.isVisible()) await skip.click()
+    await page.getByRole('radio', { name: '设置', exact: true }).click()
+  }
+  await openAssistant()
+  await expect(page.getByText(/平时无通信不会自动离线/)).toBeVisible()
+  await page.getByRole('button', { name: '检查连接' }).click()
+  await expect.poll(() => pings).toBeGreaterThan(0)
+  await expect(page.getByText('已向小龙猫发送连接检查，等待回应…')).toBeVisible()
+
+  status = { ok: true, connected: true, online: true, status: 'online', probe_timeout: 180, waiting: true,
+    pending_probe: { kind: 'check', remaining: 120, deadline: 999, expired: false } }
+  await openAssistant()
+  await expect(page.getByText(/连接检查已发送，等待回应…/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '等待回应…' })).toBeDisabled()
+
+  status = { ok: true, connected: false, online: false, status: 'offline', offline_reason: 'check_no_response',
+    probe_timeout: 180, waiting: false, pending_probe: null }
+  await openAssistant()
+  await expect(page.getByText(/连接检查发出后等待 3 分钟无回应，已视为断开/)).toBeVisible()
+
+  status = { ok: true, connected: false, online: false, status: 'offline', offline_reason: 'message_no_response',
+    probe_timeout: 180, waiting: false, pending_probe: null }
+  await openAssistant()
+  await expect(page.getByText(/向小龙猫发送消息后等待 3 分钟无回应，已视为断开/)).toBeVisible()
+})
+
 test('video picker creates and enters a virtual directory', async ({ page }) => {
   await mockApi(page)
   let created = false
