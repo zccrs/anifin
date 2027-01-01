@@ -138,6 +138,71 @@ def _is_placeholder_source(source):
         r"/v/placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?", path))
 
 
+def _source_storage_identity(value, cfg):
+    """Return the Anifin storage identity behind a stream URL.
+
+    The user and quarter FUSE libraries can expose the same STRM under two
+    different virtual paths. Keep the first Jellyfin MediaSource when both
+    paths resolve to the same mounted file, while leaving separate files in
+    the same episode available as genuine versions.
+    """
+    u = owned_url(value, cfg) if isinstance(value, str) else None
+    if not u:
+        return None
+    parts = u.path.split("/")
+    if len(parts) < 5 or parts[1] != "v":
+        return None
+    provider = parts[2]
+    if provider not in ("115", "quark"):
+        return None
+    mounted_file = parts[3]
+    if "~" in mounted_file:
+        mount_id, file_id = mounted_file.split("~", 1)
+        if mount_id and file_id:
+            return provider, mount_id, file_id
+    return provider, mounted_file
+
+
+def _media_source_storage_identity(source, cfg):
+    if not isinstance(source, dict):
+        return None
+    value = source.get("Path")
+    identity = _source_storage_identity(value, cfg)
+    if identity:
+        return identity
+    # Jellyfin can report a STRM's filesystem path instead of its target URL.
+    # Read only STRMs under Anifin's configured metadata/library roots using
+    # the same path validation as direct playback.
+    if not isinstance(value, str) or not value.lower().endswith(".strm"):
+        return None
+    try:
+        import direct_stream
+        target = direct_stream._source_file(cfg, value)
+    except (OSError, ValueError, TypeError):
+        return None
+    return _source_storage_identity(target, cfg)
+
+
+def _dedupe_media_sources(data, cfg):
+    sources = data.get("MediaSources")
+    if not isinstance(sources, list):
+        return False
+    kept = []
+    seen = set()
+    changed = False
+    for source in sources:
+        identity = _media_source_storage_identity(source, cfg)
+        if identity is not None and identity in seen:
+            changed = True
+            continue
+        if identity is not None:
+            seen.add(identity)
+        kept.append(source)
+    if changed:
+        data["MediaSources"] = kept
+    return changed
+
+
 def _profile_placeholder_hls_container(device_profile):
     """Return a matching HLS container advertised by the requesting client."""
     if not isinstance(device_profile, dict):
@@ -164,23 +229,26 @@ def _profile_placeholder_hls_container(device_profile):
 
 
 def normalize_playback_info(data, cfg, device_profile=None):
-    """Keep Jellyfin from selecting zero-stream placeholder alternatives.
+    """Normalize Anifin duplicate views and zero-stream placeholder sources.
 
     Jellyfin 12.4 probes remote .strm sources while building PlaybackInfo. If
     that probe returns no streams, provide the format emitted by our HLS
     placeholder encoder. When an actual alternate already has video metadata,
     remove placeholder alternatives from this response so clients cannot pick
-    the zero-stream source instead.
+    the zero-stream source instead. Duplicate user/quarter projections of one
+    mounted file are also collapsed by storage identity; distinct file IDs
+    remain selectable as separate versions.
     """
     if not isinstance(data, dict):
         return False
     sources = data.get("MediaSources")
     if not isinstance(sources, list):
         return False
+    changed = _dedupe_media_sources(data, cfg)
+    sources = data.get("MediaSources")
     placeholders = [s for s in sources if _is_placeholder_source(s)]
     if not placeholders:
-        return False
-    changed = False
+        return changed
 
     def has_video(source):
         streams = source.get("MediaStreams")

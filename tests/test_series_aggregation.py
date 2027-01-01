@@ -139,6 +139,21 @@ class SeriesAggregationTest(unittest.TestCase):
             self.assertEqual(simple["hide_paths"], [rel])
             self.assertIn("<title>", simple["nfo"])
 
+    def test_followed_episode_is_projected_to_both_jellyfin_libraries(self):
+        """The same STRM is visible under two distinct JF paths today."""
+        episode_rel = REL1 + "/Season 01/冰之城墙 第一季 - S01E03.strm"
+        Path(self.meta / episode_rel).write_text("http://stream.example/one", encoding="utf-8")
+        user_map = self._build_map([REL1])
+        quarter_map = jf._build_quarter_series_map(meta_dir=str(self.meta))
+
+        with patch.object(jf, "_series_rows_payload", return_value=user_map), \
+             patch.object(jf, "_quarter_rows_payload", return_value=quarter_map):
+            user_path = jf.user_virtual_rel(episode_rel)
+            quarter_path = jf.quarter_virtual_rel(episode_rel)
+            self.assertNotEqual(user_path, quarter_path)
+            self.assertEqual(jf.user_virtual_to_real(user_path), episode_rel)
+            self.assertEqual(jf.quarter_rel_to_real(quarter_path), episode_rel)
+
     def test_user_library_exposes_all_series_seasons_for_any_followed_work(self):
         rels = [
             "动漫/2021年-冬季番/无职转生 (2021)",

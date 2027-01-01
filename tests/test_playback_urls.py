@@ -19,6 +19,42 @@ PATH = "/v/placeholder/336d316f770c/S01E01"
 
 
 class PlaybackUrlsTest(unittest.TestCase):
+    def test_playback_info_collapses_same_file_from_user_and_quarter_views(self):
+        user_view = {
+            "Id": "user-view", "Name": "1080p - 10bit",
+            "Path": INTERNAL + "/v/115/m1~same-fid/user-view.mkv",
+            "Container": "mkv", "MediaStreams": [{"Type": "Video", "Codec": "hevc"}],
+        }
+        quarter_view = {
+            "Id": "quarter-view", "Name": "葬送的芙莉莲 第一季 - S01E03",
+            "Path": INTERNAL + "/v/115/m1~same-fid/episode.mkv",
+            "Container": "mkv", "MediaStreams": [{"Type": "Video", "Codec": "hevc"}],
+        }
+        response = {"MediaSources": [user_view, quarter_view]}
+
+        self.assertTrue(P.normalize_playback_info(response, CFG))
+        self.assertEqual(response["MediaSources"], [user_view])
+
+    def test_playback_info_keeps_distinct_video_versions(self):
+        low = {"Id": "low", "Path": INTERNAL + "/v/115/m1~fid-1080p/episode.mkv"}
+        high = {"Id": "high", "Path": INTERNAL + "/v/115/m1~fid-2160p/episode.mkv"}
+        response = {"MediaSources": [low, high]}
+
+        self.assertFalse(P.normalize_playback_info(response, CFG))
+        self.assertEqual(response["MediaSources"], [low, high])
+
+    def test_playback_info_resolves_strm_paths_before_deduping(self):
+        user_view = {"Id": "user-view", "Path": "/media/anif/user-library/动漫/episode.strm"}
+        quarter_view = {"Id": "quarter-view", "Path": "/media/anif/quarter-library/动漫/2023年-夏季番/episode.strm"}
+        response = {"MediaSources": [user_view, quarter_view]}
+
+        with patch("direct_stream._source_file", side_effect=[
+                INTERNAL + "/v/115/m1~same-fid/user-view.mkv",
+                INTERNAL + "/v/115/m1~same-fid/episode.mkv"]):
+            self.assertTrue(P.normalize_playback_info(response, CFG))
+
+        self.assertEqual(response["MediaSources"], [user_view])
+
     def test_hls_playback_info_fills_placeholder_streams_and_drops_bad_alternate(self):
         cfg = dict(CFG, placeholder_video_width=1280,
                    placeholder_video_height=720)
