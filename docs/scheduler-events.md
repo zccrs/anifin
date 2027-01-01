@@ -71,6 +71,7 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 
 - 相同 `(work_id, season, playback_only)` 的待处理请求会合并，`force` / `follow_check` 取并集；
 - 通过单个工作线程串行消费；引擎正在运行时等待 `engine.STATE["running"]` 释放后再继续，避免并发轮次；
+- playback_only 请求优先排到待处理队列前面；追番巡检在作品边界检测待处理点播并让出本轮；
 - 每轮结束后按引擎结果补齐 Jellyfin 刷新（`jf_refresh`）和 `jf_follow_pending` 重试；
 - 失败记录日志，不阻塞后续事件。
 

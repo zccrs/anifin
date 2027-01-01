@@ -2056,7 +2056,19 @@ def run(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, playback
         now = int(time.time())
         gdef = int(((cfg.get("engine") or {}).get("interval_minutes") or
                     timing.DEFAULT_FOLLOW_INTERVAL_MINUTES))
-        for f in (cfg.get("follow") or []) if follow_check and not destination_error else []:
+        follow_items = (cfg.get("follow") or []) if follow_check and not destination_error else []
+        for f in follow_items:
+            # An event-checker playback request cannot run concurrently with
+            # this pass. Yield between works so the worker can start it before
+            # continuing the routine follow scan.
+            if not playback_only:
+                try:
+                    import event_checker
+                    if event_checker.playback_request_pending():
+                        log("追番巡检让位：有待处理的点播请求")
+                        break
+                except Exception:
+                    pass
             wid = str(f.get("id") or "")
             name = f.get("name") or ""
             if not wid or not name:
