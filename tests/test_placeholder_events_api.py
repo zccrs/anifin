@@ -712,6 +712,57 @@ class PlaceholderServeTest(unittest.TestCase):
         return {"timing": {"placeholder_wait_seconds": 0,
                            "placeholder_request_seconds": 20}}
 
+    def test_hls_ph_segment_keeps_static_spinner_when_status_changes(self):
+        path = "/v/placeholder/abcdef123456/S01E01/hls/ph/0.ts"
+        spinner = self.root / "spinner.ts"
+        spinner.write_bytes(b"static-spinner-ts")
+        session = {"ph_ts": str(spinner), "ph_text": "试看下载未能开始，请稍后重新点击播放",
+                   "ph_ready_text": "已提交单集试看下载，正在等待开始",
+                   "subtitles": True}
+        handler = FakeHandler()
+        with patch.object(placeholder, "_hls_session", return_value=session), \
+             patch.object(placeholder, "_hls_kick_placeholder_ts") as kick:
+            placeholder._serve_hls_segment(
+                handler, placeholder.parse_hls_path(path))
+        self.assertEqual(handler.responses, [200])
+        self.assertEqual(handler.wfile.getvalue(), b"static-spinner-ts")
+        self.assertEqual(session["ph_ts"], str(spinner))
+        kick.assert_not_called()
+
+        # Legacy mode keeps updating the text-burned TS as status changes.
+        legacy = dict(session, subtitles=False)
+        legacy_handler = FakeHandler()
+        with patch.object(placeholder, "_hls_session", return_value=legacy), \
+             patch.object(placeholder, "_hls_kick_placeholder_ts") as kick:
+            placeholder._serve_hls_segment(
+                legacy_handler, placeholder.parse_hls_path(path))
+        self.assertEqual(legacy_handler.responses, [200])
+        kick.assert_called_once_with(legacy, legacy["ph_text"])
+
+    def test_legacy_text_video_flag_keeps_burned_status_ts(self):
+        path = "/v/placeholder/abcdef123456/S01E01"
+        ts = self.root / "legacy.ts"
+        ts.write_bytes(b"burned-status-ts")
+        cfg = dict(self._hls_cfg(), placeholder_hls_subtitles=True,
+                   placeholder_legacy_text_video=True)
+        h = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder, "status_for", return_value={
+                 "ok": False, "error": "legacy status"}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch("video_events.request_playback"), \
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)) as render:
+            placeholder.serve(h, path)
+            session = placeholder._hls_session(placeholder.parse_path(path))
+            segment = FakeHandler()
+            placeholder.serve(segment, path + "/hls/ph/0.ts")
+        self.assertFalse(session["subtitles"])
+        render.assert_called_once_with("试看下载未能开始，请稍后重新点击播放")
+        self.assertEqual(segment.wfile.getvalue(), b"burned-status-ts")
+
     def test_hls_placeholder_manifest_and_segments(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
