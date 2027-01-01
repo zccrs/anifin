@@ -1206,7 +1206,7 @@ def _lib_collection_type(lib):
     return str(value).strip().lower()
 
 
-def _locations_owned(lib, owned_roots):
+def _locations_owned(lib, owned_roots, exact=False):
     roots = [os.path.normpath(str(x)) for x in (owned_roots or []) if x]
     old = [os.path.normpath(str(p)) for p in ((lib or {}).get("Locations") or []) if p]
     if not old or not roots:
@@ -1215,7 +1215,8 @@ def _locations_owned(lib, owned_roots):
         owned = False
         for root in roots:
             try:
-                if os.path.commonpath([path, root]) == root:
+                if (path == root if exact else
+                        os.path.commonpath([path, root]) == root):
                     owned = True
                     break
             except ValueError:
@@ -1225,12 +1226,13 @@ def _locations_owned(lib, owned_roots):
     return True
 
 
-def _migrate_collection_type(url, key, name, lib, kind, owned_roots, log=print):
+def _migrate_collection_type(url, key, name, lib, kind, owned_roots, log=print,
+                            exact=False):
     """Recreate an app-owned library when Jellyfin content type is stale."""
     old_kind = _lib_collection_type(lib)
     if not old_kind or old_kind == kind:
         return False
-    if not _locations_owned(lib, owned_roots):
+    if not _locations_owned(lib, owned_roots, exact=exact):
         raise ValueError("同名媒体库的路径不属于当前应用")
     r = jelly.delete_library(url, key, name, refresh=False)
     if not r.get("ok"):
@@ -1384,13 +1386,18 @@ def _sync_locked(url, key, user_root, log=print):
         base_root = ML.USER_LAYER_ROOT if unified else user_root
         allowed = [ML.jf_visible_path(os.path.join(USER_LIBRARY_ROOT if unified else base_root, cat))]
         lib = by_name.get(name)
-        user_owned = list(allowed)
-        for root in (user_base, meta_base, ML.jf_visible_path(ML.USER_LAYER_ROOT),
-                     ML.jf_visible_path(USER_LIBRARY_ROOT)):
-            if root and root not in user_owned:
-                user_owned.append(root)
+        # Historical app layouts used these category directories directly.
+        # Keep an explicit path list; never claim an entire user/meta tree.
+        legacy_owned = [
+            ML.jf_visible_path(os.path.join(root, cat))
+            for root in (user_base, meta_base,
+                         ML.jf_visible_path(ML.USER_LAYER_ROOT),
+                         ML.jf_visible_path(USER_LIBRARY_ROOT))
+            if root
+        ]
+        user_owned = list(dict.fromkeys(allowed + legacy_owned))
         if lib and _migrate_collection_type(url, key, name, lib, kind,
-                                            user_owned, log=log):
+                                            user_owned, log=log, exact=True):
             by_name.pop(name, None)
             lib = None
             changed = True
