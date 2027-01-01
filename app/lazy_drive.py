@@ -257,7 +257,8 @@ def same_content(a, b):
 
 
 def stream(handler, key, trace=None):
-    trace = trace or uuid.uuid4().hex[:12]
+    if trace is None:
+        return _stream(handler, key, None)
     started = time.perf_counter()
     try:
         return _stream(handler, key, trace)
@@ -278,8 +279,9 @@ def _stream(handler, key, trace):
     except (ValueError, OSError):
         return handler.send_error(404)
     finally:
-        timing.emit(trace, "local_open",
-                    (time.perf_counter() - open_started) * 1000)
+        if trace:
+            timing.emit(trace, "local_open",
+                        (time.perf_counter() - open_started) * 1000)
     with f:
         size = os.fstat(f.fileno()).st_size
         start, end = 0, size - 1
@@ -318,8 +320,9 @@ def _stream(handler, key, trace):
             if not chunk:
                 break
             if first:
-                timing.emit(trace, "local_first_chunk",
-                            (time.perf_counter() - first_started) * 1000)
+                if trace:
+                    timing.emit(trace, "local_first_chunk",
+                                (time.perf_counter() - first_started) * 1000)
                 first = False
             handler.wfile.write(chunk)
             remaining -= len(chunk)

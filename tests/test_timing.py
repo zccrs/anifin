@@ -111,12 +111,20 @@ class TimingTest(unittest.TestCase):
                 thread.join(10)
                 self.assertFalse(thread.is_alive(), "timing worker did not finish")
         self.assertEqual(errors, [])
-        lines = output.getvalue().splitlines()
-        self.assertEqual(len(lines), thread_count * per_thread * 2)
+        own_traces = {"%012x" % (n + 1) for n in range(thread_count)}
+        all_lines = output.getvalue().splitlines()
         pattern = re.compile(
-            r"^\[playback-timing\] trace=[0-9a-f]{12} stage=[a-z_]+"
+            r"^\[playback-timing\] trace=([0-9a-f]{12}) stage=[a-z_]+"
             r"(?: count=\d+)? elapsed_ms=[0-9.]+$")
-        for line in lines:
+        # Full-suite runs can have unrelated background playback traces; only
+        # count this test's own traces while still checking every line shape.
+        lines = []
+        for line in all_lines:
+            match = pattern.match(line)
+            if match and match.group(1) in own_traces:
+                lines.append(line)
+        self.assertEqual(len(lines), thread_count * per_thread * 2)
+        for line in all_lines:
             self.assertRegex(line, pattern)
             self.assertEqual(line.count("[playback-timing]"), 1)
 
