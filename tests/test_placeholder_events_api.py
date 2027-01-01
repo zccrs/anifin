@@ -1727,6 +1727,9 @@ class HlsPrewarmTest(unittest.TestCase):
         self.assertEqual(
             placeholder._hls_status_text({"text": "尚未下载"}),
             "尚未下载，请重新点击播放")
+        self.assertEqual(
+            placeholder._hls_status_text({"refreshing": True, "text": "已触发来源刷新，正在刷新"}),
+            "已触发来源刷新，正在刷新")
 
     def test_hls_placeholder_ts_prewarm_cache_hit_and_trim_protection(self):
         ff = self._fake_ffmpeg()
@@ -2009,6 +2012,17 @@ class ApiEndpointsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertFalse(r3["ok"])
         run2.assert_not_called()
+
+        refreshing = {"ok": True, "refreshing": True,
+                      "message": "已触发来源刷新，正在刷新"}
+        with patch.object(video_manager.VideoManager, "enqueue_trial_episode",
+                          return_value=refreshing), \
+             patch.object(self.A.event_checker, "download_requested") as kick:
+            status, r4 = self.call("/api/work/download_episode",
+                                   {"id": "w1", "season": 1, "ep": 2})
+        self.assertEqual(status, 200)
+        self.assertEqual(r4, refreshing)
+        kick.assert_not_called()
 
     def test_api_complete_season_counts_and_errors(self):
         work = {"id": "w1", "title": "Test", "library": "动漫",

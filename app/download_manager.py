@@ -31,6 +31,7 @@ import lazy_drive
 _SOURCE_REFRESH_LOCK = threading.Lock()
 _SOURCE_REFRESH_ACTIVE = set()
 _SOURCE_REFRESH_COOLDOWN = {}
+_SOURCE_REFRESH_STATE = {}
 _SOURCE_REFRESH_TTL = 60.0
 MAX_NORMALIZE_RETRIES = 3
 
@@ -610,6 +611,12 @@ def _source_refresh_key(wid, season):
     return (str(wid), int(season))
 
 
+def source_refresh_state(wid, season, episode):
+    """Return playback refresh state for one episode, if a detached search ran."""
+    with _SOURCE_REFRESH_LOCK:
+        return dict(_SOURCE_REFRESH_STATE.get((str(wid), int(season), int(episode))) or {})
+
+
 def _persist_live_sources(work, meta_dir, rel, season, items):
     """Merge live-search candidates into sidecars without dropping dedupe state.
 
@@ -653,6 +660,8 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
             return False
         _SOURCE_REFRESH_ACTIVE.add(key)
         _SOURCE_REFRESH_COOLDOWN[key] = now
+        _SOURCE_REFRESH_STATE[(str(wid), int(season), int(episode))] = {
+            "status": "running", "done": 0, "total": 0, "current": "正在搜索可用来源"}
 
     def run():
         try:
@@ -666,6 +675,7 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
             fresh = E._normalize_season_items(fresh, work, season)
             _persist_live_sources(work, cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
                                   work.get("path") or "", season, fresh)
+            state_key = (str(wid), int(season), int(episode))
             if fallback and fresh:
                 current = C.load()
                 already_queued = any(
@@ -674,12 +684,21 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
                     and str(task.get("ep") or "") == str(episode)
                     and str(task.get("status") or "queued") not in ("failed", "cancelled", "done")
                     for task in current.get("tasks") or [] if isinstance(task, dict))
-                if not already_queued:
+                if already_queued:
+                    with _SOURCE_REFRESH_LOCK:
+                        _SOURCE_REFRESH_STATE[(str(wid), int(season), int(episode))] = {
+                            "status": "queued", "done": len(fresh), "total": len(fresh),
+                            "current": "已存在下载任务"}
+                else:
                     retry_cfg = dict(current)
                     retry_cfg.setdefault("meta_dir", cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT)
                     result = enqueue_trial_episode(retry_cfg, wid, season, episode,
                                                    log=log, trial=True, _refresh=False)
                     if result.get("ok"):
+                        with _SOURCE_REFRESH_LOCK:
+                            _SOURCE_REFRESH_STATE[state_key] = {
+                                "status": "queued", "done": len(fresh), "total": len(fresh),
+                                "current": "新来源已找到，已自动加入下载"}
                         if log:
                             log(f"在线来源兜底已加入下载：{title} S{season:02d}E{episode:02d}")
                         try:
@@ -694,9 +713,22 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
                                 ep=episode, follow_check=False)
                         except Exception:
                             pass
+                    else:
+                        with _SOURCE_REFRESH_LOCK:
+                            _SOURCE_REFRESH_STATE[state_key] = {
+                                "status": "failed", "done": len(fresh), "total": len(fresh),
+                                "error": str(result.get("error") or "新来源未能加入下载")}
+            else:
+                with _SOURCE_REFRESH_LOCK:
+                    _SOURCE_REFRESH_STATE[state_key] = {
+                        "status": "failed", "done": len(fresh), "total": len(fresh),
+                        "error": "来源刷新完成，未找到可下载的这一集片源"}
         except Exception as exc:
             if log:
                 log("后台刷新点播来源失败：" + str(exc)[:100])
+            with _SOURCE_REFRESH_LOCK:
+                _SOURCE_REFRESH_STATE[(str(wid), int(season), int(episode))] = {
+                    "status": "failed", "error": "来源刷新失败：" + str(exc)[:120]}
         finally:
             with _SOURCE_REFRESH_LOCK:
                 _SOURCE_REFRESH_ACTIVE.discard(key)
@@ -1295,6 +1327,10 @@ def enqueue_trial_episode(cfg, wid, season=1, episode=1, log=None, trial=True, _
                            and E._item_episode(it) == episode]
         if direct_pool:
             direct_item = max(direct_pool, key=lambda it: E._item_score(it))
+    if not url and not direct_item and _refresh:
+        state = source_refresh_state(wid, season, episode)
+        if state.get("status") == "running":
+            return {"ok": True, "refreshing": True, "message": "已触发来源刷新，正在刷新"}
     if best:
         selected_source_title = str(best[2] or title)
     elif batch_item:

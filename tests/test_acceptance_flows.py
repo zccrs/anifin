@@ -277,6 +277,57 @@ class VodFullFlowTests(HttpAcceptanceBase):
             "tasks": [], "history": [], "follow": [], "source_prefs": {},
         }
 
+    def test_api_playback_waits_for_detached_refresh_then_automatically_enqueues(self):
+        cfg = self._cfg()
+        self.save_cfg(**cfg)
+        # Begin with an empty per-episode sidecar, as in the reported failure.
+        sidecar = self.meta / self.work["path"] / "Season 01" / "S01E01.sources.json"
+        sidecar.unlink(missing_ok=True)
+        candidate = single_source(1, "GroupA", 500, ih="f" * 40)
+        release = threading.Event()
+        queued = threading.Event()
+        added = []
+
+        def collect(*_args, **_kwargs):
+            release.wait(3)
+            return [candidate]
+
+        def fake_add(_cfg, args, log=None):
+            added.append(args)
+            queued.set()
+            return {"ok": True, "task": {"work": self.work["id"],
+                                           "season": 1, "ep": 1}}
+
+        with patch.dict(DM._SOURCE_REFRESH_COOLDOWN, {}, clear=True), \
+             patch.object(DM, "_SOURCE_REFRESH_ACTIVE", set()), \
+             patch.object(DM, "_SOURCE_REFRESH_STATE", {}), \
+             patch.object(engine, "collect_sources", side_effect=collect), \
+             patch.object(engine, "add_video_download", side_effect=fake_add), \
+             patch.object(A.library, "get", return_value=self.work), \
+             patch.object(A.library, "catalog_entry", return_value=self.work), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=False), \
+             patch.object(A.event_checker, "download_requested") as requested:
+            # Unit tests normally suppress detached refresh startup; start the same production
+            # worker explicitly so the HTTP route can be observed while it is running.
+            self.assertTrue(DM._refresh_sources_detached(
+                cfg, self.work["id"], self.work, 1, 1, fallback=True))
+            response = self.post("/api/work/download_episode",
+                                 {"id": self.work["id"], "season": 1, "ep": 1})
+            self.assertEqual(response, {"ok": True, "refreshing": True,
+                                        "message": "已触发来源刷新，正在刷新"})
+            requested.assert_not_called()
+            release.set()
+            self.assertTrue(queued.wait(4), "background refresh did not enqueue the new source")
+            self.assertEqual(added[0]["episode"], 1)
+            self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "f" * 40))
+            self.assertTrue(sidecar.is_file())
+            deadline = time.monotonic() + 2
+            while DM.source_refresh_state(self.work["id"], 1, 1).get("status") == "running" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(DM.source_refresh_state(self.work["id"], 1, 1)["status"], "queued")
+
     def test_download_episode_end_to_end_writes_real_strm(self):
         cfg = self._cfg()
         Path(A.C.CFG_PATH).write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")

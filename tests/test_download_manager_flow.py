@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import download_manager as DM
 import download_sources as DS
 import engine
+import event_checker
 import lazy_drive
 import library
 import placeholder
@@ -378,6 +379,99 @@ class ValidationAndCreationTest(unittest.TestCase):
 
 
 class DetachedSourceRefreshTest(unittest.TestCase):
+    def test_empty_sidecar_refresh_persists_then_automatically_enqueues_download(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = make_work()
+        (Path(tmp.name) / work["path"] / "Season 01").mkdir(parents=True)
+        cfg = {"meta_dir": tmp.name, "follow": [], "tasks": [], "history": []}
+        candidate = {"title": "[G1] Test - S01E01", "season": 1, "episode": 1,
+                     "source": "mikan", "score": 100, "infohash": "e" * 40,
+                     "magnet": "magnet:?xt=urn:btih:" + "e" * 40}
+        queued = threading.Event()
+        release_refresh = threading.Event()
+        added = []
+
+        def collect(*_args, **_kwargs):
+            release_refresh.wait(2)
+            return [candidate]
+
+        def fake_add(_cfg, args, log=None):
+            added.append(args)
+            queued.set()
+            return {"ok": True, "task": {"work": work["id"], "season": 1, "ep": 1}}
+
+        with patch.dict(DM._SOURCE_REFRESH_COOLDOWN, {}, clear=True), \
+             patch.object(DM, "_SOURCE_REFRESH_ACTIVE", set()), \
+             patch.object(DM, "_SOURCE_REFRESH_STATE", {}), \
+             patch.object(DM, "_engine", return_value=engine), \
+             patch.object(engine, "collect_sources", side_effect=collect), \
+             patch.object(engine, "add_video_download", side_effect=fake_add), \
+             patch.object(library, "catalog_entry", return_value=work), \
+             patch.object(library, "get", return_value=work), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=False), \
+             patch.object(DM.C, "load", return_value=cfg), \
+             patch.object(DM.C, "patch"), \
+             patch.object(event_checker, "download_requested"):
+            self.assertTrue(DM._refresh_sources_detached(
+                cfg, work["id"], work, 1, 1, fallback=True))
+            immediate = DM.enqueue_trial_episode(cfg, work["id"], 1, 1)
+            self.assertTrue(immediate["ok"], immediate)
+            self.assertTrue(immediate.get("refreshing"))
+            release_refresh.set()
+            self.assertTrue(queued.wait(3), "refresh did not automatically enqueue fresh source")
+            sidecar = Path(tmp.name) / work["path"] / "Season 01" / "S01E01.sources.json"
+            self.assertTrue(sidecar.is_file())
+            self.assertEqual(len(json.loads(sidecar.read_text(encoding="utf-8"))["sources"]), 1)
+            self.assertEqual(added[0]["episode"], 1)
+            self.assertTrue(added[0]["url"].startswith("magnet:?xt=urn:btih:" + "e" * 40))
+            deadline = time.monotonic() + 2
+            while DM.source_refresh_state(work["id"], 1, 1).get("status") == "running" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(DM.source_refresh_state(work["id"], 1, 1)["status"], "queued")
+
+    def test_empty_sidecar_returns_refreshing_state_instead_of_missing_source(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        work = make_work()
+        meta = Path(tmp.name)
+        (meta / work["path"] / "Season 01").mkdir(parents=True)
+        cfg = {"meta_dir": tmp.name, "tasks": [], "history": [], "follow": []}
+        key = (work["id"], 1, 1)
+        DM._SOURCE_REFRESH_STATE[key] = {"status": "running", "current": "正在搜索可用来源"}
+        self.addCleanup(DM._SOURCE_REFRESH_STATE.pop, key, None)
+        with patch.object(library, "catalog_entry", return_value=work), \
+             patch.object(library, "get", return_value=work), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(DM.DS, "sources_for_work", return_value=[]), \
+             patch.object(DM.C, "load", return_value={"tasks": []}):
+            result = DM.enqueue_trial_episode(cfg, work["id"], 1, 1)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["refreshing"])
+        self.assertIn("来源刷新", result["message"])
+
+    def test_placeholder_reports_refresh_progress_and_terminal_failure(self):
+        work = make_work()
+        cfg = {"meta_dir": tempfile.gettempdir(), "tasks": [], "follow": []}
+        with patch.object(library, "catalog_entry", return_value=work), \
+             patch.object(library, "get", return_value=work), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(DM, "source_refresh_state", return_value={
+                 "status": "running", "done": 2, "total": 5,
+                 "current": "正在搜索可用来源"}):
+            info = placeholder.status_for(cfg, work["id"], 1, 1)
+        self.assertIn("已触发来源刷新，正在刷新（2/5）", info["text"])
+        with patch.object(library, "catalog_entry", return_value=work), \
+             patch.object(library, "get", return_value=work), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(DM, "source_refresh_state", return_value={
+                 "status": "failed", "error": "来源刷新完成，未找到可下载的这一集片源"}):
+            info = placeholder.status_for(cfg, work["id"], 1, 1)
+        self.assertIn("来源刷新完成，但未能开始下载", info["text"])
+        self.assertNotIn("未找到这一集的片源", info["text"])
+
     def test_persist_live_sources_merges_dedupes_and_sets_default_group(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

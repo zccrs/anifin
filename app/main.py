@@ -4397,7 +4397,7 @@ class H(BaseHTTPRequestHandler):
                 else:
                     r = video_manager.VideoManager(cfg).enqueue_trial_episode(
                         wid, season=season, episode=episode, log=log, trial=False)
-                if r.get("ok"):
+                if r.get("ok") and not r.get("refreshing"):
                     event_checker.download_requested("download_episode", work_id=wid,
                                                      season=season, ep=episode,
                                                      follow_check=False)

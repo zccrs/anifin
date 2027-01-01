@@ -1347,7 +1347,8 @@ test('failed download retry button only appears on the downloads page', async ({
   } }))
   await page.route('**/api/work/download_episode', route => {
     retried.push(route.request().postDataJSON())
-    return route.fulfill({ json: { ok: true } })
+    return route.fulfill({ json: { ok: true, refreshing: true,
+      message: '已触发来源刷新，正在刷新' } })
   })
   await page.goto('/')
   const skip = page.getByRole('button', { name: '跳过指南' })
@@ -1396,6 +1397,7 @@ test('download history group retry retries all failed items in that group only',
     { id: 'demo1', season: 1, ep: 2, retry: true },
   ]))
   expect(retried.some((x) => Number(x.ep) === 3 || Number(x.season) === 2)).toBeFalsy()
+  await expect(page.getByText(/已触发来源刷新，正在刷新/)).toBeVisible()
 })
 
 test('transient download retry status replaces old failure without retry button', async ({ page }) => {
