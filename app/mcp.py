@@ -1238,12 +1238,24 @@ def _touch_connection(rpc, key=None):
     try:
         method = rpc.get("method")
         params = rpc.get("params") or {}
+        cfg = C.load()
+        a = dict(cfg.get("assistant") or {})
         client = ""
         if method == "initialize" and isinstance(params, dict):
             ci = params.get("clientInfo") or {}
             client = (str(ci.get("name") or "") + (" " + str(ci.get("version")) if ci.get("version") else "")).strip()
-        cfg = C.load()
-        a = dict(cfg.get("assistant") or {})
+            # Only the authenticated initialize handshake may set the server's
+            # outbound callback URL. The keyless client-status endpoint is for
+            # liveness reports and must not be able to redirect server POSTs.
+            akey = str(a.get("key") or "")
+            if akey and str(key or "") == akey:
+                callback = next((ci[k] for k in ("webhook", "callback_url", "callbackUrl", "endpoint") if k in ci), None)
+                if callback is None:
+                    callback = next((params[k] for k in ("webhook", "callback_url", "callbackUrl", "endpoint") if k in params), None)
+                if callback is not None:
+                    import assistant as AST
+                    if AST.save_callback_endpoint(callback):
+                        a["endpoint"] = str(callback or "").strip()[:2048]
         conn = dict(a.get("connection") or {})
         akey = str(a.get("key") or "")
         # 只有带有效 key 的 MCP 调用才算小龙猫回应；通知也不能绕过 key 校验

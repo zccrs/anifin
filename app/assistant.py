@@ -10,6 +10,7 @@ import timing
 import json
 import time
 import urllib.request
+import urllib.parse
 import uuid
 
 import config as C
@@ -292,6 +293,20 @@ def report_client_status(body, now=None):
     a["connection"] = conn
     C.patch({"assistant": a})
     return {"ok": True, "status": connection_status(C.load(), now=now)}
+
+
+def save_callback_endpoint(endpoint):
+    """保存已通过 MCP key 校验的客户端回调地址。"""
+    callback = str(endpoint or "").strip()[:2048]
+    if callback:
+        parsed = urllib.parse.urlparse(callback)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+    cfg = C.load()
+    a = dict(cfg.get("assistant") or {})
+    a["endpoint"] = callback
+    C.patch({"assistant": a})
+    return True
 
 
 def ping_client(body=None, now=None):

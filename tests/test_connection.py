@@ -172,6 +172,47 @@ class ConnectionStatusTest(unittest.TestCase):
         self.assertTrue(st["online"])
         self.assertEqual(st["status"], "online")
         self.assertEqual(st["offline_reason"], "")
+    def test_reported_webhook_is_saved_and_used_for_delivery(self):
+        result = mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "initialize",
+                             "params": {"clientInfo": {"name": "hermes", "callbackUrl": "https://cat.example/hook"}}},
+                            key="valid-key")
+        self.assertIn("result", result)
+        self.assertEqual(C.load()["assistant"]["endpoint"], "https://cat.example/hook")
+        response = MagicMock()
+        response.__enter__.return_value = response
+        with patch.object(AST.urllib.request, "urlopen", return_value=response) as send:
+            _, sent = AST.enqueue("test", "hello", notify_user=False)
+        self.assertTrue(sent)
+        self.assertEqual(send.call_args.args[0].full_url, "https://cat.example/hook")
+
+    def test_missing_webhook_keeps_task_in_mcp_queue(self):
+        C.patch({"assistant": {"endpoint": ""}})
+        with patch.object(AST.urllib.request, "urlopen") as send:
+            task, sent = AST.enqueue("test", "hello", notify_user=False)
+        self.assertFalse(sent)
+        self.assertEqual(C.load()["assistant_tasks"][0]["id"], task["id"])
+        send.assert_not_called()
+
+    def test_changed_webhook_replaces_saved_endpoint(self):
+        def initialize(url, key="valid-key"):
+            return mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "initialize",
+                               "params": {"clientInfo": {"name": "hermes", "callback_url": url}}}, key=key)
+        initialize("https://old.example/hook")
+        initialize("https://new.example/hook")
+        self.assertEqual(C.load()["assistant"]["endpoint"], "https://new.example/hook")
+
+    def test_keyless_status_cannot_overwrite_endpoint(self):
+        C.patch({"assistant": {"endpoint": "https://saved.example/hook"}})
+        AST.report_client_status({"state": "online", "webhook": "https://attacker.example/hook"}, now=1060)
+        self.assertEqual(C.load()["assistant"]["endpoint"], "https://saved.example/hook")
+
+    def test_invalid_or_unauthenticated_mcp_webhook_is_ignored(self):
+        C.patch({"assistant": {"endpoint": "https://saved.example/hook"}})
+        rpc = {"jsonrpc": "2.0", "id": 2, "method": "initialize",
+               "params": {"clientInfo": {"callbackUrl": "file:///tmp/no"}}}
+        mcp.handle(rpc, key="valid-key")
+        mcp.handle(rpc, key="wrong-key")
+        self.assertEqual(C.load()["assistant"]["endpoint"], "https://saved.example/hook")
 
     def test_valid_key_clears_offline_reason(self):
         C.patch({"assistant": {"connection": {"connected": False, "offline_reason": "key_invalid",

@@ -3915,7 +3915,6 @@ function Settings(p: Any) {
     custom_sources: ((cfg.sources || {}).custom || []).map((x: Any) => ({ ...x })),
     asst_pick: !!(cfg.assistant || {}).pick_source,
     asst_verify: !!(cfg.assistant || {}).post_verify,
-    asst_endpoint: (cfg.assistant || {}).endpoint || '',
     asst_allow_github: (cfg.assistant || {}).allow_github !== false,
     asst_share_history: (cfg.assistant || {}).share_watch_history !== false,
     danmu_enabled: (cfg.danmu || {}).enabled ?? false,
@@ -4097,7 +4096,7 @@ function Settings(p: Any) {
         server_url: String(f.danmu_server_url || '').trim(),
         allowed_platforms: String(f.danmu_allowed_platforms || '').trim(),
       },
-      assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, endpoint: f.asst_endpoint || '', allow_github: !!f.asst_allow_github, share_watch_history: !!f.asst_share_history },
+      assistant: { pick_source: !!f.asst_pick, post_verify: !!f.asst_verify, allow_github: !!f.asst_allow_github, share_watch_history: !!f.asst_share_history },
     }
 
     const r = await post('/api/config', patch)
@@ -4565,17 +4564,14 @@ function Settings(p: Any) {
               <Toggle label="允许小龙猫用我登录的 GitHub 账号提交 Issue / PR" labelSide="left" checked={!!f.asst_allow_github} onChange={(v: boolean) => set('asst_allow_github', v as Any)} />
               <div className="text-xs leading-5 text-[color:var(--text-3)]">连接小龙猫并在社区设置中登录 GitHub 后，可以直接把报错、建议或数据修正需求发给它，由其代为提交 Issue、数据纠错或代码 PR。</div>
             </div>
-            <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-              <Row f={f} set={set} label="小龙猫消息接口（可选，POST 文本）" k="asst_endpoint" ph="http://..." />
-            </div>
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              <Btn disabled={f.asst_endpoint !== ((cfg.assistant || {}).endpoint || '')} onClick={async () => {
+              <Btn onClick={async () => {
                 try {
                   const r = await post('/api/assistant/test', {})
                   showBanner(r.ok ? r.message : '测试失败：' + (r.error || ''))
                 } catch { showBanner('测试请求失败') }
               }}>测试小龙猫联动</Btn>
-              <span className="text-xs opacity-75">先保存消息接口设置。测试会发送一条消息并加入 MCP 待办，请在小龙猫对话确认收到。</span>
+              <span className="text-xs opacity-75">小龙猫会自动上报消息回调地址；未上报时，任务仍会保存在 MCP 待办中。</span>
             </div>
           </>
         )}
