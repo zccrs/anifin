@@ -286,9 +286,21 @@ def _attempt_family(entry):
 
 def _reset_stale_attempt_fields(target, entry):
     """Drop fields from a previous attempt family when recording a new attempt."""
+    state = TS.state_from_status(entry.get("status"))
     family = _attempt_family(entry)
-    status = str(entry.get("status") or "")
-    attempt_status = status in ("queued", "failed", "done", "downloading", "searching", "pending")
+    new_attempt = state in ("searching", "queued")
+    if new_attempt:
+        for key in _BILI_ATTEMPT_KEYS + _GENERIC_ATTEMPT_KEYS:
+            if key not in entry:
+                target.pop(key, None)
+        if "source_url" not in entry and "url" not in entry:
+            target.pop("source_url", None)
+            target.pop("url", None)
+        if target.get("source") == "bilibili" and "source" not in entry:
+            target.pop("source", None)
+        for key in _ATTEMPT_FLAG_KEYS:
+            if key not in entry:
+                target.pop(key, None)
     if family == "bili":
         for key in _GENERIC_ATTEMPT_KEYS:
             if key not in entry:
@@ -299,19 +311,11 @@ def _reset_stale_attempt_fields(target, entry):
                 target.pop(key, None)
         if target.get("source") == "bilibili" and "source" not in entry:
             target.pop("source", None)
-    elif attempt_status:
-        had_bili = any(target.get(key) not in (None, "", [], {})
-                       for key in _BILI_ATTEMPT_KEYS)
-        for key in _BILI_ATTEMPT_KEYS + _GENERIC_ATTEMPT_KEYS:
-            if key not in entry:
-                target.pop(key, None)
-        if had_bili and "source" not in entry and target.get("source") == "bilibili":
-            target.pop("source", None)
-    if family or attempt_status:
+    if family:
         if "source_url" not in entry and "url" not in entry:
             target.pop("source_url", None)
             target.pop("url", None)
-        if attempt_status:
+        if state in TS.STAGES:
             for key in _ATTEMPT_FLAG_KEYS:
                 if key not in entry:
                     target.pop(key, None)

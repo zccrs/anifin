@@ -1338,16 +1338,45 @@ class DownloadHistoryRetryTest(unittest.TestCase):
         self.assertNotIn("hash", hist[0])
         self.assertNotIn("source_url", hist[0])
 
-        # 无参数的新失败记录（来源查找/提交阶段失败）也要清掉上一次 B站尝试与批次标记。
+        # 新一次排队应清掉上一尝试的 B站字段，但保留本次排队参数；
+        # 同一尝试随后无参数的失败（如无可用 115 账号）不得清掉刚记录的参数。
         with patch.object(DM.time, "time", return_value=300):
+            DM.record_history(hist, {
+                "work": self.work["id"], "season": 1, "ep": 1,
+                "status": "queued", "source": "mikan",
+                "source_url": MAGNET, "title": "[G1] Test [01-02]",
+                "batch": True, "episode_range": [1, 2],
+                "batch_episodes": [1, 2],
+            })
+        self.assertNotIn("bili_job", hist[0])
+        self.assertNotIn("bili_ep", hist[0])
+        self.assertEqual(hist[0]["source_url"], MAGNET)
+        self.assertTrue(hist[0]["batch"])
+        with patch.object(DM.time, "time", return_value=301):
             DM.record_history(hist, {
                 "work": self.work["id"], "season": 1, "ep": 1,
                 "status": "failed", "error": "没有可用的 115 账号",
             })
+        self.assertEqual(hist[0]["source_url"], MAGNET)
+        self.assertTrue(hist[0]["batch"])
+        self.assertEqual(hist[0]["episode_range"], [1, 2])
+
+    def test_record_history_strm_fail_alias_clears_opposite_attempt_fields(self):
+        hist = [{
+            "work": self.work["id"], "season": 1, "ep": 1, "status": "failed",
+            "bili": True, "bili_job": "old-bili",
+            "bili_ep": {"bvid": "BVold"}, "hash": "old-hash",
+            "batch": True, "episode_range": [1, 2], "batch_episodes": [1, 2],
+        }]
+        with patch.object(DM.time, "time", return_value=400):
+            DM.record_history(hist, {
+                "work": self.work["id"], "season": 1, "ep": 1,
+                "status": "strm_fail", "hash": "b" * 40, "download_type": "115",
+            })
         self.assertNotIn("bili_job", hist[0])
         self.assertNotIn("bili_ep", hist[0])
-        self.assertNotIn("source", hist[0])
         self.assertNotIn("batch", hist[0])
+        self.assertEqual(hist[0]["hash"], "b" * 40)
 
     def test_record_bili_hint_classifies_legacy_mixed_records_by_attempt_order(self):
         bili_then_generic = {
