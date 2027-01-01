@@ -173,6 +173,29 @@ class NormalizeSeasonItemsTests(unittest.TestCase):
         self.assertEqual([x["ep"] for x in engine._normalize_season_items(
             [{"title": "无集号"}], work, 1)], [])
 
+    def test_movie_single_episode_normalizes_item_without_episode_number(self):
+        # 卡片 c_5w0ci1：电影单集标题不带集号（或带年份）时应归一到第 1 集。
+        work = {
+            "title": "青春猪头少年不会梦到亲爱好朋友",
+            "library": "电影",
+            "path": "电影/青春猪头少年不会梦到亲爱好朋友 (2026)",
+            "seasons": [{"season": 1, "episodes": [{"ep": 1}]}],
+        }
+        raw = [
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 (2026) [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 2026 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱的朋友 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到圣诞服女郎 - 02 [1080p]", "ep": 2},
+            {"title": "[组] 青春猪头少年不会梦到怀梦美少女 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 - 02 [1080p]", "ep": 2},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 (2026) [PV]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 生日纪念语音"},
+        ]
+        out = engine._normalize_season_items(raw, work, 1)
+        self.assertEqual([(x["ep"], x["season"]) for x in out],
+                         [(1, 1), (1, 1), (1, 1)])
+        self.assertNotIn("ep", raw[0])
+
 
 class FollowBaselineTests(unittest.TestCase):
     def setUp(self):

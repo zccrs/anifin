@@ -1,6 +1,6 @@
 # Anifin 全功能覆盖与历史 Bug 回归对照矩阵
 
-更新时间：2026-12-31  
+更新时间：2027-01-01
 适用仓库：`anifin`（主仓，覆盖 `v2.1.0` 至 `v2.1.76` 及后续提交）及关联元数据仓 `anifin-meta`  
 配套规范：[docs/testing-and-acceptance.md](testing-and-acceptance.md) · CI 门禁：`.github/workflows/quality-gate.yml` · 提交级检查：`scripts/check_test_pairing.py`
 
@@ -10,8 +10,8 @@
 
 | 维度 | 数量 | 说明 |
 |---|---:|---|
-| 登记历史 Bug / 关键回归项 | 68 项 | 主仓 `anifin` 有效项 61 项（B01–B61）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
-| 已覆盖（主仓自动化回归用例） | 61 / 61（100%） | 含本次补齐的 8 项最小回归用例与 B60/B61，全量本地离线可跑 |
+| 登记历史 Bug / 关键回归项 | 70 项 | 主仓 `anifin` 有效项 63 项（B01–B63）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
+| 已覆盖（主仓自动化回归用例） | 63 / 63（100%） | 含 B60–B63，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
 | 已覆盖（跨仓 `anifin-meta` CI/单测） | 3 / 3（100%） | 缩略图错配拦截、`META_SYNC_TOKEN → GITHUB_TOKEN` 流程、元数据 CI 规则 |
 | 本次补齐缺失回归用例 | 8 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900`、`d676634`、`c81a32f`；另 `tests/test_quality_regressions.py` 提供 5 项独立回归（含 FUSE allow_other 与重复校验） |
 | 已失效 / 被架构取代 | 4 组（11 个旧提交） | 见第 4 节（`video_migration` 下线、Jellyfin 收藏解耦、旧三层 whiteout 补丁下线、废弃详情菜单移除） |
@@ -44,6 +44,7 @@
 
 | 编号 | 版本 / 提交 | 关联卡片 | 历史 Bug / 回归点 | 对应测试文件与用例名 | 覆盖状态 |
 |---|---|---|---|---|---|
+| B63 | 本次修复 | `c_5w0ci1` | 电影（剧场版）整类无视频来源与分集封面：单集发布标题无集号被 `parse_ep` 丢弃、B 站 UGC 对电影标题/剧场版词误拒且单视频无集号、sidecar 落到 `Season 01/`、根目录单集 `thumb` 写死为空 | `tests/test_source_refresh.py::SourceRefreshTests.test_movie_refresh_persists_single_release_without_episode_number_to_root_sidecar`；`tests/test_download_sources.py::DownloadSourcesTest.test_movie_sidecar_is_written_next_to_root_strm`、`test_movie_ugc_sidecar_is_written_next_to_root_strm`；`tests/test_bilibili_title_match.py::BilibiliSeasonMatchTests.test_movie_work_accepts_movie_ugc_and_rejects_clips_or_other_works`；`tests/test_engine_episodes.py::NormalizeSeasonItemsTests.test_movie_single_episode_normalizes_item_without_episode_number`；`tests/test_api_paths.py::ApiPathsTest.test_scan_work_movie_episode_uses_explicit_thumb_then_poster` | 已覆盖 |
 | B01 | `0419878` | `c_nxrmgx` | 远端 pinned `builtin_meta` 尚无 `video_sources.older_release` 导致 `prune_mismatched_sources` 抛 `AttributeError` | `tests/test_prune_mismatched_sources.py::PruneMismatchedSourcesTests.test_drops_earlier_season_without_older_release_helper` | 已覆盖 |
 | B02 | `fb03afb` | `c_nxrmgx` | 新鲜 CI 环境 `time.monotonic() < 60s` 触发冷却误拒后台刷新；UTC 时区偏差与移动 E2E 轮询超时 | `tests/test_download_manager_flow.py::DetachedSourceRefreshTest.test_refresh_runs_when_monotonic_clock_below_ttl`；`web/e2e/app.spec.ts`（`detail source panel refreshes in background and updates without reload`、`follow dialog shows local sources immediately with refresh progress`） | 已覆盖 |
 | B03 | `v2.1.76` / `af2c385` | `c_a7mi7b` | strm 校验过度过滤：作品改名后本地 strm 仍指向真实存在的旧网盘目录，却被隐藏（如《冰之城墙》S1 14 集全消失） | `tests/test_strm_dedup.py::StrmDedupTests.test_renamed_work_keeps_strm_pointing_to_old_cloud_dir`、`test_renamed_work_with_old_and_new_dirs_does_not_duplicate`、`test_unverifiable_cloud_layout_keeps_local_strm`、`test_stale_strm_still_hidden_when_old_dir_still_listed`、`test_sibling_season_dir_with_same_tmdb_is_not_used` | 已覆盖 |
@@ -107,7 +108,7 @@
 | B61 | `69e2b336`, `52b6ceac` | `c_8p1koy` | 夸克旧目录仍带 `{tmdb-ID}`（f85/6c7 需改名、133 旧目录与规范目录重复）；115 侧 133 旧空目录遗留；_cloud_work_dirs 旧目录兼容保留决策 | `tests/test_cleanup_cloud_legacy_dirs.py::LegacyCleanupPlanTest`（显式计划/改名/重复目录按季集+大小安全删除/strm 引用阻断/115 空目录/strm 解析）；`tests/test_video_layout_naming.py::CloudWorkDirsCompatTest.test_cloud_work_dirs_keeps_legacy_tmdb_and_renamed_title_dirs` | 已覆盖 |
 | B62 | v2.1.104 | `c_apz6ti` | 用户库仍用 `_flat_series_row` 做单作品单季投影，追番目录只见入口所在季（冰之城墙第二季缺第一季、无职转生缺季），与季度库已聚合的多季映射不一致 | `tests/test_series_aggregation.py::SeriesAggregationTest.test_user_library_mirrors_quarter_series_seasons`、`test_user_library_exposes_all_series_seasons_for_any_followed_work`、`test_user_work_with_duplicate_season_folders_only_exposes_real_season`、`test_prepare_user_library_publishes_projection_map_and_helper`、`test_fuse_view_exposes_each_followed_work_independently`、`test_user_map_mirrors_quarter_series_grouping`、`test_fuse_mapped_writes_copy_up_whiteout_and_notify_virtual_paths`、`test_mapping_change_notifies_fuse` | 已覆盖 |
 
-> 注：第 2 节共 62 项有效回归条目（B01–B62，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+> 注：第 2 节共 63 项有效回归条目（B01–B63，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 

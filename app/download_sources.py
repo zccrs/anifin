@@ -582,6 +582,34 @@ def _scope_rows(rows, season, episode):
     return out
 
 
+def _default_sidecar_rel(work, visible_root, season, episode, suffix=".sources.json"):
+    """Sidecar path: movie root strm uses a same-stem sidecar in the work dir."""
+    movie = False
+    try:
+        import library as _L
+        movie = _L.is_movie_work(work)
+    except Exception:                                 # noqa: BLE001
+        movie = str((work or {}).get("library") or "") == "电影"
+    if not movie:
+        path_text = "/" + str(visible_root or "").replace("\\", "/").strip("/")
+        movie = "/电影/" in path_text
+    if int(season) == 1 and int(episode) == 1:
+        try:
+            names = sorted(os.listdir(visible_root))
+        except OSError:
+            names = []
+        strms = [n for n in names if n.lower().endswith(".strm")]
+        if strms and (movie or not any(
+                os.path.isdir(os.path.join(visible_root, n)) and n.lower().startswith("season")
+                for n in names)):
+            return os.path.splitext(strms[0])[0] + suffix
+        if movie:
+            base = os.path.basename(os.path.normpath(str(visible_root or "")))
+            base = base or str((work or {}).get("title") or "movie")
+            return base + suffix
+    return f"Season {int(season):02d}/S{int(season):02d}E{int(episode):02d}{suffix}"
+
+
 def _choose_season_group(work, season, merged_by_ep):
     try:
         import engine as E
@@ -715,7 +743,7 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
         if not rels:
             stem_rel = ep_stem_rel.get((season, ep))
             rels = [stem_rel] if stem_rel else [
-                f"Season {season:02d}/S{season:02d}E{ep:02d}.sources.json"]
+                _default_sidecar_rel(work, visible_root, season, ep)]
         payload = {
             "schema": 1,
             "work_id": wid,
@@ -841,8 +869,10 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
                     default_idx = next((i for i, src in enumerate(unique)
                                         if old_keys & set(source_key(src))), 0)
             if not paths:
-                paths = [os.path.join(visible_root, f"Season {season:02d}",
-                                      f"S{season:02d}E{episode:02d}.ugc.sources.json")]
+                paths = [os.path.join(
+                    visible_root,
+                    _default_sidecar_rel(work, visible_root, season, episode,
+                                         ".ugc.sources.json"))]
             payload = {"schema": 1, "work_id": str(wid or ""), "path": str(rel_path or ""),
                        "season": season, "episode": episode,
                        "default_index": default_idx, "sources": unique}

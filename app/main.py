@@ -2588,6 +2588,15 @@ class H(BaseHTTPRequestHandler):
                                 base_q = re.sub(r"\s*第\s*[0-9一二三四五六七八九十]+\s*[季期部].*$", "", stripped).strip()
                                 if base_q and base_q not in queries:
                                     queries.append(base_q)
+                                def _channel_item_ok(item):
+                                    text = str(item.get("title") or "")
+                                    if library.is_single_episode_movie(work):
+                                        if not library.movie_release_matches(work, text):
+                                            return False
+                                        ep = _E.parse_ep(text)
+                                        return ep is None or ep == 1 or 1900 <= ep <= 2099
+                                    return bool(_E.parse_ep(text))
+
                                 for q in queries[:2]:
                                     try:
                                         items = _E.search_site(cfg, cid, q, log=lambda *a: None,
@@ -2595,11 +2604,11 @@ class H(BaseHTTPRequestHandler):
                                                                retries=1)
                                     except Exception:
                                         items = []
-                                    if any(_E.parse_ep(it.get("title") or "") for it in (items or [])):
+                                    if any(_channel_item_ok(it) for it in (items or [])):
                                         break
                             scored = []
                             for it in items or []:
-                                if not _E.parse_ep(it.get("title") or ""):
+                                if not _channel_item_ok(it):
                                     continue
                                 scored.append((int(_E.score(it.get("title") or "")), it.get("title") or ""))
                             if scored:

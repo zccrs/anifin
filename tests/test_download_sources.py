@@ -314,6 +314,66 @@ class DownloadSourcesTest(unittest.TestCase):
         self.assertIn("[组] 无职转生 第二季 ～到了异世界就拿出真本事～ [13]", s2titles)
         self.assertFalse(any("第三季" in t or "有声书" in t for t in s2titles))
 
+    def test_movie_sidecar_is_written_next_to_root_strm(self):
+        # 卡片 c_5w0ci1：电影根目录 strm 的 sidecar 不应落到 Season 01/。
+        rel = "电影/测试电影 (2026)"
+        wd = self.root / rel
+        wd.mkdir(parents=True)
+        (wd / "测试电影 (2026).strm").write_text("x", encoding="utf-8")
+        work = {"id": "m1", "title": "测试电影", "year": "2026",
+                "library": "电影", "path": rel,
+                "seasons": [{"season": 1, "episodes": [{"ep": 1}]}]}
+        rows, eps = DS.merge_and_write_sidecars(
+            work, str(self.root), rel, 1,
+            {1: [{"source": "dmhy", "release_title": "测试电影 1080p",
+                  "torrent_url": "https://x/m.torrent",
+                  "season": 1, "episode": 1}]})
+        self.assertEqual((rows, eps), (1, 1))
+        sidecar = wd / "测试电影 (2026).sources.json"
+        self.assertTrue(sidecar.is_file())
+        self.assertFalse((wd / "Season 01").exists())
+        saved = json.loads(sidecar.read_text(encoding="utf-8"))
+        self.assertEqual((saved["season"], saved["episode"]), (1, 1))
+        rows = DS.sources_for_work("m1", meta_dir=str(self.root),
+                                   rel_path=rel, work=work)
+        self.assertEqual([r["release_title"] for r in rows], ["测试电影 1080p"])
+        defs = DS.defaults_for_work("m1", meta_dir=str(self.root), rel_path=rel)
+        self.assertEqual(defs[(1, 1)]["source"], "dmhy")
+
+    def test_movie_ugc_sidecar_is_written_next_to_root_strm(self):
+        rel = "电影/测试电影 (2026)"
+        wd = self.root / rel
+        wd.mkdir(parents=True)
+        (wd / "测试电影 (2026).strm").write_text("x", encoding="utf-8")
+        written = DS.persist_ugc_bili_sources("m1", str(self.root), rel, [{
+            "source": "bilibili", "season": 1, "episode": 1,
+            "release_title": "测试电影 剧场版", "direct": True,
+            "bili_ep": {"ep": 1, "ep_id": 0, "cid": 9, "bvid": "BVmovie",
+                        "page": 1, "title": "测试电影 剧场版"},
+        }])
+        self.assertEqual(written, 1)
+        sidecar = wd / "测试电影 (2026).ugc.sources.json"
+        self.assertTrue(sidecar.is_file())
+        self.assertFalse((wd / "Season 01").exists())
+        saved = json.loads(sidecar.read_text(encoding="utf-8"))
+        self.assertEqual(saved["sources"][0]["bili_ep"]["bvid"], "BVmovie")
+
+    def test_movie_sidecar_without_root_strm_uses_work_dir_name(self):
+        rel = "电影/测试电影 (2026)"
+        wd = self.root / rel
+        wd.mkdir(parents=True)
+        work = {"id": "m2", "title": "测试电影", "year": "2026",
+                "library": "电影", "path": rel,
+                "seasons": [{"season": 1, "episodes": [{"ep": 1}]}]}
+        rows, eps = DS.merge_and_write_sidecars(
+            work, str(self.root), rel, 1,
+            {1: [{"source": "dmhy", "release_title": "测试电影 1080p",
+                  "torrent_url": "https://x/m.torrent",
+                  "season": 1, "episode": 1}]})
+        self.assertEqual((rows, eps), (1, 1))
+        self.assertTrue((wd / "测试电影 (2026).sources.json").is_file())
+        self.assertFalse((wd / "Season 01").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

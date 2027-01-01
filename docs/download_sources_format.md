@@ -15,6 +15,9 @@
 
 访问某集对应的 `.sources.json` 就能拿到该集的候选种子/磁力和默认下载来源。
 
+电影（根目录单集 strm，无 `Season NN/`）的 `.sources.json` 与根目录 strm 同主干放在作品目录下，
+例如 `电影/片名 (2026)/片名 (2026).sources.json`；不会创建 `Season 01/`。
+
 ## 单集文件结构
 
 ```json

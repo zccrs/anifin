@@ -74,6 +74,7 @@ def nav(cookies):
 
 # ---------------- B 站直下引擎 ----------------
 import datetime as _dt
+import difflib
 import hashlib
 import html
 import os
@@ -385,10 +386,15 @@ _SPINOFF_TOKENS = ("q版", "小剧场", "特别篇", "剧场版", "番外", "迷
                    "总集篇", "總集篇", "短片", "电影版", "映画")
 
 
-def _spinoff_conflict(title, titles):
+_MOVIE_TITLE_TOKENS = ("剧场版", "电影版", "映画")
+
+
+def _spinoff_conflict(title, titles, allow_movie_tokens=False):
     low = _clean_title(title).lower()
     joined = " ".join(_clean_title(t).lower() for t in titles if t)
     for token in _SPINOFF_TOKENS:
+        if allow_movie_tokens and token in _MOVIE_TITLE_TOKENS:
+            continue
         if token in low and token not in joined:
             return True
     return False
@@ -408,6 +414,14 @@ def _base_match_score(title, titles):
         elif len(tb) >= 4 and (tb in nb or nb in tb):
             best = max(best, 20 + min(len(tb), 10))
     return best
+
+
+def _is_movie_work(work):
+    try:
+        import library as _L
+        return _L.is_movie_work(work)
+    except Exception:                                     # noqa: BLE001
+        return str((work or {}).get("library") or "") == "电影"
 
 
 def _work_season_hint(work):
@@ -559,7 +573,7 @@ def _query_aliases(work):
     return out[:10]
 
 
-def _season_candidates(cookies, titles, declared, work_seasons=None):
+def _season_candidates(cookies, titles, declared, work_seasons=None, movie=False):
     """Collect B站 PGC rows matching the work title and season constraints."""
     found = {}
     explicit_found = False
@@ -576,7 +590,7 @@ def _season_candidates(cookies, titles, declared, work_seasons=None):
             if not sid:
                 continue
             bscore = _base_match_score(xt, titles)
-            if bscore <= 0 or _spinoff_conflict(xt, titles):
+            if bscore <= 0 or _spinoff_conflict(xt, titles, allow_movie_tokens=movie):
                 continue
             sn = _season_key(xt)[1]
             if declared is not None:
@@ -758,9 +772,56 @@ _UGC_REJECT = re.compile(
     r"第?\d{1,3}\s*[-~–]\s*\d{1,3}\s*[话話集回])", re.I)
 _UGC_MULTIPART_REJECT = re.compile(
     r"(?:全集|合集|全\s*\d+\s*[话話集回])", re.I)
+_UGC_REJECT_MOVIE_TOKENS = re.compile(r"剧场版|劇場版|电影版|電影版|电影|電影", re.I)
+_UGC_MOVIE_EXTRA_REJECT = re.compile(
+    r"(?:前|后)\s*\d+\s*分钟|语音|直播|生放送|生配信|音声|舞台|见面会|"
+    r"上映会|上映纪念|花絮|特报|特報|teaser|(?<![a-z])cm(?![a-z])|"
+    r"バースデー|誕生日|記念|纪念|新番|补番|追番|盘点", re.I)
 
 
-def _title_base_matches(title, titles):
+def _ugc_rejected(title, movie=False):
+    """Whether a Bilibili UGC title is not the main content for this work."""
+    if not movie:
+        return bool(_UGC_REJECT.search(title))
+    stripped = _UGC_REJECT_MOVIE_TOKENS.sub("", title)
+    if _UGC_REJECT.search(stripped):
+        return True
+    return bool(_UGC_MOVIE_EXTRA_REJECT.search(title))
+
+
+def _movie_title_close(alias, release):
+    """Fuzzy title match for movie uploads with small subtitle differences."""
+    if not alias or not release:
+        return False
+    width = len(alias)
+    for start in range(0, max(1, len(release) - width + 1)):
+        window = release[start:start + width]
+        if difflib.SequenceMatcher(None, alias, window).ratio() >= 0.85:
+            return True
+    return False
+
+
+_MOVIE_PART_GENERIC = ("正片", "全集", "完整版", "高清", "超清", "中字", "熟肉",
+                       "无删减", "未删减", "电影", "剧场版")
+
+
+def _movie_part_ok(part, titles):
+    """Reject a movie upload whose part title is not the film itself."""
+    text = _clean_title(part)
+    if not text:
+        return True
+    if _ugc_rejected(text, movie=True):
+        return False
+    if _title_base_matches(text, titles, movie=True):
+        return True
+    if text in ("上", "下", "上集", "下集"):
+        return True
+    if any(token in text for token in _MOVIE_PART_GENERIC):
+        return True
+    return not re.search(r"[\u4e00-\u9fff]", text)
+
+
+def _title_base_matches(title, titles, movie=False):
     nb = _season_key(title)[0]
     for t in titles:
         tb = _season_key(t)[0] or _norm_title(t)
@@ -769,6 +830,8 @@ def _title_base_matches(title, titles):
         if tb == nb:
             return True
         if len(tb) >= 4 and (tb in nb or nb in tb):
+            return True
+        if movie and len(tb) >= 4 and _movie_title_close(tb, nb):
             return True
     return False
 
@@ -845,6 +908,13 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
     并附带 direct/bili_ep 供应用按 B 站直下使用。
     """
     work_title = str(work.get("title") or work.get("name") or "")
+    is_movie = _is_movie_work(work)
+    movie_single = is_movie
+    try:
+        import library as _L
+        movie_single = _L.is_single_episode_movie(work)
+    except Exception:                                     # noqa: BLE001
+        pass
     work_seasons = []
     allowed = set()
     for s in (work.get("seasons") or []):
@@ -887,7 +957,8 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
     observed = set()
 
     # 1) 官方番剧：按季匹配后取该季分集；无季号条目按分集/日期校验
-    candidates = _season_candidates(cookies, titles, declared, work_seasons)
+    candidates = _season_candidates(cookies, titles, declared, work_seasons,
+                                    movie=is_movie)
     best_official = None
     for row, seasonless, _sn, bscore in candidates[:6]:
         sid = int(row.get("season_id") or 0)
@@ -989,13 +1060,13 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
     remasters, ups = {}, {}
     for bvid, v in vids.items():
         vt = _clean_title(v.get("title"))
-        if not vt or _UGC_REJECT.search(vt):
+        if not vt or _ugc_rejected(vt, is_movie):
             continue
-        if _spinoff_conflict(vt, titles):
+        if _spinoff_conflict(vt, titles, allow_movie_tokens=is_movie):
             continue
         if not _season_ok_for_work(vt, work_title, work_seasons):
             continue
-        if not _title_base_matches(vt, titles):
+        if not _title_base_matches(vt, titles, movie=is_movie):
             continue
         target = _target_season(vt, work_title, work_seasons)
         if target is None:
@@ -1014,6 +1085,8 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
         # below decide which parts are usable.
         if _UGC_MULTIPART_REJECT.search(vt) and len(pages) <= 1:
             continue
+        if movie_single and len(pages) != 1:
+            continue
         try:
             total_duration = int(v.get("duration") or 0)
         except (TypeError, ValueError):
@@ -1024,10 +1097,15 @@ def collect_for_work(work, aliases=None, wanted=None, cookies="", quality_fn=Non
             if page_no <= 0 or cid <= 0:
                 continue
             part = _clean_title(p.get("part") or "")
+            if movie_single and not _movie_part_ok(part, titles):
+                continue
             part_ep = _parse_video_episode(part)
-            ep = part_ep if part_ep is not None else (
-                base_ep + page_no - 1 if base_ep is not None else
-                (page_no if len(pages) > 1 else None))
+            if movie_single:
+                ep = 1
+            else:
+                ep = part_ep if part_ep is not None else (
+                    base_ep + page_no - 1 if base_ep is not None else
+                    (page_no if len(pages) > 1 else None))
             if ep is None or ep <= 0:
                 continue
             key = (target, ep)
@@ -1126,7 +1204,8 @@ def find_work_episodes(cookies, work, log=None):
         except (TypeError, ValueError):
             continue
     expected = _work_expected_episodes(work)
-    candidates = _season_candidates(cookies, titles, declared, work_seasons)
+    candidates = _season_candidates(cookies, titles, declared, work_seasons,
+                                    movie=_is_movie_work(work))
     best = None
     work_title = str(work.get("title") or work.get("name") or "")
     for row, seasonless, sn, bscore in candidates[:8]:

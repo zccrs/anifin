@@ -531,6 +531,11 @@ def _normalize_season_items(items, work, season):
     valid = set(_season_episode_numbers(work, season))
     if not valid and total:
         valid = set(range(1, total + 1))
+    movie_single = False
+    try:
+        movie_single = bool(library.is_movie_work(work) and len(valid) == 1)
+    except Exception:                                         # noqa: BLE001
+        movie_single = False
     out = []
     for it in items or []:
         if not isinstance(it, dict):
@@ -540,9 +545,24 @@ def _normalize_season_items(items, work, season):
                 continue
         except Exception:                                     # noqa: BLE001
             pass
+        if movie_single:
+            title = str(it.get("release_title") or it.get("title") or "")
+            if not library.movie_release_matches(work, title):
+                continue
         if is_batch_item(it):
             out.append(_as_batch_item(it))
             continue
+        if movie_single:
+            ep = _item_episode(it)
+            if ep is not None and 1900 <= ep <= 2099:
+                ep = None
+            if ep is None or ep == next(iter(valid)):
+                item = dict(it)
+                item["ep"] = next(iter(valid))
+                item["season"] = season
+                out.append(item)
+                continue
+            # Explicit non-1 episode number falls through to validation below.
         ep = _item_episode(it)
         if not ep:
             continue

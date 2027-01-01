@@ -420,6 +420,9 @@ def _fetch_rss_source(cfg, work, src, log):
         if not title or not _title_relevant(work, title, item.get("pub") or ""):
             continue
         pub = str(item.get("pub") or "")
+        if library.is_single_episode_movie(work):
+            if not library.movie_release_matches(work, title):
+                continue
         if _is_batch(title):
             season = _release_season(work, title)
             if season is None:
@@ -429,9 +432,19 @@ def _fetch_rss_source(cfg, work, src, log):
             if cand:
                 batches.append(cand)
             continue
-        ep = engine.parse_ep(title)
-        if not ep or ep < 1:
-            continue
+        if library.is_single_episode_movie(work):
+            # Single-episode movies: release titles carry the film name/year
+            # instead of an episode number; explicit other episode numbers drop.
+            ep = engine.parse_ep(title)
+            if ep is not None and 1900 <= ep <= 2099:
+                ep = None
+            if ep is not None and ep != 1:
+                continue
+            ep = 1
+        else:
+            ep = engine.parse_ep(title)
+            if not ep or ep < 1:
+                continue
         mapped = _resolve_release(work, title, ep, pub)
         if not mapped:
             continue
@@ -789,7 +802,7 @@ def _resolve_release(work, title, ep, pub=""):
     season = _release_season(work, title)
     if season is None:
         return None
-    item = {"ep": int(ep), "season": int(season), "title": "candidate"}
+    item = {"ep": int(ep), "season": int(season), "title": str(title or "")}
     try:
         normalized = engine._normalize_season_items([item], work, season)
     except Exception:                                         # noqa: BLE001

@@ -229,6 +229,37 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(light["poster_v"])
             self.assertTrue(light["fanart_v"])
 
+    def test_scan_work_movie_episode_uses_explicit_thumb_then_poster(self):
+        # 卡片 c_5w0ci1：电影根目录单集没有分集 NFO/-thumb 时封面为空。
+        with tempfile.TemporaryDirectory() as td:
+            rel = "电影/青春猪头少年不会梦到亲爱好朋友 (2026)"
+            root = Path(td) / rel
+            root.mkdir(parents=True)
+            (root / "movie.nfo").write_text(
+                "<movie><title>青春猪头少年不会梦到亲爱好朋友</title><year>2026</year></movie>",
+                encoding="utf-8")
+            (root / "青春猪头少年不会梦到亲爱好朋友 (2026).strm").write_text(
+                "http://placeholder", encoding="utf-8")
+            (root / "poster.jpg").write_bytes(b"poster")
+            w = A.library._scan_work(str(root), rel, episode_detail=True)
+            ep = w["seasons"][0]["episodes"][0]
+            self.assertEqual(ep["thumb"], "poster.jpg")
+            self.assertTrue(ep["thumb_v"])
+            explicit = "青春猪头少年不会梦到亲爱好朋友 (2026)-thumb.webp"
+            (root / explicit).write_bytes(b"thumb")
+            w2 = A.library._scan_work(str(root), rel, episode_detail=True)
+            ep2 = w2["seasons"][0]["episodes"][0]
+            self.assertEqual(ep2["thumb"], explicit)
+            self.assertTrue(ep2["thumb_v"])
+            # A stale empty Season 01 dir must not hide the root movie strm.
+            stale = root / "Season 01"
+            stale.mkdir()
+            (stale / "S01E01.sources.json").write_text("{}", encoding="utf-8")
+            w3 = A.library._scan_work(str(root), rel, episode_detail=True)
+            self.assertEqual(len(w3["seasons"]), 1)
+            self.assertEqual(w3["seasons"][0]["episodes"][0]["ep"], 1)
+            self.assertEqual(w3["seasons"][0]["episodes"][0]["thumb"], explicit)
+
     def test_poster_api_resolves_metadata_view_for_catalog_entry(self):
         with tempfile.TemporaryDirectory() as td:
             meta = Path(td)

@@ -1,7 +1,7 @@
 """元数据/媒体库：扫描 meta_dir 下的作品，解析 nfo，供首页与详情页使用。
 扫描在后台线程进行并落盘缓存（FUSE 上全量扫描较慢）。
 """
-import gzip, hashlib, json, os, re, threading, time
+import difflib, gzip, hashlib, json, os, re, threading, time
 import meta_layout as ML
 import meta_stat as MS
 import xml.etree.ElementTree as ET
@@ -263,6 +263,75 @@ def structural_season_numbers(work):
         if n not in nums:
             nums.append(n)
     return nums
+
+
+def is_movie_work(work):
+    """Whether *work* belongs to the movie library layout."""
+    if not isinstance(work, dict):
+        return False
+    if str(work.get("library") or "").strip() == "电影":
+        return True
+    path = str(work.get("path") or "").replace("\\", "/")
+    return path.startswith("电影/") or "/电影/" in "/" + path
+
+
+def is_single_episode_movie(work):
+    """Movie work with exactly one episode (release titles carry no ep number)."""
+    if not is_movie_work(work):
+        return False
+    seasons = work.get("seasons") or []
+    if not seasons:
+        return True
+    count = 0
+    for season in seasons:
+        if isinstance(season, dict):
+            count += len(season.get("episodes") or season.get("eps") or [])
+    return count <= 1
+
+
+def _norm_movie_title(text):
+    s = str(text or "").lower()
+    s = s.replace("：", ":").replace("（", "(").replace("）", ")")
+    s = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", s)
+    return re.sub(r"[^\w\u3040-\u30ff\u4e00-\u9fff]+", "", s)
+
+
+_MOVIE_NON_FEATURE_RE = re.compile(
+    r"(?:预告|預告|特报|特報|teaser|(?<![a-z])pv(?![a-z])|(?<![a-z])cm(?![a-z])|"
+    r"片段|解说|解說|reaction|(?<![a-z])op(?![a-z])|(?<![a-z])ed(?![a-z])|"
+    r"ost|原声|原聲|主题曲|主題曲|片头|片頭|片尾|花絮|生配信|音声|"
+    r"バースデー|誕生日|記念|纪念|"
+    r"剧场公开前|劇場公開前|特别番組|特別番組|舞台挨拶|舞台问候|"
+    r"(?:前|后)\s*\d+\s*分钟)", re.I)
+
+
+def movie_release_matches(work, title):
+    """Strict main-feature match for a single-episode movie release."""
+    return (not _MOVIE_NON_FEATURE_RE.search(title)
+            and movie_title_matches(work, title))
+
+
+def movie_title_matches(work, title, threshold=0.85):
+    """Strict title match for single-episode movie releases/uploads."""
+    release = _norm_movie_title(title)
+    if not release:
+        return False
+    aliases = []
+    for key in ("title", "original_title", "originaltitle", "name"):
+        alias = _norm_movie_title((work or {}).get(key))
+        if alias and alias not in aliases:
+            aliases.append(alias)
+    for alias in aliases:
+        if alias in release:
+            return True
+        if len(alias) < 4:
+            continue
+        width = len(alias)
+        for start in range(0, max(1, len(release) - width + 1)):
+            window = release[start:start + width]
+            if difflib.SequenceMatcher(None, alias, window).ratio() >= threshold:
+                return True
+    return False
 
 
 def work_real_season(work):
@@ -754,7 +823,7 @@ def _scan_work(root, rel, episode_detail=False):
         except OSError:
             pass
         seasons.append({"season": num, "episodes": episodes})
-    if not seasons:
+    if not seasons or not any(s.get("episodes") for s in seasons):
         # 电影等没有 Season 目录的作品：根目录下的 strm 当作第 1 季
         root_eps = []
         for f in entries:
@@ -773,10 +842,24 @@ def _scan_work(root, rel, episode_detail=False):
                 pp = os.path.join(root, base + ".nfo")
                 if os.path.exists(pp):
                     en = _parse_nfo(pp)
+                thumb = ""
+                thumb_v = ""
+                for suf in ("-thumb.jpg", "-thumb.jpeg", "-thumb.png", "-thumb.webp"):
+                    if os.path.exists(os.path.join(root, base + suf)):
+                        thumb = base + suf
+                        thumb_v = _file_version(os.path.join(root, thumb))
+                        break
+                if not thumb:
+                    poster = _poster_name(root)
+                    if poster:
+                        thumb = poster
+                        thumb_v = _file_version(os.path.join(root, poster))
                 ep.update(name=en.get("title") or base, plot=en.get("plot") or "",
-                          aired=en.get("aired") or "", rating=en.get("rating") or "", thumb="")
+                          aired=en.get("aired") or "", rating=en.get("rating") or "",
+                          thumb=thumb, thumb_v=thumb_v)
             root_eps.append(ep)
         if root_eps:
+            seasons = [s for s in seasons if s.get("episodes")]
             seasons.append({"season": 1, "episodes": root_eps})
     seasons.sort(key=lambda s: s["season"])
     last_ep = None

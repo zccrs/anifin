@@ -362,6 +362,71 @@ class SourceRefreshTests(unittest.TestCase):
             bc = next(c for c in r["channels"] if c["id"] == "bilibili")
             self.assertEqual(bc["note"], "本地暂无来源，后台刷新中…")
 
+    def test_movie_refresh_persists_single_release_without_episode_number_to_root_sidecar(self):
+        # 卡片 c_5w0ci1：电影单集发布标题不含集号（带年份），旧 parse_ep 直接丢弃。
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td) / "meta"
+            rel = "电影/青春猪头少年不会梦到亲爱好朋友 (2026)"
+            wd = meta / rel
+            wd.mkdir(parents=True)
+            (wd / "青春猪头少年不会梦到亲爱好朋友 (2026).strm").write_text(
+                "http://placeholder", encoding="utf-8")
+            work = {
+                "id": "1b34a261e9cc",
+                "title": "青春猪头少年不会梦到亲爱好朋友",
+                "original_title": "青春ブタ野郎はディアフレンドの夢を見ない",
+                "year": "2026", "library": "电影", "episodes": 1, "path": rel,
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "aired": "2026-10-16"}]}],
+            }
+            A.C.patch({"meta_dir": str(meta),
+                       "sources": {"bilibili": {"cookies": ""}}})
+
+            def fake_search(cfg, src, query, log):
+                if src.get("id") == "dmhy" and query == work["title"]:
+                    return [
+                        {"title": "[LoliHouse] 青春猪头少年不会梦到亲爱好朋友 (2026) [1080p]",
+                         "torrent": "https://example.test/movie-1.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到亲爱好朋友 2026 [1080p]",
+                         "torrent": "https://example.test/movie-2.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到亲爱的朋友 [1080p]",
+                         "torrent": "https://example.test/movie-3.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到圣诞服女郎 - 02 [1080p]",
+                         "torrent": "https://example.test/other-work.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到怀梦美少女 [1080p]",
+                         "torrent": "https://example.test/other-movie.torrent", "size": 100},
+                        {"title": "[Group] 青春猪头少年不会梦到亲爱好朋友 (2026) [PV]",
+                         "torrent": "https://example.test/pv.torrent", "size": 100},
+                    ]
+                return []
+
+            with patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.library, "catalog_entry", return_value=None), \
+                 patch.object(A.vbili, "collect_for_work", return_value=({}, [])), \
+                 patch.object(SR, "_search_source", side_effect=fake_search):
+                r = self.post("/api/work/sources/refresh",
+                              {"id": work["id"], "season": 1})
+                task = self.wait_task(r["task_id"])
+            self.assertEqual(task["status"], "done")
+            self.assertGreaterEqual(task["updated"], 1)
+            sidecar = wd / "青春猪头少年不会梦到亲爱好朋友 (2026).sources.json"
+            self.assertTrue(sidecar.is_file())
+            saved = json.loads(sidecar.read_text(encoding="utf-8"))
+            self.assertEqual((saved["season"], saved["episode"]), (1, 1))
+            titles = {s["release_title"] for s in saved["sources"]}
+            self.assertEqual(titles, {
+                "[LoliHouse] 青春猪头少年不会梦到亲爱好朋友 (2026) [1080p]",
+                "[Group] 青春猪头少年不会梦到亲爱好朋友 2026 [1080p]",
+                "[Group] 青春猪头少年不会梦到亲爱的朋友 [1080p]",
+            })
+            self.assertFalse((wd / "Season 01").exists())
+            with patch.object(A.library, "get", return_value=work), \
+                 patch.object(A.library, "catalog_entry", return_value=None):
+                srcs = self.get("/api/work/sources?id=" + work["id"])
+            self.assertTrue(srcs["ok"])
+            self.assertEqual(srcs["count"], 3)
+            self.assertTrue(all(s["episode"] == 1 for s in srcs["sources"]))
+
 
 if __name__ == "__main__":
     unittest.main()

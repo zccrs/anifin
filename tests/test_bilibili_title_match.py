@@ -462,6 +462,91 @@ class BilibiliSeasonMatchTests(unittest.TestCase):
         self.assertGreaterEqual(len(search_calls), 2)
         self.assertTrue(all("buvid3=b3value" in str(c[1]) for c in search_calls))
 
+    def test_movie_work_accepts_movie_ugc_and_rejects_clips_or_other_works(self):
+        # 卡片 c_5w0ci1：电影单集 UGC 旧逻辑无集号/剧场版词/片名小差异全被拒。
+        work = {
+            "title": "青春猪头少年不会梦到亲爱好朋友",
+            "library": "电影",
+            "seasons": [{"season": 1, "episodes": [{"ep": 1}]}],
+        }
+        pages = [{"page": 1, "cid": 123, "part": "", "duration": 5777}]
+
+        def fake_videos(*args, **kwargs):
+            page = kwargs.get("page", 1)
+            if page != 1:
+                return []
+            return [
+                {"bvid": "BVvariant", "author": "UP", "play": 100, "duration": 5777,
+                 "title": "《青春猪头少年不会梦到亲爱的朋友》终章，我们的青春终将完结"},
+            ]
+
+        with patch.object(vbili, "search_bangumi", return_value=[]), \
+                patch.object(vbili, "search_videos", side_effect=fake_videos), \
+                patch.object(vbili, "_ugc_pages", return_value=pages):
+            got, errors = vbili.collect_for_work(work, cookies="")
+        self.assertEqual(errors, [])
+        self.assertEqual(list(got), [(1, 1)])
+        self.assertEqual([c["bili_ep"]["bvid"] for c in got[(1, 1)]], ["BVvariant"])
+
+        videos = [
+            {"bvid": "BVtheatrical", "author": "UP", "play": 50, "duration": 6000,
+             "title": "青春猪头少年不会梦到亲爱好朋友 剧场版 1080P"},
+            {"bvid": "BVlive", "author": "UP", "play": 9, "duration": 3026,
+             "title": "【AI中字】《青春猪头少年不会梦到亲爱好朋友》～樱岛麻衣生日纪念语音直播～"},
+            {"bvid": "BVclip", "author": "UP", "play": 9, "duration": 4511,
+             "title": "青春猪头少年不会梦到亲爱好朋友后60分钟#春猪"},
+            {"bvid": "BVother", "author": "UP", "play": 9, "duration": 1400,
+             "title": "【青春猪头少年不会梦到圣诞服女郎】全13集"},
+            {"bvid": "BVmulti", "author": "UP", "play": 9, "duration": 6000,
+             "title": "青春猪头少年不会梦到亲爱好朋友 1080P"},
+            {"bvid": "BVwrongpart", "author": "UP", "play": 9999, "duration": 2760,
+             "title": "青春猪头少年不会梦到亲爱好朋友"},
+            {"bvid": "BVtrailerpart", "author": "UP", "play": 9999, "duration": 6000,
+             "title": "青春猪头少年不会梦到亲爱好朋友"},
+        ]
+
+        def fake_mixed(*args, **kwargs):
+            return videos if kwargs.get("page", 1) == 1 else []
+
+        def pages_for(bvid, *args, **kwargs):
+            if bvid == "BVmulti":
+                return [{"page": 1, "cid": 1, "part": "上", "duration": 3000},
+                        {"page": 2, "cid": 2, "part": "下", "duration": 3000}]
+            if bvid == "BVwrongpart":
+                return [{"page": 1, "cid": 3, "part": "圣诞服女郎_x264", "duration": 2760}]
+            if bvid == "BVtrailerpart":
+                return [{"page": 1, "cid": 4, "part": "预告片", "duration": 6000}]
+            return pages
+
+        with patch.object(vbili, "search_bangumi", return_value=[]), \
+                patch.object(vbili, "search_videos", side_effect=fake_mixed), \
+                patch.object(vbili, "_ugc_pages", side_effect=pages_for):
+            got2, errors2 = vbili.collect_for_work(work, cookies="")
+        self.assertEqual(errors2, [])
+        bvs = [c["bili_ep"]["bvid"] for c in got2.get((1, 1), [])]
+        self.assertIn("BVtheatrical", bvs)
+        for rejected in ("BVlive", "BVclip", "BVother", "BVmulti",
+                         "BVwrongpart", "BVtrailerpart"):
+            self.assertNotIn(rejected, bvs)
+        release = {"bvid": "BVrelease", "author": "UP", "play": 10, "duration": 6000,
+                   "title": "青春猪头少年不会梦到亲爱好朋友 2026年上映 1080P"}
+        with patch.object(vbili, "search_bangumi", return_value=[]), \
+                patch.object(vbili, "search_videos",
+                             side_effect=lambda *a, **k: [release] if k.get("page", 1) == 1 else []), \
+                patch.object(vbili, "_ugc_pages", return_value=pages):
+            got4, _errors4 = vbili.collect_for_work(work, cookies="")
+        self.assertEqual([c["bili_ep"]["bvid"] for c in got4.get((1, 1), [])],
+                         ["BVrelease"])
+
+        tv = {"title": "青春猪头少年不会梦到亲爱好朋友", "library": "动漫",
+              "seasons": [{"season": 1, "episodes": [{"ep": 1}]}]}
+        with patch.object(vbili, "search_bangumi", return_value=[]), \
+                patch.object(vbili, "search_videos",
+                             side_effect=lambda *a, **k: videos[:1] if k.get("page", 1) == 1 else []), \
+                patch.object(vbili, "_ugc_pages", return_value=pages):
+            got3, _errors3 = vbili.collect_for_work(tv, cookies="")
+        self.assertEqual(got3, {})
+
 
 if __name__ == "__main__":
     unittest.main()
