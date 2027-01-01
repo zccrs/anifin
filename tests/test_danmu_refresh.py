@@ -1062,5 +1062,52 @@ class DanmuRefreshTest(unittest.TestCase):
             danmu_refresh.rank_candidates(results, "药屋少女的呢喃 第一季", 2023), [])
 
 
+    def test_fallback_rejects_unlabeled_candidate_for_later_season(self):
+        unlabeled = [
+            {"id": "45973", "site_id": "danmuapi",
+             "name": "药屋少女的呢喃(2023)【动画】from renren",
+             "year": "2023", "episode_size": 24},
+        ]
+        episode = self._kusuriya_episode("药屋少女的呢喃 第二季")
+        episode["ProviderIds"] = {"DanmuID": "bilibili:999"}
+        fake = FakeJelly(
+            self._kusuriya_season("药屋少女的呢喃 第二季"), unlabeled,
+            episode=episode,
+            episodes=_episodes(24),
+            fail_downloads={("bilibili", "999")},
+            search_by_keyword={"药屋少女的呢喃 第二季": unlabeled,
+                               "药屋少女的呢喃": unlabeled},
+            episode_lists={
+                ("danmuapi", "45973"): [
+                    {"id": str(65088 + i), "commentId": str(65088 + i),
+                     "number": i + 1}
+                    for i in range(24)
+                ],
+            })
+        result = danmu_refresh.ensure_playback_danmu(
+            EPISODE_ID, "http://jf", "token", user_id="uid", req=fake, now=100)
+        self.assertFalse(result.get("saved"), result)
+        self.assertEqual(fake.downloads, [("bilibili", "999")])
+        self.assertIn("no matching source", danmu_history.records()[0]["error"])
+
+    def test_season_number_parsing_and_fallback_keywords(self):
+        self.assertEqual(danmu_refresh._season_number_from_suffix("某作品 第一季"), 1)
+        self.assertEqual(danmu_refresh._season_number_from_suffix("某作品 第二季"), 2)
+        self.assertEqual(danmu_refresh._season_number_from_suffix("某作品 第十一季"), 11)
+        self.assertEqual(danmu_refresh._season_number_from_suffix("某作品 第十二季"), 12)
+        self.assertEqual(danmu_refresh._season_number_from_suffix("某作品 第二十季"), 20)
+        self.assertEqual(danmu_refresh._season_number_from_suffix("某作品 第二十一季"), 21)
+        self.assertEqual(danmu_refresh._season_number_from_suffix("某作品 Season 2"), 2)
+        self.assertIsNone(danmu_refresh._season_number_from_suffix("某作品"))
+        self.assertEqual(
+            danmu_refresh._fallback_series_names(
+                {"SeriesName": "药屋少女的呢喃 第一季"}, {}),
+            ["药屋少女的呢喃 第一季", "药屋少女的呢喃"])
+        self.assertEqual(
+            danmu_refresh._fallback_series_names(
+                {"SeriesName": "药屋少女的呢喃 第二季"}, {}),
+            ["药屋少女的呢喃 第二季"])
+
+
 if __name__ == "__main__":
     unittest.main()

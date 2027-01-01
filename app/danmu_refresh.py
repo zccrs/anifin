@@ -141,6 +141,23 @@ _SEASON_SUFFIX = re.compile(
 )
 
 
+_CN_DIGITS = {
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
+    "六": 6, "七": 7, "八": 8, "九": 9,
+}
+
+
+def _cn_number(text):
+    if not text or any(ch in text for ch in "百千"):
+        return None
+    if "十" in text:
+        left, right = text.split("十", 1)
+        tens = _CN_DIGITS.get(left, 1) if left else 1
+        ones = _CN_DIGITS.get(right, 0) if right else 0
+        return tens * 10 + ones
+    return _CN_DIGITS.get(text)
+
+
 def _season_number_from_suffix(name):
     match = _SEASON_SUFFIX.search(clean_candidate_title(name) or "")
     if not match:
@@ -148,17 +165,10 @@ def _season_number_from_suffix(name):
     digits = re.findall(r"\d+", match.group(0))
     if digits:
         return int(digits[-1])
-    cn = "一二三四五六七八九十百千"
     token = re.search(r"第([一二三四五六七八九十百千]+)季", match.group(0))
     if not token:
         return None
-    text = token.group(1)
-    if text == "十":
-        return 10
-    if "十" in text:
-        left, right = text.split("十", 1)
-        return (cn.index(left) + 1) * 10 + (cn.index(right) if right else 0)
-    return cn.index(text) + 1 if text else None
+    return _cn_number(token.group(1))
 
 
 def strip_season_suffix(name):
@@ -675,10 +685,16 @@ def _save_episode_xml(item, base, token, req, site, comment_id, error_out=None):
 def _fallback_series_names(item, season):
     """Candidate search keywords for one item, stripping season suffixes."""
     names = []
+    original = ""
     for name in ((item or {}).get("SeriesName"), (season or {}).get("SeriesName")):
         clean = clean_candidate_title(name)
         if clean and clean not in names:
             names.append(clean)
+        if not original and clean:
+            original = clean
+    if not original or (strip_season_suffix(original) != original
+                        and not _allows_stripped_title_retry(original, None)):
+        return names[:3]
     for name in list(names):
         base = re.sub(r"\s*[～~][^～~]*[～~]\s*$", "", strip_season_suffix(name)).strip()
         base = clean_candidate_title(base)
