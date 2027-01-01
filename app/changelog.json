@@ -5,7 +5,9 @@
       "date": "2027-01-01",
       "changes": [
         "移除「点播模式」设置（vod_mode）与旧 wait 等待视频模式，统一使用 HLS 占位流（静态黑底转圈 + WebVTT 状态/进度字幕刷新）；旧配置中的 vod_mode=wait/hls 或非法值读取与保存时忽略并按 HLS 行为处理，不报错，设置页不再显示点播模式下拉。",
-        "placeholder_wait_seconds 保留并明确语义：过了这个时间还没取到真实视频就返回占位 HLS 流（受占位请求总时限约束）；移除 wait 专用提示视频 MP4 生成、wait 字幕代理拦截与对应测试/文档，复杂片源或 ffmpeg 失败时仅结束当前活动 HLS 会话。"
+        "placeholder_wait_seconds 保留并明确语义：过了这个时间还没取到真实视频就返回占位 HLS 流（受占位请求总时限约束）；移除 wait 专用提示视频 MP4 生成、wait 字幕代理拦截与对应测试/文档，复杂片源或 ffmpeg 失败时仅结束当前活动 HLS 会话。",
+        "新增「HLS 真实就绪处理」设置（顶层配置 placeholder_hls_ready_mode，设置页可切换，默认 endlist；旧配置缺少该字段或值非法时升级读取不崩溃并取默认值）：endlist 模式在真实视频就绪后字幕提示「视频已就绪，请重新点击播放」约 2 秒，随后视频与字幕清单追加 #EXT-X-ENDLIST 结束本次占位播放流，重新点播直接走已有真实视频原路径（302 或原路径）；continue 模式恢复原来的续播行为，用 ffmpeg -c:v copy 把真实视频切成 2s TS 分片并追加 #EXT-X-DISCONTINUITY 接续，便于对比测试。",
+        "两种模式均保留复杂片源（非 H.264、多视频/音轨、内嵌字幕）、ffmpeg/ffprobe 不可用或就绪检查失败时的 fallback：当前活动 HLS 会话只在清单追加 #EXT-X-ENDLIST 立即结束，不返回 500/502；占位分片 1 秒刷新、字幕状态/进度、预生成缓存及 Web HLS 直连能力/DeviceProfile 轨道声明均保持不变。"
       ]
     },
     {

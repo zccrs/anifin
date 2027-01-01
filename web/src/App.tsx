@@ -3988,6 +3988,7 @@ function Settings(p: Any) {
     jf_refresh_enabled: cfg.jellyfin_refresh?.enabled ?? true,
     jf_refresh_time: cfg.jellyfin_refresh?.time || '02:00',
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
+    hls_ready_mode: cfg.placeholder_hls_ready_mode === 'continue' ? 'continue' : 'endlist',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 60,
@@ -4164,6 +4165,7 @@ function Settings(p: Any) {
       jellyfin_refresh: { enabled: !!f.jf_refresh_enabled, time: f.jf_refresh_time || '02:00' },
       public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
+      placeholder_hls_ready_mode: f.hls_ready_mode === 'continue' ? 'continue' : 'endlist',
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
       meta_sync: {
         mode: 'git', enabled: !!f.meta_enabled,
@@ -4307,6 +4309,16 @@ function Settings(p: Any) {
         </div>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           <TimingField f={f} set={set} field={PLACEHOLDER_WAIT_FIELD} />
+        </div>
+        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Field label="HLS 真实就绪处理" htmlFor="hls-ready-mode">
+            <select id="hls-ready-mode" aria-label="HLS 真实就绪处理" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+              value={f.hls_ready_mode} onChange={(e) => set('hls_ready_mode', e.target.value)}>
+              <option value="endlist">提示后结束（默认）</option>
+              <option value="continue">切真实分片续播</option>
+            </select>
+            <span className="text-xs leading-5 opacity-75">提示后结束：真实视频就绪后字幕提示「视频已就绪，请重新点击播放」约 2 秒并结束本次占位清单，重新点播走已有真实视频原路径（302 或原路径），几乎不额外占用 CPU/磁盘。续播：用 ffmpeg 把真实视频切成 2s TS 分片并在同一清单追加 DISCONTINUITY 继续播放，不重新点播，但会增加 ffmpeg 封装 CPU、内存与临时磁盘写入。</span>
+          </Field>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Btn size="sm" onClick={() => copyText(window.location.origin + '/jellyfin', '服务地址')}>复制服务地址</Btn>

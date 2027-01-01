@@ -5,6 +5,8 @@
 - 已有真实视频/.strm → 302 到真实播放地址；
 - 真实视频未就绪 → 先按 placeholder_wait_seconds 等待，超时后返回占位 HLS 流
   （静态黑底转圈 + 每秒刷新的 WebVTT 状态字幕）；
+- 真实视频就绪后按 placeholder_hls_ready_mode 处理：默认字幕提示约 2 秒后
+  ENDLIST 结束占位流并重新点播走原路径，continue 则切真实分片续播；
 - 未加入喜爱 → 同时触发单集试看下载。
 """
 import hashlib
@@ -35,6 +37,8 @@ _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
 _HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v5"
 _HLS_REAL_TIMEOUT = 1800
+_HLS_READY_HOLD_SECONDS = 2.0
+_HLS_READY_TEXT = "视频已就绪，请重新点击播放"
 _HLS_ENDLIST_GRACE = 5.0
 _HLS_SESSIONS = {}
 _HLS_LOCK = threading.Lock()
@@ -614,6 +618,11 @@ def _hls_session(parsed):
         return _HLS_SESSIONS.get(_hls_key(parsed))
 
 
+def _hls_ready_mode(cfg=None):
+    value = (cfg or {}).get("placeholder_hls_ready_mode")
+    return "continue" if value == "continue" else "endlist"
+
+
 def hls_current_stream_info(path):
     """Return real HLS stream parameters once real segments are being served."""
     parsed = parse_path(path)
@@ -678,7 +687,9 @@ def _hls_cleanup_stale(now=None):
     with _HLS_LOCK:
         for key, session in list(_HLS_SESSIONS.items()):
             last = float(session.get("last_seen") or session.get("started") or now)
-            if now - last > _HLS_TTL:
+            ended_at = float(session.get("endlist_served_at") or 0)
+            if (now - last > _HLS_TTL
+                    or (ended_at and now - ended_at >= _HLS_ENDLIST_GRACE)):
                 stale.append(_HLS_SESSIONS.pop(key))
     for session in stale:
         _hls_cleanup_session_resources(session)
@@ -724,8 +735,14 @@ def _hls_frame_rate(value):
         return 0.0
 
 
-def _hls_probe_source(ff, source, cfg=None):
-    """Probe stream layout and AVC properties needed by the HLS master."""
+def _hls_probe_source(ff, source, cfg=None, require_placeholder_format=False):
+    """Probe whether the real source can be used by the HLS placeholder flow.
+
+    In endlist mode normal H.264 resolution/profile/frame-rate differences are
+    playable by the original path, so only genuinely complex layouts keep the
+    fallback path. In continue mode the real segments are spliced into the
+    placeholder playlist, so the source must match the placeholder format.
+    """
     fp = _find_ffprobe(ff)
     if not fp:
         return {"ok": False, "reason": "ffprobe 不可用"}
@@ -767,13 +784,15 @@ def _hls_probe_source(ff, source, cfg=None):
         width, height = 0, 0
     if not codec or width <= 0 or height <= 0 or rate <= 0:
         return {"ok": False, "reason": "无法确认 H.264 格式参数"}
-    expected_width, expected_height = _hls_dimensions(cfg)
-    expected_level = _hls_h264_level(expected_width, expected_height)
-    expected_codec = "avc1.42c0%02x" % expected_level
-    if (codec != expected_codec or width != expected_width or height != expected_height
-            or abs(rate - _HLS_FRAME_RATE) > 0.01
-            or str(stream.get("pix_fmt") or "") != "yuv420p"):
-        return {"ok": False, "reason": "真实 H.264 参数与占位 HLS master 不一致"}
+    if require_placeholder_format:
+        expected_width, expected_height = _hls_dimensions(cfg)
+        expected_level = _hls_h264_level(expected_width, expected_height)
+        expected_codec = "avc1.42c0%02x" % expected_level
+        if (codec != expected_codec or width != expected_width
+                or height != expected_height
+                or abs(rate - _HLS_FRAME_RATE) > 0.01
+                or str(stream.get("pix_fmt") or "") != "yuv420p"):
+            return {"ok": False, "reason": "真实 H.264 参数与占位 HLS master 不一致"}
     return {
         "ok": True, "audio_streams": len(audio), "subtitle_streams": 0,
         "codec": codec, "profile": str(stream.get("profile") or ""),
@@ -811,6 +830,7 @@ _HLS_STATIC_STATUS_TEXTS = (
     "115 视频已验证可播放",
     "夸克视频已验证可播放",
     "下载进行中",
+    "视频已就绪，请重新点击播放",
 )
 _HLS_PROGRESS_STATUS_TEMPLATES = (
     "下载中 %d%%",
@@ -1213,6 +1233,19 @@ def _hls_parse_real_playlist(rdir):
 
 
 def _hls_real_worker(session, cfg, real_url, trace):
+    """Handle the real video after it becomes ready, according to the mode.
+
+    - continue: probe strictly, then slice real video to 2s TS segments with
+      ffmpeg -c:v copy and continue the placeholder playlist with
+      #EXT-X-DISCONTINUITY (original behavior).
+    - endlist (default): probe playability, show the ready subtitle for
+      _HLS_READY_HOLD_SECONDS, then end the placeholder playlist with
+      #EXT-X-ENDLIST; the next playback uses the original real-video path.
+
+    Complex sources or missing ffmpeg/ffprobe keep the fallback behavior in
+    both modes: end the active playlist immediately with #EXT-X-ENDLIST.
+    """
+    mode = str(session.get("ready_mode") or _hls_ready_mode(cfg))
     ff = ""
     proc = None
     err_fh = None
@@ -1223,7 +1256,8 @@ def _hls_real_worker(session, cfg, real_url, trace):
         source = _hls_source_url(cfg, real_url)
         if not source:
             raise RuntimeError("真实播放地址为空")
-        probe = _hls_probe_source(ff, source, cfg)
+        probe = _hls_probe_source(
+            ff, source, cfg, require_placeholder_format=(mode == "continue"))
         if not probe.get("ok"):
             reason = str(probe.get("reason") or "复杂片源")
             with _HLS_LOCK:
@@ -1234,6 +1268,19 @@ def _hls_real_worker(session, cfg, real_url, trace):
                 session["fallback"] = True
             print("[placeholder] HLS 复杂片源结束占位会话：%s" % reason[:120], flush=True)
             return
+        if mode != "continue":
+            with _HLS_LOCK:
+                session["real_status"] = "ready"
+                session["ready"] = True
+                session["ready_at"] = time.time()
+                session["ph_text"] = _HLS_READY_TEXT
+                subtitles = bool(session.get("subtitles", True))
+            if not subtitles:
+                _hls_kick_placeholder_ts(session, _HLS_READY_TEXT)
+            print("[placeholder] HLS 真实视频已就绪，%d 秒后结束占位会话" % int(
+                _HLS_READY_HOLD_SECONDS), flush=True)
+            return
+        # continue mode: restore the original 2s TS real-segment continuation.
         with _HLS_LOCK:
             session["real_stream_info"] = dict(probe)
         cdir = _cache_dir()
@@ -1306,10 +1353,11 @@ def _hls_real_worker(session, cfg, real_url, trace):
         with _HLS_LOCK:
             session["real_status"] = "failed"
             session["real_error"] = reason
-            session["real_reason"] = "真实视频分片异常"
+            session["real_reason"] = (
+                "真实视频分片异常" if mode == "continue" else "真实视频就绪检查异常")
             session["real_done"] = True
             session["fallback"] = True
-        print("[placeholder] HLS 真实分片异常，结束占位会话：%s" % reason[:120], flush=True)
+        print("[placeholder] HLS 真实视频处理异常，结束占位会话：%s" % reason[:120], flush=True)
     finally:
         if proc is not None:
             try:
@@ -1380,7 +1428,8 @@ def _hls_kick_placeholder_ts(session, text):
 
 def _hls_refresh_status(session, cfg, trace, deadline):
     with _HLS_LOCK:
-        if session.get("real_started") or session.get("real_done"):
+        if (session.get("ready") or session.get("real_started")
+                or session.get("real_done") or session.get("fallback")):
             return
     try:
         info = _bounded_call(
@@ -1394,6 +1443,9 @@ def _hls_refresh_status(session, cfg, trace, deadline):
         text = _hls_status_text(info)
         if text:
             with _HLS_LOCK:
+                if (session.get("ready") or session.get("real_started")
+                        or session.get("real_done") or session.get("fallback")):
+                    return
                 session["ph_text"] = text
             changed = text != session.get("ph_ready_text")
             if changed and not session.get("subtitles", True):
@@ -1416,12 +1468,27 @@ def _hls_sign_path(path, sign_url=None):
     return path
 
 
+def _hls_manifest_ended(session, now):
+    """Fallback (complex/ffmpeg) ends immediately; ready holds ~2s first."""
+    if session.get("fallback") or session.get("real_done"):
+        return True
+    if session.get("ready"):
+        ready_at = float(session.get("ready_at") or 0)
+        if ready_at > 0 and now - ready_at >= _HLS_READY_HOLD_SECONDS:
+            return True
+    return False
+
+
+def _hls_mark_endlist_locked(session, now):
+    session["endlist_served"] = True
+    if not session.get("endlist_served_at"):
+        session["endlist_served_at"] = now
+
+
 def _hls_video_manifest(session, sign_url=None):
     now = time.time()
     with _HLS_LOCK:
         segments = list(session.get("real_segments") or [])
-        real_done = bool(session.get("real_done"))
-        fallback = bool(session.get("fallback"))
         real_started = bool(session.get("real_started"))
         ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
         started = float(session.get("started") or now)
@@ -1440,11 +1507,9 @@ def _hls_video_manifest(session, sign_url=None):
             real_started = True
         if segments:
             target = max(target, int(math.ceil(max(d for _n, d in segments))))
-        endlist = bool(real_done or fallback)
+        endlist = _hls_manifest_ended(session, now)
         if endlist:
-            session["endlist_served"] = True
-            if not session.get("endlist_served_at"):
-                session["endlist_served_at"] = now
+            _hls_mark_endlist_locked(session, now)
     lines = [
         "#EXTM3U",
         "#EXT-X-VERSION:3",
@@ -1473,8 +1538,8 @@ def _hls_manifest(session, sign_url=None):
                      if session.get("real_started") or session.get("real_segments") else {})
     sub = _hls_sign_path(base + "/hls/subs.m3u8", sign_url)
     video = _hls_sign_path(base + "/hls/video.m3u8", sign_url)
-    # Describe the streams produced by the placeholder TS encoder in the
-    # master so clients can select the variant before opening its segments.
+    # Describe the streams produced by the placeholder TS encoder (or the real
+    # segments once continue mode has switched to them).
     if real_info:
         codec = str(real_info.get("codec") or "")
         width = int(real_info.get("width") or 0)
@@ -1513,7 +1578,9 @@ def _hls_subtitle_manifest(session, sign_url=None):
                                                _HLS_MAX_PLACEHOLDER_SEGMENTS))
         session["sub_count"] = max(count, int(session.get("sub_count") or 0))
         count = session["sub_count"]
-        ended = bool(session.get("real_done") or session.get("fallback"))
+        ended = _hls_manifest_ended(session, now)
+        if ended:
+            _hls_mark_endlist_locked(session, now)
         base = str(session.get("base_path") or "")
     lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:1",
              "#EXT-X-MEDIA-SEQUENCE:0"]
@@ -1526,7 +1593,10 @@ def _hls_subtitle_manifest(session, sign_url=None):
 
 def _hls_subtitle_vtt(session, index):
     with _HLS_LOCK:
-        status = str(session.get("ph_text") or "正在准备播放")
+        if session.get("ready") and not session.get("fallback"):
+            status = _HLS_READY_TEXT
+        else:
+            status = str(session.get("ph_text") or "正在准备播放")
         title = str(session.get("subtitle_title") or "")
     safe = (title + ("  " if title else "") + status).replace("-->", "→")
     return "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n%s\n" % safe
@@ -1688,9 +1758,16 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
     stale = None
     with _HLS_LOCK:
         session = _HLS_SESSIONS.get(key)
-        if session is not None and session.get("endlist_served"):
-            served_at = float(session.get("endlist_served_at") or 0)
-            if now - served_at >= _HLS_ENDLIST_GRACE:
+        if session is not None:
+            mode = str(session.get("ready_mode") or "endlist")
+            if mode == "continue" and session.get("endlist_served"):
+                served_at = float(session.get("endlist_served_at") or 0)
+                if now - served_at >= _HLS_ENDLIST_GRACE:
+                    stale = _HLS_SESSIONS.pop(key, None)
+                    session = None
+            elif mode != "continue" and _hls_manifest_ended(session, now):
+                # Ready-hold elapsed or fallback: a fresh playback request
+                # follows the original real-video path (native 302).
                 stale = _HLS_SESSIONS.pop(key, None)
                 session = None
         if session is not None:
@@ -1805,6 +1882,9 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "real_target_duration": 1,
         "real_error": "",
         "proc": None,
+        "ready": False,
+        "ready_at": 0.0,
+        "ready_mode": _hls_ready_mode(cfg),
     }
     # HEAD must not persist a session: a following GET still needs the
     # playback event and queue trigger. Only GET creates a session.
@@ -1838,10 +1918,15 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
             return
         with _HLS_LOCK:
             session_aux["last_seen"] = time.time()
-        if aux.group(2) == "subs":
+            need_real_check = session_aux.get("real_status") == "idle"
+        if aux.group(2) == "subs" or need_real_check:
             try:
                 cfg_aux = timing.timed(trace, "config_load", C.load)
-                _hls_refresh_status(session_aux, cfg_aux, trace, time.monotonic() + 1.5)
+                deadline_aux = time.monotonic() + 1.5
+                if aux.group(2) == "subs":
+                    _hls_refresh_status(session_aux, cfg_aux, trace, deadline_aux)
+                if need_real_check:
+                    _hls_ensure_real(session_aux, cfg_aux, trace, deadline_aux)
             except Exception:
                 pass
         body_aux = (_hls_video_manifest(session_aux, sign_url) if aux.group(2) == "video"

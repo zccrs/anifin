@@ -67,18 +67,22 @@ class PlaybackUrlsTest(unittest.TestCase):
             ],
             "TranscodingProfiles": [],
         }
-        source = {"Path": INTERNAL + PATH, "Container": "strm",
-                  "MediaStreams": [], "SupportsDirectPlay": False,
-                  "SupportsDirectStream": False, "SupportsTranscoding": False}
-        response = {"MediaSources": [source]}
-        self.assertTrue(P.normalize_playback_info(
-            response, dict(CFG, vod_mode="hls"), device_profile=web_profile))
-        self.assertEqual(source["Container"], "hls")
-        self.assertTrue(source["SupportsDirectPlay"])
-        self.assertFalse(source["SupportsTranscoding"])
-        self.assertNotIn("TranscodingUrl", source)
-        self.assertEqual({(x["Type"], x["Codec"]) for x in source["MediaStreams"]},
-                         {("Video", "h264"), ("Audio", "aac")})
+        for ready_mode in ("endlist", "continue"):
+            with self.subTest(ready_mode=ready_mode):
+                source = {"Path": INTERNAL + PATH, "Container": "strm",
+                          "MediaStreams": [], "SupportsDirectPlay": False,
+                          "SupportsDirectStream": False, "SupportsTranscoding": False}
+                response = {"MediaSources": [source]}
+                self.assertTrue(P.normalize_playback_info(
+                    response, dict(CFG, vod_mode="hls",
+                                   placeholder_hls_ready_mode=ready_mode),
+                    device_profile=web_profile))
+                self.assertEqual(source["Container"], "hls")
+                self.assertTrue(source["SupportsDirectPlay"])
+                self.assertFalse(source["SupportsTranscoding"])
+                self.assertNotIn("TranscodingUrl", source)
+                self.assertEqual({(x["Type"], x["Codec"]) for x in source["MediaStreams"]},
+                                 {("Video", "h264"), ("Audio", "aac")})
 
     def test_m3u8_device_profile_matches_and_keeps_container(self):
         source = {"Path": INTERNAL + PATH, "Container": "strm",
@@ -114,21 +118,49 @@ class PlaybackUrlsTest(unittest.TestCase):
                 self.assertFalse(source["SupportsDirectPlay"])
                 self.assertFalse(source["SupportsDirectStream"])
 
-    def test_playback_info_uses_active_real_hls_stream_metadata(self):
+    def test_playback_info_keeps_placeholder_format_without_real_stream_switch(self):
         cfg = dict(CFG, placeholder_video_width=640,
                    placeholder_video_height=360)
         source = {"Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": []}
         data = {"MediaSources": [source]}
-        with patch.object(placeholder, "hls_current_stream_info", return_value={
-                "profile": "Constrained Baseline", "level": 30, "width": 640,
-                "height": 360, "frame_rate": 24.0, "pixel_format": "yuv420p",
-                "audio_streams": 0}):
-            self.assertTrue(P.normalize_playback_info(data, cfg))
+        self.assertTrue(P.normalize_playback_info(data, cfg))
         streams = source["MediaStreams"]
-        self.assertEqual(len(streams), 1)
+        self.assertEqual(len(streams), 2)
         self.assertEqual((streams[0]["Profile"], streams[0]["Level"],
                           streams[0]["Width"], streams[0]["Height"]),
                          ("Constrained Baseline", 30, 640, 360))
+        self.assertEqual((streams[1]["Type"], streams[1]["Codec"]), ("Audio", "aac"))
+
+    def test_playback_info_uses_active_continue_real_stream_metadata(self):
+        cfg = dict(CFG, placeholder_hls_ready_mode="continue",
+                   placeholder_video_width=640, placeholder_video_height=360)
+        parsed = placeholder.parse_path(PATH)
+        key = placeholder._hls_key(parsed)
+        placeholder._HLS_SESSIONS[key] = {
+            "base_path": PATH,
+            "ready_mode": "continue",
+            "real_started": True,
+            "real_segments": [("real_00000.ts", 2.0)],
+            "real_stream_info": {
+                "profile": "High", "level": 40, "width": 1920, "height": 1080,
+                "frame_rate": 23.976, "pixel_format": "yuv420p10le",
+                "audio_streams": 1,
+            },
+        }
+        self.addCleanup(placeholder._HLS_SESSIONS.pop, key, None)
+        source = {"Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": []}
+        data = {"MediaSources": [source]}
+        self.assertTrue(P.normalize_playback_info(data, cfg))
+        streams = source["MediaStreams"]
+        self.assertEqual(len(streams), 2)
+        video, audio = streams
+        self.assertEqual((video["Type"], video["Codec"]), ("Video", "h264"))
+        self.assertEqual((video["Profile"], video["Level"], video["Width"],
+                          video["Height"]), ("High", 40, 1920, 1080))
+        self.assertEqual(video["AverageFrameRate"], 23.976)
+        self.assertEqual(video["RealFrameRate"], 23.976)
+        self.assertEqual(video["PixelFormat"], "yuv420p10le")
+        self.assertEqual((audio["Type"], audio["Codec"]), ("Audio", "aac"))
 
     def test_placeholder_stream_metadata_is_added_for_legacy_vod_mode_values(self):
         for legacy in (None, "wait", "hls", "invalid"):
@@ -231,10 +263,10 @@ class PlaybackUrlsTest(unittest.TestCase):
             P.serve(h)
             args, kwargs = serve.call_args
             self.assertEqual(args, (h, seg))
-            signed = kwargs["sign_url"](PATH + "/hls/real/1.ts")
+            signed = kwargs["sign_url"](PATH + "/hls/ph/1.ts")
             self.assertTrue(signed.startswith("https://anifin.example/v/signed/"))
             self.assertEqual(P.verify(signed.split(P.PREFIX)[1], CFG),
-                             PATH + "/hls/real/1.ts")
+                             PATH + "/hls/ph/1.ts")
             trigger.assert_not_called()
 
     def test_placeholder_direct_play_queues_work(self):

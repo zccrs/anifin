@@ -711,6 +711,38 @@ class ApiPathsTest(unittest.TestCase):
             self.assertTrue(r["ok"], r)
             self.assertNotIn("vod_mode", self.call("/api/state")["config"])
 
+    def test_placeholder_hls_ready_mode_default_legacy_and_validation(self):
+        cfg = self.call("/api/state")["config"]
+        self.assertEqual(cfg["placeholder_hls_ready_mode"], "endlist")
+        # 老配置缺少新字段或含旧字段时升级读取不崩，使用默认值。
+        Path(A.C.CFG_PATH).write_text(json.dumps({
+            "stream_mode": "proxy", "vod_mode": "hls", "timing": {},
+            "placeholder_hls_subtitles": False,
+        }), encoding="utf-8")
+        self.assertEqual(
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "endlist")
+        Path(A.C.CFG_PATH).write_text(
+            json.dumps({"placeholder_hls_ready_mode": "invalid"}), encoding="utf-8")
+        self.assertEqual(
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "endlist")
+        Path(A.C.CFG_PATH).write_text(
+            json.dumps({"placeholder_hls_ready_mode": "continue"}), encoding="utf-8")
+        self.assertEqual(
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "continue")
+        self.assertTrue(self.call(
+            "/api/config", {"placeholder_hls_ready_mode": "endlist"})["ok"])
+        self.assertEqual(
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "endlist")
+        bad = self.call("/api/config", {"placeholder_hls_ready_mode": "bad"})
+        self.assertFalse(bad["ok"])
+        self.assertIn("HLS 真实就绪处理", bad["error"])
+        self.assertEqual(
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "endlist")
+        self.assertTrue(self.call(
+            "/api/config", {"placeholder_hls_ready_mode": "continue"})["ok"])
+        self.assertEqual(
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "continue")
+
     def test_events_snapshot_covers_download_page_data_sources(self):
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td) / "cache"
