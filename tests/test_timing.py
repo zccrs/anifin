@@ -121,6 +121,7 @@ class TimingTest(unittest.TestCase):
         self.assertEqual(errors, [])
         own_traces = {"%012x" % (n + 1) for n in range(thread_count)}
         all_lines = output.getvalue().splitlines()
+        timing_lines = [line for line in all_lines if "[playback-timing]" in line]
         pattern = re.compile(
             r"^\[playback-timing\] trace=([0-9a-f]{12}) stage=[a-z_]+"
             r"(?: count=\d+)? elapsed_ms=[0-9.]+$")
@@ -132,7 +133,10 @@ class TimingTest(unittest.TestCase):
             if match and match.group(1) in own_traces:
                 lines.append(line)
         self.assertEqual(len(lines), thread_count * per_thread * 2)
-        for line in all_lines:
+        # redirect_stdout is process-wide. Other suite threads may write
+        # unrelated output into the captured stream, so validate every line
+        # carrying our marker and leave unrelated output out of this check.
+        for line in timing_lines:
             self.assertRegex(line, pattern)
             self.assertEqual(line.count("[playback-timing]"), 1)
 
@@ -140,7 +144,9 @@ class TimingTest(unittest.TestCase):
         with redirect_stdout(exact):
             timing.emit("a" * 12, "config_load_wait", 1.5, count=3)
             timing.emit("b" * 12, "direct_total", 2.5)
-        self.assertEqual(exact.getvalue().splitlines(), [
+        exact_lines = [line for line in exact.getvalue().splitlines()
+                       if "[playback-timing]" in line]
+        self.assertEqual(exact_lines, [
             "[playback-timing] trace=%s stage=config_load_wait count=3 elapsed_ms=1.5" % ("a" * 12),
             "[playback-timing] trace=%s stage=direct_total elapsed_ms=2.5" % ("b" * 12),
         ])
