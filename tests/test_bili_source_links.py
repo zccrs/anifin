@@ -43,10 +43,24 @@ class BiliSourceLinkTests(unittest.TestCase):
                 path = season_dir / f"S01E{ep:02d}.ugc.sources.json"
                 obj = json.loads(path.read_text(encoding="utf-8"))
                 bili = [s for s in obj["sources"] if s.get("source") == "bilibili"]
-                self.assertEqual(len(bili), 1)
-                self.assertEqual(bili[0]["bili_ep"], {"bvid": "BV1ynWm6qExv", "page": ep,
-                                                       "cid": 9000 + ep, "ep_id": 0})
-                self.assertTrue(any(s.get("source") == "other" for s in obj["sources"]) if ep != 6 else True)
+                # c_469nqj additive-only refresh: E06 had no old sidecar,
+                # all other episodes must keep both the stale UGC row and the new
+                # parsed UGC row (deleting the old row must fail this test).
+                self.assertEqual(len(bili), 1 if ep == 6 else 2)
+                new_rows = [s for s in bili
+                            if (s.get("bili_ep") or {}).get("bvid") == "BV1ynWm6qExv"]
+                self.assertEqual(len(new_rows), 1)
+                self.assertEqual(new_rows[0]["bili_ep"], {"bvid": "BV1ynWm6qExv", "page": ep,
+                                                          "cid": 9000 + ep, "ep_id": 0})
+                self.assertEqual(new_rows[0]["release_title"], f"新12P {ep}")
+                if ep != 6:
+                    old_rows = [s for s in bili
+                                if (s.get("bili_ep") or {}).get("bvid") == f"BVold{ep}"]
+                    self.assertEqual(len(old_rows), 1)
+                    self.assertEqual(old_rows[0]["release_title"], f"旧单P {ep}")
+                    self.assertEqual(old_rows[0]["bili_ep"],
+                                     {"bvid": f"BVold{ep}", "page": None, "cid": 0})
+                    self.assertTrue(any(s.get("source") == "other" for s in obj["sources"]))
             self.assertTrue((season_dir / "S01E06.ugc.sources.json").is_file())
             A.bili_ugc_sources.clear_cache()
 
