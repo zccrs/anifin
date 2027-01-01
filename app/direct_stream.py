@@ -18,16 +18,6 @@ import meta_layout as ML
 _RESOLVE_SLOTS = threading.BoundedSemaphore(8)
 
 
-def _timed(trace, stage, callback):
-    started = time.perf_counter()
-    try:
-        return callback()
-    finally:
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        print("[playback-timing] trace=%s stage=%s elapsed_ms=%.1f" %
-              (trace, stage, elapsed_ms), flush=True)
-
-
 def _token(headers, query):
     auth = headers.get("Authorization", "")
     m = re.search(r'\bToken\s*=\s*"([^"]+)"', auth, re.I)
@@ -107,7 +97,7 @@ def redirect_target(handler, cfg=None):
     total_started = time.perf_counter()
     try:
         if not cfg:
-            cfg = _timed(trace, "config_load", C.load)
+            cfg = timing.timed(trace, "config_load", C.load)
         return _redirect_target_valid(handler, cfg, match.group(1), query,
                                       request_started, trace)
     finally:
@@ -130,13 +120,13 @@ def _redirect_target_valid(handler, cfg, item_id, query, request_started, trace)
         return ""
     try:
         # 使用请求者自己的令牌校验用户及媒体播放权限。
-        _, user = _timed(trace, "jellyfin_user", lambda: jelly._req(
+        _, user = timing.timed(trace, "jellyfin_user", lambda: jelly._req(
             base + "/Users/Me", token, timeout=max(0.05, deadline - time.monotonic())))
         uid = user.get("Id")
         policy = user.get("Policy") or {}
         if not uid or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
             return ""
-        _, info = _timed(trace, "playback_info", lambda: jelly._req(
+        _, info = timing.timed(trace, "playback_info", lambda: jelly._req(
             base + "/Items/" + item_id + "/PlaybackInfo?UserId=" + uid,
             token, method="POST", body={"UserId": uid, "IsPlayback": True},
             timeout=max(0.05, deadline - time.monotonic())))
@@ -151,13 +141,11 @@ def _redirect_target_valid(handler, cfg, item_id, query, request_started, trace)
         # the authoritative item lookup fallback.
         item_path = sources[0].get("Path")
         if not isinstance(item_path, str) or not item_path.lower().endswith(".strm"):
-            _, item = _timed(trace, "item_path", lambda: jelly._req(
+            _, item = timing.timed(trace, "item_path", lambda: jelly._req(
                 base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path",
                 token, timeout=max(0.05, deadline - time.monotonic())))
             item_path = (item or {}).get("Path")
-        else:
-            _timed(trace, "item_path_reused", lambda: None)
-        source = _timed(trace, "source_file", lambda: _source_file(cfg, item_path))
+        source = timing.timed(trace, "source_file", lambda: _source_file(cfg, item_path))
         ua = handler.headers.get("User-Agent") or ""
         if not source or not ua:
             return ""
@@ -192,7 +180,7 @@ def _checked_url(cfg, source, ua, deadline=None, trace=None):
             except Exception:
                 _RESOLVE_SLOTS.release()
                 return ""
-            _timed(trace, "resolve_url", lambda: worker.join(max(0, deadline - time.monotonic())))
+            timing.timed(trace, "resolve_url", lambda: worker.join(max(0, deadline - time.monotonic())))
             if worker.is_alive():
                 return ""
             url = resolved[0] if resolved else ""
@@ -207,7 +195,7 @@ def _checked_url(cfg, source, ua, deadline=None, trace=None):
             def _probe():
                 with urllib.request.urlopen(request, timeout=remaining) as response:
                     return response.status in (200, 206) and _https_public(response.geturl()) and bool(response.read(1))
-            if _timed(trace, "url_probe", _probe):
+            if timing.timed(trace, "url_probe", _probe):
                 return url
             return ""
         except Exception as exc:
@@ -228,34 +216,45 @@ def _checked_url(cfg, source, ua, deadline=None, trace=None):
 
 def signed_target(path, item_id, user_id, cfg, ua):
     """Recheck the requesting user's permissions before issuing a cloud redirect."""
-    import playback_urls
-    deadline = time.monotonic() + timing.seconds("playback_direct_budget_seconds", cfg)
-    base = ((cfg.get("jellyfin") or {}).get("url") or "").rstrip("/")
-    key = (cfg.get("jellyfin") or {}).get("api_key") or ""
-    if not base or not key or not ua:
-        return ""
+    trace = uuid.uuid4().hex[:12]
+    total_started = time.perf_counter()
     try:
-        _, user = jelly._req(base + "/Users/" + user_id, key,
-                             timeout=max(0.05, deadline - time.monotonic()))
-        policy = (user or {}).get("Policy") or {}
-        if not user or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
+        import playback_urls
+        deadline = time.monotonic() + timing.seconds("playback_direct_budget_seconds", cfg)
+        base = ((cfg.get("jellyfin") or {}).get("url") or "").rstrip("/")
+        key = (cfg.get("jellyfin") or {}).get("api_key") or ""
+        if not base or not key or not ua:
             return ""
-        _, item = jelly._req(base + "/Users/" + user_id + "/Items/" + item_id + "?Fields=Path",
-                             key, timeout=max(0.05, deadline - time.monotonic()))
-        source = _source_file(cfg, (item or {}).get("Path"))
-        parsed = playback_urls.owned_url(source, cfg)
-        if parsed and parsed.path.startswith("/v/placeholder/"):
-            import placeholder
-            p = placeholder.parse_path(parsed.path)
-            if not p:
+        try:
+            _, user = timing.timed(trace, "jellyfin_user", lambda: jelly._req(
+                base + "/Users/" + user_id, key,
+                timeout=max(0.05, deadline - time.monotonic())))
+            policy = (user or {}).get("Policy") or {}
+            if not user or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
                 return ""
-            source = (placeholder.status_for(cfg, p["work_id"], p["season"], p["episode"], p["movie"]) or {}).get("real_url") or ""
+            _, item = timing.timed(trace, "item_path", lambda: jelly._req(
+                base + "/Users/" + user_id + "/Items/" + item_id + "?Fields=Path",
+                key, timeout=max(0.05, deadline - time.monotonic())))
+            source = timing.timed(trace, "source_file", lambda: _source_file(
+                cfg, (item or {}).get("Path")))
             parsed = playback_urls.owned_url(source, cfg)
-        if not parsed or parsed.path != path:
+            if parsed and parsed.path.startswith("/v/placeholder/"):
+                import placeholder
+                p = placeholder.parse_path(parsed.path)
+                if not p:
+                    return ""
+                info = timing.timed(trace, "status_lookup", lambda: placeholder.status_for(
+                    cfg, p["work_id"], p["season"], p["episode"], p["movie"], trace=trace))
+                source = (info or {}).get("real_url") or ""
+                parsed = playback_urls.owned_url(source, cfg)
+            if not parsed or parsed.path != path:
+                return ""
+            return _checked_url(cfg, source, ua, deadline=deadline, trace=trace)
+        except Exception:
             return ""
-        return _checked_url(cfg, source, ua, deadline=deadline)
-    except Exception:
-        return ""
+    finally:
+        print("[playback-timing] trace=%s stage=direct_total elapsed_ms=%.1f" %
+              (trace, (time.perf_counter() - total_started) * 1000), flush=True)
 
 
 def send_redirect(handler, url):

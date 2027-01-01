@@ -1,23 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760" role="img" aria-labelledby="title desc">
-  <title id="title">Anifin 点播 10 秒等待与提示流兜底</title>
-  <desc id="desc">单个候选后台下载，等待最多十秒；到时或异常时返回动态提示 MP4，生成失败则使用内置提示视频。真实 strm 到达后后续 Range 可切换。</desc>
+  <title id="title">Anifin 点播可配置超时与提示流兜底</title>
+  <desc id="desc">direct 和 placeholder 请求超时默认 20 秒，可配置为 1 到 120 秒；placeholder 等待可单独缩短。每个请求记录 trace 分阶段耗时。真实 strm 到达后后续 Range 可切换。</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0 0L10 4L0 8Z" fill="#526174"/></marker>
     <style>text{font:17px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#152238}.small{font-size:14px}.box{fill:#f5f8fc;stroke:#60758f;stroke-width:2}.green{fill:#e8f6ef;stroke:#32805b;stroke-width:2}.amber{fill:#fff4da;stroke:#a87512;stroke-width:2}.blue{fill:#eaf2ff;stroke:#416ca8;stroke-width:2}.line{fill:none;stroke:#526174;stroke-width:2;marker-end:url(#arrow)}.dash{fill:none;stroke:#8269a5;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#arrow)}</style>
   </defs>
   <rect width="1100" height="760" fill="#fff"/>
-  <text x="550" y="42" text-anchor="middle" font-size="25" font-weight="700">Anifin 点播 / STRM：10 秒提示流兜底</text>
+  <text x="550" y="42" text-anchor="middle" font-size="25" font-weight="700">Anifin 点播 / STRM：可配置超时 · trace 分阶段耗时</text>
   <rect class="blue" x="70" y="85" width="210" height="60" rx="12"/><text x="175" y="122" text-anchor="middle">播放器 / Jellyfin</text>
   <rect class="blue" x="420" y="85" width="240" height="60" rx="12"/><text x="540" y="122" text-anchor="middle">Anifin jfproxy</text>
   <rect class="box" x="800" y="85" width="240" height="60" rx="12"/><text x="920" y="122" text-anchor="middle">签名 URL / placeholder</text>
   <path class="line" d="M280 105H420"/><path class="line" d="M660 115H800"/>
   <polygon class="amber" points="550,190 650,240 550,290 450,240"/><text x="550" y="236" text-anchor="middle">真实 .strm</text><text x="550" y="258" text-anchor="middle">已可用?</text>
   <path class="line" d="M920 145L650 220"/>
-  <rect class="green" x="70" y="340" width="300" height="70" rx="12"/><text x="220" y="370" text-anchor="middle">是：302 真实流</text><text class="small" x="220" y="394" text-anchor="middle">direct 检查共用 10 秒 deadline</text>
+  <rect class="green" x="70" y="340" width="300" height="70" rx="12"/><text x="220" y="370" text-anchor="middle">是：302 真实流</text><text class="small" x="220" y="394" text-anchor="middle">默认 20 秒，可配 1–120 秒</text>
   <path class="line" d="M450 255L370 340"/>
   <rect class="blue" x="440" y="340" width="300" height="70" rx="12"/><text x="590" y="370" text-anchor="middle">否：后台入队单个候选</text><text class="small" x="590" y="394" text-anchor="middle">播放请求不等待同步下载</text>
   <path class="line" d="M550 290V340"/>
-  <rect class="amber" x="810" y="340" width="230" height="70" rx="12"/><text x="925" y="370" text-anchor="middle">最多等待 10 秒</text><text class="small" x="925" y="394" text-anchor="middle">更短配置可提前返回</text>
+  <rect class="amber" x="810" y="340" width="230" height="70" rx="12"/><text x="925" y="370" text-anchor="middle">请求默认 20 秒</text><text class="small" x="925" y="394" text-anchor="middle">可配 1–120 秒，等待可更短</text>
   <path class="line" d="M740 375H810"/>
   <rect class="green" x="810" y="485" width="230" height="60" rx="12"/><text x="925" y="522" text-anchor="middle">文件到达：302 真实流</text>
   <path class="line" d="M925 410V485"/>

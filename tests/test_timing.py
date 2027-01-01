@@ -26,6 +26,15 @@ class TimingTest(unittest.TestCase):
             self.assertEqual(timing.seconds("playback_direct_budget_seconds", {}), 20)
             self.assertEqual(timing.seconds("placeholder_request_seconds", {"timing": {
                 "placeholder_request_seconds": 19}}), 19)
+            for key in ("playback_direct_budget_seconds", "placeholder_request_seconds"):
+                self.assertEqual(timing.seconds(key, {"timing": {key: 1}}), 1)
+                self.assertEqual(timing.seconds(key, {"timing": {key: 120}}), 120)
+                for invalid in (0, 121, True, "20", None):
+                    self.assertEqual(timing.seconds(key, {"timing": {key: invalid}}), 20)
+                    with self.assertRaises(ValueError):
+                        timing.validate({key: invalid})
+                timing.validate({key: 1})
+                timing.validate({key: 120})
             for value in (0,601,True,"12"):
                 with self.assertRaises(ValueError):timing.validate({"network_seconds":value})
             for key, value in (("pending_retry_seconds", 4),

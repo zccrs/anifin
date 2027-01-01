@@ -104,7 +104,7 @@ scheduler.tasks()       # 查看所有已注册任务和下次触发时间
 
 ## 配置边界与旧配置兼容
 
-- 高级设置保留网络/搜索/网盘/视频流/通知/扫码/启动/取回等超时时长，以及后台行为参数 `pending_retry_seconds`、`segment_delay_seconds`、`placeholder_wait_seconds` 和追番调度模式、默认追番检查间隔、每日执行时间和时区；只有纯调度器内部轮询节拍 `scheduler_poll_seconds` 已删除，由 `timing.py` 内部固定常量 `META_MARKER_WATCH_SECONDS` 决定，旧配置读取时由 `config._sanitize` 过滤。
+- 高级设置保留网络/搜索/网盘/视频流/通知/扫码/启动/取回等超时时长，包括 `playback_direct_budget_seconds` 与 `placeholder_request_seconds`（默认 20 秒、范围 1–120 秒）；另外保留后台行为参数 `pending_retry_seconds`、`segment_delay_seconds`、`placeholder_wait_seconds` 和追番调度模式、默认追番检查间隔、每日执行时间和时区。只有纯调度器内部轮询节拍 `scheduler_poll_seconds` 已删除，由 `timing.py` 内部固定常量 `META_MARKER_WATCH_SECONDS` 决定，旧配置读取时由 `config._sanitize` 过滤。
 - Jellyfin 每日刷新配置在 `config.DEFAULTS["jellyfin_refresh"]`（`{enabled: true, time: "02:00"}`），`/api/config` 通过 `timing.validate_jellyfin_refresh` 校验布尔开关与 `HH:MM` 时间；设置页「超时与计划任务」可修改，保存后由 `config.changed` 事件同步调度器任务。
 - 追番调度配置在 `config.DEFAULTS["engine"]` 与 `/api/config` 校验中保留，旧配置里的同名调度字段继续生效。
 - 回归测试位于 `tests/test_scheduler_events.py`，覆盖计划任务触发/异常隔离/取消、每日补执行、事件立即触发、事件合并、引擎串行、计划任务同步与兜底任务注册、内部轮询节拍移除兼容。

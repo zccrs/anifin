@@ -1,7 +1,19 @@
 """超时、后台行为参数、追番调度与调度器内部常量。"""
 import datetime
 import re
+import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+def timed(trace, stage, callback):
+    """Run one playback stage and log only its correlation ID and duration."""
+    started = time.perf_counter()
+    try:
+        return callback()
+    finally:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        print("[playback-timing] trace=%s stage=%s elapsed_ms=%.1f" %
+              (trace, stage, elapsed_ms), flush=True)
 
 # 默认值、最小值、最大值。高级设置中的用户可调参数；调度器内部轮询节拍
 #（如 scheduler_poll_seconds）不在此列，由模块内部常量决定。

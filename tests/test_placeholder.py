@@ -1,7 +1,11 @@
+import io
 import os
+import re
 import sys
 import tempfile
+import threading
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +16,57 @@ import placeholder
 
 
 class PlaceholderTest(unittest.TestCase):
+    def test_serve_trace_groups_response_and_background_queue(self):
+        class Handler:
+            command = "GET"
+            path = "/v/placeholder/abcdef123456/S01E01"
+            headers = {"User-Agent": "private-agent"}
+            def send_error(self, *_args):
+                raise AssertionError("unexpected error response")
+
+        cfg = {"timing": {"placeholder_request_seconds": 20,
+                          "placeholder_wait_seconds": 0},
+               "playback_trials": {}, "playback_errors": {}, "follow": [], "tasks": []}
+        work = {"id": "abcdef123456", "title": "Fixture"}
+        queue_done = threading.Event()
+        original_queue = placeholder._queue_playback
+        def run_queue(*args, **kwargs):
+            try:
+                return original_queue(*args, **kwargs)
+            finally:
+                queue_done.set()
+
+        output = io.StringIO()
+        import video_events
+        import video_manager
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder.C, "patch"), \
+             patch.object(placeholder, "status_for", return_value={"ok": True, "text": "waiting"}), \
+             patch.object(library, "catalog_entry", return_value=work), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", side_effect=run_queue), \
+             patch.object(placeholder, "_bounded_call", side_effect=lambda _d, fn, default=None: fn()), \
+             patch.object(placeholder, "_prompt_clip", return_value="fixture.mp4"), \
+             patch.object(placeholder, "_serve_file"), \
+             patch.object(video_events, "request_playback"), \
+             patch.object(video_manager.VideoManager, "enqueue_trial_episode", return_value={"ok": True}), \
+             patch.object(placeholder, "_trigger_engine"), \
+             redirect_stdout(output):
+            placeholder.serve(Handler(), Handler.path)
+            self.assertTrue(queue_done.wait(2), "background playback enqueue did not finish")
+
+        lines = [line for line in output.getvalue().splitlines()
+                 if line.startswith("[playback-timing]")]
+        traces = set(re.findall(r"trace=([0-9a-f]{12})", "\n".join(lines)))
+        self.assertEqual(len(traces), 1, output.getvalue())
+        trace = next(iter(traces))
+        stages = set(re.findall(r"stage=([a-z_]+)", "\n".join(lines)))
+        self.assertTrue({"status_lookup", "find_real_url", "clip_generate",
+                         "placeholder_response"}.issubset(stages), stages)
+        self.assertGreaterEqual(sum("stage=config_load " in line for line in lines), 2)
+        for secret in ("private-agent", "abcdef123456", "http"):
+            self.assertNotIn(secret, output.getvalue().lower())
+
     def test_serve_skips_duplicate_real_lookup_after_wait(self):
         class Handler:
             command = "GET"
@@ -29,6 +84,7 @@ class PlaceholderTest(unittest.TestCase):
              patch.object(library, "catalog_entry", return_value=work), \
              patch.object(library, "get", return_value=None), \
              patch.object(placeholder, "_find_real_url", return_value="") as resolve, \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
              patch("timing.seconds", return_value=0.01), \
              patch.object(placeholder, "_prompt_clip", return_value="fixture.mp4"), \
              patch.object(placeholder, "_serve_file"), \
