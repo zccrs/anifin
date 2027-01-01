@@ -200,8 +200,6 @@ def normalize_playback_info(data, cfg, device_profile=None):
             data["MediaSources"] = kept
             return True
 
-    if str(cfg.get("vod_mode") or "hls") != "hls":
-        return False
     import placeholder
     width, height = placeholder._hls_dimensions(cfg)
     level = placeholder._hls_h264_level(width, height)
@@ -346,8 +344,7 @@ def serve(handler):
                 except Exception:
                     return ""
             return placeholder.serve(handler, target, redirect_url=redirect,
-                                     trace=trace, sign_url=sign_target,
-                                     item_id=context[0], user_id=context[1])
+                                     trace=trace, sign_url=sign_target)
         if target.startswith("/v/test302/"):
             import test302
 

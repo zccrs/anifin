@@ -3335,8 +3335,6 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": False, "error": str(exc)})
                 if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
                     return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
-                if "vod_mode" in patch and patch["vod_mode"] not in C.VOD_MODES:
-                    return self._send(200, {"ok": False, "error": "无效的点播模式"})
                 old_cfg_for_host = C.load()
                 old_meta_host = C.user_meta_host(old_cfg_for_host)
                 if "user_meta_host" in patch:
@@ -3346,8 +3344,8 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": False, "error": str(exc)})
                 for protected in ("video_target", "video_fallback_target", "video_fallback_dir", "tasks", "mounts", "acceleration"):
                     patch.pop(protected, None)
-                # 已移除的评分源凭据不再接受写入。
-                for legacy in ("bangumi", "tmdb", "omdb"):
+                # 已移除的评分源凭据与点播模式不再接受写入。
+                for legacy in ("bangumi", "tmdb", "omdb", "vod_mode"):
                     patch.pop(legacy, None)
                 if os.environ.get("CHASEANIME_JELLYFIN_HINT"):
                     patch.pop("jellyfin", None)
@@ -4693,8 +4691,7 @@ def initialize_background():
     except Exception:
         pass
     try:
-        if str(C.load().get("vod_mode") or "hls") == "hls":
-            placeholder.hls_prewarm_async()
+        placeholder.hls_prewarm_async()
     except Exception as exc:                          # noqa: BLE001
         log(f"启动 HLS 提示分片预热失败: {str(exc)[:120]}")
     try:

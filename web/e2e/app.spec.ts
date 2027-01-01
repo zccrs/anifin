@@ -60,7 +60,7 @@ test('stream mode is saved and explains fallback', async ({ page }) => {
   await expect.poll(() => saved?.stream_mode).toBe('proxy')
 })
 
-test('vod mode defaults to hls and saves wait', async ({ page }) => {
+test('placeholder wait timeout saves without vod mode setting', async ({ page }) => {
   await mockApi(page)
   let saved: { vod_mode?: string; timing?: Record<string, unknown> } | undefined
   await page.route('**/api/config', async route => {
@@ -72,16 +72,15 @@ test('vod mode defaults to hls and saves wait', async ({ page }) => {
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', { name: '设置', exact: true }).click()
   const media = page.locator('#set-jellyfin')
-  await expect(media.getByLabel('点播模式')).toHaveValue('hls')
+  await expect(media.getByLabel('点播模式')).toHaveCount(0)
+  await expect(media.getByText(/等待真实视频/)).toHaveCount(0)
   await expect(media.getByLabel('占位等待超时（秒）')).toHaveValue('3')
-  await expect(media.getByText('两种点播模式通用：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）；0 表示不等待。')).toBeVisible()
-  await expect(page.getByText(/超时仍未就绪则返回占位 HLS manifest 并后台触发下载/)).toBeVisible()
-  await expect(page.getByText(/多音轨或内嵌字幕等复杂片源回退等待模式/)).toBeVisible()
-  await media.getByLabel('点播模式').selectOption('wait')
+  await expect(media.getByText('过了这个时间还没取到真实视频就返回占位 HLS 流；0 表示不等待。')).toBeVisible()
+  await expect(media.getByText(/两种点播模式/)).toHaveCount(0)
   await media.getByLabel('占位等待超时（秒）').fill('7')
   await page.getByRole('button', { name: '保存设置' }).click()
-  await expect.poll(() => saved?.vod_mode).toBe('wait')
-  expect(saved?.timing?.placeholder_wait_seconds).toBe(7)
+  await expect.poll(() => saved?.timing?.placeholder_wait_seconds).toBe(7)
+  expect(saved?.vod_mode).toBeUndefined()
 })
 
 test('danmu settings live in built-in media service panel', async ({ page }) => {
@@ -127,13 +126,11 @@ test('merged media settings keep legacy values and search only built-in media se
   await page.getByRole('radio', { name: '设置', exact: true }).click()
   await expect(page.getByRole('checkbox', { name: '高级选项' })).not.toBeChecked()
   const panel = page.locator('#set-jellyfin')
-  await expect(panel.getByLabel('点播模式')).toHaveValue('hls')
+  await expect(panel.getByLabel('点播模式')).toHaveCount(0)
   await expect(panel.getByLabel('占位等待超时（秒）')).toHaveValue('17')
   await expect(panel.getByRole('switch', { name: '启用 danmu_api 弹幕' })).toBeChecked()
   await expect(panel.getByLabel('danmu_api 地址')).toHaveValue('https://danmu.example/legacy')
   await expect(panel.getByLabel('允许的平台（可选）')).toHaveValue('platform1,platform2')
-  await panel.getByText('点播模式', { exact: true }).click()
-  await expect(panel.getByLabel('点播模式')).toBeFocused()
   await page.getByLabel('默认追番检查间隔（分钟）').fill('121')
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect.poll(() => saved).toBeTruthy()

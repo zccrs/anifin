@@ -137,10 +137,11 @@ class PlaceholderRangeRegressionTests(unittest.TestCase):
             cfg_state.update(values)
             return values
 
+        work = {"id": "abcdef123456", "title": "Fixture", "seasons": []}
         with patch.object(placeholder.C, "load", side_effect=lambda: dict(cfg_state)), \
              patch.object(placeholder.C, "patch", side_effect=apply_patch), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "real_url": "http://x/real"}):
+             patch.object(placeholder.library, "catalog_entry", return_value=work), \
+             patch.object(placeholder, "_find_real_url", return_value="http://x/real"):
             placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
 
         handler.send_response.assert_called_once_with(302)

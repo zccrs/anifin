@@ -1,5 +1,4 @@
 import io
-import os
 import re
 import sys
 import tempfile
@@ -21,6 +20,13 @@ class PlaceholderTest(unittest.TestCase):
             command = "GET"
             path = "/v/placeholder/abcdef123456/S01E01"
             headers = {"User-Agent": "private-agent"}
+            wfile = io.BytesIO()
+            def send_response(self, *_args):
+                pass
+            def send_header(self, *_args):
+                pass
+            def end_headers(self):
+                pass
             def send_error(self, *_args):
                 raise AssertionError("unexpected error response")
 
@@ -39,21 +45,23 @@ class PlaceholderTest(unittest.TestCase):
         output = io.StringIO()
         import video_events
         import video_manager
-        with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch.object(placeholder.C, "patch"), \
-             patch.object(placeholder, "status_for", return_value={"ok": True, "text": "waiting"}), \
-             patch.object(library, "catalog_entry", return_value=work), \
-             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
-             patch.object(placeholder, "_queue_playback", side_effect=run_queue), \
-             patch.object(placeholder, "_bounded_call", side_effect=lambda _d, fn, default=None: fn()), \
-             patch.object(placeholder, "_prompt_clip", return_value="fixture.mp4"), \
-             patch.object(placeholder, "_serve_file"), \
-             patch.object(video_events, "request_playback"), \
-             patch.object(video_manager.VideoManager, "enqueue_trial_episode", return_value={"ok": True}), \
-             patch.object(placeholder, "_trigger_engine"), \
-             redirect_stdout(output):
-            placeholder.serve(Handler(), Handler.path)
-            self.assertTrue(queue_done.wait(2), "background playback enqueue did not finish")
+        with tempfile.TemporaryDirectory() as tmp:
+            ts = Path(tmp) / "ph.ts"
+            ts.write_bytes(b"ts-placeholder")
+            with patch.object(placeholder.C, "load", return_value=cfg), \
+                 patch.object(placeholder.C, "patch"), \
+                 patch.object(placeholder, "status_for", return_value={"ok": True, "text": "waiting"}), \
+                 patch.object(library, "catalog_entry", return_value=work), \
+                 patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+                 patch.object(placeholder, "_queue_playback", side_effect=run_queue), \
+                 patch.object(placeholder, "_bounded_call", side_effect=lambda _d, fn, default=None: fn()), \
+                 patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)), \
+                 patch.object(video_events, "request_playback"), \
+                 patch.object(video_manager.VideoManager, "enqueue_trial_episode", return_value={"ok": True}), \
+                 patch.object(placeholder, "_trigger_engine"), \
+                 redirect_stdout(output):
+                placeholder.serve(Handler(), Handler.path)
+                self.assertTrue(queue_done.wait(2), "background playback enqueue did not finish")
 
         lines = [line for line in output.getvalue().splitlines()
                  if line.startswith("[playback-timing]")]
@@ -68,41 +76,11 @@ class PlaceholderTest(unittest.TestCase):
         self.assertEqual(len(traces), 1, output.getvalue())
         trace = next(iter(traces))
         stages = set(re.findall(r"stage=([a-z_]+)", "\n".join(lines)))
-        self.assertTrue({"status_lookup", "find_real_url", "clip_generate",
-                         "placeholder_response", "placeholder_total"}.issubset(stages), stages)
+        self.assertTrue({"config_load", "find_real_url",
+                         "placeholder_total"}.issubset(stages), stages)
         self.assertGreaterEqual(sum("stage=config_load " in line for line in lines), 2)
         for secret in ("private-agent", "abcdef123456", "http"):
             self.assertNotIn(secret, output.getvalue().lower())
-
-    def test_serve_skips_duplicate_real_lookup_after_wait(self):
-        class Handler:
-            command = "GET"
-            path = "/v/placeholder/abcdef123456/S01E01"
-            headers = {}
-
-        cfg = {"timing": {"placeholder_wait_seconds": 1,
-                          "placeholder_request_seconds": 23},
-               "playback_errors": {}, "follow": [],
-               "tasks": [{"id": "fixture-task", "work": "abcdef123456",
-                          "season": 1, "ep": 1, "progress": 25}]}
-        work = {"id": "abcdef123456", "title": "Fixture", "seasons": []}
-        ticks = iter((100, 100.02, 100.03, 100.04))
-        with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch.object(library, "catalog_entry", return_value=work), \
-             patch.object(library, "get", return_value=None), \
-             patch.object(placeholder, "_find_real_url", return_value="") as resolve, \
-             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
-             patch("timing.seconds", return_value=0.01), \
-             patch.object(placeholder, "_prompt_clip", return_value="fixture.mp4"), \
-             patch.object(placeholder, "_serve_file"), \
-             patch.object(placeholder.time, "monotonic", side_effect=lambda: next(ticks, 100.03)), \
-             patch.object(placeholder, "_bounded_call", side_effect=lambda _d, fn, default=None: fn()) as bounded:
-            placeholder.serve(Handler(), Handler.path)
-        # Real status_for() resolves once initially, then the wait loop checks
-        # once. Its final status refresh skips the duplicate URL resolution.
-        # The previous flow made 3 full resolver calls for this fixture.
-        self.assertEqual(resolve.call_count, 2)
-        self.assertEqual(bounded.call_args_list[0].args[0], 100.01)
 
     def test_url_parse_and_movie(self):
         u = placeholder.make_url({"public_base": "http://example.test"}, "4b0b3b2e4f0a", 2, 3)
@@ -155,16 +133,6 @@ class PlaceholderTest(unittest.TestCase):
                  patch.object(library, "builtin_dir", return_value=str(root)):
                 st3 = placeholder.status_for(cfg, "abcdef123456", 1, 1)
                 self.assertIn("115 离线下载", st3["text"])
-
-    def test_dynamic_clip_renders_if_ffmpeg_available(self):
-        ff = placeholder._find_ffmpeg()
-        if not ff or not os.path.isfile(ff) or not os.access(ff, os.X_OK):
-            self.skipTest("ffmpeg unavailable")
-        with tempfile.TemporaryDirectory() as tmp:
-            p = placeholder.make_clip("测试：正在下载 45%\n请稍候", cache_dir=tmp)
-            self.assertTrue(p and os.path.isfile(p))
-            with open(p, "rb") as fh:
-                self.assertIn(b"ftyp", fh.read(64))
 
     def test_enqueue_trial_episode_queues_one_episode(self):
         work = {"id": "abcdef123456", "title": "Trial", "path": "动漫/Trial", "library": "动漫", "year": "2026"}

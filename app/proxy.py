@@ -189,27 +189,6 @@ def _reset_strm_to_placeholder(cfg, fp, parsed):
     return video_manager.VideoManager(cfg).reset_strm_to_placeholder(fp, parsed)
 
 
-def _serve_placeholder_clip(handler, parsed):
-    """极端情况下（.strm 无法回写）直接返回占位提示流，避免 502。"""
-    try:
-        import placeholder as PH
-        work = parsed.get("work") or {}
-        title = str(work.get("title") or "")
-        if parsed.get("movie"):
-            text = "《%s》\n正在准备播放，请稍候" % title
-        else:
-            text = "《%s》第 %d 集\n正在准备播放，请稍候" % (title, int(parsed.get("episode") or 1))
-        clip = PH.make_long_clip(text)
-        if not clip:
-            clip = PH.make_clip(text)
-        if not clip:
-            return False
-        PH._serve_file(handler, clip)
-        return True
-    except Exception:
-        return False
-
-
 def _serve_missing_stream(handler, cfg, stream_path):
     """真实 .strm 指向的网盘文件取流失败时：解析作品/季/集 → 占位流/补下载。"""
     fp, root = _find_strm_for_stream(cfg, stream_path)
@@ -230,7 +209,7 @@ def _serve_missing_stream(handler, cfg, stream_path):
         writable_fp = vm.writable_strm_path(fp, root)
     except Exception:
         writable_fp = fp
-    reset_ok = _reset_strm_to_placeholder(cfg, writable_fp, parsed)
+    _reset_strm_to_placeholder(cfg, writable_fp, parsed)
     try:
         import placeholder as PH
         threading.Thread(target=PH._queue_playback,
@@ -249,8 +228,6 @@ def _serve_missing_stream(handler, cfg, stream_path):
             video_events.notify()
     except Exception:
         pass
-    if not reset_ok:
-        return _serve_placeholder_clip(handler, parsed)
     handler.send_response(302)
     handler.send_header("Location", _placeholder_route(parsed))
     handler.send_header("Cache-Control", "no-store")
