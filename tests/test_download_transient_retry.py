@@ -284,6 +284,7 @@ class OtherTaskTransientRetryTest(_Base):
         submit.assert_called_once()
         self.assertNotIn("submit_pending", task)
         self.assertEqual(task["cloud_destination"]["task_cid"], "c1")
+        self.assertEqual(task["retries"], 0)
         self.assertEqual(records, [])
 
     def test_engine_follow_cloud_submit_transient_queues_without_failure(self):
@@ -337,10 +338,12 @@ class OtherTaskTransientRetryTest(_Base):
         self.assertFalse(any(h.get("status") == "failed"
                              for h in cfg.get("history") or []))
 
-    def test_local_downloader_error_status_transient_defers(self):
-        task = {"downloader_id": "d" * 32, "work": "w1", "season": 1, "ep": 1,
+    def test_local_downloader_transient_error_resubmits_and_succeeds(self):
+        source_url = "https://example.com/video.mp4"
+        destination = {"uid": "u", "path": "/videos", "source": "/下载"}
+        task = {"downloader_id": "a" * 32, "work": "w1", "season": 1, "ep": 1,
                 "title": "Demo", "rel": "动漫/Demo", "library": "动漫",
-                "destination": {"uid": "u", "path": "/videos", "source": "/下载"},
+                "source_url": source_url, "destination": destination,
                 "status": "queued", "retries": 0}
         records = []
         result = {"done": 0, "failed": 0}
@@ -359,8 +362,180 @@ class OtherTaskTransientRetryTest(_Base):
         self.assertEqual(records, [])
         self.assertEqual(result["failed"], 0)
         self.assertEqual(task["retries"], 1)
+        self.assertTrue(task.get("resubmit_pending"))
         self.assertIn("网络超时，等待自动重试（第 1 次）", task["progress_text"])
         self.assertNotIn("error", task)
+
+        task["retry_after"] = time.time() - 1
+
+        def waiting(task_obj, cfg):
+            task_obj["status"] = "waiting"
+            task_obj["progress_text"] = "懒猫下载器等待下载"
+            return []
+
+        with patch.object(DM.library, "get", return_value=self.work), \
+             patch.object(DM.lazy_drive, "submit", return_value={
+                 "downloader_id": "b" * 32, "destination": dict(destination),
+                 "submitted_ns": 12345}) as submit, \
+             patch.object(DM.lazy_drive, "completed", side_effect=waiting):
+            remaining, cloud = DM.process_local_tasks(
+                self.cfg, [task], self._tmp.name, result, records.append,
+                log=lambda *a: None)
+        submit.assert_called_once()
+        self.assertEqual(submit.call_args.args[0], destination)
+        self.assertEqual(submit.call_args.args[1], source_url)
+        self.assertEqual(task["downloader_id"], "b" * 32)
+        self.assertEqual(task["submitted_ns"], 12345)
+        self.assertNotIn("resubmit_pending", task)
+        self.assertEqual(records, [])
+        self.assertEqual(remaining, [task])
+
+        with patch.object(DM.library, "get", return_value=self.work), \
+             patch.object(DM.lazy_drive, "completed",
+                          return_value=[("Demo - S01E01.mkv", "k" * 48)]), \
+             patch.object(DM.lazy_drive, "finish_transfer"), \
+             patch.object(engine, "_write_strm",
+                          return_value=os.path.join(self._tmp.name, "done.strm")), \
+             patch.object(DM, "notify_done") as notify:
+            remaining, cloud = DM.process_local_tasks(
+                self.cfg, [task], self._tmp.name, result, records.append,
+                log=lambda *a: None)
+        self.assertEqual((remaining, cloud), ([], []))
+        self.assertEqual(result["done"], 1)
+        self.assertEqual([r["status"] for r in records], ["done"])
+        notify.assert_called_once()
+
+    def test_local_downloader_transient_error_without_source_url_fails(self):
+        task = {"downloader_id": "d" * 32, "work": "w1", "season": 1, "ep": 1,
+                "title": "Demo", "rel": "动漫/Demo", "library": "动漫",
+                "destination": {"uid": "u", "path": "/videos", "source": "/下载"},
+                "status": "queued", "retries": 0}
+        records = []
+        result = {"done": 0, "failed": 0}
+
+        def fail(task_obj, cfg):
+            task_obj["status"] = "error"
+            task_obj["error"] = "下载器连接超时 timed out"
+            return []
+
+        with patch.object(DM.library, "get", return_value=self.work), \
+             patch.object(DM.lazy_drive, "completed", side_effect=fail):
+            remaining, cloud = DM.process_local_tasks(
+                self.cfg, [task], self._tmp.name, result, records.append,
+                log=lambda *a: None)
+        self.assertEqual((remaining, cloud), ([], []))
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["status"], "failed")
+        self.assertIn("无法自动重试", records[0]["error"])
+        self.assertNotIn("resubmit_pending", task)
+
+    def test_legacy_status_minus_one_transient_requeues_and_resubmits(self):
+        task = {"hash": "a" * 40, "title": "Demo", "work": "w1", "season": 1,
+                "ep": 1, "rel": "动漫/Demo", "library": "动漫",
+                "status": "queued", "retries": 0}
+        records = []
+        result = {"done": 0, "failed": 0}
+        with patch.object(engine, "offline_tasks", return_value=[
+                {"info_hash": "a" * 40, "status": "-1",
+                 "status_text": "请求过于频繁"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"):
+            pending = DM.process_legacy_tasks(
+                self.cfg, [task], "ck", self._tmp.name, result, records.append,
+                log=lambda *a: None)
+        self.assertEqual(pending, [task])
+        self.assertEqual(records, [])
+        self.assertEqual(task["retries"], 1)
+        self.assertTrue(task.get("offline_add_pending"))
+        self.assertTrue(task.get("offline_failed_task"))
+        self.assertIn("115 账号限流冷却中，等待自动重试（第 1 次）",
+                      task["progress_text"])
+
+        task["retry_after"] = time.time() - 1
+        with patch.object(engine, "offline_tasks", return_value=[]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"), \
+             patch.object(engine, "_client", return_value=object()), \
+             patch.object(v115, "call") as delete_call, \
+             patch.object(engine, "offline_add", return_value=True) as submit:
+            pending = DM.process_legacy_tasks(
+                self.cfg, [task], "ck", self._tmp.name, result, records.append,
+                log=lambda *a: None)
+        self.assertEqual(pending, [task])
+        delete_call.assert_called_once()
+        self.assertEqual(delete_call.call_args.args[2], "clouddownload_task_del")
+        submit.assert_called_once()
+        self.assertEqual(records, [])
+        self.assertNotIn("offline_add_pending", task)
+        self.assertNotIn("offline_failed_task", task)
+        self.assertEqual(task["retries"], 0)
+        self.assertIn("115 离线已提交", task["progress_text"])
+
+    def test_legacy_status_minus_one_delete_failure_keeps_retry_budget(self):
+        task = {"hash": "a" * 40, "title": "Demo", "work": "w1", "season": 1,
+                "ep": 1, "rel": "动漫/Demo", "library": "动漫",
+                "status": "queued", "retries": 1,
+                "offline_add_pending": True, "offline_failed_task": True,
+                "last_transient_error": "115 账号限流冷却中，请 5 秒后重试"}
+        records = []
+        result = {"done": 0, "failed": 0}
+        with patch.object(engine, "offline_tasks", return_value=[]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"), \
+             patch.object(engine, "_client", return_value=object()), \
+             patch.object(v115, "call",
+                          side_effect=cloud_gate.CloudRateLimited(
+                              "115 账号限流冷却中，请 5 秒后重试")), \
+             patch.object(engine, "offline_add") as submit:
+            pending = DM.process_legacy_tasks(
+                self.cfg, [task], "ck", self._tmp.name, result, records.append,
+                log=lambda *a: None)
+        self.assertEqual(pending, [task])
+        self.assertEqual(records, [])
+        self.assertEqual(task["retries"], 2)
+        self.assertTrue(task.get("offline_failed_task"))
+        self.assertTrue(task.get("offline_add_pending"))
+        self.assertIn("等待自动重试（第 2 次）", task["progress_text"])
+        submit.assert_not_called()
+
+    def test_legacy_status_minus_one_resubmit_false_keeps_budget(self):
+        task = {"hash": "a" * 40, "title": "Demo", "work": "w1", "season": 1,
+                "ep": 1, "rel": "动漫/Demo", "library": "动漫",
+                "status": "queued", "retries": 1,
+                "offline_add_pending": True,
+                "last_transient_error": "115 账号限流冷却中，请 5 秒后重试"}
+        records = []
+        result = {"done": 0, "failed": 0}
+        with patch.object(engine, "offline_tasks", return_value=[]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"), \
+             patch.object(engine, "offline_add", return_value=False):
+            pending = DM.process_legacy_tasks(
+                self.cfg, [task], "ck", self._tmp.name, result, records.append,
+                log=lambda *a: None)
+        self.assertEqual(pending, [task])
+        self.assertEqual(records, [])
+        self.assertEqual(task["retries"], 2)
+        self.assertIn("等待自动重试（第 2 次）", task["progress_text"])
+
+    def test_legacy_status_minus_one_exhausted_records_single_failure(self):
+        task = {"hash": "a" * 40, "title": "Demo", "work": "w1", "season": 1,
+                "ep": 1, "rel": "动漫/Demo", "library": "动漫",
+                "status": "queued", "retries": 0}
+        records = []
+        result = {"done": 0, "failed": 0}
+        with patch.object(TS, "TRANSIENT_MAX_RETRIES", 0), \
+             patch.object(engine, "offline_tasks", return_value=[
+                 {"info_hash": "a" * 40, "status": "-1",
+                  "status_text": "请求过于频繁"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"):
+            pending = DM.process_legacy_tasks(
+                self.cfg, [task], "ck", self._tmp.name, result, records.append,
+                log=lambda *a: None)
+        self.assertEqual(pending, [])
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["status"], "failed")
+        self.assertIn("请求过于频繁", records[0]["error"])
+        self.assertNotIn("offline_add_pending", task)
+        self.assertNotIn("offline_failed_task", task)
 
     def test_cloud_task_rate_limit_defers_without_failed_history(self):
         task = {"cloud_destination": {"type": "115", "mount_id": "m", "cid": "root"},

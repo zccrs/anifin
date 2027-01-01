@@ -194,6 +194,64 @@ class V115GateTest(unittest.TestCase):
             cloud_gate.reset("timeout-test")
         self.assertEqual(errors, [])
 
+    def test_queued_waiter_rechecks_cooldown_and_releases_slot(self):
+        for kind in ("read", "write"):
+            with self.subTest(kind=kind):
+                cloud_gate.reset("cooldown-race")
+                release = threading.Event()
+                try:
+                    with patch.dict(os.environ, {
+                            "ANIFIN_CLOUD_MAX_CONCURRENCY": "1",
+                            "ANIFIN_CLOUD_ACQUIRE_TIMEOUT": ""}):
+                        entered = threading.Event()
+                        waiter_errors = []
+                        ran = []
+                        account = "acct-" + kind
+
+                        def holder():
+                            def hold():
+                                entered.set()
+                                self.assertTrue(release.wait(timeout=3))
+                                raise RuntimeError("holder released")
+                            try:
+                                cloud_gate.call("cooldown-race", account,
+                                                hold, kind=kind)
+                            except RuntimeError:
+                                pass
+
+                        holder_thread = threading.Thread(target=holder)
+                        holder_thread.start()
+                        self.assertTrue(entered.wait(timeout=2))
+
+                        def waiter():
+                            try:
+                                cloud_gate.call(
+                                    "cooldown-race", account,
+                                    lambda: ran.append(kind), kind=kind)
+                            except Exception as exc:      # noqa: BLE001
+                                waiter_errors.append(exc)
+
+                        waiter_thread = threading.Thread(target=waiter)
+                        waiter_thread.start()
+                        time.sleep(0.1)
+                        cloud_gate.mark_cooldown("cooldown-race", account)
+                        release.set()
+                        holder_thread.join(timeout=3)
+                        waiter_thread.join(timeout=3)
+                        self.assertFalse(holder_thread.is_alive())
+                        self.assertFalse(waiter_thread.is_alive())
+                        self.assertEqual(len(waiter_errors), 1)
+                        self.assertIsInstance(waiter_errors[0],
+                                              cloud_gate.CloudRateLimited)
+                        self.assertEqual(ran, [])
+                        cloud_gate.clear_cooldown("cooldown-race", account)
+                        self.assertEqual(
+                            cloud_gate.call("cooldown-race", account,
+                                            lambda: "ok", kind=kind), "ok")
+                finally:
+                    release.set()
+                    cloud_gate.reset("cooldown-race")
+
     def test_saturated_slots_queue_and_writes_do_not_starve_reads(self):
         results = []
         errors = []

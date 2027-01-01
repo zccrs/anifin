@@ -94,6 +94,7 @@ def _clear_transient_fields(task, *, clear_progress=False):
         return
     task.pop("retry_after", None)
     task.pop("last_transient_error", None)
+    task.pop("resubmit_pending", None)
     if clear_progress:
         task.pop("progress_text", None)
 
@@ -1081,6 +1082,7 @@ def process_submit_pending_tasks(cfg, tasks, result, record, log=None):
             continue
         task.pop("submit_pending", None)
         _clear_transient_fields(task, clear_progress=True)
+        task["retries"] = 0
         task.update(local)
         pending.append(task)
     return pending
@@ -1425,6 +1427,47 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
             task.pop("retry_after", None)
             # 上一轮失败残留的标记不能影响本轮异常分类（否则后续下载器错误永远不会触发备用目录）。
             task.pop("_normalizing", None)
+            if task.get("resubmit_pending"):
+                url = str(task.get("source_url") or task.get("url") or "").strip()
+                dest = task.get("destination")
+                if not url or not isinstance(dest, dict):
+                    _clear_transient_fields(task, clear_progress=True)
+                    result["failed"] += 1
+                    record(dict(task, status="failed",
+                                error="下载器下载失败且缺少原下载链接，无法自动重试"))
+                    local_tasks.remove(task)
+                    continue
+                try:
+                    local = lazy_drive.submit(dest, url)
+                except Exception as exc:               # noqa: BLE001
+                    transient, deferred = _defer_transient(task, exc, log=log)
+                    if transient:
+                        if deferred:
+                            continue
+                        err = TS.transient_failure_error(task, exc)
+                        _clear_transient_fields(task, clear_progress=True)
+                        result["failed"] += 1
+                        record(dict(task, status="failed", error=err))
+                        local_tasks.remove(task)
+                        continue
+                    _clear_transient_fields(task, clear_progress=True)
+                    result["failed"] += 1
+                    record(dict(task, status="failed", error=str(exc)[:160]))
+                    local_tasks.remove(task)
+                    continue
+                task.pop("resubmit_pending", None)
+                task.pop("error", None)
+                task.pop("_transfers", None)
+                task.pop("retrieved", None)
+                task["downloader_id"] = local.get("downloader_id") or task.get("downloader_id")
+                if isinstance(local.get("destination"), dict):
+                    task["destination"] = local["destination"]
+                if local.get("submitted_ns") is not None:
+                    task["submitted_ns"] = local["submitted_ns"]
+                task["status"] = "waiting"
+                task["progress"] = 0
+                task.pop("progress_text", None)
+                _cleanup_task_temp(cfg, task, force=True)
             work = library.get(meta_dir, task.get("work"))
             if work:
                 task["layout"] = VL.layout_work(work)
@@ -1433,16 +1476,23 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
                 task.pop("error", None)
             if task.get("status") == "error":
                 err = str(task.get("error") or "")
-                transient, deferred = _defer_transient(task, err, log=log)
-                if transient:
-                    if deferred:
+                url = str(task.get("source_url") or task.get("url") or "").strip()
+                can_resubmit = bool(url) and isinstance(task.get("destination"), dict)
+                if cloud_gate.is_transient_error(err) and can_resubmit:
+                    transient, deferred = _defer_transient(task, err, log=log)
+                    if transient:
+                        if deferred:
+                            task["resubmit_pending"] = True
+                            continue
+                        _clear_transient_fields(task, clear_progress=True)
+                        result["failed"] += 1
+                        record(dict(task, status="failed",
+                                    error=TS.transient_failure_error(task, err)))
+                        local_tasks.remove(task)
                         continue
-                    _clear_transient_fields(task, clear_progress=True)
-                    result["failed"] += 1
-                    record(dict(task, status="failed",
-                                error=TS.transient_failure_error(task, err)))
-                    local_tasks.remove(task)
-                    continue
+                if cloud_gate.is_transient_error(err) and not can_resubmit:
+                    log("本地下载器瞬态失败但缺少原下载链接，无法自动重试")
+                    task["error"] = err + "（缺少原下载链接，无法自动重试）"
                 _cleanup_task_temp(cfg, task, force=True)
                 kind = E._submit_video_fallback(cfg, task, log=log,
                                                 primary_error=task.get("error") or "")
@@ -1552,6 +1602,27 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
             continue
         tk.pop("retry_after", None)
         if tk.get("offline_add_pending"):
+            if tk.get("offline_failed_task"):
+                try:
+                    _client = E._client(cookies)
+                    if tk.get("hash"):
+                        __import__("v115").call(
+                            cookies, _client, "clouddownload_task_del",
+                            tk.get("hash"))
+                    tk.pop("offline_failed_task", None)
+                except Exception as exc:                   # noqa: BLE001
+                    transient, deferred = _defer_transient(
+                        tk, exc, provider=provider, account=account, log=log)
+                    if transient:
+                        if deferred:
+                            pending.append(tk)
+                            continue
+                        _clear_transient_fields(tk, clear_progress=True)
+                        result["failed"] += 1
+                        record(dict(tk, status="failed",
+                                    error=TS.transient_failure_error(tk, exc)))
+                        continue
+                    log("删除旧 115 离线任务失败：" + str(exc)[:120])
             try:
                 url = str(tk.get("source_url") or tk.get("url") or "").strip()
                 if url:
@@ -1579,11 +1650,25 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                 continue
             if ok:
                 tk.pop("offline_add_pending", None)
+                tk.pop("offline_failed_task", None)
                 tk.pop("error", None)
                 tk.pop("bili_error", None)
                 tk.pop("last_transient_error", None)
+                tk["retries"] = 0
                 tk["progress_text"] = "115 离线已提交，等待开始下载"
                 pending.append(tk)
+                continue
+            last = str(tk.get("last_transient_error") or "").strip()
+            if last and cloud_gate.is_transient_error(last):
+                transient, deferred = _defer_transient(
+                    tk, last, provider=provider, account=account, log=log)
+                if deferred:
+                    pending.append(tk)
+                    continue
+                _clear_transient_fields(tk, clear_progress=True)
+                result["failed"] += 1
+                record(dict(tk, status="failed",
+                            error=TS.transient_failure_error(tk, last)))
                 continue
             _clear_transient_fields(tk, clear_progress=True)
             result["failed"] += 1
@@ -1729,14 +1814,8 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
                 tk, _err, provider=provider, account=account, log=log)
             if transient:
                 if deferred:
-                    try:
-                        _client = E._client(cookies)
-                        if ih:
-                            __import__("v115").call(
-                                cookies, _client, "clouddownload_task_del", ih)
-                    except Exception:                   # noqa: BLE001
-                        pass
                     tk["offline_add_pending"] = True
+                    tk["offline_failed_task"] = True
                     tk.pop("cloud_status", None)
                     pending.append(tk)
                     continue
