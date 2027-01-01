@@ -71,12 +71,6 @@ class FakeHandler:
 
 
 class PlaceholderHelpersTest(unittest.TestCase):
-    def setUp(self):
-        placeholder._ACTIVE_CLIPS.clear()
-        placeholder._WAIT_SUBTITLE_SESSIONS.clear()
-        self.addCleanup(placeholder._ACTIVE_CLIPS.clear)
-        self.addCleanup(placeholder._WAIT_SUBTITLE_SESSIONS.clear)
-
     def test_make_url_and_parse_path_edge_cases(self):
         cfg = {"public_base": "http://example.test"}
         self.assertEqual(placeholder.make_url(cfg, "ABCDEF123456", 0, -3),
@@ -356,53 +350,8 @@ class PlaceholderHelpersTest(unittest.TestCase):
             placeholder.on_playback("i1")
         queue.assert_called_once_with(MOVIE, 1, 1, True)
 
-    def test_wrap_long_clip_seconds_and_clip_cache(self):
-        self.assertEqual(placeholder._wrap("1234567890", 4), "1234\n5678\n90")
-        self.assertEqual(placeholder._wrap("a\n\nb", 10), "a\nb")
-        self.assertEqual(len(placeholder._wrap("\n".join(str(i) for i in range(20)), 5).splitlines()), 8)
-        with patch.dict(os.environ, {"ANIFIN_PLACEHOLDER_SECONDS": "10"}):
-            self.assertEqual(placeholder._long_clip_seconds(), 600)
-        with patch.dict(os.environ, {"ANIFIN_PLACEHOLDER_SECONDS": "999999"}):
-            self.assertEqual(placeholder._long_clip_seconds(), 86400)
-        with patch.dict(os.environ, {"ANIFIN_PLACEHOLDER_SECONDS": "bad"}):
-            self.assertEqual(placeholder._long_clip_seconds(), 4 * 3600)
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(placeholder, "_find_ffmpeg", return_value=""):
-                self.assertEqual(placeholder.make_clip("no ffmpeg", cache_dir=tmp), "")
-            text = placeholder._wrap("cached")
-            key = placeholder.hashlib.sha1(text.encode("utf-8")).hexdigest()
-            cached = Path(tmp) / (key + ".mp4")
-            cached.write_bytes(b"x" * 2000)
-            with patch.object(placeholder, "_find_ffmpeg", return_value=""):
-                self.assertEqual(placeholder.make_clip("cached", cache_dir=tmp), str(cached))
-            long_key = placeholder.hashlib.sha1(
-                (text + "\n" + str(placeholder._long_clip_seconds())).encode("utf-8")).hexdigest()
-            long_out = Path(tmp) / ("long-" + long_key + "-%d.mp4" % placeholder._long_clip_seconds())
-            long_out.write_bytes(b"x" * 2000)
-            with patch.object(placeholder, "_find_ffmpeg", return_value=""):
-                self.assertEqual(placeholder.make_long_clip("cached", cache_dir=tmp), str(long_out))
-
-    def test_clip_text_preserves_progress_percentage(self):
-        self.assertEqual(placeholder._stable_clip_text("115 离线下载 45%"), "115 离线下载 45%")
-        self.assertEqual(placeholder._stable_clip_text("夸克离线下载 30%"), "夸克离线下载 30%")
-        self.assertEqual(placeholder._stable_clip_text("懒猫下载器下载 60%"), "懒猫下载器下载 60%")
-        self.assertEqual(placeholder._stable_clip_text("等待开始下载（0%）"), "等待开始下载（0%）")
-        self.assertEqual(placeholder._stable_clip_text("第1集 115 离线下载 45%"),
-                         "第1集 115 离线下载 45%")
-        self.assertEqual(placeholder._stable_clip_text("《100% 恋爱》第 1 集"),
-                         "《100% 恋爱》第 1 集")
-        with tempfile.TemporaryDirectory() as tmp:
-            text = placeholder._wrap(placeholder._stable_clip_text("115 离线下载 45%"))
-            seconds = placeholder._long_clip_seconds()
-            key = placeholder.hashlib.sha1((text + "\n" + str(seconds)).encode("utf-8")).hexdigest()
-            cached = Path(tmp) / ("long-" + key + "-%d.mp4" % seconds)
-            cached.write_bytes(b"x" * 2000)
-            with patch.object(placeholder, "_find_ffmpeg", return_value=""):
-                self.assertEqual(placeholder.make_long_clip("115 离线下载 45%", cache_dir=tmp),
-                                 str(cached))
-
     def test_hls_status_subtitle_tracks_live_percent_and_default_mode(self):
-        self.assertEqual(placeholder.C.DEFAULTS["vod_mode"], "hls")
+        self.assertNotIn("vod_mode", placeholder.C.DEFAULTS)
         self.assertTrue(placeholder.C.DEFAULTS["placeholder_hls_subtitles"])
         self.assertEqual(placeholder.C.DEFAULTS["placeholder_video_width"], 640)
         session = {"started": time.time(), "base_path": "/v/placeholder/abcdef123456/S01E01",
@@ -415,116 +364,6 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertIn("《葬送的芙莉莲》第 1 集「初始」  115 离线下载 42%", first)
         self.assertIn("53%", second)
         self.assertNotIn("进行中", second)
-
-    def test_wait_subtitle_is_generated_again_with_live_status(self):
-        item_id = "a" * 32
-        placeholder._register_wait_subtitle(item_id, "user1",
-                                            placeholder.parse_path(
-                                                "/v/placeholder/abcdef123456/S01E01"), WORK)
-        cfg = {"vod_mode": "wait", "meta_dir": "/tmp/meta"}
-        with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch.object(placeholder, "status_for", side_effect=[
-                 {"task": {"progress_text": "115 离线下载 42%"}},
-                 {"task": {"progress_text": "115 离线下载 53%"}}]):
-            first = placeholder.wait_subtitle_for_item(item_id, "user1", "vtt")
-            second = placeholder.wait_subtitle_for_item(item_id, "user1", "vtt")
-        self.assertIn("《Test》第 1 集「第一集」  115 离线下载 42%", first["body"])
-        self.assertIn("《Test》第 1 集「第一集」  115 离线下载 53%", second["body"])
-        self.assertEqual(first["content_type"], "text/vtt; charset=utf-8")
-
-    def test_wait_subtitle_stops_intercepting_once_real_video_exists(self):
-        item_id = "b" * 32
-        placeholder._register_wait_subtitle(item_id, "user1",
-                                            placeholder.parse_path(
-                                                "/v/placeholder/abcdef123456/S01E01"), WORK)
-        with patch.object(placeholder.C, "load", return_value={"vod_mode": "wait"}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url", return_value="http://jf/real.mp4"):
-            self.assertIsNone(placeholder.wait_subtitle_for_item(item_id, "user1", "vtt"))
-        self.assertNotIn(placeholder._wait_subtitle_key(item_id),
-                         placeholder._WAIT_SUBTITLE_SESSIONS)
-
-    def test_wait_subtitle_auth_normalizes_user_and_rejects_missing(self):
-        item_id = "c" * 32
-        parsed = placeholder.parse_path("/v/placeholder/abcdef123456/S01E01")
-        self.assertFalse(placeholder._register_wait_subtitle("", "user1", parsed, WORK))
-        self.assertFalse(placeholder._register_wait_subtitle("d" * 32, "", parsed, WORK))
-        self.assertTrue(placeholder._register_wait_subtitle(
-            item_id, "User-AbC", parsed, WORK))
-        cfg = {"vod_mode": "wait", "meta_dir": "/tmp/meta"}
-        with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch.object(placeholder, "status_for",
-                          return_value={"task": {"progress_text": "115 离线下载 42%"}}):
-            self.assertIsNotNone(placeholder.wait_subtitle_for_item(
-                item_id, "userabc", "vtt"))
-            self.assertIsNotNone(placeholder.wait_subtitle_for_item(
-                item_id, "USER-ABC", "vtt"))
-            self.assertIsNone(placeholder.wait_subtitle_for_item(item_id, "", "vtt"))
-            self.assertIsNone(placeholder.wait_subtitle_for_item(
-                item_id, "other-user", "vtt"))
-        self.assertIn(placeholder._wait_subtitle_key(item_id),
-                      placeholder._WAIT_SUBTITLE_SESSIONS)
-
-    def test_wait_subtitle_refresh_does_not_extend_session_lifetime(self):
-        item_id = "e" * 32
-        parsed = placeholder.parse_path("/v/placeholder/abcdef123456/S01E01")
-        placeholder._register_wait_subtitle(item_id, "user1", parsed, WORK)
-        key = placeholder._wait_subtitle_key(item_id)
-        session = placeholder._WAIT_SUBTITLE_SESSIONS[key]
-        session["last_seen"] = time.time() - placeholder._HLS_TTL - 1
-        with patch.object(placeholder.C, "load",
-                          return_value={"vod_mode": "wait", "meta_dir": "/tmp/meta"}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch.object(placeholder, "status_for",
-                          return_value={"task": {"progress_text": "115 离线下载 42%"}}):
-            self.assertIsNone(placeholder.wait_subtitle_for_item(item_id, "user1", "vtt"))
-        self.assertNotIn(key, placeholder._WAIT_SUBTITLE_SESSIONS)
-
-        placeholder._register_wait_subtitle(item_id, "user1", parsed, WORK)
-        session = placeholder._WAIT_SUBTITLE_SESSIONS[key]
-        last_seen = session["last_seen"]
-        with patch.object(placeholder.C, "load",
-                          return_value={"vod_mode": "wait", "meta_dir": "/tmp/meta"}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch.object(placeholder, "status_for",
-                          return_value={"task": {"progress_text": "115 离线下载 42%"}}):
-            self.assertIsNotNone(placeholder.wait_subtitle_for_item(
-                item_id, "user1", "vtt"))
-        self.assertEqual(placeholder._WAIT_SUBTITLE_SESSIONS[key]["last_seen"], last_seen)
-
-        placeholder._WAIT_SUBTITLE_SESSIONS[key]["started"] = (
-            time.time() - placeholder._WAIT_SUBTITLE_MAX_SECONDS - 1)
-        with patch.object(placeholder.C, "load",
-                          return_value={"vod_mode": "wait", "meta_dir": "/tmp/meta"}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch.object(placeholder, "status_for",
-                          return_value={"task": {"progress_text": "115 离线下载 42%"}}):
-            self.assertIsNone(placeholder.wait_subtitle_for_item(item_id, "user1", "vtt"))
-
-    def test_wait_subtitle_transient_errors_return_retry(self):
-        item_id = "f" * 32
-        placeholder._register_wait_subtitle(
-            item_id, "user1",
-            placeholder.parse_path("/v/placeholder/abcdef123456/S01E01"), WORK)
-        with patch.object(placeholder.C, "load", side_effect=RuntimeError("boom")):
-            retry = placeholder.wait_subtitle_for_item(item_id, "user1", "vtt")
-            self.assertTrue(retry["retry"])
-            self.assertTrue(retry["session_token"])
-        with patch.object(placeholder.C, "load",
-                          return_value={"vod_mode": "wait", "meta_dir": "/tmp/meta"}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=None), \
-             patch.object(placeholder.library, "get", return_value=None):
-            retry = placeholder.wait_subtitle_for_item(item_id, "user1", "vtt")
-            self.assertTrue(retry["retry"])
-        self.assertIn(placeholder._wait_subtitle_key(item_id),
-                      placeholder._WAIT_SUBTITLE_SESSIONS)
 
     def test_static_hls_spinner_uses_black_background(self):
         ff = "/tmp/anifin-pr6-audit/ffmpeg"
@@ -599,35 +438,8 @@ class PlaceholderHelpersTest(unittest.TestCase):
             cue = placeholder._hls_subtitle_vtt(session, 0)
             self.assertIn("《Test》第 1 集「第一集」  115 离线下载 53%", cue)
 
-    def test_long_clip_generation_and_cache_hit_with_ffmpeg(self):
-        ff = placeholder._find_ffmpeg()
-        if not ff or not os.path.isfile(ff) or not os.access(ff, os.X_OK):
-            self.skipTest("ffmpeg unavailable")
-        with tempfile.TemporaryDirectory() as tmp:
-            first = placeholder.make_long_clip(
-                "《Test》第 1 集\n115 离线下载 45%\n正在为你试看下载这一集", cache_dir=tmp)
-            self.assertTrue(first and os.path.isfile(first))
-            self.assertGreater(os.path.getsize(first), 1000)
-            info = subprocess.run([ff, "-i", first], capture_output=True, text=True).stderr
-            self.assertIn("Duration: 04:00:00.00", info)
-            mtime = os.path.getmtime(first)
-            again = placeholder.make_long_clip(
-                "《Test》第 1 集\n115 离线下载 45%\n正在为你试看下载这一集", cache_dir=tmp)
-            self.assertEqual(again, first)
-            self.assertEqual(os.path.getmtime(first), mtime)
-            changed = placeholder.make_long_clip(
-                "《Test》第 1 集\n115 离线下载 90%\n正在为你试看下载这一集", cache_dir=tmp)
-            self.assertNotEqual(changed, first)
-            other = placeholder.make_long_clip("《Test》第 1 集\n尚未下载", cache_dir=tmp)
-            self.assertNotEqual(other, first)
-
-
 class PlaceholderServeTest(unittest.TestCase):
     def setUp(self):
-        placeholder._ACTIVE_CLIPS.clear()
-        self.addCleanup(placeholder._ACTIVE_CLIPS.clear)
-        placeholder._WAIT_SUBTITLE_SESSIONS.clear()
-        self.addCleanup(placeholder._WAIT_SUBTITLE_SESSIONS.clear)
         placeholder._HLS_SESSIONS.clear()
         self.addCleanup(placeholder._HLS_SESSIONS.clear)
         self._cached_ts = patch.object(placeholder, "_hls_cached_placeholder_ts", return_value="")
@@ -637,55 +449,34 @@ class PlaceholderServeTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def test_serve_invalid_path_status_error_uses_prompt_and_real_redirect(self):
+    def test_serve_invalid_path_status_error_uses_hls_and_real_redirect(self):
         h = FakeHandler()
         placeholder.serve(h, "/bad/path")
         self.assertEqual(h.errors, [404])
-        clip = Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
+        cfg = {"timing": {"placeholder_wait_seconds": 0,
+                          "placeholder_request_seconds": 20}}
         h2 = FakeHandler(command="GET")
-        with patch.object(placeholder.C, "load", return_value={}), \
+        with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder, "status_for", side_effect=RuntimeError("boom")), \
              patch.object(placeholder.library, "catalog_entry", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
              patch("video_events.request_playback"), \
-             patch.object(placeholder, "_prompt_clip", return_value=str(clip)):
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h2, "/v/placeholder/abcdef123456/S01E01")
         self.assertEqual(h2.responses, [200])
-        self.assertEqual(h2.header("Content-Type"), "video/mp4")
-        self.assertGreater(len(h2.wfile.getvalue()), 0)
-        self.assertEqual(h2.wfile.getvalue()[4:8], b"ftyp")
+        self.assertEqual(h2.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertIn("#EXTM3U", h2.wfile.getvalue().decode())
+        placeholder._HLS_SESSIONS.clear()
         h3 = FakeHandler()
-        with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "real_url": "http://x/real"}):
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value="http://x/real"):
             placeholder.serve(h3, "/v/placeholder/abcdef123456/S01E01",
                               redirect_url=lambda u: "signed:" + u)
         self.assertEqual(h3.responses, [302])
         self.assertEqual(h3.header("Location"), "signed:http://x/real")
-
-    def test_prompt_generation_exception_falls_back_to_short_clip(self):
-        clip = self.root / "short.mp4"
-        clip.write_bytes(b"short-prompt-video")
-        with patch.object(placeholder, "make_long_clip", side_effect=RuntimeError("ffmpeg timeout")), \
-             patch.object(placeholder, "make_clip", return_value=str(clip)):
-            self.assertEqual(placeholder._prompt_clip("fallback"), str(clip))
-
-    def test_prompt_generation_uses_cached_mp4_as_last_resort(self):
-        clip = self.root / "cached.mp4"
-        clip.write_bytes(b"cached-prompt-video")
-        with patch.object(placeholder, "make_long_clip", side_effect=RuntimeError("long failed")), \
-             patch.object(placeholder, "make_clip", side_effect=RuntimeError("short failed")), \
-             patch.object(placeholder, "_cache_dir", return_value=str(self.root)):
-            self.assertEqual(placeholder._prompt_clip("fallback"), str(clip))
-
-    def test_prompt_generation_uses_bundled_mp4_when_cache_is_empty(self):
-        with tempfile.TemporaryDirectory() as empty_cache, \
-             patch.object(placeholder, "make_long_clip", side_effect=RuntimeError("long failed")), \
-             patch.object(placeholder, "make_clip", side_effect=RuntimeError("short failed")), \
-             patch.object(placeholder, "_cache_dir", return_value=empty_cache):
-            clip = placeholder._prompt_clip("fallback")
-        self.assertTrue(clip.endswith("placeholder-fallback.mp4"), clip)
-        with open(clip, "rb") as fh:
-            self.assertEqual(fh.read(8)[4:8], b"ftyp")
 
     def test_bounded_status_work_returns_before_deadline(self):
         started = time.monotonic()
@@ -694,110 +485,27 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(result, "fallback")
         self.assertLess(time.monotonic() - started, 0.15)
 
-    def test_prompt_file_read_error_retries_bundled_mp4(self):
-        clip = self.root / "ephemeral.mp4"
-        clip.write_bytes(b"dynamic-prompt")
-        handler = FakeHandler()
-        with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "error": "failed", "text": "failed"}), \
-             patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
-             patch.object(placeholder, "_serve_file", side_effect=[OSError("gone"), None]) as serve:
-            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
-        self.assertEqual(serve.call_count, 2)
-        self.assertEqual(serve.call_args_list[1].args[1],
-                         str(Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"))
-
-    def test_prompt_file_read_error_falls_back_before_headers(self):
-        clip = self.root / "unreadable.mp4"
-        clip.write_bytes(b"dynamic-prompt")
-        handler = FakeHandler()
-        real_open = open
-        failed = [False]
-        def fail_dynamic_once(path, *args, **kwargs):
-            if str(path) == str(clip) and not failed[0]:
-                failed[0] = True
-                raise OSError("removed during response")
-            return real_open(path, *args, **kwargs)
-        with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": False, "error": "failed", "text": "failed"}), \
-             patch.object(placeholder, "_prompt_clip", return_value=str(clip)), \
-             patch("video_events.request_playback"), \
-             patch("builtins.open", side_effect=fail_dynamic_once):
-            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
-        fallback = Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"
-        self.assertEqual(handler.responses, [200])
-        self.assertEqual(int(handler.header("Content-Length")), fallback.stat().st_size)
-        self.assertEqual(len(handler.wfile.getvalue()), fallback.stat().st_size)
-
-    def test_stream_write_error_after_headers_does_not_send_second_response(self):
-        clip = self.root / "write-failure.mp4"
-        clip.write_bytes(b"prompt-video")
-        handler = FakeHandler()
-        class BrokenWriter:
-            def write(self, data):
-                raise OSError("socket write failed")
-        handler.wfile = BrokenWriter()
-        placeholder._serve_file(handler, str(clip))
-        self.assertEqual(handler.responses, [200])
-        self.assertEqual(handler.header("Content-Length"), str(clip.stat().st_size))
-
-    def test_failed_or_exhausted_source_still_returns_prompt(self):
-        clip = Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"
+    def test_failed_or_exhausted_source_still_returns_hls_placeholder(self):
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
+        cfg = {"timing": {"placeholder_wait_seconds": 0,
+                          "placeholder_request_seconds": 20}}
         for failure in ("首选片源下载失败", "没有可用片源，候选已耗尽"):
             with self.subTest(failure=failure):
+                placeholder._HLS_SESSIONS.clear()
                 handler = FakeHandler()
-                with patch.object(placeholder.C, "load", return_value={}), \
+                with patch.object(placeholder.C, "load", return_value=cfg), \
                      patch.object(placeholder, "status_for",
                                   return_value={"ok": False, "error": failure, "text": failure}), \
                      patch.object(placeholder.library, "catalog_entry", return_value=None), \
+                     patch.object(placeholder, "_find_real_url", return_value=""), \
                      patch("video_events.request_playback"), \
-                     patch.object(placeholder, "_prompt_clip", return_value=str(clip)):
+                     patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
                     placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
                 self.assertEqual(handler.responses, [200])
-                self.assertEqual(handler.header("Content-Type"), "video/mp4")
-                self.assertGreater(len(handler.wfile.getvalue()), 0)
-                self.assertEqual(handler.wfile.getvalue()[4:8], b"ftyp")
+                self.assertEqual(handler.header("Content-Type"), "application/vnd.apple.mpegurl")
+                self.assertIn("#EXTM3U", handler.wfile.getvalue().decode())
                 self.assertNotIn(502, handler.responses)
-
-    def test_late_status_refresh_does_not_make_current_response_empty(self):
-        started = threading.Event()
-        release = threading.Event()
-        finished = threading.Event()
-        handler = FakeHandler()
-        clock_calls = [0]
-        def boundary_clock():
-            clock_calls[0] += 1
-            if clock_calls[0] == 1:
-                return 0.0  # request entry
-            if clock_calls[0] == 2:
-                return 9.99  # initial status lookup starts with only 10ms left
-            return 10.0
-        def late_status(*args):
-            started.set()
-            release.wait(2)
-            finished.set()
-            return {"ok": True, "real_url": "http://late/real"}
-        try:
-            with patch.object(placeholder.C, "load", return_value={}), \
-                 patch.object(placeholder, "status_for", side_effect=late_status), \
-                 patch.object(placeholder, "parse_path",
-                              return_value={"work_id": WORK["id"], "season": 1,
-                                            "episode": 1, "movie": False}), \
-                 patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-                 patch("video_events.request_playback"), \
-                 patch("timing.seconds", return_value=10), \
-                 patch.object(placeholder.time, "monotonic", side_effect=boundary_clock):
-                placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
-                self.assertTrue(started.wait(1))
-                self.assertEqual(handler.responses, [200])
-                self.assertEqual(handler.header("Content-Type"), "video/mp4")
-                self.assertGreater(len(handler.wfile.getvalue()), 0)
-                self.assertEqual(handler.wfile.getvalue()[4:8], b"ftyp")
-        finally:
-            release.set()
-        self.assertTrue(finished.wait(1))
 
     def test_concurrent_playback_clicks_enqueue_once(self):
         cfg_state = {"playback_trials": {}, "follow": []}
@@ -840,75 +548,6 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertTrue(all(not thread.is_alive() for thread in threads))
         self.assertEqual(len(calls), 1)
 
-    def test_ten_second_wait_boundary_still_serves_prompt(self):
-        handler = FakeHandler()
-        clock = [0.0]
-        waited = []
-        def expire_at_deadline(version, remaining):
-            waited.append(remaining)
-            clock[0] = 10.0
-            return version
-        def timing_seconds(key, _cfg=None):
-            # The request budget, rather than the wait window, ends this case.
-            return 10 if key == "placeholder_request_seconds" else 30
-        fallback = Path(placeholder.__file__).parent / "assets" / "placeholder-fallback.mp4"
-        with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "text": "waiting", "task": {"progress": 1}}), \
-             patch.object(placeholder, "parse_path",
-                          return_value={"work_id": WORK["id"], "season": 1,
-                                        "episode": 1, "movie": False}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch("video_events.request_playback"), \
-             patch("video_events.version", return_value=0), \
-             patch("video_events.wait", side_effect=expire_at_deadline), \
-             patch("timing.seconds", side_effect=timing_seconds), \
-             patch.object(placeholder.time, "monotonic", side_effect=lambda: clock[0]), \
-             patch.object(placeholder, "_prompt_clip") as prompt_clip:
-            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
-        self.assertEqual(waited, [10.0])
-        prompt_clip.assert_not_called()
-        self.assertEqual(handler.responses, [200])
-        self.assertEqual(handler.header("Content-Type"), "video/mp4")
-        self.assertEqual(handler.header("Content-Length"), str(fallback.stat().st_size))
-        self.assertEqual(handler.wfile.getvalue(), fallback.read_bytes())
-
-    def test_wait_timeout_with_remaining_request_budget_serves_dynamic_clip(self):
-        handler = FakeHandler()
-        clock = [0.0]
-        waited = []
-        dynamic = self.root / "dynamic.mp4"
-        dynamic.write_bytes(b"dynamic-prompt")
-        def expire_at_wait_deadline(version, remaining):
-            waited.append(remaining)
-            clock[0] = 10.0
-            return version
-        def timing_seconds(key, _cfg=None):
-            return {"placeholder_request_seconds": 10.5,
-                    "placeholder_wait_seconds": 10}.get(key, 10)
-        with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "text": "115 离线下载 45%",
-                                        "task": {"progress": 45}}), \
-             patch.object(placeholder, "parse_path",
-                          return_value={"work_id": WORK["id"], "season": 1,
-                                        "episode": 1, "movie": False}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url", return_value=""), \
-             patch("video_events.request_playback"), \
-             patch("video_events.version", return_value=0), \
-             patch("video_events.wait", side_effect=expire_at_wait_deadline), \
-             patch("timing.seconds", side_effect=timing_seconds), \
-             patch.object(placeholder.time, "monotonic", side_effect=lambda: clock[0]), \
-             patch.object(placeholder, "_prompt_clip", return_value=str(dynamic)) as prompt_clip, \
-             patch.object(placeholder, "_serve_file") as serve_file:
-            placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
-        self.assertEqual(waited, [10.0])
-        prompt_clip.assert_called_once_with("115 离线下载 45%")
-        serve_file.assert_called_once()
-        self.assertEqual(serve_file.call_args.args[1], str(dynamic))
-
     def test_serve_ignores_non_string_range_header(self):
         """Regression for ccaeae7 (v2.1.26): non-string/mocked Range header must not crash serve()."""
         key = "abcdef123456:1:1"
@@ -923,70 +562,16 @@ class PlaceholderServeTest(unittest.TestCase):
 
         with patch.object(placeholder.C, "load", side_effect=lambda: dict(cfg_state)), \
              patch.object(placeholder.C, "patch", side_effect=apply_patch), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "real_url": "http://x/real"}):
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value="http://x/real"):
             placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
         handler.send_response.assert_called_once_with(302)
         handler.send_header.assert_any_call("Location", "http://x/real")
         self.assertNotIn(key, cfg_state.get("playback_errors") or {})
 
-    def test_serve_no_real_triggers_queue_and_serves_clip(self):
-        clip = self.root / "clip.mp4"
-        clip.write_bytes(b"x" * 100)
-        h = FakeHandler()
-        queued = threading.Event()
-        seen = []
-        def queue(*args):
-            seen.append(args)
-            queued.set()
-            return {"ok": True}
-        with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "text": "waiting", "task": None,
-                                        "followed": False}), \
-             patch.object(placeholder, "parse_path",
-                          return_value={"work_id": WORK["id"], "season": 1,
-                                        "episode": 1, "movie": False}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_queue_playback", side_effect=queue), \
-             patch("timing.seconds", side_effect=lambda key, _cfg=None: {
-                 "placeholder_request_seconds": 10,
-                 "placeholder_wait_seconds": 0,
-             }.get(key, 10)), \
-             patch("video_events.request_playback") as request, \
-             patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
-             patch.object(placeholder, "_serve_file") as serve_file:
-            placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
-        self.assertTrue(queued.wait(2))
-        self.assertEqual(seen[0][:3], (WORK, 1, 1))
-        request.assert_called_once_with(WORK["id"], 1, 1)
-        serve_file.assert_called_once()
-        self.assertEqual(serve_file.call_args.args[1], str(clip))
-        self.assertIn("/v/placeholder/abcdef123456/S01E01", placeholder._ACTIVE_CLIPS)
-
-    def test_serve_wait_loop_redirects_when_real_appears(self):
-        h = FakeHandler()
-        with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "text": "waiting",
-                                        "task": {"progress": 1}, "followed": False}), \
-             patch.object(placeholder, "parse_path",
-                          return_value={"work_id": WORK["id"], "season": 1,
-                                        "episode": 1, "movie": False}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch.object(placeholder, "_find_real_url",
-                          side_effect=["", "http://x/real"]), \
-             patch("video_events.request_playback"), \
-             patch("video_events.version", return_value=0), \
-             patch("video_events.wait", return_value=1), \
-             patch("timing.seconds", side_effect=lambda key, _cfg=None: 10):
-            placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
-        self.assertEqual(h.responses, [302])
-        self.assertEqual(h.header("Location"), "http://x/real")
-
     def test_serve_wait_loop_clears_stale_error_and_waits_full_timeout(self):
-        clip = self.root / "clip.mp4"
-        clip.write_bytes(b"x" * 100)
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
         h = FakeHandler()
         key = "abcdef123456:1:1"
         cfg_state = {"playback_errors": {key: {"error": "old error", "at": 1}},
@@ -1017,24 +602,24 @@ class PlaceholderServeTest(unittest.TestCase):
                  "placeholder_request_seconds": 10,
                  "placeholder_wait_seconds": 0.15,
              }.get(key, 10)), \
-             patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
-             patch.object(placeholder, "_serve_file") as serve_file:
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
         self.assertGreaterEqual(time.monotonic() - start, 0.12)
         self.assertGreaterEqual(len(waits), 2)
         self.assertNotIn(key, cfg_state.get("playback_errors") or {})
-        serve_file.assert_called_once()
+        self.assertEqual(h.responses, [200])
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
 
-    def test_serve_wait_loop_stops_on_new_playback_error_and_serves_clip(self):
-        clip = self.root / "clip.mp4"
-        clip.write_bytes(b"x" * 100)
+    def test_serve_wait_loop_stops_on_new_playback_error_and_serves_hls(self):
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
         h = FakeHandler()
         key = "abcdef123456:1:1"
         cfg_now = {"playback_errors": {}}
         def wait_and_fail(ver, remaining):
             cfg_now["playback_errors"][key] = {"error": "no source", "at": int(time.time()) + 1}
             return ver
-        with patch.object(placeholder.C, "load", side_effect=lambda: cfg_now), \
+        with patch.object(placeholder.C, "load", side_effect=lambda: dict(cfg_now)), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting",
                                         "task": {"progress": 1}, "followed": False}), \
@@ -1047,86 +632,14 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", side_effect=wait_and_fail), \
              patch("timing.seconds", side_effect=lambda key, _cfg=None: 10), \
-             patch.object(placeholder, "make_long_clip", return_value=str(clip)), \
-             patch.object(placeholder, "_serve_file") as serve_file:
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
-        serve_file.assert_called_once()
         self.assertNotIn(302, h.responses)
-
-    def test_serve_range_continuation_reuses_active_clip(self):
-        clip = self.root / "clip.mp4"
-        clip.write_bytes(b"x" * 100)
-        path = "/v/placeholder/abcdef123456/S01E01"
-        placeholder._ACTIVE_CLIPS[path] = (str(clip), time.time())
-        h = FakeHandler(headers={"Range": "bytes=50-"})
-        with patch.object(placeholder.C, "load", return_value={}), \
-             patch.object(placeholder, "status_for",
-                          return_value={"ok": True, "text": "waiting",
-                                        "task": {"progress": 1}, "followed": False}), \
-             patch.object(placeholder, "parse_path",
-                          return_value={"work_id": WORK["id"], "season": 1,
-                                        "episode": 1, "movie": False}), \
-             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
-             patch("video_events.request_playback"), \
-             patch.object(placeholder, "_serve_file") as serve_file:
-            placeholder.serve(h, path)
-        serve_file.assert_called_once()
-        self.assertEqual(serve_file.call_args.args[1], str(clip))
-        self.assertIsNotNone(serve_file.call_args.kwargs.get("wait_real"))
-
-    def test_serve_file_range_headers_and_redirect(self):
-        f = self.root / "video.mp4"
-        f.write_bytes(bytes(range(256)) * 4)  # 1024 bytes
-        size = f.stat().st_size
-
-        def run(headers=None, command="GET", **kwargs):
-            h = FakeHandler(command=command, headers=headers or {})
-            placeholder._serve_file(h, str(f), **kwargs)
-            return h
-
-        h = run()
         self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Length"), str(size))
-        self.assertEqual(len(h.wfile.getvalue()), size)
-
-        h = run({"Range": "bytes=10-19"})
-        self.assertEqual(h.responses, [206])
-        self.assertEqual(h.header("Content-Range"), "bytes 10-19/%d" % size)
-        self.assertEqual(h.wfile.getvalue(), bytes(range(10, 20)))
-
-        h = run({"Range": "bytes=-20"})
-        self.assertEqual(h.responses, [206])
-        self.assertEqual(h.header("Content-Range"), "bytes 1004-1023/%d" % size)
-        self.assertEqual(len(h.wfile.getvalue()), 20)
-
-        h = run({"Range": "bytes=1000-"})
-        self.assertEqual(h.header("Content-Range"), "bytes 1000-1023/%d" % size)
-
-        h = run({"Range": "bytes=0-500"}, chunk_cap=100)
-        self.assertEqual(h.header("Content-Range"), "bytes 0-99/%d" % size)
-        self.assertEqual(len(h.wfile.getvalue()), 100)
-
-        h = run({"Range": "bytes=x-y"})
-        self.assertEqual(h.responses, [416])
-        self.assertEqual(h.header("Content-Range"), "bytes */%d" % size)
-        self.assertEqual(h.wfile.getvalue(), b"")
-
-        h = run({"Range": "bytes=2000-"})
-        self.assertEqual(h.responses, [416])
-
-        h = run({"Range": "bytes=100-"}, command="HEAD")
-        self.assertEqual(h.responses, [206])
-        self.assertEqual(h.wfile.getvalue(), b"")
-
-        h = run({"Range": "bytes=100-"}, wait_real=lambda: "http://x/real",
-                redirect_url=lambda u: "signed:" + u)
-        self.assertEqual(h.responses, [302])
-        self.assertEqual(h.header("Location"), "signed:http://x/real")
-
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
 
     def _hls_cfg(self):
-        return {"vod_mode": "hls",
-                "timing": {"placeholder_wait_seconds": 0,
+        return {"timing": {"placeholder_wait_seconds": 0,
                            "placeholder_request_seconds": 20}}
 
     def test_hls_manifest_segment_switch_and_no_mid_session_redirect(self):
@@ -1278,7 +791,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder._HLS_SESSIONS[key] = session
         self.addCleanup(lambda: placeholder._HLS_SESSIONS.pop(key, None))
         config_patch = patch.object(placeholder.C, "load", return_value={
-            "vod_mode": "hls", "timing": {"placeholder_request_seconds": 20}})
+            "timing": {"placeholder_request_seconds": 20}})
         config_patch.start()
         self.addCleanup(config_patch.stop)
         server = ThreadingHTTPServer(("127.0.0.1", 0), HlsHandler)
@@ -1351,8 +864,7 @@ class PlaceholderServeTest(unittest.TestCase):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
-        cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 1,
+        cfg = {"timing": {"placeholder_wait_seconds": 1,
                           "placeholder_request_seconds": 20}}
         h = FakeHandler()
         waits = []
@@ -1386,8 +898,7 @@ class PlaceholderServeTest(unittest.TestCase):
 
     def test_hls_wait_returns_real_302_when_ready_during_wait(self):
         path = "/v/placeholder/abcdef123456/S01E01"
-        cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 3,
+        cfg = {"timing": {"placeholder_wait_seconds": 3,
                           "placeholder_request_seconds": 20}}
         h = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1412,10 +923,10 @@ class PlaceholderServeTest(unittest.TestCase):
         make_ts.assert_not_called()
         self.assertEqual(placeholder._HLS_SESSIONS, {})
 
-    def test_hls_explicit_wait_mode_still_waits(self):
+    def test_legacy_wait_vod_mode_uses_hls_placeholder(self):
         path = "/v/placeholder/abcdef123456/S01E01"
-        clip = self.root / "clip.mp4"
-        clip.write_bytes(b"x" * 100)
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
         cfg = {"vod_mode": "wait",
                "timing": {"placeholder_wait_seconds": 3,
                           "placeholder_request_seconds": 20}}
@@ -1439,68 +950,26 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", side_effect=wait), \
-             patch.object(placeholder, "make_long_spinner_clip", return_value=str(clip)) as spinner, \
-             patch.object(placeholder, "_prompt_clip", side_effect=AssertionError("wait uses static spinner")):
-            placeholder.serve(h, path, item_id="jf-item-1", user_id="user1")
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
+            placeholder.serve(h, path)
         self.assertGreaterEqual(time.monotonic() - started, 0.08)
         self.assertGreaterEqual(len(waits), 1)
         self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Type"), "video/mp4")
-        spinner.assert_called_once()
-        self.assertIn(placeholder._wait_subtitle_key("jf-item-1"),
-                      placeholder._WAIT_SUBTITLE_SESSIONS)
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertIn("#EXTM3U", h.wfile.getvalue().decode())
 
-    def test_wait_mode_without_subtitle_session_falls_back_to_prompt_clip(self):
-        path = "/v/placeholder/abcdef123456/S01E01"
-        clip = self.root / "prompt.mp4"
-        clip.write_bytes(b"prompt-video")
-        cfg = {"vod_mode": "wait", "meta_dir": self.tmp.name}
-        cases = [
-            ("empty_item", "", "", WORK, {}, "GET"),
-            ("empty_user", "jf-item-1", "", WORK, {}, "GET"),
-            ("missing_work", "jf-item-1", "user1", None, {}, "GET"),
-            ("range_continuation", "jf-item-1", "user1", WORK,
-             {"Range": "bytes=10-"}, "GET"),
-        ]
-        for name, item_id, user_id, work, headers, command in cases:
-            with self.subTest(name=name):
-                placeholder._ACTIVE_CLIPS.clear()
-                placeholder._WAIT_SUBTITLE_SESSIONS.clear()
-                handler = FakeHandler(command=command, headers=headers)
-                with patch.object(placeholder.C, "load", return_value=cfg), \
-                     patch.object(placeholder, "status_for",
-                                  return_value={"ok": True,
-                                                "text": "115 离线下载 45%",
-                                                "task": {"progress": 45}}), \
-                     patch.object(placeholder.library, "catalog_entry", return_value=work), \
-                     patch.object(placeholder.library, "get", return_value=work), \
-                     patch.object(placeholder, "_find_real_url", return_value=""), \
-                     patch("timing.seconds", side_effect=lambda key, _cfg=None: (
-                         0 if key == "placeholder_wait_seconds" else 20)), \
-                     patch.object(placeholder, "make_long_spinner_clip",
-                                  side_effect=AssertionError("should fall back")) as spinner, \
-                     patch.object(placeholder, "_prompt_clip",
-                                  return_value=str(clip)) as prompt, \
-                     patch.object(placeholder, "_serve_file") as serve_file:
-                    placeholder.serve(handler, path, item_id=item_id, user_id=user_id)
-                spinner.assert_not_called()
-                prompt.assert_called_once_with("115 离线下载 45%")
-                self.assertEqual(serve_file.call_args.args[1], str(clip))
-                self.assertEqual(placeholder._WAIT_SUBTITLE_SESSIONS, {})
-
-    def test_hls_mode_does_not_register_wait_subtitle_session(self):
-        path = "/v/placeholder/abcdef123456/S01E01"
-        cfg = {"vod_mode": "hls", "meta_dir": self.tmp.name}
-        handler = FakeHandler()
-        with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch.object(placeholder, "_serve_hls", return_value=True):
-            placeholder.serve(handler, path, item_id="jf-item-1", user_id="user1")
-        self.assertEqual(placeholder._WAIT_SUBTITLE_SESSIONS, {})
+    def test_wait_mode_helpers_removed(self):
+        for name in ("wait_subtitle_for_item", "_register_wait_subtitle",
+                     "_touch_wait_subtitle", "_clear_wait_subtitle",
+                     "make_long_spinner_clip", "_prompt_clip", "_serve_file",
+                     "make_long_clip", "make_clip"):
+            self.assertFalse(hasattr(placeholder, name), name)
+        self.assertFalse(hasattr(placeholder, "_WAIT_SUBTITLE_SESSIONS"))
+        self.assertFalse(hasattr(placeholder, "_ACTIVE_CLIPS"))
 
     def test_hls_fresh_real_keeps_native_302(self):
         path = "/v/placeholder/abcdef123456/S01E01"
-        cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 10,
+        cfg = {"timing": {"placeholder_wait_seconds": 10,
                           "placeholder_request_seconds": 20}}
         h = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1522,8 +991,7 @@ class PlaceholderServeTest(unittest.TestCase):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
-        cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 3,
+        cfg = {"timing": {"placeholder_wait_seconds": 3,
                           "placeholder_request_seconds": 20}}
         def seconds(key, _cfg=None):
             return 3 if key == "placeholder_wait_seconds" else 20
@@ -1587,8 +1055,7 @@ class PlaceholderServeTest(unittest.TestCase):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
-        cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 10,
+        cfg = {"timing": {"placeholder_wait_seconds": 10,
                           "placeholder_request_seconds": 20}}
         h = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1662,10 +1129,8 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertIn("下载中 10%", files)
         self.assertIn("下载中 50%", files)
 
-    def test_hls_failure_falls_back_to_prompt_mp4(self):
+    def test_hls_generation_failure_returns_503_without_mp4_fallback(self):
         path = "/v/placeholder/abcdef123456/S01E01"
-        clip = self.root / "prompt.mp4"
-        clip.write_bytes(b"x" * 100)
         cfg = self._hls_cfg()
         h = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1676,12 +1141,10 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_find_real_url", return_value=""), \
              patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
              patch("video_events.request_playback"), \
-             patch.object(placeholder, "_hls_placeholder_ts", return_value=""), \
-             patch.object(placeholder, "_prompt_clip", return_value=str(clip)):
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=""):
             placeholder.serve(h, path)
-        self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Type"), "video/mp4")
-        self.assertEqual(h.wfile.getvalue(), b"x" * 100)
+        self.assertEqual(h.errors, [503])
+        self.assertEqual(h.responses, [])
 
     def test_hls_probe_rejects_complex_and_reports_avc_master_parameters(self):
         class Res:
@@ -1972,7 +1435,7 @@ class HlsPrewarmTest(unittest.TestCase):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "cached.ts"
         ts.write_bytes(b"x" * 2048)
-        cfg = {"vod_mode": "hls", "placeholder_hls_subtitles": False,
+        cfg = {"placeholder_hls_subtitles": False,
                "timing": {"placeholder_wait_seconds": 0,
                           "placeholder_request_seconds": 20}}
         h = FakeHandler()

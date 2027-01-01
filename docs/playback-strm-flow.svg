@@ -1,32 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760" role="img" aria-labelledby="title desc">
-  <title id="title">Anifin 点播模式：默认 HLS 占位续播（wait 可选）</title>
-  <desc id="desc">两种点播模式通用 placeholder_wait_seconds：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）。vod_mode=hls 在真实视频未就绪时先等待（受请求 deadline 约束），超时后在同一 URL 返回 HLS manifest；1 秒占位分片与 WebVTT 字幕显示作品名/集数/检索状态/下载进度，真实就绪后追加 DISCONTINUITY 与真实分片和 ENDLIST，复杂片源或 ffmpeg 失败回退等待模式。vod_mode=wait 仍可选择，等待真实视频并返回提示流。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" role="img" aria-labelledby="title desc">
+  <title id="title">Anifin 点播：HLS 占位流与真实分片续播</title>
+  <desc id="desc">placeholder_wait_seconds 控制等待窗口：过了这个时间还没取到真实视频就返回占位 HLS 流。真实 .strm 已可用时原生 302；尚未就绪时先等待（受请求 deadline 约束），超时后在同一 URL 返回 HLS manifest；1 秒占位分片与 WebVTT 字幕显示作品名/集数/检索状态/下载进度，真实就绪后追加 DISCONTINUITY 与真实分片和 ENDLIST；复杂片源或 ffmpeg 失败只追加 ENDLIST 结束当前活动会话。旧 wait 模式与 vod_mode 设置已移除。</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0 0L10 4L0 8Z" fill="#526174"/></marker>
     <style>text{font:17px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#152238}.small{font-size:14px}.box{fill:#f5f8fc;stroke:#60758f;stroke-width:2}.green{fill:#e8f6ef;stroke:#32805b;stroke-width:2}.amber{fill:#fff4da;stroke:#a87512;stroke-width:2}.blue{fill:#eaf2ff;stroke:#416ca8;stroke-width:2}.line{fill:none;stroke:#526174;stroke-width:2;marker-end:url(#arrow)}.dash{fill:none;stroke:#8269a5;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#arrow)}</style>
   </defs>
-  <rect width="1100" height="760" fill="#fff"/>
-  <text x="550" y="42" text-anchor="middle" font-size="25" font-weight="700">Anifin 点播 / STRM：可配置超时 · trace 分阶段耗时</text>
+  <rect width="1100" height="640" fill="#fff"/>
+  <text x="550" y="42" text-anchor="middle" font-size="25" font-weight="700">Anifin 点播 / STRM：HLS 占位流 · 可配置超时 · trace</text>
   <rect class="blue" x="70" y="85" width="210" height="60" rx="12"/><text x="175" y="122" text-anchor="middle">播放器 / Jellyfin</text>
   <rect class="blue" x="420" y="85" width="240" height="60" rx="12"/><text x="540" y="122" text-anchor="middle">Anifin jfproxy</text>
   <rect class="box" x="800" y="85" width="240" height="60" rx="12"/><text x="920" y="122" text-anchor="middle">签名 URL / placeholder</text>
   <path class="line" d="M280 105H420"/><path class="line" d="M660 115H800"/>
   <polygon class="amber" points="550,190 650,240 550,290 450,240"/><text x="550" y="236" text-anchor="middle">真实 .strm</text><text x="550" y="258" text-anchor="middle">已可用?</text>
   <path class="line" d="M920 145L650 220"/>
-  <rect class="green" x="70" y="340" width="300" height="70" rx="12"/><text x="220" y="370" text-anchor="middle">是：302 真实流</text><text class="small" x="220" y="394" text-anchor="middle">默认 20 秒，可配 1–120 秒</text>
+  <rect class="green" x="70" y="340" width="300" height="70" rx="12"/><text x="220" y="370" text-anchor="middle">是：302 真实流</text><text class="small" x="220" y="394" text-anchor="middle">已有视频不等待</text>
   <path class="line" d="M450 255L370 340"/>
   <rect class="blue" x="440" y="340" width="300" height="70" rx="12"/><text x="590" y="370" text-anchor="middle">否：后台入队单个候选</text><text class="small" x="590" y="394" text-anchor="middle">播放请求不等待同步下载</text>
   <path class="line" d="M550 290V340"/>
-  <rect class="amber" x="810" y="340" width="230" height="70" rx="12"/><text x="925" y="370" text-anchor="middle">请求默认 20 秒</text><text class="small" x="925" y="394" text-anchor="middle">可配 1–120 秒，等待可更短</text>
+  <rect class="amber" x="810" y="340" width="230" height="70" rx="12"/><text x="925" y="370" text-anchor="middle">等待 placeholder_wait_seconds</text><text class="small" x="925" y="394" text-anchor="middle">受请求 deadline 约束</text>
   <path class="line" d="M740 375H810"/>
-  <rect class="green" x="810" y="485" width="230" height="60" rx="12"/><text x="925" y="522" text-anchor="middle">文件到达：302 真实流</text>
-  <path class="line" d="M925 410V485"/>
-  <rect class="amber" x="440" y="485" width="300" height="60" rx="12"/><text x="590" y="522" text-anchor="middle">超时或异常：提示流路径</text>
-  <path class="line" d="M810 515H740"/>
-  <rect class="blue" x="440" y="615" width="300" height="70" rx="12"/><text x="590" y="643" text-anchor="middle">动态长 → 动态短 → 缓存</text><text class="small" x="590" y="667" text-anchor="middle">最后兜底：内置通用 MP4</text>
-  <path class="line" d="M590 545V615"/>
-  <path class="dash" d="M740 650C900 650 1000 610 1000 555"/><text class="small" x="880" y="700" text-anchor="middle">提示流后续 Range 再检查真实 .strm</text>
-  <rect class="box" x="70" y="485" width="300" height="70" rx="12"/><text x="220" y="515" text-anchor="middle">来源刷新后台并发最多 6</text><text class="small" x="220" y="540" text-anchor="middle">B 站扩展独立处理</text>
-  <path class="dash" d="M370 520C400 520 400 390 440 390"/>
-  <rect class="blue" x="70" y="615" width="300" height="70" rx="12"/><text x="220" y="643" text-anchor="middle">vod_mode=hls（默认；wait 可选）</text><text class="small" x="220" y="667" text-anchor="middle">等待超时后返回 HLS + 字幕进度 → 真实分片</text>
+  <rect class="green" x="810" y="475" width="230" height="60" rx="12"/><text x="925" y="512" text-anchor="middle">等待期内就绪：302 真实流</text>
+  <path class="line" d="M925 410V475"/>
+  <rect class="blue" x="440" y="475" width="300" height="70" rx="12"/><text x="590" y="505" text-anchor="middle">超时或异常：返回 HLS manifest</text><text class="small" x="590" y="529" text-anchor="middle">静态黑底转圈 + WebVTT 字幕刷新</text>
+  <path class="line" d="M810 505H740"/>
+  <rect class="green" x="440" y="575" width="300" height="55" rx="12"/><text x="590" y="608" text-anchor="middle">真实就绪且兼容：追加 DISCONTINUITY + 真实分片 + ENDLIST</text>
+  <path class="line" d="M590 545V575"/>
+  <rect class="amber" x="810" y="575" width="230" height="50" rx="12"/><text x="925" y="606" text-anchor="middle">复杂片源/失败：ENDLIST 结束会话</text>
+  <path class="dash" d="M740 600C790 600 790 600 810 600"/>
+  <rect class="box" x="70" y="475" width="300" height="70" rx="12"/><text x="220" y="505" text-anchor="middle">来源刷新后台并发最多 6</text><text class="small" x="220" y="529" text-anchor="middle">B 站扩展独立处理</text>
+  <path class="dash" d="M370 510C400 510 400 390 440 390"/>
+  <rect class="box" x="70" y="575" width="300" height="55" rx="12"/><text x="220" y="607" text-anchor="middle">统一 HLS 占位流；旧 vod_mode / wait 模式已移除</text>
 </svg>

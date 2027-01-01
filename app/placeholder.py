@@ -1,10 +1,11 @@
-"""未下载分集的动态占位视频流。
+"""未下载分集的 HLS 占位视频流。
 
 元数据里的占位 .strm 指向 `/v/placeholder/<work_id>/S01E01` 或 `.../movie`。
 播放请求到达时：
 - 已有真实视频/.strm → 302 到真实播放地址；
-- 正在追番/下载 → 返回带当前进度的动态短视频；
-- 未加入喜爱 → 触发单集试看下载，并返回提示短片。
+- 真实视频未就绪 → 先按 placeholder_wait_seconds 等待，超时后返回占位 HLS 流
+  （静态黑底转圈 + 每秒刷新的 WebVTT 状态字幕）；
+- 未加入喜爱 → 同时触发单集试看下载。
 """
 import hashlib
 import json
@@ -33,8 +34,6 @@ _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
 _HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v5"
-_WAIT_SUBTITLE_MAX_SECONDS = _HLS_TTL
-_WAIT_SUBTITLE_MAX_SESSIONS = 256
 _HLS_REAL_TIMEOUT = 1800
 _HLS_ENDLIST_GRACE = 5.0
 _HLS_SESSIONS = {}
@@ -48,12 +47,8 @@ _HLS_PREWARMED_NAMES = set()
 _HLS_PREWARM_LOCK = threading.Lock()
 _HLS_PREWARM_STARTED = False
 _HLS_PREWARM_DONE = threading.Event()
-_CACHE_LOCK = threading.Lock()
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
-_ACTIVE_CLIPS = {}
-_WAIT_SUBTITLE_SESSIONS = {}
-_WAIT_SUBTITLE_LOCK = threading.Lock()
 _PROMPT_WORK_SLOTS = threading.BoundedSemaphore(8)
 
 
@@ -482,7 +477,7 @@ def _record_trial_failure(wid, season, ep, err, title=""):
         pass
 
 
-# ---------------- 动态短视频 ----------------
+# ---------------- 占位 HLS 工具 ----------------
 def _find_ffmpeg():
     p = os.environ.get("ANIFIN_FFMPEG", "").strip()
     if p and os.path.isfile(p):
@@ -561,17 +556,6 @@ def _cache_dir():
     return d
 
 
-def _stable_clip_text(text):
-    """把会频繁变化的下载进度文字收敛为固定文案，避免提示视频反复重生成。"""
-    lines = []
-    for line in str(text or "").splitlines():
-        if "下载" in line:
-            # Keep progress percentages visible in the subtitle rendition.
-            line = re.sub(r"（\s*(\d{1,3})\s*%）", r"（\1%）", line)
-        lines.append(line)
-    return "\n".join(lines)
-
-
 def _wrap(text, width=20):
     out = []
     for line in str(text).splitlines():
@@ -584,289 +568,6 @@ def _wrap(text, width=20):
         if line:
             out.append(line)
     return "\n".join(out[:8])
-
-
-def make_clip(text, cache_dir=None):
-    text = _wrap(_stable_clip_text(text))
-    cdir = cache_dir or _cache_dir()
-    os.makedirs(cdir, exist_ok=True)
-    key = hashlib.sha1(text.encode("utf-8")).hexdigest()
-    out = os.path.join(cdir, key + ".mp4")
-    if os.path.isfile(out) and os.path.getsize(out) > 1000:
-        return out
-    ff = _find_ffmpeg()
-    if not ff or not os.path.isfile(ff):
-        return ""
-    font = _find_font()
-    with _CACHE_LOCK:
-        if os.path.isfile(out) and os.path.getsize(out) > 1000:
-            return out
-        txt = os.path.join(cdir, key + ".txt")
-        with open(txt, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        esc = lambda s: s.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
-        filt = "drawtext=textfile='%s':expansion=none:fontcolor=white:fontsize=22:line_spacing=10:x=(w-text_w)/2:y=(h-text_h)/2" % esc(txt)
-        if font:
-            filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
-        tmp = out + ".tmp.mp4"
-        cmds = [
-            [ff, "-y", "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:d=6", "-vf", filt,
-             "-r", "24", "-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-pix_fmt", "yuv420p",
-             "-movflags", "+faststart", "-t", "6", tmp],
-            [ff, "-y", "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:d=6", "-vf", filt,
-             "-r", "24", "-c:v", "mpeg4", "-q:v", "5", "-pix_fmt", "yuv420p", "-t", "6", tmp],
-        ]
-        env = _ffmpeg_env(ff)
-        for cmd in cmds:
-            try:
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=40, check=True, env=env)
-                if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
-                    os.replace(tmp, out)
-                    try:
-                        os.unlink(txt)
-                    except OSError:
-                        pass
-                    return out
-            except Exception:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-        return ""
-
-
-PLACEHOLDER_SECONDS = 4 * 3600
-_LONG_CLIP_FPS = "1/30"
-_LONG_CLIP_GOP = 30
-
-
-def _long_clip_seconds():
-    raw = os.environ.get("ANIFIN_PLACEHOLDER_SECONDS", "").strip()
-    try:
-        v = int(raw) if raw else PLACEHOLDER_SECONDS
-    except ValueError:
-        v = PLACEHOLDER_SECONDS
-    return max(600, min(v, 24 * 3600))
-
-
-def make_long_clip(text, cache_dir=None):
-    """生成一个超长（默认 4 小时）且带当前下载状态的占位视频。
-
-    静态画面按 1/30 fps 编码（4 小时共 480 帧），编码约 0.1 秒、文件几十 KB；
-    降低帧率不改变静态画面观感，时长仍向播放器/媒体服务器报告 4 小时，
-    避免播放完短片后自动跳到下一集并误触发下一集下载。
-    """
-    text = _wrap(_stable_clip_text(text))
-    seconds = _long_clip_seconds()
-    cdir = cache_dir or _cache_dir()
-    os.makedirs(cdir, exist_ok=True)
-    key = hashlib.sha1((text + "\n" + str(seconds)).encode("utf-8")).hexdigest()
-    out = os.path.join(cdir, "long-" + key + "-%d.mp4" % seconds)
-    if os.path.isfile(out) and os.path.getsize(out) > 1000:
-        return out
-    ff = _find_ffmpeg()
-    if not ff or not os.path.isfile(ff):
-        return ""
-    font = _find_font()
-    with _CACHE_LOCK:
-        if os.path.isfile(out) and os.path.getsize(out) > 1000:
-            return out
-        txt = os.path.join(cdir, "long-" + key + ".txt")
-        with open(txt, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        esc = lambda s: s.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
-        filt = "drawtext=textfile='%s':expansion=none:fontcolor=white:fontsize=22:line_spacing=10:x=(w-text_w)/2:y=(h-text_h)/2" % esc(txt)
-        if font:
-            filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
-        tmp = out + ".tmp.mp4"
-        cmds = [
-            [ff, "-y", "-f", "lavfi",
-             "-i", "color=c=0x0f172a:s=640x360:r=%s:d=%d" % (_LONG_CLIP_FPS, seconds),
-             "-vf", filt, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "35",
-             "-g", str(_LONG_CLIP_GOP), "-pix_fmt", "yuv420p",
-             "-movflags", "+faststart", "-t", str(seconds), tmp],
-            [ff, "-y", "-f", "lavfi",
-             "-i", "color=c=0x0f172a:s=640x360:r=%s:d=%d" % (_LONG_CLIP_FPS, seconds),
-             "-vf", filt, "-c:v", "mpeg4", "-q:v", "8", "-g", str(_LONG_CLIP_GOP),
-             "-pix_fmt", "yuv420p", "-t", str(seconds), tmp],
-        ]
-        env = _ffmpeg_env(ff)
-        for cmd in cmds:
-            try:
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=60, check=True, env=env)
-                if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
-                    os.replace(tmp, out)
-                    try:
-                        os.unlink(txt)
-                    except OSError:
-                        pass
-                    _trim_clip_cache(cdir)
-                    return out
-            except Exception:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-        return ""
-
-
-def make_long_spinner_clip(cache_dir=None, cfg=None):
-    """Reuse the status-free HLS spinner as a long MP4 for wait-mode playback."""
-    seconds = _long_clip_seconds()
-    width, height = _hls_dimensions(cfg)
-    cdir = cache_dir or _cache_dir()
-    os.makedirs(cdir, exist_ok=True)
-    key = hashlib.sha1(("%s|long|%dx%d|%d" % (
-        _HLS_SPINNER_CACHE_VERSION, width, height, seconds)).encode()).hexdigest()
-    out = os.path.join(cdir, "long-spinner-%s-%d.mp4" % (key, seconds))
-    if os.path.isfile(out) and os.path.getsize(out) > 1000:
-        return out
-    ff = _find_ffmpeg()
-    if not ff or not os.path.isfile(ff):
-        return ""
-    spinner_ts = _hls_placeholder_ts("", static=True, cfg=cfg)
-    if not spinner_ts or not os.path.isfile(spinner_ts):
-        return ""
-    with _CACHE_LOCK:
-        if os.path.isfile(out) and os.path.getsize(out) > 1000:
-            return out
-        tmp = out + ".tmp.mp4"
-        cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-               "-stream_loop", "-1", "-i", spinner_ts, "-map", "0:v:0", "-an",
-               "-c:v", "copy", "-t", str(seconds), "-movflags", "+faststart", tmp]
-        try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=90, check=True, env=_ffmpeg_env(ff))
-            if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
-                os.replace(tmp, out)
-                _trim_clip_cache(cdir)
-                return out
-        except Exception:
-            pass
-        finally:
-            try:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-            except OSError:
-                pass
-    return ""
-
-
-def _trim_clip_cache(cdir, keep=60):
-    try:
-        files = [os.path.join(cdir, x) for x in os.listdir(cdir)
-                 if x.startswith("long-") and x.endswith(".mp4")]
-        files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-        for p in files[keep:]:
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
-    except OSError:
-        pass
-
-
-def _serve_file(handler, path, wait_real=None, redirect_url=None, chunk_cap=512 * 1024,
-                wait_deadline=None):
-    """Serve the placeholder MP4 in small chunks.
-
-    While a download is in progress the player is kept on the placeholder by
-    making it issue successive Range requests.  On a later Range request we
-    wait briefly for the real file and, once available, answer 302 so players
-    that follow redirects switch to the real video; players that do not simply
-    stop and the user can replay.
-    """
-    size = os.path.getsize(path)
-    start, end = 0, size - 1
-    rng = handler.headers.get("Range") or ""
-    if rng:
-        m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
-        if not m:
-            handler.send_response(416); handler.send_header("Content-Range", "bytes */%d" % size)
-            handler.send_header("Content-Length", "0"); handler.end_headers(); return
-        if m.group(1):
-            start = int(m.group(1)); end = int(m.group(2)) if m.group(2) else size - 1
-        elif m.group(2):
-            start = max(0, size - int(m.group(2))); end = size - 1
-        if start >= size or end < start:
-            handler.send_response(416); handler.send_header("Content-Range", "bytes */%d" % size)
-            handler.send_header("Content-Length", "0"); handler.end_headers(); return
-        end = min(end, size - 1)
-    if wait_real and start > 0:
-        deadline = time.monotonic() + 5.0
-        if wait_deadline is not None:
-            deadline = min(deadline, wait_deadline)
-        while time.monotonic() < deadline:
-            try:
-                real = wait_real()
-            except Exception:
-                real = ""
-            if real:
-                loc = redirect_url(real) if redirect_url else real
-                handler.send_response(302)
-                handler.send_header("Location", loc)
-                handler.send_header("Content-Length", "0")
-                handler.send_header("Cache-Control", "no-store")
-                handler.end_headers()
-                return
-            time.sleep(min(0.35, max(0, deadline - time.monotonic())))
-    if chunk_cap:
-        end = min(end, start + int(chunk_cap) - 1)
-    payload = b""
-    if getattr(handler, "command", "") != "HEAD":
-        # Read the complete response chunk before committing headers. If the
-        # cached/generated file disappeared or became unreadable, serve() can
-        # still switch to the bundled MP4 without sending a second response.
-        with open(path, "rb") as fh:
-            fh.seek(start)
-            payload = fh.read(end - start + 1)
-        if len(payload) != end - start + 1:
-            raise OSError("提示视频文件读取不完整")
-    handler.send_response(206 if rng else 200)
-    handler.send_header("Content-Type", "video/mp4")
-    handler.send_header("Accept-Ranges", "bytes")
-    handler.send_header("Content-Length", str(end - start + 1))
-    if rng:
-        handler.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
-    handler.end_headers()
-    if getattr(handler, "command", "") == "HEAD":
-        return
-    try:
-        handler.wfile.write(payload)
-    except (BrokenPipeError, ConnectionResetError):
-        pass
-    except Exception as exc:
-        # Headers are committed; a socket/write failure cannot be replaced by
-        # a second HTTP response. Keep the connection failure local.
-        print("[placeholder] 提示流写入中断: %s" % str(exc)[:120], flush=True)
-
-
-def _prompt_clip(text):
-    """Return a usable prompt MP4 even if one generator/cache path fails."""
-    for generator in (make_long_clip, make_clip):
-        try:
-            clip = generator(text)
-            if clip and os.path.isfile(clip) and os.path.getsize(clip) > 0:
-                return clip
-        except Exception as exc:
-            print("[placeholder] 提示视频生成失败: %s" % str(exc)[:120], flush=True)
-    try:
-        files = [os.path.join(_cache_dir(), name) for name in os.listdir(_cache_dir())
-                 if name.endswith(".mp4") and ".tmp." not in name]
-        files = [path for path in files if os.path.isfile(path) and os.path.getsize(path) > 0]
-        if files:
-            return max(files, key=os.path.getmtime)
-    except Exception:
-        pass
-    bundled = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
-    try:
-        if os.path.isfile(bundled) and os.path.getsize(bundled) > 0:
-            return bundled
-    except OSError:
-        pass
-    return ""
 
 
 def _bounded_call(deadline, callback, default=None):
@@ -892,7 +593,7 @@ def _bounded_call(deadline, callback, default=None):
     return result[0] if result else default
 
 
-# ---------------- HLS 点播模式（vod_mode=hls） ----------------
+# ---------------- HLS 占位流 ----------------
 def _hls_key(parsed):
     return (str(parsed.get("work_id") or "").lower(),
             int(parsed.get("season") or 1),
@@ -1289,69 +990,8 @@ def _trim_hls_ph_cache(cdir, keep=120):
         pass
 
 
-def _hls_placeholder_ts_via_clip(text, out, prewarm=False):
-    try:
-        clip = make_clip(text)
-    except Exception:
-        clip = ""
-    if not clip or not os.path.isfile(clip):
-        try:
-            clip = _prompt_clip(text)
-        except Exception:
-            clip = ""
-    if not clip or not os.path.isfile(clip):
-        return ""
-    ff = _find_ffmpeg()
-    if not ff or not os.path.isfile(ff):
-        return ""
-    cdir = os.path.dirname(out)
-    try:
-        os.makedirs(cdir, exist_ok=True)
-    except OSError:
-        return ""
-    with _HLS_CACHE_LOCK:
-        if os.path.isfile(out) and os.path.getsize(out) > 1000:
-            if prewarm:
-                _hls_mark_prewarmed(out)
-            return out
-        tmp = out + ".tmp.ts"
-        cmd = [
-            ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-stream_loop", "-1", "-i", clip,
-            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
-            "-vf", "fps=24",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
-            "-g", "24", "-keyint_min", "24", "-sc_threshold", "0",
-            "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
-            "-f", "mpegts", tmp,
-        ]
-        try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=30, check=True, env=_ffmpeg_env(ff))
-            if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
-                os.replace(tmp, out)
-                if prewarm:
-                    _hls_mark_prewarmed(out)
-                _trim_hls_ph_cache(cdir)
-                return out
-        except Exception:
-            pass
-        finally:
-            try:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-            except OSError:
-                pass
-    return ""
-
-
 def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
-    """Return a cached 1s H.264 + silent AAC TS segment.
-
-    Direct generation uses lavfi + drawtext so bucket percentages are preserved
-    (make_clip collapses download percentages for the long prompt MP4).
-    """
+    """Return a cached 1s H.264 + silent AAC TS segment."""
     text = str(text or "") if static else _hls_status_text(text)
     wrapped = _wrap(text)
     try:
@@ -1457,7 +1097,7 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                     os.unlink(txt)
             except OSError:
                 pass
-    return _hls_placeholder_ts_via_clip(wrapped, out, prewarm=prewarm)
+    return ""
 
 
 def _hls_dimensions(cfg=None):
@@ -1498,174 +1138,6 @@ def _hls_subtitle_title(work, parsed):
         if epname:
             label += "「%s」" % epname[:32]
     return "《%s》%s" % (title, label)
-
-
-def _wait_subtitle_key(item_id):
-    return str(item_id or "").replace("-", "").lower()
-
-
-def _normalize_wait_user_id(user_id):
-    return str(user_id or "").strip().replace("-", "").lower()
-
-
-def _wait_subtitle_retry(subtitle_format, session_token):
-    fmt = str(subtitle_format or "vtt").lower().lstrip(".")
-    return {
-        "retry": True,
-        "format": fmt,
-        "content_type": ("text/vtt; charset=utf-8" if fmt == "vtt"
-                         else "text/x-ssa; charset=utf-8"),
-        "session_token": session_token or "",
-    }
-
-
-def _purge_wait_subtitles_locked(now):
-    for key, session in list(_WAIT_SUBTITLE_SESSIONS.items()):
-        if not isinstance(session, dict):
-            _WAIT_SUBTITLE_SESSIONS.pop(key, None)
-            continue
-        started = float(session.get("started") or 0)
-        last_seen = float(session.get("last_seen") or 0)
-        if now - started > _WAIT_SUBTITLE_MAX_SECONDS or now - last_seen > _HLS_TTL:
-            _WAIT_SUBTITLE_SESSIONS.pop(key, None)
-
-
-def _register_wait_subtitle(item_id, user_id, parsed, work):
-    key = _wait_subtitle_key(item_id)
-    uid = _normalize_wait_user_id(user_id)
-    if not key or not uid or not work:
-        return False
-    now = time.time()
-    session = {
-        "item_id": str(item_id), "user_id": uid,
-        "token": uuid.uuid4().hex,
-        "work_id": str(parsed.get("work_id") or ""),
-        "season": int(parsed.get("season") or 1),
-        "episode": int(parsed.get("episode") or 1),
-        "movie": bool(parsed.get("movie")),
-        "subtitle_title": _hls_subtitle_title(work, parsed),
-        "started": now, "started_mono": time.monotonic(), "last_seen": now,
-    }
-    with _WAIT_SUBTITLE_LOCK:
-        _purge_wait_subtitles_locked(now)
-        if len(_WAIT_SUBTITLE_SESSIONS) >= _WAIT_SUBTITLE_MAX_SESSIONS:
-            oldest = min(_WAIT_SUBTITLE_SESSIONS,
-                         key=lambda k: float(_WAIT_SUBTITLE_SESSIONS[k].get("started") or 0))
-            _WAIT_SUBTITLE_SESSIONS.pop(oldest, None)
-        _WAIT_SUBTITLE_SESSIONS[key] = session
-    return True
-
-
-def _touch_wait_subtitle(item_id):
-    key = _wait_subtitle_key(item_id)
-    if not key:
-        return
-    now = time.time()
-    with _WAIT_SUBTITLE_LOCK:
-        session = _WAIT_SUBTITLE_SESSIONS.get(key)
-        if not isinstance(session, dict):
-            return
-        started = float(session.get("started") or 0)
-        if now - started > _WAIT_SUBTITLE_MAX_SECONDS:
-            _WAIT_SUBTITLE_SESSIONS.pop(key, None)
-            return
-        session["last_seen"] = now
-
-
-def _clear_wait_subtitle(item_id, token=None):
-    key = _wait_subtitle_key(item_id)
-    if not key:
-        return
-    with _WAIT_SUBTITLE_LOCK:
-        session = _WAIT_SUBTITLE_SESSIONS.get(key)
-        if token and isinstance(session, dict) and session.get("token") != token:
-            return
-        _WAIT_SUBTITLE_SESSIONS.pop(key, None)
-
-
-def wait_subtitle_for_item(item_id, user_id="", subtitle_format="vtt", trace=None):
-    """Return an in-memory status subtitle only for an active wait-mode placeholder."""
-    key = _wait_subtitle_key(item_id)
-    req_user = _normalize_wait_user_id(user_id)
-    now = time.time()
-    with _WAIT_SUBTITLE_LOCK:
-        session = _WAIT_SUBTITLE_SESSIONS.get(key)
-        if not isinstance(session, dict):
-            return None
-        started = float(session.get("started") or 0)
-        last_seen = float(session.get("last_seen") or 0)
-        if now - started > _WAIT_SUBTITLE_MAX_SECONDS or now - last_seen > _HLS_TTL:
-            _WAIT_SUBTITLE_SESSIONS.pop(key, None)
-            return None
-        session_user = _normalize_wait_user_id(session.get("user_id"))
-        # Both sides must be present and normalized equal; missing UserId is
-        # never allowed to bypass the check.
-        if not req_user or not session_user or req_user != session_user:
-            return None
-        snapshot = dict(session)
-    trace = trace or uuid.uuid4().hex[:12]
-    try:
-        cfg = timing.timed(trace, "config_load", C.load)
-    except Exception as exc:  # noqa: BLE001
-        # Transient config failures must be retried by the streaming loop
-        # instead of looking like the placeholder session ended.
-        print(f"[placeholder] wait subtitle config load retry: {str(exc)[:100]}", flush=True)
-        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
-    if not isinstance(cfg, dict):
-        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
-    if str(cfg.get("vod_mode") or "hls") != "wait":
-        _clear_wait_subtitle(item_id, token=snapshot.get("token"))
-        return None
-    try:
-        work = library.catalog_entry(snapshot["work_id"]) or library.get(
-            _meta_dir(cfg), snapshot["work_id"])
-    except Exception as exc:  # noqa: BLE001
-        print(f"[placeholder] wait subtitle work lookup retry: {str(exc)[:100]}", flush=True)
-        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
-    if not work:
-        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
-    # Re-check the real source for every subtitle request. Once it exists, let
-    # Jellyfin serve its original subtitle stream again.
-    try:
-        real = _find_real_url(cfg, work, snapshot["season"], snapshot["episode"],
-                              snapshot["movie"], trace)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[placeholder] wait subtitle real lookup retry: {str(exc)[:100]}", flush=True)
-        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
-    if real:
-        _clear_wait_subtitle(item_id, token=snapshot.get("token"))
-        return None
-    try:
-        info = status_for(cfg, snapshot["work_id"], snapshot["season"],
-                          snapshot["episode"], snapshot["movie"], False, trace)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[placeholder] wait subtitle status retry: {str(exc)[:100]}", flush=True)
-        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
-    if not isinstance(info, dict):
-        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
-    status = _hls_status_text(info)
-    line = (snapshot["subtitle_title"] + "  " + status)
-    line = line.replace("\r", " ").replace("\n", " ").replace("-->", "→")
-    start_offset = max(0.0, time.monotonic() - float(
-        snapshot.get("started_mono") or time.monotonic()))
-    fmt = str(subtitle_format or "vtt").lower().lstrip(".")
-    if fmt == "vtt":
-        return {"content_type": "text/vtt; charset=utf-8",
-                "format": "vtt", "text": line, "start_offset": start_offset,
-                "session_token": snapshot.get("token") or "",
-                "body": "WEBVTT\n\n00:00:00.000 --> 04:00:00.000\n%s\n" % line}
-    if fmt in ("ass", "ssa"):
-        escaped = line.replace("\\", "\\\\").replace("\n", "\\N").replace(",", "，")
-        header = ("[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\n"
-                  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-                  "Style: Default,Arial,28,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,0,2,20,20,24,1\n"
-                  "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
-        return {"content_type": "text/x-ssa; charset=utf-8",
-                "format": fmt, "text": line, "header": header,
-                "start_offset": start_offset,
-                "session_token": snapshot.get("token") or "",
-                "body": header + "Dialogue: 0,0:00:00.00,4:00:00.00,Default,,0,0,0,,%s\n" % escaped}
-    return None
 
 
 def _hls_prewarm_worker(texts=None):
@@ -1760,7 +1232,7 @@ def _hls_real_worker(session, cfg, real_url, trace):
                 session["real_error"] = reason
                 session["real_done"] = True
                 session["fallback"] = True
-            print("[placeholder] HLS 复杂片源回退等待模式：%s" % reason[:120], flush=True)
+            print("[placeholder] HLS 复杂片源结束占位会话：%s" % reason[:120], flush=True)
             return
         with _HLS_LOCK:
             session["real_stream_info"] = dict(probe)
@@ -1828,7 +1300,7 @@ def _hls_real_worker(session, cfg, real_url, trace):
                 session["real_reason"] = "真实视频分片失败"
                 session["real_done"] = True
                 session["fallback"] = True
-                print("[placeholder] HLS 真实分片失败，回退等待模式：%s" % reason[:120], flush=True)
+                print("[placeholder] HLS 真实分片失败，结束占位会话：%s" % reason[:120], flush=True)
     except Exception as exc:
         reason = str(exc)[:160]
         with _HLS_LOCK:
@@ -1837,7 +1309,7 @@ def _hls_real_worker(session, cfg, real_url, trace):
             session["real_reason"] = "真实视频分片异常"
             session["real_done"] = True
             session["fallback"] = True
-        print("[placeholder] HLS 真实分片异常，回退等待模式：%s" % reason[:120], flush=True)
+        print("[placeholder] HLS 真实分片异常，结束占位会话：%s" % reason[:120], flush=True)
     finally:
         if proc is not None:
             try:
@@ -2158,7 +1630,7 @@ def _serve_hls_segment(handler, seg):
 
 def _hls_wait_for_real(parsed, cfg, request_started, trace, request_deadline,
                        stale_playback_error=None):
-    """Wait up to placeholder_wait_seconds for a real video in HLS mode."""
+    """Wait up to placeholder_wait_seconds for a real video before serving HLS."""
     try:
         import video_events
         wait_s = timing.seconds("placeholder_wait_seconds", cfg)
@@ -2278,9 +1750,8 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
                 info["text"] = "《%s》%s\n正在准备播放，请稍候" % (title, ep_label)
         except Exception:
             pass
-    # placeholder_wait_seconds is shared by both vod modes: wait for a real
-    # video up to the configured timeout (bounded by request deadline) before
-    # serving the HLS placeholder stream.
+    # Wait for a real video up to placeholder_wait_seconds (bounded by the
+    # request deadline) before serving the HLS placeholder stream.
     if handler.command != "HEAD" and not info.get("error"):
         real = _hls_wait_for_real(parsed, cfg, request_started, trace,
                                   request_deadline, stale_playback_error)
@@ -2345,20 +1816,18 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
     return True
 
 
-def serve(handler, path, query=None, redirect_url=None, trace=None, sign_url=None,
-          item_id="", user_id=""):
+def serve(handler, path, query=None, redirect_url=None, trace=None, sign_url=None):
     request_started = time.monotonic()
     trace = trace or uuid.uuid4().hex[:12]
     total_started = time.perf_counter()
     try:
         return _serve(handler, path, query, redirect_url, request_started, trace,
-                      sign_url=sign_url, item_id=item_id, user_id=user_id)
+                      sign_url=sign_url)
     finally:
         timing.emit(trace, "placeholder_total", (time.perf_counter() - total_started) * 1000)
 
 
-def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=None,
-           item_id="", user_id=""):
+def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=None):
     path_only = urllib.parse.urlsplit(str(path or "")).path
     aux = re.match(r"^(/v/placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie))/hls/(video|subs)\.m3u8$", path_only)
     if aux:
@@ -2408,8 +1877,6 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
     if not parsed:
         handler.send_error(404)
         return
-    if item_id:
-        _touch_wait_subtitle(item_id)
     # Load once before starting the request budget; timing.seconds accepts this
     # snapshot so configuring the deadline does not read config a second time.
     try:
@@ -2420,7 +1887,7 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
         cfg = {}
     request_deadline = request_started + timing.seconds("placeholder_request_seconds", cfg)
     # A GET starts a fresh playback attempt. Remove the previous attempt's
-    # failure before status_for() can turn it into an immediate error clip.
+    # failure before status_for() can turn it into an immediate error status.
     # _queue_playback also clears this key before enqueueing, but it runs in a
     # background thread and can start after this request has already rendered.
     range_header = handler.headers.get("Range") or ""
@@ -2443,234 +1910,13 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
                 _bounded_call(request_deadline, lambda: C.patch({"playback_errors": errs}), None)
         except Exception:
             pass
-    # HLS mode only changes the placeholder URL's representation. Fresh
-    # requests with an already available real video keep the native 302 path;
-    # active HLS sessions append real segments instead of redirecting.
-    hls_attempted = False
-    if str(cfg.get("vod_mode") or "wait") == "hls":
-        hls_attempted = True
-        try:
-            if _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
-                          request_started, trace, request_deadline,
-                          stale_playback_error):
-                return
-        except Exception as exc:
-            print("[placeholder] HLS 模式异常，回退提示 MP4: %s" % str(exc)[:120], flush=True)
-    # The HLS fallback path continues into the existing wait/prompt flow below.
-    info = timing.timed(trace, "status_lookup", lambda: _bounded_call(
-        request_deadline,
-        lambda: status_for(cfg, parsed["work_id"], parsed["season"],
-                           parsed["episode"], parsed["movie"], True, trace), None))
-    if not isinstance(info, dict):
-        info = {"ok": False, "error": "状态查询超时或异常",
-                "text": "播放状态暂时不可用，请稍后重试"}
-    real = info.get("real_url")
-    if real:
-        _clear_wait_subtitle(item_id)
-        handler.send_response(302)
-        handler.send_header("Location", redirect_url(real) if redirect_url else real)
-        handler.send_header("Content-Length", "0")
-        handler.end_headers()
-        return
-    # 播放同一占位片段的后续 Range 请求沿用同一片段文件，避免进度文案变化
-    # 导致同一个播放会话中途换成不同大小的 MP4；重新点击播放（start=0）才刷新状态。
-    rng = range_header
-    range_start = int(range_match.group(1)) if range_match else 0
-    active = _ACTIVE_CLIPS.get(path)
-    if range_start > 0 and active and time.time() - active[1] < 4 * 3600 and os.path.isfile(active[0]):
-        clip = active[0]
-        _work = _bounded_call(request_deadline,
-                              lambda: library.catalog_entry(parsed["work_id"]) or
-                              library.get(_meta_dir(cfg), parsed["work_id"]), None)
-        def _wait_real_active():
-            if not _work:
-                return ""
-            latest = _bounded_call(request_deadline, lambda: timing.timed(trace, "config_load", C.load), {})
-            real_now = _bounded_call(
-                request_deadline, lambda: _find_real_url(
-                    latest, _work, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
-            if real_now:
-                _clear_wait_subtitle(item_id)
-            return real_now
-        try:
-            timing.timed(trace, "placeholder_response_active", lambda: _serve_file(
-                handler, clip, wait_real=_wait_real_active,
-                redirect_url=redirect_url, wait_deadline=request_deadline))
-            return
-        except Exception as exc:
-            print("[placeholder] 续传提示视频失败，改用备用流: %s" % str(exc)[:120], flush=True)
-    if handler.command == "GET":
-        try:
-            import video_events
-            video_events.request_playback(parsed["work_id"], parsed["season"], parsed["episode"])
-        except Exception as exc:
-            print("[placeholder] 播放事件通知失败: %s" % str(exc)[:120], flush=True)
-    # 没有真实片源也没有进行中任务时，后台发起试看/追番下载，短轮询等待任务创建，
-    # 让第一段提示视频就能显示当前下载任务/进度，而不是只有“正在准备”文案。
-    if not info.get("task"):
-        followed = False
-        try:
-            work = _bounded_call(request_deadline,
-                                 lambda: library.catalog_entry(parsed["work_id"]) or
-                                 library.get(_meta_dir(cfg), parsed["work_id"]), None)
-            if work:
-                threading.Thread(target=lambda _w=work: _queue_playback(
-                    _w, parsed["season"], parsed["episode"], parsed["movie"], trace), daemon=True).start()
-                title = str(work.get("title") or parsed["work_id"])
-                ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
-                followed = any(str(f.get("id")) == str(work.get("id")) for f in (cfg.get("follow") or []))
-                if not info.get("task") and not info.get("error"):
-                    # 事件驱动的任务队列：当前已有任务就显示任务进度；
-                    # 没有任务就明确提示“已提交，等待开始下载”，不做固定时长轮询。
-                    info = dict(info)
-                    if followed:
-                        info["text"] = "\n".join([
-                            "《%s》%s" % (title, ep_label),
-                            "已提交第 %d 季整季下载任务，等待开始下载（0%%）" % int(parsed["season"] or 1),
-                            "播放历史季度会触发整季全部剧集下载，不只当前这一集",
-                            "下载完成后重新点击播放即可观看",
-                            "可在 Anifin 查看下载进度"])
-                    else:
-                        info["text"] = "\n".join([
-                            "《%s》%s" % (title, ep_label),
-                            "已提交单集试看下载任务，等待开始下载（0%%）",
-                            "本次只会下载当前这一集用于试看",
-                            "等待超时后会显示动态生成的视频流提示",
-                            "想看完整系列并自动追番，可把视频标记为喜爱，或在 Anifin 加入追番（两种方式一样）"])
-        except Exception as exc:                    # noqa: BLE001
-            print("[placeholder] 播放触发下载失败: %s" % str(exc)[:120], flush=True)
-    # 点播无真实视频时先触发下载，并短暂等待网盘离线完成（事件唤醒）。
-    # 若在等待时间内下载完成写入真实 .strm，直接 302 到视频实现无缝播放；
-    # 超过等待时间才返回实时提示视频流。
-    wait_s = 0
-    wait_started = time.perf_counter()
-    wait_config_metrics = [0.0, 0]
-    def _load_wait_config():
-        started = time.perf_counter()
-        try:
-            return C.load()
-        finally:
-            wait_config_metrics[0] += (time.perf_counter() - started) * 1000
-            wait_config_metrics[1] += 1
-    if (not hls_attempted) and not info.get("real_url") and not info.get("error") and handler.command != "HEAD":
-        try:
-            import timing as _timing
-            import video_events
-            wait_s = _timing.seconds("placeholder_wait_seconds")
-        except Exception:
-            wait_s = 10
-        try:
-            if wait_s > 0:
-                deadline = min(request_deadline, request_started + max(0.0, float(wait_s)))
-                _w = _bounded_call(
-                    deadline,
-                    lambda: library.catalog_entry(parsed["work_id"]) or
-                    library.get(_meta_dir(cfg), parsed["work_id"]), None)
-                wait_key = "%s:%s:%s" % (parsed["work_id"], parsed["season"], parsed["episode"])
-                start_sec = int(time.time())
-                ver = video_events.version()
-                while True:
-                    try:
-                        cfg_now = _bounded_call(deadline, _load_wait_config, {})
-                        real_now = (_bounded_call(
-                            deadline, lambda: _find_real_url(
-                                cfg_now, _w, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
-                            if _w else "")
-                        if real_now:
-                            real = real_now
-                            break
-                        perr = ((cfg_now.get("playback_errors") or {}).get(wait_key) or {})
-                        try:
-                            err_at = int(perr.get("at") or 0)
-                        except (TypeError, ValueError):
-                            err_at = 0
-                        if (perr.get("error") and err_at >= start_sec
-                                and perr != stale_playback_error):
-                            break
-                    except Exception:
-                        pass
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    ver = video_events.wait(ver, remaining)
-        except Exception as exc:
-            print("[placeholder] 等待真实视频时异常，直接返回提示流: %s" % str(exc)[:120], flush=True)
-    if wait_s > 0:
-        timing.emit(trace, "wait_cloud", (time.perf_counter() - wait_started) * 1000)
-        timing.emit(trace, "config_load_wait", wait_config_metrics[0],
-                    count=wait_config_metrics[1])
-    if real and not info.get("real_url"):
-        _clear_wait_subtitle(item_id)
-        handler.send_response(302)
-        handler.send_header("Location", redirect_url(real) if redirect_url else real)
-        handler.send_header("Content-Length", "0")
-        handler.end_headers()
-        return
-    if not info.get("real_url"):
-        cfg_latest = _bounded_call(
-            request_deadline, lambda: timing.timed(trace, "config_load", C.load), cfg)
-        latest_info = timing.timed(trace, "status_lookup_refresh", lambda: _bounded_call(
-            request_deadline,
-            lambda: status_for(cfg_latest, parsed["work_id"], parsed["season"],
-                               parsed["episode"], parsed["movie"],
-                               # The wait loop checked the URL on its final
-                               # iteration; refresh task text without resolving
-                               # the same URL a second time. Keep the final
-                               # race-closing lookup when no wait was done.
-                               not (wait_s > 0 and handler.command != "HEAD"), trace), None))
-        if isinstance(latest_info, dict) and latest_info.get("real_url"):
-            real = latest_info.get("real_url")
-            _clear_wait_subtitle(item_id)
-            handler.send_response(302)
-            handler.send_header("Location", redirect_url(real) if redirect_url else real)
-            handler.send_header("Content-Length", "0")
-            handler.end_headers()
-            return
-        if isinstance(latest_info, dict):
-            info = latest_info
-    # 提示视频生成与等待共用同一个请求 deadline，不额外延长；等待耗尽预算时
-    # _bounded_call 立即返回空并回退内置通用 MP4。
-    wait_mode = str(cfg_latest.get("vod_mode") or "hls") == "wait"
-    _work = _bounded_call(request_deadline,
-                          lambda: library.catalog_entry(parsed["work_id"]) or
-                          library.get(_meta_dir(cfg_latest), parsed["work_id"]), None)
-    wait_subtitle_ok = (
-        wait_mode and handler.command == "GET" and range_start == 0
-        and bool(_wait_subtitle_key(item_id))
-        and bool(_normalize_wait_user_id(user_id))
-        and _work is not None)
-    registered = False
-    if wait_subtitle_ok:
-        registered = _register_wait_subtitle(item_id, user_id, parsed, _work)
-    if wait_mode and registered:
-        clip = timing.timed(trace, "clip_generate", lambda: _bounded_call(
-            request_deadline, lambda: make_long_spinner_clip(cfg=cfg_latest), ""))
-    else:
-        # Without a registered subtitle session the wait spinner would have no
-        # status text (direct /v/placeholder/, missing claims, missing work, or
-        # range continuation), so fall back to the status-text prompt clip.
-        clip = timing.timed(trace, "clip_generate", lambda: _bounded_call(
-            request_deadline, lambda: _prompt_clip(info.get("text") or "正在准备播放"), ""))
-    if not clip:
-        clip = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
-    _ACTIVE_CLIPS[path] = (clip, time.time())
-    def _wait_real():
-        if not _work:
-            return ""
-        latest = _bounded_call(request_deadline, lambda: timing.timed(trace, "config_load", C.load), {})
-        real_now = _bounded_call(
-            request_deadline, lambda: _find_real_url(
-                latest, _work, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
-        if real_now:
-            _clear_wait_subtitle(item_id)
-        return real_now
+    handled = False
     try:
-        timing.timed(trace, "placeholder_response", lambda: _serve_file(
-            handler, clip, wait_real=_wait_real, redirect_url=redirect_url,
-            wait_deadline=request_deadline))
+        handled = _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
+                             request_started, trace, request_deadline,
+                             stale_playback_error)
     except Exception as exc:
-        print("[placeholder] 提示流读取失败，切换内置 MP4: %s" % str(exc)[:120], flush=True)
-        fallback = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
-        _ACTIVE_CLIPS[path] = (fallback, time.time())
-        timing.timed(trace, "placeholder_response_fallback", lambda: _serve_file(
-            handler, fallback, redirect_url=redirect_url))
+        print("[placeholder] HLS 占位流异常: %s" % str(exc)[:120], flush=True)
+    if handled:
+        return
+    handler.send_error(503)

@@ -695,20 +695,21 @@ class ApiPathsTest(unittest.TestCase):
             self.assertEqual(cfg["engine"][key], expected)
         self.assertNotIn("favorite_download_mode", cfg["engine"])
 
-    def test_vod_mode_default_legacy_and_validation(self):
-        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "hls")
-        Path(A.C.CFG_PATH).write_text(json.dumps({"stream_mode": "proxy"}), encoding="utf-8")
-        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "hls")
-        Path(A.C.CFG_PATH).write_text(json.dumps({"vod_mode": "invalid"}), encoding="utf-8")
-        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "hls")
-        self.assertTrue(self.call("/api/config", {"vod_mode": "wait"})["ok"])
-        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "wait")
-        bad = self.call("/api/config", {"vod_mode": "bad"})
-        self.assertFalse(bad["ok"])
-        self.assertIn("点播模式", bad["error"])
-        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "wait")
-        self.assertTrue(self.call("/api/config", {"vod_mode": "hls"})["ok"])
-        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "hls")
+    def test_vod_mode_field_removed_with_legacy_values_ignored(self):
+        self.assertNotIn("vod_mode", A.C.DEFAULTS)
+        self.assertNotIn("vod_mode", self.call("/api/state")["config"])
+        for legacy in ("wait", "hls", "invalid", None):
+            payload = {"stream_mode": "proxy"}
+            if legacy is not None:
+                payload["vod_mode"] = legacy
+            Path(A.C.CFG_PATH).write_text(json.dumps(payload), encoding="utf-8")
+            cfg = self.call("/api/state")["config"]
+            self.assertEqual(cfg["stream_mode"], "proxy")
+            self.assertNotIn("vod_mode", cfg)
+        for legacy in ("wait", "hls", "invalid"):
+            r = self.call("/api/config", {"vod_mode": legacy})
+            self.assertTrue(r["ok"], r)
+            self.assertNotIn("vod_mode", self.call("/api/state")["config"])
 
     def test_events_snapshot_covers_download_page_data_sources(self):
         with tempfile.TemporaryDirectory() as td:

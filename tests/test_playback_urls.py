@@ -20,7 +20,7 @@ PATH = "/v/placeholder/336d316f770c/S01E01"
 
 class PlaybackUrlsTest(unittest.TestCase):
     def test_hls_playback_info_fills_placeholder_streams_and_drops_bad_alternate(self):
-        cfg = dict(CFG, vod_mode="hls", placeholder_video_width=1280,
+        cfg = dict(CFG, placeholder_video_width=1280,
                    placeholder_video_height=720)
         placeholder_source = {
             "Id": "placeholder", "Path": INTERNAL + PATH,
@@ -115,7 +115,7 @@ class PlaybackUrlsTest(unittest.TestCase):
                 self.assertFalse(source["SupportsDirectStream"])
 
     def test_playback_info_uses_active_real_hls_stream_metadata(self):
-        cfg = dict(CFG, vod_mode="hls", placeholder_video_width=640,
+        cfg = dict(CFG, placeholder_video_width=640,
                    placeholder_video_height=360)
         source = {"Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": []}
         data = {"MediaSources": [source]}
@@ -130,11 +130,20 @@ class PlaybackUrlsTest(unittest.TestCase):
                           streams[0]["Width"], streams[0]["Height"]),
                          ("Constrained Baseline", 30, 640, 360))
 
-    def test_placeholder_stream_metadata_is_only_added_for_hls_mode(self):
-        data = {"MediaSources": [{"Path": INTERNAL + PATH, "Container": "strm",
-                                  "MediaStreams": []}]}
-        self.assertFalse(P.normalize_playback_info(data, dict(CFG, vod_mode="wait")))
-        self.assertEqual(data["MediaSources"][0]["MediaStreams"], [])
+    def test_placeholder_stream_metadata_is_added_for_legacy_vod_mode_values(self):
+        for legacy in (None, "wait", "hls", "invalid"):
+            with self.subTest(legacy=legacy):
+                data = {"MediaSources": [{"Path": INTERNAL + PATH, "Container": "strm",
+                                          "MediaStreams": []}]}
+                cfg = dict(CFG)
+                if legacy is not None:
+                    cfg["vod_mode"] = legacy
+                self.assertTrue(P.normalize_playback_info(data, cfg))
+                self.assertEqual(data["MediaSources"][0]["Container"], "m3u8")
+                self.assertEqual(
+                    [(s["Type"], s["Codec"])
+                     for s in data["MediaSources"][0]["MediaStreams"]],
+                    [("Video", "h264"), ("Audio", "aac")])
 
     def test_rewrites_nested_sources_using_request_host(self):
         data = {"Items": [{"MediaSources": [{"Path": INTERNAL + PATH},
@@ -403,7 +412,7 @@ class PlaybackUrlsTest(unittest.TestCase):
             with patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
                  patch("jfproxy.http.client.HTTPConnection", return_value=conn), \
                  patch("direct_stream.redirect_target", return_value=""), \
-                 patch("config.load", return_value=dict(CFG, vod_mode="hls")), \
+                 patch("config.load", return_value=dict(CFG)), \
                  patch.object(jfproxy, "_playback_identity", return_value="a" * 32):
                 jfproxy.proxy(handler)
             return json.loads(handler.wfile.getvalue())

@@ -3952,9 +3952,9 @@ const TIMING_HELP: Record<string, string> = {
   transfer_seconds: '从网盘取回视频的总时限。',
   pending_retry_seconds: '收藏转移失败后，两次重试之间至少等待多久。',
   segment_delay_seconds: '下载完成并刷新媒体库后，等待多久再扫描片头片尾。',
-  placeholder_wait_seconds: '两种点播模式通用：过了这个时间还没取到真实视频就播占位视频（HLS 播占位流，wait 播等待片段）；0 表示不等待。',
+  placeholder_wait_seconds: '过了这个时间还没取到真实视频就返回占位 HLS 流；0 表示不等待。',
   playback_direct_budget_seconds: '点播时校验 Jellyfin 权限、解析网盘直链并探测可用性的总时限；到期后回落 Jellyfin 流。',
-  placeholder_request_seconds: '占位流请求处理与等待真实视频的总时限；到期后返回动态提示视频流。',
+  placeholder_request_seconds: '占位流请求处理与等待真实视频的总时限；到期后返回占位 HLS 流。',
 }
 const PLACEHOLDER_WAIT_FIELD = TIMING_FIELDS.find(([key]) => key === 'placeholder_wait_seconds')!
 
@@ -3988,7 +3988,6 @@ function Settings(p: Any) {
     jf_refresh_enabled: cfg.jellyfin_refresh?.enabled ?? true,
     jf_refresh_time: cfg.jellyfin_refresh?.time || '02:00',
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
-    vod_mode: cfg.vod_mode || 'hls',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 60,
@@ -4165,7 +4164,6 @@ function Settings(p: Any) {
       jellyfin_refresh: { enabled: !!f.jf_refresh_enabled, time: f.jf_refresh_time || '02:00' },
       public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
-      vod_mode: f.vod_mode || 'hls',
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
       meta_sync: {
         mode: 'git', enabled: !!f.meta_enabled,
@@ -4308,14 +4306,6 @@ function Settings(p: Any) {
           <span className="text-xs opacity-75">直连会向播放器提供网盘临时链接。网盘要求凭据或无法验证时自动使用代理，转码仍由媒体服务处理。</span>
         </div>
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Field label="点播模式" htmlFor="vod-mode">
-            <select id="vod-mode" aria-label="点播模式" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
-              value={f.vod_mode} onChange={(e) => set('vod_mode', e.target.value)}>
-              <option value="hls">占位流先播，就绪后自动续播（HLS，默认）</option>
-              <option value="wait">等待真实视频</option>
-            </select>
-            <span className="text-xs leading-5 opacity-75">默认使用 HLS：真实视频未就绪时先按「占位等待超时（秒）」等待，期间就绪直接播放正片；超时仍未就绪则返回占位 HLS manifest 并后台触发下载，约 1 秒一片的占位分片通过 WebVTT 字幕刷新作品名/集数/检索状态/下载进度，真实视频就绪后在同一个播放地址自动续播，不重新点播；也可选择等待真实视频模式（同样受「占位等待超时（秒）」约束，超时返回提示流）。HLS 模式可能需要短暂缓冲，需播放器支持 HLS，真实视频会分片并优先使用首音轨，多音轨或内嵌字幕等复杂片源回退等待模式。</span>
-          </Field>
           <TimingField f={f} set={set} field={PLACEHOLDER_WAIT_FIELD} />
         </div>
         <div className="mt-3 flex flex-wrap gap-2">

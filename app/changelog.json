@@ -1,6 +1,14 @@
 {
   "versions": [
     {
+      "version": "2.1.120",
+      "date": "2027-01-01",
+      "changes": [
+        "移除「点播模式」设置（vod_mode）与旧 wait 等待视频模式，统一使用 HLS 占位流（静态黑底转圈 + WebVTT 状态/进度字幕刷新）；旧配置中的 vod_mode=wait/hls 或非法值读取与保存时忽略并按 HLS 行为处理，不报错，设置页不再显示点播模式下拉。",
+        "placeholder_wait_seconds 保留并明确语义：过了这个时间还没取到真实视频就返回占位 HLS 流（受占位请求总时限约束）；移除 wait 专用提示视频 MP4 生成、wait 字幕代理拦截与对应测试/文档，复杂片源或 ffmpeg 失败时仅结束当前活动 HLS 会话。"
+      ]
+    },
+    {
       "version": "2.1.119",
       "date": "2027-01-01",
       "changes": [
