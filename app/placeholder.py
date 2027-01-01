@@ -38,6 +38,12 @@ _HLS_LOCK = threading.Lock()
 _HLS_CACHE_LOCK = threading.Lock()
 _HLS_DIR_CLEAN_AT = 0.0
 _HLS_DIR_CLEAN_INTERVAL = 600.0
+_HLS_PROGRESS_STEP = 10
+_HLS_PROGRESS_BUCKETS = tuple(range(0, 101, _HLS_PROGRESS_STEP))
+_HLS_PREWARMED_NAMES = set()
+_HLS_PREWARM_LOCK = threading.Lock()
+_HLS_PREWARM_STARTED = False
+_HLS_PREWARM_DONE = threading.Event()
 _CACHE_LOCK = threading.Lock()
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
@@ -954,12 +960,190 @@ def _hls_probe_source(ff, source):
     return {"ok": True, "audio_streams": audio, "subtitle_streams": subtitle}
 
 
+_HLS_STATIC_STATUS_TEXTS = (
+    "正在搜索片源…",
+    "正在准备播放",
+    "找不到对应的番剧信息",
+    "尚未下载，请重新点击播放",
+    "已提交单集试看下载，正在等待开始",
+    "试看下载未能开始，请稍后重新点击播放",
+    "下载任务出错，请稍后重试",
+    "正在准备下载整季",
+    "本季下载任务进行中",
+    "等待开始下载（0%）",
+    "下载任务已中断",
+    "正在整理视频目录和文件名",
+    "视频整理失败，等待重试",
+    "115 离线已完成，等待定位视频",
+    "夸克离线已完成，等待视频可播放",
+    "夸克离线排队中",
+    "夸克离线下载完成，等待文件就绪",
+    "夸克网页登录已过期，等待重新扫码",
+    "夸克离线任务失败",
+    "夸克离线任务已取消",
+    "已提交夸克离线下载",
+    "懒猫下载器下载中",
+    "115 离线已完成，等待视频可播放",
+    "115 视频已验证可播放",
+    "夸克视频已验证可播放",
+    "下载进行中",
+)
+_HLS_PROGRESS_STATUS_TEMPLATES = (
+    "下载中 %d%%",
+    "115 离线下载 %d%%",
+    "夸克离线下载 %d%%",
+    "夸克离线下载中 %d%%",
+    "懒猫下载器下载 %d%%",
+    "B站直下 %d%%",
+)
+_HLS_PERCENT_RE = re.compile(r"(\d{1,3})\s*[%％]")
+
+
+def _hls_bucket_percent(value):
+    try:
+        if isinstance(value, str):
+            m = re.search(r"(\d{1,3})\s*[%％]", value)
+            if not m:
+                m = re.search(r"(\d{1,3})", value)
+            p = int(m.group(1)) if m else 0
+        else:
+            p = int(float(value))
+    except (TypeError, ValueError):
+        p = 0
+    p = max(0, min(100, p))
+    return (p // _HLS_PROGRESS_STEP) * _HLS_PROGRESS_STEP
+
+
+def _hls_normalize_percent_text(text):
+    return _HLS_PERCENT_RE.sub(
+        lambda m: "%d%%" % _hls_bucket_percent(m.group(1)), str(text or ""))
+
+
+def _hls_task_status_text(task):
+    if not isinstance(task, dict):
+        return "等待开始下载（0%）"
+    if task.get("error"):
+        return "下载任务出错，请稍后重试"
+    raw = str(task.get("progress_text") or "").strip()
+    if raw:
+        if "视频整理失败" in raw:
+            return "视频整理失败，等待重试"
+        if "B站直下" in raw:
+            return "B站直下 %d%%" % _hls_bucket_percent(raw)
+        if "115 离线下载" in raw:
+            return "115 离线下载 %d%%" % _hls_bucket_percent(raw)
+        if "夸克离线下载中" in raw:
+            return "夸克离线下载中 %d%%" % _hls_bucket_percent(raw)
+        if "懒猫下载器下载" in raw:
+            return "懒猫下载器下载 %d%%" % _hls_bucket_percent(raw)
+        if raw in _HLS_STATIC_STATUS_TEXTS:
+            return raw
+        if "%" in raw or "％" in raw:
+            return "下载中 %d%%" % _hls_bucket_percent(raw)
+        return "下载进行中"
+    p = _hls_bucket_percent(task.get("progress"))
+    if task.get("cloud_destination") or task.get("quark_destination"):
+        label = "夸克离线下载" if (
+            task.get("quark_destination")
+            or str(task.get("storage_type") or "") == "quark") else "115 离线下载"
+        return "%s %d%%" % (label, p)
+    if task.get("downloader_id"):
+        return "懒猫下载器下载 %d%%" % p
+    return "等待开始下载（0%）"
+
+
+def _hls_status_text(info):
+    """Collapse status_for() output into the finite HLS status text space.
+
+    Progress percentages are bucketed to 10% steps; title/episode/error
+    details that vary per work are mapped to fixed status categories.
+    """
+    if isinstance(info, dict):
+        if info.get("error"):
+            return "试看下载未能开始，请稍后重新点击播放"
+        task = info.get("task")
+        if isinstance(task, dict):
+            return _hls_task_status_text(task)
+        text = str(info.get("text") or "").strip()
+        if info.get("followed"):
+            if "本季下载任务" in text:
+                return "本季下载任务进行中"
+            return "正在准备下载整季"
+        if "找不到对应的番剧" in text:
+            return "找不到对应的番剧信息"
+        if "已提交单集试看下载" in text:
+            return "已提交单集试看下载，正在等待开始"
+        if "尚未下载" in text:
+            return "尚未下载，请重新点击播放"
+        if "正在准备播放" in text or "正在搜索" in text:
+            return "正在搜索片源…"
+        return _hls_normalize_percent_text(text or "正在搜索片源…")
+    raw = str(info or "").strip() or "正在搜索片源…"
+    if "找不到对应的番剧" in raw:
+        return "找不到对应的番剧信息"
+    if "试看下载未能开始" in raw:
+        return "试看下载未能开始，请稍后重新点击播放"
+    if "本季下载任务" in raw:
+        return "本季下载任务进行中"
+    if "正在准备下载第" in raw:
+        return "正在准备下载整季"
+    if "已提交单集试看下载" in raw:
+        return "已提交单集试看下载，正在等待开始"
+    if "尚未下载" in raw:
+        return "尚未下载，请重新点击播放"
+    if "正在准备播放" in raw or "正在搜索片源" in raw:
+        return "正在搜索片源…"
+    return _hls_normalize_percent_text(raw)
+
+
+def _hls_prewarm_texts():
+    out = []
+    seen = set()
+    def add(value):
+        text = _hls_status_text(value)
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+    for value in _HLS_STATIC_STATUS_TEXTS:
+        add(value)
+    for pct in _HLS_PROGRESS_BUCKETS:
+        for template in _HLS_PROGRESS_STATUS_TEMPLATES:
+            add(template % pct)
+    return out
+
+
+def _hls_ph_cache_path(text):
+    normalized = _wrap(_hls_status_text(text))
+    key = hashlib.sha1(("hls-ph-v3-1s|" + normalized).encode("utf-8")).hexdigest()
+    return os.path.join(_cache_dir(), "hls-ph-%s.ts" % key)
+
+
+def _hls_cached_placeholder_ts(text):
+    try:
+        path = _hls_ph_cache_path(text)
+        if os.path.isfile(path) and os.path.getsize(path) > 1000:
+            return path
+    except Exception:
+        pass
+    return ""
+
+
+def _hls_mark_prewarmed(path):
+    if not path:
+        return
+    with _HLS_PREWARM_LOCK:
+        _HLS_PREWARMED_NAMES.add(os.path.basename(path))
+
+
 def _trim_hls_ph_cache(cdir, keep=120):
     try:
         files = [os.path.join(cdir, name) for name in os.listdir(cdir)
                  if name.startswith("hls-ph-") and name.endswith(".ts")]
-        files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-        for path in files[keep:]:
+        with _HLS_PREWARM_LOCK:
+            protected = set(_HLS_PREWARMED_NAMES)
+        removable = [p for p in files if os.path.basename(p) not in protected]
+        removable.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        for path in removable[keep:]:
             try:
                 os.unlink(path)
             except OSError:
@@ -968,8 +1152,7 @@ def _trim_hls_ph_cache(cdir, keep=120):
         pass
 
 
-def _hls_placeholder_ts(text):
-    """Generate a short 1s H.264 + silent AAC TS segment for the waiting screen."""
+def _hls_placeholder_ts_via_clip(text, out, prewarm=False):
     try:
         clip = make_clip(text)
     except Exception:
@@ -984,23 +1167,15 @@ def _hls_placeholder_ts(text):
     ff = _find_ffmpeg()
     if not ff or not os.path.isfile(ff):
         return ""
-    try:
-        st = os.stat(clip)
-        key = hashlib.sha1(
-            ("%s|%d|%d|hls-ph-v2-1s" % (clip, st.st_size, st.st_mtime_ns)).encode("utf-8")
-        ).hexdigest()
-    except OSError:
-        return ""
-    cdir = _cache_dir()
+    cdir = os.path.dirname(out)
     try:
         os.makedirs(cdir, exist_ok=True)
     except OSError:
         return ""
-    out = os.path.join(cdir, "hls-ph-%s.ts" % key)
-    if os.path.isfile(out) and os.path.getsize(out) > 1000:
-        return out
     with _HLS_CACHE_LOCK:
         if os.path.isfile(out) and os.path.getsize(out) > 1000:
+            if prewarm:
+                _hls_mark_prewarmed(out)
             return out
         tmp = out + ".tmp.ts"
         cmd = [
@@ -1019,6 +1194,8 @@ def _hls_placeholder_ts(text):
                            timeout=30, check=True, env=_ffmpeg_env(ff))
             if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
                 os.replace(tmp, out)
+                if prewarm:
+                    _hls_mark_prewarmed(out)
                 _trim_hls_ph_cache(cdir)
                 return out
         except Exception:
@@ -1030,6 +1207,110 @@ def _hls_placeholder_ts(text):
             except OSError:
                 pass
     return ""
+
+
+def _hls_placeholder_ts(text, prewarm=False):
+    """Return a cached 1s H.264 + silent AAC TS segment for a status text.
+
+    Direct generation uses lavfi + drawtext so bucket percentages are preserved
+    (make_clip collapses download percentages for the long prompt MP4).
+    """
+    text = _hls_status_text(text)
+    wrapped = _wrap(text)
+    try:
+        out = _hls_ph_cache_path(text)
+    except Exception:
+        return ""
+    if os.path.isfile(out) and os.path.getsize(out) > 1000:
+        if prewarm:
+            _hls_mark_prewarmed(out)
+        return out
+    ff = _find_ffmpeg()
+    if not ff or not os.path.isfile(ff):
+        return ""
+    font = _find_font()
+    cdir = os.path.dirname(out)
+    try:
+        os.makedirs(cdir, exist_ok=True)
+    except OSError:
+        return ""
+    with _HLS_CACHE_LOCK:
+        if os.path.isfile(out) and os.path.getsize(out) > 1000:
+            if prewarm:
+                _hls_mark_prewarmed(out)
+            return out
+        txt = out + ".txt"
+        tmp = out + ".tmp.ts"
+        try:
+            with open(txt, "w", encoding="utf-8") as fh:
+                fh.write(wrapped)
+            esc = lambda s: s.replace("\\", "\\\\").replace("'", "\\'").replace(":", "\\:")
+            filt = ("drawtext=textfile='%s':expansion=none:fontcolor=white:fontsize=22:"
+                    "line_spacing=10:x=(w-text_w)/2:y=(h-text_h)/2" % esc(txt))
+            if font:
+                filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
+            cmd = [
+                ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-f", "lavfi", "-i", "color=c=0x0f172a:s=640x360:r=24:d=1",
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-vf", filt, "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
+                "-g", "24", "-keyint_min", "24", "-sc_threshold", "0",
+                "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
+                "-f", "mpegts", tmp,
+            ]
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=30, check=True, env=_ffmpeg_env(ff))
+            if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
+                os.replace(tmp, out)
+                if prewarm:
+                    _hls_mark_prewarmed(out)
+                _trim_hls_ph_cache(cdir)
+                return out
+        except Exception:
+            pass
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+            try:
+                if os.path.exists(txt):
+                    os.unlink(txt)
+            except OSError:
+                pass
+    return _hls_placeholder_ts_via_clip(wrapped, out, prewarm=prewarm)
+
+
+def _hls_prewarm_worker(texts=None):
+    try:
+        items = list(texts) if texts is not None else _hls_prewarm_texts()
+        for text in items:
+            try:
+                _hls_placeholder_ts(text, prewarm=True)
+            except Exception:
+                pass
+    finally:
+        if texts is None:
+            _HLS_PREWARM_DONE.set()
+
+
+def hls_prewarm_async():
+    global _HLS_PREWARM_STARTED
+    with _HLS_PREWARM_LOCK:
+        if _HLS_PREWARM_STARTED:
+            return False
+        _HLS_PREWARM_STARTED = True
+    _HLS_PREWARM_DONE.clear()
+    try:
+        threading.Thread(target=_hls_prewarm_worker,
+                         name="placeholder-hls-prewarm", daemon=True).start()
+        return True
+    except Exception:
+        with _HLS_PREWARM_LOCK:
+            _HLS_PREWARM_STARTED = False
+        return False
 
 
 def _hls_parse_real_playlist(rdir):
@@ -1243,7 +1524,7 @@ def _hls_refresh_status(session, cfg, trace, deadline):
     except Exception:
         info = None
     if isinstance(info, dict):
-        text = str(info.get("text") or "")
+        text = _hls_status_text(info)
         if text:
             with _HLS_LOCK:
                 session["ph_text"] = text
@@ -1538,8 +1819,10 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
                 info = latest
         except Exception:
             pass
-    text = str(info.get("text") or "正在准备播放")
-    ts = _bounded_call(request_deadline, lambda: _hls_placeholder_ts(text), "")
+    text = _hls_status_text(info)
+    ts = _hls_cached_placeholder_ts(text)
+    if not ts:
+        ts = _bounded_call(request_deadline, lambda: _hls_placeholder_ts(text), "")
     if not ts or not os.path.isfile(ts):
         return False
     session_started = time.time()

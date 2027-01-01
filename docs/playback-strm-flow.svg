@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="760" viewBox="0 0 1100 760" role="img" aria-labelledby="title desc">
-  <title id="title">Anifin 点播模式：等待真实（默认）与 HLS 占位续播</title>
-  <desc id="desc">vod_mode=wait 默认等待真实视频并返回提示流；vod_mode=hls 先等待真实视频（受等待超时约束），超时仍无真实视频才在同一 URL 返回 HLS manifest，约 1 秒一片的占位分片动态刷新状态/进度，真实就绪后追加 DISCONTINUITY 与真实分片和 ENDLIST，复杂片源或 ffmpeg 失败回退等待模式。</desc>
+  <title id="title">Anifin 点播模式：默认 HLS 占位续播（wait 可选）</title>
+  <desc id="desc">vod_mode=hls 默认先等待真实视频（受等待超时约束），超时仍无真实视频才在同一 URL 返回 HLS manifest；1 秒占位分片按 10% 进度分档预生成缓存并随检索状态/下载进度刷新，真实就绪后追加 DISCONTINUITY 与真实分片和 ENDLIST，复杂片源或 ffmpeg 失败回退等待模式。vod_mode=wait 仍可选择，等待真实视频并返回提示流。</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0 0L10 4L0 8Z" fill="#526174"/></marker>
     <style>text{font:17px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#152238}.small{font-size:14px}.box{fill:#f5f8fc;stroke:#60758f;stroke-width:2}.green{fill:#e8f6ef;stroke:#32805b;stroke-width:2}.amber{fill:#fff4da;stroke:#a87512;stroke-width:2}.blue{fill:#eaf2ff;stroke:#416ca8;stroke-width:2}.line{fill:none;stroke:#526174;stroke-width:2;marker-end:url(#arrow)}.dash{fill:none;stroke:#8269a5;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#arrow)}</style>
@@ -28,5 +28,5 @@
   <path class="dash" d="M740 650C900 650 1000 610 1000 555"/><text class="small" x="880" y="700" text-anchor="middle">提示流后续 Range 再检查真实 .strm</text>
   <rect class="box" x="70" y="485" width="300" height="70" rx="12"/><text x="220" y="515" text-anchor="middle">来源刷新后台并发最多 6</text><text class="small" x="220" y="540" text-anchor="middle">B 站扩展独立处理</text>
   <path class="dash" d="M370 520C400 520 400 390 440 390"/>
-  <rect class="blue" x="70" y="615" width="300" height="70" rx="12"/><text x="220" y="643" text-anchor="middle">vod_mode=hls（可选）</text><text class="small" x="220" y="667" text-anchor="middle">等待超时 → 1s 动态占位 HLS → 真实分片</text>
+  <rect class="blue" x="70" y="615" width="300" height="70" rx="12"/><text x="220" y="643" text-anchor="middle">vod_mode=hls（默认；wait 可选）</text><text class="small" x="220" y="667" text-anchor="middle">启动预热 10% 分档 1s HLS → 真实分片</text>
 </svg>
