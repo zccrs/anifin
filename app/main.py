@@ -3646,6 +3646,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "mounts": M.visible(cfg)})
             if path == "/api/follow/start":
                 cfg = C.load()
+                if _follow_error := follow_ops.follow_preflight(cfg):
+                    return self._send(200, {"ok": False, "error": _follow_error})
                 f = cfg.get("follow") or []
                 wid = str(body.get("id") or "")
                 chans = body.get("channels") or []
@@ -3822,6 +3824,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, _sr_payload)
             if path == "/api/follow/season_download":
                 cfg = C.load()
+                if _follow_error := follow_ops.follow_preflight(cfg):
+                    return self._send(200, {"ok": False, "error": _follow_error})
                 f = cfg.get("follow") or []
                 wid = str(body.get("id") or "")
                 try:
@@ -4095,7 +4099,12 @@ class H(BaseHTTPRequestHandler):
                 cfg = C.load(); jf = cfg["jellyfin"]
                 return self._send(200, jelly.refresh_all(jf["url"], jf["api_key"]))
             if path == "/api/follow":
+                cfg = C.load()
+                f = cfg.get("follow") or []
                 item = body.get("item") or body
+                if item.get("id") and not any(str(x.get("id")) == str(item["id"]) for x in f):
+                    if _follow_error := follow_ops.follow_preflight(cfg):
+                        return self._send(200, {"ok": False, "error": _follow_error})
 
                 def _apply_follow_upsert(cur):
                     cf = cur.get("follow") or []

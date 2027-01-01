@@ -175,7 +175,8 @@ class FollowFullFlowTests(HttpAcceptanceBase):
         user_root = Path(self.tmp.name) / "user-library"
         manifest = Path(self.tmp.name) / "overlay" / "user-mounts.json"
 
-        with patch.object(A.library, "get", return_value=work), \
+        with patch.object(A.follow_ops, "follow_preflight", return_value=""), \
+             patch.object(A.library, "get", return_value=work), \
              patch.object(A.library, "catalog_entry", return_value=work), \
              patch.object(A, "_queue_follow_source_refresh") as refresh, \
              patch.object(A.follow_ops, "schedule_user_library_refresh") as sched, \

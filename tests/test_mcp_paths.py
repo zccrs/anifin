@@ -17,10 +17,13 @@ class McpPathsTest(unittest.TestCase):
         self.cfg = patch.object(C, "CFG_PATH", self.tmp.name + "/config.json")
         self.cfg.start()
         C.load()
+        self.target_ok = patch.object(mcp.video_store, "target_error", return_value="")
+        self.target_ok.start()
 
     def tearDown(self):
         mcp.event_checker.wait_idle(2)
         mcp.event_checker.reset()
+        self.target_ok.stop()
         self.cfg.stop()
         self.tmp.cleanup()
 
@@ -45,6 +48,15 @@ class McpPathsTest(unittest.TestCase):
             start.assert_called_once()
         self.assertEqual(C.load()["follow"][0]["channels"], ["dmhy"])
         self.assertTrue(mcp.t_follow_remove({"id": "work"})["ok"])
+
+    def test_mcp_follow_rejects_missing_video_target_without_writing(self):
+        with patch.object(mcp.video_store, "target_error", return_value="请先在设置中选择视频存储目录"), \
+             patch.object(follow_ops, "start_follow") as start:
+            result = mcp.t_follow_start({"id": "work"})
+        self.assertFalse(result["ok"])
+        self.assertIn("视频存储目录", result["error"])
+        self.assertEqual(C.load().get("follow") or [], [])
+        start.assert_not_called()
 
     def test_video_download_triggers_engine_immediately(self):
         task = {"hash": "a" * 40, "work": "w", "season": 1, "ep": 1}

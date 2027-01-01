@@ -207,7 +207,8 @@ class FollowStartSingleSeasonApiTests(unittest.TestCase):
         }
         sibling = {"id": "season1-id", "title": "测试作品", "seasons": [
             {"season": 1, "episodes": [{"ep": 1}]}, {"season": 2, "episodes": [{"ep": 1}]}]}
-        with patch.object(A.library, "get", return_value=work), \
+        with patch.object(A.follow_ops, "follow_preflight", return_value=""), \
+             patch.object(A.library, "get", return_value=work), \
              patch.object(A.library, "merged", return_value=([sibling, work], False)), \
              patch.object(A.follow_ops, "start_follow", return_value={"ok": True}) as start, \
              patch.object(A.engine, "follow_baseline_ep", return_value=0), \

@@ -793,11 +793,13 @@ def t_follow_list(a=None):
 def t_follow_start(a):
     a = a or {}
     cfg = C.load()
+    import follow_ops
+    if error := follow_ops.follow_preflight(cfg):
+        return {"ok": False, "error": error}
     f = cfg.get("follow") or []
     wid = str(a.get("id") or "").strip()
     if not wid:
         return {"ok": False, "error": "缺 id"}
-    import follow_ops
     result = follow_ops.start_follow(cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT, wid,
                                     title=a.get("name") or "", follow_existing=f)
     if not result.get("ok"):
