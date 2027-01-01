@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
+import { env } from 'node:process'
 
 declare global {
   interface Window { __copied?: string }
@@ -319,6 +320,148 @@ test('notification list displays each notification arrival time', async ({ page 
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
   }, ts)
   await expect(page.getByText(expected, { exact: true })).toBeVisible()
+})
+
+test('retry shows an immediate download placeholder and replaces it with the backend task', async ({ page }) => {
+  const liveBase = env.ANIFIN_SSE_LIVE_TEST_BASE || ''
+  await mockApi(page)
+  let queued = false
+  if (liveBase) {
+    await page.route('**/api/**', route => {
+      const path = new URL(route.request().url()).pathname
+      return ['/api/downloads', '/api/work/download_episode', '/api/events'].includes(path)
+        ? route.continue()
+        : route.fallback()
+    })
+  } else {
+    await page.route('**/api/downloads', route => route.fulfill({ json: { ok: true, tasks: [], history: queued
+      ? [{ work: 'demo1', work_name: '测试作品', season: 1, ep: 1, status: 'queued', at: Date.now() / 1000 }]
+      : [{ work: 'demo1', work_name: '测试作品', season: 1, ep: 1, status: 'failed', error: '测试失败', at: Date.now() / 1000 }] } }))
+    await page.route('**/api/work/download_episode', async route => {
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      queued = true
+      await route.fulfill({ json: { ok: true } })
+    })
+  }
+  await page.goto(liveBase || '/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  const historyGroup = page.getByRole('button', { name: /测试作品.*1 条/ })
+  await expect(historyGroup).toBeVisible()
+  await historyGroup.click()
+  const historyRow = page.getByTestId('download-history-row').first()
+  await expect(historyRow).toHaveCount(1)
+  const retry = historyRow.getByRole('button', { name: '重试', exact: true })
+  await expect(retry).toBeVisible()
+  const triggerStartedAt = Date.now()
+  await historyRow.evaluate((el) => { (window as any).__downloadHistoryRow = el })
+  const placeholderMs = await page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const started = performance.now()
+    const observer = new MutationObserver(() => {
+      if (document.body.innerText.includes('查找片源中…')) {
+        observer.disconnect()
+        resolve(performance.now() - started)
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    const row = document.querySelector('[data-testid="download-history-row"]')
+    const button = Array.from(row?.querySelectorAll('button') || []).find((node) => node.textContent?.trim() === '重试') as HTMLButtonElement | undefined
+    if (!button) { observer.disconnect(); reject(new Error('retry button is missing')); return }
+    button.click()
+    if (document.body.innerText.includes('查找片源中…')) { observer.disconnect(); resolve(performance.now() - started) }
+    setTimeout(() => { observer.disconnect(); reject(new Error('placeholder row did not render')) }, 1000)
+  }))
+  expect(placeholderMs).toBeLessThan(200)
+  console.log(`download placeholder DOM render: ${placeholderMs.toFixed(1)} ms`)
+  await expect(page.getByTestId('download-history-row')).toHaveCount(1)
+  await expect(page.getByText(/第1集 · S01E01/)).toBeVisible()
+  await expect(historyRow).toContainText('已找到片源，准备下载', { timeout: 3000 })
+  await expect(historyRow).not.toContainText('查找片源中…')
+  expect(await page.evaluate(() => (window as any).__downloadHistoryRow === document.querySelector('[data-testid="download-history-row"]'))).toBe(true)
+  console.log(`backend task replaced placeholder in ${(Date.now() - triggerStartedAt).toFixed(1)} ms`)
+})
+
+test('successful season-source request clears its placeholder when no server row matches', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/work?id=*', route => route.fulfill({ json: { ok: true, work: {
+    ...work,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', sources: [
+      { source: 'dmhy', group: '测试字幕组', title: '测试字幕组 - S01E01 1080p' },
+    ] }] }],
+  } } }))
+  await page.route('**/api/work/download_source', async route => {
+    await new Promise(resolve => setTimeout(resolve, 600))
+    await route.fulfill({ json: { ok: true, added: 1 } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: /视频来源 可下载 1 个来源/ }).click()
+  await expect(page.getByText('测试字幕组', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下载', exact: true }).last().click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  await expect(page.getByRole('button', { name: /测试作品.*1 条/ })).toBeVisible()
+  await expect(page.getByText('测试字幕组')).toBeVisible()
+  await expect(page.getByText('暂无记录')).toBeVisible({ timeout: 3000 })
+  await expect(page.getByRole('button', { name: /测试作品.*1 条/ })).toHaveCount(0)
+})
+
+test('download page retries a coalesced SSE refresh after becoming visible', async ({ page }) => {
+  await mockApi(page)
+  let downloadsRequests = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/downloads') downloadsRequests += 1
+  })
+  await page.addInitScript(() => {
+    ;(window as any).__testHidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => !!(window as any).__testHidden })
+    ;(window as any).__testEventSource = null
+    ;(window as any).EventSource = class {
+      listeners: Record<string, Function[]> = {}
+      constructor() { (window as any).__testEventSource = this }
+      addEventListener(name: string, fn: Function) { (this.listeners[name] ||= []).push(fn) }
+      close() {}
+      emit(name: string) { for (const fn of this.listeners[name] || []) fn({ data: '{}' }) }
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  await expect.poll(() => downloadsRequests).toBeGreaterThan(0)
+  const baseline = downloadsRequests
+  await page.evaluate(() => {
+    ;(window as any).__testHidden = true
+    ;(window as any).__testEventSource.emit('change')
+  })
+  await page.waitForTimeout(150)
+  expect(downloadsRequests).toBe(baseline)
+  await page.evaluate(() => {
+    ;(window as any).__testHidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => downloadsRequests).toBeGreaterThan(baseline)
+})
+
+test('source download displays API error details after clearing its placeholder', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/work?id=*', route => route.fulfill({ json: { ok: true, work: {
+    ...work,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', sources: [
+      { source: 'dmhy', group: '测试字幕组', title: '测试字幕组 - S01E01 1080p' },
+    ] }] }],
+  } } }))
+  await page.route('**/api/work/download_source', route => route.fulfill({ json: { ok: false, error: '站点拒绝请求：需要刷新来源' } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: /视频来源 可下载 1 个来源/ }).click()
+  await expect(page.getByText('测试字幕组', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下载', exact: true }).last().click()
+  await expect(page.getByText('下载失败：站点拒绝请求：需要刷新来源')).toBeVisible()
 })
 
 test('follow dialog removes the local source list and marks downloaded groups', async ({ page }) => {

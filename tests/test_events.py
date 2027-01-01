@@ -32,6 +32,13 @@ class EventBusTests(unittest.TestCase):
         events.publish("e", 1)
         self.assertEqual(seen, [])
 
+    def test_publish_advances_sse_revision(self):
+        before = events.revision()
+        events.publish("download.progress.internal", {"ep": 1})
+        self.assertEqual(events.revision(), before)
+        events.publish("download.requested", {"work_id": "demo1", "ep": 1})
+        self.assertEqual(events.revision(), before + 1)
+
     def test_debounce_coalesces_same_key(self):
         calls = []
         events.debounce("k", 0.15, calls.append, "first")

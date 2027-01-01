@@ -117,7 +117,7 @@ _MIRROR_LOCK = threading.Lock()
 
 def _events_snapshot():
     """Data sources that drive the page-wide /api/events change stream."""
-    vals = []
+    vals = [events.revision()]
     cfg_dir = os.path.dirname(C.CFG_PATH) or "/data"
     for fp in (C.CFG_PATH,
                getattr(metajobs, "PATH", "/data/meta_jobs.json"),
@@ -1537,7 +1537,7 @@ class H(BaseHTTPRequestHandler):
                     last = _snap()
                     ping = _time.time() + 15
                     while True:
-                        _time.sleep(0.4)
+                        _time.sleep(0.1)
                         wrote = False
                         for _ev in source_refresh.events_after(_sr_seq):
                             try:
