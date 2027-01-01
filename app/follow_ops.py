@@ -11,6 +11,15 @@ import library
 import meta_layout as ML
 
 
+def follow_preflight(cfg):
+    """Return a user-facing error when required follow/download configuration is unusable."""
+    # Keep this at the shared follow boundary so HTTP and MCP callers agree. The
+    # target validator also checks mount credentials, local downloader auth, and
+    # whether the selected directory can still be resolved.
+    import video_store
+    return video_store.target_error(cfg or {})
+
+
 def _log(msg):
     try:
         import main as _M

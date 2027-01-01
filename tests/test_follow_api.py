@@ -88,10 +88,32 @@ class FollowApiTests(unittest.TestCase):
         self.A.event_checker.reset()
         Path(self.A.C.CFG_PATH).unlink(missing_ok=True)
         self.A.C.load()
+        # Follow tests below exercise the workflow after a valid storage target
+        # has passed its independent configuration check.
+        self.target_ok = patch.object(self.A.follow_ops, "follow_preflight", return_value="")
+        self.target_ok.start()
 
     def tearDown(self):
+        self.target_ok.stop()
         self.A.event_checker.wait_idle(2)
         self.A.event_checker.reset()
+
+    def test_follow_entrypoints_reject_missing_video_target_before_mutation(self):
+        A = self.A
+        error = "请先在设置中选择视频存储目录"
+        with patch.object(A.follow_ops, "follow_preflight", return_value=error), \
+             patch.object(A.follow_ops, "start_follow") as start:
+            for path, body in (
+                ("/api/follow/start", {"id": "w2", "name": "作品"}),
+                ("/api/follow/season_download", {"id": "w2", "season": 1}),
+                ("/api/follow", {"id": "w2", "name": "作品"}),
+            ):
+                with self.subTest(path=path):
+                    result = self.post(path, body)
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(result["error"], error)
+                    self.assertEqual(A.C.load().get("follow") or [], [])
+            start.assert_not_called()
 
     def call(self, path, body=None, method=None):
         data = json.dumps(body).encode() if body is not None else None

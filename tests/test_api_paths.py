@@ -793,7 +793,8 @@ class ApiPathsTest(unittest.TestCase):
 
     def test_follow_lifecycle(self):
         self.assertFalse(self.call("/api/follow/start", {})["ok"])
-        with patch.object(A.follow_ops, "start_follow", return_value={"ok": True}):
+        with patch.object(A.follow_ops, "follow_preflight", return_value=""), \
+             patch.object(A.follow_ops, "start_follow", return_value={"ok": True}):
             self.assertTrue(self.call("/api/follow/start", {"id": "test", "name": "测试", "channels": ["mikan"]})["ok"])
         self.assertTrue(self.call("/api/follow/update", {"id": "test", "interval_minutes": 30, "channels": ["dmhy"]})["ok"])
         self.assertTrue(self.call("/api/follow/channel/add", {"id": "test", "channel": "nyaa"})["ok"])
