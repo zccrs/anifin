@@ -1,8 +1,25 @@
 """超时、后台行为参数、追番调度与调度器内部常量。"""
 import datetime
 import re
+import sys
+import threading
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+_LOG_LOCK = threading.Lock()
+
+
+def emit(trace, stage, elapsed_ms, count=None):
+    """Write one playback-timing record as a complete, serialized log line."""
+    if count is None:
+        line = "[playback-timing] trace=%s stage=%s elapsed_ms=%.1f" % (
+            trace, stage, elapsed_ms)
+    else:
+        line = "[playback-timing] trace=%s stage=%s count=%d elapsed_ms=%.1f" % (
+            trace, stage, count, elapsed_ms)
+    with _LOG_LOCK:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
 
 
 def timed(trace, stage, callback):
@@ -11,9 +28,7 @@ def timed(trace, stage, callback):
     try:
         return callback()
     finally:
-        elapsed_ms = (time.perf_counter() - started) * 1000
-        print("[playback-timing] trace=%s stage=%s elapsed_ms=%.1f" %
-              (trace, stage, elapsed_ms), flush=True)
+        emit(trace, stage, (time.perf_counter() - started) * 1000)
 
 # 默认值、最小值、最大值。高级设置中的用户可调参数；调度器内部轮询节拍
 #（如 scheduler_poll_seconds）不在此列，由模块内部常量决定。

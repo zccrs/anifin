@@ -57,6 +57,13 @@ class PlaceholderTest(unittest.TestCase):
 
         lines = [line for line in output.getvalue().splitlines()
                  if line.startswith("[playback-timing]")]
+        line_pattern = re.compile(
+            r"^\[playback-timing\] trace=[0-9a-f]{12} stage=[a-z_]+"
+            r"(?: count=\d+)? elapsed_ms=[0-9.]+$")
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertRegex(line, line_pattern)
+            self.assertEqual(line.count("[playback-timing]"), 1)
         traces = set(re.findall(r"trace=([0-9a-f]{12})", "\n".join(lines)))
         self.assertEqual(len(traces), 1, output.getvalue())
         trace = next(iter(traces))

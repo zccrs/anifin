@@ -787,8 +787,7 @@ def serve(handler, path, query=None, redirect_url=None):
     try:
         return _serve(handler, path, query, redirect_url, request_started, trace)
     finally:
-        print("[playback-timing] trace=%s stage=placeholder_total elapsed_ms=%.1f" %
-              (trace, (time.perf_counter() - total_started) * 1000), flush=True)
+        timing.emit(trace, "placeholder_total", (time.perf_counter() - total_started) * 1000)
 
 
 def _serve(handler, path, query, redirect_url, request_started, trace):
@@ -964,10 +963,9 @@ def _serve(handler, path, query, redirect_url, request_started, trace):
         except Exception as exc:
             print("[placeholder] 等待真实视频时异常，直接返回提示流: %s" % str(exc)[:120], flush=True)
     if wait_s > 0:
-        print("[playback-timing] trace=%s stage=wait_cloud elapsed_ms=%.1f" %
-              (trace, (time.perf_counter() - wait_started) * 1000), flush=True)
-        print("[playback-timing] trace=%s stage=config_load_wait count=%d elapsed_ms=%.1f" %
-              (trace, wait_config_metrics[1], wait_config_metrics[0]), flush=True)
+        timing.emit(trace, "wait_cloud", (time.perf_counter() - wait_started) * 1000)
+        timing.emit(trace, "config_load_wait", wait_config_metrics[0],
+                    count=wait_config_metrics[1])
     if real and not info.get("real_url"):
         handler.send_response(302)
         handler.send_header("Location", redirect_url(real) if redirect_url else real)
