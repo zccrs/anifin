@@ -1500,7 +1500,8 @@ export default function App() {
       if (downloadsRefreshTimer) return
       downloadsRefreshTimer = setTimeout(async () => {
         downloadsRefreshTimer = null
-        if (!active || document.hidden) return
+        if (!active) return
+        if (document.hidden) { downloadsRefreshPending = true; return }
         downloadsRefreshInFlight = true
         try { await Promise.all([refreshDownloads(), loadNotes()]) } catch (e) {}
         finally {
@@ -1516,7 +1517,10 @@ export default function App() {
     try {
       es = new EventSource('/api/events')
       es.addEventListener('change', () => {
-        if (document.hidden) return
+        if (document.hidden) {
+          if (page === 'downloads') downloadsRefreshPending = true
+          return
+        }
         if (page === 'downloads') scheduleDownloadsRefresh()
         else scheduleRefresh()
       })
@@ -1534,7 +1538,13 @@ export default function App() {
         else scheduleRefresh()
       })
     } catch (e) {}
-    const onVis = () => { if (active && !document.hidden) refresh() }
+    const onVis = () => {
+      if (!active || document.hidden) return
+      if (page === 'downloads' && downloadsRefreshPending) {
+        downloadsRefreshPending = false
+        scheduleDownloadsRefresh()
+      } else refresh()
+    }
     document.addEventListener('visibilitychange', onVis)
     const poll = page === 'downloads'
       ? setInterval(() => { if (active && !document.hidden) refresh() }, 15000)
@@ -2829,7 +2839,8 @@ export default function App() {
                   const placeholderId = showSourcePlaceholder(cur.id, dsn0, source + (group ? ' · ' + group : ''))
                   try {
                     const r = await post('/api/work/download_source', { id: cur.id, season: dsn0, source, group })
-                    showBanner(r.ok ? ('已加入下载：' + source + (group ? ' · ' + group : '') + (r.added ? ('（' + r.added + ' 集）') : '')) : ('下载失败：' + (r.error || '')))
+                    const errorDetail = r.error || r.message || r.detail || '来源下载请求失败'
+                    showBanner(r.ok ? ('已加入下载：' + source + (group ? ' · ' + group : '') + (r.added ? ('（' + r.added + ' 集）') : '')) : ('下载失败：' + errorDetail))
                     clearSourcePlaceholder(placeholderId)
                     if (r.ok) setTimeout(() => api('/api/downloads').then((d) => d.ok && setDl(d)), 1200)
                   } catch (e) {

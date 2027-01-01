@@ -408,6 +408,62 @@ test('successful season-source request clears its placeholder when no server row
   await expect(page.getByRole('button', { name: /测试作品.*1 条/ })).toHaveCount(0)
 })
 
+test('download page retries a coalesced SSE refresh after becoming visible', async ({ page }) => {
+  await mockApi(page)
+  let downloadsRequests = 0
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/downloads') downloadsRequests += 1
+  })
+  await page.addInitScript(() => {
+    ;(window as any).__testHidden = false
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => !!(window as any).__testHidden })
+    ;(window as any).__testEventSource = null
+    ;(window as any).EventSource = class {
+      listeners: Record<string, Function[]> = {}
+      constructor() { (window as any).__testEventSource = this }
+      addEventListener(name: string, fn: Function) { (this.listeners[name] ||= []).push(fn) }
+      close() {}
+      emit(name: string) { for (const fn of this.listeners[name] || []) fn({ data: '{}' }) }
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  await expect.poll(() => downloadsRequests).toBeGreaterThan(0)
+  const baseline = downloadsRequests
+  await page.evaluate(() => {
+    ;(window as any).__testHidden = true
+    ;(window as any).__testEventSource.emit('change')
+  })
+  await page.waitForTimeout(150)
+  expect(downloadsRequests).toBe(baseline)
+  await page.evaluate(() => {
+    ;(window as any).__testHidden = false
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect.poll(() => downloadsRequests).toBeGreaterThan(baseline)
+})
+
+test('source download displays API error details after clearing its placeholder', async ({ page }) => {
+  await mockApi(page)
+  await page.route('**/api/work?id=*', route => route.fulfill({ json: { ok: true, work: {
+    ...work,
+    seasons: [{ season: 1, episodes: [{ ep: 1, name: '第一集', sources: [
+      { source: 'dmhy', group: '测试字幕组', title: '测试字幕组 - S01E01 1080p' },
+    ] }] }],
+  } } }))
+  await page.route('**/api/work/download_source', route => route.fulfill({ json: { ok: false, error: '站点拒绝请求：需要刷新来源' } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByRole('textbox', { name: '搜索番剧' }).fill('测试作品')
+  await page.getByRole('button', { name: /测试作品/ }).last().click()
+  await page.getByRole('button', { name: /视频来源 可下载 1 个来源/ }).click()
+  await expect(page.getByText('测试字幕组', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '下载', exact: true }).last().click()
+  await expect(page.getByText('下载失败：站点拒绝请求：需要刷新来源')).toBeVisible()
+})
+
 test('follow dialog removes the local source list and marks downloaded groups', async ({ page }) => {
   await mockApi(page)
   await page.route('**/api/work?id=*', route => route.fulfill({ json: { ok: true, work: {
