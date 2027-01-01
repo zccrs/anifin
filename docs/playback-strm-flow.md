@@ -13,8 +13,10 @@
 ## 点播模式（`vod_mode`）
 
 - 设置页「内置媒体服务 → 点播模式」提供两个值：`wait`（默认，当前等待真实视频模式）和 `hls`（占位流先播，就绪后自动续播）。旧配置缺少 `vod_mode` 或值非法时按 `wait` 读取/保存，`wait` 路径行为不变。
-- `hls` 模式：同一占位 URL 首次返回 HLS manifest（`application/vnd.apple.mpegurl`）和占位 TS 分片（H.264 + 静音 AAC），后台触发下载；真实 `.strm` 就绪后，服务端用 ffmpeg 探测并生成真实 TS 分片（H.264 视频流复制，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`。活动 HLS 会话不会中途 302；真实视频在首次请求时已可用则保持现有原生 302。
-- 复杂片源（非 H.264、多音轨、内嵌字幕）或 ffmpeg 探测/分片失败时，回退 `wait` 路径（真实可用时原生 302，否则提示 MP4），不返回 500/502；已开始的 HLS 会话以 `#EXT-X-ENDLIST` 结束，下次播放按 `wait` 路径处理。
+- `hls` 模式：首次请求仍先等待真实视频，受 `placeholder_wait_seconds` 与 `placeholder_request_seconds` 约束；等待期内真实 `.strm` 到达则直接原生 302（已有视频路径不变）。等待超时后仍无真实视频，才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`）并播放占位 TS 分片（约 1 秒一片，H.264 + 静音 AAC）。
+- 占位分片按当前检索状态/下载进度动态生成：每次刷新 manifest 都会更新状态文案，请求新的占位分片时按最新状态生成对应 TS（状态不变时复用缓存）；因此播放器可看到「视频检索状态/下载进度」持续刷新。后台继续触发下载。
+- 真实 `.strm` 就绪后，服务端用 ffmpeg 探测并生成真实 TS 分片（H.264 视频流复制，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`。活动 HLS 会话不会中途 302；真实视频在首次请求时已可用则保持现有原生 302。
+- 复杂片源（非 H.264、多音轨、内嵌字幕）或 ffmpeg 探测/分片失败时，回退 `wait` 路径（真实可用时原生 302，否则提示 MP4），不返回 500/502；已开始的 HLS 会话以 `#EXT-X-ENDLIST` 结束，下次播放按 `wait` 路径处理。等待超时后 HLS 生成失败也不会再次等待。
 - HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和真实分片均支持 Range 与 HEAD。真实分片缓存和会话最多保留 4 小时，结束后清理临时目录。
 
 ## 兜底边界
