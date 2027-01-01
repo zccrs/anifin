@@ -73,13 +73,21 @@ class TimingTest(unittest.TestCase):
         self.assertNotIn("scheduler_poll_seconds", timing.LIMITS)
         self.assertEqual(timing.DEFAULTS["pending_retry_seconds"], 300)
         self.assertEqual(timing.DEFAULTS["segment_delay_seconds"], 12)
-        self.assertEqual(timing.DEFAULTS["placeholder_wait_seconds"], 10)
+        self.assertEqual(timing.DEFAULTS["placeholder_wait_seconds"], 3)
         self.assertEqual(timing.DEFAULTS["playback_direct_budget_seconds"], 20)
         self.assertEqual(timing.DEFAULTS["placeholder_request_seconds"], 20)
         self.assertEqual(timing.seconds("scheduler_poll_seconds"),
                          timing.META_MARKER_WATCH_SECONDS)
         self.assertEqual(timing.META_MARKER_WATCH_SECONDS, 60)
         self.assertEqual(timing.DEFAULT_FOLLOW_INTERVAL_MINUTES, 120)
+
+    def test_placeholder_wait_default_for_legacy_config(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(config, "CFG_PATH", d + "/config.json"):
+            self.assertEqual(timing.seconds("placeholder_wait_seconds"), 3)
+            config.patch({"timing": {"placeholder_wait_seconds": 0}})
+            self.assertEqual(timing.seconds("placeholder_wait_seconds"), 0)
+            config.patch({"timing": {"placeholder_wait_seconds": 20}})
+            self.assertEqual(timing.seconds("placeholder_wait_seconds"), 20)
 
     def test_playback_timing_lines_are_atomic_under_concurrency(self):
         class SlowStream(io.StringIO):
