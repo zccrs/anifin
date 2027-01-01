@@ -8,6 +8,7 @@
 """
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -25,6 +26,16 @@ import timing
 
 PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
+_HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real)/(\d+)\.ts$")
+_HLS_SEG_DURATION = 2.0
+_HLS_INITIAL_SEGMENTS = 2
+_HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
+_HLS_TTL = 4 * 3600
+_HLS_REAL_TIMEOUT = 1800
+_HLS_ENDLIST_GRACE = 5.0
+_HLS_SESSIONS = {}
+_HLS_LOCK = threading.Lock()
+_HLS_CACHE_LOCK = threading.Lock()
 _CACHE_LOCK = threading.Lock()
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
@@ -51,6 +62,21 @@ def parse_path(path):
     if season is None:
         return {"work_id": wid, "movie": True, "season": 1, "episode": 1}
     return {"work_id": wid, "movie": False, "season": int(season), "episode": int(ep)}
+
+
+def parse_hls_path(path):
+    """Parse HLS media segment paths (manifest keeps the existing placeholder URL)."""
+    u = urllib.parse.urlsplit(str(path or ""))
+    m = _HLS_RE.match(u.path)
+    if not m:
+        return None
+    wid, season, ep = m.group(1).lower(), m.group(2), m.group(3)
+    kind, index = m.group(4), int(m.group(5))
+    if season is None:
+        return {"work_id": wid, "movie": True, "season": 1, "episode": 1,
+                "kind": kind, "index": index}
+    return {"work_id": wid, "movie": False, "season": int(season),
+            "episode": int(ep), "kind": kind, "index": index}
 
 
 def is_placeholder_url(text):
@@ -796,17 +822,610 @@ def _bounded_call(deadline, callback, default=None):
     return result[0] if result else default
 
 
-def serve(handler, path, query=None, redirect_url=None):
+# ---------------- HLS 点播模式（vod_mode=hls） ----------------
+def _hls_key(parsed):
+    return (str(parsed.get("work_id") or "").lower(),
+            int(parsed.get("season") or 1),
+            int(parsed.get("episode") or 1),
+            bool(parsed.get("movie")))
+
+
+def _hls_base_path(parsed):
+    wid = str(parsed.get("work_id") or "").lower()
+    if parsed.get("movie"):
+        return "/v/placeholder/%s/movie" % wid
+    return "/v/placeholder/%s/S%02dE%02d" % (
+        wid, int(parsed.get("season") or 1), int(parsed.get("episode") or 1))
+
+
+def _hls_session(parsed):
+    with _HLS_LOCK:
+        return _HLS_SESSIONS.get(_hls_key(parsed))
+
+
+def _hls_cleanup_session_resources(session):
+    if not isinstance(session, dict):
+        return
+    proc = session.get("proc")
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+        except Exception:
+            pass
+    rdir = session.get("real_dir")
+    if rdir and os.path.isdir(rdir):
+        try:
+            shutil.rmtree(rdir, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def _hls_cleanup_stale(now=None):
+    now = now or time.time()
+    stale = []
+    with _HLS_LOCK:
+        for key, session in list(_HLS_SESSIONS.items()):
+            last = float(session.get("last_seen") or session.get("started") or now)
+            if now - last > _HLS_TTL:
+                stale.append(_HLS_SESSIONS.pop(key))
+    for session in stale:
+        _hls_cleanup_session_resources(session)
+
+
+def _hls_source_url(cfg, real_url):
+    """Prefer the local Anifin proxy for owned /v/ paths; external URLs pass through."""
+    value = str(real_url or "").strip()
+    if not value:
+        return ""
+    u = urllib.parse.urlsplit(value)
+    if u.scheme in ("http", "https"):
+        if u.path.startswith("/v/") and not u.query and not u.fragment:
+            return C.internal_base().rstrip("/") + u.path
+        return value
+    if value.startswith("/v/"):
+        return C.internal_base().rstrip("/") + value
+    return value
+
+
+def _hls_probe_source(ff, source):
+    """Probe the real file; reject multi-audio / embedded subtitles / non-H264."""
+    try:
+        res = subprocess.run(
+            [ff, "-hide_banner", "-nostdin", "-i", source],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            timeout=20, env=_ffmpeg_env(ff))
+        text = res.stderr or ""
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "reason": "探测超时"}
+    except Exception as exc:
+        return {"ok": False, "reason": "探测失败: %s" % str(exc)[:60]}
+    video = []
+    audio = 0
+    subtitle = 0
+    for line in text.splitlines():
+        if "Stream #" not in line:
+            continue
+        if " Video:" in line:
+            video.append(line)
+        elif " Audio:" in line:
+            audio += 1
+        elif " Subtitle:" in line:
+            subtitle += 1
+    if not video:
+        return {"ok": False, "reason": "没有视频流"}
+    if len(video) > 1:
+        return {"ok": False, "reason": "多个视频流"}
+    if audio > 1:
+        return {"ok": False, "reason": "多个音轨"}
+    if subtitle > 0:
+        return {"ok": False, "reason": "包含内嵌字幕"}
+    if "Video: h264" not in video[0] and "Video: H.264" not in video[0]:
+        return {"ok": False, "reason": "视频编码不是 H.264"}
+    return {"ok": True, "audio_streams": audio, "subtitle_streams": subtitle}
+
+
+def _hls_placeholder_ts(text):
+    """Generate a short H.264 + silent AAC TS segment for the waiting screen."""
+    try:
+        clip = _prompt_clip(text)
+    except Exception:
+        clip = ""
+    if not clip or not os.path.isfile(clip):
+        return ""
+    ff = _find_ffmpeg()
+    if not ff or not os.path.isfile(ff):
+        return ""
+    try:
+        st = os.stat(clip)
+        key = hashlib.sha1(
+            ("%s|%d|%d|hls-ph-v1" % (clip, st.st_size, st.st_mtime_ns)).encode("utf-8")
+        ).hexdigest()
+    except OSError:
+        return ""
+    cdir = _cache_dir()
+    try:
+        os.makedirs(cdir, exist_ok=True)
+    except OSError:
+        return ""
+    out = os.path.join(cdir, "hls-ph-%s.ts" % key)
+    if os.path.isfile(out) and os.path.getsize(out) > 1000:
+        return out
+    with _HLS_CACHE_LOCK:
+        if os.path.isfile(out) and os.path.getsize(out) > 1000:
+            return out
+        tmp = out + ".tmp.ts"
+        cmd = [
+            ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-stream_loop", "-1", "-i", clip,
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-map", "0:v:0", "-map", "1:a:0", "-t", "2",
+            "-vf", "fps=24,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
+            "-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
+            "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
+            "-f", "mpegts", tmp,
+        ]
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=30, check=True, env=_ffmpeg_env(ff))
+            if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
+                os.replace(tmp, out)
+                return out
+        except Exception:
+            pass
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+    return ""
+
+
+def _hls_parse_real_playlist(rdir):
+    playlist = os.path.join(rdir, "real.m3u8")
+    try:
+        with open(playlist, encoding="utf-8", errors="ignore") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return [], 2, False
+    segments = []
+    target = 2
+    duration = None
+    endlist = False
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("#EXT-X-TARGETDURATION:"):
+            try:
+                target = max(2, int(float(line.split(":", 1)[1])))
+            except Exception:
+                pass
+        elif line.startswith("#EXTINF:"):
+            try:
+                duration = float(line.split(":", 1)[1].split(",", 1)[0])
+            except Exception:
+                duration = None
+        elif line.startswith("#EXT-X-ENDLIST"):
+            endlist = True
+        elif line and not line.startswith("#") and duration is not None:
+            name = os.path.basename(line)
+            fp = os.path.join(rdir, name)
+            if os.path.isfile(fp) and os.path.getsize(fp) > 0:
+                segments.append((name, max(0.001, duration)))
+            duration = None
+    return segments, target, endlist
+
+
+def _hls_real_worker(session, cfg, real_url, trace):
+    ff = ""
+    proc = None
+    try:
+        ff = _find_ffmpeg()
+        if not ff or not os.path.isfile(ff):
+            raise RuntimeError("ffmpeg 不可用")
+        source = _hls_source_url(cfg, real_url)
+        if not source:
+            raise RuntimeError("真实播放地址为空")
+        probe = _hls_probe_source(ff, source)
+        if not probe.get("ok"):
+            reason = str(probe.get("reason") or "复杂片源")
+            with _HLS_LOCK:
+                session["real_status"] = "complex"
+                session["real_reason"] = reason
+                session["real_error"] = reason
+                session["real_done"] = True
+                session["fallback"] = True
+            print("[placeholder] HLS 复杂片源回退等待模式：%s" % reason[:120], flush=True)
+            return
+        cdir = _cache_dir()
+        os.makedirs(cdir, exist_ok=True)
+        rdir = tempfile.mkdtemp(prefix="hls-", dir=cdir)
+        with _HLS_LOCK:
+            session["real_dir"] = rdir
+            session["real_status"] = "packaging"
+        cmd = [
+            ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", source,
+            "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+            "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+            "-hls_segment_type", "mpegts", "-hls_flags", "independent_segments",
+            "-hls_segment_filename", os.path.join(rdir, "real_%05d.ts"),
+            os.path.join(rdir, "real.m3u8"),
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                text=True, env=_ffmpeg_env(ff))
+        with _HLS_LOCK:
+            session["proc"] = proc
+        started = time.monotonic()
+        rc = None
+        while True:
+            time.sleep(0.4)
+            segments, target, _endlist = _hls_parse_real_playlist(rdir)
+            with _HLS_LOCK:
+                if segments:
+                    session["real_segments"] = segments
+                if target:
+                    session["real_target_duration"] = max(2, int(target))
+            rc = proc.poll()
+            if rc is not None:
+                break
+            if time.monotonic() - started > _HLS_REAL_TIMEOUT:
+                proc.kill()
+                rc = -9
+                break
+        segments, target, endlist = _hls_parse_real_playlist(rdir)
+        err = ""
+        try:
+            err = (proc.stderr.read() if proc.stderr else "") or ""
+        except Exception:
+            pass
+        with _HLS_LOCK:
+            if segments:
+                session["real_segments"] = segments
+            if target:
+                session["real_target_duration"] = max(2, int(target))
+            session["proc"] = None
+            if rc == 0 and segments:
+                session["real_status"] = "done"
+                session["real_done"] = True
+            else:
+                reason = ((err.strip().splitlines()[-1] if err.strip() else "")
+                          or ("ffmpeg 退出码 %s" % rc))[:160]
+                session["real_status"] = "failed"
+                session["real_error"] = reason
+                session["real_reason"] = "真实视频分片失败"
+                session["real_done"] = True
+                session["fallback"] = True
+                print("[placeholder] HLS 真实分片失败，回退等待模式：%s" % reason[:120], flush=True)
+    except Exception as exc:
+        reason = str(exc)[:160]
+        with _HLS_LOCK:
+            session["real_status"] = "failed"
+            session["real_error"] = reason
+            session["real_reason"] = "真实视频分片异常"
+            session["real_done"] = True
+            session["fallback"] = True
+        print("[placeholder] HLS 真实分片异常，回退等待模式：%s" % reason[:120], flush=True)
+    finally:
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+            except Exception:
+                pass
+
+
+def _hls_ensure_real(session, cfg, trace, deadline):
+    with _HLS_LOCK:
+        if session.get("real_status") != "idle":
+            return
+        session["real_status"] = "checking"
+    work = _bounded_call(
+        deadline,
+        lambda: library.catalog_entry(session.get("work_id")) or
+        library.get(_meta_dir(cfg), session.get("work_id")), None)
+    real = ""
+    if work:
+        real = _bounded_call(
+            deadline,
+            lambda: _find_real_url(cfg, work, session.get("season"), session.get("episode"),
+                                   session.get("movie"), trace), "")
+    if not real:
+        with _HLS_LOCK:
+            if session.get("real_status") == "checking":
+                session["real_status"] = "idle"
+        return
+    with _HLS_LOCK:
+        if session.get("real_status") != "checking":
+            return
+        session["real_url"] = real
+        session["real_status"] = "probing"
+    worker = threading.Thread(
+        target=_hls_real_worker,
+        args=(session, cfg, real, trace),
+        name="placeholder-hls-real", daemon=True)
+    worker.start()
+
+
+def _hls_segment_url(base_path, kind, index, sign_url=None):
+    path = "%s/hls/%s/%d.ts" % (base_path, kind, int(index))
+    if sign_url:
+        try:
+            signed = sign_url(path)
+            if signed:
+                return signed
+        except Exception:
+            pass
+    return path
+
+
+def _hls_manifest(session, sign_url=None):
+    now = time.time()
+    with _HLS_LOCK:
+        segments = list(session.get("real_segments") or [])
+        real_done = bool(session.get("real_done"))
+        fallback = bool(session.get("fallback"))
+        real_started = bool(session.get("real_started"))
+        ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
+        started = float(session.get("started") or now)
+        target = max(2, int(session.get("real_target_duration") or 2))
+        base_path = str(session.get("base_path") or "")
+        if not real_started and not segments:
+            elapsed = max(0.0, now - started)
+            wanted = int(elapsed // _HLS_SEG_DURATION) + 1
+            wanted = max(_HLS_INITIAL_SEGMENTS,
+                         min(wanted, _HLS_MAX_PLACEHOLDER_SEGMENTS))
+            if wanted > ph_count:
+                ph_count = wanted
+                session["ph_count"] = ph_count
+        if segments and not real_started:
+            session["real_started"] = True
+            real_started = True
+        if segments:
+            target = max(target, int(math.ceil(max(d for _n, d in segments))))
+        endlist = bool(real_done or fallback)
+        if endlist:
+            session["endlist_served"] = True
+            if not session.get("endlist_served_at"):
+                session["endlist_served_at"] = now
+    lines = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:3",
+        "#EXT-X-TARGETDURATION:%d" % target,
+        "#EXT-X-MEDIA-SEQUENCE:0",
+    ]
+    for index in range(ph_count):
+        lines.append("#EXTINF:%.3f," % _HLS_SEG_DURATION)
+        lines.append(_hls_segment_url(base_path, "ph", index, sign_url))
+    if segments:
+        lines.append("#EXT-X-DISCONTINUITY")
+        for index, (_name, duration) in enumerate(segments):
+            lines.append("#EXTINF:%.3f," % float(duration))
+            lines.append(_hls_segment_url(base_path, "real", index, sign_url))
+    if endlist:
+        lines.append("#EXT-X-ENDLIST")
+    return "\n".join(lines) + "\n"
+
+
+def _send_hls_manifest(handler, body):
+    data = body.encode("utf-8")
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/vnd.apple.mpegurl")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Content-Length", str(len(data)))
+    handler.end_headers()
+    if getattr(handler, "command", "") == "HEAD":
+        return
+    try:
+        handler.wfile.write(data)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    except Exception as exc:
+        print("[placeholder] HLS manifest 写入中断: %s" % str(exc)[:120], flush=True)
+
+
+def _serve_hls_segment(handler, seg):
+    session = _hls_session(seg)
+    if session is None:
+        handler.send_error(404)
+        return
+    with _HLS_LOCK:
+        session["last_seen"] = time.time()
+        ph_ts = session.get("ph_ts") or ""
+        rdir = session.get("real_dir") or ""
+        segments = list(session.get("real_segments") or [])
+    fp = ""
+    if seg["kind"] == "ph":
+        fp = ph_ts
+    else:
+        index = int(seg["index"])
+        if rdir and 0 <= index < len(segments):
+            fp = os.path.join(rdir, segments[index][0])
+    if not fp or not os.path.isfile(fp):
+        handler.send_error(404)
+        return
+    try:
+        size = os.path.getsize(fp)
+    except OSError:
+        handler.send_error(404)
+        return
+    start, end = 0, size - 1
+    rng = handler.headers.get("Range") or ""
+    if not isinstance(rng, str):
+        rng = ""
+    if rng:
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
+        if not m:
+            handler.send_response(416)
+            handler.send_header("Content-Range", "bytes */%d" % size)
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return
+        if m.group(1):
+            start = int(m.group(1))
+            end = int(m.group(2)) if m.group(2) else size - 1
+        elif m.group(2):
+            start = max(0, size - int(m.group(2)))
+            end = size - 1
+        if start >= size or end < start:
+            handler.send_response(416)
+            handler.send_header("Content-Range", "bytes */%d" % size)
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return
+        end = min(end, size - 1)
+    payload = b""
+    if getattr(handler, "command", "") != "HEAD":
+        with open(fp, "rb") as fh:
+            fh.seek(start)
+            payload = fh.read(end - start + 1)
+        if len(payload) != end - start + 1:
+            raise OSError("HLS 分片读取不完整")
+    handler.send_response(206 if rng else 200)
+    handler.send_header("Content-Type", "video/mp2t")
+    handler.send_header("Accept-Ranges", "bytes")
+    handler.send_header("Content-Length", str(end - start + 1))
+    if rng:
+        handler.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+    handler.send_header("Cache-Control", "no-store")
+    handler.end_headers()
+    if getattr(handler, "command", "") == "HEAD":
+        return
+    try:
+        handler.wfile.write(payload)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    except Exception as exc:
+        print("[placeholder] HLS 分片写入中断: %s" % str(exc)[:120], flush=True)
+
+
+def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
+               request_started, trace, request_deadline):
+    _hls_cleanup_stale()
+    key = _hls_key(parsed)
+    now = time.time()
+    stale = None
+    with _HLS_LOCK:
+        session = _HLS_SESSIONS.get(key)
+        if session is not None and session.get("endlist_served"):
+            served_at = float(session.get("endlist_served_at") or 0)
+            if now - served_at >= _HLS_ENDLIST_GRACE:
+                stale = _HLS_SESSIONS.pop(key, None)
+                session = None
+        if session is not None:
+            session["last_seen"] = now
+    if stale is not None:
+        _hls_cleanup_session_resources(stale)
+    if session is not None:
+        _hls_ensure_real(session, cfg, trace, request_deadline)
+        body = _hls_manifest(session, sign_url)
+        _send_hls_manifest(handler, body)
+        return True
+    # Fresh request: if the real video is already available, preserve the
+    # existing native 302 path. Never redirect a live HLS session mid-stream.
+    work = _bounded_call(
+        request_deadline,
+        lambda: library.catalog_entry(parsed["work_id"]) or
+        library.get(_meta_dir(cfg), parsed["work_id"]), None)
+    real = ""
+    if work:
+        real = _bounded_call(
+            request_deadline,
+            lambda: _find_real_url(cfg, work, parsed["season"], parsed["episode"],
+                                   parsed["movie"], trace), "")
+    if real:
+        handler.send_response(302)
+        handler.send_header("Location", redirect_url(real) if redirect_url else real)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+        return True
+    if handler.command == "GET":
+        try:
+            import video_events
+            video_events.request_playback(parsed["work_id"], parsed["season"], parsed["episode"])
+        except Exception as exc:
+            print("[placeholder] HLS 播放事件通知失败: %s" % str(exc)[:120], flush=True)
+    info = None
+    try:
+        info = _bounded_call(
+            request_deadline,
+            lambda: status_for(cfg, parsed["work_id"], parsed["season"], parsed["episode"],
+                               parsed["movie"], False, trace), None)
+    except Exception:
+        info = None
+    if not isinstance(info, dict):
+        info = {"ok": False, "text": "正在准备播放"}
+    if handler.command == "GET" and not info.get("task") and work:
+        try:
+            threading.Thread(
+                target=lambda _w=work: _queue_playback(
+                    _w, parsed["season"], parsed["episode"], parsed["movie"], trace),
+                daemon=True).start()
+            title = str(work.get("title") or parsed["work_id"])
+            ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
+            info = dict(info)
+            info["text"] = "《%s》%s\n正在准备播放，请稍候" % (title, ep_label)
+        except Exception:
+            pass
+    text = str(info.get("text") or "正在准备播放")
+    ts = _bounded_call(request_deadline, lambda: _hls_placeholder_ts(text), "")
+    if not ts or not os.path.isfile(ts):
+        return False
+    session = {
+        "key": key,
+        "base_path": _hls_base_path(parsed),
+        "work_id": parsed["work_id"],
+        "season": parsed["season"],
+        "episode": parsed["episode"],
+        "movie": parsed["movie"],
+        "started": now,
+        "last_seen": now,
+        "ph_ts": ts,
+        "ph_count": _HLS_INITIAL_SEGMENTS,
+        "real_status": "idle",
+        "real_url": "",
+        "real_dir": "",
+        "real_segments": [],
+        "real_done": False,
+        "real_started": False,
+        "fallback": False,
+        "endlist_served": False,
+        "endlist_served_at": 0.0,
+        "real_target_duration": 2,
+        "real_error": "",
+        "proc": None,
+    }
+    with _HLS_LOCK:
+        _HLS_SESSIONS[key] = session
+    body = _hls_manifest(session, sign_url)
+    _send_hls_manifest(handler, body)
+    return True
+
+
+def serve(handler, path, query=None, redirect_url=None, sign_url=None):
     request_started = time.monotonic()
     trace = uuid.uuid4().hex[:12]
     total_started = time.perf_counter()
     try:
-        return _serve(handler, path, query, redirect_url, request_started, trace)
+        return _serve(handler, path, query, redirect_url, request_started, trace,
+                      sign_url=sign_url)
     finally:
         timing.emit(trace, "placeholder_total", (time.perf_counter() - total_started) * 1000)
 
 
-def _serve(handler, path, query, redirect_url, request_started, trace):
+def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=None):
+    hls_seg = parse_hls_path(path)
+    if hls_seg:
+        try:
+            _serve_hls_segment(handler, hls_seg)
+        except Exception as exc:
+            print("[placeholder] HLS 分片响应失败: %s" % str(exc)[:120], flush=True)
+            try:
+                handler.send_error(404)
+            except Exception:
+                pass
+        return
     parsed = parse_path(path)
     if not parsed:
         handler.send_error(404)
@@ -844,6 +1463,17 @@ def _serve(handler, path, query, redirect_url, request_started, trace):
                 _bounded_call(request_deadline, lambda: C.patch({"playback_errors": errs}), None)
         except Exception:
             pass
+    # HLS mode only changes the placeholder URL's representation. Fresh
+    # requests with an already available real video keep the native 302 path;
+    # active HLS sessions append real segments instead of redirecting.
+    if str(cfg.get("vod_mode") or "wait") == "hls":
+        try:
+            if _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
+                          request_started, trace, request_deadline):
+                return
+        except Exception as exc:
+            print("[placeholder] HLS 模式异常，回退提示 MP4: %s" % str(exc)[:120], flush=True)
+    # The HLS fallback path continues into the existing wait/prompt flow below.
     info = timing.timed(trace, "status_lookup", lambda: _bounded_call(
         request_deadline,
         lambda: status_for(cfg, parsed["work_id"], parsed["season"],

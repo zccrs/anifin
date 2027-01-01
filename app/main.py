@@ -3327,6 +3327,8 @@ class H(BaseHTTPRequestHandler):
                         return self._send(200, {"ok": False, "error": str(exc)})
                 if "stream_mode" in patch and patch["stream_mode"] not in ("proxy", "direct"):
                     return self._send(200, {"ok": False, "error": "无效的视频传输模式"})
+                if "vod_mode" in patch and patch["vod_mode"] not in C.VOD_MODES:
+                    return self._send(200, {"ok": False, "error": "无效的点播模式"})
                 old_cfg_for_host = C.load()
                 old_meta_host = C.user_meta_host(old_cfg_for_host)
                 if "user_meta_host" in patch:

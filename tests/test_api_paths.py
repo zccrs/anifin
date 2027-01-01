@@ -315,6 +315,19 @@ class ApiPathsTest(unittest.TestCase):
             self.assertEqual(cfg["engine"][key], expected)
         self.assertNotIn("favorite_download_mode", cfg["engine"])
 
+    def test_vod_mode_default_legacy_and_validation(self):
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "wait")
+        Path(A.C.CFG_PATH).write_text(json.dumps({"stream_mode": "proxy"}), encoding="utf-8")
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "wait")
+        Path(A.C.CFG_PATH).write_text(json.dumps({"vod_mode": "invalid"}), encoding="utf-8")
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "wait")
+        self.assertTrue(self.call("/api/config", {"vod_mode": "hls"})["ok"])
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "hls")
+        bad = self.call("/api/config", {"vod_mode": "bad"})
+        self.assertFalse(bad["ok"])
+        self.assertIn("点播模式", bad["error"])
+        self.assertEqual(self.call("/api/state")["config"]["vod_mode"], "hls")
+
     def test_events_snapshot_covers_download_page_data_sources(self):
         with tempfile.TemporaryDirectory() as td:
             cache = Path(td) / "cache"

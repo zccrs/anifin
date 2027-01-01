@@ -10,6 +10,13 @@
 
 一次点播仍只按现有选择逻辑选一个可下载候选。下载失败不会自动换到下一来源。用户重复点击由播放触发节流与下载任务去重保护。
 
+## 点播模式（`vod_mode`）
+
+- 设置页「内置媒体服务 → 点播模式」提供两个值：`wait`（默认，当前等待真实视频模式）和 `hls`（占位流先播，就绪后自动续播）。旧配置缺少 `vod_mode` 或值非法时按 `wait` 读取/保存，`wait` 路径行为不变。
+- `hls` 模式：同一占位 URL 首次返回 HLS manifest（`application/vnd.apple.mpegurl`）和占位 TS 分片（H.264 + 静音 AAC），后台触发下载；真实 `.strm` 就绪后，服务端用 ffmpeg 探测并生成真实 TS 分片（H.264 视频流复制，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`。活动 HLS 会话不会中途 302；真实视频在首次请求时已可用则保持现有原生 302。
+- 复杂片源（非 H.264、多音轨、内嵌字幕）或 ffmpeg 探测/分片失败时，回退 `wait` 路径（真实可用时原生 302，否则提示 MP4），不返回 500/502；已开始的 HLS 会话以 `#EXT-X-ENDLIST` 结束，下次播放按 `wait` 路径处理。
+- HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和真实分片均支持 Range 与 HEAD。真实分片缓存和会话最多保留 4 小时，结束后清理临时目录。
+
 ## 兜底边界
 
 状态、配置、播放事件、等待和动态生成过程的异常不应直接返回 500/502。慢状态读取与动态生成最多占用 8 个后台 worker；请求线程最多等到对应的可配置 deadline。每个点播请求生成独立 trace，并按阶段记录耗时；日志只输出 trace、stage 和耗时，不记录鉴权信息或请求 URL。应用随包带有一个通用提示 MP4；动态长片段、短片段和缓存都不可用或超时时，仍以该文件返回视频流。异常兜底画面不包含实时任务状态。
@@ -20,7 +27,13 @@
 flowchart TD
     P[播放器] --> J[Jellyfin 经 jfproxy]
     J --> S[签名 URL / placeholder]
-    S --> R{真实 .strm 已可用?}
+    S --> M{vod_mode}
+    M -->|wait 默认| R{真实 .strm 已可用?}
+    M -->|hls| H[同一 URL 返回 HLS manifest + 占位分片]
+    H --> HR{真实 .strm 就绪且片源兼容?}
+    HR -->|是| HS[追加 DISCONTINUITY + 真实分片 + ENDLIST]
+    HR -->|复杂片源 / ffmpeg 失败| G
+    HR -->|尚未就绪| H
     R -->|是| D[302 真实流]
     R -->|否| Q[后台入队一个候选]
     Q --> W[等待真实文件，受请求 deadline 限制]

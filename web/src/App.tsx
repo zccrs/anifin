@@ -3927,6 +3927,7 @@ function Settings(p: Any) {
     jf_refresh_enabled: cfg.jellyfin_refresh?.enabled ?? true,
     jf_refresh_time: cfg.jellyfin_refresh?.time || '02:00',
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
+    vod_mode: cfg.vod_mode || 'wait',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 60,
@@ -4103,6 +4104,7 @@ function Settings(p: Any) {
       jellyfin_refresh: { enabled: !!f.jf_refresh_enabled, time: f.jf_refresh_time || '02:00' },
       public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
+      vod_mode: f.vod_mode || 'wait',
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
       meta_sync: {
         mode: 'git', enabled: !!f.meta_enabled,
@@ -4270,6 +4272,15 @@ function Settings(p: Any) {
             <option value="direct">优先直连</option>
           </select>
           <span className="text-xs opacity-75">直连会向播放器提供网盘临时链接。网盘要求凭据或无法验证时自动使用代理，转码仍由媒体服务处理。</span>
+        </div>
+        <div className="mt-3 flex flex-col gap-1 text-sm">
+          <label htmlFor="vod-mode">点播模式</label>
+          <select id="vod-mode" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
+            value={f.vod_mode} onChange={(e) => set('vod_mode', e.target.value)}>
+            <option value="wait">等待真实视频（当前模式）</option>
+            <option value="hls">占位流先播，就绪后自动续播（HLS）</option>
+          </select>
+          <span className="text-xs leading-5 opacity-75">默认等待真实视频：短窗口内下载完成就直接播放正片，超时返回提示流。HLS 模式先播放占位分片，真实视频就绪后在同一个播放地址自动续播，不重新点播；可能需要短暂缓冲，需播放器支持 HLS，真实视频会分片并优先使用首音轨，多音轨或内嵌字幕等复杂片源回退等待模式。</span>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
           <Btn size="sm" onClick={() => copyText(window.location.origin + '/jellyfin', '服务地址')}>复制服务地址</Btn>
