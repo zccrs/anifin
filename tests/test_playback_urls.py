@@ -30,6 +30,9 @@ class PlaybackUrlsTest(unittest.TestCase):
         data = {"MediaSources": [placeholder_source]}
         self.assertTrue(P.normalize_playback_info(data, cfg))
         self.assertEqual(placeholder_source["Container"], "m3u8")
+        # Without a DeviceProfile, preserve Jellyfin's existing capability flags.
+        self.assertTrue(placeholder_source["SupportsDirectPlay"])
+        self.assertTrue(placeholder_source["SupportsDirectStream"])
         self.assertEqual([(s["Type"], s["Codec"]) for s in placeholder_source["MediaStreams"]],
                          [("Video", "h264"), ("Audio", "aac")])
         self.assertEqual((placeholder_source["MediaStreams"][0]["Width"],
@@ -77,17 +80,39 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertEqual({(x["Type"], x["Codec"]) for x in source["MediaStreams"]},
                          {("Video", "h264"), ("Audio", "aac")})
 
-    def test_non_hls_device_profile_does_not_claim_placeholder_direct_play(self):
+    def test_m3u8_device_profile_matches_and_keeps_container(self):
         source = {"Path": INTERNAL + PATH, "Container": "strm",
-                  "MediaStreams": [], "SupportsDirectPlay": False}
+                  "MediaStreams": [], "SupportsDirectPlay": False,
+                  "SupportsDirectStream": False}
         response = {"MediaSources": [source]}
         profile = {"DirectPlayProfiles": [
-            {"Container": "mp4", "Type": "Video", "VideoCodec": "h264",
+            {"Container": "m3u8", "Type": "Video", "VideoCodec": "h264",
              "AudioCodec": "aac"}]}
-        P.normalize_playback_info(response, dict(CFG, vod_mode="hls"),
-                                  device_profile=profile)
+        self.assertTrue(P.normalize_playback_info(
+            response, dict(CFG, vod_mode="hls"), device_profile=profile))
         self.assertEqual(source["Container"], "m3u8")
-        self.assertFalse(source["SupportsDirectPlay"])
+        self.assertTrue(source["SupportsDirectPlay"])
+        self.assertTrue(source["SupportsDirectStream"])
+
+    def test_unmatched_profiles_clear_upstream_playback_flags(self):
+        profiles = [
+            {"DirectPlayProfiles": [
+                {"Container": "mp4", "Type": "Video", "VideoCodec": "h264",
+                 "AudioCodec": "aac"}]},
+            {"DirectPlayProfiles": [
+                {"Container": "hls", "Type": "Video", "VideoCodec": "hevc",
+                 "AudioCodec": "aac"}]},
+        ]
+        for profile in profiles:
+            with self.subTest(profile=profile):
+                source = {"Path": INTERNAL + PATH, "Container": "strm",
+                          "MediaStreams": [], "SupportsDirectPlay": True,
+                          "SupportsDirectStream": True}
+                response = {"MediaSources": [source]}
+                self.assertTrue(P.normalize_playback_info(
+                    response, dict(CFG, vod_mode="hls"), device_profile=profile))
+                self.assertFalse(source["SupportsDirectPlay"])
+                self.assertFalse(source["SupportsDirectStream"])
 
     def test_playback_info_uses_active_real_hls_stream_metadata(self):
         cfg = dict(CFG, vod_mode="hls", placeholder_video_width=640,
@@ -390,7 +415,7 @@ class PlaybackUrlsTest(unittest.TestCase):
                 "SupportsDirectPlay": True, "SupportsDirectStream": True}
         placeholder_source = {"Id": "placeholder", "Path": INTERNAL + PATH,
                               "Container": "strm", "MediaStreams": [],
-                              "SupportsDirectPlay": True}
+                              "SupportsDirectPlay": True, "SupportsDirectStream": True}
         result = run([real, placeholder_source])
         self.assertEqual(len(result["MediaSources"]), 1)
         self.assertEqual(result["MediaSources"][0]["Id"], "real")
@@ -408,6 +433,15 @@ class PlaybackUrlsTest(unittest.TestCase):
                          [("Video", "h264"), ("Audio", "aac")])
         self.assertTrue(stream_source["Path"].startswith(
             "https://anifin.example" + P.PREFIX))
+        unsupported_profile = {"DirectPlayProfiles": [
+            {"Container": "hls", "Type": "Video", "VideoCodec": "hevc",
+             "AudioCodec": "aac"}]}
+        placeholder_source.update({"SupportsDirectPlay": True,
+                                   "SupportsDirectStream": True})
+        result = run([placeholder_source], unsupported_profile)
+        stream_source = result["MediaSources"][0]
+        self.assertFalse(stream_source["SupportsDirectPlay"])
+        self.assertFalse(stream_source["SupportsDirectStream"])
 
 
 if __name__ == "__main__":

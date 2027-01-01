@@ -138,8 +138,8 @@ def _is_placeholder_source(source):
         r"/v/placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?", path))
 
 
-def _profile_supports_placeholder_hls(device_profile):
-    """Return whether the requesting client advertises direct HLS playback."""
+def _profile_placeholder_hls_container(device_profile):
+    """Return a matching HLS container advertised by the requesting client."""
     if not isinstance(device_profile, dict):
         return False
     profiles = device_profile.get("DirectPlayProfiles")
@@ -150,15 +150,17 @@ def _profile_supports_placeholder_hls(device_profile):
             continue
         containers = {value.strip().lower() for value in
                       str(profile.get("Container") or "").split(",")}
-        if str(profile.get("Type") or "").lower() != "video" or "hls" not in containers:
+        if str(profile.get("Type") or "").lower() != "video":
+            continue
+        if not containers.intersection({"hls", "m3u8"}):
             continue
         video_codecs = {value.strip().lower() for value in
                         str(profile.get("VideoCodec") or "").split(",") if value.strip()}
         audio_codecs = {value.strip().lower() for value in
                         str(profile.get("AudioCodec") or "").split(",") if value.strip()}
         if "h264" in video_codecs and "aac" in audio_codecs:
-            return True
-    return False
+            return "hls" if "hls" in containers else "m3u8"
+    return ""
 
 
 def normalize_playback_info(data, cfg, device_profile=None):
@@ -204,7 +206,8 @@ def normalize_playback_info(data, cfg, device_profile=None):
     width, height = placeholder._hls_dimensions(cfg)
     level = placeholder._hls_h264_level(width, height)
 
-    direct_hls_supported = _profile_supports_placeholder_hls(device_profile)
+    hls_container = _profile_placeholder_hls_container(device_profile)
+    has_device_profile = isinstance(device_profile, dict)
     for source in placeholders:
         real_info = placeholder.hls_current_stream_info(source.get("Path"))
         profile = str(real_info.get("profile") or "Constrained Baseline")
@@ -239,16 +242,20 @@ def normalize_playback_info(data, cfg, device_profile=None):
                 "IsDefault": True, "IsExternal": False,
             })
             changed = True
-        wanted_container = "hls" if direct_hls_supported else "m3u8"
+        wanted_container = hls_container or "m3u8"
         if str(source.get("Container") or "").lower() != wanted_container:
             source["Container"] = wanted_container
             changed = True
-        # Jellyfin computed these flags from the original STRM probe before our
-        # response normalization. Only override them when the request profile
-        # explicitly advertises the HLS/H.264/AAC direct-play combination.
-        if direct_hls_supported and not source.get("SupportsDirectPlay"):
-            source["SupportsDirectPlay"] = True
-            changed = True
+        # Preserve the server's prior decisions when no profile was sent.
+        # If a profile was sent, don't retain stale STRM capabilities when it
+        # cannot play the generated HLS/H.264/AAC stream.
+        if has_device_profile:
+            supported = bool(hls_container)
+            for key in ("SupportsDirectPlay", "SupportsDirectStream"):
+                wanted = supported if supported else False
+                if source.get(key) is not wanted:
+                    source[key] = wanted
+                    changed = True
     return changed
 
 
