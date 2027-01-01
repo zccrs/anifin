@@ -332,6 +332,47 @@ class FollowTests(unittest.TestCase):
         self.assertNotIn(placeholder._wait_subtitle_key(item_id),
                          placeholder._WAIT_SUBTITLE_SESSIONS)
 
+    def test_wait_subtitle_disconnect_does_not_wait_for_stuck_refresh(self):
+        refresh_started = threading.Event()
+        release_refresh = threading.Event()
+
+        def stuck_refresh():
+            refresh_started.set()
+            release_refresh.wait(5)
+            return None
+
+        class BrokenAfterWrites:
+            def __init__(self, limit, ready):
+                self.writes = 0
+                self.limit = limit
+                self.ready = ready
+
+            def write(self, _data):
+                self.writes += 1
+                if self.writes > self.limit:
+                    self.ready.wait(0.5)
+                    raise BrokenPipeError("gone")
+
+            def flush(self):
+                pass
+
+        handler = ProxyHandler("/jellyfin/Videos/" + "e" * 32 + "/ms/Subtitles/0/Stream.vtt")
+        # VTT header (3 writes) + first cue (3 writes) succeed; the next tick
+        # disconnects while refresh is still blocked.
+        handler.wfile = BrokenAfterWrites(6, refresh_started)
+        started = time.monotonic()
+        try:
+            jfproxy._send_wait_subtitle(
+                handler, {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                          "text": "status", "start_offset": 0},
+                refresh=stuck_refresh, refresh_interval=0.01)
+        finally:
+            release_refresh.set()
+        elapsed = time.monotonic() - started
+        self.assertTrue(refresh_started.is_set())
+        self.assertLess(elapsed, 0.2)
+        self.assertTrue(handler.close_connection)
+
     def test_wait_subtitle_head_and_ass_headers_and_text(self):
         response = {
             "content_type": "text/x-ssa; charset=utf-8", "format": "ass",

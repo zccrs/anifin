@@ -336,6 +336,8 @@ def _send_wait_subtitle(handler, response, refresh=None, refresh_interval=1.0,
             try:
                 nxt = refresh()
             except Exception as exc:  # noqa: BLE001
+                if stop.is_set():
+                    break
                 with state_lock:
                     state["busy"] = False
                     state["errors"] += 1
@@ -346,6 +348,8 @@ def _send_wait_subtitle(handler, response, refresh=None, refresh_interval=1.0,
                     print(f"[jfproxy] wait subtitle refresh failed: {str(exc)[:120]}",
                           flush=True)
                 continue
+            if stop.is_set():
+                break
             with state_lock:
                 state["busy"] = False
                 if isinstance(nxt, dict) and nxt.get("retry"):
@@ -432,7 +436,9 @@ def _send_wait_subtitle(handler, response, refresh=None, refresh_interval=1.0,
         stop.set()
         wake.set()
         if worker is not None and worker is not threading.current_thread():
-            worker.join(timeout=1.0)
+            # A refresh blocked in network I/O must not delay closing the
+            # chunked response; the daemon worker exits as soon as it returns.
+            worker.join(timeout=0.05)
         if headers_sent and not is_head and not terminated:
             try:
                 write_end()
