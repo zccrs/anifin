@@ -215,8 +215,21 @@ def normalize_playback_info(data, cfg):
                 "IsDefault": True, "IsExternal": False,
             })
             changed = True
+        # The URL is an Anifin HTTP endpoint. Jellyfin originally describes
+        # the .strm target as Protocol=File; Jellyfin Web rejects that source
+        # before considering the HLS-compatible streams we just supplied.
+        if str(source.get("Protocol") or "").lower() != "http":
+            source["Protocol"] = "Http"
+            changed = True
         if str(source.get("Container") or "").lower() != "m3u8":
             source["Container"] = "m3u8"
+            changed = True
+        for key in ("SupportsDirectPlay", "SupportsDirectStream"):
+            if source.get(key) is not True:
+                source[key] = True
+                changed = True
+        if source.get("SupportsTranscoding") is not False:
+            source["SupportsTranscoding"] = False
             changed = True
     return changed
 

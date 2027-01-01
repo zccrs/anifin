@@ -30,6 +30,12 @@ class PlaybackUrlsTest(unittest.TestCase):
         data = {"MediaSources": [placeholder_source]}
         self.assertTrue(P.normalize_playback_info(data, cfg))
         self.assertEqual(placeholder_source["Container"], "m3u8")
+        # Jellyfin Web's direct-play chooser requires the rewritten remote HLS
+        # endpoint to be an HTTP source with a supported direct-play path.
+        self.assertEqual(placeholder_source["Protocol"], "Http")
+        self.assertTrue(placeholder_source["SupportsDirectPlay"])
+        self.assertTrue(placeholder_source["SupportsDirectStream"])
+        self.assertFalse(placeholder_source["SupportsTranscoding"])
         self.assertEqual([(s["Type"], s["Codec"]) for s in placeholder_source["MediaStreams"]],
                          [("Video", "h264"), ("Audio", "aac")])
         self.assertEqual((placeholder_source["MediaStreams"][0]["Width"],
@@ -359,6 +365,10 @@ class PlaybackUrlsTest(unittest.TestCase):
         result = run([placeholder_source])
         stream_source = result["MediaSources"][0]
         self.assertEqual(stream_source["Container"], "m3u8")
+        self.assertEqual(stream_source["Protocol"], "Http")
+        self.assertTrue(stream_source["SupportsDirectPlay"])
+        self.assertTrue(stream_source["SupportsDirectStream"])
+        self.assertFalse(stream_source["SupportsTranscoding"])
         self.assertEqual([(s["Type"], s["Codec"]) for s in stream_source["MediaStreams"]],
                          [("Video", "h264"), ("Audio", "aac")])
         self.assertTrue(stream_source["Path"].startswith(

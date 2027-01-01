@@ -1352,7 +1352,7 @@ class PlaceholderServeTest(unittest.TestCase):
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
         cfg = {"vod_mode": "hls",
-               "timing": {"placeholder_wait_seconds": 3,
+               "timing": {"placeholder_wait_seconds": 1,
                           "placeholder_request_seconds": 20}}
         h = FakeHandler()
         waits = []
@@ -1362,8 +1362,6 @@ class PlaceholderServeTest(unittest.TestCase):
             return ver
         started = time.monotonic()
         with patch.object(placeholder.C, "load", return_value=cfg), \
-             patch("timing.seconds", side_effect=lambda key, _cfg=None: (
-                 0.12 if key == "placeholder_wait_seconds" else 20)), \
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting",
                                         "task": {"progress": 1}}), \
@@ -1375,7 +1373,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.wait", side_effect=wait) as wait_mock, \
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h, path)
-        self.assertGreaterEqual(time.monotonic() - started, 0.08)
+        self.assertGreaterEqual(time.monotonic() - started, 0.8)
         self.assertGreaterEqual(len(waits), 1)
         wait_mock.assert_called()
         self.assertEqual(h.responses, [200])
