@@ -3886,7 +3886,7 @@ const TIMING_FIELDS = [
   ['transfer_seconds', '网盘取回总时限', 3600, 30, 86400],
   ['pending_retry_seconds', '收藏转移重试间隔', 300, 5, 86400],
   ['segment_delay_seconds', '下载后片头片尾扫描延迟', 12, 0, 600],
-  ['placeholder_wait_seconds', '点播等待网盘完成', 10, 0, 120],
+  ['placeholder_wait_seconds', '点播等待网盘完成', 3, 1, 120],
   ['playback_direct_budget_seconds', '点播直连探测时限', 20, 1, 120],
   ['placeholder_request_seconds', '占位流请求时限', 20, 1, 120],
 ] as const
