@@ -129,6 +129,30 @@ class PlaybackPriorityTest(unittest.TestCase):
         reader_done = threading.Event()
         snapshots = []
         original_deepcopy = engine.copy.deepcopy
+        reader_resolved_lock_attempt = threading.Event()
+        reader_was_blocked = threading.Event()
+        reader_acquired_lock = threading.Event()
+
+        class ObservedStateLock:
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def __enter__(self):
+                if threading.current_thread().name == "state-snapshot-reader":
+                    acquired = self.lock.acquire(blocking=False)
+                    if acquired:
+                        reader_acquired_lock.set()
+                    else:
+                        reader_was_blocked.set()
+                    reader_resolved_lock_attempt.set()
+                    if not acquired:
+                        self.lock.acquire()
+                    return self
+                self.lock.acquire()
+                return self
+
+            def __exit__(self, *_exc):
+                self.lock.release()
 
         def pause_between_fields(value, *args, **kwargs):
             if value is result:
@@ -142,14 +166,18 @@ class PlaybackPriorityTest(unittest.TestCase):
             snapshots.append(engine.state_snapshot())
             reader_done.set()
 
-        with patch.object(engine.copy, "deepcopy", side_effect=pause_between_fields):
+        with patch.object(engine, "_STATE_LOCK", ObservedStateLock()), \
+                patch.object(engine.copy, "deepcopy", side_effect=pause_between_fields):
             writer = threading.Thread(target=lambda: engine._record_result(result, timestamp=8))
             writer.start()
             self.assertTrue(deepcopy_entered.wait(1))
-            reader = threading.Thread(target=read_once)
+            reader = threading.Thread(target=read_once, name="state-snapshot-reader")
             reader.start()
-            # With a shared lock the reader cannot observe the half-written pair.
-            self.assertFalse(reader_done.wait(0.05))
+            self.assertTrue(reader_resolved_lock_attempt.wait(1))
+            # The attempt is known to have reached the lock while the writer
+            # is paused. A missing writer lock acquires immediately and fails.
+            self.assertTrue(reader_was_blocked.is_set())
+            self.assertFalse(reader_acquired_lock.is_set())
             allow_write.set()
             writer.join(1)
             reader.join(1)
