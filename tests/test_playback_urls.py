@@ -98,6 +98,29 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertTrue(source["SupportsDirectPlay"])
         self.assertTrue(source["SupportsDirectStream"])
 
+    def test_hls_device_profile_with_omitted_codecs_is_a_playable_wildcard(self):
+        # Native Jellyfin clients may advertise HLS by container only. Empty
+        # optional codec lists must not make a valid H.264/AAC HLS source vanish.
+        profiles = [
+            {"Container": "m3u8", "Type": "Video"},
+            {"Container": "hls", "Type": "Video", "VideoCodec": "h264"},
+        ]
+        for direct_profile in profiles:
+            with self.subTest(profile=direct_profile):
+                source = {"Path": INTERNAL + PATH, "Container": "strm",
+                          "MediaStreams": [], "SupportsDirectPlay": False,
+                          "SupportsDirectStream": False}
+                response = {"MediaSources": [source]}
+                self.assertTrue(P.normalize_playback_info(
+                    response, dict(CFG, vod_mode="hls"),
+                    device_profile={"DirectPlayProfiles": [direct_profile]}))
+                self.assertEqual(source["Container"], direct_profile["Container"])
+                self.assertTrue(source["SupportsDirectPlay"])
+                self.assertTrue(source["SupportsDirectStream"])
+                self.assertEqual({(stream["Type"], stream["Codec"])
+                                  for stream in source["MediaStreams"]},
+                                 {("Video", "h264"), ("Audio", "aac")})
+
     def test_unmatched_profiles_clear_upstream_playback_flags(self):
         profiles = [
             {"DirectPlayProfiles": [
