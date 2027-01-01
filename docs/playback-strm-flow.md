@@ -24,6 +24,14 @@
 - HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和 `continue` 模式真实分片均支持 Range 与 HEAD。会话最多保留 4 小时，结束后清理临时目录（`continue` 真实分片缓存与 `hls-*` 目录）；`endlist` 模式不生成真实分片缓存或临时目录。
 - 已移除旧 wait 模式的提示 MP4 与 JF 字幕流代理拦截；占位字幕统一通过 HLS WebVTT 轨道刷新。
 
+## Jellyfin Web 对 HLS 占位字幕的限制
+
+在本地隔离环境用 Jellyfin Server/Web 12.4.0 和浏览器验证了 Anifin 占位 `.strm` 的字幕链路。Jellyfin Web 请求服务端生成的 `/Videos/{itemId}/master.m3u8`；默认播放请求进入 Jellyfin FFmpeg HLS 转码，命令带 `-sn`，并记录 `Can't support the subtitle(uri: .../hls/subs.m3u8)`。Jellyfin 返回给 Web 的 master 不含 `#EXT-X-MEDIA`，Chromium 的 `video.textTracks` 为空，因此 Web 没有可自动选择的轨道。
+
+测试也添加过与 `.strm` 同名的本地外挂 `.vtt`。Jellyfin `PlaybackInfo` 能把外挂 VTT 列为独立字幕流，但 Web 播放仍走服务端生成的 master，浏览器未请求字幕文件且没有 text track；对应 FFmpeg 日志排除了字幕流（`-map -0:s`）。把上游 HLS 声明改为 `LANGUAGE="zh"` 也没有改变结果。PlaybackInfo 报告支持 direct play，但这次 Jellyfin Web 实际播放仍创建了 FFmpeg HLS 转码任务，没有观察到 direct play 请求。
+
+这些证据说明，在这套 Jellyfin 12.4.0 + Web 播放路径中，上游 HLS WebVTT 会在服务端转码/重封装时丢失；同目录外挂 VTT 虽能被服务端索引，也没有自动进入 Web 播放轨道。它们不能证明所有 Jellyfin 12.4 客户端和配置都会对任意 `.strm` 一律添加 `-sn`。目前 Anifin 仍提供 HLS WebVTT，未实现对 Jellyfin Web 的动态状态字幕兼容；避免把“JF 默认显示状态字幕”描述为已支持。复现时检查 Jellyfin 日志里的 FFmpeg 命令、`Can't support the subtitle` 警告，以及 Web master 是否含 `#EXT-X-MEDIA`。
+
 ## 兜底边界
 
 状态、配置、播放事件、等待和占位分片生成过程的异常不应直接返回 500/502。慢状态读取与占位分片生成最多占用 8 个后台 worker；请求线程最多等到对应的可配置 deadline。每个点播请求生成独立 trace，并按阶段记录耗时；日志只输出 trace、stage 和耗时，不记录鉴权信息或请求 URL。真实视频链路覆盖签名校验/分发（`signed_verify`、`signed_total`）、JF 鉴权与 PlaybackInfo/Item Path（`jellyfin_user`、`playback_info`、`item_path`）、STRM 读取（`source_file`）、网盘解析与探测（`resolve_url`、`url_probe`）、代理取流（`open_stream`、`stream_first_chunk`、`proxy_total`）、本地文件（`local_open`、`local_first_chunk`、`local_total`）以及 JF 回落转发（`jf_headers`、`jf_body`、`jf_first_chunk`）；302 之后的拉流发生在播放器侧，不在服务端 trace 内。占位 HLS 分片生成失败时返回 503，不再回退其它视频格式。

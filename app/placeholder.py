@@ -1661,7 +1661,8 @@ def _serve_hls_segment(handler, seg):
         segments = list(session.get("real_segments") or [])
     fp = ""
     if seg["kind"] == "ph":
-        if ph_text and ph_text != ph_ready:
+        if (ph_text and ph_text != ph_ready
+                and not session.get("subtitles", True)):
             _hls_kick_placeholder_ts(session, ph_text)
         fp = ph_ts
     else:

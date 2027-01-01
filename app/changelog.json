@@ -20,6 +20,7 @@
       "version": "2.1.120",
       "date": "2027-01-01",
       "changes": [
+        "修复 HLS 字幕模式下播放状态变化后占位分片意外切回烧字 TS 的问题；开启字幕时持续使用静态黑底 spinner，关闭 HLS 字幕或启用旧式文字视频配置时仍保留烧字 TS。",
         "修复 Jellyfin Web 播放 HLS 占位流时报媒体不受支持的问题：PlaybackInfo 按 Web DeviceProfile 返回 HLS 直播放容器及 H.264/AAC 轨道能力；无需启用服务端转码。",
         "移除「点播模式」设置（vod_mode）与旧 wait 等待视频模式，统一使用 HLS 占位流（静态黑底转圈 + WebVTT 状态/进度字幕刷新）；旧配置中的 vod_mode=wait/hls 或非法值读取与保存时忽略并按 HLS 行为处理，不报错，设置页不再显示点播模式下拉。",
         "placeholder_wait_seconds 保留并明确语义：过了这个时间还没取到真实视频就返回占位 HLS 流（受占位请求总时限约束）；移除 wait 专用提示视频 MP4 生成、wait 字幕代理拦截与对应测试/文档，复杂片源或 ffmpeg 失败时仅结束当前活动 HLS 会话。",
