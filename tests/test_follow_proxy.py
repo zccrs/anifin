@@ -1,5 +1,6 @@
 import os
 import sys
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,66 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import follow_ops as F
 import jfproxy
+import placeholder
+
+
+class ProxyHandler:
+    def __init__(self, path, command="GET"):
+        self.path, self.command = path, command
+        self.request_version = "HTTP/1.1"
+        self.headers = {"Host": "anifin.test"}
+        self.rfile = io.BytesIO()
+        self.wfile = io.BytesIO()
+        self.responses = []
+        self.sent_headers = []
+
+    def send_response(self, status, _reason=None):
+        self.responses.append(status)
+
+    def send_header(self, name, value):
+        self.sent_headers.append((name, str(value)))
+
+    def end_headers(self):
+        pass
+
+    def send_error(self, status):
+        self.responses.append(status)
+
+
+class ProxyResponse:
+    status, reason = 200, "OK"
+
+    def __init__(self, body):
+        self.body = body
+        self.sent = False
+
+    def getheader(self, name):
+        return str(len(self.body)) if name.lower() == "content-length" else None
+
+    def getheaders(self):
+        return [("Content-Type", "text/vtt; charset=utf-8"),
+                ("Content-Length", str(len(self.body)))]
+
+    def read(self, _size=-1):
+        if self.sent:
+            return b""
+        self.sent = True
+        return self.body
+
+
+class ProxyConnection:
+    def __init__(self, _host, _port, **_kwargs):
+        self.response = ProxyResponse(b"JF original subtitle")
+        self.requested = False
+
+    def request(self, *_args, **_kwargs):
+        self.requested = True
+
+    def getresponse(self):
+        return self.response
+
+    def close(self):
+        pass
 
 
 class FollowTests(unittest.TestCase):
@@ -48,6 +109,46 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(
             jfproxy._playback_start_item(
                 "/jellyfin/Sessions/Playing", "POST", b'{"ItemId":"bad"}'), "")
+
+    def test_subtitle_stream_route_detects_supported_jf_formats(self):
+        iid = "c" * 32
+        self.assertEqual(jfproxy._subtitle_stream_request(
+            f"/jellyfin/Videos/{iid}/ms1/Subtitles/0/Stream.vtt?UserId=user", "GET"),
+            (iid, "user", "vtt"))
+        self.assertEqual(jfproxy._subtitle_stream_request(
+            f"/Videos/{iid}/ms1/Subtitles/2/Stream.ass", "HEAD"),
+            (iid, "", "ass"))
+        self.assertIsNone(jfproxy._subtitle_stream_request(
+            f"/jellyfin/Videos/{iid}/stream.mkv", "GET"))
+        self.assertIsNone(jfproxy._subtitle_stream_request(
+            f"/jellyfin/Videos/{iid}/ms1/Subtitles/0/Stream.vtt", "POST"))
+
+    def test_proxy_serves_wait_subtitle_and_preserves_non_placeholder_subtitle(self):
+        iid = "d" * 32
+        path = f"/jellyfin/Videos/{iid}/ms1/Subtitles/0/Stream.vtt?UserId=user"
+        generated = ProxyHandler(path)
+        with patch("direct_stream.redirect_target", return_value=""), \
+             patch.object(placeholder, "wait_subtitle_for_item", return_value={
+                 "content_type": "text/vtt; charset=utf-8", "body": "WEBVTT\nstatus 42%"}), \
+             patch.object(jfproxy, "upstream", side_effect=AssertionError("should intercept")):
+            jfproxy.proxy(generated)
+        self.assertEqual(generated.responses, [200])
+        self.assertIn(b"status 42%", generated.wfile.getvalue())
+        self.assertIn(("Cache-Control", "no-store, no-cache, must-revalidate"),
+                      generated.sent_headers)
+
+        # Without an active placeholder session, preserve the Jellyfin response.
+        placeholder._WAIT_SUBTITLE_SESSIONS.clear()
+        normal = ProxyHandler(path)
+        upstream = ProxyConnection("jf", 8096)
+        with patch("direct_stream.redirect_target", return_value=""), \
+             patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+             patch("danmu_refresh.intercept", return_value=False), \
+             patch("http.client.HTTPConnection", return_value=upstream):
+            jfproxy.proxy(normal)
+        self.assertEqual(normal.responses, [200])
+        self.assertEqual(normal.wfile.getvalue(), b"JF original subtitle")
+        self.assertTrue(upstream.requested)
 
     def test_proxy_routes(self):
         uid, iid = "a" * 32, "b" * 32

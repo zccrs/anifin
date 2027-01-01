@@ -43,6 +43,7 @@
    - 点播直连鉴权/解析/探测总时限 `playback_direct_budget_seconds` 与占位流请求总时限 `placeholder_request_seconds` 可在高级设置中配置，默认均为 20 秒，范围均为 1–120 秒；旧配置缺少字段时使用默认值。点播直连到期回落 Jellyfin 流，占位流请求到期返回动态提示流。
    - 占位流中的 `placeholder_wait_seconds` 仅用于显式 `vod_mode=wait` 的等待网盘短窗口（默认 3 秒，范围 0–120 秒；设为 0 表示不等待），并受占位流请求总时限约束；默认 `vod_mode=hls` 不等待。
    - 设置页「内置媒体服务 → 点播模式」对应顶层配置 `vod_mode`：默认 `hls`（旧配置缺省或非法值归一为 `hls`，兼容 v2.1.107+ 旧配置；显式保存的 `wait` 仍保留等待真实视频模式）。`hls` 模式首次 GET manifest 不等待 `placeholder_wait_seconds`：真实 `.strm` 已可用时保持原生 302；否则立即在同一占位 URL 返回 HLS manifest，并在后台触发播放事件与下载队列（仍受 `placeholder_request_seconds` 约束）。占位分片约 1 秒一片；默认使用静态深色循环画面 + 每秒更新的单行 WebVTT 字幕显示作品名/集数/检索状态/精确下载进度（`placeholder_hls_subtitles=false` 时回退有限文案集合的 1s TS 文本分片，进度按 10% 分档、启动预生成缓存，未覆盖文案回退 `_hls_kick_placeholder_ts` 按需生成，预生成分片受 `_trim_hls_ph_cache` 保护）。真实 `.strm` 就绪后在 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片并以 `#EXT-X-ENDLIST` 结束；活动 HLS 会话不中途 302，已有真实视频走原代码路径。ffmpeg 不可用、分片失败、非 H.264、多音轨或内嵌字幕等复杂片源回退 `wait` 路径（真实可用时原生 302，否则提示 MP4），不返回 500/502；活动 HLS 会话回退时只追加 `#EXT-X-ENDLIST` 结束，不中途 302；音轨优先首音轨并转码为 AAC，复杂片源回退等待模式。HEAD 请求不创建持久 HLS 会话，后续 GET 触发播放事件与队列（不等待）。
+   - 显式 `wait` 且无真实视频时也返回与 HLS 相同的纯黑底 spinner 长 MP4；作品名、集/集名、状态和精确进度由 Jellyfin 字幕流请求在代理层即时生成为单行 VTT/ASS，不落字幕文件。每次字幕请求重新读取状态；真实视频就绪后停止劫持并恢复转发原字幕请求。非占位项目与没有活动 wait 占位会话的字幕请求不拦截。
    - 点播链路记录带 trace 标识的阶段耗时（签名校验与分发、直连鉴权/PlaybackInfo/STRM 路径/地址解析与探测、JF 回落转发、代理取流与首块、本地文件打开与首块、配置读取、真实地址查找、网盘等待、占位 clip 生成及响应），用耗时分布决定后续优化方向；日志不记录令牌或播放 URL。302 之后的拉流由播放器完成，不计入服务端耗时。
 
 9. **测试与验证隔离**

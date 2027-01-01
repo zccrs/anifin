@@ -71,7 +71,9 @@ class FakeHandler:
 class PlaceholderHelpersTest(unittest.TestCase):
     def setUp(self):
         placeholder._ACTIVE_CLIPS.clear()
+        placeholder._WAIT_SUBTITLE_SESSIONS.clear()
         self.addCleanup(placeholder._ACTIVE_CLIPS.clear)
+        self.addCleanup(placeholder._WAIT_SUBTITLE_SESSIONS.clear)
 
     def test_make_url_and_parse_path_edge_cases(self):
         cfg = {"public_base": "http://example.test"}
@@ -411,6 +413,36 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertIn("《葬送的芙莉莲》第 1 集「初始」  115 离线下载 42%", first)
         self.assertIn("53%", second)
         self.assertNotIn("进行中", second)
+
+    def test_wait_subtitle_is_generated_again_with_live_status(self):
+        item_id = "a" * 32
+        placeholder._register_wait_subtitle(item_id, "user1",
+                                            placeholder.parse_path(
+                                                "/v/placeholder/abcdef123456/S01E01"), WORK)
+        cfg = {"vod_mode": "wait", "meta_dir": "/tmp/meta"}
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "status_for", side_effect=[
+                 {"task": {"progress_text": "115 离线下载 42%"}},
+                 {"task": {"progress_text": "115 离线下载 53%"}}]):
+            first = placeholder.wait_subtitle_for_item(item_id, "user1", "vtt")
+            second = placeholder.wait_subtitle_for_item(item_id, "user1", "vtt")
+        self.assertIn("《Test》第 1 集「第一集」  115 离线下载 42%", first["body"])
+        self.assertIn("《Test》第 1 集「第一集」  115 离线下载 53%", second["body"])
+        self.assertEqual(first["content_type"], "text/vtt; charset=utf-8")
+
+    def test_wait_subtitle_stops_intercepting_once_real_video_exists(self):
+        item_id = "b" * 32
+        placeholder._register_wait_subtitle(item_id, "user1",
+                                            placeholder.parse_path(
+                                                "/v/placeholder/abcdef123456/S01E01"), WORK)
+        with patch.object(placeholder.C, "load", return_value={"vod_mode": "wait"}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value="http://jf/real.mp4"):
+            self.assertIsNone(placeholder.wait_subtitle_for_item(item_id, "user1", "vtt"))
+        self.assertNotIn(placeholder._wait_subtitle_key(item_id),
+                         placeholder._WAIT_SUBTITLE_SESSIONS)
 
     def test_static_hls_spinner_uses_black_background(self):
         ff = "/tmp/anifin-pr6-audit/ffmpeg"
@@ -1180,12 +1212,16 @@ class PlaceholderServeTest(unittest.TestCase):
              patch("video_events.request_playback"), \
              patch("video_events.version", return_value=0), \
              patch("video_events.wait", side_effect=wait), \
-             patch.object(placeholder, "make_long_clip", return_value=str(clip)):
-            placeholder.serve(h, path)
+             patch.object(placeholder, "make_long_spinner_clip", return_value=str(clip)) as spinner, \
+             patch.object(placeholder, "_prompt_clip", side_effect=AssertionError("wait uses static spinner")):
+            placeholder.serve(h, path, item_id="jf-item-1", user_id="user1")
         self.assertGreaterEqual(time.monotonic() - started, 0.08)
         self.assertGreaterEqual(len(waits), 1)
         self.assertEqual(h.responses, [200])
         self.assertEqual(h.header("Content-Type"), "video/mp4")
+        spinner.assert_called_once()
+        self.assertIn(placeholder._wait_subtitle_key("jf-item-1"),
+                      placeholder._WAIT_SUBTITLE_SESSIONS)
 
     def test_hls_fresh_real_keeps_native_302(self):
         path = "/v/placeholder/abcdef123456/S01E01"

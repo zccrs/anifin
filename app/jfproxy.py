@@ -201,6 +201,36 @@ def _playback_event(path, method):
     return m.group(1), uid
 
 
+def _subtitle_stream_request(path, method):
+    """Recognize Jellyfin's external subtitle stream endpoint."""
+    if str(method or "").upper() not in ("GET", "HEAD"):
+        return None
+    route = urllib.parse.urlsplit(str(path or ""))
+    p = route.path
+    if p.startswith("/jellyfin/"):
+        p = p[len("/jellyfin"):]
+    match = re.fullmatch(
+        r"/(?:Videos|Items)/([0-9a-fA-F-]{32,36})/[^/]+/Subtitles/\d+"
+        r"(?:/\d+)?/Stream\.(vtt|ass|ssa)", p, re.I)
+    if not match:
+        return None
+    query = urllib.parse.parse_qs(route.query)
+    uid = (query.get("UserId") or query.get("userId") or [""])[0]
+    return match.group(1), uid, match.group(2).lower()
+
+
+def _send_wait_subtitle(handler, response):
+    body = str(response.get("body") or "").encode("utf-8")
+    handler.send_response(200)
+    handler.send_header("Content-Type", response.get("content_type") or "text/vtt; charset=utf-8")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+    handler.send_header("Pragma", "no-cache")
+    handler.end_headers()
+    if handler.command != "HEAD":
+        handler.wfile.write(body)
+
+
 def _playback_start_item(path, method, body=None):
     """Item id for playback-start requests (PlaybackInfo or Sessions/Playing)."""
     route = urllib.parse.urlsplit(path)
@@ -299,6 +329,17 @@ def proxy(handler):
     target = direct_stream.redirect_target(handler, trace=trace)
     if target:
         return direct_stream.send_redirect(handler, target)
+    subtitle_request = _subtitle_stream_request(handler.path, handler.command)
+    if subtitle_request:
+        try:
+            import placeholder
+            item_id, uid, subtitle_format = subtitle_request
+            response = placeholder.wait_subtitle_for_item(
+                item_id, uid, subtitle_format, trace=trace)
+            if response:
+                return _send_wait_subtitle(handler, response)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[jfproxy] wait subtitle intercept failed: {str(exc)[:120]}", flush=True)
     up = upstream()
     if not up:
         handler.send_error(404)

@@ -214,7 +214,8 @@ def serve(handler):
                 except Exception:
                     return ""
             return placeholder.serve(handler, target, redirect_url=redirect,
-                                     trace=trace, sign_url=sign_target)
+                                     trace=trace, sign_url=sign_target,
+                                     item_id=context[0], user_id=context[1])
         if target.startswith("/v/test302/"):
             import test302
 
