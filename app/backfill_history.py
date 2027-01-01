@@ -917,6 +917,7 @@ def _catalog_season_rows(work, sn):
     smap = _season_map(work)
     rows = []
     for e in _season_eps(smap.get(sn)):
+        thumb = "" if e.get("_thumb_poster_fallback") else str(e.get("thumb") or "")
         rows.append({
             "season": int(sn),
             "ep": e.get("ep"),
@@ -924,7 +925,7 @@ def _catalog_season_rows(work, sn):
             "plot": str(e.get("plot") or e.get("overview") or ""),
             "aired": str(e.get("aired") or ""),
             "rating": str(e.get("rating") or ""),
-            "thumb": str(e.get("thumb") or ""),
+            "thumb": thumb,
             "file": str(e.get("file") or ""),
         })
     return rows
@@ -985,7 +986,7 @@ def _safe_filename_part(text):
 
 
 def _episode_base_name(work, sn, ep_row):
-    thumb = str(ep_row.get("thumb") or "")
+    thumb = "" if ep_row.get("_thumb_poster_fallback") else str(ep_row.get("thumb") or "")
     if thumb:
         base = os.path.splitext(os.path.basename(thumb.replace("\\", "/")))[0]
         if base.lower().endswith("-thumb"):
@@ -1024,6 +1025,8 @@ def _episode_nfo(work, sn, ep_row):
 
 
 def _copy_thumb_for_row(rel, ep_row, dst_season_dir, upper_root):
+    if ep_row.get("_thumb_poster_fallback"):
+        return False
     thumb = str(ep_row.get("thumb") or "").strip().replace("\\", "/")
     if not thumb or os.path.isabs(thumb) or ".." in thumb.split("/"):
         return False

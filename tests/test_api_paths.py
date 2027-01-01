@@ -324,6 +324,126 @@ class ApiPathsTest(unittest.TestCase):
             self.assertEqual(ep["thumb"], explicit)
             self.assertTrue(ep["thumb_v"])
 
+    def test_catalog_entry_movie_falls_back_to_poster_without_mutating_catalog(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "电影/章鱼哔的原罪 -谢谢你，明天见- (2026)"
+            poster = meta / rel / "poster.jpg"
+            poster.parent.mkdir(parents=True)
+            poster.write_bytes(b"movie-poster")
+            entry = {
+                "id": "e9f4b3b7410f", "title": "章鱼哔的原罪 -谢谢你，明天见-",
+                "year": "2026", "library": "电影", "path": rel,
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "正片", "thumb": ""}]}],
+            }
+            with patch.object(A.library.ML, "META_ROOT", str(meta)), \
+                 patch.object(A.library, "catalog", return_value=[entry]):
+                got = A.library.catalog_entry(entry["id"])
+            self.assertEqual(got["seasons"][0]["episodes"][0]["thumb"], "poster.jpg")
+            self.assertEqual(got["seasons"][0]["episodes"][0]["thumb_v"], got["poster_v"])
+            self.assertEqual(got["poster"], "poster.jpg")
+            self.assertTrue(got["has_poster"])
+            self.assertEqual(entry["seasons"][0]["episodes"][0]["thumb"], "")
+            thumb = got["seasons"][0]["episodes"][0]["thumb"]
+            with patch.object(A.C, "load", return_value={"meta_dir": str(meta)}):
+                st, ct, body = self.raw_get(
+                    "/api/img?path=" + urllib.parse.quote(rel + "/" + thumb))
+            self.assertEqual(st, 200)
+            self.assertEqual(body, b"movie-poster")
+            self.assertEqual(ct, "image/jpeg")
+
+    def test_catalog_entry_movie_without_servable_poster_keeps_thumb_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td) / "meta"
+            other = Path(td) / "user-library"
+            rel = "电影/不可达海报示例 (2026)"
+            (meta / "电影").mkdir(parents=True)
+            (other / rel).mkdir(parents=True)
+            (other / rel / "poster.jpg").write_bytes(b"not-served")
+            entry = {
+                "id": "deadbeef0001", "title": "不可达海报示例", "year": "2026",
+                "library": "电影", "path": rel, "poster": "poster.jpg",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "正片", "thumb": ""}]}],
+            }
+            with patch.object(A.library.ML, "META_ROOT", str(meta)), \
+                 patch.object(A.library.ML, "DEFAULT_USER_ROOT", str(meta)), \
+                 patch.object(A.library, "catalog", return_value=[entry]):
+                got = A.library.catalog_entry(entry["id"])
+            self.assertEqual(got["seasons"][0]["episodes"][0]["thumb"], "")
+            self.assertFalse(got.get("has_poster"))
+
+    def test_catalog_movie_episode_without_servable_poster_stays_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "电影/无海报示例 (2026)"
+            (meta / rel).mkdir(parents=True)
+            entry = {
+                "id": "deadbeef0002", "title": "无海报示例", "year": "2026",
+                "library": "电影", "path": rel, "poster": "poster.jpg",
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "正片", "thumb": ""}]}],
+            }
+            r = self.catalog_work_detail(meta, entry)
+            self.assertTrue(r["ok"])
+            work = r["work"]
+            ep = work["seasons"][0]["episodes"][0]
+            self.assertEqual(ep["thumb"], "")
+            self.assertFalse(work.get("has_poster"))
+
+    def test_catalog_entry_movie_keeps_explicit_thumb_and_anime_unchanged(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            movie_rel = "电影/显式剧照示例 (2026)"
+            movie_root = meta / movie_rel
+            movie_root.mkdir(parents=True)
+            (movie_root / "poster.jpg").write_bytes(b"movie-poster")
+            movie = {
+                "id": "b0b000000001", "title": "显式剧照示例", "year": "2026",
+                "library": "电影", "path": movie_rel,
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "正片", "thumb": "Season 01/ep01-thumb.webp"}]}],
+            }
+            anime_rel = "动漫/2026年-冬季番/番剧示例 (2026)"
+            anime_root = meta / anime_rel
+            anime_root.mkdir(parents=True)
+            (anime_root / "poster.jpg").write_bytes(b"anime-poster")
+            anime = {
+                "id": "a11ce0000001", "title": "番剧示例", "year": "2026",
+                "library": "动漫", "path": anime_rel,
+                "seasons": [{"season": 1, "episodes": [
+                    {"ep": 1, "name": "第1集", "thumb": ""}]}],
+            }
+            with patch.object(A.library.ML, "META_ROOT", str(meta)), \
+                 patch.object(A.library, "catalog", return_value=[movie, anime]):
+                got_movie = A.library.catalog_entry(movie["id"])
+                got_anime = A.library.catalog_entry(anime["id"])
+            self.assertEqual(got_movie["seasons"][0]["episodes"][0]["thumb"],
+                             "Season 01/ep01-thumb.webp")
+            self.assertEqual(got_anime["seasons"][0]["episodes"][0]["thumb"], "")
+
+    def test_work_at_path_movie_uses_poster_fallback(self):
+        with tempfile.TemporaryDirectory() as td:
+            meta = Path(td)
+            rel = "电影/路径解析示例 (2026)"
+            root = meta / rel
+            root.mkdir(parents=True)
+            (root / "movie.nfo").write_text("<movie/>", encoding="utf-8")
+            (root / "poster.jpg").write_bytes(b"movie-poster")
+            entry = {
+                "id": "c0ffee000001", "title": "路径解析示例", "year": "2026",
+                "library": "电影", "path": rel,
+                "seasons": [{"season": 1, "episodes": [{"ep": 1, "name": "正片", "thumb": ""}]}],
+            }
+            with patch.object(A.library.ML, "META_ROOT", str(meta)), \
+                 patch.object(A.library, "_catalog_index",
+                              return_value=({rel: entry}, {entry["id"]: entry})):
+                got = A.library.work_at_path(rel, root_dir=str(meta))
+            self.assertEqual(got["seasons"][0]["episodes"][0]["thumb"], "poster.jpg")
+            self.assertEqual(got["seasons"][0]["episodes"][0]["thumb_v"], got["poster_v"])
+            self.assertEqual(entry["seasons"][0]["episodes"][0]["thumb"], "")
+
     def test_catalog_anime_episode_thumb_stays_empty(self):
         with tempfile.TemporaryDirectory() as td:
             meta = Path(td)
