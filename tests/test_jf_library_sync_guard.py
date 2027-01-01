@@ -403,6 +403,80 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
         self.assertEqual(posts, [600])
         self.assertIn(("动漫", 600), book_calls)
 
+    def test_collection_migration_timeout_does_not_block_later_quarters_and_resumes(self):
+        quarters = {
+            "2026年-秋季番": "2026年-十月",
+            "2026年-夏季番": "2026年-七月",
+        }
+        for quarter in quarters:
+            self._empty_quarter(quarter)
+        initial = []
+        for folder, name in quarters.items():
+            initial.append({
+                "Name": name,
+                "Locations": [ML.jf_visible_path(
+                    str(self.quarter_lib / "动漫" / folder))],
+                "CollectionType": "tvshows",
+            })
+        libs = list(initial)
+        posts = []
+        deleted = []
+        fail_first_create = {"pending": True}
+        refresh_calls = []
+        logs = []
+
+        def fake_req(url, token, method="GET", body=None, timeout=None):
+            if url.endswith("/Library/VirtualFolders") and method == "GET":
+                return 200, list(libs)
+            if url.startswith("http://jf/Library/VirtualFolders?") and method == "DELETE":
+                from urllib.parse import parse_qs, urlparse
+                name = parse_qs(urlparse(url).query)["name"][0]
+                deleted.append(name)
+                libs[:] = [lib for lib in libs if lib["Name"] != name]
+                return 204, ""
+            if url.startswith("http://jf/Library/VirtualFolders?") and method == "POST":
+                from urllib.parse import parse_qs, urlparse
+                params = parse_qs(urlparse(url).query)
+                name = params["name"][0]
+                posts.append((name, params.get("refreshLibrary"), timeout))
+                if name == "2026年-十月" and fail_first_create["pending"]:
+                    fail_first_create["pending"] = False
+                    raise TimeoutError("fake Jellyfin scan/request timeout")
+                libs.append({"Name": name, "Locations": params.get("paths", []),
+                             "CollectionType": params["collectionType"][0]})
+                return 204, ""
+            return 200, {}
+
+        desired = [(name, [ML.jf_visible_path(
+            str(self.quarter_lib / "动漫" / folder))], "mixed")
+                   for folder, name in quarters.items()]
+
+        def run_sync():
+            return jf_libraries.sync("http://jf", "key", str(self.meta), log=logs.append)
+
+        with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
+             patch.object(jf_libraries, "_followed_paths", return_value=set()), \
+             patch.object(jf_libraries, "_prepare_user_library"), \
+             patch.object(jf_libraries, "plan", return_value=desired), \
+             patch.object(jf_libraries.jelly, "refresh_all",
+                          side_effect=lambda *args: (refresh_calls.append(True) or {"ok": True})), \
+             patch.object(jf_libraries, "order_views", return_value={"ok": True}):
+            first = run_sync()
+            self.assertFalse(first["ok"])
+            self.assertEqual([lib["Name"] for lib in libs], ["2026年-七月"])
+            self.assertIn("继续处理其余库", " ".join(logs))
+
+            second = run_sync()
+
+        self.assertTrue(second["ok"])
+        self.assertEqual({lib["Name"] for lib in libs}, {"2026年-十月", "2026年-七月"})
+        self.assertTrue(all(lib["CollectionType"] == "mixed" for lib in libs))
+        self.assertEqual([name for name, _, _ in posts],
+                         ["2026年-十月", "2026年-七月", "2026年-十月"])
+        self.assertTrue(all(refresh == ["false"] for _, refresh, _ in posts))
+        self.assertTrue(all(timeout >= 300 for _, _, timeout in posts))
+        self.assertEqual(len(refresh_calls), 2)
+
     def test_existing_quarter_path_update_uses_long_timeout(self):
         self._empty_quarter("2026年-秋季番")
         old_view = ML.jf_visible_path(

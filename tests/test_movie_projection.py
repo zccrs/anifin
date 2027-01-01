@@ -410,7 +410,7 @@ class MovieProjectionTest(unittest.TestCase):
         quarter_posts = [u for u in posts if "collectionType=mixed" in u]
         self.assertEqual(len(quarter_posts), 1)
         self.assertIn("name=2026%E5%B9%B4-%E5%8D%81%E6%9C%88", quarter_posts[0])
-        self.assertIn("refreshLibrary=true", quarter_posts[0])
+        self.assertIn("refreshLibrary=false", quarter_posts[0])
 
     def test_sync_preserves_non_owned_movie_library_with_stale_type(self):
         self._write_anime_work("动漫/2026年-秋季番/番剧 (2026)")
@@ -430,8 +430,9 @@ class MovieProjectionTest(unittest.TestCase):
                           side_effect=lambda *a, **k: (deleted.append(a[2]) or {"ok": True})), \
              patch.object(jf, "_followed_paths", return_value={MOVIE_REL}), \
              patch.object(jf, "order_views", return_value={"ok": True}):
-            with self.assertRaises(ValueError):
-                jf.sync("http://jf", "key", str(self.meta), log=lambda *_: None)
+            result = jf.sync("http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["errors"][0]["name"], "电影")
         self.assertEqual(deleted, [])
 
     def test_sync_preserves_stale_movie_library_nested_in_meta_tree(self):
@@ -457,8 +458,9 @@ class MovieProjectionTest(unittest.TestCase):
                           side_effect=lambda *a, **k: (booked.append(a[2]) or {"ok": True})), \
              patch.object(jf, "_followed_paths", return_value={MOVIE_REL}), \
              patch.object(jf, "order_views", return_value={"ok": True}):
-            with self.assertRaises(ValueError):
-                jf.sync("http://jf", "key", str(self.meta), log=lambda *_: None)
+            result = jf.sync("http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["errors"][0]["name"], "电影")
         self.assertEqual(deleted, [])
         self.assertEqual(booked, [])
         self.assertEqual(libs, [original])
@@ -480,8 +482,9 @@ class MovieProjectionTest(unittest.TestCase):
                           side_effect=lambda *a, **k: (deleted.append(a[2]) or {"ok": True})), \
              patch.object(jf, "_followed_paths", return_value=set()), \
              patch.object(jf, "order_views", return_value={"ok": True}):
-            with self.assertRaises(ValueError):
-                jf.sync("http://jf", "key", str(self.meta), log=lambda *_: None)
+            result = jf.sync("http://jf", "key", str(self.meta), log=lambda *_: None)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["errors"][0]["name"], "2026年-十月")
         self.assertEqual(deleted, [])
 
 

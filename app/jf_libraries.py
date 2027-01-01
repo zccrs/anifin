@@ -1362,128 +1362,143 @@ def _sync_locked(url, key, user_root, log=print):
                         if QUARTER_ANY.match(str(n or ""))]
     if existing_quarters and meta_quarters and not desired_quarters:
         return _not_ready()
+    sync_errors = []
     legacy_user = {"动漫": "我的追番", "电影": "我的电影", "电视剧": "我的电视剧"}
     # Rename only libraries whose locations belong to the user metadata tree.
     for name, old in legacy_user.items():
-        for prefix in ("Anifin·", "", "Anifin "):
-            candidate = prefix + old
-            lib = by_name.get(candidate)
-            paths = (lib or {}).get("Locations") or []
-            if name not in by_name and paths and all(_inside(p, user_base) for p in paths):
-                r = jelly.rename_library(url, key, candidate, name)
-                if not r.get("ok"):
-                    raise ValueError("媒体库改名失败：" + candidate)
-                by_name[name] = by_name.pop(candidate)
-                changed = True
-                break
+        try:
+            for prefix in ("Anifin·", "", "Anifin "):
+                candidate = prefix + old
+                lib = by_name.get(candidate)
+                paths = (lib or {}).get("Locations") or []
+                if name not in by_name and paths and all(_inside(p, user_base) for p in paths):
+                    r = jelly.rename_library(url, key, candidate, name)
+                    if not r.get("ok"):
+                        raise ValueError("媒体库改名失败：" + candidate)
+                    by_name[name] = by_name.pop(candidate)
+                    changed = True
+                    break
+        except Exception as exc:  # noqa: BLE001
+            sync_errors.append((name, exc))
+            log(f"媒体库同步失败，继续处理其余库：{name} {type(exc).__name__}: {str(exc)[:120]}")
     unified = os.path.realpath(str(user_root)) == os.path.realpath(str(ML.META_ROOT))
     cat_by_libname = {v: k for k, v in USER_LIBRARY_NAMES.items()}
     # 用户库（我的番剧/我的电影/我的电视剧）：只指向用户层里有作品的季度/分组目录
     for name, paths, kind in desired:
-        cat = cat_by_libname.get(name)
-        if not cat:
-            continue
-        base_root = ML.USER_LAYER_ROOT if unified else user_root
-        allowed = [ML.jf_visible_path(os.path.join(USER_LIBRARY_ROOT if unified else base_root, cat))]
-        lib = by_name.get(name)
-        # Historical app layouts used these category directories directly.
-        # Keep an explicit path list; never claim an entire user/meta tree.
-        legacy_owned = [
-            ML.jf_visible_path(os.path.join(root, cat))
-            for root in (user_base, meta_base,
-                         ML.jf_visible_path(ML.USER_LAYER_ROOT),
-                         ML.jf_visible_path(USER_LIBRARY_ROOT))
-            if root
-        ]
-        user_owned = list(dict.fromkeys(allowed + legacy_owned))
-        if lib and _migrate_collection_type(url, key, name, lib, kind,
-                                            user_owned, log=log, exact=True):
-            by_name.pop(name, None)
-            lib = None
-            changed = True
-        if lib:
-            old = (lib.get("Locations") or [])
-            if set(map(os.path.normpath, old)) != set(map(os.path.normpath, paths)):
+        try:
+            cat = cat_by_libname.get(name)
+            if not cat:
+                continue
+            base_root = ML.USER_LAYER_ROOT if unified else user_root
+            allowed = [ML.jf_visible_path(os.path.join(USER_LIBRARY_ROOT if unified else base_root, cat))]
+            lib = by_name.get(name)
+            # Historical app layouts used these category directories directly.
+            # Keep an explicit path list; never claim an entire user/meta tree.
+            legacy_owned = [
+                ML.jf_visible_path(os.path.join(root, cat))
+                for root in (user_base, meta_base,
+                             ML.jf_visible_path(ML.USER_LAYER_ROOT),
+                             ML.jf_visible_path(USER_LIBRARY_ROOT))
+                if root
+            ]
+            user_owned = list(dict.fromkeys(allowed + legacy_owned))
+            if lib and _migrate_collection_type(url, key, name, lib, kind,
+                                                user_owned, log=log, exact=True):
+                by_name.pop(name, None)
+                lib = None
+                changed = True
+            if lib:
+                old = (lib.get("Locations") or [])
+                if set(map(os.path.normpath, old)) != set(map(os.path.normpath, paths)):
+                    r = jelly.book_library(url, key, name, paths, kind, owned_root=allowed,
+                                           timeout=_library_timeout())
+                    if not r.get("ok"):
+                        raise ValueError("用户媒体库路径更新失败：" + name)
+                    lib["Locations"] = paths
+                    changed = True
+            else:
                 r = jelly.book_library(url, key, name, paths, kind, owned_root=allowed,
                                        timeout=_library_timeout())
                 if not r.get("ok"):
-                    raise ValueError("用户媒体库路径更新失败：" + name)
-                lib["Locations"] = paths
+                    raise ValueError("用户媒体库创建失败：" + name)
+                by_name[name] = {"Name": name, "Locations": paths}
                 changed = True
-        else:
-            r = jelly.book_library(url, key, name, paths, kind, owned_root=allowed,
-                                   timeout=_library_timeout())
-            if not r.get("ok"):
-                raise ValueError("用户媒体库创建失败：" + name)
-            by_name[name] = {"Name": name, "Locations": paths}
-            changed = True
-        if name == "动漫":
-            grouped = jelly.disable_automatic_series_grouping(url, key, name)
-            if not grouped.get("ok"):
-                raise ValueError("关闭追番库自动系列分组失败：" +
-                                 str(grouped.get("error") or grouped.get("code") or "未知错误"))
-            if grouped.get("changed"):
-                changed = True
-                log("已关闭动漫用户库的自动系列分组")
+            if name == "动漫":
+                grouped = jelly.disable_automatic_series_grouping(url, key, name)
+                if not grouped.get("ok"):
+                    raise ValueError("关闭追番库自动系列分组失败：" +
+                                     str(grouped.get("error") or grouped.get("code") or "未知错误"))
+                if grouped.get("changed"):
+                    changed = True
+                    log("已关闭动漫用户库的自动系列分组")
+        except Exception as exc:  # noqa: BLE001
+            sync_errors.append((name, exc))
+            log(f"媒体库同步失败，继续处理其余库：{name} {type(exc).__name__}: {str(exc)[:120]}")
     # 季度库：指向季度 FUSE 聚合视图，并平滑迁移旧 meta-view 路径
     for name, paths, kind in desired:
-        if name in USER_CATEGORIES or name in USER_LIBRARY_NAMES.values():
-            continue
-        want = sorted(os.path.normpath(p) for p in paths)
-        path_options = {tuple(want)}
-        for p in want:
-            bn = os.path.basename(p)
-            if QUARTER.fullmatch(bn):
-                path_options.add(tuple(sorted([os.path.join(meta_anime, bn)])))
-        lib = by_name.get(name)
-        if lib is None:
-            matching = [x for x in by_name.values()
-                        if tuple(sorted(os.path.normpath(p) for p in (x.get("Locations") or [])))
-                        in path_options]
-            candidate = next((x for x in matching
-                              if QUARTER_ANY.match(str(x.get("Name") or ""))), None)
-            if candidate:
-                old_name = candidate.get("Name")
-                if old_name != name:
-                    r = jelly.rename_library(url, key, old_name, name)
-                    if not r.get("ok"):
-                        raise ValueError("季度媒体库改名失败：" + str(old_name))
-                    by_name[name] = candidate
-                    by_name.pop(old_name, None)
-                    candidate["Name"] = name
-                    changed = True
-                lib = candidate
-            elif matching:
-                raise ValueError("同名媒体库路径冲突：" + name)
-        migrated = False
-        if lib is not None and _migrate_collection_type(
-                url, key, name, lib, kind, [quarter_anime, meta_anime], log=log):
-            by_name.pop(name, None)
-            lib = None
-            changed = True
-            migrated = True
-        if lib is not None:
-            old = [os.path.normpath(p) for p in (lib.get("Locations") or [])]
-            if set(old) != set(want):
-                r = jelly.book_library(url, key, name, paths, kind,
-                                       owned_root=[quarter_anime, meta_anime],
-                                       timeout=_library_timeout())
-                if not r.get("ok"):
-                    raise ValueError("季度媒体库路径更新失败：" + name)
-                lib["Locations"] = paths
-                by_name[name] = lib
+        try:
+            if name in USER_CATEGORIES or name in USER_LIBRARY_NAMES.values():
+                continue
+            want = sorted(os.path.normpath(p) for p in paths)
+            path_options = {tuple(want)}
+            for p in want:
+                bn = os.path.basename(p)
+                if QUARTER.fullmatch(bn):
+                    path_options.add(tuple(sorted([os.path.join(meta_anime, bn)])))
+            lib = by_name.get(name)
+            if lib is None:
+                matching = [x for x in by_name.values()
+                            if tuple(sorted(os.path.normpath(p) for p in (x.get("Locations") or [])))
+                            in path_options]
+                candidate = next((x for x in matching
+                                  if QUARTER_ANY.match(str(x.get("Name") or ""))), None)
+                if candidate:
+                    old_name = candidate.get("Name")
+                    if old_name != name:
+                        r = jelly.rename_library(url, key, old_name, name)
+                        if not r.get("ok"):
+                            raise ValueError("季度媒体库改名失败：" + str(old_name))
+                        by_name[name] = candidate
+                        by_name.pop(old_name, None)
+                        candidate["Name"] = name
+                        changed = True
+                    lib = candidate
+                elif matching:
+                    raise ValueError("同名媒体库路径冲突：" + name)
+            migrated = False
+            if lib is not None and _migrate_collection_type(
+                    url, key, name, lib, kind, [quarter_anime, meta_anime], log=log):
+                by_name.pop(name, None)
+                lib = None
                 changed = True
-            continue
-        pairs = [("name", name), ("collectionType", kind),
-                 ("refreshLibrary", "true" if migrated else "false")]
-        pairs.extend(("paths", p) for p in paths)
-        import urllib.parse
-        jelly._req(url + "/Library/VirtualFolders?" + urllib.parse.urlencode(pairs), key,
-                   method="POST", body={},
-                   timeout=_library_timeout())
-        by_name[name] = {"Name": name, "Locations": paths}
-        changed = True
+                migrated = True
+            if lib is not None:
+                old = [os.path.normpath(p) for p in (lib.get("Locations") or [])]
+                if set(old) != set(want):
+                    r = jelly.book_library(url, key, name, paths, kind,
+                                           owned_root=[quarter_anime, meta_anime],
+                                           timeout=_library_timeout())
+                    if not r.get("ok"):
+                        raise ValueError("季度媒体库路径更新失败：" + name)
+                    lib["Locations"] = paths
+                    by_name[name] = lib
+                    changed = True
+                continue
+            pairs = [("name", name), ("collectionType", kind),
+                     ("refreshLibrary", "false")]
+            pairs.extend(("paths", p) for p in paths)
+            import urllib.parse
+            code, _ = jelly._req(
+                url + "/Library/VirtualFolders?" + urllib.parse.urlencode(pairs), key,
+                method="POST", body={}, timeout=_library_timeout())
+            if code not in (200, 204):
+                raise ValueError(f"季度媒体库创建失败：{name} HTTP{code}")
+            by_name[name] = {"Name": name, "Locations": paths}
+            changed = True
 
+        except Exception as exc:  # noqa: BLE001
+            sync_errors.append((name, exc))
+            log(f"媒体库同步失败，继续处理其余库：{name} {type(exc).__name__}: {str(exc)[:120]}")
     # 删除旧/重复季度库（带数字后缀的历史重复库）以及旧版聚合库
     desired_names = {n for n, _, _ in desired}
     legacy_base = ML.jf_visible_path("/data/user_meta")
@@ -1522,9 +1537,20 @@ def _sync_locked(url, key, user_root, log=print):
                 log("移除旧/重复媒体库：" + str(name))
                 changed = True
     if changed:
-        jelly.refresh_all(url, key)
+        try:
+            # Jellyfin accepts this request immediately and scans in the
+            # background; never wait for a full-library scan here.
+            refresh = jelly.refresh_all(url, key)
+            if not refresh.get("ok"):
+                log("Jellyfin 媒体库已同步，但全库刷新未启动：" +
+                    str(refresh.get("reason") or refresh.get("error") or refresh.get("code") or "未知错误"))
+        except Exception as exc:  # noqa: BLE001
+            log("Jellyfin 媒体库已同步，但全库刷新请求失败：" +
+                f"{type(exc).__name__}: {str(exc)[:120]}")
     try:
         order_views(url, key, [n for n, _, _ in desired])
     except Exception as exc:
         log("Jellyfin 用户库排序失败：" + type(exc).__name__)
-    return {"ok": True, "names": [n for n, _, _ in desired]}
+    return {"ok": not sync_errors, "names": [n for n, _, _ in desired],
+            "errors": [{"name": name, "error": str(exc)[:160]}
+                       for name, exc in sync_errors]}

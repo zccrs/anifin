@@ -58,6 +58,23 @@ class LibraryPathsTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 jelly.book_library("http://jf", "key", "Anifin·追番", ["/new"])
 
+    def test_create_library_defers_refresh_until_batch_is_complete(self):
+        calls = []
+
+        def request(url, token, method="GET", body=None, **kwargs):
+            calls.append((url, method, kwargs.get("timeout")))
+            if method == "GET":
+                return 200, []
+            return 204, ""
+
+        with patch.object(jelly, "_req", side_effect=request):
+            result = jelly.book_library("http://jf", "key", "2026年-十月",
+                                        ["/quarter/2026年-秋季番"], timeout=37)
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("refreshLibrary=false", calls[1][0])
+        self.assertEqual(calls[1][2], 37)
+
 
 if __name__ == "__main__":
     unittest.main()

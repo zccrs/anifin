@@ -445,7 +445,9 @@ def book_library(url, token, name, path, collection_type="tvshows", owned_root=N
                 _req(base + "/Library/VirtualFolders/Paths?" + q, token,
                      method="DELETE", timeout=timeout)
         return {"ok": True, "existed": True, "paths": len(want)}
-    pairs = [("name", name), ("collectionType", collection_type), ("refreshLibrary", "true")]
+    # Library creation is part of a batched sync.  Let the caller trigger one
+    # full refresh after every collection and path has been configured.
+    pairs = [("name", name), ("collectionType", collection_type), ("refreshLibrary", "false")]
     pairs += [("paths", x) for x in paths]
     q = urllib.parse.urlencode(pairs)
     c, _ = _req(base + "/Library/VirtualFolders?" + q, token, method="POST", body={},
