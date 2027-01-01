@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import library
 import source_sites
+import cloud_gate
 import download_sources as DS
 import video_store
 import v115
@@ -1192,6 +1193,8 @@ def offline_add_url(cookies, name, url, log=_log):
             log(f"已加入 115 离线：{name[:60]}")
         return bool(ok)
     except Exception as e:                        # noqa: BLE001
+        if cloud_gate.is_transient_error(e):
+            raise
         log(f"离线添加异常 {name[:30]}: {str(e)[:120]}")
         return False
 
@@ -2656,13 +2659,42 @@ def _run_impl(cfg, log=_log, jf_refresh=None, force=False, follow_check=True, pl
                                  "title": str(it.get("title") or ""), "status": "failed",
                                  "error": "没有可用的 115 账号"})
                         continue
-                    if offline_add(chan_cookies, it.get("title", ""), ih, log=log):
+                    _offline_exc = None
+                    try:
+                        _offline_ok = offline_add(
+                            chan_cookies, it.get("title", ""), ih, log=log)
+                    except Exception as _oe:           # noqa: BLE001
+                        _offline_ok = False
+                        _offline_exc = _oe
+                    if _offline_ok:
                         tasks.append(TS.init_record({
                             "hash": ih, "title": it.get("title", ""), "work": wid,
                             "rel": work.get("path"), "library": work.get("library", "动漫"),
                             "season": season, "ep": ep, "added": int(time.time()),
                             **_batch_extra}, "queued"))
                         result["queued"] += 1
+                    elif _offline_exc is not None and cloud_gate.is_transient_error(_offline_exc):
+                        _otk = TS.init_record({
+                            "hash": ih, "title": it.get("title", ""), "work": wid,
+                            "rel": work.get("path"), "library": work.get("library", "动漫"),
+                            "season": season, "ep": ep, "added": int(time.time()),
+                            "offline_add_pending": True, **_batch_extra}, "queued")
+                        _account = cloud_gate.account_key("115", chan_cookies)
+                        if TS.defer_transient(_otk, _offline_exc, provider="115",
+                                              account=_account):
+                            log(f"追番 {name}: 115 离线提交瞬态失败，{_otk.get('progress_text')}")
+                            tasks.append(_otk)
+                            result["queued"] += 1
+                        else:
+                            _err = TS.transient_failure_error(_otk, _offline_exc)
+                            _record({"work": wid, "season": season, "ep": ep,
+                                     "title": str(it.get("title") or ""), "status": "failed",
+                                     "error": _err})
+                    elif _offline_exc is not None:
+                        log(f"追番 {name}: 115 离线提交失败：{str(_offline_exc)[:120]}")
+                        _record({"work": wid, "season": season, "ep": ep,
+                                 "title": str(it.get("title") or ""), "status": "failed",
+                                 "error": "115 离线提交失败"})
                     else:
                         _record({"work": wid, "season": season, "ep": ep,
                                  "title": str(it.get("title") or ""), "status": "failed",

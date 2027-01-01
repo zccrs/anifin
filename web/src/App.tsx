@@ -2013,11 +2013,16 @@ export default function App() {
     for (const h of ((dl && dl.history) || []) as Any[]) {
       const key = h.work && h.ep ? String(h.work) + ':' + String(h.season || 1) + ':' + String(h.ep) : ''
       const tk = key ? taskByKey.get(key) : null
+      const hStatus = String(h.status || '')
+      const taskLive = !!tk && !['done', 'failed', 'cancelled', 'canceled'].includes(String(tk.status || ''))
+      // 旧失败历史不应遮挡正在自动重试的新任务；任务成功后会原地合并为 done。
+      const showTask = !!tk && (!['done', 'failed'].includes(hStatus) || (hStatus === 'failed' && taskLive))
       let row = h
-      if (tk && !['done', 'failed'].includes(String(h.status || ''))) {
+      if (tk && showTask) {
         const prog = tk.progress != null ? (tk.progress + '%') : ''
         const stateText = tk.error ? ('失败：' + String(tk.error)) : (tk.progress_text || tk.status_text || ((tk.cloud_destination || tk.quark_destination ? '下载中 ' : (tk.downloader_id ? '懒猫下载器 ' : '已找到片源，准备下载 ')) + prog))
-        row = { ...h, ...tk, work: h.work, season: h.season, ep: h.ep, status: h.status, _task: ['queued', 'searching'].includes(String(h.status || '')) ? 'queued' : h.status,
+        const displayStatus = hStatus === 'failed' ? (taskLive ? 'queued' : hStatus) : hStatus
+        row = { ...h, ...tk, work: h.work, season: h.season, ep: h.ep, status: displayStatus, _task: ['queued', 'searching'].includes(displayStatus) ? 'queued' : displayStatus,
           state: stateText, warning: tk.warning || '', accel_message: tk.accel_message || '', error: tk.error || '', at: h.at || tk.at || tk.added || 0 }
       }
       dlRows.push(row)

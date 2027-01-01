@@ -96,6 +96,126 @@ class V115GateTest(unittest.TestCase):
     def tearDown(self):
         reset_all()
 
+    def test_transient_error_classifier_and_labels(self):
+        for message in (
+                "115 账号并发已达上限，请稍后重试",
+                "115 账号写操作并发已达上限，请稍后重试",
+                "115 账号限流冷却中，请 30 秒后重试",
+                "HTTP 429 Too Many Requests",
+                "请求过于频繁",
+                "request timed out"):
+            self.assertTrue(cloud_gate.is_transient_error(message), message)
+        self.assertTrue(cloud_gate.is_transient_error(cloud_gate.CloudRateLimited("冷却中")))
+        self.assertTrue(cloud_gate.is_transient_error(TimeoutError("timed out")))
+        self.assertTrue(cloud_gate.is_transient_error(ConnectionResetError("reset")))
+        for message in ("未找到片源", "115 文件不存在", "无权限访问该文件",
+                        "115 账号已失效", "invalid pickcode", "视频大小超出限制"):
+            self.assertFalse(cloud_gate.is_transient_error(message), message)
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号写操作并发已达上限，请稍后重试"),
+            "115 并发已满")
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号并发已达上限，请稍后重试"),
+            "115 并发已满")
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号限流冷却中，请 30 秒后重试"),
+            "115 账号限流冷却中")
+        self.assertEqual(cloud_gate.transient_error_label(TimeoutError("timed out")),
+                         "网络超时")
+
+    def test_saturated_slots_queue_and_writes_do_not_starve_reads(self):
+        results = []
+        errors = []
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_write():
+            started.set()
+            self.assertTrue(release.wait(timeout=3))
+            return "slow"
+
+        def run(fn):
+            try:
+                results.append(fn())
+            except Exception as exc:                  # noqa: BLE001
+                errors.append(exc)
+
+        cloud_gate.reset("queue-test")
+        try:
+            with patch.dict(os.environ, {
+                    "ANIFIN_CLOUD_MAX_CONCURRENCY": "2",
+                    "ANIFIN_CLOUD_WRITE_INTERVAL": "0",
+                    "ANIFIN_CLOUD_ACQUIRE_TIMEOUT": ""}):
+                threads = [threading.Thread(target=run, args=(
+                    lambda: cloud_gate.call("queue-test", "acct", slow_write,
+                                            kind="write"),))]
+                for i in range(2):
+                    threads.append(threading.Thread(target=run, args=(
+                        lambda i=i: cloud_gate.call(
+                            "queue-test", "acct", lambda: "w%d" % i, kind="write"),)))
+                threads[0].start()
+                self.assertTrue(started.wait(timeout=2))
+                for t in threads[1:]:
+                    t.start()
+                time.sleep(0.05)
+                read_thread = threading.Thread(target=run, args=(
+                    lambda: cloud_gate.call("queue-test", "acct",
+                                            lambda: "read", kind="read"),))
+                read_thread.start()
+                read_thread.join(timeout=1.5)
+                self.assertFalse(read_thread.is_alive(),
+                                 "read starved behind queued writes")
+                self.assertIn("read", results)
+                release.set()
+                for t in threads:
+                    t.join(timeout=3)
+                    self.assertFalse(t.is_alive())
+        finally:
+            release.set()
+            cloud_gate.reset("queue-test")
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results), ["read", "slow", "w0", "w1"])
+
+    def test_direct_link_uses_same_gate_slot_as_other_115_calls(self):
+        reset_all()
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        class Client:
+            def download_url(self, fid, app="web", user_agent=""):
+                calls.append(("link", fid))
+                entered.set()
+                release.wait(timeout=3)
+                return {"url": "https://cdn.example/" + fid, "headers": {}}
+
+            def fs_files(self, payload):
+                calls.append(("list", payload))
+                return {"data": []}
+
+        v115._DL_MAX_CONCURRENCY = 1
+        with patch.object(v115, "client", return_value=Client()):
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                link_future = pool.submit(v115.download_link, "UID=slot", "f1", "ua")
+                self.assertTrue(entered.wait(timeout=2))
+                list_future = pool.submit(
+                    v115.call, "UID=slot", Client(), "fs_files",
+                    {"cid": "0", "limit": 1, "offset": 0, "show_dir": 1})
+                time.sleep(0.1)
+                self.assertFalse(list_future.done(),
+                                 "other 115 call bypassed the shared account slot")
+            finally:
+                release.set()
+            try:
+                self.assertEqual(link_future.result(timeout=3)[0],
+                                 "https://cdn.example/f1")
+                self.assertEqual(list_future.result(timeout=3), {"data": []})
+            finally:
+                pool.shutdown(wait=True)
+        self.assertEqual(calls[0], ("link", "f1"))
+        self.assertEqual(calls[1][0], "list")
+
     def test_listing_and_search_share_cache_and_writes_invalidate(self):
         fake = _115Fake()
         with patch.object(v115, "client", return_value=fake):

@@ -45,6 +45,11 @@ DEFAULT_MAX_RETRIES = 3
 DEFAULT_MAX_HISTORY = 300
 DEFAULT_FAILED_TTL_SECONDS = 7 * 86400
 _MAX_BACKOFF_FACTOR = 8
+# Self-healing task errors (cloud concurrency/cooldown/transient network)
+# retry in place with capped exponential backoff before becoming terminal.
+TRANSIENT_MAX_RETRIES = 8
+TRANSIENT_BACKOFF_BASE = 30.0
+TRANSIENT_BACKOFF_CAP = 600.0
 
 
 class InvalidTransition(ValueError):
@@ -93,6 +98,73 @@ def cooldown_seconds(retries=None, base=None):
         n = 1
     factor = min(2 ** (n - 1), _MAX_BACKOFF_FACTOR)
     return base * factor
+
+
+def transient_backoff_seconds(retries, base=None, cap=None):
+    """Exponential backoff for self-healing task retries, capped."""
+    base = TRANSIENT_BACKOFF_BASE if base is None else max(0.0, float(base))
+    cap = TRANSIENT_BACKOFF_CAP if cap is None else max(0.0, float(cap))
+    try:
+        n = max(1, int(retries or 1))
+    except (TypeError, ValueError):
+        n = 1
+    return min(cap, base * (2 ** (n - 1)))
+
+
+def transient_max_retries():
+    try:
+        return max(0, int(TRANSIENT_MAX_RETRIES))
+    except (TypeError, ValueError):
+        return 8
+
+
+def defer_transient(record, exc, *, now=None, provider="", account=""):
+    """Keep a task queued for an automatic retry after a self-healing error.
+
+    Increments ``retries`` and stores ``retry_after``/``progress_text``; returns
+    True while retries remain (the caller must keep the task pending) and
+    False once the retry budget is exhausted (the caller records a terminal
+    failure). ``progress_text`` is shown in place and no failure history or
+    notification is written for the deferred attempts.
+    """
+    if not isinstance(record, dict):
+        return False
+    import cloud_gate
+    now = time.time() if now is None else float(now)
+    retries = max(0, int(record.get("retries") or 0)) + 1
+    record["retries"] = retries
+    if retries > transient_max_retries():
+        return False
+    backoff = transient_backoff_seconds(retries)
+    cooldown = 0.0
+    if provider and account:
+        try:
+            cooldown = float(cloud_gate.cooldown_remaining(provider, account))
+        except Exception:                              # noqa: BLE001
+            cooldown = 0.0
+    wait = max(backoff, cooldown)
+    label = cloud_gate.transient_error_label(exc)
+    record["retry_after"] = now + wait
+    record["last_transient_error"] = str(exc or "")[:180]
+    record.pop("error", None)
+    record.pop("bili_error", None)
+    record["progress_text"] = "%s，等待自动重试（第 %d 次）" % (label, retries)
+    if "status" in record:
+        record["status"] = "queued"
+    if "task_state" in record:
+        record["task_state"] = "queued"
+    return True
+
+
+def transient_failure_error(record, exc):
+    """Terminal failure text after the self-healing retry budget is used up."""
+    try:
+        retries = max(0, int((record or {}).get("retries") or 1))
+    except (TypeError, ValueError):
+        retries = 1
+    used = max(0, retries - 1)
+    base = str(exc or "")
+    return "%s（已自动重试 %d 次）" % (base, used) if used else base
 
 
 def normalize_record(record, now=None, default_state=None):

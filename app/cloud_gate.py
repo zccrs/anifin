@@ -29,6 +29,10 @@ class CloudRateLimited(RuntimeError):
     """Raised when a cloud account is in rate-limit cooldown."""
 
 
+class CloudBusy(RuntimeError):
+    """Raised only when a caller explicitly configured a wait timeout and it expired."""
+
+
 _CACHE = {}
 _CACHE_GUARD = threading.Lock()
 _CACHE_LOCKS = {}
@@ -176,6 +180,63 @@ def is_rate_limit(exc):
     return bool(re.search(r"(?<![0-9a-f])(?:405|429)(?![0-9a-f])", low))
 
 
+_TRANSIENT_NETWORK_MARKERS = (
+    "timed out", "timeout", "超时", "connection reset", "connection refused",
+    "connection aborted", "broken pipe", "temporarily unavailable",
+    "temporary failure", "remote end closed", "eof occurred",
+    "network is unreachable", "网络不可达", "网络连接", "连接重置", "连接中断",
+    "服务暂时不可用",
+)
+
+
+def is_transient_error(exc):
+    """Whether an error is self-healing (rate limit, cooldown, busy slot, network blip)."""
+    if exc is None:
+        return False
+    if isinstance(exc, (CloudRateLimited, CloudBusy, TimeoutError, ConnectionError,
+                        BrokenPipeError)):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in (
+            110, 104, 111, 32, 101, 113, -2, -3):
+        return True
+    code = getattr(exc, "code", None)
+    if code in (405, 429, 500, 502, 503, 504):
+        return True
+    if is_rate_limit(exc):
+        return True
+    text = str(exc)
+    low = text.lower()
+    if any(x in low for x in ("并发已达上限", "并发已满", "写操作并发",
+                              "concurrency limit")):
+        return True
+    return any(x in low for x in _TRANSIENT_NETWORK_MARKERS)
+
+
+def transient_error_label(exc):
+    """Short user-facing reason for a transient error (e.g. 115 并发已满)."""
+    text = str(exc or "")
+    low = text.lower()
+    if "夸克" in text:
+        provider = "夸克"
+    elif "115" in text:
+        provider = "115"
+    else:
+        provider = ""
+    if any(x in low for x in ("并发已达上限", "并发已满", "写操作并发",
+                              "concurrency limit")):
+        return ("%s 并发已满" % provider).strip()
+    if is_rate_limit(exc) or any(x in low for x in (
+            "限流", "冷却", "rate limit", "too many", "请求过快", "请求过多",
+            "请求过于频繁", "频繁", "qps")):
+        return ("%s 账号限流冷却中" % provider).strip()
+    if any(x in low for x in ("timed out", "timeout", "超时")):
+        return "网络超时"
+    if isinstance(exc, (TimeoutError, ConnectionError, BrokenPipeError)) or any(
+            x in low for x in _TRANSIENT_NETWORK_MARKERS):
+        return "网络连接瞬态异常"
+    return "临时错误"
+
+
 def cooldown_remaining(provider, account):
     p = _provider(provider)
     with p["cooldown_lock"]:
@@ -241,13 +302,21 @@ def _semaphore(provider, account):
 
 
 def _acquire_timeout(p):
+    """Wait limit for a free slot; None (default) queues until a slot frees up."""
     limit = p.get("acquire_timeout")
     if limit is None:
+        raw = os.environ.get("ANIFIN_CLOUD_ACQUIRE_TIMEOUT", "").strip()
+        if not raw:
+            return None
         try:
-            limit = float(os.environ.get("ANIFIN_CLOUD_ACQUIRE_TIMEOUT", "10"))
+            limit = float(raw)
         except (TypeError, ValueError):
-            limit = 10.0
-    return float(limit)
+            return None
+    try:
+        limit = float(limit)
+    except (TypeError, ValueError):
+        return None
+    return limit if limit > 0 else None
 
 
 def _write_lock(provider, account):
@@ -301,24 +370,33 @@ def _execute_once(provider, account, fn, kind, retries):
             remaining = cooldown_remaining(provider, account)
             time.sleep(min(max(remaining, 0.05), _retry_sleep_cap(p)))
 
-        sem = _semaphore(provider, account)
+        sem = None
         acquired_sem = False
-        if sem_key not in held:
-            if not sem.acquire(timeout=_acquire_timeout(p)):
-                raise RuntimeError("%s 账号并发已达上限，请稍后重试" % label)
-            held.add(sem_key)
-            acquired_sem = True
-
         write_lock = None
         acquired_write = False
         tried = False
         try:
+            timeout = _acquire_timeout(p)
+            # Writes wait for the serialized write slot *before* taking a
+            # concurrency slot, so queued writes cannot occupy every semaphore
+            # slot and starve reads. Default timeout is queue-until-free.
             if write and write_key not in held:
                 write_lock = _write_lock(provider, account)
-                if not write_lock.acquire(timeout=_acquire_timeout(p)):
-                    raise RuntimeError("%s 账号写操作并发已达上限，请稍后重试" % label)
+                if timeout is None:
+                    write_lock.acquire()
+                elif not write_lock.acquire(timeout=timeout):
+                    raise CloudBusy("%s 账号写操作并发等待超时，请稍后重试" % label)
                 held.add(write_key)
                 acquired_write = True
+            if sem_key not in held:
+                sem = _semaphore(provider, account)
+                if timeout is None:
+                    sem.acquire()
+                elif not sem.acquire(timeout=timeout):
+                    raise CloudBusy("%s 账号并发等待超时，请稍后重试" % label)
+                held.add(sem_key)
+                acquired_sem = True
+            if write and acquired_write:
                 interval = _write_interval(p)
                 if interval > 0:
                     last = p["last_write"].get(account)
@@ -346,12 +424,12 @@ def _execute_once(provider, account, fn, kind, retries):
             if write and tried:
                 p["last_write"][account] = time.time()
                 invalidate(provider, account)
+            if acquired_sem and sem is not None:
+                sem.release()
+                held.discard(sem_key)
             if acquired_write and write_lock is not None:
                 write_lock.release()
                 held.discard(write_key)
-            if acquired_sem:
-                sem.release()
-                held.discard(sem_key)
 
 
 def call(provider, account, fn, *, kind="read", cache_key=None, ttl=None,
