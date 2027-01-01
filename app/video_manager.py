@@ -1553,7 +1553,7 @@ class VideoManager:
         # 详情读路径零网盘（B09）：核验结果只从后台落盘缓存读，缓存缺失/过期按
         # “不可核验 → 保留本地 strm”处理，同时把作品排给后台核验队列。
         try:
-            verified, current = strm_verify.lookup(self.cfg, work) if files else ({}, True)
+            verified, current = strm_verify.lookup(self.cfg, work, files=files) if files else ({}, True)
         except Exception:                               # noqa: BLE001
             # 缓存损坏也不许影响详情：按不可核验保留本地 strm。
             verified, current = {}, True

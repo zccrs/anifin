@@ -237,6 +237,25 @@ class StrmDedupTests(unittest.TestCase):
         self.assertEqual(result[(1, 1)]["videos"][0]["name"], "Test - S01E01.mkv")
         self.assertEqual(result[(1, 1)]["videos"][0]["size"], 1234)
 
+    def test_refresh_cache_matches_local_strm_after_duplicate_cleanup(self):
+        # 清理重复 strm 后落盘的指纹必须对应清理后的文件集合，否则详情下次
+        # 读取会永远认为缓存过期并重新排队核验。
+        self._strm("Test - S01E01 - 1080p.strm", "f1", "Test - S01E01 - 1080p.mkv")
+        self._strm("Test - S01E01 - 1080p v2.strm", "f2", "Test - S01E01 - 1080p v2.mkv")
+        tree = make_tree([
+            {"n": "Test - S01E01 - 1080p.mkv", "fid": "f1", "fc": 1, "s": 100},
+            {"n": "Test - S01E01 - 1080p v2.mkv", "fid": "f2", "fc": 1, "s": 100},
+        ])
+        with patch.object(video_store, "cookies", return_value="ck"), \
+             patch.object(video_store.v115, "list_dir",
+                          side_effect=lambda ck, cid: list(tree.get(str(cid), []))):
+            strm_verify.refresh(self.cfg, WORK)
+        self.assertEqual(len(list(self.season.glob("*.strm"))), 1)
+        vm = video_manager.VideoManager(self.cfg)
+        _verified, current = strm_verify.lookup(
+            self.cfg, WORK, files=vm._collect_strm_files(WORK))
+        self.assertTrue(current)
+
 
 if __name__ == "__main__":
     unittest.main()

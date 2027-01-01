@@ -147,6 +147,54 @@ class DetailReadPathIsLocalOnlyTests(unittest.TestCase):
         ls.assert_not_called()
         queued.assert_not_called()   # 缓存命中：不再排队核验
 
+    def test_rewritten_and_added_local_strm_invalidate_fresh_cache(self):
+        # 生产现场：18:20 核验缓存只有旧 S01E01 记录；之后批量下载把
+        # S01E01 改成指向新上传（新 pc/文件名）并新增其余集。缓存仍在 TTL 内，
+        # 但本地 strm 集合已变，必须按“不可核验 → 保留本地 strm”处理并重排核验。
+        cfg = self._cfg()
+        d = self._season()
+        ep1 = d / "冰之城墙 - S01E01.strm"
+        ep1.write_text("http://anifin.test/v/115/m1~oldpc/冰之城墙 - S01E01.mkv",
+                       encoding="utf-8")
+        strm_verify.save(cfg, self.WORK, {("115", "m1"): [{
+            "season": 1, "episode": 1, "name": "冰之城墙 - S01E01.mkv",
+            "size": 100, "path": "/115网盘/视频/动漫/Season 01/冰之城墙 - S01E01.mkv",
+            "provider": "115", "fid": "oldfid", "pc": "oldpc", "mount_id": "m1",
+        }]})
+        ep1.write_text("http://anifin.test/v/115/m1~newpc/冰之城墙 第一季 - S01E01.mkv",
+                       encoding="utf-8")
+        self._strm("冰之城墙 第一季 - S01E02.strm", "newpc2")
+        with mock.patch.object(VS, "cookies",
+                               side_effect=AssertionError("detail must not read cloud credentials")) as creds, \
+             mock.patch.object(VS.v115, "list_dir",
+                               side_effect=AssertionError("detail must not list cloud directories")) as ls, \
+             mock.patch.object(strm_verify, "request_refresh", return_value=True) as queued:
+            result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+        self.assertEqual(sorted(result), [(1, 1), (1, 2)])
+        creds.assert_not_called()
+        ls.assert_not_called()
+        queued.assert_called_once()
+
+    def test_legacy_cache_without_files_signature_keeps_local_and_requeues(self):
+        # 旧版缓存没有本地 strm 指纹：不能拿旧快照隐藏本地刚写入的 strm。
+        self._strm("冰之城墙 - S01E01.strm", "f1")
+        cfg = self._cfg()
+        path = Path(strm_verify._cache_path(self.WORK))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            '{"ts": %r, "work": {}, "targets": {"115|m1": [{'
+            '"season": 1, "episode": 1, "name": "other.mkv",'
+            '"provider": "115", "fid": "other", "pc": "other", "mount_id": "m1"}]}}'
+            % time.time(), encoding="utf-8")
+        with mock.patch.object(VS, "cookies",
+                               side_effect=AssertionError("detail must not read cloud credentials")), \
+             mock.patch.object(VS.v115, "list_dir",
+                               side_effect=AssertionError("detail must not list cloud directories")), \
+             mock.patch.object(strm_verify, "request_refresh", return_value=True) as queued:
+            result = video_manager.VideoManager(cfg).existing_video_map(self.WORK)
+        self.assertEqual(sorted(result), [(1, 1)])
+        queued.assert_called_once()
+
     def test_detail_map_does_not_requeue_when_cache_says_unverifiable(self):
         # 后台已核验但“云端找不到该作品目录”（快照为空）时，详情页不能每次
         # 都重新排队打网盘。

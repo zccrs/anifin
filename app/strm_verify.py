@@ -147,8 +147,25 @@ def _encode_targets(verified):
     return out
 
 
-def _fresh_payload(cfg, work, now=None):
-    """未过期的缓存内容；损坏字段（含坏 ts）按过期处理，绝不抛给读路径。"""
+def files_signature(files):
+    """本地 .strm 集合指纹：路径 + URL，用于识别缓存之后新增/改写/删除的 strm。"""
+    items = []
+    for entry in files or []:
+        if not isinstance(entry, dict):
+            continue
+        items.append((str(entry.get("rel") or ""), str(entry.get("url") or "")))
+    items.sort()
+    raw = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _fresh_payload(cfg, work, now=None, files=None):
+    """未过期的缓存内容；损坏字段（含坏 ts）按过期处理，绝不抛给读路径。
+
+    传入 ``files`` 时还要求本地 strm 集合与核验落盘时完全一致；旧版缓存
+    没有指纹、或本地新增/改写/删除了 strm，都按过期处理，避免用旧快照
+    把刚下载的集误判成“网盘已删除”而隐藏。
+    """
     path = _cache_path(work)
     if not path:
         return None
@@ -161,6 +178,10 @@ def _fresh_payload(cfg, work, now=None):
         return None
     if not math.isfinite(ts):
         return None
+    if files is not None:
+        stored = payload.get("files_sig")
+        if not isinstance(stored, str) or stored != files_signature(files):
+            return None
     ttl = ttl_seconds()
     now = time.time() if now is None else now
     if ttl > 0 and (now - ts) > ttl:
@@ -168,36 +189,44 @@ def _fresh_payload(cfg, work, now=None):
     return payload
 
 
-def lookup(cfg, work, now=None):
+def lookup(cfg, work, now=None, files=None):
     """读路径唯一入口：只读本地缓存，绝不触发网盘请求。
 
     返回 ``(records, current)``：``records`` 是 ``{(provider, mount_id): [records]}``；
-    ``current`` 表示是否有未过期的核验快照。缓存缺失/过期时 ``records`` 为 ``{}``，
-    调用方据此按“不可核验 → 保留本地 strm”处理。
+    ``current`` 表示是否有未过期且与当前本地 strm 集合同步的核验快照。缓存缺失/
+    过期/本地新增或改写 strm 后指纹不符时 ``records`` 为 ``{}``，调用方据此按
+    “不可核验 → 保留本地 strm”处理。
     """
-    payload = _fresh_payload(cfg, work, now)
+    payload = _fresh_payload(cfg, work, now, files=files)
     if payload is None:
         return {}, False
     return _decode_targets(payload), True
 
 
-def load(cfg, work, now=None):
-    return lookup(cfg, work, now)[0]
+def load(cfg, work, now=None, files=None):
+    return lookup(cfg, work, now, files=files)[0]
 
 
-def save(cfg, work, verified, now=None):
+def save(cfg, work, verified, now=None, files=None):
     path = _cache_path(work)
     if not path:
         return False
+    if files is None:
+        try:
+            import video_manager as VM
+            files = VM.VideoManager(cfg)._collect_strm_files(work)
+        except Exception:                               # noqa: BLE001
+            files = []
     return _write_json(path, {
         "ts": time.time() if now is None else now,
         "work": _snapshot(work),
+        "files_sig": files_signature(files),
         "targets": _encode_targets(verified),
     })
 
 
 def refresh(cfg, work, *, cleanup=True):
-    """后台核验：列网盘真实视频 → 落盘缓存 → 收敛重复 .strm。
+    """后台核验：列网盘真实视频 → 收敛重复 .strm → 落盘缓存。
 
     只允许后台 worker / 定时任务 / 下载整理调用；详情 GET 不得调用。
     """
@@ -205,12 +234,17 @@ def refresh(cfg, work, *, cleanup=True):
     vm = VM.VideoManager(cfg)
     files = vm._collect_strm_files(work)
     verified = vm._verified_target_records(work) if files else {}
-    save(cfg, work, verified)
     if cleanup and files:
         try:
-            vm.cleanup_duplicate_strm(work, files=files, verified=verified)
+            removed = set(vm.cleanup_duplicate_strm(
+                work, files=files, verified=verified) or [])
         except Exception as exc:                        # noqa: BLE001
             log("清理重复 .strm 失败：%s" % str(exc)[:120])
+        else:
+            if removed:
+                files = [f for f in files
+                         if vm._writable_strm_path(f, work) not in removed]
+    save(cfg, work, verified, files=files)
     return verified
 
 
