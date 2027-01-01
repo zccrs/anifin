@@ -1638,7 +1638,7 @@ export default function App() {
     let ok = 0; const errs: string[] = []
     for (const h of list) {
       try {
-        const r = await post('/api/work/download_episode', { id: String(h.work), season: Number(h.season || 1) || 1, ep: Number(h.ep) })
+        const r = await post('/api/work/download_episode', { id: String(h.work), season: Number(h.season || 1) || 1, ep: Number(h.ep), retry: true })
         if (r && r.ok) ok += 1
         else errs.push((h.title || ('E' + h.ep)) + '：' + ((r && r.error) || '失败'))
       } catch (e) { errs.push((h.title || ('E' + h.ep)) + '：请求失败') }

@@ -4389,8 +4389,12 @@ class H(BaseHTTPRequestHandler):
                     episode = int(body.get("ep") or 1)
                 except (TypeError, ValueError):
                     return self._send(400, {"ok": False, "error": "无效的集号"})
-                r = video_manager.VideoManager(cfg).enqueue_trial_episode(
-                    wid, season=season, episode=episode, log=log, trial=False)
+                if body.get("retry"):
+                    r = video_manager.VideoManager(cfg).retry_failed_download(
+                        wid, season=season, episode=episode, log=log)
+                else:
+                    r = video_manager.VideoManager(cfg).enqueue_trial_episode(
+                        wid, season=season, episode=episode, log=log, trial=False)
                 if r.get("ok"):
                     event_checker.download_requested("download_episode", work_id=wid,
                                                      season=season, ep=episode,

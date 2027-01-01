@@ -1362,7 +1362,7 @@ test('failed download retry button only appears on the downloads page', async ({
   await expect(retry).toBeVisible()
   await retry.click()
   await expect.poll(() => retried.length).toBe(1)
-  expect(retried[0]).toMatchObject({ id: 'demo1', season: 1, ep: 1 })
+  expect(retried[0]).toMatchObject({ id: 'demo1', season: 1, ep: 1, retry: true })
 })
 
 test('transient download retry status replaces old failure without retry button', async ({ page }) => {

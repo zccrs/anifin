@@ -396,6 +396,49 @@ class VodFullFlowTests(HttpAcceptanceBase):
         requested.assert_not_called()
         self.assertEqual(A.C.load()["tasks"], [])
 
+    def test_download_history_retry_replays_bili_record_without_source_lookup(self):
+        cfg = self._cfg()
+        cfg["history"] = [{
+            "work": self.work["id"], "season": 1, "ep": 1, "status": "failed",
+            "error": "115 并发上限", "source": "bilibili",
+            "title": "测试作品 - S01E01", "original_name": "测试作品 - S01E01",
+            "bili": True, "bili_job": "bili-retry-api-1-1",
+            "bili_ep": {"bvid": "BVretry", "cid": 101, "page": 1, "ep_id": 0},
+            "bili_hash": "bili-retry-api-1-1",
+            "bili_kind": "115", "bili_dest": "/tmp/bili-retry-api-1-1.mp4",
+            "bili_cid": "dir-1", "bili_mount_id": "m1",
+            "bili_dir_parts": ["动漫", "测试作品 (2026)", "Season 01"],
+            "bili_filename": "测试作品 - S01E01 - B站官方.mp4",
+            "source_url": "https://www.bilibili.com/video/BVretry",
+            "rel": self.work["path"], "library": "动漫",
+        }]
+        Path(A.C.CFG_PATH).write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        started = []
+        with patch.object(A.library, "get", return_value=self.work), \
+             patch.object(A.library, "catalog_entry", return_value=self.work), \
+             patch.object(engine, "_bili_start_job",
+                          side_effect=lambda c, task, cookies, log=None: started.append(task)), \
+             patch.object(engine, "_bili_storage_target") as storage, \
+             patch.object(engine, "add_video_download") as add, \
+             patch("video_events.wake"), \
+             patch.object(A.event_checker, "download_requested") as requested:
+            r = self.post("/api/work/download_episode",
+                          {"id": self.work["id"], "season": 1, "ep": 1, "retry": True})
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r.get("direct"), r)
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0]["bili_job"], "bili-retry-api-1-1")
+        self.assertEqual(started[0]["bili_kind"], "115")
+        self.assertEqual(started[0]["bili_ep"]["cid"], 101)
+        self.assertEqual(started[0]["bili_filename"], "测试作品 - S01E01 - B站官方.mp4")
+        storage.assert_not_called()
+        add.assert_not_called()
+        requested.assert_called_once()
+        saved = A.C.load()
+        self.assertEqual(len(saved["tasks"]), 1)
+        self.assertEqual(saved["tasks"][0]["bili_job"], "bili-retry-api-1-1")
+        self.assertEqual(saved["history"][0]["bili_job"], "bili-retry-api-1-1")
+
     def test_download_source_season_picks_highest_score_per_group(self):
         self.work["seasons"][0]["episodes"].append({"ep": 2, "name": "第2集"})
         side = [
