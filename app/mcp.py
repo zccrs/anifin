@@ -705,14 +705,15 @@ def t_recommend_remove(a=None):
 # ---------------- tools ----------------
 def t_status(a=None):
     cfg = C.load()
+    engine_state = engine.state_snapshot()
     works, scanning = library.merged(_meta())
     local = sum(1 for w in works if w.get("local"))
     return {"ok": True, "works": len(works), "local": local, "catalog": len(works) - local,
             "quarters": len(seasons.list_quarters(_meta())),
             "following": len(cfg.get("follow") or []),
             "scanning": scanning,
-            "engine": {"running": engine.STATE["running"], "last_run": engine.STATE["last_run"],
-                       "last_result": engine.STATE["last_result"]},
+            "engine": {"running": engine_state["running"], "last_run": engine_state["last_run"],
+                       "last_result": engine_state["last_result"]},
             "translations": _translation_stats(works),
             "public_url": cfg.get("public_base") or ""}
 
@@ -843,7 +844,7 @@ def t_follow_remove(a):
 
 
 def t_check_updates(a=None):
-    if engine.STATE["running"]:
+    if engine.state_snapshot()["running"]:
         return {"ok": True, "started": False, "note": "引擎正在运行中"}
     try:
         event_checker.check_requested(reason="mcp_check")
@@ -855,9 +856,10 @@ def t_check_updates(a=None):
 
 def t_engine_status(a=None):
     cfg = C.load()
-    return {"ok": True, "running": engine.STATE["running"], "last_run": engine.STATE["last_run"],
-            "last_result": engine.STATE["last_result"],
-            "log": engine.STATE["log"][-20:],
+    engine_state = engine.state_snapshot(log_limit=20)
+    return {"ok": True, "running": engine_state["running"], "last_run": engine_state["last_run"],
+            "last_result": engine_state["last_result"],
+            "log": engine_state["log"],
             "tasks": cfg.get("tasks") or [],
             "enabled": (cfg.get("engine") or {}).get("enabled", True),
             "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120)}
@@ -927,9 +929,10 @@ def t_settings_set(a):
 
 def t_logs(a=None):
     cfg = C.load()
+    engine_state = engine.state_snapshot(log_limit=40)
     return {"ok": True,
-            "engine": {"running": engine.STATE["running"], "last_run": engine.STATE["last_run"],
-                       "last_result": engine.STATE["last_result"], "log": engine.STATE["log"][-40:]},
+            "engine": {"running": engine_state["running"], "last_run": engine_state["last_run"],
+                       "last_result": engine_state["last_result"], "log": engine_state["log"]},
             "tasks": cfg.get("tasks") or [],
             "history": (cfg.get("history") or [])[:20],
             "notifications": (cfg.get("notifications") or [])[:15],

@@ -109,13 +109,82 @@ class PlaybackPriorityTest(unittest.TestCase):
             self.assertTrue(follow_entered.wait(1))
             playback.start()
             self.assertTrue(playback_entered.wait(1))
-            self.assertTrue(engine.STATE["running"])
+            self.assertTrue(engine.state_snapshot()["running"])
             release_follow.set()
             follow.join(2)
             playback.join(2)
         self.assertFalse(follow.is_alive())
         self.assertFalse(playback.is_alive())
-        self.assertFalse(engine.STATE["running"])
+        self.assertFalse(engine.state_snapshot()["running"])
+
+    def test_concurrent_follow_playback_state_snapshots_are_consistent(self):
+        previous = {"lane": "previous", "index": 7}
+        with engine._STATE_LOCK:
+            engine.STATE["last_run"] = 7
+            engine.STATE["last_result"] = dict(previous)
+            engine.STATE["log"].clear()
+        result = {"lane": "playback", "index": 8}
+        deepcopy_entered = threading.Event()
+        allow_write = threading.Event()
+        reader_done = threading.Event()
+        snapshots = []
+        original_deepcopy = engine.copy.deepcopy
+        reader_resolved_lock_attempt = threading.Event()
+        reader_was_blocked = threading.Event()
+        reader_acquired_lock = threading.Event()
+
+        class ObservedStateLock:
+            def __init__(self):
+                self.lock = threading.Lock()
+
+            def __enter__(self):
+                if threading.current_thread().name == "state-snapshot-reader":
+                    acquired = self.lock.acquire(blocking=False)
+                    if acquired:
+                        reader_acquired_lock.set()
+                    else:
+                        reader_was_blocked.set()
+                    reader_resolved_lock_attempt.set()
+                    if not acquired:
+                        self.lock.acquire()
+                    return self
+                self.lock.acquire()
+                return self
+
+            def __exit__(self, *_exc):
+                self.lock.release()
+
+        def pause_between_fields(value, *args, **kwargs):
+            if value is result:
+                # _record_result has written last_run but must still write the
+                # matching result while retaining the state lock.
+                deepcopy_entered.set()
+                allow_write.wait(2)
+            return original_deepcopy(value, *args, **kwargs)
+
+        def read_once():
+            snapshots.append(engine.state_snapshot())
+            reader_done.set()
+
+        with patch.object(engine, "_STATE_LOCK", ObservedStateLock()), \
+                patch.object(engine.copy, "deepcopy", side_effect=pause_between_fields):
+            writer = threading.Thread(target=lambda: engine._record_result(result, timestamp=8))
+            writer.start()
+            self.assertTrue(deepcopy_entered.wait(1))
+            reader = threading.Thread(target=read_once, name="state-snapshot-reader")
+            reader.start()
+            self.assertTrue(reader_resolved_lock_attempt.wait(1))
+            # The attempt is known to have reached the lock while the writer
+            # is paused. A missing writer lock acquires immediately and fails.
+            self.assertTrue(reader_was_blocked.is_set())
+            self.assertFalse(reader_acquired_lock.is_set())
+            allow_write.set()
+            writer.join(1)
+            reader.join(1)
+        self.assertFalse(writer.is_alive())
+        self.assertFalse(reader.is_alive())
+        self.assertTrue(reader_done.is_set())
+        self.assertEqual(snapshots[0]["last_run"], snapshots[0]["last_result"]["index"])
 
     def test_concurrent_task_fields_survive_engine_save_merge(self):
         base_task = {"work": "work", "season": 1, "ep": 7, "hash": "h",

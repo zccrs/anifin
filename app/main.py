@@ -129,7 +129,7 @@ def _events_snapshot():
     vals.extend(meta_storage.image_cache_snapshot())
     vals.append(danmu_history.latest_seq())
     try:
-        state = engine.STATE
+        state = engine.state_snapshot()
         vals.append((1 if state.get("running") else 0, int(state.get("last_run") or 0)))
     except Exception:                               # noqa: BLE001
         vals.append((0, 0))
@@ -2393,7 +2393,7 @@ class H(BaseHTTPRequestHandler):
                 hist = download_history.annotate_history(hist, work_index)
                 tasks_raw = download_history.annotate_history(cfg.get("tasks") or [], work_index)
                 hist, tasks_view = download_history.completed_view(
-                    hist, tasks_raw, keep_active=bool(engine.STATE.get("running")))
+                    hist, tasks_raw, keep_active=engine.state_snapshot()["running"])
                 # 下载记录里的 name 只来自下载时的原始文件名，不再从最终 .strm
                 # 路径反查或改写；用户事后移动/改名不影响历史记录。
                 # 老记录补下载类型：从真实 .strm 指向的 /v/<provider>/ 推断
@@ -2411,18 +2411,20 @@ class H(BaseHTTPRequestHandler):
                                     break
                     except (OSError, UnicodeError):
                         pass
+                engine_state = engine.state_snapshot()
                 return self._send(200, {"ok": True, "tasks": tasks_view,
                                         "history": hist[:200],
                                         "danmu_history": danmu_history.records(),
-                                        "engine": {"running": engine.STATE["running"],
-                                                   "last_run": engine.STATE["last_run"],
-                                                   "last_result": engine.STATE["last_result"]}})
+                                        "engine": {"running": engine_state["running"],
+                                                   "last_run": engine_state["last_run"],
+                                                   "last_result": engine_state["last_result"]}})
             if path == "/api/engine/status":
                 cfg = C.load()
-                return self._send(200, {"ok": True, "running": engine.STATE["running"],
-                                        "last_run": engine.STATE["last_run"],
-                                        "last_result": engine.STATE["last_result"],
-                                        "log": engine.STATE["log"][-30:],
+                engine_state = engine.state_snapshot(log_limit=30)
+                return self._send(200, {"ok": True, "running": engine_state["running"],
+                                        "last_run": engine_state["last_run"],
+                                        "last_result": engine_state["last_result"],
+                                        "log": engine_state["log"],
                                         "tasks": cfg.get("tasks") or [],
                                         "interval_minutes": (cfg.get("engine") or {}).get("interval_minutes", 120),
                                         "enabled": (cfg.get("engine") or {}).get("enabled", True)})
