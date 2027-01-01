@@ -1469,18 +1469,22 @@ def wait_subtitle_for_item(item_id, user_id="", subtitle_format="vtt", trace=Non
                       snapshot["episode"], snapshot["movie"], False, trace)
     status = _hls_status_text(info)
     line = (snapshot["subtitle_title"] + "  " + status).replace("-->", "→")
+    start_offset = max(0, int(time.time() - float(snapshot.get("started") or time.time())))
     fmt = str(subtitle_format or "vtt").lower().lstrip(".")
     if fmt == "vtt":
         return {"content_type": "text/vtt; charset=utf-8",
+                "format": "vtt", "text": line, "start_offset": start_offset,
                 "body": "WEBVTT\n\n00:00:00.000 --> 04:00:00.000\n%s\n" % line}
     if fmt in ("ass", "ssa"):
         escaped = line.replace("\\", "\\\\").replace("\n", "\\N").replace(",", "，")
+        header = ("[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\n"
+                  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                  "Style: Default,Arial,28,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,0,2,20,20,24,1\n"
+                  "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
         return {"content_type": "text/x-ssa; charset=utf-8",
-                "body": ("[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\n"
-                         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-                         "Style: Default,Arial,28,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,0,2,20,20,24,1\n"
-                         "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-                         "Dialogue: 0,0:00:00.00,4:00:00.00,Default,,0,0,0,,%s\n" % escaped)}
+                "format": fmt, "text": line, "header": header,
+                "start_offset": start_offset,
+                "body": header + "Dialogue: 0,0:00:00.00,4:00:00.00,Default,,0,0,0,,%s\n" % escaped}
     return None
 
 

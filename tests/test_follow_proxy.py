@@ -31,6 +31,9 @@ class ProxyHandler:
     def end_headers(self):
         pass
 
+    def flush(self):
+        pass
+
     def send_error(self, status):
         self.responses.append(status)
 
@@ -128,12 +131,21 @@ class FollowTests(unittest.TestCase):
         path = f"/jellyfin/Videos/{iid}/ms1/Subtitles/0/Stream.vtt?UserId=user"
         generated = ProxyHandler(path)
         with patch("direct_stream.redirect_target", return_value=""), \
-             patch.object(placeholder, "wait_subtitle_for_item", return_value={
-                 "content_type": "text/vtt; charset=utf-8", "body": "WEBVTT\nstatus 42%"}), \
+             patch.object(placeholder, "wait_subtitle_for_item", side_effect=[
+                 {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                  "text": "status 42%"},
+                 {"content_type": "text/vtt; charset=utf-8", "format": "vtt",
+                  "text": "status 53%"},
+                 None]), \
+             patch("jfproxy.time.sleep"), \
              patch.object(jfproxy, "upstream", side_effect=AssertionError("should intercept")):
             jfproxy.proxy(generated)
         self.assertEqual(generated.responses, [200])
+        self.assertIn(("Transfer-Encoding", "chunked"), generated.sent_headers)
+        self.assertFalse(any(name.lower() == "content-length"
+                             for name, _ in generated.sent_headers))
         self.assertIn(b"status 42%", generated.wfile.getvalue())
+        self.assertIn(b"status 53%", generated.wfile.getvalue())
         self.assertIn(("Cache-Control", "no-store, no-cache, must-revalidate"),
                       generated.sent_headers)
 

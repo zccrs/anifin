@@ -219,16 +219,83 @@ def _subtitle_stream_request(path, method):
     return match.group(1), uid, match.group(2).lower()
 
 
-def _send_wait_subtitle(handler, response):
-    body = str(response.get("body") or "").encode("utf-8")
+def _wait_subtitle_text(response, subtitle_format):
+    text = str(response.get("text") or "")
+    if text:
+        return text
+    body = str(response.get("body") or "")
+    if str(subtitle_format).lower() == "vtt":
+        lines = [line for line in body.splitlines()
+                 if line.strip() and "-->" not in line and line.strip() != "WEBVTT"]
+        return lines[-1] if lines else ""
+    for line in body.splitlines():
+        if line.startswith("Dialogue:"):
+            return line.rsplit(",", 1)[-1]
+    return ""
+
+
+def _wait_subtitle_cue(text, index, subtitle_format):
+    start = int(index)
+    end = start + 1
+    if subtitle_format == "vtt":
+        return ("%02d:%02d:%02d.000 --> %02d:%02d:%02d.000\n%s\n\n" % (
+            start // 3600, (start // 60) % 60, start % 60,
+            end // 3600, (end // 60) % 60, end % 60, text))
+    def ass_time(value):
+        return "%d:%02d:%02d.00" % (value // 3600, (value // 60) % 60, value % 60)
+    safe_text = str(text).replace("\\", "\\\\").replace("\n", "\\N").replace(",", "，")
+    return "Dialogue: 0,%s,%s,Default,,0,0,0,,%s\n" % (
+        ass_time(start), ass_time(end), safe_text)
+
+
+def _send_wait_subtitle(handler, response, refresh=None, refresh_interval=1.0):
+    subtitle_format = str(response.get("format") or "vtt").lower()
     handler.send_response(200)
     handler.send_header("Content-Type", response.get("content_type") or "text/vtt; charset=utf-8")
-    handler.send_header("Content-Length", str(len(body)))
+    if handler.command == "HEAD":
+        handler.send_header("Content-Length", "0")
+    else:
+        handler.send_header("Transfer-Encoding", "chunked")
     handler.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
     handler.send_header("Pragma", "no-cache")
     handler.end_headers()
-    if handler.command != "HEAD":
-        handler.wfile.write(body)
+    if handler.command == "HEAD":
+        return
+
+    def write_chunk(data):
+        payload = data.encode("utf-8")
+        handler.wfile.write(("%X\r\n" % len(payload)).encode("ascii"))
+        handler.wfile.write(payload)
+        handler.wfile.write(b"\r\n")
+        flush = getattr(handler.wfile, "flush", None)
+        if flush:
+            flush()
+
+    try:
+        if subtitle_format == "vtt":
+            write_chunk("WEBVTT\n\n")
+        elif subtitle_format in ("ass", "ssa"):
+            write_chunk(response.get("header") or "")
+        index = max(0, int(response.get("start_offset") or 0))
+        current = response
+        while current:
+            caption = _wait_subtitle_text(current, subtitle_format)
+            if caption:
+                write_chunk(_wait_subtitle_cue(caption, index, subtitle_format))
+                index += 1
+            if not refresh:
+                break
+            time.sleep(max(0.0, float(refresh_interval)))
+            current = refresh()
+        handler.wfile.write(b"0\r\n\r\n")
+        flush = getattr(handler.wfile, "flush", None)
+        if flush:
+            flush()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        return
+    except Exception as exc:  # noqa: BLE001
+        print(f"[jfproxy] wait subtitle stream stopped: {str(exc)[:120]}", flush=True)
+        return
 
 
 def _playback_start_item(path, method, body=None):
@@ -337,7 +404,9 @@ def proxy(handler):
             response = placeholder.wait_subtitle_for_item(
                 item_id, uid, subtitle_format, trace=trace)
             if response:
-                return _send_wait_subtitle(handler, response)
+                refresh = lambda: placeholder.wait_subtitle_for_item(
+                    item_id, uid, subtitle_format, trace=trace)
+                return _send_wait_subtitle(handler, response, refresh=refresh)
         except Exception as exc:  # noqa: BLE001
             print(f"[jfproxy] wait subtitle intercept failed: {str(exc)[:120]}", flush=True)
     up = upstream()
