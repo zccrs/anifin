@@ -1237,7 +1237,7 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
     try:
         if static:
             dimensions = _hls_dimensions(cfg)
-            key = hashlib.sha1(("hls-ph-spinner-v4|%dx%d" % dimensions).encode("utf-8")).hexdigest()
+            key = hashlib.sha1(("hls-ph-spinner-v5|%dx%d" % dimensions).encode("utf-8")).hexdigest()
             out = os.path.join(_cache_dir(), "hls-ph-static-%s.ts" % key)
         else:
             out = _hls_ph_cache_path(text)
@@ -1267,17 +1267,17 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
             if static:
                 # Eight dim dots with a bright dot advancing clockwise at 1 Hz.
                 # The frame contains no work, episode, or status text.
-                radius = "min(w\\,h)*0.12"
-                diagonal = "min(w\\,h)*0.085"
+                radius = "min(iw\\,ih)*0.12"
+                diagonal = "min(iw\\,ih)*0.085"
                 coords = [
-                    ("w/2-10", "h/2-10-%s" % radius),
-                    ("w/2-10+%s" % diagonal, "h/2-10-%s" % diagonal),
-                    ("w/2-10+%s" % radius, "h/2-10"),
-                    ("w/2-10+%s" % diagonal, "h/2-10+%s" % diagonal),
-                    ("w/2-10", "h/2-10+%s" % radius),
-                    ("w/2-10-%s" % diagonal, "h/2-10+%s" % diagonal),
-                    ("w/2-10-%s" % radius, "h/2-10"),
-                    ("w/2-10-%s" % diagonal, "h/2-10-%s" % diagonal),
+                    ("iw/2-10", "ih/2-10-%s" % radius),
+                    ("iw/2-10+%s" % diagonal, "ih/2-10-%s" % diagonal),
+                    ("iw/2-10+%s" % radius, "ih/2-10"),
+                    ("iw/2-10+%s" % diagonal, "ih/2-10+%s" % diagonal),
+                    ("iw/2-10", "ih/2-10+%s" % radius),
+                    ("iw/2-10-%s" % diagonal, "ih/2-10+%s" % diagonal),
+                    ("iw/2-10-%s" % radius, "ih/2-10"),
+                    ("iw/2-10-%s" % diagonal, "ih/2-10-%s" % diagonal),
                 ]
                 parts = ["drawbox=x=%s:y=%s:w=20:h=20:color=0x334155:t=fill" % xy
                          for xy in coords]
@@ -1300,7 +1300,8 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                     filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
             cmd = [
                 ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-f", "lavfi", "-i", "color=c=0x0f172a:s=%dx%d:r=24:d=1" % _hls_dimensions(cfg),
+                "-f", "lavfi", "-i", "color=c=%s:s=%dx%d:r=24:d=1" % (
+                    "0x000000" if static else "0x0f172a", *_hls_dimensions(cfg)),
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
                 "-vf", filt, "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
