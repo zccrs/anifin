@@ -36,6 +36,8 @@ _HLS_ENDLIST_GRACE = 5.0
 _HLS_SESSIONS = {}
 _HLS_LOCK = threading.Lock()
 _HLS_CACHE_LOCK = threading.Lock()
+_HLS_DIR_CLEAN_AT = 0.0
+_HLS_DIR_CLEAN_INTERVAL = 600.0
 _CACHE_LOCK = threading.Lock()
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
@@ -861,6 +863,32 @@ def _hls_cleanup_session_resources(session):
             pass
 
 
+def _hls_cleanup_cache_dirs(now=None):
+    global _HLS_DIR_CLEAN_AT
+    now = now or time.time()
+    with _HLS_LOCK:
+        if now - _HLS_DIR_CLEAN_AT < _HLS_DIR_CLEAN_INTERVAL:
+            return
+        _HLS_DIR_CLEAN_AT = now
+        active_dirs = {str(s.get("real_dir") or "") for s in _HLS_SESSIONS.values()}
+    cdir = _cache_dir()
+    try:
+        names = os.listdir(cdir)
+    except OSError:
+        return
+    for name in names:
+        if not name.startswith("hls-"):
+            continue
+        path = os.path.join(cdir, name)
+        if path in active_dirs or not os.path.isdir(path):
+            continue
+        try:
+            if now - os.path.getmtime(path) > _HLS_TTL:
+                shutil.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
 def _hls_cleanup_stale(now=None):
     now = now or time.time()
     stale = []
@@ -871,6 +899,7 @@ def _hls_cleanup_stale(now=None):
                 stale.append(_HLS_SESSIONS.pop(key))
     for session in stale:
         _hls_cleanup_session_resources(session)
+    _hls_cleanup_cache_dirs(now)
 
 
 def _hls_source_url(cfg, real_url):
@@ -1040,6 +1069,7 @@ def _hls_parse_real_playlist(rdir):
 def _hls_real_worker(session, cfg, real_url, trace):
     ff = ""
     proc = None
+    err_fh = None
     try:
         ff = _find_ffmpeg()
         if not ff or not os.path.isfile(ff):
@@ -1073,7 +1103,9 @@ def _hls_real_worker(session, cfg, real_url, trace):
             "-hls_segment_filename", os.path.join(rdir, "real_%05d.ts"),
             os.path.join(rdir, "real.m3u8"),
         ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        err_path = os.path.join(rdir, "ffmpeg.err")
+        err_fh = open(err_path, "w+", encoding="utf-8", errors="ignore")
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_fh,
                                 text=True, env=_ffmpeg_env(ff))
         with _HLS_LOCK:
             session["proc"] = proc
@@ -1097,7 +1129,10 @@ def _hls_real_worker(session, cfg, real_url, trace):
         segments, target, endlist = _hls_parse_real_playlist(rdir)
         err = ""
         try:
-            err = (proc.stderr.read() if proc.stderr else "") or ""
+            if err_fh is not None:
+                err_fh.flush()
+                err_fh.seek(0)
+                err = err_fh.read() or ""
         except Exception:
             pass
         with _HLS_LOCK:
@@ -1134,6 +1169,11 @@ def _hls_real_worker(session, cfg, real_url, trace):
                     proc.kill()
             except Exception:
                 pass
+        if err_fh is not None:
+            try:
+                err_fh.close()
+            except Exception:
+                pass
 
 
 def _hls_ensure_real(session, cfg, trace, deadline):
@@ -1168,6 +1208,28 @@ def _hls_ensure_real(session, cfg, trace, deadline):
     worker.start()
 
 
+def _hls_kick_placeholder_ts(session, text):
+    if not text:
+        return
+    with _HLS_LOCK:
+        if session.get("ph_pending_text") == text:
+            return
+        session["ph_pending_text"] = text
+    def worker():
+        try:
+            path = _hls_placeholder_ts(text)
+        except Exception:
+            path = ""
+        with _HLS_LOCK:
+            if session.get("ph_pending_text") == text:
+                session["ph_pending_text"] = ""
+            if (path and os.path.isfile(path)
+                    and str(session.get("ph_text") or "") == text):
+                session["ph_ts"] = path
+                session["ph_ready_text"] = text
+    threading.Thread(target=worker, name="placeholder-hls-ts", daemon=True).start()
+
+
 def _hls_refresh_status(session, cfg, trace, deadline):
     with _HLS_LOCK:
         if session.get("real_started") or session.get("real_done"):
@@ -1185,6 +1247,9 @@ def _hls_refresh_status(session, cfg, trace, deadline):
         if text:
             with _HLS_LOCK:
                 session["ph_text"] = text
+                changed = text != session.get("ph_ready_text")
+            if changed:
+                _hls_kick_placeholder_ts(session, text)
 
 
 def _hls_segment_url(base_path, kind, index, sign_url=None):
@@ -1273,19 +1338,13 @@ def _serve_hls_segment(handler, seg):
         session["last_seen"] = time.time()
         ph_ts = session.get("ph_ts") or ""
         ph_text = str(session.get("ph_text") or "")
+        ph_ready = str(session.get("ph_ready_text") or "")
         rdir = session.get("real_dir") or ""
         segments = list(session.get("real_segments") or [])
     fp = ""
     if seg["kind"] == "ph":
-        if ph_text:
-            try:
-                fresh_ts = _hls_placeholder_ts(ph_text)
-                if fresh_ts:
-                    ph_ts = fresh_ts
-                    with _HLS_LOCK:
-                        session["ph_ts"] = fresh_ts
-            except Exception:
-                pass
+        if ph_text and ph_text != ph_ready:
+            _hls_kick_placeholder_ts(session, ph_text)
         fp = ph_ts
     else:
         index = int(seg["index"])
@@ -1350,7 +1409,7 @@ def _serve_hls_segment(handler, seg):
 
 
 def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
-               request_started, trace, request_deadline):
+               request_started, trace, request_deadline, stale_playback_error=None):
     _hls_cleanup_stale()
     key = _hls_key(parsed)
     now = time.time()
@@ -1412,19 +1471,20 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
                 target=lambda _w=work: _queue_playback(
                     _w, parsed["season"], parsed["episode"], parsed["movie"], trace),
                 daemon=True).start()
-            title = str(work.get("title") or parsed["work_id"])
-            ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
-            info = dict(info)
-            info["text"] = "《%s》%s\n正在准备播放，请稍候" % (title, ep_label)
+            if not info.get("error"):
+                title = str(work.get("title") or parsed["work_id"])
+                ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
+                info = dict(info)
+                info["text"] = "《%s》%s\n正在准备播放，请稍候" % (title, ep_label)
         except Exception:
             pass
     # Keep today's wait timeout effective before switching to the HLS prompt
     # stream: if the real .strm arrives during the wait, use the native 302.
     waited = False
     wait_s = 0
-    if handler.command != "HEAD":
+    if handler.command != "HEAD" and not info.get("error"):
         try:
-            wait_s = timing.seconds("placeholder_wait_seconds", cfg)
+            wait_s = timing.seconds("placeholder_wait_seconds")
         except Exception:
             wait_s = 0
     if wait_s > 0:
@@ -1452,7 +1512,8 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
                     err_at = int(perr.get("at") or 0)
                 except (TypeError, ValueError):
                     err_at = 0
-                if perr.get("error") and err_at >= start_sec:
+                if (perr.get("error") and err_at >= start_sec
+                        and perr != stale_playback_error):
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -1481,6 +1542,7 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
     ts = _bounded_call(request_deadline, lambda: _hls_placeholder_ts(text), "")
     if not ts or not os.path.isfile(ts):
         return False
+    session_started = time.time()
     session = {
         "key": key,
         "base_path": _hls_base_path(parsed),
@@ -1488,10 +1550,12 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "season": parsed["season"],
         "episode": parsed["episode"],
         "movie": parsed["movie"],
-        "started": now,
-        "last_seen": now,
+        "started": session_started,
+        "last_seen": session_started,
         "ph_ts": ts,
         "ph_text": text,
+        "ph_ready_text": text,
+        "ph_pending_text": "",
         "ph_count": _HLS_INITIAL_SEGMENTS,
         "real_status": "idle",
         "real_url": "",
@@ -1506,8 +1570,11 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "real_error": "",
         "proc": None,
     }
-    with _HLS_LOCK:
-        _HLS_SESSIONS[key] = session
+    # HEAD must not persist a session: a following GET still needs the wait
+    # timeout, playback event and queue trigger. Only GET creates a session.
+    if handler.command != "HEAD":
+        with _HLS_LOCK:
+            _HLS_SESSIONS[key] = session
     body = _hls_manifest(session, sign_url)
     _send_hls_manifest(handler, body)
     return True
@@ -1581,7 +1648,8 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
         hls_attempted = True
         try:
             if _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
-                          request_started, trace, request_deadline):
+                          request_started, trace, request_deadline,
+                          stale_playback_error=stale_playback_error):
                 return
         except Exception as exc:
             print("[placeholder] HLS 模式异常，回退提示 MP4: %s" % str(exc)[:120], flush=True)

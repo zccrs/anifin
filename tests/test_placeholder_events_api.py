@@ -1045,6 +1045,130 @@ class PlaceholderServeTest(unittest.TestCase):
         make_ts.assert_not_called()
         self.assertEqual(placeholder._HLS_SESSIONS, {})
 
+    def test_hls_head_does_not_bypass_wait_or_trigger_on_followup_get(self):
+        path = "/v/placeholder/abcdef123456/S01E01"
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
+        cfg = {"vod_mode": "hls",
+               "timing": {"placeholder_wait_seconds": 10,
+                          "placeholder_request_seconds": 20}}
+        def seconds(key, _cfg=None):
+            return 0.12 if key == "placeholder_wait_seconds" else 20
+        waits = []
+        def wait(ver, remaining):
+            waits.append(remaining)
+            time.sleep(min(0.03, remaining))
+            return ver
+        queued = []
+        h_head = FakeHandler()
+        h_head.command = "HEAD"
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("timing.seconds", side_effect=seconds), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting"}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback",
+                          side_effect=lambda *a, **k: queued.append(a)), \
+             patch("video_events.request_playback") as request_playback, \
+             patch("video_events.version", return_value=0), \
+             patch("video_events.wait", side_effect=wait), \
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
+            placeholder.serve(h_head, path)
+        self.assertEqual(h_head.responses, [200])
+        self.assertEqual(h_head.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertEqual(waits, [])
+        request_playback.assert_not_called()
+        self.assertEqual(placeholder._HLS_SESSIONS, {})
+
+        h_get = FakeHandler()
+        started = time.monotonic()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("timing.seconds", side_effect=seconds), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting"}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback",
+                          side_effect=lambda *a, **k: queued.append(a)), \
+             patch("video_events.request_playback") as request_playback, \
+             patch("video_events.version", return_value=0), \
+             patch("video_events.wait", side_effect=wait), \
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
+            placeholder.serve(h_get, path)
+        self.assertGreaterEqual(time.monotonic() - started, 0.08)
+        self.assertEqual(h_get.responses, [200])
+        self.assertGreaterEqual(len(waits), 1)
+        request_playback.assert_called_once()
+        for _ in range(50):
+            if queued:
+                break
+            time.sleep(0.01)
+        self.assertGreaterEqual(len(queued), 1)
+        self.assertEqual(len(placeholder._HLS_SESSIONS), 1)
+
+    def test_hls_info_error_skips_wait(self):
+        path = "/v/placeholder/abcdef123456/S01E01"
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
+        cfg = {"vod_mode": "hls",
+               "timing": {"placeholder_wait_seconds": 10,
+                          "placeholder_request_seconds": 20}}
+        h = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch("timing.seconds", return_value=10), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": False, "error": "下载失败",
+                                        "text": "播放失败"}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch("video_events.request_playback"), \
+             patch("video_events.wait") as wait, \
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
+            placeholder.serve(h, path)
+        self.assertEqual(h.responses, [200])
+        wait.assert_not_called()
+
+    def test_hls_stale_playback_error_does_not_end_wait(self):
+        path = "/v/placeholder/abcdef123456/S01E01"
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
+        wait_key = "abcdef123456:1:1"
+        stale_error = {"error": "旧错误", "at": int(time.time())}
+        cfg = {"vod_mode": "hls",
+               "timing": {"placeholder_wait_seconds": 10,
+                          "placeholder_request_seconds": 20},
+               "playback_errors": {wait_key: stale_error}}
+        def seconds(key, _cfg=None):
+            return 0.12 if key == "placeholder_wait_seconds" else 20
+        waits = []
+        def wait(ver, remaining):
+            waits.append(remaining)
+            time.sleep(min(0.03, remaining))
+            return ver
+        h = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder.C, "patch", return_value=cfg), \
+             patch("timing.seconds", side_effect=seconds), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting",
+                                        "task": {"progress": 1}}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch("video_events.request_playback"), \
+             patch("video_events.version", return_value=0), \
+             patch("video_events.wait", side_effect=wait), \
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
+            placeholder.serve(h, path)
+        self.assertGreaterEqual(len(waits), 1)
+        self.assertEqual(h.responses, [200])
+
     def test_hls_placeholder_segments_follow_latest_status(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         files = {}
@@ -1081,9 +1205,16 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "下载中 50%",
                                         "task": {"progress": 50}}), \
-             patch.object(placeholder, "_hls_ensure_real"):
+             patch.object(placeholder, "_hls_ensure_real"), \
+             patch.object(placeholder, "_hls_placeholder_ts", side_effect=make_ts):
             placeholder.serve(h2, path)
         self.assertEqual(h2.responses, [200])
+        session = placeholder._hls_session(placeholder.parse_path(path))
+        for _ in range(100):
+            if session.get("ph_ready_text") == "下载中 50%":
+                break
+            time.sleep(0.01)
+        self.assertEqual(session.get("ph_ready_text"), "下载中 50%")
         hseg1 = FakeHandler()
         with patch.object(placeholder, "_hls_placeholder_ts", side_effect=make_ts):
             placeholder.serve(hseg1, path + "/hls/ph/1.ts")
@@ -1133,6 +1264,105 @@ class PlaceholderServeTest(unittest.TestCase):
                 res = placeholder._hls_probe_source("/ff", "src")
             self.assertFalse(res["ok"])
             self.assertIn(reason, res["reason"])
+
+    def test_hls_real_worker_success_segments_and_endlist(self):
+        ff = self.root / "ff"
+        ff.write_text(
+            "#!/bin/sh\n"
+            "playlist=\"\"\n"
+            "for arg in \"$@\"; do case \"$arg\" in *.m3u8) playlist=\"$arg\" ;; esac; done\n"
+            "dir=$(dirname \"$playlist\")\n"
+            "printf 'SEG0' > \"$dir/real_00000.ts\"\n"
+            "printf 'SEG1' > \"$dir/real_00001.ts\"\n"
+            "printf '%s\\n' '#EXTM3U' '#EXT-X-VERSION:6' '#EXT-X-TARGETDURATION:2' "
+            "'#EXT-X-MEDIA-SEQUENCE:0' '#EXTINF:2.000000,' 'real_00000.ts' "
+            "'#EXTINF:2.000000,' 'real_00001.ts' '#EXT-X-ENDLIST' > \"$playlist\"\n"
+            "exit 0\n",
+            encoding="utf-8")
+        ff.chmod(0o755)
+        session = {"real_status": "probing"}
+        with patch.object(placeholder, "_find_ffmpeg", return_value=str(ff)), \
+             patch.object(placeholder, "_hls_source_url", return_value="src"), \
+             patch.object(placeholder, "_hls_probe_source", return_value={"ok": True}), \
+             patch.object(placeholder, "_cache_dir", return_value=str(self.root)):
+            placeholder._hls_real_worker(session, {}, "http://x/real", "trace")
+        self.assertEqual(session["real_status"], "done")
+        self.assertTrue(session["real_done"])
+        self.assertEqual([s[0] for s in session["real_segments"]],
+                         ["real_00000.ts", "real_00001.ts"])
+        session.update({
+            "base_path": "/v/placeholder/abcdef123456/S01E01",
+            "started": time.time(), "ph_count": 2, "ph_text": "x",
+            "ph_ready_text": "x", "real_started": False, "fallback": False,
+            "endlist_served": False, "endlist_served_at": 0.0,
+            "real_target_duration": 1,
+        })
+        body = placeholder._hls_manifest(session)
+        self.assertIn("#EXT-X-DISCONTINUITY", body)
+        self.assertIn("/v/placeholder/abcdef123456/S01E01/hls/real/0.ts", body)
+        self.assertIn("#EXT-X-ENDLIST", body)
+
+    def test_hls_active_complex_session_ends_manifest(self):
+        path = "/v/placeholder/abcdef123456/S01E01"
+        ts = self.root / "ph.ts"
+        ts.write_bytes(b"ts-placeholder")
+        ff = self.root / "ff"
+        ff.write_bytes(b"")
+        cfg = self._hls_cfg()
+        h1 = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "检索中 10%",
+                                        "task": {"progress": 10}}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch("video_events.request_playback"), \
+             patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
+            placeholder.serve(h1, path)
+        self.assertEqual(h1.responses, [200])
+        session = placeholder._hls_session(placeholder.parse_path(path))
+        with patch.object(placeholder, "_find_ffmpeg", return_value=str(ff)), \
+             patch.object(placeholder, "_hls_source_url", return_value="src"), \
+             patch.object(placeholder, "_hls_probe_source",
+                          return_value={"ok": False, "reason": "多个音轨"}):
+            placeholder._hls_real_worker(session, cfg, "http://x/real", "trace")
+        self.assertEqual(session["real_status"], "complex")
+        self.assertTrue(session["fallback"])
+        h2 = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder, "_hls_ensure_real"):
+            placeholder.serve(h2, path)
+        self.assertEqual(h2.responses, [200])
+        body = h2.wfile.getvalue().decode()
+        self.assertIn("#EXT-X-ENDLIST", body)
+        self.assertNotIn("#EXT-X-DISCONTINUITY", body)
+
+    def test_hls_cleanup_expired_cache_dirs(self):
+        old = self.root / "hls-old"
+        old.mkdir()
+        active_old = self.root / "hls-active"
+        active_old.mkdir()
+        fresh = self.root / "hls-fresh"
+        fresh.mkdir()
+        old_time = time.time() - 5 * 3600
+        os.utime(old, (old_time, old_time))
+        os.utime(active_old, (old_time, old_time))
+        session = {"key": ("x", 1, 1, False), "started": time.time(),
+                   "last_seen": time.time(), "real_dir": str(active_old)}
+        with placeholder._HLS_LOCK:
+            placeholder._HLS_SESSIONS[("x", 1, 1, False)] = session
+        old_flag = placeholder._HLS_DIR_CLEAN_AT
+        placeholder._HLS_DIR_CLEAN_AT = 0.0
+        try:
+            with patch.object(placeholder, "_cache_dir", return_value=str(self.root)):
+                placeholder._hls_cleanup_cache_dirs()
+        finally:
+            placeholder._HLS_DIR_CLEAN_AT = old_flag
+        self.assertFalse(old.exists())
+        self.assertTrue(active_old.exists())
+        self.assertTrue(fresh.exists())
 
     def test_hls_real_worker_complex_source_falls_back(self):
         ff = self.root / "ff"
