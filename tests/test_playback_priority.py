@@ -118,56 +118,45 @@ class PlaybackPriorityTest(unittest.TestCase):
         self.assertFalse(engine.state_snapshot()["running"])
 
     def test_concurrent_follow_playback_state_snapshots_are_consistent(self):
+        previous = {"lane": "previous", "index": 7}
         with engine._STATE_LOCK:
-            engine.STATE["last_run"] = 0
-            engine.STATE["last_result"] = None
+            engine.STATE["last_run"] = 7
+            engine.STATE["last_result"] = dict(previous)
             engine.STATE["log"].clear()
-        stop_reader = threading.Event()
-        read_errors = []
+        result = {"lane": "playback", "index": 8}
+        deepcopy_entered = threading.Event()
+        allow_write = threading.Event()
+        reader_done = threading.Event()
         snapshots = []
+        original_deepcopy = engine.copy.deepcopy
 
-        def run_impl(_cfg, playback_only=False, **_kwargs):
-            for index in range(100):
-                result = {"lane": "playback" if playback_only else "follow",
-                          "index": index}
-                engine._record_result(result, timestamp=index + 1)
-                engine._log("state test %s %d" % (result["lane"], index))
-            return {"ok": True}
+        def pause_between_fields(value, *args, **kwargs):
+            if value is result:
+                # _record_result has written last_run but must still write the
+                # matching result while retaining the state lock.
+                deepcopy_entered.set()
+                allow_write.wait(2)
+            return original_deepcopy(value, *args, **kwargs)
 
-        def reader():
-            while not stop_reader.is_set():
-                try:
-                    snap = engine.state_snapshot(log_limit=30)
-                    snapshots.append(snap)
-                    if len(snap["log"]) > 30:
-                        read_errors.append("log limit exceeded")
-                    if snap["last_result"] is not None:
-                        if set(snap["last_result"]) != {"lane", "index"}:
-                            read_errors.append("partial last_result")
-                except Exception as exc:
-                    read_errors.append(str(exc))
-                    return
+        def read_once():
+            snapshots.append(engine.state_snapshot())
+            reader_done.set()
 
-        with patch.object(engine, "_run_impl", side_effect=run_impl):
-            read_thread = threading.Thread(target=reader)
-            follow = threading.Thread(target=lambda: engine.run({}, follow_check=True))
-            playback = threading.Thread(target=lambda: engine.run(
-                {}, follow_check=False, playback_only=True))
-            read_thread.start()
-            follow.start()
-            playback.start()
-            follow.join(3)
-            playback.join(3)
-            stop_reader.set()
-            read_thread.join(2)
-        self.assertFalse(follow.is_alive())
-        self.assertFalse(playback.is_alive())
-        self.assertFalse(read_thread.is_alive())
-        self.assertTrue(snapshots)
-        self.assertEqual(read_errors, [])
-        snap = engine.state_snapshot(log_limit=30)
-        self.assertEqual(len(snap["log"]), 30)
-        self.assertIn(snap["last_result"]["lane"], ("follow", "playback"))
+        with patch.object(engine.copy, "deepcopy", side_effect=pause_between_fields):
+            writer = threading.Thread(target=lambda: engine._record_result(result, timestamp=8))
+            writer.start()
+            self.assertTrue(deepcopy_entered.wait(1))
+            reader = threading.Thread(target=read_once)
+            reader.start()
+            # With a shared lock the reader cannot observe the half-written pair.
+            self.assertFalse(reader_done.wait(0.05))
+            allow_write.set()
+            writer.join(1)
+            reader.join(1)
+        self.assertFalse(writer.is_alive())
+        self.assertFalse(reader.is_alive())
+        self.assertTrue(reader_done.is_set())
+        self.assertEqual(snapshots[0]["last_run"], snapshots[0]["last_result"]["index"])
 
     def test_concurrent_task_fields_survive_engine_save_merge(self):
         base_task = {"work": "work", "season": 1, "ep": 7, "hash": "h",
