@@ -11,6 +11,8 @@ import json
 import time
 import urllib.request
 import urllib.parse
+import ipaddress
+import socket
 import uuid
 
 import config as C
@@ -297,10 +299,28 @@ def report_client_status(body, now=None):
 
 def save_callback_endpoint(endpoint):
     """保存已通过 MCP key 校验的客户端回调地址。"""
-    callback = str(endpoint or "").strip()[:2048]
+    callback = str(endpoint or "").strip()
+    if len(callback) > 2048:
+        return False
     if callback:
         parsed = urllib.parse.urlparse(callback)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            return False
+        hostname = (parsed.hostname or "").rstrip(".").lower()
+        if not hostname:
+            return False
+        if hostname == "localhost" or hostname.endswith(".localhost") or hostname == "metadata.google.internal":
+            return False
+        try:
+            addresses = [ipaddress.ip_address(hostname)]
+        except ValueError:
+            try:
+                addresses = [ipaddress.ip_address(info[4][0]) for info in
+                             socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80),
+                                                type=socket.SOCK_STREAM)]
+            except (OSError, ValueError):
+                return False
+        if not addresses or any(not addr.is_global for addr in addresses):
             return False
     cfg = C.load()
     a = dict(cfg.get("assistant") or {})

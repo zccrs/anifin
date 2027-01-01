@@ -4505,7 +4505,7 @@ function Settings(p: Any) {
         )}
         {asstPing && asstPing.endpoint === false && (
           <div role="status" className="mb-3 rounded-xl border border-current/20 bg-current/5 px-3 py-2 text-xs leading-5 text-[color:var(--text-3)]">
-            尚未配置小龙猫消息接口，无法主动发探测消息；可在下方填写“小龙猫消息接口”并保存。
+            尚未收到小龙猫上报的回调地址，暂时无法主动发探测消息；连接后会自动配置。
           </div>
         )}
         <div className="mb-3 flex flex-wrap items-center gap-2">

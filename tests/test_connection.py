@@ -173,9 +173,10 @@ class ConnectionStatusTest(unittest.TestCase):
         self.assertEqual(st["status"], "online")
         self.assertEqual(st["offline_reason"], "")
     def test_reported_webhook_is_saved_and_used_for_delivery(self):
-        result = mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "initialize",
-                             "params": {"clientInfo": {"name": "hermes", "callbackUrl": "https://cat.example/hook"}}},
-                            key="valid-key")
+        with patch.object(AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]):
+            result = mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "initialize",
+                                 "params": {"clientInfo": {"name": "hermes", "callbackUrl": "https://cat.example/hook"}}},
+                                key="valid-key")
         self.assertIn("result", result)
         self.assertEqual(C.load()["assistant"]["endpoint"], "https://cat.example/hook")
         response = MagicMock()
@@ -197,8 +198,9 @@ class ConnectionStatusTest(unittest.TestCase):
         def initialize(url, key="valid-key"):
             return mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "initialize",
                                "params": {"clientInfo": {"name": "hermes", "callback_url": url}}}, key=key)
-        initialize("https://old.example/hook")
-        initialize("https://new.example/hook")
+        with patch.object(AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]):
+            initialize("https://old.example/hook")
+            initialize("https://new.example/hook")
         self.assertEqual(C.load()["assistant"]["endpoint"], "https://new.example/hook")
 
     def test_keyless_status_cannot_overwrite_endpoint(self):
@@ -213,6 +215,25 @@ class ConnectionStatusTest(unittest.TestCase):
         mcp.handle(rpc, key="valid-key")
         mcp.handle(rpc, key="wrong-key")
         self.assertEqual(C.load()["assistant"]["endpoint"], "https://saved.example/hook")
+
+    def test_private_and_loopback_webhooks_are_rejected(self):
+        for url in ("http://127.0.0.1/hook", "http://10.0.0.8/hook", "http://169.254.169.254/latest/meta-data/"):
+            with self.subTest(url=url):
+                self.assertFalse(AST.save_callback_endpoint(url))
+        self.assertFalse(AST.save_callback_endpoint("https://localhost/hook"))
+
+    def test_public_webhook_is_saved_and_delivered(self):
+        url = "https://203.0.113.10/hook"
+        # Documentation-only address blocks are intentionally non-global; use a public hostname
+        # with deterministic DNS resolution for this unit test.
+        with patch.object(AST.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("8.8.8.8", 443))]):
+            self.assertTrue(AST.save_callback_endpoint("https://cat.example/hook"))
+        response = MagicMock()
+        response.__enter__.return_value = response
+        with patch.object(AST.urllib.request, "urlopen", return_value=response) as send:
+            _, sent = AST.enqueue("test", "hello", notify_user=False)
+        self.assertTrue(sent)
+        self.assertEqual(send.call_args.args[0].full_url, "https://cat.example/hook")
 
     def test_valid_key_clears_offline_reason(self):
         C.patch({"assistant": {"connection": {"connected": False, "offline_reason": "key_invalid",
