@@ -115,7 +115,7 @@ class TimingTest(unittest.TestCase):
             except Exception as exc:  # pragma: no cover - surfaced below
                 errors.append(exc)
 
-        with redirect_stdout(output):
+        with patch.object(timing, "_LOG_STREAM", output):
             threads = [threading.Thread(target=worker, args=(n,))
                        for n in range(thread_count)]
             for thread in threads:
@@ -138,15 +138,12 @@ class TimingTest(unittest.TestCase):
             if match and match.group(1) in own_traces:
                 lines.append(line)
         self.assertEqual(len(lines), thread_count * per_thread * 2)
-        # redirect_stdout is process-wide. Other suite threads may write
-        # unrelated output into the captured stream, so validate every line
-        # carrying our marker and leave unrelated output out of this check.
         for line in timing_lines:
             self.assertRegex(line, pattern)
             self.assertEqual(line.count("[playback-timing]"), 1)
 
         exact = io.StringIO()
-        with redirect_stdout(exact):
+        with patch.object(timing, "_LOG_STREAM", exact):
             timing.emit("a" * 12, "config_load_wait", 1.5, count=3)
             timing.emit("b" * 12, "direct_total", 2.5)
         exact_lines = [line for line in exact.getvalue().splitlines()
