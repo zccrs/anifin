@@ -18,8 +18,8 @@ LIMITS = {
     "pending_retry_seconds": (300, 5, 86400),
     "segment_delay_seconds": (12, 0, 600),
     "placeholder_wait_seconds": (10, 0, 120),
-    "playback_direct_budget_seconds": (10, 1, 120),
-    "placeholder_request_seconds": (10, 1, 120),
+    "playback_direct_budget_seconds": (20, 1, 120),
+    "placeholder_request_seconds": (20, 1, 120),
 }
 DEFAULTS = {key: values[0] for key, values in LIMITS.items()}
 

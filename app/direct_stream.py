@@ -7,6 +7,7 @@ import threading
 import urllib.parse
 import urllib.request
 import time
+import uuid
 
 import config as C
 import jelly
@@ -15,6 +16,16 @@ import video_store
 import meta_layout as ML
 
 _RESOLVE_SLOTS = threading.BoundedSemaphore(8)
+
+
+def _timed(trace, stage, callback):
+    started = time.perf_counter()
+    try:
+        return callback()
+    finally:
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        print("[playback-timing] trace=%s stage=%s elapsed_ms=%.1f" %
+              (trace, stage, elapsed_ms), flush=True)
 
 
 def _token(headers, query):
@@ -92,7 +103,19 @@ def redirect_target(handler, cfg=None):
     if not match or (query.get("static") or [""])[0].lower() != "true":
         return ""
     request_started = time.monotonic()
-    cfg = cfg or C.load()
+    trace = uuid.uuid4().hex[:12]
+    total_started = time.perf_counter()
+    try:
+        if not cfg:
+            cfg = _timed(trace, "config_load", C.load)
+        return _redirect_target_valid(handler, cfg, match.group(1), query,
+                                      request_started, trace)
+    finally:
+        print("[playback-timing] trace=%s stage=direct_total elapsed_ms=%.1f" %
+              (trace, (time.perf_counter() - total_started) * 1000), flush=True)
+
+
+def _redirect_target_valid(handler, cfg, item_id, query, request_started, trace):
     deadline = request_started + timing.seconds("playback_direct_budget_seconds", cfg)
     if cfg.get("stream_mode") != "direct":
         return ""
@@ -107,14 +130,16 @@ def redirect_target(handler, cfg=None):
         return ""
     try:
         # 使用请求者自己的令牌校验用户及媒体播放权限。
-        _, user = jelly._req(base + "/Users/Me", token, timeout=max(0.05, deadline - time.monotonic()))
+        _, user = _timed(trace, "jellyfin_user", lambda: jelly._req(
+            base + "/Users/Me", token, timeout=max(0.05, deadline - time.monotonic())))
         uid = user.get("Id")
         policy = user.get("Policy") or {}
         if not uid or policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
             return ""
-        item_id = match.group(1)
-        _, info = jelly._req(base + "/Items/" + item_id + "/PlaybackInfo?UserId=" + uid,
-                             token, method="POST", body={"UserId": uid, "IsPlayback": True}, timeout=max(0.05, deadline - time.monotonic()))
+        _, info = _timed(trace, "playback_info", lambda: jelly._req(
+            base + "/Items/" + item_id + "/PlaybackInfo?UserId=" + uid,
+            token, method="POST", body={"UserId": uid, "IsPlayback": True},
+            timeout=max(0.05, deadline - time.monotonic())))
         sources = (info or {}).get("MediaSources") or []
         selected = (query.get("mediasourceid") or [""])[0]
         if len(sources) != 1 or (selected and str(sources[0].get("Id", "")).lower() != selected.lower()):
@@ -126,18 +151,23 @@ def redirect_target(handler, cfg=None):
         # the authoritative item lookup fallback.
         item_path = sources[0].get("Path")
         if not isinstance(item_path, str) or not item_path.lower().endswith(".strm"):
-            _, item = jelly._req(base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path", token, timeout=max(0.05, deadline - time.monotonic()))
+            _, item = _timed(trace, "item_path", lambda: jelly._req(
+                base + "/Users/" + uid + "/Items/" + item_id + "?Fields=Path",
+                token, timeout=max(0.05, deadline - time.monotonic())))
             item_path = (item or {}).get("Path")
-        source = _source_file(cfg, item_path)
+        else:
+            _timed(trace, "item_path_reused", lambda: None)
+        source = _timed(trace, "source_file", lambda: _source_file(cfg, item_path))
         ua = handler.headers.get("User-Agent") or ""
         if not source or not ua:
             return ""
-        return _checked_url(cfg, source, ua, deadline=deadline)
+        return _checked_url(cfg, source, ua, deadline=deadline, trace=trace)
     except Exception:
         return ""
 
 
-def _checked_url(cfg, source, ua, deadline=None):
+def _checked_url(cfg, source, ua, deadline=None, trace=None):
+    trace = trace or uuid.uuid4().hex[:12]
     if not ua:
         return ""
     deadline = deadline or (time.monotonic() + timing.seconds("playback_direct_budget_seconds", cfg))
@@ -162,7 +192,7 @@ def _checked_url(cfg, source, ua, deadline=None):
             except Exception:
                 _RESOLVE_SLOTS.release()
                 return ""
-            worker.join(max(0, deadline - time.monotonic()))
+            _timed(trace, "resolve_url", lambda: worker.join(max(0, deadline - time.monotonic())))
             if worker.is_alive():
                 return ""
             url = resolved[0] if resolved else ""
@@ -174,9 +204,11 @@ def _checked_url(cfg, source, ua, deadline=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return ""
-            with urllib.request.urlopen(request, timeout=remaining) as response:
-                if response.status in (200, 206) and _https_public(response.geturl()) and response.read(1):
-                    return url
+            def _probe():
+                with urllib.request.urlopen(request, timeout=remaining) as response:
+                    return response.status in (200, 206) and _https_public(response.geturl()) and bool(response.read(1))
+            if _timed(trace, "url_probe", _probe):
+                return url
             return ""
         except Exception as exc:
             last = exc

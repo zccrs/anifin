@@ -23,7 +23,7 @@ class TimingTest(unittest.TestCase):
             self.assertEqual(timing.seconds("network_seconds"), 12)
             for key, value in restored.items():
                 self.assertEqual(timing.seconds(key), value)
-            self.assertEqual(timing.seconds("playback_direct_budget_seconds", {}), 10)
+            self.assertEqual(timing.seconds("playback_direct_budget_seconds", {}), 20)
             self.assertEqual(timing.seconds("placeholder_request_seconds", {"timing": {
                 "placeholder_request_seconds": 19}}), 19)
             for value in (0,601,True,"12"):
@@ -61,8 +61,8 @@ class TimingTest(unittest.TestCase):
         self.assertEqual(timing.DEFAULTS["pending_retry_seconds"], 300)
         self.assertEqual(timing.DEFAULTS["segment_delay_seconds"], 12)
         self.assertEqual(timing.DEFAULTS["placeholder_wait_seconds"], 10)
-        self.assertEqual(timing.DEFAULTS["playback_direct_budget_seconds"], 10)
-        self.assertEqual(timing.DEFAULTS["placeholder_request_seconds"], 10)
+        self.assertEqual(timing.DEFAULTS["playback_direct_budget_seconds"], 20)
+        self.assertEqual(timing.DEFAULTS["placeholder_request_seconds"], 20)
         self.assertEqual(timing.seconds("scheduler_poll_seconds"),
                          timing.META_MARKER_WATCH_SECONDS)
         self.assertEqual(timing.META_MARKER_WATCH_SECONDS, 60)

@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import urllib.parse
+import uuid
 
 import config as C
 import meta_layout as ML
@@ -28,6 +29,15 @@ _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
 _ACTIVE_CLIPS = {}
 _PROMPT_WORK_SLOTS = threading.BoundedSemaphore(8)
+
+
+def _timed(trace, stage, callback):
+    started = time.perf_counter()
+    try:
+        return callback()
+    finally:
+        print("[playback-timing] trace=%s stage=%s elapsed_ms=%.1f" %
+              (trace, stage, (time.perf_counter() - started) * 1000), flush=True)
 
 
 def stream_base(cfg=None):
@@ -105,10 +115,12 @@ def episode_from_name(name, season=None):
     return None
 
 
-def _find_real_url(cfg, work, season, ep, movie=False):
+def _find_real_url(cfg, work, season, ep, movie=False, trace=None):
     """兼容旧接口：委托统一 VideoManager 解析真实 .strm 播放地址。"""
     import video_manager
-    return video_manager.VideoManager(cfg).find_real_url(work, season, ep, movie=movie)
+    trace = trace or uuid.uuid4().hex[:12]
+    return _timed(trace, "find_real_url", lambda: video_manager.VideoManager(cfg).find_real_url(
+        work, season, ep, movie=movie))
 
 
 def _task_progress(task):
@@ -144,12 +156,12 @@ def _trigger_engine(cfg, log=None, follow_check=True, work_id=None, season=None)
         pass
 
 
-def status_for(cfg, wid, season=1, ep=1, movie=False, resolve_real=True):
+def status_for(cfg, wid, season=1, ep=1, movie=False, resolve_real=True, trace=None):
     work = library.catalog_entry(wid) or library.get(_meta_dir(cfg), wid)
     if not work:
         return {"ok": False, "error": "找不到作品", "text": "找不到对应的番剧信息"}
     title = str(work.get("title") or wid)
-    real = _find_real_url(cfg, work, season, ep, movie=movie) if resolve_real else ""
+    real = _find_real_url(cfg, work, season, ep, movie=movie, trace=trace) if resolve_real else ""
     if real:
         return {"ok": True, "real_url": real, "title": title}
     epname = _episode_name(work, season, ep)
@@ -306,10 +318,11 @@ def on_placeholder_playback(path):
     return _queue_playback(work, parsed["season"], parsed["episode"], parsed["movie"])
 
 
-def _queue_playback(work, season, ep, movie=False):
-    cfg = C.load()
+def _queue_playback(work, season, ep, movie=False, trace=None):
+    trace = trace or uuid.uuid4().hex[:12]
+    cfg = _timed(trace, "config_load", C.load)
     wid = str(work.get("id") or "")
-    if _find_real_url(cfg, work, season, ep, movie=movie):
+    if _find_real_url(cfg, work, season, ep, movie=movie, trace=trace):
         return {"ok": True, "real": True}
     import video_events
     video_events.request_playback(wid, season, ep)
@@ -317,7 +330,7 @@ def _queue_playback(work, season, ep, movie=False):
     followed = any(str(f.get("id")) == str(wid) for f in follows)
     if followed:
         try:
-            cur = C.load()
+            cur = _timed(trace, "config_load", C.load)
             fs = list(cur.get("follow") or [])
             f = next((x for x in fs if str(x.get("id") or "") == wid), None)
             if f is not None:
@@ -337,11 +350,11 @@ def _queue_playback(work, season, ep, movie=False):
                 print(f"[placeholder] 追番作品 {wid} 播放历史第{season}季，已加入整季下载队列", flush=True)
         except Exception as exc:                    # noqa: BLE001
             print("[placeholder] 追番整季入队失败: %s" % str(exc)[:120], flush=True)
-        _trigger_engine(C.load(), work_id=wid, season=season)
+        _trigger_engine(_timed(trace, "config_load", C.load), work_id=wid, season=season)
         return {"ok": True, "followed": True, "whole_season": True, "season": int(season)}
     tkey = "%s:%s:%s" % (wid, season, ep)
     try:
-        errs = dict(C.load().get("playback_errors") or {})
+        errs = dict(_timed(trace, "config_load", C.load).get("playback_errors") or {})
         if errs.pop(tkey, None) is not None:
             C.patch({"playback_errors": errs})
     except Exception:
@@ -350,7 +363,7 @@ def _queue_playback(work, season, ep, movie=False):
         # Requests can load stale snapshots before taking this lock. Re-read
         # while serialized so one click persists the throttle before others check.
         try:
-            latest = C.load()
+            latest = _timed(trace, "config_load", C.load)
             if isinstance(latest, dict):
                 cfg = latest
         except Exception:
@@ -368,10 +381,10 @@ def _queue_playback(work, season, ep, movie=False):
             pass
     try:
         import video_manager
-        res = video_manager.VideoManager(C.load()).enqueue_trial_episode(wid, season, ep)
+        res = video_manager.VideoManager(_timed(trace, "config_load", C.load)).enqueue_trial_episode(wid, season, ep)
         if res.get("ok"):
             try:
-                errs = dict(C.load().get("playback_errors") or {})
+                errs = dict(_timed(trace, "config_load", C.load).get("playback_errors") or {})
                 if errs.pop(tkey, None) is not None:
                     C.patch({"playback_errors": errs})
             except Exception:
@@ -381,10 +394,10 @@ def _queue_playback(work, season, ep, movie=False):
             err = str(res.get("error") or "下载任务创建失败")
             print("[placeholder] 试看下载创建失败 %s: %s" % (tkey, err), flush=True)
             try:
-                errs = dict(C.load().get("playback_errors") or {})
+                errs = dict(_timed(trace, "config_load", C.load).get("playback_errors") or {})
                 errs[tkey] = {"error": err[:160], "at": int(time.time())}
                 errs = dict(list(errs.items())[-100:])
-                cur = dict(C.load().get("playback_trials") or {})
+                cur = dict(_timed(trace, "config_load", C.load).get("playback_trials") or {})
                 cur.pop(tkey, None)
                 C.patch({"playback_errors": errs, "playback_trials": cur})
                 _record_trial_failure(wid, season, ep, err, str(work.get("title") or ""))
@@ -397,10 +410,10 @@ def _queue_playback(work, season, ep, movie=False):
         err = str(exc)[:160]
         print("[placeholder] 试看下载异常 %s: %s" % (tkey, err), flush=True)
         try:
-            errs = dict(C.load().get("playback_errors") or {})
+            errs = dict(_timed(trace, "config_load", C.load).get("playback_errors") or {})
             errs[tkey] = {"error": err, "at": int(time.time())}
             errs = dict(list(errs.items())[-100:])
-            cur = dict(C.load().get("playback_trials") or {})
+            cur = dict(_timed(trace, "config_load", C.load).get("playback_trials") or {})
             cur.pop(tkey, None)
             C.patch({"playback_errors": errs, "playback_trials": cur})
             _record_trial_failure(wid, season, ep, err, str(work.get("title") or ""))
@@ -777,6 +790,7 @@ def _bounded_call(deadline, callback, default=None):
 
 def serve(handler, path, query=None, redirect_url=None):
     request_started = time.monotonic()
+    trace = uuid.uuid4().hex[:12]
     parsed = parse_path(path)
     if not parsed:
         handler.send_error(404)
@@ -784,7 +798,7 @@ def serve(handler, path, query=None, redirect_url=None):
     # Load once before starting the request budget; timing.seconds accepts this
     # snapshot so configuring the deadline does not read config a second time.
     try:
-        cfg = C.load()
+        cfg = _timed(trace, "config_load", C.load)
     except Exception:
         cfg = {}
     if not isinstance(cfg, dict):
@@ -815,9 +829,10 @@ def serve(handler, path, query=None, redirect_url=None):
                 _bounded_call(request_deadline, lambda: C.patch({"playback_errors": errs}), None)
         except Exception:
             pass
-    info = _bounded_call(request_deadline,
-                         lambda: status_for(cfg, parsed["work_id"], parsed["season"],
-                                            parsed["episode"], parsed["movie"]), None)
+    info = _timed(trace, "status_lookup", lambda: _bounded_call(
+        request_deadline,
+        lambda: status_for(cfg, parsed["work_id"], parsed["season"],
+                           parsed["episode"], parsed["movie"], trace=trace), None))
     if not isinstance(info, dict):
         info = {"ok": False, "error": "状态查询超时或异常",
                 "text": "播放状态暂时不可用，请稍后重试"}
@@ -841,13 +856,14 @@ def serve(handler, path, query=None, redirect_url=None):
         def _wait_real_active():
             if not _work:
                 return ""
-            latest = _bounded_call(request_deadline, C.load, {})
+            latest = _bounded_call(request_deadline, lambda: _timed(trace, "config_load", C.load), {})
             return _bounded_call(
                 request_deadline, lambda: _find_real_url(
-                    latest, _work, parsed["season"], parsed["episode"], parsed["movie"]), "")
+                    latest, _work, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
         try:
-            _serve_file(handler, clip, wait_real=_wait_real_active,
-                        redirect_url=redirect_url, wait_deadline=request_deadline)
+            _timed(trace, "placeholder_response_active", lambda: _serve_file(
+                handler, clip, wait_real=_wait_real_active,
+                redirect_url=redirect_url, wait_deadline=request_deadline))
             return
         except Exception as exc:
             print("[placeholder] 续传提示视频失败，改用备用流: %s" % str(exc)[:120], flush=True)
@@ -867,7 +883,7 @@ def serve(handler, path, query=None, redirect_url=None):
                                  library.get(_meta_dir(cfg), parsed["work_id"]), None)
             if work:
                 threading.Thread(target=lambda _w=work: _queue_playback(
-                    _w, parsed["season"], parsed["episode"], parsed["movie"]), daemon=True).start()
+                    _w, parsed["season"], parsed["episode"], parsed["movie"], trace), daemon=True).start()
                 title = str(work.get("title") or parsed["work_id"])
                 ep_label = "本片" if parsed["movie"] else ("第 %d 集" % int(parsed["episode"]))
                 followed = any(str(f.get("id")) == str(work.get("id")) for f in (cfg.get("follow") or []))
@@ -895,6 +911,7 @@ def serve(handler, path, query=None, redirect_url=None):
     # 若在等待时间内下载完成写入真实 .strm，直接 302 到视频实现无缝播放；
     # 超过等待时间才返回实时提示视频流。
     wait_s = 0
+    wait_started = time.perf_counter()
     if not info.get("real_url") and not info.get("error") and handler.command != "HEAD":
         try:
             import timing as _timing
@@ -914,10 +931,10 @@ def serve(handler, path, query=None, redirect_url=None):
                 ver = video_events.version()
                 while True:
                     try:
-                        cfg_now = _bounded_call(deadline, C.load, {})
+                        cfg_now = _bounded_call(deadline, lambda: _timed(trace, "config_load", C.load), {})
                         real_now = (_bounded_call(
                             deadline, lambda: _find_real_url(
-                                cfg_now, _w, parsed["season"], parsed["episode"], parsed["movie"]), "")
+                                cfg_now, _w, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
                             if _w else "")
                         if real_now:
                             real = real_now
@@ -938,6 +955,9 @@ def serve(handler, path, query=None, redirect_url=None):
                     ver = video_events.wait(ver, remaining)
         except Exception as exc:
             print("[placeholder] 等待真实视频时异常，直接返回提示流: %s" % str(exc)[:120], flush=True)
+    if wait_s > 0:
+        print("[playback-timing] trace=%s stage=wait_cloud elapsed_ms=%.1f" %
+              (trace, (time.perf_counter() - wait_started) * 1000), flush=True)
     if real and not info.get("real_url"):
         handler.send_response(302)
         handler.send_header("Location", redirect_url(real) if redirect_url else real)
@@ -945,8 +965,9 @@ def serve(handler, path, query=None, redirect_url=None):
         handler.end_headers()
         return
     if not info.get("real_url"):
-        cfg_latest = _bounded_call(request_deadline, C.load, cfg)
-        latest_info = _bounded_call(
+        cfg_latest = _bounded_call(
+            request_deadline, lambda: _timed(trace, "config_load", C.load), cfg)
+        latest_info = _timed(trace, "status_lookup_refresh", lambda: _bounded_call(
             request_deadline,
             lambda: status_for(cfg_latest, parsed["work_id"], parsed["season"],
                                parsed["episode"], parsed["movie"],
@@ -954,7 +975,8 @@ def serve(handler, path, query=None, redirect_url=None):
                                # iteration; refresh task text without resolving
                                # the same URL a second time. Keep the final
                                # race-closing lookup when no wait was done.
-                               resolve_real=not (wait_s > 0 and handler.command != "HEAD")), None)
+                               resolve_real=not (wait_s > 0 and handler.command != "HEAD"),
+                               trace=trace), None))
         if isinstance(latest_info, dict) and latest_info.get("real_url"):
             real = latest_info.get("real_url")
             handler.send_response(302)
@@ -964,8 +986,8 @@ def serve(handler, path, query=None, redirect_url=None):
             return
         if isinstance(latest_info, dict):
             info = latest_info
-    clip = _bounded_call(request_deadline,
-                         lambda: _prompt_clip(info.get("text") or "正在准备播放"), "")
+    clip = _timed(trace, "clip_generate", lambda: _bounded_call(
+        request_deadline, lambda: _prompt_clip(info.get("text") or "正在准备播放"), ""))
     if not clip:
         clip = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
     _ACTIVE_CLIPS[path] = (clip, time.time())
@@ -975,15 +997,17 @@ def serve(handler, path, query=None, redirect_url=None):
     def _wait_real():
         if not _work:
             return ""
-        latest = _bounded_call(request_deadline, C.load, {})
+        latest = _bounded_call(request_deadline, lambda: _timed(trace, "config_load", C.load), {})
         return _bounded_call(
             request_deadline, lambda: _find_real_url(
-                latest, _work, parsed["season"], parsed["episode"], parsed["movie"]), "")
+                latest, _work, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
     try:
-        _serve_file(handler, clip, wait_real=_wait_real, redirect_url=redirect_url,
-                    wait_deadline=request_deadline)
+        _timed(trace, "placeholder_response", lambda: _serve_file(
+            handler, clip, wait_real=_wait_real, redirect_url=redirect_url,
+            wait_deadline=request_deadline))
     except Exception as exc:
         print("[placeholder] 提示流读取失败，切换内置 MP4: %s" % str(exc)[:120], flush=True)
         fallback = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
         _ACTIVE_CLIPS[path] = (fallback, time.time())
-        _serve_file(handler, fallback, redirect_url=redirect_url)
+        _timed(trace, "placeholder_response_fallback", lambda: _serve_file(
+            handler, fallback, redirect_url=redirect_url))
