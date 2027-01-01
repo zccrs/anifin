@@ -349,11 +349,11 @@ test('retry shows an immediate download placeholder and replaces it with the bac
   const historyGroup = page.getByRole('button', { name: /测试作品.*1 条/ })
   await expect(historyGroup).toBeVisible()
   await historyGroup.click()
-  const retry = page.getByRole('button', { name: '重试', exact: true })
-  await expect(retry).toBeVisible()
-  const triggerStartedAt = Date.now()
   const historyRow = page.getByTestId('download-history-row').first()
   await expect(historyRow).toHaveCount(1)
+  const retry = historyRow.getByRole('button', { name: '重试', exact: true })
+  await expect(retry).toBeVisible()
+  const triggerStartedAt = Date.now()
   await historyRow.evaluate((el) => { (window as any).__downloadHistoryRow = el })
   const placeholderMs = await page.evaluate(() => new Promise<number>((resolve, reject) => {
     const started = performance.now()
@@ -364,7 +364,8 @@ test('retry shows an immediate download placeholder and replaces it with the bac
       }
     })
     observer.observe(document.body, { childList: true, subtree: true, characterData: true })
-    const button = Array.from(document.querySelectorAll('button')).find((node) => node.textContent?.trim() === '重试') as HTMLButtonElement | undefined
+    const row = document.querySelector('[data-testid="download-history-row"]')
+    const button = Array.from(row?.querySelectorAll('button') || []).find((node) => node.textContent?.trim() === '重试') as HTMLButtonElement | undefined
     if (!button) { observer.disconnect(); reject(new Error('retry button is missing')); return }
     button.click()
     if (document.body.innerText.includes('查找片源中…')) { observer.disconnect(); resolve(performance.now() - started) }
@@ -372,11 +373,10 @@ test('retry shows an immediate download placeholder and replaces it with the bac
   }))
   expect(placeholderMs).toBeLessThan(200)
   console.log(`download placeholder DOM render: ${placeholderMs.toFixed(1)} ms`)
-  await expect(page.getByText('查找片源中…')).toBeVisible()
   await expect(page.getByTestId('download-history-row')).toHaveCount(1)
   await expect(page.getByText(/第1集 · S01E01/)).toBeVisible()
-  await expect(page.getByText('已找到片源，准备下载', { exact: true })).toBeVisible()
-  await expect(page.getByText('查找片源中…')).toHaveCount(0)
+  await expect(historyRow).toContainText('已找到片源，准备下载', { timeout: 3000 })
+  await expect(historyRow).not.toContainText('查找片源中…')
   expect(await page.evaluate(() => (window as any).__downloadHistoryRow === document.querySelector('[data-testid="download-history-row"]'))).toBe(true)
   console.log(`backend task replaced placeholder in ${(Date.now() - triggerStartedAt).toFixed(1)} ms`)
 })

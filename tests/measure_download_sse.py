@@ -52,7 +52,7 @@ def prepare(args):
             data = config.load()
             row = {"work": str(work_id), "work_name": "测试作品", "title": "第一集",
                    "season": int(season), "ep": int(episode), "status": "queued",
-                   "state": "后端任务已入队", "at": time.time()}
+                   "state": "已找到片源，准备下载", "at": time.time()}
             data["history"] = [row]
             data["tasks"] = [row]
             config.save(data)
@@ -61,6 +61,11 @@ def prepare(args):
         return {"ok": True}
 
     video_manager.VideoManager.enqueue_trial_episode = enqueue
+
+    def retry(_manager, work_id, season=1, episode=1, log=None, work_index=None):
+        return enqueue(_manager, work_id, season=season, episode=episode, log=log, trial=False)
+
+    video_manager.VideoManager.retry_failed_download = retry
     server = main.ThreadingHTTPServer(("127.0.0.1", args.port), main.H)
     return temp, server
 

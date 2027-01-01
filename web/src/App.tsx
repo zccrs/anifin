@@ -1368,7 +1368,7 @@ export default function App() {
       if (d && d.ok) {
         const tasks = d.tasks || []
         const history = d.history || []
-        const realKeys = new Set([...tasks, ...history].filter((x: Any) => x.work && x.ep).map((x: Any) => String(x.work) + ':' + String(x.season || 1) + ':' + String(x.ep)))
+        const realKeys = new Set([...tasks, ...history.filter((x: Any) => !['failed', 'cancelled', 'canceled'].includes(String(x.status || '').toLowerCase()))].filter((x: Any) => x.work && x.ep).map((x: Any) => String(x.work) + ':' + String(x.season || 1) + ':' + String(x.ep)))
         optimisticDownloads.current = optimisticDownloads.current.filter((x: Any) => x.ep
           ? !realKeys.has(String(x.work) + ':' + String(x.season || 1) + ':' + String(x.ep))
           : ![...tasks, ...history].some((item: Any) => String(item.work || '') === String(x.work) && Number(item.season || 1) === Number(x.season || 1)))
@@ -1727,7 +1727,7 @@ export default function App() {
     showBanner(refreshing.length ? (refreshing.join('；') + (errs.length ? ('；' + errs.length + ' 个失败') : ''))
       : ok ? ('已重新触发 ' + ok + ' 个失败项' + (errs.length ? ('，' + errs.length + ' 个失败') : ''))
         : ('重试失败：' + (errs[0] || '请求失败')))
-    try { const d = await api('/api/downloads'); if (d && d.ok) setDl(d) } catch (e) {}
+    await refreshDownloads()
   }
   const openDetail = async (id: string, season?: number | null) => {
     const reqId = ++detailReq.current
