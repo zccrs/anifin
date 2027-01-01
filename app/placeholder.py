@@ -783,6 +783,15 @@ def _bounded_call(deadline, callback, default=None):
 def serve(handler, path, query=None, redirect_url=None):
     request_started = time.monotonic()
     trace = uuid.uuid4().hex[:12]
+    total_started = time.perf_counter()
+    try:
+        return _serve(handler, path, query, redirect_url, request_started, trace)
+    finally:
+        print("[playback-timing] trace=%s stage=placeholder_total elapsed_ms=%.1f" %
+              (trace, (time.perf_counter() - total_started) * 1000), flush=True)
+
+
+def _serve(handler, path, query, redirect_url, request_started, trace):
     parsed = parse_path(path)
     if not parsed:
         handler.send_error(404)

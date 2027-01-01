@@ -62,7 +62,7 @@ class PlaceholderTest(unittest.TestCase):
         trace = next(iter(traces))
         stages = set(re.findall(r"stage=([a-z_]+)", "\n".join(lines)))
         self.assertTrue({"status_lookup", "find_real_url", "clip_generate",
-                         "placeholder_response"}.issubset(stages), stages)
+                         "placeholder_response", "placeholder_total"}.issubset(stages), stages)
         self.assertGreaterEqual(sum("stage=config_load " in line for line in lines), 2)
         for secret in ("private-agent", "abcdef123456", "http"):
             self.assertNotIn(secret, output.getvalue().lower())
