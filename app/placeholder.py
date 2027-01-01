@@ -1902,10 +1902,19 @@ def _hls_manifest(session, sign_url=None):
     base = str(session.get("base_path") or "")
     sub = _hls_sign_path(base + "/hls/subs.m3u8", sign_url)
     video = _hls_sign_path(base + "/hls/video.m3u8", sign_url)
+    # Players such as Jellyfin's HLS stream selector may reject a variant
+    # before opening its media playlist when the master omits CODECS. The
+    # placeholder TS generator below always emits H.264 Constrained Baseline
+    # at 24 fps plus stereo AAC-LC; keep these attributes in sync with that
+    # encoder and the session's configured dimensions.
+    width = max(320, int(session.get("width") or 640))
+    height = max(180, int(session.get("height") or 360))
     return ("#EXTM3U\n#EXT-X-VERSION:3\n"
             '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="status",NAME="播放状态",'
             'DEFAULT=YES,AUTOSELECT=YES,URI="%s"\n'
-            '#EXT-X-STREAM-INF:BANDWIDTH=1500000,SUBTITLES="status"\n%s\n' % (sub, video))
+            '#EXT-X-STREAM-INF:BANDWIDTH=1500000,CODECS="avc1.42c01e,mp4a.40.2",'
+            'RESOLUTION=%dx%d,FRAME-RATE=24.000,SUBTITLES="status"\n%s\n' %
+            (sub, width, height, video))
 
 
 def _hls_subtitle_manifest(session, sign_url=None):
@@ -2190,6 +2199,8 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "ph_ts": ts,
         "ph_text": text,
         "subtitle_title": _hls_subtitle_title(work, parsed),
+        "width": _hls_dimensions(cfg)[0],
+        "height": _hls_dimensions(cfg)[1],
         "subtitles": bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
             cfg.get("placeholder_legacy_text_video", False)),
         "ph_ready_text": text,

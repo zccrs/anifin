@@ -1232,6 +1232,96 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(h5.responses, [302])
         self.assertEqual(h5.header("Location"), "http://x/real")
 
+    def test_hls_http_master_probe_with_real_ffmpeg_and_ffprobe(self):
+        """Exercise the exact HTTP master/media/segment path, not a file URL."""
+        ffmpeg = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
+        ffprobe = os.environ.get("ANIFIN_FFPROBE") or shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            self.skipTest("real ffmpeg and ffprobe binaries are required")
+        base = "/v/placeholder/abcdef123456/S01E01"
+        ts = self.root / "http-ph.ts"
+        subprocess.run([
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "lavfi", "-i", "color=c=0x000000:s=640x360:r=24:d=1",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32",
+            "-pix_fmt", "yuv420p", "-g", "24", "-keyint_min", "24",
+            "-sc_threshold", "0", "-c:a", "aac", "-b:a", "64k",
+            "-ar", "48000", "-ac", "2", "-f", "mpegts", str(ts),
+        ], check=True, timeout=30)
+        session = {
+            "key": placeholder._hls_key(placeholder.parse_path(base)),
+            "base_path": base, "work_id": "abcdef123456", "season": 1,
+            "episode": 1, "movie": False, "started": time.time(),
+            "last_seen": time.time(), "ph_ts": str(ts), "ph_text": "status",
+            "subtitle_title": "Test", "subtitles": True, "width": 640,
+            "height": 360, "ph_count": 1, "real_started": True,
+            "real_status": "done", "real_done": False, "real_segments": [],
+            "real_target_duration": 1, "fallback": False,
+        }
+
+        class HlsHandler(BaseHTTPRequestHandler):
+            requests = []
+
+            def do_GET(self):
+                type(self).requests.append(("GET", self.path, self.headers.get("Range", "")))
+                placeholder.serve(self, self.path)
+
+            def do_HEAD(self):
+                type(self).requests.append(("HEAD", self.path, self.headers.get("Range", "")))
+                placeholder.serve(self, self.path)
+
+            def log_message(self, *_args):
+                pass
+
+        key = session["key"]
+        with placeholder._HLS_LOCK:
+            placeholder._HLS_SESSIONS[key] = session
+        self.addCleanup(lambda: placeholder._HLS_SESSIONS.pop(key, None))
+        config_patch = patch.object(placeholder.C, "load", return_value={
+            "vod_mode": "hls", "timing": {"placeholder_request_seconds": 20}})
+        config_patch.start()
+        self.addCleanup(config_patch.stop)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), HlsHandler)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = "http://127.0.0.1:%d%s" % (server.server_port, base)
+
+        request = urllib.request.Request(url, method="HEAD")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            self.assertEqual(response.status, 200)
+            self.assertGreater(int(response.headers["Content-Length"]), 0)
+        with urllib.request.urlopen(url + "/hls/video.m3u8", timeout=5) as response:
+            video_manifest = response.read().decode()
+            self.assertIn("#EXTINF:1.000,", video_manifest)
+            self.assertNotIn("#EXT-X-ENDLIST", video_manifest)
+        range_request = urllib.request.Request(
+            url + "/hls/ph/0.ts", headers={"Range": "bytes=0-187"})
+        with urllib.request.urlopen(range_request, timeout=5) as response:
+            self.assertEqual(response.status, 206)
+            self.assertEqual(len(response.read()), 188)
+            self.assertEqual(response.headers["Content-Range"],
+                             "bytes 0-187/%d" % ts.stat().st_size)
+
+        probe = subprocess.run([
+            ffprobe, "-v", "error", "-rw_timeout", "5000000",
+            "-show_entries", "stream=codec_name,codec_type,profile,width,height,avg_frame_rate,sample_rate,channels",
+            "-of", "json", url,
+        ], capture_output=True, text=True, timeout=15)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        streams = json.loads(probe.stdout)["streams"]
+        self.assertEqual({s["codec_type"] for s in streams}, {"video", "audio", "subtitle"},
+                         probe.stdout + probe.stderr + repr(HlsHandler.requests))
+        self.assertIn("h264", {s.get("codec_name") for s in streams})
+        self.assertIn("aac", {s.get("codec_name") for s in streams})
+        self.assertIn("webvtt", {s.get("codec_name") for s in streams})
+        self.assertTrue(any(method == "GET" and path.endswith("/hls/video.m3u8")
+                            for method, path, _rng in HlsHandler.requests))
+
     def test_hls_manifest_waits_until_timeout_before_placeholder(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
