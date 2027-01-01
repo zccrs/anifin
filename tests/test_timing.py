@@ -92,8 +92,13 @@ class TimingTest(unittest.TestCase):
     def test_playback_timing_lines_are_atomic_under_concurrency(self):
         class SlowStream(io.StringIO):
             def write(self, text):
-                time.sleep(0.0005)
-                return super().write(text)
+                # Make each record a sequence of independently visible writes.
+                # The lock in timing.emit must keep these chunks from other
+                # threads out until the full line has been written.
+                for start in range(0, len(text), 4):
+                    super().write(text[start:start + 4])
+                    time.sleep(0.0001)
+                return len(text)
 
         output = SlowStream()
         per_thread = 20
