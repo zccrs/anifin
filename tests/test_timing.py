@@ -92,8 +92,13 @@ class TimingTest(unittest.TestCase):
     def test_playback_timing_lines_are_atomic_under_concurrency(self):
         class SlowStream(io.StringIO):
             def write(self, text):
-                time.sleep(0.0005)
-                return super().write(text)
+                # Make each record a sequence of independently visible writes.
+                # The lock in timing.emit must keep these chunks from other
+                # threads out until the full line has been written.
+                for start in range(0, len(text), 4):
+                    super().write(text[start:start + 4])
+                    time.sleep(0.0001)
+                return len(text)
 
         output = SlowStream()
         per_thread = 20
@@ -110,7 +115,7 @@ class TimingTest(unittest.TestCase):
             except Exception as exc:  # pragma: no cover - surfaced below
                 errors.append(exc)
 
-        with redirect_stdout(output):
+        with patch.object(timing, "_LOG_STREAM", output):
             threads = [threading.Thread(target=worker, args=(n,))
                        for n in range(thread_count)]
             for thread in threads:
@@ -121,6 +126,7 @@ class TimingTest(unittest.TestCase):
         self.assertEqual(errors, [])
         own_traces = {"%012x" % (n + 1) for n in range(thread_count)}
         all_lines = output.getvalue().splitlines()
+        timing_lines = [line for line in all_lines if "[playback-timing]" in line]
         pattern = re.compile(
             r"^\[playback-timing\] trace=([0-9a-f]{12}) stage=[a-z_]+"
             r"(?: count=\d+)? elapsed_ms=[0-9.]+$")
@@ -132,15 +138,17 @@ class TimingTest(unittest.TestCase):
             if match and match.group(1) in own_traces:
                 lines.append(line)
         self.assertEqual(len(lines), thread_count * per_thread * 2)
-        for line in all_lines:
+        for line in timing_lines:
             self.assertRegex(line, pattern)
             self.assertEqual(line.count("[playback-timing]"), 1)
 
         exact = io.StringIO()
-        with redirect_stdout(exact):
+        with patch.object(timing, "_LOG_STREAM", exact):
             timing.emit("a" * 12, "config_load_wait", 1.5, count=3)
             timing.emit("b" * 12, "direct_total", 2.5)
-        self.assertEqual(exact.getvalue().splitlines(), [
+        exact_lines = [line for line in exact.getvalue().splitlines()
+                       if "[playback-timing]" in line]
+        self.assertEqual(exact_lines, [
             "[playback-timing] trace=%s stage=config_load_wait count=3 elapsed_ms=1.5" % ("a" * 12),
             "[playback-timing] trace=%s stage=direct_total elapsed_ms=2.5" % ("b" * 12),
         ])

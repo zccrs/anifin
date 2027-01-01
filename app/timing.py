@@ -7,6 +7,7 @@ import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _LOG_LOCK = threading.Lock()
+_LOG_STREAM = None
 
 
 def emit(trace, stage, elapsed_ms, count=None):
@@ -18,8 +19,9 @@ def emit(trace, stage, elapsed_ms, count=None):
         line = "[playback-timing] trace=%s stage=%s count=%d elapsed_ms=%.1f" % (
             trace, stage, count, elapsed_ms)
     with _LOG_LOCK:
-        sys.stdout.write(line + "\n")
-        sys.stdout.flush()
+        stream = _LOG_STREAM if _LOG_STREAM is not None else sys.stdout
+        stream.write(line + "\n")
+        stream.flush()
 
 
 def timed(trace, stage, callback):
