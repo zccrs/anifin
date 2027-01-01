@@ -25,18 +25,6 @@ def _library_timeout():
     return max(300, timing.seconds("cloud_seconds"))
 
 
-def _quarter_dir_has_work(meta_dir, name):
-    qdir = os.path.join(str(meta_dir or ML.META_ROOT), "动漫", str(name))
-    try:
-        with os.scandir(qdir) as entries:
-            for entry in entries:
-                if not entry.name.startswith(".") and entry.is_dir():
-                    return True
-    except OSError:
-        return False
-    return False
-
-
 def _meta_view_ready(meta_dir=None):
     root = str(meta_dir or ML.META_ROOT)
     if not os.path.isdir(os.path.join(root, "动漫")):
@@ -51,13 +39,8 @@ def _meta_view_ready(meta_dir=None):
     return True
 
 
-def _quarter_view_ready(meta_dir=None, quarters=None):
-    root = str(meta_dir or ML.META_ROOT)
-    if not _meta_view_ready(root):
-        return False
-    if quarters is None:
-        quarters = [n for n in ML.meta_quarters("动漫") if QUARTER.fullmatch(n)]
-    return all(_quarter_dir_has_work(root, n) for n in quarters)
+def _quarter_view_ready(meta_dir=None):
+    return _meta_view_ready(meta_dir)
 
 
 def quarter_display_name(dir_name):
@@ -845,8 +828,7 @@ def _prepare_user_library(allowed_paths=None, meta_dir=None, update_quarter=True
         json.dumps(series_map, ensure_ascii=False,
                    sort_keys=True, separators=(",", ":")))
     if update_quarter:
-        quarters = [n for n in ML.meta_quarters("动漫") if QUARTER.fullmatch(n)]
-        if _quarter_view_ready(meta_dir, quarters):
+        if _quarter_view_ready(meta_dir):
             try:
                 quarter_map = _build_quarter_series_map(meta_dir=meta_dir)
             except Exception:
@@ -1170,15 +1152,7 @@ def _sync_locked(url, key, user_root, log=print):
     meta_quarters = [n for n in ML.meta_quarters("动漫") if QUARTER.fullmatch(n)]
     existing_quarters = [n for n, lib in by_name.items()
                          if QUARTER_ANY.match(str(n or "")) and _is_meta_quarter_lib(lib)]
-    existing_quarter_dirs = set()
-    for name in existing_quarters:
-        for path in by_name[name].get("Locations") or []:
-            basename = os.path.basename(os.path.normpath(str(path)))
-            if QUARTER.fullmatch(basename):
-                existing_quarter_dirs.add(basename)
-    view_ready = _quarter_view_ready(ML.META_ROOT, meta_quarters)
-    partial_quarters = bool(meta_quarters) and bool(
-        existing_quarter_dirs - set(meta_quarters))
+    view_ready = _quarter_view_ready(ML.META_ROOT)
 
     def _not_ready():
         log("元数据季度目录尚未就绪，跳过媒体库同步并保留现有 %d 个季度媒体库"
@@ -1191,7 +1165,7 @@ def _sync_locked(url, key, user_root, log=print):
     try:
         _ensure_user_metadata(log)
         _prepare_user_library(_followed_paths(), meta_dir=user_root,
-                              update_quarter=view_ready and not partial_quarters)
+                              update_quarter=view_ready)
     except Exception as exc:                    # noqa: BLE001
         log(f"用户层元数据补齐失败：{str(exc)[:120]}")
     desired = plan(user_root)
@@ -1301,8 +1275,6 @@ def _sync_locked(url, key, user_root, log=print):
     # 删除旧/重复季度库（带数字后缀的历史重复库）以及旧版聚合库
     desired_names = {n for n, _, _ in desired}
     legacy_base = ML.jf_visible_path("/data/user_meta")
-    truly_empty_quarters = view_ready and not meta_quarters
-    visible_quarters = set(meta_quarters)
     for name, lib in list(by_name.items()):
         if name in desired_names:
             continue
@@ -1312,10 +1284,6 @@ def _sync_locked(url, key, user_root, log=print):
         in_meta = all(_inside(p, meta_base) for p in paths)
         in_legacy = all(_inside(p, legacy_base) or _inside(p, meta_base) for p in paths)
         obsolete_quarter = bool(QUARTER_ANY.match(str(name or "")) and _is_meta_quarter_lib(lib))
-        if obsolete_quarter and not truly_empty_quarters:
-            lib_quarters = {os.path.basename(os.path.normpath(str(p))) for p in paths}
-            if not (lib_quarters & visible_quarters):
-                obsolete_quarter = False
         legacy_category = (name in ("动漫", "Anifin·追番", "Anifin·新番点播", "Anifin·电视剧",
                                     "Anifin·电影", "追番", "新番点播")
                            and name not in desired_names and in_legacy and in_meta)
