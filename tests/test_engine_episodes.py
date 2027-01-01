@@ -204,12 +204,23 @@ class NormalizeSeasonItemsTests(unittest.TestCase):
             {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 舞台见面会 [1080p]"},
             {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 第2季 [1080p]"},
             {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 第二季 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 第 1 季 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 第 12 季 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 第 10 季 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 第 12 期 [1080p]"},
+            {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 第十一季 [1080p]"},
             {"title": "[组] 青春猪头少年不会梦到亲爱好朋友 剧场版2 [1080p]"},
         ]
         out = engine._normalize_season_items(raw, work, 1)
         self.assertEqual([(x["ep"], x["season"]) for x in out],
                          [(1, 1), (1, 1), (1, 1)])
         self.assertNotIn("ep", raw[0])
+        # Directly guard the Chinese-numeral / whitespace season branch.
+        for marker in ("第二季", "第十一季", "第 1 季", "第 12 季",
+                       "第 10 季", "第 12 期"):
+            self.assertFalse(library.movie_release_matches(
+                work, "[组] 青春猪头少年不会梦到亲爱好朋友 " + marker + " [1080p]"),
+                marker)
         # Bounded English tokens must not reject English film titles containing "ost".
         for name, year, title in (
                 ("Lost in Translation", "2003", "[Group] Lost in Translation (2003) [1080p]"),
