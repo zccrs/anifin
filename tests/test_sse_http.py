@@ -20,6 +20,8 @@ class SSEHttpTests(unittest.TestCase):
             response = conn.getresponse()
             self.assertEqual(response.status, 200)
             self.assertEqual(response.readline().strip(), b": connected")
+            # Allow the server loop to snapshot its initial revision before publishing.
+            time.sleep(0.15)
             main.events.publish("download.requested", {"work_id": "sse-test", "season": 1, "ep": 1})
             received_change = False
             deadline = time.monotonic() + 3
