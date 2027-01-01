@@ -424,7 +424,7 @@ def step_write_package_yml(temp_dir):
         "author": "zccrs",
         "license": "MIT",
         "homepage": "https://lazycat.cloud/",
-        "min_os_version": "1.6.3",
+        "min_os_version": "1.6.0",
         "locales": {
             "zh": {"name": APP_NAME, "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
             "zh-CN": {"name": APP_NAME, "description": "网盘追番/老剧自动化：扫码绑定 115/夸克、本地元数据、内置取流代理、Jellyfin 集成"},
