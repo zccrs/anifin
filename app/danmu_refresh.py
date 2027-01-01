@@ -141,9 +141,37 @@ _SEASON_SUFFIX = re.compile(
 )
 
 
+def _season_number_from_suffix(name):
+    match = _SEASON_SUFFIX.search(clean_candidate_title(name) or "")
+    if not match:
+        return None
+    digits = re.findall(r"\d+", match.group(0))
+    if digits:
+        return int(digits[-1])
+    cn = "一二三四五六七八九十百千"
+    token = re.search(r"第([一二三四五六七八九十百千]+)季", match.group(0))
+    if not token:
+        return None
+    text = token.group(1)
+    if text == "十":
+        return 10
+    if "十" in text:
+        left, right = text.split("十", 1)
+        return (cn.index(left) + 1) * 10 + (cn.index(right) if right else 0)
+    return cn.index(text) + 1 if text else None
+
+
 def strip_season_suffix(name):
     """Remove a trailing season label such as ``第一季`` or ``Season 2``."""
     return _SEASON_SUFFIX.sub("", clean_candidate_title(name)).strip()
+
+
+def _allows_stripped_title_retry(series_name, item):
+    """Only first/unlabeled seasons may fall back to a season-less source title."""
+    number = _season_number_from_suffix(series_name)
+    if number is not None:
+        return number == 1
+    return _year((item or {}).get("IndexNumber")) <= 1
 
 
 def _title_key(name):
@@ -178,6 +206,8 @@ def rank_candidates(results, series_name, year=None):
     within each pass.
     """
     keys = _season_title_keys(series_name)
+    if len(keys) > 1 and not _allows_stripped_title_retry(series_name, None):
+        keys = keys[:1]
     if not keys:
         return []
     candidates = [c for c in (results or []) if isinstance(c, dict)]
@@ -191,7 +221,7 @@ def rank_candidates(results, series_name, year=None):
             if _title_key(clean_candidate_title(candidate.get("name"))) != wanted:
                 continue
             candidate_year = _year(candidate.get("year"))
-            if year and candidate_year and candidate_year != year:
+            if year and candidate_year != year:
                 continue
             out.append(candidate)
         if out:
@@ -307,7 +337,7 @@ def _match_season_source(req, base, token, user_id, item_id, item):
     search = _http_get_json(
         req, f"{base}/api/danmu/search?{urllib.parse.urlencode({'keyword': series_name})}", token)
     candidate = _pick_candidate(req, base, token, search, series_name, year, episode_count)
-    if not candidate:
+    if not candidate and _allows_stripped_title_retry(series_name, item):
         base_name = strip_season_suffix(series_name)
         if base_name and base_name != series_name:
             search = _http_get_json(
