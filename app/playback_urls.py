@@ -154,11 +154,16 @@ def _profile_placeholder_hls_container(device_profile):
             continue
         if not containers.intersection({"hls", "m3u8"}):
             continue
+        # Jellyfin DeviceProfile codec fields are optional. An omitted codec
+        # list means the client accepts the container without restricting that
+        # stream type; only a non-empty list can rule H.264/AAC out. Some native
+        # clients advertise HLS this way, while jellyfin-web lists codecs.
         video_codecs = {value.strip().lower() for value in
                         str(profile.get("VideoCodec") or "").split(",") if value.strip()}
         audio_codecs = {value.strip().lower() for value in
                         str(profile.get("AudioCodec") or "").split(",") if value.strip()}
-        if "h264" in video_codecs and "aac" in audio_codecs:
+        if (not video_codecs or "h264" in video_codecs) and (
+                not audio_codecs or "aac" in audio_codecs):
             return "hls" if "hls" in containers else "m3u8"
     return ""
 
