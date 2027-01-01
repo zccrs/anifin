@@ -347,19 +347,15 @@ def clear_download_cache(cookies: str = "", fid: str = "") -> None:
 
 
 def _cooldown_remaining(ak: str) -> float:
-    until, step = _DL_COOLDOWN.get(ak, (0.0, 0.0))
-    return max(0.0, until - time.time())
+    return cloud_gate.cooldown_remaining("115", ak)
 
 
 def _mark_rate_limit(ak: str) -> float:
-    until, step = _DL_COOLDOWN.get(ak, (0.0, 0.0))
-    step = max(5.0, min(step * 2 or 5.0, _DL_COOLDOWN_MAX))
-    _DL_COOLDOWN[ak] = (time.time() + step, step)
-    return step
+    return cloud_gate.mark_cooldown("115", ak)
 
 
 def _clear_cooldown(ak: str) -> None:
-    _DL_COOLDOWN.pop(ak, None)
+    cloud_gate.clear_cooldown("115", ak)
 
 
 def _semaphore(ak: str):
@@ -408,54 +404,43 @@ def download_link(cookies: str, fid: str, ua: str = DL_UA, force: bool = False):
                 hit = _DL_CACHE.get(key)
                 if hit and hit[0] > now:
                     return hit[1]
-        remaining = _cooldown_remaining(ak)
-        if remaining > 0:
-            raise RuntimeError("115 账号限流冷却中，请 %.0f 秒后重试" % remaining)
-        sem = _semaphore(ak)
-        if not sem.acquire(timeout=10):
-            raise RuntimeError("115 账号并发已达上限，请稍后重试")
-        try:
-            last_err = None
-            for app in ("web", "open", "android"):
-                for attempt in range(2):
-                    try:
-                        c = client(cookies)
-                        if isinstance(c, Gated115Client):
-                            # download_link has its own per-link cache/singleflight
-                            # and uses the same shared account cooldown/semaphore.
-                            c = c.raw
-                        link = (c.download_url_open(fid, user_agent=ua) if app == "open"
-                                else c.download_url(fid, app=app, user_agent=ua))
-                        url = str(link) if isinstance(link, str) else link.get("url")
-                        if url:
-                            headers = link["headers"] if type(link) is not str else {}
-                            out = (url, {k.lower(): v for k, v in headers.items()
-                                         if k.lower() in ("cookie", "user-agent", "referer")})
-                            with _DL_GUARD:
-                                _DL_CACHE[key] = (time.time() + _DL_CACHE_TTL, out)
-                            _clear_cooldown(ak)
-                            return out
-                    except Exception as exc:      # noqa: BLE001
-                        last_err = exc
-                        if "文件上传不完整" in str(exc):
-                            # A directory pickcode or an unfinished upload
-                            # cannot be fixed by switching client variants.
-                            raise RuntimeError("115 文件上传不完整") from exc
-                        if _is_rate_limit(exc):
-                            step = _mark_rate_limit(ak)
-                            time.sleep(min(step, 3.0))
-                            if attempt == 0:
-                                continue
-                        break
-                # don't hammer other app variants after a rate-limit hit
-                if _cooldown_remaining(ak) > 0:
-                    break
-            msg = str(last_err or "")
-            if _is_rate_limit(last_err):
-                raise RuntimeError("115 请求限流，已进入冷却：" + msg[:120])
-            raise RuntimeError("115 无法解析下载链接，请检查文件和登录状态" + (("：" + msg[:120]) if msg else ""))
-        finally:
-            sem.release()
+        last_err = None
+        for app in ("web", "open", "android"):
+            try:
+                c = client(cookies)
+                if isinstance(c, Gated115Client):
+                    # download_link has its own per-link cache/singleflight;
+                    # the actual API call still goes through cloud_gate for
+                    # shared cooldown, queueing and concurrency slots.
+                    c = c.raw
+
+                def _resolve(_c=c, _app=app):
+                    return (_c.download_url_open(fid, user_agent=ua) if _app == "open"
+                            else _c.download_url(fid, app=_app, user_agent=ua))
+
+                link = cloud_gate.call("115", ak, _resolve, kind="read", retries=1)
+                url = str(link) if isinstance(link, str) else (link or {}).get("url")
+                if url:
+                    headers = link["headers"] if type(link) is not str else {}
+                    out = (url, {k.lower(): v for k, v in headers.items()
+                                 if k.lower() in ("cookie", "user-agent", "referer")})
+                    with _DL_GUARD:
+                        _DL_CACHE[key] = (time.time() + _DL_CACHE_TTL, out)
+                    return out
+            except cloud_gate.CloudRateLimited as exc:
+                last_err = exc
+                break
+            except Exception as exc:          # noqa: BLE001
+                last_err = exc
+                if "文件上传不完整" in str(exc):
+                    # A directory pickcode or an unfinished upload
+                    # cannot be fixed by switching client variants.
+                    raise RuntimeError("115 文件上传不完整") from exc
+                continue
+        if isinstance(last_err, cloud_gate.CloudRateLimited):
+            raise last_err
+        msg = str(last_err or "")
+        raise RuntimeError("115 无法解析下载链接，请检查文件和登录状态" + (("：" + msg[:120]) if msg else ""))
 
 
 def download_url(cookies: str, fid: str, ua: str = DL_UA) -> str:

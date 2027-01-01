@@ -368,33 +368,37 @@ class V115AccountConcurrencyTest(_V115StateMixin, unittest.TestCase):
         self.assertEqual(rec.count("acct-a-file"), 1)
         self.assertEqual(rec.count("acct-b-file"), 1)
 
-    def test_semaphore_wait_timeout_raises_without_resolving(self):
-        class BusySemaphore:
-            def __init__(self):
-                self.acquire_calls = 0
-                self.timeout = None
-                self.released = False
+    def test_full_semaphore_queues_instead_of_raising(self):
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
 
-            def acquire(self, timeout=None):
-                self.acquire_calls += 1
-                self.timeout = timeout
-                return False
+        class Client:
+            def download_url(self, fid, app="web", user_agent=""):
+                calls.append(fid)
+                if fid == "pick-busy":
+                    entered.set()
+                    release.wait(timeout=5)
+                return {"url": "https://cdn.example/" + fid, "headers": {}}
 
-            def release(self):
-                self.released = True
-
-        sem = BusySemaphore()
-        with patch.object(v115, "_semaphore", return_value=sem), \
-                patch.object(v115, "client") as client:
-            with self.assertRaises(RuntimeError) as cm:
-                v115.download_link(COOKIE_A, "pick-busy", "ua")
-
-        self.assertIn("并发已达上限", str(cm.exception))
-        self.assertEqual(sem.acquire_calls, 1)
-        self.assertEqual(sem.timeout, 10)
-        self.assertFalse(sem.released)
-        client.assert_not_called()
-        self.assertEqual(v115._DL_CACHE, {})
+        v115._DL_MAX_CONCURRENCY = 1
+        with patch.object(v115, "client", return_value=Client()):
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                first = pool.submit(v115.download_link, COOKIE_A, "pick-busy", "ua")
+                self.assertTrue(entered.wait(timeout=3))
+                second = pool.submit(v115.download_link, COOKIE_A, "pick-second", "ua")
+                time.sleep(0.1)
+                self.assertFalse(second.done(), "second call should queue on the account slot")
+            finally:
+                release.set()
+            try:
+                self.assertEqual(first.result(timeout=5)[0], "https://cdn.example/pick-busy")
+                self.assertEqual(second.result(timeout=5)[0], "https://cdn.example/pick-second")
+            finally:
+                pool.shutdown(wait=True)
+        self.assertEqual(calls, ["pick-busy", "pick-second"])
+        self.assertEqual(len(v115._DL_CACHE), 2)
 
 
 class V115CooldownTest(_V115StateMixin, unittest.TestCase):

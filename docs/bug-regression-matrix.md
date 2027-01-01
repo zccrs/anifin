@@ -10,8 +10,8 @@
 
 | 维度 | 数量 | 说明 |
 |---|---:|---|
-| 登记历史 Bug / 关键回归项 | 77 项 | 主仓 `anifin` 有效项 70 项（B01–B70）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
-| 已覆盖（主仓自动化回归用例） | 70 / 70（100%） | 含 B60–B70，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
+| 登记历史 Bug / 关键回归项 | 78 项 | 主仓 `anifin` 有效项 71 项（B01–B71）+ 跨仓 `anifin-meta` 3 项（M01–M03）+ 已失效/被替代 4 组 |
+| 已覆盖（主仓自动化回归用例） | 71 / 71（100%） | 含 B60–B71，全量本地离线可跑（builtin_meta 子模块缺失时的既有环境用例除外） |
 | 已覆盖（跨仓 `anifin-meta` CI/单测） | 3 / 3（100%） | 缩略图错配拦截、`META_SYNC_TOKEN → GITHUB_TOKEN` 流程、元数据 CI 规则 |
 | 本次补齐缺失回归用例 | 8 条 | 对应 `1ecc518`、`9f43695`、`ccaeae7`、`6b3216e`、`ee905fa`、`3c3a900`、`d676634`、`c81a32f`；另 `tests/test_quality_regressions.py` 提供 5 项独立回归（含 FUSE allow_other 与重复校验） |
 | 已失效 / 被架构取代 | 4 组（11 个旧提交） | 见第 4 节（`video_migration` 下线、Jellyfin 收藏解耦、旧三层 whiteout 补丁下线、废弃详情菜单移除） |
@@ -116,7 +116,9 @@
 | B69 | 本次修复 | `c_5w0ci1` | B68 只在 `/api/work` 做电影 poster 回退，其它直接读 `library.catalog_entry` / `work_at_path` 的入口（MCP、占位流、下载/来源刷新、社区纠错上下文等）仍拿空分集 `thumb`；改为在 library 层统一回退，并避免 backfill_history 把回退海报当作分集剧照命名/复制 | `tests/test_api_paths.py::ApiPathsTest.test_catalog_entry_movie_falls_back_to_poster_without_mutating_catalog`、`test_catalog_entry_keeps_explicit_thumb_and_falls_back_for_anime`、`test_work_at_path_movie_uses_poster_fallback`、`test_catalog_movie_episode_thumb_falls_back_to_poster`；`tests/test_backfill_history.py::BackfillHistoryTests.test_movie_poster_fallback_does_not_rename_or_copy_episode_metadata`、`test_anime_poster_fallback_does_not_rename_or_copy_episode_metadata` | **本次修复** |
 | B70 | 本次修复 | `c_c46ds8` | 动漫等非电影 library 的分集 `thumb` 为空时详情页显示空白灰板（线上《宝贝赳赳》S01 52 集 thumb 全空、作品 poster.jpg 存在）：此前 B68/B69 的 poster 回退只对电影生效；现在扩展到所有 library，统一覆盖 `/api/work`、`library.catalog_entry`、`library.work_at_path`、`library.get` 与本地 Season 扫描，本地扫描也复用 `_img_accessible_rel` 的可服务性与 realpath 路径安全校验（越界符号链接 poster 不回退），已有显式 thumb 保持优先（含本地回退不覆盖 catalog 显式剧照），不生成假文件、不改元数据目录；前端分集卡片在接口未给 thumb 时也回退作品海报，backfill_history 仍按内部标记跳过回退海报 | `tests/test_api_paths.py::ApiPathsTest.test_catalog_anime_episode_thumb_falls_back_to_poster`、`test_catalog_anime_episode_fallback_preserves_explicit_thumb`、`test_catalog_entry_keeps_explicit_thumb_and_falls_back_for_anime`、`test_catalog_entry_anime_without_servable_poster_keeps_thumb_empty`、`test_work_at_path_anime_uses_poster_fallback_for_catalog_and_local`、`test_scan_work_anime_season_episode_uses_explicit_thumb_then_poster`、`test_scan_work_poster_symlink_outside_root_keeps_episode_thumb_empty`、`test_merge_local_poster_fallback_keeps_catalog_explicit_thumb`；`tests/test_backfill_history.py::BackfillHistoryTests.test_anime_poster_fallback_does_not_rename_or_copy_episode_metadata`；`web/e2e/app.spec.ts`（`detail episode without thumb falls back to work poster`） | **本次修复** |
 
-> 注：第 2 节共 70 项有效回归条目（B01–B70，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+| B71 | 本次修复 | `c_5eo8sl` | 115 并发/写操作并发上限、限流冷却、请求过快与网络瞬态超时被直接记为下载失败；cloud_gate 等槽超时抛错且写等待占用信号量槽饿死读，v115 直链另有 10 秒超时旁路；任务层无瞬态分类/自动重试，云目标提交/预检、本地下载器失败、115 离线 status -1 与 HTTP/ed2k 重提交缺失 | `tests/test_download_transient_retry.py::DirectTransientRetryTest.*`、`OtherTaskTransientRetryTest.*`、`OldHistoryCompatibilityTest.*`、`TransientBackoffPolicyTest.*`；`tests/test_cloud_gate.py::V115GateTest.test_transient_error_classifier_and_labels`、`test_acquire_timeout_configuration_semantics`、`test_explicit_acquire_timeout_raises_cloud_busy`、`test_queued_waiter_rechecks_cooldown_and_releases_slot`、`test_saturated_slots_queue_and_writes_do_not_starve_reads`、`test_direct_link_uses_same_gate_slot_as_other_115_calls`；`tests/test_direct_stream_stress.py::V115AccountConcurrencyTest.test_full_semaphore_queues_instead_of_raising`；`web/e2e/app.spec.ts`（`transient download retry status replaces old failure without retry button`） | **本次修复** |
+
+> 注：第 2 节共 71 项有效回归条目（B01–B71，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 

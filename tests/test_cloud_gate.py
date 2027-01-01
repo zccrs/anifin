@@ -96,6 +96,257 @@ class V115GateTest(unittest.TestCase):
     def tearDown(self):
         reset_all()
 
+    def test_transient_error_classifier_and_labels(self):
+        for message in (
+                "115 账号并发已达上限，请稍后重试",
+                "115 账号写操作并发已达上限，请稍后重试",
+                "115 账号限流冷却中，请 30 秒后重试",
+                "HTTP 429 Too Many Requests",
+                "请求过于频繁",
+                "request timed out"):
+            self.assertTrue(cloud_gate.is_transient_error(message), message)
+        self.assertTrue(cloud_gate.is_transient_error(cloud_gate.CloudRateLimited("冷却中")))
+        self.assertTrue(cloud_gate.is_transient_error(TimeoutError("timed out")))
+        self.assertTrue(cloud_gate.is_transient_error(ConnectionResetError("reset")))
+        self.assertTrue(cloud_gate.is_transient_error(
+            "115 账号并发等待超时，请稍后重试"))
+        self.assertTrue(cloud_gate.is_transient_error(
+            cloud_gate.CloudBusy("115 账号并发等待超时，请稍后重试")))
+        for message in ("未找到片源", "115 文件不存在", "无权限访问该文件",
+                        "115 账号已失效", "invalid pickcode", "视频大小超出限制"):
+            self.assertFalse(cloud_gate.is_transient_error(message), message)
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号写操作并发已达上限，请稍后重试"),
+            "115 并发已满")
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号并发已达上限，请稍后重试"),
+            "115 并发已满")
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号限流冷却中，请 30 秒后重试"),
+            "115 账号限流冷却中")
+        self.assertEqual(cloud_gate.transient_error_label(TimeoutError("timed out")),
+                         "网络超时")
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号并发等待超时，请稍后重试"),
+            "115 并发等待超时")
+        self.assertEqual(
+            cloud_gate.transient_error_label("115 账号写操作并发等待超时，请稍后重试"),
+            "115 并发等待超时")
+
+    def test_acquire_timeout_configuration_semantics(self):
+        p = cloud_gate._provider("timeout-config-test")
+        for raw in ("", "0", "-1", "not-a-number"):
+            with patch.dict(os.environ, {"ANIFIN_CLOUD_ACQUIRE_TIMEOUT": raw}):
+                self.assertIsNone(cloud_gate._acquire_timeout(p), raw)
+        with patch.dict(os.environ, {"ANIFIN_CLOUD_ACQUIRE_TIMEOUT": "2.5"}):
+            self.assertEqual(cloud_gate._acquire_timeout(p), 2.5)
+
+    def test_explicit_acquire_timeout_raises_cloud_busy(self):
+        entered = threading.Event()
+        release = threading.Event()
+        errors = []
+
+        def hold():
+            try:
+                cloud_gate.call("timeout-test", "acct", lambda: (
+                    entered.set(), release.wait(timeout=3), "held")[2], kind="read")
+            except Exception as exc:                  # noqa: BLE001
+                errors.append(exc)
+
+        cloud_gate.reset("timeout-test")
+        try:
+            with patch.dict(os.environ, {
+                    "ANIFIN_CLOUD_MAX_CONCURRENCY": "1",
+                    "ANIFIN_CLOUD_WRITE_INTERVAL": "0",
+                    "ANIFIN_CLOUD_ACQUIRE_TIMEOUT": "0.05"}):
+                thread = threading.Thread(target=hold)
+                thread.start()
+                self.assertTrue(entered.wait(timeout=2))
+                with self.assertRaises(cloud_gate.CloudBusy) as cm:
+                    cloud_gate.call("timeout-test", "acct",
+                                    lambda: "second", kind="read")
+                self.assertIn("等待超时", str(cm.exception))
+                release.set()
+                thread.join(timeout=3)
+                self.assertFalse(thread.is_alive())
+
+                # Same deadline also bounds a blocked write lock.
+                write_entered = threading.Event()
+                write_release = threading.Event()
+
+                def hold_write():
+                    cloud_gate.call("timeout-test", "write-acct", lambda: (
+                        write_entered.set(), write_release.wait(timeout=3),
+                        "write")[2], kind="write")
+
+                wt = threading.Thread(target=hold_write)
+                wt.start()
+                self.assertTrue(write_entered.wait(timeout=2))
+                with self.assertRaises(cloud_gate.CloudBusy) as cm2:
+                    cloud_gate.call("timeout-test", "write-acct",
+                                    lambda: "second-write", kind="write")
+                self.assertIn("写操作并发等待超时", str(cm2.exception))
+                write_release.set()
+                wt.join(timeout=3)
+                self.assertFalse(wt.is_alive())
+        finally:
+            release.set()
+            cloud_gate.reset("timeout-test")
+        self.assertEqual(errors, [])
+
+    def test_queued_waiter_rechecks_cooldown_and_releases_slot(self):
+        for kind in ("read", "write"):
+            with self.subTest(kind=kind):
+                cloud_gate.reset("cooldown-race")
+                release = threading.Event()
+                try:
+                    with patch.dict(os.environ, {
+                            "ANIFIN_CLOUD_MAX_CONCURRENCY": "1",
+                            "ANIFIN_CLOUD_ACQUIRE_TIMEOUT": ""}):
+                        entered = threading.Event()
+                        waiter_errors = []
+                        ran = []
+                        account = "acct-" + kind
+
+                        def holder():
+                            def hold():
+                                entered.set()
+                                self.assertTrue(release.wait(timeout=3))
+                                raise RuntimeError("holder released")
+                            try:
+                                cloud_gate.call("cooldown-race", account,
+                                                hold, kind=kind)
+                            except RuntimeError:
+                                pass
+
+                        holder_thread = threading.Thread(target=holder)
+                        holder_thread.start()
+                        self.assertTrue(entered.wait(timeout=2))
+
+                        def waiter():
+                            try:
+                                cloud_gate.call(
+                                    "cooldown-race", account,
+                                    lambda: ran.append(kind), kind=kind)
+                            except Exception as exc:      # noqa: BLE001
+                                waiter_errors.append(exc)
+
+                        waiter_thread = threading.Thread(target=waiter)
+                        waiter_thread.start()
+                        time.sleep(0.1)
+                        cloud_gate.mark_cooldown("cooldown-race", account)
+                        release.set()
+                        holder_thread.join(timeout=3)
+                        waiter_thread.join(timeout=3)
+                        self.assertFalse(holder_thread.is_alive())
+                        self.assertFalse(waiter_thread.is_alive())
+                        self.assertEqual(len(waiter_errors), 1)
+                        self.assertIsInstance(waiter_errors[0],
+                                              cloud_gate.CloudRateLimited)
+                        self.assertEqual(ran, [])
+                        cloud_gate.clear_cooldown("cooldown-race", account)
+                        self.assertEqual(
+                            cloud_gate.call("cooldown-race", account,
+                                            lambda: "ok", kind=kind), "ok")
+                finally:
+                    release.set()
+                    cloud_gate.reset("cooldown-race")
+
+    def test_saturated_slots_queue_and_writes_do_not_starve_reads(self):
+        results = []
+        errors = []
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_write():
+            started.set()
+            self.assertTrue(release.wait(timeout=3))
+            return "slow"
+
+        def run(fn):
+            try:
+                results.append(fn())
+            except Exception as exc:                  # noqa: BLE001
+                errors.append(exc)
+
+        cloud_gate.reset("queue-test")
+        try:
+            with patch.dict(os.environ, {
+                    "ANIFIN_CLOUD_MAX_CONCURRENCY": "2",
+                    "ANIFIN_CLOUD_WRITE_INTERVAL": "0",
+                    "ANIFIN_CLOUD_ACQUIRE_TIMEOUT": ""}):
+                threads = [threading.Thread(target=run, args=(
+                    lambda: cloud_gate.call("queue-test", "acct", slow_write,
+                                            kind="write"),))]
+                for i in range(2):
+                    threads.append(threading.Thread(target=run, args=(
+                        lambda i=i: cloud_gate.call(
+                            "queue-test", "acct", lambda: "w%d" % i, kind="write"),)))
+                threads[0].start()
+                self.assertTrue(started.wait(timeout=2))
+                for t in threads[1:]:
+                    t.start()
+                time.sleep(0.05)
+                read_thread = threading.Thread(target=run, args=(
+                    lambda: cloud_gate.call("queue-test", "acct",
+                                            lambda: "read", kind="read"),))
+                read_thread.start()
+                read_thread.join(timeout=1.5)
+                self.assertFalse(read_thread.is_alive(),
+                                 "read starved behind queued writes")
+                self.assertIn("read", results)
+                release.set()
+                for t in threads:
+                    t.join(timeout=3)
+                    self.assertFalse(t.is_alive())
+        finally:
+            release.set()
+            cloud_gate.reset("queue-test")
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(results), ["read", "slow", "w0", "w1"])
+
+    def test_direct_link_uses_same_gate_slot_as_other_115_calls(self):
+        reset_all()
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        class Client:
+            def download_url(self, fid, app="web", user_agent=""):
+                calls.append(("link", fid))
+                entered.set()
+                release.wait(timeout=3)
+                return {"url": "https://cdn.example/" + fid, "headers": {}}
+
+            def fs_files(self, payload):
+                calls.append(("list", payload))
+                return {"data": []}
+
+        with patch.object(v115, "_DL_MAX_CONCURRENCY", 1), \
+             patch.object(v115, "client", return_value=Client()):
+            with v115._DL_GUARD:
+                v115._DL_SEMAPHORES.clear()
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                link_future = pool.submit(v115.download_link, "UID=slot", "f1", "ua")
+                self.assertTrue(entered.wait(timeout=2))
+                list_future = pool.submit(
+                    v115.call, "UID=slot", Client(), "fs_files",
+                    {"cid": "0", "limit": 1, "offset": 0, "show_dir": 1})
+                time.sleep(0.1)
+                self.assertFalse(list_future.done(),
+                                 "other 115 call bypassed the shared account slot")
+            finally:
+                release.set()
+            try:
+                self.assertEqual(link_future.result(timeout=3)[0],
+                                 "https://cdn.example/f1")
+                self.assertEqual(list_future.result(timeout=3), {"data": []})
+            finally:
+                pool.shutdown(wait=True)
+        self.assertEqual(calls[0], ("link", "f1"))
+        self.assertEqual(calls[1][0], "list")
+
     def test_listing_and_search_share_cache_and_writes_invalidate(self):
         fake = _115Fake()
         with patch.object(v115, "client", return_value=fake):
