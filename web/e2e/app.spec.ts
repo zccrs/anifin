@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
+import { env } from 'node:process'
 
 declare global {
   interface Window { __copied?: string }
@@ -319,6 +320,58 @@ test('notification list displays each notification arrival time', async ({ page 
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
   }, ts)
   await expect(page.getByText(expected, { exact: true })).toBeVisible()
+})
+
+test('retry shows an immediate download placeholder and replaces it with the backend task', async ({ page }) => {
+  const liveBase = env.ANIFIN_SSE_LIVE_TEST_BASE || ''
+  await mockApi(page)
+  let queued = false
+  if (liveBase) {
+    await page.route('**/api/**', route => {
+      const path = new URL(route.request().url()).pathname
+      return ['/api/downloads', '/api/work/download_episode', '/api/events'].includes(path)
+        ? route.continue()
+        : route.fallback()
+    })
+  } else {
+    await page.route('**/api/downloads', route => route.fulfill({ json: { ok: true, tasks: [], history: queued
+      ? [{ work: 'demo1', work_name: '测试作品', season: 1, ep: 1, status: 'queued', at: Date.now() / 1000 }]
+      : [{ work: 'demo1', work_name: '测试作品', season: 1, ep: 1, status: 'failed', error: '测试失败', at: Date.now() / 1000 }] } }))
+    await page.route('**/api/work/download_episode', async route => {
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      queued = true
+      await route.fulfill({ json: { ok: true } })
+    })
+  }
+  await page.goto(liveBase || '/')
+  await page.getByRole('button', { name: '跳过指南' }).click()
+  await page.getByRole('radio', { name: '下载', exact: true }).click()
+  const historyGroup = page.getByRole('button', { name: /测试作品.*1 条/ })
+  await expect(historyGroup).toBeVisible()
+  await historyGroup.click()
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  await expect(retry).toBeVisible()
+  const triggerStartedAt = Date.now()
+  const placeholderMs = await page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const started = performance.now()
+    const observer = new MutationObserver(() => {
+      if (document.body.innerText.includes('查找片源中…')) {
+        observer.disconnect()
+        resolve(performance.now() - started)
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    const button = Array.from(document.querySelectorAll('button')).find((node) => node.textContent?.trim() === '重试') as HTMLButtonElement | undefined
+    if (!button) { observer.disconnect(); reject(new Error('retry button is missing')); return }
+    button.click()
+    if (document.body.innerText.includes('查找片源中…')) { observer.disconnect(); resolve(performance.now() - started) }
+    setTimeout(() => { observer.disconnect(); reject(new Error('placeholder row did not render')) }, 1000)
+  }))
+  expect(placeholderMs).toBeLessThan(200)
+  console.log(`download placeholder DOM render: ${placeholderMs.toFixed(1)} ms`)
+  await expect(page.getByText(/第1集 · S01E01/)).toBeVisible()
+  await expect(page.getByText('已找到片源，准备下载', { exact: true })).toBeVisible()
+  console.log(`backend task replaced placeholder in ${(Date.now() - triggerStartedAt).toFixed(1)} ms`)
 })
 
 test('follow dialog removes the local source list and marks downloaded groups', async ({ page }) => {

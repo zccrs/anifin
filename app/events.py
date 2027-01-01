@@ -14,6 +14,7 @@ import time
 _LOCK = threading.RLock()
 _SUBS: dict[str, list] = {}
 _TIMERS: dict[str, threading.Timer] = {}
+_REVISION = 0
 
 
 def subscribe(event: str, callback, *, once: bool = False):
@@ -31,7 +32,9 @@ def subscribe(event: str, callback, *, once: bool = False):
 
 def publish(event: str, payload=None) -> int:
     """Call subscribers synchronously; a failing subscriber never breaks others."""
+    global _REVISION
     with _LOCK:
+        _REVISION += 1
         entries = list(_SUBS.get(str(event)) or [])
         if entries:
             remaining = []
@@ -47,6 +50,12 @@ def publish(event: str, payload=None) -> int:
         except Exception:  # noqa: BLE001
             logging.getLogger("anifin.events").exception("event subscriber failed: %s", event)
     return called
+
+
+def revision() -> int:
+    """Return a monotonic counter for SSE consumers watching bus activity."""
+    with _LOCK:
+        return _REVISION
 
 
 def debounce(key: str, delay: float, callback, *args, **kwargs) -> bool:
