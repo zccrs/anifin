@@ -30,6 +30,10 @@ DEFAULTS = {
     "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "direct",            # direct 或 proxy；直连不可用时自动回退代理
     "vod_mode": "hls",                   # wait 或 hls；默认 HLS 占位流先播再续真实，wait 为等待真实视频
+    "placeholder_video_width": 640,       # 占位画面尺寸；最高支持 3840x2160
+    "placeholder_video_height": 360,
+    "placeholder_hls_subtitles": True,    # HLS 播放状态与进度使用 WebVTT
+    "placeholder_legacy_text_video": False,  # 兼容不支持字幕的播放器
     "storage": {
         "115": {"enabled": False, "cookies": ""},
         "quark": {"enabled": False, "access_token": "", "refresh_token": "",
