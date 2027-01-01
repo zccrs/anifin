@@ -19,6 +19,61 @@ PATH = "/v/placeholder/336d316f770c/S01E01"
 
 
 class PlaybackUrlsTest(unittest.TestCase):
+    def test_hls_playback_info_fills_placeholder_streams_and_drops_bad_alternate(self):
+        cfg = dict(CFG, vod_mode="hls", placeholder_video_width=1280,
+                   placeholder_video_height=720)
+        placeholder_source = {
+            "Id": "placeholder", "Path": INTERNAL + PATH,
+            "Container": "strm", "MediaStreams": [],
+            "SupportsDirectPlay": True, "SupportsDirectStream": True,
+        }
+        data = {"MediaSources": [placeholder_source]}
+        self.assertTrue(P.normalize_playback_info(data, cfg))
+        self.assertEqual(placeholder_source["Container"], "m3u8")
+        self.assertEqual([(s["Type"], s["Codec"]) for s in placeholder_source["MediaStreams"]],
+                         [("Video", "h264"), ("Audio", "aac")])
+        self.assertEqual((placeholder_source["MediaStreams"][0]["Width"],
+                          placeholder_source["MediaStreams"][0]["Height"]), (1280, 720))
+        self.assertEqual(placeholder_source["MediaStreams"][0]["Level"], 31)
+        self.assertEqual(placeholder_source["MediaStreams"][1]["SampleRate"], 48000)
+
+        real_source = {
+            "Id": "real", "Path": INTERNAL + "/v/115/m1~fid/episode.mkv",
+            "Container": "mkv", "MediaStreams": [
+                {"Type": "Video", "Codec": "hevc"},
+                {"Type": "Audio", "Codec": "aac"},
+            ],
+            "SupportsDirectPlay": True, "SupportsDirectStream": True,
+        }
+        data = {"MediaSources": [real_source, {
+            "Id": "placeholder", "Path": INTERNAL + PATH,
+            "Container": "strm", "MediaStreams": [],
+        }]}
+        self.assertTrue(P.normalize_playback_info(data, cfg))
+        self.assertEqual(data["MediaSources"], [real_source])
+
+    def test_playback_info_uses_active_real_hls_stream_metadata(self):
+        cfg = dict(CFG, vod_mode="hls", placeholder_video_width=640,
+                   placeholder_video_height=360)
+        source = {"Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": []}
+        data = {"MediaSources": [source]}
+        with patch.object(placeholder, "hls_current_stream_info", return_value={
+                "profile": "Constrained Baseline", "level": 30, "width": 640,
+                "height": 360, "frame_rate": 24.0, "pixel_format": "yuv420p",
+                "audio_streams": 0}):
+            self.assertTrue(P.normalize_playback_info(data, cfg))
+        streams = source["MediaStreams"]
+        self.assertEqual(len(streams), 1)
+        self.assertEqual((streams[0]["Profile"], streams[0]["Level"],
+                          streams[0]["Width"], streams[0]["Height"]),
+                         ("Constrained Baseline", 30, 640, 360))
+
+    def test_placeholder_stream_metadata_is_only_added_for_hls_mode(self):
+        data = {"MediaSources": [{"Path": INTERNAL + PATH, "Container": "strm",
+                                  "MediaStreams": []}]}
+        self.assertFalse(P.normalize_playback_info(data, dict(CFG, vod_mode="wait")))
+        self.assertEqual(data["MediaSources"][0]["MediaStreams"], [])
+
     def test_rewrites_nested_sources_using_request_host(self):
         data = {"Items": [{"MediaSources": [{"Path": INTERNAL + PATH},
             {"Path": INTERNAL + "/v/115/m1~123/episode.mkv"},
@@ -247,6 +302,67 @@ class PlaybackUrlsTest(unittest.TestCase):
         result = json.loads(run(data, "application/json"))
         self.assertIn(P.PREFIX, result["MediaSources"][0]["Path"])
         self.assertEqual(run(b"binary-video", "video/mp4"), b"binary-video")
+
+    def test_proxy_normalizes_hls_playback_info_before_signing_sources(self):
+        class Response:
+            status = 200
+            reason = "OK"
+
+            def __init__(self, data):
+                self.data = io.BytesIO(data)
+                self.length = str(len(data))
+
+            def getheader(self, key):
+                return {"Content-Type": "application/json", "Content-Length": self.length}.get(key)
+
+            def getheaders(self):
+                return [("Content-Type", "application/json"),
+                        ("Content-Length", self.length)]
+
+            def read(self, size=-1):
+                return self.data.read(size)
+
+            def read1(self, size):
+                return self.data.read(size)
+
+        item_id = "b" * 32
+        def run(sources):
+            body = json.dumps({"MediaSources": sources}).encode()
+            handler = SimpleNamespace(
+                command="POST", path=f"/jellyfin/Items/{item_id}/PlaybackInfo",
+                headers={"Host": "anifin.example", "Content-Length": "0"},
+                rfile=io.BytesIO(), wfile=io.BytesIO(),
+                send_response=MagicMock(), send_header=MagicMock(), end_headers=MagicMock())
+            conn = MagicMock()
+            conn.getresponse.return_value = Response(body)
+            with patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+                 patch("jfproxy.http.client.HTTPConnection", return_value=conn), \
+                 patch("direct_stream.redirect_target", return_value=""), \
+                 patch("config.load", return_value=dict(CFG, vod_mode="hls")), \
+                 patch.object(jfproxy, "_playback_identity", return_value="a" * 32):
+                jfproxy.proxy(handler)
+            return json.loads(handler.wfile.getvalue())
+
+        real = {"Id": "real", "Path": INTERNAL + "/v/115/m1~fid/episode.mkv",
+                "Container": "mkv", "MediaStreams": [
+                    {"Type": "Video", "Codec": "hevc"},
+                    {"Type": "Audio", "Codec": "aac"}],
+                "SupportsDirectPlay": True, "SupportsDirectStream": True}
+        placeholder_source = {"Id": "placeholder", "Path": INTERNAL + PATH,
+                              "Container": "strm", "MediaStreams": [],
+                              "SupportsDirectPlay": True}
+        result = run([real, placeholder_source])
+        self.assertEqual(len(result["MediaSources"]), 1)
+        self.assertEqual(result["MediaSources"][0]["Id"], "real")
+        self.assertTrue(result["MediaSources"][0]["Path"].startswith(
+            "https://anifin.example" + P.PREFIX))
+        result = run([placeholder_source])
+        stream_source = result["MediaSources"][0]
+        self.assertEqual(stream_source["Container"], "m3u8")
+        self.assertEqual([(s["Type"], s["Codec"]) for s in stream_source["MediaStreams"]],
+                         [("Video", "h264"), ("Audio", "aac")])
+        self.assertTrue(stream_source["Path"].startswith(
+            "https://anifin.example" + P.PREFIX))
 
 
 if __name__ == "__main__":

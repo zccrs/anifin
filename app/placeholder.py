@@ -28,6 +28,7 @@ PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
 _HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real|sub)/(\d+)\.(ts|vtt)$")
 _HLS_SEG_DURATION = 1.0
+_HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
@@ -497,6 +498,17 @@ def _find_ffmpeg():
     return shutil.which("ffmpeg") or ""
 
 
+def _find_ffprobe(ff=""):
+    p = os.environ.get("ANIFIN_FFPROBE", "").strip()
+    if p and os.path.isfile(p) and os.access(p, os.X_OK):
+        return p
+    if ff:
+        sibling = os.path.join(os.path.dirname(os.path.abspath(ff)), "ffprobe")
+        if os.path.isfile(sibling) and os.access(sibling, os.X_OK):
+            return sibling
+    return shutil.which("ffprobe") or ""
+
+
 def _find_font():
     p = os.environ.get("ANIFIN_FONT", "").strip()
     if p and os.path.isfile(p):
@@ -901,6 +913,20 @@ def _hls_session(parsed):
         return _HLS_SESSIONS.get(_hls_key(parsed))
 
 
+def hls_current_stream_info(path):
+    """Return real HLS stream parameters once real segments are being served."""
+    parsed = parse_path(path)
+    if not parsed:
+        return {}
+    session = _hls_session(parsed)
+    if not session:
+        return {}
+    with _HLS_LOCK:
+        if not (session.get("real_started") or session.get("real_segments")):
+            return {}
+        return dict(session.get("real_stream_info") or {})
+
+
 def _hls_cleanup_session_resources(session):
     if not isinstance(session, dict):
         return
@@ -973,41 +999,88 @@ def _hls_source_url(cfg, real_url):
     return value
 
 
-def _hls_probe_source(ff, source):
-    """Probe the real file; reject multi-audio / embedded subtitles / non-H264."""
+def _hls_h264_codec_string(profile, level):
+    profile_idc = {
+        "Constrained Baseline": "42c0", "Baseline": "4200",
+        "Main": "4d00", "High": "6400", "High 10": "6e00",
+        "High 4:2:2": "7a00", "High 4:4:4 Predictive": "f400",
+    }.get(str(profile or ""))
+    try:
+        level = int(level)
+    except (TypeError, ValueError):
+        return ""
+    if not profile_idc or level <= 0 or level > 255:
+        return ""
+    return "avc1.%s%02x" % (profile_idc, level)
+
+
+def _hls_frame_rate(value):
+    try:
+        numerator, denominator = str(value or "").split("/", 1)
+        rate = float(numerator) / float(denominator)
+        return rate if math.isfinite(rate) and rate > 0 else 0.0
+    except (ValueError, ZeroDivisionError):
+        return 0.0
+
+
+def _hls_probe_source(ff, source, cfg=None):
+    """Probe stream layout and AVC properties needed by the HLS master."""
+    fp = _find_ffprobe(ff)
+    if not fp:
+        return {"ok": False, "reason": "ffprobe 不可用"}
     try:
         res = subprocess.run(
-            [ff, "-hide_banner", "-nostdin", "-i", source],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            [fp, "-v", "error", "-show_entries",
+             "stream=codec_type,codec_name,profile,level,width,height,pix_fmt,avg_frame_rate,r_frame_rate,channels,sample_rate,bit_rate",
+             "-of", "json", source],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             timeout=20, env=_ffmpeg_env(ff))
-        text = res.stderr or ""
+        info = json.loads(res.stdout or "{}")
     except subprocess.TimeoutExpired:
         return {"ok": False, "reason": "探测超时"}
     except Exception as exc:
         return {"ok": False, "reason": "探测失败: %s" % str(exc)[:60]}
-    video = []
-    audio = 0
-    subtitle = 0
-    for line in text.splitlines():
-        if "Stream #" not in line:
-            continue
-        if " Video:" in line:
-            video.append(line)
-        elif " Audio:" in line:
-            audio += 1
-        elif " Subtitle:" in line:
-            subtitle += 1
+    if res.returncode != 0 or not isinstance(info, dict):
+        return {"ok": False, "reason": "ffprobe 未返回媒体流"}
+    streams = [s for s in info.get("streams", []) if isinstance(s, dict)]
+    video = [s for s in streams if s.get("codec_type") == "video"]
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    subtitle = [s for s in streams if s.get("codec_type") == "subtitle"]
     if not video:
         return {"ok": False, "reason": "没有视频流"}
     if len(video) > 1:
         return {"ok": False, "reason": "多个视频流"}
-    if audio > 1:
+    if len(audio) > 1:
         return {"ok": False, "reason": "多个音轨"}
-    if subtitle > 0:
+    if subtitle:
         return {"ok": False, "reason": "包含内嵌字幕"}
-    if "Video: h264" not in video[0] and "Video: H.264" not in video[0]:
+    stream = video[0]
+    if str(stream.get("codec_name") or "").lower() != "h264":
         return {"ok": False, "reason": "视频编码不是 H.264"}
-    return {"ok": True, "audio_streams": audio, "subtitle_streams": subtitle}
+    rate = (_hls_frame_rate(stream.get("avg_frame_rate"))
+            or _hls_frame_rate(stream.get("r_frame_rate")))
+    codec = _hls_h264_codec_string(stream.get("profile"), stream.get("level"))
+    try:
+        width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    except (TypeError, ValueError):
+        width, height = 0, 0
+    if not codec or width <= 0 or height <= 0 or rate <= 0:
+        return {"ok": False, "reason": "无法确认 H.264 格式参数"}
+    expected_width, expected_height = _hls_dimensions(cfg)
+    expected_level = _hls_h264_level(expected_width, expected_height)
+    expected_codec = "avc1.42c0%02x" % expected_level
+    if (codec != expected_codec or width != expected_width or height != expected_height
+            or abs(rate - _HLS_FRAME_RATE) > 0.01
+            or str(stream.get("pix_fmt") or "") != "yuv420p"):
+        return {"ok": False, "reason": "真实 H.264 参数与占位 HLS master 不一致"}
+    return {
+        "ok": True, "audio_streams": len(audio), "subtitle_streams": 0,
+        "codec": codec, "profile": str(stream.get("profile") or ""),
+        "level": int(stream.get("level") or 0), "width": width,
+        "height": height, "frame_rate": rate,
+        "pixel_format": str(stream.get("pix_fmt") or ""),
+        "video_bit_rate": int(stream.get("bit_rate") or 0),
+    }
 
 
 _HLS_STATIC_STATUS_TEXTS = (
@@ -1312,6 +1385,8 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
         txt = out + ".txt"
         tmp = out + ".tmp.ts"
         try:
+            width, height = _hls_dimensions(cfg)
+            level = _hls_h264_level(width, height)
             if static:
                 # Eight dim dots with a bright dot advancing clockwise at 1 Hz.
                 # The frame contains no work, episode, or status text.
@@ -1348,12 +1423,16 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                     filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
             cmd = [
                 ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-f", "lavfi", "-i", "color=c=%s:s=%dx%d:r=24:d=1" % (
-                    "0x000000" if static else "0x0f172a", *_hls_dimensions(cfg)),
+                "-f", "lavfi", "-i", "color=c=%s:s=%dx%d:r=%d:d=1" % (
+                    "0x000000" if static else "0x0f172a",
+                    width, height, _HLS_FRAME_RATE),
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
                 "-vf", filt, "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
-                "-g", "24", "-keyint_min", "24", "-sc_threshold", "0",
+                "-c:v", "libx264", "-profile:v", "baseline", "-level:v",
+                "%d.%d" % (level // 10, level % 10),
+                "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
+                "-r", str(_HLS_FRAME_RATE), "-g", str(_HLS_FRAME_RATE),
+                "-keyint_min", str(_HLS_FRAME_RATE), "-sc_threshold", "0",
                 "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
                 "-f", "mpegts", tmp,
             ]
@@ -1391,6 +1470,21 @@ def _hls_dimensions(cfg=None):
     width = max(320, min(width, 3840))
     height = max(180, min(height, 2160))
     return width - width % 2, height - height % 2
+
+
+def _hls_h264_level(width, height, frame_rate=_HLS_FRAME_RATE):
+    """Lowest H.264 level that can carry the generated dimensions and rate."""
+    width = max(16, int(width))
+    height = max(16, int(height))
+    fps = max(1, int(frame_rate))
+    macroblocks = math.ceil(width / 16) * math.ceil(height / 16)
+    for level, max_fs, max_mbps in (
+            (30, 1620, 40500), (31, 3600, 108000), (32, 5120, 216000),
+            (40, 8192, 245760), (41, 8192, 245760), (42, 8704, 522240),
+            (50, 22080, 589824), (51, 36864, 983040), (52, 36864, 2073600)):
+        if macroblocks <= max_fs and macroblocks * fps <= max_mbps:
+            return level
+    return 52
 
 
 def _hls_subtitle_title(work, parsed):
@@ -1657,7 +1751,7 @@ def _hls_real_worker(session, cfg, real_url, trace):
         source = _hls_source_url(cfg, real_url)
         if not source:
             raise RuntimeError("真实播放地址为空")
-        probe = _hls_probe_source(ff, source)
+        probe = _hls_probe_source(ff, source, cfg)
         if not probe.get("ok"):
             reason = str(probe.get("reason") or "复杂片源")
             with _HLS_LOCK:
@@ -1668,6 +1762,8 @@ def _hls_real_worker(session, cfg, real_url, trace):
                 session["fallback"] = True
             print("[placeholder] HLS 复杂片源回退等待模式：%s" % reason[:120], flush=True)
             return
+        with _HLS_LOCK:
+            session["real_stream_info"] = dict(probe)
         cdir = _cache_dir()
         os.makedirs(cdir, exist_ok=True)
         rdir = tempfile.mkdtemp(prefix="hls-", dir=cdir)
@@ -1899,13 +1995,42 @@ def _hls_video_manifest(session, sign_url=None):
 def _hls_manifest(session, sign_url=None):
     if not session.get("subtitles", True):
         return _hls_video_manifest(session, sign_url)
-    base = str(session.get("base_path") or "")
+    with _HLS_LOCK:
+        base = str(session.get("base_path") or "")
+        real_info = (dict(session.get("real_stream_info") or {})
+                     if session.get("real_started") or session.get("real_segments") else {})
     sub = _hls_sign_path(base + "/hls/subs.m3u8", sign_url)
     video = _hls_sign_path(base + "/hls/video.m3u8", sign_url)
+    # Describe the streams produced by the placeholder TS encoder in the
+    # master so clients can select the variant before opening its segments.
+    if real_info:
+        codec = str(real_info.get("codec") or "")
+        width = int(real_info.get("width") or 0)
+        height = int(real_info.get("height") or 0)
+        frame_rate = float(real_info.get("frame_rate") or 0)
+        audio_streams = int(real_info.get("audio_streams") or 0)
+    else:
+        width = max(320, int(session.get("width") or 640))
+        height = max(180, int(session.get("height") or 360))
+        level = _hls_h264_level(width, height)
+        codec = "avc1.42c0%02x" % level
+        frame_rate = float(_HLS_FRAME_RATE)
+        audio_streams = 1
+    codecs = [codec] if codec else []
+    if audio_streams:
+        codecs.append("mp4a.40.2")
+    attrs = "BANDWIDTH=1500000"
+    if codecs:
+        attrs += ',CODECS="%s"' % ",".join(codecs)
+    if width > 0 and height > 0:
+        attrs += ",RESOLUTION=%dx%d" % (width, height)
+    if frame_rate > 0:
+        attrs += ",FRAME-RATE=%.3f" % frame_rate
+    attrs += ',SUBTITLES="status"'
     return ("#EXTM3U\n#EXT-X-VERSION:3\n"
             '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="status",NAME="播放状态",'
             'DEFAULT=YES,AUTOSELECT=YES,URI="%s"\n'
-            '#EXT-X-STREAM-INF:BANDWIDTH=1500000,SUBTITLES="status"\n%s\n' % (sub, video))
+            "#EXT-X-STREAM-INF:%s\n%s\n" % (sub, attrs, video))
 
 
 def _hls_subtitle_manifest(session, sign_url=None):
@@ -2190,6 +2315,8 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "ph_ts": ts,
         "ph_text": text,
         "subtitle_title": _hls_subtitle_title(work, parsed),
+        "width": _hls_dimensions(cfg)[0],
+        "height": _hls_dimensions(cfg)[1],
         "subtitles": bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
             cfg.get("placeholder_legacy_text_video", False)),
         "ph_ready_text": text,
