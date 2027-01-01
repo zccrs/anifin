@@ -278,6 +278,7 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="ma
         return 0
     import download_history
     import download_sources as _DS
+    import download_manager as _download_manager
     hist = list(cfg.get("history") or [])
     wanted = set()
     for x in (seasons or []):
@@ -384,6 +385,7 @@ def _seed_pending_downloads(cfg, work, wid, seasons=None, after=None, source="ma
             entry.update(download_history.identity_fields(work, sn))
             old = existing.get((sn, ep))
             if old is not None:
+                _download_manager.reset_stale_attempt_fields(old, entry)
                 download_history.merge_record(old, entry, now)
             else:
                 hist.append(entry)

@@ -284,7 +284,7 @@ def _attempt_family(entry):
     return ""
 
 
-def _reset_stale_attempt_fields(target, entry):
+def reset_stale_attempt_fields(target, entry):
     """Drop fields from a previous attempt family when recording a new attempt."""
     state = TS.state_from_status(entry.get("status"))
     family = _attempt_family(entry)
@@ -335,7 +335,7 @@ def record_history(hist, entry):
                 target = h
                 break
         if target is not None:
-            _reset_stale_attempt_fields(target, entry)
+            reset_stale_attempt_fields(target, entry)
             download_history.merge_record(target, entry, now)
             if st:
                 target["task_state"] = st

@@ -480,6 +480,24 @@ class VodFullFlowTests(HttpAcceptanceBase):
         self.assertEqual(started[0]["work"], "new-s2")
         self.assertEqual(started[0]["ep"], 1)
 
+    def test_seed_pending_downloads_clears_stale_bili_fields(self):
+        cfg = self._cfg()
+        cfg["history"] = [{
+            "work": self.work["id"], "season": 1, "ep": 1,
+            "status": "failed", "error": "115 并发上限", "source": "bilibili",
+            "bili": True, "bili_job": "old-bili",
+            "bili_ep": {"bvid": "BVold"}, "bili_kind": "115",
+            "source_url": "https://www.bilibili.com/video/BVold",
+        }]
+        Path(A.C.CFG_PATH).write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+        with patch.object(A.library, "get", return_value=self.work):
+            added = A._seed_pending_downloads(A.C.load(), self.work, self.work["id"], [1])
+        self.assertGreaterEqual(added, 1)
+        row = A.C.load()["history"][0]
+        self.assertNotIn("bili_job", row)
+        self.assertNotIn("bili_ep", row)
+        self.assertIn(row["status"], ("queued", "searching"))
+
     def test_download_source_season_picks_highest_score_per_group(self):
         self.work["seasons"][0]["episodes"].append({"ep": 2, "name": "第2集"})
         side = [
