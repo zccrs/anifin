@@ -397,7 +397,7 @@ def _series_group_core(members, meta):
 
 
 def _collect_series_groups(work_rels, meta, by_path=None):
-    """Group work rows for quarter-library projection only."""
+    """Group series work rows; movies stay singleton entries for movie projection."""
     import library as L
     entries = []
     parent = []
@@ -416,7 +416,7 @@ def _collect_series_groups(work_rels, meta, by_path=None):
 
     for rel in sorted({str(p) for p in (work_rels or []) if _valid_work_path(p)}):
         cat = rel.split("/", 1)[0]
-        if cat not in ("动漫", "电视剧"):
+        if cat not in USER_CATEGORIES:
             continue
         work = None
         if by_path is not None and rel in by_path:
@@ -424,6 +424,12 @@ def _collect_series_groups(work_rels, meta, by_path=None):
         else:
             work = _work_for_rel(rel, meta)
         if not work:
+            continue
+        if cat == "电影":
+            idx = len(entries)
+            entries.append((rel, work, cat, "",
+                            str(work.get("tmdb") or work.get("tmdbid") or "").strip()))
+            parent.append(idx)
             continue
         sf = L.series_fields(work)
         sid = str(sf.get("series_id") or "").strip()
@@ -485,6 +491,101 @@ def _unique_user_dir(cat, name, used_dirs, allowed, own_rel=""):
     return cand
 
 
+def _movie_work(rel, meta):
+    work = _work_for_rel(rel, meta)
+    if not isinstance(work, dict):
+        return None
+    out = dict(work)
+    if not out.get("path"):
+        out["path"] = rel
+    if not out.get("library"):
+        out["library"] = "电影"
+    return out
+
+
+def _movie_row(rel, work, dir_rel, hide_paths=None):
+    name = os.path.basename(str(rel).rstrip("/"))
+    title = str(work.get("title") or work.get("name") or name).strip()
+    year = str(work.get("year") or "").strip()
+    tmdb = str(work.get("tmdb") or work.get("tmdbid") or "").strip()
+    return {
+        "dir": dir_rel,
+        "category": "电影",
+        "kind": "movie",
+        "series_id": "",
+        "tmdb": tmdb,
+        "title": title,
+        "year": year,
+        "root_path": rel,
+        "seasons": {},
+        "hide_paths": sorted(set(hide_paths or [])),
+        "nfo": "",
+    }
+
+
+def _movie_user_row(rel, meta, used_dirs, allowed):
+    """Map a followed movie to a top-level movie folder under user-library/电影."""
+    src_rel = os.path.normpath(str(rel or ""))
+    if not _valid_work_path(src_rel) or not src_rel.startswith("电影/"):
+        return None
+    work = _movie_work(src_rel, meta)
+    if not work:
+        return None
+    try:
+        import videolayout as VL
+        folder = VL.movie_folder_name(work)
+    except Exception:
+        folder = ""
+    if not folder:
+        folder = os.path.basename(src_rel.rstrip("/"))
+    if not folder:
+        return None
+    dir_rel = _unique_user_dir("电影", folder, used_dirs, allowed, own_rel=src_rel)
+    return _movie_row(src_rel, work, dir_rel, [])
+
+
+def _unique_quarter_dir(quarter_rel, folder, used_dirs, taken):
+    base = quarter_rel + "/" + folder
+    cand = base
+    n = 2
+    while (cand in used_dirs or
+           any(p == cand or p.startswith(cand + "/") for p in taken or ())):
+        cand = f"{base} ({n})"
+        n += 1
+    used_dirs.add(cand)
+    return cand
+
+
+def _movie_catalog_rels(meta, by_path=None):
+    """Catalog movies that belong to a valid quarter (existing metadata dir only)."""
+    import library as L
+    if by_path is None:
+        try:
+            by_path, _ = L._catalog_index()
+        except Exception:
+            by_path = {}
+    out = []
+    for raw_rel, entry in (by_path or {}).items():
+        rel = os.path.normpath(str(raw_rel or ""))
+        if not rel.startswith("电影/") or not _valid_work_path(rel):
+            continue
+        if not isinstance(entry, dict):
+            continue
+        lib = str(entry.get("library") or "").strip()
+        if lib and lib != "电影":
+            continue
+        work = _movie_work(rel, meta)
+        if not work:
+            continue
+        if not work.get("quarters") and entry.get("quarters"):
+            work = dict(work)
+            work["quarters"] = entry.get("quarters")
+        if not L.work_quarters(work):
+            continue
+        out.append(rel)
+    return sorted(set(out))
+
+
 def _simple_user_row(rel, meta, cat, used_dirs, allowed):
     """Raw directory mapping for a followed work outside series aggregation."""
     season_dirs = _real_season_dirs(meta, rel)
@@ -542,7 +643,7 @@ def _build_series_map(allowed, meta_dir=None):
         by_path, _ = L._catalog_index()
     except Exception:
         by_path = {}
-    all_rels = set(_quarter_work_rels(meta)) | allowed
+    all_rels = set(_quarter_work_rels(meta, by_path=by_path)) | allowed
     groups = _collect_series_groups(sorted(all_rels), meta, by_path=by_path)
     covered = set()
     for members in groups:
@@ -574,6 +675,11 @@ def _build_series_map(allowed, meta_dir=None):
         covered.update(followed)
     for rel in sorted(allowed - covered):
         cat = rel.split("/", 1)[0]
+        if cat == "电影":
+            row = _movie_user_row(rel, meta, used_dirs, allowed)
+            if row:
+                rows.append(row)
+            continue
         if cat not in ("动漫", "电视剧"):
             continue
         row = _simple_user_row(rel, meta, cat, used_dirs, allowed)
@@ -582,9 +688,11 @@ def _build_series_map(allowed, meta_dir=None):
     hide = set(allowed)
     for row in rows:
         hide.update(row.get("hide_paths") or [])
+    # Virtual projection roots (e.g. a movie row sharing the real rel) stay visible.
+    hide -= {row.get("dir") for row in rows if row.get("dir")}
     return {"version": 1, "series": rows, "hide": sorted(hide)}
 
-def _quarter_work_rels(meta):
+def _quarter_work_rels(meta, by_path=None):
     out = []
     for cat in ("动漫", "电视剧"):
         base = os.path.join(meta, cat)
@@ -608,6 +716,7 @@ def _quarter_work_rels(meta):
                 p = os.path.join(qdir, name)
                 if os.path.isdir(p):
                     out.append(cat + "/" + q + "/" + name)
+    out.extend(_movie_catalog_rels(meta, by_path=by_path))
     return out
 
 
@@ -619,19 +728,41 @@ def _build_quarter_series_map(meta_dir=None, allowed=None):
         meta = str(meta_dir or C.load().get("meta_dir") or ML.DEFAULT_USER_ROOT)
     except Exception:
         meta = str(meta_dir or ML.META_ROOT)
-    work_rels = (sorted({str(p) for p in allowed if _valid_work_path(p)})
-                 if allowed is not None else _quarter_work_rels(meta))
-    all_work_rels = set(work_rels)
     by_path = None
     try:
         by_path, _ = L._catalog_index()
     except Exception:
         by_path = {}
+    work_rels = (sorted({str(p) for p in allowed if _valid_work_path(p)})
+                 if allowed is not None else _quarter_work_rels(meta, by_path=by_path))
+    all_work_rels = set(work_rels)
     groups = _collect_series_groups(work_rels, meta, by_path=by_path)
     rows = []
     hidden = set()
     used_dirs = set()
     for members in groups:
+        if members and members[0][2] == "电影":
+            rel, work, _cat, _sid, _tmdb = members[0]
+            quarters = L.work_quarters(work)
+            if not quarters:
+                continue
+            qname = quarters[0]
+            if not QUARTER.fullmatch(qname):
+                continue
+            try:
+                import videolayout as VL
+                folder = VL.movie_folder_name(work)
+            except Exception:
+                folder = ""
+            if not folder:
+                folder = os.path.basename(str(rel).rstrip("/"))
+            if not folder:
+                continue
+            desired = _unique_quarter_dir("动漫/" + qname, folder,
+                                          used_dirs, all_work_rels)
+            rows.append(_movie_row(rel, work, desired, [rel]))
+            hidden.add(rel)
+            continue
         core = _series_rows_base(members, meta)
         if not core:
             continue
@@ -1052,12 +1183,60 @@ def plan(user_root):
         if QUARTER.fullmatch(name):
             result.append((quarter_display_name(name),
                            [ML.jf_visible_path(os.path.join(QUARTER_LIBRARY_ROOT, "动漫", name))],
-                           "tvshows"))
+                           "mixed"))
     return result
 
 
 def _inside(path, root):
     return os.path.commonpath([os.path.normpath(path), os.path.normpath(root)]) == os.path.normpath(root)
+
+
+_COLLECTION_TYPE_NAMES = {
+    0: "movies", 1: "tvshows", 2: "music", 3: "musicvideos",
+    4: "homevideos", 5: "boxsets", 6: "books", 7: "mixed",
+}
+
+
+def _lib_collection_type(lib):
+    value = (lib or {}).get("CollectionType")
+    if value is None:
+        return ""
+    if isinstance(value, int):
+        return _COLLECTION_TYPE_NAMES.get(value, str(value))
+    return str(value).strip().lower()
+
+
+def _locations_owned(lib, owned_roots):
+    roots = [os.path.normpath(str(x)) for x in (owned_roots or []) if x]
+    old = [os.path.normpath(str(p)) for p in ((lib or {}).get("Locations") or []) if p]
+    if not old or not roots:
+        return False
+    for path in old:
+        owned = False
+        for root in roots:
+            try:
+                if os.path.commonpath([path, root]) == root:
+                    owned = True
+                    break
+            except ValueError:
+                continue
+        if not owned:
+            return False
+    return True
+
+
+def _migrate_collection_type(url, key, name, lib, kind, owned_roots, log=print):
+    """Recreate an app-owned library when Jellyfin content type is stale."""
+    old_kind = _lib_collection_type(lib)
+    if not old_kind or old_kind == kind:
+        return False
+    if not _locations_owned(lib, owned_roots):
+        raise ValueError("同名媒体库的路径不属于当前应用")
+    r = jelly.delete_library(url, key, name, refresh=False)
+    if not r.get("ok"):
+        raise ValueError("媒体库类型更新失败：" + name)
+    log("媒体库类型变更：" + name + " " + old_kind + " -> " + kind)
+    return True
 
 
 def order_views(url, key, names):
@@ -1205,6 +1384,16 @@ def _sync_locked(url, key, user_root, log=print):
         base_root = ML.USER_LAYER_ROOT if unified else user_root
         allowed = [ML.jf_visible_path(os.path.join(USER_LIBRARY_ROOT if unified else base_root, cat))]
         lib = by_name.get(name)
+        user_owned = list(allowed)
+        for root in (user_base, meta_base, ML.jf_visible_path(ML.USER_LAYER_ROOT),
+                     ML.jf_visible_path(USER_LIBRARY_ROOT)):
+            if root and root not in user_owned:
+                user_owned.append(root)
+        if lib and _migrate_collection_type(url, key, name, lib, kind,
+                                            user_owned, log=log):
+            by_name.pop(name, None)
+            lib = None
+            changed = True
         if lib:
             old = (lib.get("Locations") or [])
             if set(map(os.path.normpath, old)) != set(map(os.path.normpath, paths)):
@@ -1259,6 +1448,13 @@ def _sync_locked(url, key, user_root, log=print):
                 lib = candidate
             elif matching:
                 raise ValueError("同名媒体库路径冲突：" + name)
+        migrated = False
+        if lib is not None and _migrate_collection_type(
+                url, key, name, lib, kind, [quarter_anime, meta_anime], log=log):
+            by_name.pop(name, None)
+            lib = None
+            changed = True
+            migrated = True
         if lib is not None:
             old = [os.path.normpath(p) for p in (lib.get("Locations") or [])]
             if set(old) != set(want):
@@ -1271,7 +1467,8 @@ def _sync_locked(url, key, user_root, log=print):
                 by_name[name] = lib
                 changed = True
             continue
-        pairs = [("name", name), ("collectionType", kind), ("refreshLibrary", "false")]
+        pairs = [("name", name), ("collectionType", kind),
+                 ("refreshLibrary", "true" if migrated else "false")]
         pairs.extend(("paths", p) for p in paths)
         import urllib.parse
         jelly._req(url + "/Library/VirtualFolders?" + urllib.parse.urlencode(pairs), key,

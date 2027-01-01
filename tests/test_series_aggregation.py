@@ -369,8 +369,8 @@ class SeriesAggregationTest(unittest.TestCase):
         self.assertEqual(result, [("动漫", [ML.jf_visible_path(str(self.user_lib / "动漫"))], "tvshows")])
         with patch.object(ML, "meta_quarters", return_value=["2026年-春季番", "2026年-秋季番"]):
             result = jf.plan(str(self.meta))
-        self.assertIn(("2026年-四月", ["/media/anif/quarter-library/动漫/2026年-春季番"], "tvshows"), result)
-        self.assertIn(("2026年-十月", ["/media/anif/quarter-library/动漫/2026年-秋季番"], "tvshows"), result)
+        self.assertIn(("2026年-四月", ["/media/anif/quarter-library/动漫/2026年-春季番"], "mixed"), result)
+        self.assertIn(("2026年-十月", ["/media/anif/quarter-library/动漫/2026年-秋季番"], "mixed"), result)
 
     def test_fuse_view_exposes_each_followed_work_independently(self):
         upper = self.base / "upper"

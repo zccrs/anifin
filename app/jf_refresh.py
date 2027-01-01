@@ -106,14 +106,17 @@ def _targets_for_rel(rel):
     except Exception:                               # noqa: BLE001
         pass
     parts = rel.split("/")
-    if (len(parts) >= 2 and parts[0] in ("动漫", "电视剧")
-            and jf_libraries.QUARTER.fullmatch(parts[1])):
+    quarter_work = (len(parts) >= 2 and parts[0] in ("动漫", "电视剧")
+                    and jf_libraries.QUARTER.fullmatch(parts[1]))
+    movie_work = len(parts) >= 2 and parts[0] == "电影"
+    if quarter_work or movie_work:
         try:
             q_rel = jf_libraries.quarter_virtual_rel(rel)
-            q_abs = os.path.join(jf_libraries.QUARTER_LIBRARY_ROOT,
-                                 *q_rel.split("/"))
-            if os.path.exists(q_abs):
-                out.append(ML.jf_visible_path(q_abs))
+            if quarter_work or q_rel != rel:
+                q_abs = os.path.join(jf_libraries.QUARTER_LIBRARY_ROOT,
+                                     *q_rel.split("/"))
+                if os.path.exists(q_abs):
+                    out.append(ML.jf_visible_path(q_abs))
         except Exception:                           # noqa: BLE001
             pass
     return sorted(set(out))

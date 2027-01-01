@@ -477,6 +477,9 @@ class ImageFilesystem:
 
     def _series_root_visible(self, entry):
         root = str(entry.get("root_path") or "")
+        if str(entry.get("kind") or "") == "movie":
+            return self._work_dir_visible(root) and (
+                self._lower_dir_exists(root) or self._upper_path_exists(root))
         if self._lower_dir_exists(root):
             return True
         if self._upper_path_exists(root) or self._upper_path_exists(entry.get("dir") or ""):
@@ -885,9 +888,12 @@ class ImageFilesystem:
         if not entry:
             return None
         d = entry["dir"]
+        is_movie = str(entry.get("kind") or "") == "movie"
         if rel == d:
-            return ("root", entry, None)
+            return ("movie_root" if is_movie else "root", entry, None)
         rest = rel[len(d) + 1:]
+        if is_movie:
+            return ("map", entry, entry["root_path"] + "/" + rest)
         if rest == "tvshow.nfo":
             return ("nfo", entry, None)
         first, _sep, tail = rest.partition("/")
@@ -959,16 +965,18 @@ class ImageFilesystem:
             root = self._norm_mapping_rel(row.get("root_path"))
             if not d or not root:
                 continue
+            is_movie = str(row.get("kind") or "").strip().lower() == "movie"
             seasons = {}
-            for k, v in (row.get("seasons") or {}).items():
-                m = re.fullmatch(r"(?i)season\s+0*(\d+)", str(k).strip())
-                values = v if isinstance(v, list) else [v]
-                targets = tuple(vr for vr in (self._norm_mapping_rel(x) for x in values) if vr)
-                if not m or not targets:
+            if not is_movie:
+                for k, v in (row.get("seasons") or {}).items():
+                    m = re.fullmatch(r"(?i)season\s+0*(\d+)", str(k).strip())
+                    values = v if isinstance(v, list) else [v]
+                    targets = tuple(vr for vr in (self._norm_mapping_rel(x) for x in values) if vr)
+                    if not m or not targets:
+                        continue
+                    seasons[f"Season {int(m.group(1)):02d}"] = targets
+                if not seasons:
                     continue
-                seasons[f"Season {int(m.group(1)):02d}"] = targets
-            if not seasons:
-                continue
             hide_paths = []
             for h in row.get("hide_paths") or []:
                 hr = self._norm_mapping_rel(h)
@@ -977,6 +985,7 @@ class ImageFilesystem:
                     hidden.add(hr)
             series[d] = {
                 "dir": d, "root_path": root,
+                "kind": "movie" if is_movie else "series",
                 "seasons": dict(sorted(
                     seasons.items(), key=lambda kv: int(kv[0].split()[-1]))),
                 "hide_paths": hide_paths,
@@ -986,6 +995,8 @@ class ImageFilesystem:
             hr = self._norm_mapping_rel(h)
             if hr:
                 hidden.add(hr)
+        # Virtual projection roots stay visible even when the same rel is in hide.
+        hidden.difference_update(series.keys())
         return series, hidden
 
     def _mapping_stat_key(self):
@@ -1023,10 +1034,10 @@ class ImageFilesystem:
             new_rows = {row[0]: row for row in new.get("series") or ()}
             for d in set(old_rows) | set(new_rows):
                 changed.add(d)
-                changed.add(d + "/tvshow.nfo")
                 for row in (old_rows.get(d), new_rows.get(d)):
-                    if not row:
+                    if not row or not row[2]:
                         continue
+                    changed.add(d + "/tvshow.nfo")
                     for season_name, _target in row[2]:
                         changed.add(d + "/" + season_name)
         if not changed:
@@ -1123,7 +1134,7 @@ class ImageFilesystem:
             kind, entry, target = mapped
             if kind == "blocked":
                 return None
-            if kind == "root":
+            if kind in ("root", "movie_root"):
                 if not self._series_root_visible(entry):
                     return None
                 real = self._resolve_real(entry["root_path"])
@@ -1137,9 +1148,9 @@ class ImageFilesystem:
                     abs_path = self._abs(entry["root_path"])
                 if st is None:
                     return None
-                return {"kind": "series_root", "rel": rel,
-                        "real_rel": entry["root_path"], "abs": abs_path,
-                        "stat": st, "series": entry}
+                return {"kind": "movie_root" if kind == "movie_root" else "series_root",
+                        "rel": rel, "real_rel": entry["root_path"],
+                        "abs": abs_path, "stat": st, "series": entry}
             if kind == "episode_nfo":
                 if not self._series_root_visible(entry):
                     return None
@@ -1315,12 +1326,12 @@ class ImageFilesystem:
         if res["kind"] in ("series_nfo", "series_episode_nfo"):
             return dict(res["stat"])
         st = res.get("stat")
-        if res["kind"] in ("dir", "series_root", "merged_season") and st is None:
+        if res["kind"] in ("dir", "series_root", "movie_root", "merged_season") and st is None:
             try:
                 st = os.stat(res["abs"])
             except OSError as exc:
                 raise FuseOSError(exc.errno or errno.EIO)
-        if res["kind"] in ("series_root", "merged_season"):
+        if res["kind"] in ("series_root", "movie_root", "merged_season"):
             return {
                 "st_mode": st.st_mode,
                 "st_nlink": st.st_nlink,
@@ -1458,8 +1469,12 @@ class ImageFilesystem:
         res = self._resolve(path)
         if not res:
             raise FuseOSError(errno.ENOENT)
-        if res["kind"] not in ("dir", "series_root", "merged_season"):
+        if res["kind"] not in ("dir", "series_root", "movie_root", "merged_season"):
             raise FuseOSError(errno.ENOTDIR)
+        if res["kind"] == "movie_root":
+            entry = res["series"]
+            names = self._dir_names(entry["root_path"], apply_visible=False)
+            return [".", ".."] + sorted(names)
         if res["kind"] in ("series_root", "merged_season"):
             entry = res["series"]
             out = set()
@@ -1528,9 +1543,22 @@ class ImageFilesystem:
         if not res:
             cache[rel] = False
             return False
-        if res["kind"] not in ("dir", "series_root", "merged_season"):
+        if res["kind"] not in ("dir", "series_root", "movie_root", "merged_season"):
             cache[rel] = True
             return True
+        if res["kind"] == "movie_root":
+            entry = res["series"]
+            if not self._series_root_visible(entry):
+                cache[rel] = False
+                return False
+            names = self._dir_names(entry["root_path"], apply_visible=False)
+            visiting.add(rel)
+            result = any(self._has_visible_entries(
+                (rel + "/" + name).strip("/"), cache=cache, visiting=visiting)
+                for name in names)
+            visiting.discard(rel)
+            cache[rel] = result
+            return result
         if res["kind"] in ("series_root", "merged_season"):
             entry = res["series"]
             if not self._series_root_visible(entry):
@@ -1568,6 +1596,8 @@ class ImageFilesystem:
         if rel == d:
             raise FuseOSError(errno.EEXIST if create else errno.EISDIR)
         rest = rel[len(d) + 1:]
+        if str(entry.get("kind") or "") == "movie":
+            return entry["root_path"] + "/" + rest
         if rest == "tvshow.nfo":
             return entry["root_path"] + "/tvshow.nfo"
         first, _sep, tail = rest.partition("/")
@@ -1649,7 +1679,7 @@ class ImageFilesystem:
             raise FuseOSError(errno.ENOENT)
         writing = flags & os.O_ACCMODE != os.O_RDONLY or flags & (os.O_TRUNC | os.O_APPEND)
         if writing and (self.read_only or not self.upper): raise FuseOSError(errno.EROFS)
-        if res["kind"] in ("dir", "series_root", "merged_season"):
+        if res["kind"] in ("dir", "series_root", "movie_root", "merged_season"):
             raise FuseOSError(errno.EISDIR)
         vir_rel = self._rel(path)
         if res["kind"] in ("series_nfo", "series_episode_nfo"):

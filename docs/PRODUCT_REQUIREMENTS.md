@@ -148,6 +148,12 @@
     - 电影单集封面优先读取根目录 `<strm 主干>-thumb.*`，没有时回退作品海报 `poster.*`；电影元数据不单独生成分集 NFO/剧照。
     - 跨仓边界：`anifin-meta` 的 `builtin_meta/automation/video_sources.py::episode_files` 正则仅识别 `Season NN/*.strm`，不会发现或刷新电影根目录 strm 与同名 sidecar；电影来源由本仓的 `/api/work/sources/refresh` 及点播/选源触发的实时刷新维护。若后续需要内置电影来源随元数据分发，需另在 `anifin-meta` 侧扩展 `episode_files` 识别根目录单集电影 strm（独立跨仓改动，本卡未改 `anifin-meta`）。
 
+32. **季度库混入电影与电影追番投影**
+    - 季度库按首页同一口径把电影混入对应季度：先取作品目录中的季度，没有则取 `quarters` 排序后的第一个季度；一部电影只进入一个季度库。
+    - 电影条目保持 `movie.nfo` + 根目录 `.strm` 的 Jellyfin Movie 语义，不伪造 `Season` 目录、`tvshow.nfo` 或季/集编号；季度库使用 `mixed` 内容类型以同时承载番剧与电影，已有 `tvshows` 季度库在同步时迁移为 `mixed`。
+    - 追番电影投影到用户库 `电影` 目录（`/data/user-library/电影/...`），用户库「电影」路径指向用户库 `电影`、类型为 `movies`；FUSE 投影、路径正反映射与局部刷新均支持无 `Season` 目录、根级 strm 的电影。
+    - 不改变元数据目录结构（电影仍在 `电影/...` 下，无 `Season` 目录）；只改 Jellyfin 季度库/用户库投影。
+
 ## 2.0.0 版本变更摘要
 
 - 元数据由只读 Git 基座/官方年度仓库下层与用户可写 upper 两层合并；FUSE 提供 `meta-view` 和 `user-library`。图片按需下载至 `/data/.anifin-image-cache`，作为独立临时缓存第三层展示，不参与元数据合并；默认 90 天过期，支持 1、30、90、180、365 天及永不清理。
