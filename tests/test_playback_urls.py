@@ -104,6 +104,8 @@ class PlaybackUrlsTest(unittest.TestCase):
         profiles = [
             {"Container": "m3u8", "Type": "Video"},
             {"Container": "hls", "Type": "Video", "VideoCodec": "h264"},
+            {"Container": "hls", "Type": "Video", "VideoCodec": None,
+             "AudioCodec": ""},
         ]
         for direct_profile in profiles:
             with self.subTest(profile=direct_profile):
@@ -129,6 +131,9 @@ class PlaybackUrlsTest(unittest.TestCase):
             {"DirectPlayProfiles": [
                 {"Container": "hls", "Type": "Video", "VideoCodec": "hevc",
                  "AudioCodec": "aac"}]},
+            {"DirectPlayProfiles": [
+                {"Container": "hls", "Type": "Video", "VideoCodec": "h264",
+                 "AudioCodec": "mp3"}]},
         ]
         for profile in profiles:
             with self.subTest(profile=profile):

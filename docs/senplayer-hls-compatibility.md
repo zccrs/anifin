@@ -21,6 +21,62 @@ Jellyfin Web 的浏览器 profile 会明确列出 H.264/AAC，仍按原路径工
 HLS streaming profile。这是对“客户端声明可播放 HLS 容器，但不声明 codec
 列表”请求形状的协议探针，**不是从 SenPlayer app 抓取的网络包**。
 
+### 重放步骤
+
+准备一个本机临时 Jellyfin 12.4 实例，并在库中放入一个指向 HLS URL 的
+`.strm` 测试条目。该条目在 Jellyfin 中应显示为 Video；下方脚本会对其
+PlaybackInfo 做原始请求和 `jfproxy.proxy` 请求。脚本不需要启动 Anifin HTTP
+服务，但会从当前 checkout 导入并执行真实 `jfproxy.proxy` handler。
+
+```sh
+python3 tools/probe_hls_profile.py \
+  --jellyfin-url http://127.0.0.1:8096 \
+  --item-id <临时测试条目的 Jellyfin ID> \
+  --username <临时 Jellyfin 用户>
+```
+
+脚本通过交互提示读取密码；请求中的认证 token、转码 URL、媒体路径和签名
+不会写入输出。输出会保留 POST body 中的 profile 和 PlaybackInfo 的关键
+字段，便于核对。运行时需要当前 checkout 可用的 Python 3 与项目依赖。
+
+本次重放命令为：
+
+```sh
+python3 tools/probe_hls_profile.py \
+  --jellyfin-url http://127.0.0.1:8096 \
+  --item-id 75192f1214e94ccfe13b3d6f1b833998 \
+  --username senprobe
+```
+
+Jellyfin 12.4.0 与 `jfproxy.proxy` 实际输出的脱敏片段如下：
+
+```json
+{
+  "raw_jellyfin": {
+    "http_status": 200,
+    "response_fragment": {"MediaSources": [{
+      "Container": "strm", "MediaStreams": [],
+      "SupportsDirectPlay": false, "SupportsDirectStream": false,
+      "SupportsTranscoding": true,
+      "TranscodingUrl": "<present; redacted>", "Path": "<present; redacted>"
+    }]}
+  },
+  "through_jfproxy": {
+    "http_status": 200,
+    "response_fragment": {"MediaSources": [{
+      "Container": "m3u8",
+      "MediaStreams": [
+        {"Type": "Video", "Codec": "h264"},
+        {"Type": "Audio", "Codec": "aac"}
+      ],
+      "SupportsDirectPlay": true, "SupportsDirectStream": true,
+      "SupportsTranscoding": true,
+      "TranscodingUrl": "<present; redacted>", "Path": "<present; redacted>"
+    }]}
+  }
+}
+```
+
 | 响应 | Container | MediaStreams | DirectPlay / DirectStream | 转码字段 |
 | --- | --- | --- | --- | --- |
 | Jellyfin 12.4.0 原始 PlaybackInfo | `strm` | 空 | false / false | 支持，且有 URL |
@@ -34,8 +90,8 @@ Anifin 自有流地址已签名。
 ## 回归测试
 
 `tests/test_playback_urls.py` 覆盖 codec 字段全缺省和只设置一个 codec 字段
-的 HLS profile。已有负向用例继续确认显式不兼容的 codec profile 会关闭
-DirectPlay 与 DirectStream。
+的 HLS profile，也覆盖 `null`/空字符串字段。负向用例分别确认显式不兼容
+的视频 codec 与音频 codec 会关闭 DirectPlay 与 DirectStream。
 
 ## Jellyfin 源码参考
 
