@@ -31,6 +31,9 @@ _HLS_SEG_DURATION = 1.0
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
+_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v5"
+_WAIT_SUBTITLE_MAX_SECONDS = _HLS_TTL
+_WAIT_SUBTITLE_MAX_SESSIONS = 256
 _HLS_REAL_TIMEOUT = 1800
 _HLS_ENDLIST_GRACE = 5.0
 _HLS_SESSIONS = {}
@@ -48,6 +51,8 @@ _CACHE_LOCK = threading.Lock()
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
 _ACTIVE_CLIPS = {}
+_WAIT_SUBTITLE_SESSIONS = {}
+_WAIT_SUBTITLE_LOCK = threading.Lock()
 _PROMPT_WORK_SLOTS = threading.BoundedSemaphore(8)
 
 
@@ -695,6 +700,48 @@ def make_long_clip(text, cache_dir=None):
         return ""
 
 
+def make_long_spinner_clip(cache_dir=None, cfg=None):
+    """Reuse the status-free HLS spinner as a long MP4 for wait-mode playback."""
+    seconds = _long_clip_seconds()
+    width, height = _hls_dimensions(cfg)
+    cdir = cache_dir or _cache_dir()
+    os.makedirs(cdir, exist_ok=True)
+    key = hashlib.sha1(("%s|long|%dx%d|%d" % (
+        _HLS_SPINNER_CACHE_VERSION, width, height, seconds)).encode()).hexdigest()
+    out = os.path.join(cdir, "long-spinner-%s-%d.mp4" % (key, seconds))
+    if os.path.isfile(out) and os.path.getsize(out) > 1000:
+        return out
+    ff = _find_ffmpeg()
+    if not ff or not os.path.isfile(ff):
+        return ""
+    spinner_ts = _hls_placeholder_ts("", static=True, cfg=cfg)
+    if not spinner_ts or not os.path.isfile(spinner_ts):
+        return ""
+    with _CACHE_LOCK:
+        if os.path.isfile(out) and os.path.getsize(out) > 1000:
+            return out
+        tmp = out + ".tmp.mp4"
+        cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+               "-stream_loop", "-1", "-i", spinner_ts, "-map", "0:v:0", "-an",
+               "-c:v", "copy", "-t", str(seconds), "-movflags", "+faststart", tmp]
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=90, check=True, env=_ffmpeg_env(ff))
+            if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
+                os.replace(tmp, out)
+                _trim_clip_cache(cdir)
+                return out
+        except Exception:
+            pass
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+    return ""
+
+
 def _trim_clip_cache(cdir, keep=60):
     try:
         files = [os.path.join(cdir, x) for x in os.listdir(cdir)
@@ -1237,7 +1284,8 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
     try:
         if static:
             dimensions = _hls_dimensions(cfg)
-            key = hashlib.sha1(("hls-ph-spinner-v5|%dx%d" % dimensions).encode("utf-8")).hexdigest()
+            key = hashlib.sha1(("%s|%dx%d" % (
+                (_HLS_SPINNER_CACHE_VERSION,) + dimensions)).encode("utf-8")).hexdigest()
             out = os.path.join(_cache_dir(), "hls-ph-static-%s.ts" % key)
         else:
             out = _hls_ph_cache_path(text)
@@ -1356,6 +1404,174 @@ def _hls_subtitle_title(work, parsed):
         if epname:
             label += "「%s」" % epname[:32]
     return "《%s》%s" % (title, label)
+
+
+def _wait_subtitle_key(item_id):
+    return str(item_id or "").replace("-", "").lower()
+
+
+def _normalize_wait_user_id(user_id):
+    return str(user_id or "").strip().replace("-", "").lower()
+
+
+def _wait_subtitle_retry(subtitle_format, session_token):
+    fmt = str(subtitle_format or "vtt").lower().lstrip(".")
+    return {
+        "retry": True,
+        "format": fmt,
+        "content_type": ("text/vtt; charset=utf-8" if fmt == "vtt"
+                         else "text/x-ssa; charset=utf-8"),
+        "session_token": session_token or "",
+    }
+
+
+def _purge_wait_subtitles_locked(now):
+    for key, session in list(_WAIT_SUBTITLE_SESSIONS.items()):
+        if not isinstance(session, dict):
+            _WAIT_SUBTITLE_SESSIONS.pop(key, None)
+            continue
+        started = float(session.get("started") or 0)
+        last_seen = float(session.get("last_seen") or 0)
+        if now - started > _WAIT_SUBTITLE_MAX_SECONDS or now - last_seen > _HLS_TTL:
+            _WAIT_SUBTITLE_SESSIONS.pop(key, None)
+
+
+def _register_wait_subtitle(item_id, user_id, parsed, work):
+    key = _wait_subtitle_key(item_id)
+    uid = _normalize_wait_user_id(user_id)
+    if not key or not uid or not work:
+        return False
+    now = time.time()
+    session = {
+        "item_id": str(item_id), "user_id": uid,
+        "token": uuid.uuid4().hex,
+        "work_id": str(parsed.get("work_id") or ""),
+        "season": int(parsed.get("season") or 1),
+        "episode": int(parsed.get("episode") or 1),
+        "movie": bool(parsed.get("movie")),
+        "subtitle_title": _hls_subtitle_title(work, parsed),
+        "started": now, "started_mono": time.monotonic(), "last_seen": now,
+    }
+    with _WAIT_SUBTITLE_LOCK:
+        _purge_wait_subtitles_locked(now)
+        if len(_WAIT_SUBTITLE_SESSIONS) >= _WAIT_SUBTITLE_MAX_SESSIONS:
+            oldest = min(_WAIT_SUBTITLE_SESSIONS,
+                         key=lambda k: float(_WAIT_SUBTITLE_SESSIONS[k].get("started") or 0))
+            _WAIT_SUBTITLE_SESSIONS.pop(oldest, None)
+        _WAIT_SUBTITLE_SESSIONS[key] = session
+    return True
+
+
+def _touch_wait_subtitle(item_id):
+    key = _wait_subtitle_key(item_id)
+    if not key:
+        return
+    now = time.time()
+    with _WAIT_SUBTITLE_LOCK:
+        session = _WAIT_SUBTITLE_SESSIONS.get(key)
+        if not isinstance(session, dict):
+            return
+        started = float(session.get("started") or 0)
+        if now - started > _WAIT_SUBTITLE_MAX_SECONDS:
+            _WAIT_SUBTITLE_SESSIONS.pop(key, None)
+            return
+        session["last_seen"] = now
+
+
+def _clear_wait_subtitle(item_id, token=None):
+    key = _wait_subtitle_key(item_id)
+    if not key:
+        return
+    with _WAIT_SUBTITLE_LOCK:
+        session = _WAIT_SUBTITLE_SESSIONS.get(key)
+        if token and isinstance(session, dict) and session.get("token") != token:
+            return
+        _WAIT_SUBTITLE_SESSIONS.pop(key, None)
+
+
+def wait_subtitle_for_item(item_id, user_id="", subtitle_format="vtt", trace=None):
+    """Return an in-memory status subtitle only for an active wait-mode placeholder."""
+    key = _wait_subtitle_key(item_id)
+    req_user = _normalize_wait_user_id(user_id)
+    now = time.time()
+    with _WAIT_SUBTITLE_LOCK:
+        session = _WAIT_SUBTITLE_SESSIONS.get(key)
+        if not isinstance(session, dict):
+            return None
+        started = float(session.get("started") or 0)
+        last_seen = float(session.get("last_seen") or 0)
+        if now - started > _WAIT_SUBTITLE_MAX_SECONDS or now - last_seen > _HLS_TTL:
+            _WAIT_SUBTITLE_SESSIONS.pop(key, None)
+            return None
+        session_user = _normalize_wait_user_id(session.get("user_id"))
+        # Both sides must be present and normalized equal; missing UserId is
+        # never allowed to bypass the check.
+        if not req_user or not session_user or req_user != session_user:
+            return None
+        snapshot = dict(session)
+    trace = trace or uuid.uuid4().hex[:12]
+    try:
+        cfg = timing.timed(trace, "config_load", C.load)
+    except Exception as exc:  # noqa: BLE001
+        # Transient config failures must be retried by the streaming loop
+        # instead of looking like the placeholder session ended.
+        print(f"[placeholder] wait subtitle config load retry: {str(exc)[:100]}", flush=True)
+        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
+    if not isinstance(cfg, dict):
+        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
+    if str(cfg.get("vod_mode") or "hls") != "wait":
+        _clear_wait_subtitle(item_id, token=snapshot.get("token"))
+        return None
+    try:
+        work = library.catalog_entry(snapshot["work_id"]) or library.get(
+            _meta_dir(cfg), snapshot["work_id"])
+    except Exception as exc:  # noqa: BLE001
+        print(f"[placeholder] wait subtitle work lookup retry: {str(exc)[:100]}", flush=True)
+        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
+    if not work:
+        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
+    # Re-check the real source for every subtitle request. Once it exists, let
+    # Jellyfin serve its original subtitle stream again.
+    try:
+        real = _find_real_url(cfg, work, snapshot["season"], snapshot["episode"],
+                              snapshot["movie"], trace)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[placeholder] wait subtitle real lookup retry: {str(exc)[:100]}", flush=True)
+        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
+    if real:
+        _clear_wait_subtitle(item_id, token=snapshot.get("token"))
+        return None
+    try:
+        info = status_for(cfg, snapshot["work_id"], snapshot["season"],
+                          snapshot["episode"], snapshot["movie"], False, trace)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[placeholder] wait subtitle status retry: {str(exc)[:100]}", flush=True)
+        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
+    if not isinstance(info, dict):
+        return _wait_subtitle_retry(subtitle_format, snapshot.get("token"))
+    status = _hls_status_text(info)
+    line = (snapshot["subtitle_title"] + "  " + status)
+    line = line.replace("\r", " ").replace("\n", " ").replace("-->", "→")
+    start_offset = max(0.0, time.monotonic() - float(
+        snapshot.get("started_mono") or time.monotonic()))
+    fmt = str(subtitle_format or "vtt").lower().lstrip(".")
+    if fmt == "vtt":
+        return {"content_type": "text/vtt; charset=utf-8",
+                "format": "vtt", "text": line, "start_offset": start_offset,
+                "session_token": snapshot.get("token") or "",
+                "body": "WEBVTT\n\n00:00:00.000 --> 04:00:00.000\n%s\n" % line}
+    if fmt in ("ass", "ssa"):
+        escaped = line.replace("\\", "\\\\").replace("\n", "\\N").replace(",", "，")
+        header = ("[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\n"
+                  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+                  "Style: Default,Arial,28,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,1,2,0,2,20,20,24,1\n"
+                  "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+        return {"content_type": "text/x-ssa; charset=utf-8",
+                "format": fmt, "text": line, "header": header,
+                "start_offset": start_offset,
+                "session_token": snapshot.get("token") or "",
+                "body": header + "Dialogue: 0,0:00:00.00,4:00:00.00,Default,,0,0,0,,%s\n" % escaped}
+    return None
 
 
 def _hls_prewarm_worker(texts=None):
@@ -1940,18 +2156,20 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
     return True
 
 
-def serve(handler, path, query=None, redirect_url=None, trace=None, sign_url=None):
+def serve(handler, path, query=None, redirect_url=None, trace=None, sign_url=None,
+          item_id="", user_id=""):
     request_started = time.monotonic()
     trace = trace or uuid.uuid4().hex[:12]
     total_started = time.perf_counter()
     try:
         return _serve(handler, path, query, redirect_url, request_started, trace,
-                      sign_url=sign_url)
+                      sign_url=sign_url, item_id=item_id, user_id=user_id)
     finally:
         timing.emit(trace, "placeholder_total", (time.perf_counter() - total_started) * 1000)
 
 
-def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=None):
+def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=None,
+           item_id="", user_id=""):
     path_only = urllib.parse.urlsplit(str(path or "")).path
     aux = re.match(r"^(/v/placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie))/hls/(video|subs)\.m3u8$", path_only)
     if aux:
@@ -2001,6 +2219,8 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
     if not parsed:
         handler.send_error(404)
         return
+    if item_id:
+        _touch_wait_subtitle(item_id)
     # Load once before starting the request budget; timing.seconds accepts this
     # snapshot so configuring the deadline does not read config a second time.
     try:
@@ -2056,6 +2276,7 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
                 "text": "播放状态暂时不可用，请稍后重试"}
     real = info.get("real_url")
     if real:
+        _clear_wait_subtitle(item_id)
         handler.send_response(302)
         handler.send_header("Location", redirect_url(real) if redirect_url else real)
         handler.send_header("Content-Length", "0")
@@ -2075,9 +2296,12 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
             if not _work:
                 return ""
             latest = _bounded_call(request_deadline, lambda: timing.timed(trace, "config_load", C.load), {})
-            return _bounded_call(
+            real_now = _bounded_call(
                 request_deadline, lambda: _find_real_url(
                     latest, _work, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
+            if real_now:
+                _clear_wait_subtitle(item_id)
+            return real_now
         try:
             timing.timed(trace, "placeholder_response_active", lambda: _serve_file(
                 handler, clip, wait_real=_wait_real_active,
@@ -2186,6 +2410,7 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
         timing.emit(trace, "config_load_wait", wait_config_metrics[0],
                     count=wait_config_metrics[1])
     if real and not info.get("real_url"):
+        _clear_wait_subtitle(item_id)
         handler.send_response(302)
         handler.send_header("Location", redirect_url(real) if redirect_url else real)
         handler.send_header("Content-Length", "0")
@@ -2205,6 +2430,7 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
                                not (wait_s > 0 and handler.command != "HEAD"), trace), None))
         if isinstance(latest_info, dict) and latest_info.get("real_url"):
             real = latest_info.get("real_url")
+            _clear_wait_subtitle(item_id)
             handler.send_response(302)
             handler.send_header("Location", redirect_url(real) if redirect_url else real)
             handler.send_header("Content-Length", "0")
@@ -2214,21 +2440,40 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
             info = latest_info
     # 提示视频生成与等待共用同一个请求 deadline，不额外延长；等待耗尽预算时
     # _bounded_call 立即返回空并回退内置通用 MP4。
-    clip = timing.timed(trace, "clip_generate", lambda: _bounded_call(
-        request_deadline, lambda: _prompt_clip(info.get("text") or "正在准备播放"), ""))
+    wait_mode = str(cfg_latest.get("vod_mode") or "hls") == "wait"
+    _work = _bounded_call(request_deadline,
+                          lambda: library.catalog_entry(parsed["work_id"]) or
+                          library.get(_meta_dir(cfg_latest), parsed["work_id"]), None)
+    wait_subtitle_ok = (
+        wait_mode and handler.command == "GET" and range_start == 0
+        and bool(_wait_subtitle_key(item_id))
+        and bool(_normalize_wait_user_id(user_id))
+        and _work is not None)
+    registered = False
+    if wait_subtitle_ok:
+        registered = _register_wait_subtitle(item_id, user_id, parsed, _work)
+    if wait_mode and registered:
+        clip = timing.timed(trace, "clip_generate", lambda: _bounded_call(
+            request_deadline, lambda: make_long_spinner_clip(cfg=cfg_latest), ""))
+    else:
+        # Without a registered subtitle session the wait spinner would have no
+        # status text (direct /v/placeholder/, missing claims, missing work, or
+        # range continuation), so fall back to the status-text prompt clip.
+        clip = timing.timed(trace, "clip_generate", lambda: _bounded_call(
+            request_deadline, lambda: _prompt_clip(info.get("text") or "正在准备播放"), ""))
     if not clip:
         clip = os.path.join(os.path.dirname(__file__), "assets", "placeholder-fallback.mp4")
     _ACTIVE_CLIPS[path] = (clip, time.time())
-    _work = _bounded_call(request_deadline,
-                          lambda: library.catalog_entry(parsed["work_id"]) or
-                          library.get(_meta_dir(cfg), parsed["work_id"]), None)
     def _wait_real():
         if not _work:
             return ""
         latest = _bounded_call(request_deadline, lambda: timing.timed(trace, "config_load", C.load), {})
-        return _bounded_call(
+        real_now = _bounded_call(
             request_deadline, lambda: _find_real_url(
                 latest, _work, parsed["season"], parsed["episode"], parsed["movie"], trace), "")
+        if real_now:
+            _clear_wait_subtitle(item_id)
+        return real_now
     try:
         timing.timed(trace, "placeholder_response", lambda: _serve_file(
             handler, clip, wait_real=_wait_real, redirect_url=redirect_url,
