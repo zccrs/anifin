@@ -133,6 +133,8 @@ cd ..
 python3 -B -m unittest discover -s tests -v
 ```
 
+懒猫下载器本地探针：`python3 -B tools/local_lazy_drive_probe.py --video tests/fixtures/handshake.webm`，用模拟 MCP 和本地 HTTP 媒体验证授权请求、提交/轮询、落盘、STRM 播放与回调；不访问生产或外网，也不能替代真实懒猫安装/授权验收。
+
 元数据缺口只读统计：`python3 tools/audit_meta_gaps.py --root builtin_meta`（`--json` 输出快照，`--compare old.json` 打印与上一轮快照的变化），口径固定，用于逐轮核对分集/作品级缺口。
 
 跨作品分集重复审计：`python3 tools/audit_cross_work_episode_copy.py --meta-root builtin_meta`（`--json`、`--min-shared N`、`--min-ratio R`），列出同一系列（同 TMDB id 或同系列名前缀）两个条目里「剧集名+播出日期」完全相同的分集及其占比（`full_copy` 表示较短一侧整季被复制）。

@@ -68,6 +68,8 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
 # 另一个终端：curl -sS http://127.0.0.1:18787/api/version
 ```
 
+懒猫下载器本地探针：`python3 -B tools/local_lazy_drive_probe.py --video tests/fixtures/handshake.webm`，用模拟 MCP 和本地 HTTP 媒体覆盖 check/submit/轮询、文件落盘、STRM 播放、历史与回调；不访问生产或外网，不能替代真实懒猫安装/授权验收。
+
 真实凭证只从正式应用只读获取，绝不写死/提交/打印到日志或聊天：
 
 - 本机正式包数据目录通常为 `/lzcapp/var/anifin/config.json`（容器内 `/data/config.json`）。优先直接只读引用：
@@ -112,6 +114,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
    - `DuplicateDetectionAcceptanceTests.*`：同版本跳过、不同字幕组/HDR 不跳过、无标签按 size、下载预检不建新任务、跨目录重复 strm 只映射一次、B站直下 v2 碰撞幂等、同版本 strm 原地更新/异版本分离。
 3. **缺少真实凭证可选开关**：新增 `tests/test_real_credentials.py`，默认跳过；`--real` 时才读取正式应用配置/环境变量做只读 115/B站登录态检查。
 4. **仍不能本地替代的项**：真实懒猫应用安装/容器/FUSE 挂载与重启持久性、真实 115/夸克/B站网络下载与播放、Jellyfin 实际交互、生产部署/升级/发布核验——仅在发版验收门做只读证据核对（第三件套“生产核验”），不得用本地单测冒充，也不得因此把生产当交互式试错环境。
+5. **懒猫下载器本地协议探针**：运行 `python3 -B tools/local_lazy_drive_probe.py --video tests/fixtures/handshake.webm`，以模拟 MCP + 本地 HTTP 媒体覆盖下载生命周期与 STRM 播放；不触生产/外网，不能替代真实懒猫安装/授权验收。
 
 ---
 

@@ -1,16 +1,21 @@
 """Offline HTTP-level regression for the local downloader -> playable .strm flow."""
 import json
+import http.server
 import os
 import re
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "tools" / "local_lazy_drive_probe.py"
 VIDEO = ROOT / "tests" / "fixtures" / "handshake.webm"
+sys.path.insert(0, str(ROOT / "app"))
+import lazy_drive
 
 
 class LocalDownloaderMcpFlowTest(unittest.TestCase):
@@ -51,6 +56,33 @@ class LocalDownloaderMcpFlowTest(unittest.TestCase):
         self.assertEqual(calls.count("create_download_task"), 1)
         self.assertEqual(calls.count("get_download_task"), 3)
         self.assertNotIn("local-probe-ticket-only", completed.stdout)
+
+    def test_rpc_rejects_invalid_ticket_with_clear_authorization_error(self):
+        received_tickets = []
+
+        class UnauthorizedHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received_tickets.append(self.headers.get("X-HC-USER-TICKET"))
+                self.send_response(401)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_args):
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), UnauthorizedHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with patch.object(lazy_drive, "HOST", "127.0.0.1"), \
+                    patch.object(lazy_drive, "MCP_PORT", server.server_address[1]):
+                with self.assertRaisesRegex(ValueError, "懒猫下载器授权失效"):
+                    lazy_drive.rpc("invalid-local-ticket", "tools/list", {})
+            self.assertEqual(received_tickets, ["invalid-local-ticket"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
 
 if __name__ == "__main__":
