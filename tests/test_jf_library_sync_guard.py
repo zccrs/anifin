@@ -208,7 +208,8 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
 
         with patch.object(jf_libraries.jelly, "_req", side_effect=fake_req), \
              patch.object(jf_libraries, "_followed_paths", return_value=set()), \
-             patch.object(jf_libraries, "_prepare_user_library") as prepare, \
+             patch.object(jf_libraries, "_prepare_user_library",
+                          wraps=jf_libraries._prepare_user_library) as prepare, \
              patch.object(jf_libraries.jelly, "book_library", side_effect=fake_book), \
              patch.object(jf_libraries.jelly, "disable_automatic_series_grouping",
                           return_value={"ok": True, "changed": False}), \
@@ -222,6 +223,7 @@ class JfLibrarySyncGuardTest(unittest.TestCase):
                 "http://jf", "key", str(self.meta), log=lambda *_: None)
         self.assertTrue(result["ok"])
         prepare.assert_called_once()
+        self.assertIs(prepare.call_args.kwargs.get("update_quarter"), False)
         self.assertIn("动漫", booked)
         self.assertEqual(deleted, [])
         self.assertEqual(quarter_map.read_text(encoding="utf-8"), '{"sentinel": true}')
