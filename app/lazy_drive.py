@@ -14,6 +14,7 @@ from pathlib import Path
 ROOT = Path("/lzcapp/run/mnt/home")
 PRIVATE = Path("/data/.anifin-downloader")
 HOST = "app.cloud.lazycat.app.downloader.lzcx"
+MCP_PORT = 80
 MOUNT = {"id": "lazycat", "name": "懒猫网盘", "type": "local", "root": "/", "fixed": True}
 VIDEO = (".mp4", ".mkv", ".avi", ".mov", ".ts", ".m2ts", ".flv", ".wmv", ".webm", ".m4v")
 
@@ -61,7 +62,8 @@ def ticket(uid):
 def rpc(auth, method, params):
     if not auth:
         raise ValueError("未获得懒猫下载器访问授权，请重新打开 Anifin 并检查应用间访问权限")
-    conn = http.client.HTTPConnection(HOST, timeout=timing.seconds("network_seconds"))
+    conn = http.client.HTTPConnection(HOST, port=MCP_PORT,
+                                      timeout=timing.seconds("network_seconds"))
     try:
         conn.request("POST", "/api/mcp", json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
                      {"X-HC-USER-TICKET": auth, "Content-Type": "application/json",
