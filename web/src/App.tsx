@@ -3135,6 +3135,9 @@ export default function App() {
                 </span>
                 <span className="shrink-0 text-xs text-[color:var(--text-3)]">{imageCacheOpen ? '▴' : '▾'}</span>
               </button>
+              <div className="mt-1 text-[10px] text-[color:var(--text-3)]">
+                仅统计实际下载的图片；打开或读取不会更新下载时间，按缓存保留天数清理。
+              </div>
               {imageCacheOpen && (
                 <div className="mt-3 border-t border-current/10" aria-busy={imageCacheLoading}>
                   <div className="max-h-80 overflow-auto">

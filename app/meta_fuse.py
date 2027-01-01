@@ -2146,11 +2146,6 @@ class ImageFilesystem:
         dest = self._cache_key(rel)
         self._maybe_clean_image_cache()
         if self._cache_size_ok(dest, doc):
-            try:
-                st = os.stat(dest)
-                os.utime(dest, (time.time(), st.st_mtime))
-            except OSError:
-                pass
             self._schedule_cache_verify(dest, rel, doc, urls)
             return dest
         if not urls:
@@ -2159,11 +2154,6 @@ class ImageFilesystem:
         lock = self._lock_for(dest)
         with lock:
             if self._cache_size_ok(dest, doc):
-                try:
-                    st = os.stat(dest)
-                    os.utime(dest, (time.time(), st.st_mtime))
-                except OSError:
-                    pass
                 self._schedule_cache_verify(dest, rel, doc, urls)
                 return dest
             self._download_cached(dest, doc, urls, rel=rel,
@@ -2206,7 +2196,9 @@ class ImageFilesystem:
                     try:
                         if os.path.commonpath((root, os.path.realpath(path))) != root:
                             continue
-                        if os.stat(path).st_atime < cutoff:
+                        # TTL measures time since the real file write/download.
+                        # Reads and opens must not prolong retention.
+                        if os.stat(path).st_mtime < cutoff:
                             os.unlink(path)
                             changed = True
                     except OSError:

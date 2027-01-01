@@ -26,6 +26,9 @@ _image_cache_list_cache = {"root": "", "at": 0.0, "data": None}
 _IMAGE_CACHE_LIST_TTL = 15.0
 IMAGE_CACHE_PAGE_SIZE = 100
 IMAGE_CACHE_MAX_PAGE_SIZE = 500
+# Bump when cache-summary counting semantics change so persisted summaries from
+# older releases cannot be served before the new scan completes.
+_IMAGE_CACHE_SUMMARY_SCHEMA = 2
 
 
 def _official_root_path():
@@ -75,10 +78,14 @@ def _scan_image_cache(root, collect_items):
                     continue
                 if not stat.S_ISREG(st.st_mode):
                     continue
+                rel = os.path.relpath(fp, root).replace(os.sep, "/")
+                # .series-nfo entries are synthesized metadata used by FUSE, not
+                # downloaded image-cache records shown in the downloads page.
+                if rel == ".series-nfo" or rel.startswith(".series-nfo/"):
+                    continue
                 count += 1
                 total += int(st.st_size)
                 if collect_items:
-                    rel = os.path.relpath(fp, root).replace(os.sep, "/")
                     items.append({
                         "path": rel,
                         "relative_path": rel,
@@ -143,6 +150,8 @@ def _read_image_cache_summary_file(root):
             data = json.load(f)
         if not isinstance(data, dict) or not data.get("ok"):
             return None
+        if data.get("schema") != _IMAGE_CACHE_SUMMARY_SCHEMA:
+            return None
         return {
             "ok": True,
             "exists": bool(data.get("exists")),
@@ -157,6 +166,7 @@ def _read_image_cache_summary_file(root):
 def _store_image_cache_summary(root, exists, count, total, rev=None):
     data = {
         "ok": True,
+        "schema": _IMAGE_CACHE_SUMMARY_SCHEMA,
         "exists": exists,
         "count": count,
         "total_bytes": total,

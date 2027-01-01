@@ -321,8 +321,10 @@ class ImageCacheListTest(unittest.TestCase):
             cache = root / "cache"
             a = cache / "动漫" / "2026年-秋季番" / "作品" / "poster.webp"
             b = cache / "动漫" / "2026年-秋季番" / "作品" / "fanart.jpg"
+            synthetic = cache / ".series-nfo" / "abc.nfo"
             tmp = cache / "动漫" / "poster.webp.tmp-1"
-            for p, data in ((a, b"abc"), (b, b"12345"), (tmp, b"xx")):
+            for p, data in ((a, b"abc"), (b, b"12345"),
+                            (synthetic, b"synthetic metadata"), (tmp, b"xx")):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(data)
             os.utime(a, (1700000200, 1700000100))
@@ -339,6 +341,7 @@ class ImageCacheListTest(unittest.TestCase):
             "动漫/2026年-秋季番/作品/fanart.jpg",
         })
         self.assertNotIn("动漫/poster.webp.tmp-1", by_path)
+        self.assertNotIn(".series-nfo/abc.nfo", by_path)
         self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["size"], 3)
         self.assertEqual(by_path["动漫/2026年-秋季番/作品/poster.webp"]["downloaded_at"], 1700000100)
         self.assertNotIn("atime", by_path["动漫/2026年-秋季番/作品/poster.webp"])
@@ -429,6 +432,25 @@ class ImageCacheListTest(unittest.TestCase):
                     fresh = meta_storage.image_cache_summary(force=True)
                     self.assertEqual(fresh["count"], 2)
                     self.assertEqual(fresh["total_bytes"], 8)
+
+    def test_old_persisted_summary_is_not_served_after_counting_semantics_change(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "cache"
+            cache.mkdir(parents=True)
+            (cache / "poster.webp").write_bytes(b"img")
+            synthetic = cache / ".series-nfo" / "series.nfo"
+            synthetic.parent.mkdir()
+            synthetic.write_bytes(b"synthetic nfo")
+            (Path(td) / "cache.summary.json").write_text(json.dumps({
+                "ok": True, "exists": True, "count": 2, "total_bytes": 16,
+                "generated_at": 1700000000,
+            }), encoding="utf-8")
+            with patch.dict(os.environ, {"ANIFIN_META_IMAGE_CACHE": str(cache)}), \
+                 patch.dict(meta_storage._image_cache_summary,
+                            {"root": "", "at": 0.0, "data": None}):
+                summary = meta_storage.image_cache_summary()
+        self.assertEqual(summary["count"], 1)
+        self.assertEqual(summary["total_bytes"], 3)
 
     def test_summary_scans_without_items_and_caches(self):
         with tempfile.TemporaryDirectory() as td:

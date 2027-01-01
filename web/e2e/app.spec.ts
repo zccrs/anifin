@@ -1230,6 +1230,7 @@ test('image cache header uses summary and shows only the latest 30 entries', asy
   await expect.poll(() => listCalls).toBe(0)
   const cacheBtn = page.getByRole('button', { name: /缓存记录/ })
   await expect(cacheBtn).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByText('仅统计实际下载的图片；打开或读取不会更新下载时间，按缓存保留天数清理。')).toBeVisible()
   const releasePage0 = armGate()
   await cacheBtn.click()
   await expect(cacheBtn).toHaveAttribute('aria-expanded', 'true')
