@@ -230,6 +230,27 @@ class DownloadHistoryApiTests(unittest.TestCase):
         self.assertEqual(task["season_number"], 2)
         self.assertEqual(task["group_key"], "series:sid-1:S2")
 
+    def test_downloads_api_shows_playback_source_refresh_and_terminal_failure(self):
+        A = self.A
+        with patch.object(A, "_download_work_index", return_value=dh.WorkIndex([])), \
+             patch("download_manager.source_refresh_records", return_value=[
+                 (("w-refresh", 1, 4), {"status": "running", "work_name": "无片源作品",
+                                         "updated": 123, "done": 0, "total": 0})]):
+            payload = self.call("/api/downloads")
+        row = next(h for h in payload["history"] if h.get("work") == "w-refresh")
+        self.assertEqual(row["status"], "searching")
+        self.assertEqual(row["state"], "正在获取视频来源")
+        self.assertEqual((row["season"], row["ep"]), (1, 4))
+
+        with patch.object(A, "_download_work_index", return_value=dh.WorkIndex([])), \
+             patch("download_manager.source_refresh_records", return_value=[
+                 (("w-refresh", 1, 4), {"status": "failed", "work_name": "无片源作品",
+                                         "updated": 124, "error": "没有找到可下载来源"})]):
+            payload = self.call("/api/downloads")
+        row = next(h for h in payload["history"] if h.get("work") == "w-refresh")
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["error"], "没有找到可下载来源")
+
     def test_downloads_api_heals_failed_history_for_existing_video(self):
         A = self.A
         work = {"id": "w1", "title": "Existing Show", "library": "动漫",

@@ -630,6 +630,12 @@ def source_refresh_state(wid, season, episode):
         return dict(_SOURCE_REFRESH_STATE.get((str(wid), int(season), int(episode))) or {})
 
 
+def source_refresh_records():
+    """Return detached playback refreshes for the downloads UI."""
+    with _SOURCE_REFRESH_LOCK:
+        return [(key, dict(value)) for key, value in _SOURCE_REFRESH_STATE.items()]
+
+
 def _persist_live_sources(work, meta_dir, rel, season, items):
     """Merge live-search candidates into sidecars without dropping dedupe state.
 
