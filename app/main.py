@@ -888,6 +888,8 @@ def _meta_job_changelog(job):
     existing = str((job or {}).get("changelog") or "").strip()
     files = _nonnegative_file_count((job or {}).get("done"))
     if existing:
+        if re.search(r"更改\s*-\d+\s*个文件", existing):
+            return re.sub(r"更改\s*-\d+\s*个文件", f"更改 {files} 个文件", existing)
         if re.search(r"更改\s*\d+\s*个文件", existing):
             return existing
         return existing.rstrip("。；; ") + f"；更改 {files} 个文件。"
