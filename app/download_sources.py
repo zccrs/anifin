@@ -6,11 +6,14 @@ import base64
 import glob
 import gzip
 import json
+import logging
 import os
 import re
 import threading
 import tempfile
 import urllib.parse
+
+_LOGGER = logging.getLogger("anifin.download_sources")
 
 _lock = threading.Lock()
 _cat_cache = {"path": "", "mtime": 0.0, "map": None}
@@ -276,6 +279,126 @@ def _work_dirs(wid, meta_dir=None, rel_path=None):
     return out
 
 
+_FUSE_MOUNTS = ("/data/meta-view", "/data/user-library", "/data/quarter-library")
+
+
+def _fuse_view_rel(path):
+    """Return the real metadata rel for a path inside a public FUSE view.
+
+    Handles all public view mountpoints, not just META_ROOT, and maps the
+    series-aggregated user/quarter projections back to their real work rel.
+    Returns "" for non-view paths.
+    """
+    raw = str(path or "")
+    if not raw:
+        return ""
+    try:
+        import meta_layout as ML
+        abs_path = os.path.normpath(os.path.abspath(raw))
+        candidates = [abs_path]
+        try:
+            real_path = os.path.normpath(os.path.realpath(abs_path))
+            if real_path not in candidates:
+                candidates.append(real_path)
+        except OSError:
+            pass
+        for candidate in candidates:
+            if not ML.is_fuse_view_path(candidate):
+                continue
+            for mount in _FUSE_MOUNTS:
+                if candidate == mount or candidate.startswith(mount + os.sep):
+                    rel = os.path.relpath(candidate, mount)
+                    if rel in ("", "."):
+                        return ""
+                    if mount in ("/data/user-library", "/data/quarter-library"):
+                        try:
+                            import jf_libraries as JF
+                            mapped = (JF.quarter_rel_to_real(rel)
+                                      if mount == "/data/quarter-library"
+                                      else JF.user_virtual_to_real(rel))
+                            if mapped and mapped != ".":
+                                rel = mapped
+                        except Exception as exc:          # noqa: BLE001
+                            _LOGGER.warning(
+                                "映射 FUSE 视图路径失败 %s: %s", candidate, exc)
+                    return rel
+        # Tests/custom layouts may point META_ROOT directly at a non-standard view.
+        meta_root = os.path.normpath(os.path.abspath(str(getattr(ML, "META_ROOT", "") or "")))
+        if meta_root and (abs_path == meta_root or abs_path.startswith(meta_root + os.sep)):
+            rel = os.path.relpath(abs_path, meta_root)
+            return "" if rel in ("", ".") else rel
+    except Exception as exc:                              # noqa: BLE001
+        _LOGGER.warning("解析 FUSE 视图路径失败 %s: %s", raw, exc)
+    return ""
+
+
+def _layer_work_dirs(rel, meta_dir=None, visible_roots=None):
+    """Return ordered work dirs across visible, writable and read-only layers."""
+    if not rel:
+        return []
+    out = []
+    seen = set()
+
+    def _add(path):
+        if not path or not os.path.isdir(path):
+            return
+        key = os.path.realpath(path)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(path)
+
+    if visible_roots is None:
+        roots = []
+        if meta_dir:
+            roots.append(meta_dir)
+        for r in _meta_roots():
+            if r not in roots:
+                roots.append(r)
+        for r in roots:
+            _add(os.path.join(r, rel))
+    else:
+        for d in visible_roots:
+            _add(d)
+    try:
+        import meta_layout as ML
+        _add(os.path.join(ML.writable_meta_root(meta_dir), rel))
+        probe = ([meta_dir, ML.META_ROOT] + list(_meta_roots()) +
+                 list(visible_roots or []))
+        fuse_view = any(p and ML.is_fuse_view_path(p) for p in probe)
+        if fuse_view:
+            # Intentional additive exception: read metadata lowers directly even
+            # when the FUSE view shadows or whites them out, because source
+            # refresh/read must never drop metadata-bundled or local rows.
+            # LOCAL_ROOT is legacy (no longer mounted) and only included when
+            # an old deployment still has that directory.
+            for base in (ML.OFFICIAL_ROOT, ML.BUILTIN_ROOT, ML.LOCAL_ROOT):
+                if base:
+                    _add(os.path.join(base, rel))
+    except Exception as exc:                              # noqa: BLE001
+        _LOGGER.warning("发现元数据层目录失败 rel=%s: %s", rel, exc)
+    return out
+
+
+def work_layer_dirs(wid, meta_dir=None, rel_path=None):
+    """Return every layer's work dir for *wid*, visible view first.
+
+    The FUSE/overlay visible view shadows a lower sidecar with the upper file
+    of the same name, so refresh and read paths must also inspect the writable
+    upper and the read-only metadata lowers directly. Otherwise a refresh
+    writes only the upper subset back and silently drops metadata-bundled or
+    local sources that were shadowed in the view. Reading lower layers directly
+    (bypassing FUSE whiteouts) is an intentional additive-source exception.
+    LOCAL_ROOT is legacy and only included when present.
+    """
+    rel = rel_path or _catalog_path(wid)
+    if not rel:
+        return []
+    return _layer_work_dirs(
+        rel, meta_dir=meta_dir,
+        visible_roots=_work_dirs(wid, meta_dir=meta_dir, rel_path=rel))
+
+
 def _is_batch_source(src):
     if not isinstance(src, dict):
         return False
@@ -301,8 +424,7 @@ def _normalize_range(value):
 def defaults_for_work(wid, meta_dir=None, rel_path=None):
     """返回 {(season, ep): candidate}；优先单集候选，单集缺失时才返回合集候选。"""
     out = {}
-    for wd in _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
-        found_here = False
+    for wd in work_layer_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
         for fp in glob.glob(os.path.join(wd, "**", "*.sources.json"), recursive=True):
             try:
                 with open(fp, encoding="utf-8") as fh:
@@ -340,9 +462,6 @@ def defaults_for_work(wid, meta_dir=None, rel_path=None):
             key = (season, ep)
             if key not in out:
                 out[key] = c
-                found_here = True
-        if found_here:
-            break
     return out
 
 
@@ -362,7 +481,7 @@ def sources_for_work(wid, meta_dir=None, rel_path=None, work=None):
     work = _work_for_candidates(wid, meta_dir=meta_dir, rel_path=rel_path, work=work)
     out = []
     by_ep = {}
-    for wd in _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
+    for wd in work_layer_dirs(wid, meta_dir=meta_dir, rel_path=rel_path):
         for fp in glob.glob(os.path.join(wd, "**", "*.sources.json"), recursive=True):
             try:
                 with open(fp, encoding="utf-8") as f:
@@ -397,8 +516,6 @@ def sources_for_work(wid, meta_dir=None, rel_path=None, work=None):
                 by_ep.setdefault((season, episode), []).extend(rows)
             except Exception:
                 continue
-        if by_ep:
-            break
     singles, batches = [], []
     for rows in by_ep.values():
         for item in dedupe_candidates(rows):
@@ -412,10 +529,16 @@ def sources_for_work(wid, meta_dir=None, rel_path=None, work=None):
 
 
 def summary(wid=None, meta_dir=None, rel_path=None):
-    dirs = _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path) if wid else []
+    dirs = work_layer_dirs(wid, meta_dir=meta_dir, rel_path=rel_path) if wid else []
     files = []
+    seen = set()
     for d in dirs:
-        files += glob.glob(os.path.join(d, "**", "*.sources.json"), recursive=True)
+        for fp in glob.glob(os.path.join(d, "**", "*.sources.json"), recursive=True):
+            rel = os.path.relpath(fp, d)
+            if rel in seen:
+                continue
+            seen.add(rel)
+            files.append(fp)
     return {"ok": bool(files), "work_id": wid, "files": len(files), "dirs": dirs}
 
 
@@ -439,70 +562,92 @@ def _dedupe_with_default(sources, default_index=0):
     return deduped, new_idx
 
 
-def episode_sources(root, work=None):
+def episode_sources(root, work=None, extra_roots=None):
     """Read source sidecars for a single work, indexed by season and episode."""
     out = {}
-    if not root or not os.path.isdir(root):
-        return out
-    for directory, dirs, files in os.walk(root, followlinks=False):
-        dirs[:] = [d for d in dirs if not d.startswith(".")]
-        for name in files:
-            if not name.endswith(".sources.json"):
-                continue
-            try:
-                path = os.path.join(directory, name)
-                if os.path.getsize(path) > 2**20:
+    roots = []
+    seen = set()
+    candidates = [root] + list(extra_roots or [])
+    rel = _fuse_view_rel(root)
+    if rel:
+        candidates.extend(_layer_work_dirs(rel, meta_dir=root, visible_roots=[root]))
+    for candidate in candidates:
+        if not candidate or not os.path.isdir(candidate):
+            continue
+        key = os.path.realpath(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        roots.append(candidate)
+    for root_dir in roots:
+        for directory, dirs, files in os.walk(root_dir, followlinks=False):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in files:
+                if not name.endswith(".sources.json"):
                     continue
-                with open(path, encoding="utf-8") as f:
-                    obj = json.load(f)
-                key = (int(obj.get("season") or 1), int(obj["episode"]))
-                sources = obj.get("sources") or []
-                if not isinstance(sources, list):
-                    continue
-                rows = []
-                for s in sources:
-                    if not isinstance(s, dict):
+                try:
+                    path = os.path.join(directory, name)
+                    if os.path.getsize(path) > 2**20:
                         continue
-                    if work is not None:
-                        try:
-                            import library as L
-                            if not L.candidate_season_ok(work, key[0], s):
+                    with open(path, encoding="utf-8") as f:
+                        obj = json.load(f)
+                    key = (int(obj.get("season") or 1), int(obj["episode"]))
+                    sources = obj.get("sources") or []
+                    if not isinstance(sources, list):
+                        continue
+                    rows = []
+                    for s in sources:
+                        if not isinstance(s, dict):
+                            continue
+                        if work is not None:
+                            try:
+                                import library as L
+                                if not L.candidate_season_ok(work, key[0], s):
+                                    continue
+                            except Exception:                     # noqa: BLE001
+                                pass
+                        row = {
+                            k: s.get(k) for k in
+                            ("source", "group", "release_title", "title", "score", "size", "quality",
+                             "infohash", "torrent", "torrent_url", "torrent_b64", "magnet",
+                             "page_url", "batch", "episode_range", "episode",
+                             "direct", "remaster", "bili_ep")
+                            if k in s and (s.get(k) is not None or k in ("batch", "episode_range"))
+                        }
+                        if not row.get("batch"):
+                            if row.get("season") in (None, ""):
+                                row["season"] = key[0]
+                            if row.get("episode") in (None, ""):
+                                row["episode"] = key[1]
+                        rows.append(row)
+                    deduped, default_index = _dedupe_with_default(rows, obj.get("default_index", 0))
+                    prev = out.get(key)
+                    if prev:
+                        prev_sources = prev.get("sources") or []
+                        merged = dedupe_candidates(prev_sources + deduped)
+                        prev_idx = prev.get("default_index", 0)
+                        prev_default = (prev_sources[prev_idx]
+                                        if isinstance(prev_idx, int) and 0 <= prev_idx < len(prev_sources)
+                                        else None)
+                        cur_default = (deduped[default_index]
+                                       if 0 <= default_index < len(deduped) else None)
+                        chosen_idx = 0
+                        for candidate_default in (prev_default, cur_default):
+                            if candidate_default is None:
                                 continue
-                        except Exception:                     # noqa: BLE001
-                            pass
-                    row = {
-                        k: s.get(k) for k in
-                        ("source", "group", "release_title", "title", "score", "size", "quality",
-                         "infohash", "torrent", "torrent_url", "torrent_b64", "magnet",
-                         "page_url", "batch", "episode_range", "episode",
-                         "direct", "remaster", "bili_ep")
-                        if k in s and (s.get(k) is not None or k in ("batch", "episode_range"))
-                    }
-                    if not row.get("batch"):
-                        if row.get("season") in (None, ""):
-                            row["season"] = key[0]
-                        if row.get("episode") in (None, ""):
-                            row["episode"] = key[1]
-                    rows.append(row)
-                deduped, default_index = _dedupe_with_default(rows, obj.get("default_index", 0))
-                prev = out.get(key)
-                if prev:
-                    prev_sources = prev.get("sources") or []
-                    merged = dedupe_candidates(prev_sources + deduped)
-                    prev_idx = prev.get("default_index", 0)
-                    prev_default = (prev_sources[prev_idx]
-                                    if isinstance(prev_idx, int) and 0 <= prev_idx < len(prev_sources)
-                                    else None)
-                    chosen_idx = default_index
-                    if prev_default is not None:
-                        keys = set(source_key(prev_default))
-                        chosen_idx = next((i for i, src in enumerate(merged)
-                                           if keys & set(source_key(src))), 0)
-                    out[key] = {"sources": merged, "default_index": chosen_idx}
-                else:
-                    out[key] = {"sources": deduped, "default_index": default_index}
-            except (OSError, ValueError, TypeError, KeyError):
-                continue
+                            keys = set(source_key(candidate_default))
+                            if not keys:
+                                continue
+                            mapped = next((i for i, src in enumerate(merged)
+                                           if keys & set(source_key(src))), None)
+                            if mapped is not None:
+                                chosen_idx = mapped
+                                break
+                        out[key] = {"sources": merged, "default_index": chosen_idx}
+                    else:
+                        out[key] = {"sources": deduped, "default_index": default_index}
+                except (OSError, ValueError, TypeError, KeyError):
+                    continue
     return out
 
 
@@ -555,25 +700,37 @@ def _read_sidecar_sources(path):
         return []
 
 
-def _combined_sidecar_index(visible_root, writable_root):
-    """Index sidecars in both the FUSE view and the writable upper layer.
+def _combined_sidecar_index(visible_root, writable_root, extra_roots=None):
+    """Index sidecars across the visible view, writable upper and metadata lowers.
 
-    The visible view can lag behind (or disagree with) the upper layer during
-    metadata reloads. Reading only one root would let a refresh rewrite an
-    upper sidecar with a subset of its sources.
+    The visible view shadows a lower sidecar with the upper file of the same
+    name, so reading only the view (or the view plus upper) loses metadata
+    sources that are present only in a lower layer. Merge every layer before a
+    refresh writes its result back to upper.
     """
-    side_index, ep_stem_rel = read_sidecar_index(visible_root)
-    if os.path.abspath(str(visible_root or "")) == os.path.abspath(str(writable_root or "")):
-        return side_index, ep_stem_rel
-    up_index, up_stem = read_sidecar_index(writable_root)
-    for key, entry in up_index.items():
-        cur = side_index.setdefault(key, {"rels": [], "sources": []})
-        for rel in entry.get("rels") or []:
-            if rel not in cur["rels"]:
-                cur["rels"].append(rel)
-        cur["sources"].extend(entry.get("sources") or [])
-    for key, rel in up_stem.items():
-        ep_stem_rel.setdefault(key, rel)
+    side_index, ep_stem_rel = {}, {}
+    roots = []
+    seen = set()
+    for candidate in [visible_root, writable_root] + list(extra_roots or []):
+        if not candidate:
+            continue
+        key = os.path.realpath(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        roots.append(candidate)
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        index, stem_rel = read_sidecar_index(root)
+        for key, entry in index.items():
+            cur = side_index.setdefault(key, {"rels": [], "sources": []})
+            for rel in entry.get("rels") or []:
+                if rel not in cur["rels"]:
+                    cur["rels"].append(rel)
+            cur["sources"].extend(entry.get("sources") or [])
+        for key, rel in stem_rel.items():
+            ep_stem_rel.setdefault(key, rel)
     return side_index, ep_stem_rel
 
 
@@ -715,7 +872,9 @@ def _merge_and_write_sidecars_locked(work, meta_dir, rel_path, season, new_by_ep
     visible_dirs = _work_dirs(wid, meta_dir=meta_dir, rel_path=rel_path)
     visible_root = visible_dirs[0] if visible_dirs else os.path.join(meta_dir, rel_path)
     writable_root = os.path.join(ML.writable_meta_root(meta_dir), rel_path)
-    side_index, ep_stem_rel = _combined_sidecar_index(visible_root, writable_root)
+    layer_roots = work_layer_dirs(wid, meta_dir=meta_dir, rel_path=rel_path)
+    side_index, ep_stem_rel = _combined_sidecar_index(
+        visible_root, writable_root, layer_roots)
     merged_by_ep = {}
     rels_by_ep = {}
     def _season_ok(src):
@@ -816,7 +975,7 @@ def _scan_sidecars(visible_root):
     return sidecars
 
 
-def _merge_scans(primary, secondary, visible_root, writable_root):
+def _merge_scans(primary, secondary, visible_root, source_root):
     """Union two sidecar scans, mapping secondary paths into visible_root rels."""
     out = {key: {"paths": list(entry.get("paths") or []),
                  "sources": list(entry.get("sources") or []),
@@ -825,7 +984,7 @@ def _merge_scans(primary, secondary, visible_root, writable_root):
     for key, entry in (secondary or {}).items():
         cur = out.setdefault(key, {"paths": [], "sources": [], "default_index": 0})
         for path in entry.get("paths") or []:
-            mapped = os.path.join(visible_root, os.path.relpath(path, writable_root))
+            mapped = os.path.join(visible_root, os.path.relpath(path, source_root))
             if mapped not in cur["paths"]:
                 cur["paths"].append(mapped)
         cur["sources"].extend(entry.get("sources") or [])
@@ -848,6 +1007,7 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
         return 0
     visible_root = visible_dirs[0]
     writable_root = os.path.join(ML.writable_meta_root(meta_dir), str(rel_path or ""))
+    layer_roots = work_layer_dirs(wid, meta_dir=meta_dir, rel_path=rel_path)
     work = _work_for_candidates(wid, meta_dir=meta_dir, rel_path=rel_path)
     grouped = {}
     for src in items:
@@ -881,12 +1041,18 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
         return 0
 
     written = 0
-    same_root = (os.path.abspath(visible_root) == os.path.abspath(writable_root))
     with _persist_lock:
         sidecars = _scan_sidecars(visible_root)
-        if not same_root:
-            sidecars = _merge_scans(sidecars, _scan_sidecars(writable_root),
-                                    visible_root, writable_root)
+        seen_roots = {os.path.realpath(visible_root)}
+        for root in [writable_root] + list(layer_roots):
+            if not root or not os.path.isdir(root):
+                continue
+            key = os.path.realpath(root)
+            if key in seen_roots:
+                continue
+            seen_roots.add(key)
+            sidecars = _merge_scans(sidecars, _scan_sidecars(root),
+                                    visible_root, root)
         for (season, episode), candidates in grouped.items():
             existing = sidecars.get((season, episode), {"paths": [], "sources": []})
             paths = list(existing["paths"])
@@ -914,13 +1080,14 @@ def persist_ugc_bili_sources(wid, meta_dir, rel_path, items):
             for rel in rels:
                 target = os.path.join(writable_root, rel)
                 target_sources = _read_sidecar_sources(target)
+                target_unique = unique
                 if target_sources:
-                    unique = dedupe_candidates(
+                    target_unique = dedupe_candidates(
                         _scope_rows(unique, season, episode) +
                         _scope_rows(target_sources, season, episode))
                 payload = {"schema": 1, "work_id": str(wid or ""), "path": str(rel_path or ""),
                            "season": season, "episode": episode,
-                           "default_index": default_idx, "sources": unique}
+                           "default_index": default_idx, "sources": target_unique}
                 _write_sidecar_atomic(target, payload)
                 written += 1
     return written

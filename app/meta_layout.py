@@ -49,14 +49,37 @@ def writable_meta_root(meta_dir=None):
 
 
 def is_fuse_view_path(path):
-    """Whether a path is at or below one of the public read-only FUSE views."""
-    candidate = os.path.normpath(os.path.abspath(str(path or "")))
-    for mountpoint in ("/data/meta-view", "/data/user-library", "/data/quarter-library"):
+    """Whether a path is at or below one of the public read-only FUSE views.
+
+    Checks both the lexical path and its realpath so a symlinked legacy alias
+    (for example /data/meta -> /data/meta-view) is still treated as a view.
+    """
+    raw = str(path or "")
+    if not raw:
+        return False
+    candidates = [os.path.normpath(os.path.abspath(raw))]
+    try:
+        real_path = os.path.normpath(os.path.realpath(raw))
+        if real_path not in candidates:
+            candidates.append(real_path)
+    except OSError:
+        pass
+    mounts = ("/data/meta-view", "/data/user-library", "/data/quarter-library")
+    for mountpoint in mounts:
+        mount_candidates = [mountpoint]
         try:
-            if os.path.commonpath((candidate, mountpoint)) == mountpoint:
-                return True
-        except ValueError:
-            continue
+            real_mount = os.path.normpath(os.path.realpath(mountpoint))
+            if real_mount not in mount_candidates:
+                mount_candidates.append(real_mount)
+        except OSError:
+            pass
+        for candidate in candidates:
+            for mount in mount_candidates:
+                try:
+                    if os.path.commonpath((candidate, mount)) == mount:
+                        return True
+                except ValueError:
+                    continue
     return False
 
 
