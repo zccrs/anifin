@@ -75,6 +75,72 @@ class ProxyConnection:
 
 
 class FollowTests(unittest.TestCase):
+    def test_status_lookup_is_placeholder_only(self):
+        class Response:
+            status = 200
+
+            def __init__(self, path):
+                self.path = path
+
+            def read(self):
+                import json
+                return json.dumps({"Path": self.path}).encode()
+
+        class Connection:
+            def __init__(self, path):
+                self.path = path
+
+            def request(self, *_args, **_kwargs):
+                pass
+
+            def getresponse(self):
+                return Response(self.path)
+
+            def close(self):
+                pass
+
+        iid = "f" * 32
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "episode.strm"
+            path.write_text("http://anifin.test/v/placeholder/abcdef123456/S01E02")
+            with patch("jfproxy.http.client.HTTPConnection", return_value=Connection(str(path))), \
+                 patch("config.load", return_value={}), \
+                 patch("placeholder.status_for", return_value={"ok": True, "text": "正在搜索片源…"}):
+                self.assertEqual(jfproxy._item_placeholder_status(
+                    iid, "jf", 8096, {"Authorization": "token"}), "正在搜索片源…")
+            path.write_text("http://media.test/video.mp4")
+            with patch("jfproxy.http.client.HTTPConnection", return_value=Connection(str(path))):
+                self.assertIsNone(jfproxy._item_placeholder_status(
+                    iid, "jf", 8096, {"Authorization": "token"}))
+
+    def test_master_hls_placeholder_status_subtitle_rewrite(self):
+        iid = "d" * 32
+        self.assertEqual(jfproxy._master_hls_item(
+            f"/jellyfin/Videos/{iid}/master.m3u8?api_key=x"), iid)
+        self.assertEqual(jfproxy._master_hls_item(f"/Videos/{iid}/stream.m3u8"), "")
+        source = ("#EXTM3U\n#EXT-X-VERSION:3\n"
+                  '#EXT-X-STREAM-INF:BANDWIDTH=1200000\nstream.m3u8\n')
+        out = jfproxy._with_status_subtitle(source, iid).decode()
+        self.assertIn('TYPE=SUBTITLES,GROUP-ID="anifin-status"', out)
+        self.assertIn('SUBTITLES="anifin-status"', out)
+        self.assertIn(f'/jellyfin/Videos/{iid}/anifin-status.m3u8', out)
+        multi = ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\na.m3u8\n"
+                 "#EXT-X-STREAM-INF:BANDWIDTH=1600000\nb.m3u8\n")
+        multi_out = jfproxy._with_status_subtitle(
+            multi, iid, query="api_key=secret&DeviceId=player").decode()
+        self.assertEqual(multi_out.count('SUBTITLES="anifin-status"'), 2)
+        self.assertIn("anifin-status.m3u8?api_key=secret&DeviceId=player", multi_out)
+
+    def test_master_hls_keeps_existing_subtitle_group(self):
+        iid = "e" * 32
+        source = ("#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"jf\"\n"
+                  '#EXT-X-STREAM-INF:BANDWIDTH=1200000,SUBTITLES="jf"\nstream.m3u8\n')
+        out = jfproxy._with_status_subtitle(source, iid).decode()
+        self.assertIn('GROUP-ID="jf"', out)
+        self.assertIn('NAME="Anifin 状态"', out)
+        self.assertIn('DEFAULT=NO', out)
+        self.assertIn('SUBTITLES="jf"', out)
+
     def test_proxy_uses_detected_base(self):
         with patch.object(jfproxy, "_base_path", ""):
             path = "/jellyfin/Users/Me?x=1"
