@@ -135,6 +135,8 @@ cd ..
 python3 -B -m unittest discover -s tests -v
 ```
 
+Playwright E2E 不在 `quality-gate.yml` 阻塞门禁里：仅在 PR 改动界面相关路径（`web/**`、`app/static_web/**`、`.github/workflows/playwright-e2e.yml`）时由 `Playwright E2E` workflow 自动运行，其他 PR 不跑；也可在 GitHub Actions 手动触发（`workflow_dispatch`），或本地运行 `cd web && npm run test:e2e -- --reporter=line`（或 `bash scripts/test_all.sh --e2e`）。
+
 > `builtin_meta/` 指向 `anifin-meta` 的拆分总入口：根目录只保留公共索引、`automation/`、`tools/` 和 `meta/<year>` 子模块，不再保留扁平的 `动漫/`、`电影/`、`电视剧/` 目录。查看 2020 等年度数据请进入 `builtin_meta/meta/YYYY`（或对应的 `anifin-meta-YYYY` 仓库）；应用运行时使用独立的元数据镜像，而不是这个子模块里的扁平目录。
 
 懒猫下载器本地探针：`python3 -B tools/local_lazy_drive_probe.py --video tests/fixtures/handshake.webm`，用模拟 MCP 和本地 HTTP 媒体验证授权请求、提交/轮询、落盘、STRM 播放与回调；不访问生产或外网，也不能替代真实懒猫安装/授权验收。
