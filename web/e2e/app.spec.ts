@@ -98,7 +98,7 @@ test('hls ready mode defaults to endlist and saves continue', async ({ page }) =
   await page.getByRole('radio', { name: '设置', exact: true }).click()
   const media = page.locator('#set-jellyfin')
   await expect(media.getByLabel('HLS 真实就绪处理')).toHaveValue('endlist')
-  await expect(page.getByText(/提示后结束：真实视频就绪后字幕提示「视频已就绪，请重新点击播放」约 2 秒并结束本次占位清单/)).toBeVisible()
+  await expect(page.getByText(/提示后结束：真实视频就绪后保持转圈画面与字幕提示「视频已就绪，请重新点击播放」，占位清单不追加 ENDLIST/)).toBeVisible()
   await expect(page.getByText(/续播：用 ffmpeg 把真实视频切成 2s TS 分片并在同一清单追加 DISCONTINUITY/)).toBeVisible()
   await media.getByLabel('HLS 真实就绪处理').selectOption('continue')
   await page.getByRole('button', { name: '保存设置' }).click()

@@ -6,7 +6,7 @@
 2. 真实 `.strm` 可用时返回真实地址。direct 模式的鉴权、Item Path、地址解析和 Range `0-0` 探测共用 `playback_direct_budget_seconds` deadline，默认 20 秒，可配置为 1–120 秒；失败或超时回退 Anifin 流代理。探测只校验上游响应头（最多 1 秒），不等待响应体首字节：302 之后由播放器直接向真实上游取流，服务端若在此等待首字节会让同一段上游启动耗时被计算两次。探测超时按可用处理并乐观返回 302，HTTP 失效错误（401/403/404/410/412）仍刷新直链后重试一次。
 3. placeholder 没有真实 `.strm` 时，点播入队在后台执行，播放请求不做同步下载。非 B 站来源刷新仍由 `collect_sources` 并行查询，最多 6 个站点任务；B 站候选由独立扩展处理。没有“先非 B 站、再 B 站”的优先保证。
 4. placeholder 请求从入口开始共用 `placeholder_request_seconds` deadline，默认 20 秒，可配置为 1–120 秒；`placeholder_wait_seconds` 默认 3 秒，可配置为 0–120 秒，设为 0 时不等待：过了这个时间还没取到真实视频就返回占位 HLS 流。配置/状态读取、等待真实视频和占位 HLS 分片生成都受请求 deadline 约束；任一调用超时或抛异常时不返回 500/502，HLS 分片不可用时返回 503。等待超时后不会额外延长请求 deadline；默认 20 秒请求预算在 3 秒等待后仍余 17 秒用于状态刷新和占位分片生成。下载任务继续在后台进行。
-5. 如果真实 `.strm` 在等待期内到达，当前请求 302 到真实流；HLS 占位流已返回后，后续 manifest 刷新与分片请求会继续检查真实地址，真实视频就绪后在同一 manifest 追加真实分片续播，不中途 302。
+5. 如果真实 `.strm` 在等待期内到达，当前请求 302 到真实流；HLS 占位流已返回后，后续 manifest 刷新与分片请求会继续检查真实地址，真实视频就绪后按 `placeholder_hls_ready_mode` 处理：`endlist` 保持占位清单与提示直到用户重新点播；`continue` 在同一 manifest 追加真实分片续播，不中途 302。
 
 一次点播仍只按现有选择逻辑选一个可下载候选。下载失败不会自动换到下一来源。用户重复点击由播放触发节流与下载任务去重保护。
 
@@ -19,10 +19,10 @@
 - 默认 `placeholder_hls_subtitles=true`（且未启用 `placeholder_legacy_text_video`）时，占位画面是缓存的静态黑底循环 spinner（`hls-ph-static-<版本+尺寸>.ts`），作品名/集数/状态与精确下载进度通过每秒更新的单行 WebVTT 字幕显示；`placeholder_hls_subtitles=false` 或 `placeholder_legacy_text_video=true` 时回退上述有限文案集合的 1s TS 文本分片。应用启动时（`initialize_background`）在后台调用 `hls_prewarm_async()`：静态 spinner 模式只预生成该尺寸对应的静态 spinner 分片，文本模式预生成有限文案集合对应的 1s TS 分片（`hls-ph-<版本+尺寸+文案>.ts`），均写入 `hls-ph-*` 缓存且不阻塞请求线程；播放时优先命中对应模式的缓存，未覆盖的文案仍回退 `_hls_kick_placeholder_ts` 按需生成且不报错。`_trim_hls_ph_cache` 保护预生成分片，不因普通分片数量增长而删除它们。每次刷新 manifest 都会更新当前状态；后台继续触发下载。HEAD 请求不持久化会话。
 - 占位画面默认分辨率为 3840×2160（H.264 Baseline Level 5.1）；spinner 的点尺寸、中心位置和环形半径按画面短边等比缩放（360p 时约 20px 点，4K 时约 120px 点）。旧配置显式指定的 `placeholder_video_width` / `placeholder_video_height` 在默认静态 spinner 模式与 `placeholder_hls_subtitles=false` 文本分片模式下均保持原值（文本分片缓存键含尺寸与版本，不跨分辨率命中），未设置的配置项继承 4K 默认值。4K 占位分片要求播放器支持 H.264 L5.1；`placeholder_hls_ready_mode=continue` 严格校验真实视频的 H.264 参数与分辨率同占位 master 一致，4K 默认下不易满足，可显式保留 640×360 或改用默认 `endlist`。
 - 「HLS 真实就绪处理」由顶层配置 `placeholder_hls_ready_mode` 选择（设置页「HLS 真实就绪处理」，默认 `endlist`；老配置缺省或非法值读取/保存取默认值，不报错）。两种模式均在真实 `.strm` 写好、`_find_real_url` 能直出（直连模式等直连链接可拿到或 fallback 可播）后触发就绪处理：
-  - `endlist`（默认，提示后结束）：占位 HLS 会话不用 ffmpeg 切真实视频分片、不追加 `#EXT-X-DISCONTINUITY`；字幕流提示「视频已就绪，请重新点击播放」并保持约 2 秒，随后视频与字幕 manifest 追加 `#EXT-X-ENDLIST` 结束本次播放流。之后用户重新点播走已有真实视频的原路径（302 直连或原路径播放）。
+  - `endlist`（默认，提示后结束）：占位 HLS 会话不用 ffmpeg 切真实视频分片、不追加真实分片边界；占位分片之间仍按重复 TS 时间戳语义声明 `#EXT-X-DISCONTINUITY`。真实视频就绪后字幕流持续提示「视频已就绪，请重新点击播放」，视频与字幕 manifest 不追加 `#EXT-X-ENDLIST`，保持黑底转圈占位流直到用户手动返回并重新点播；重新点播请求会丢弃保持中的占位会话并走已有真实视频原路径（302 直连或原路径）。
   - `continue`（续播）：服务端用 ffmpeg 探测并生成真实 TS 分片（`-c:v copy`，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`；活动 HLS 会话不中途 302，真实 `.strm` 已可用时首次请求仍保持原生 302。该模式严格校验真实 H.264 参数与占位 master 一致（4K 默认对应 H.264 L5.1 与 3840×2160），不满足时按复杂片源回退 `ENDLIST` 结束。
-- 复杂片源（非 H.264、多视频、多音轨、内嵌字幕）或 ffmpeg/ffprobe 不可用/就绪检查失败时，两种模式都保留 fallback 结束行为：当前活动 HLS 会话只在 manifest 追加 `#EXT-X-ENDLIST` 立即结束，不切换为其它格式、不中途 302；下次播放重新检查真实视频或按原路径播放。
-- HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和 `continue` 模式真实分片均支持 Range 与 HEAD。会话最多保留 4 小时，结束后清理临时目录（`continue` 真实分片缓存与 `hls-*` 目录）；`endlist` 模式不生成真实分片缓存或临时目录。
+- 复杂片源（非 H.264、多视频、多音轨、内嵌字幕，或与占位流 H.264 Level/分辨率不匹配）或 ffmpeg/ffprobe 不可用/就绪检查失败时：`endlist` 模式不追加 `#EXT-X-ENDLIST`、不切换为其它格式，保持占位流与「视频已就绪，请重新点击播放」提示等待用户重新点播，重新点播后走真实原路径；`continue` 模式保留 fallback 结束行为，只在当前活动 manifest 追加 `#EXT-X-ENDLIST` 立即结束，不中途 302，下次播放重新检查真实视频或按原路径播放。
+- HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和 `continue` 模式真实分片均支持 Range 与 HEAD。会话最多保留 4 小时，`endlist` 模式就绪保持中的会话同样按空闲 TTL 清理以避免累积，清理时释放临时目录（`continue` 真实分片缓存与 `hls-*` 目录）；`endlist` 模式不生成真实分片缓存或临时目录。
 - 已移除旧 wait 模式的提示 MP4 与 JF 字幕流代理拦截；占位字幕统一通过 HLS WebVTT 轨道刷新。
 
 ## Jellyfin Web 对 HLS 占位字幕的限制
@@ -51,9 +51,9 @@ flowchart TD
     W -->|超时仍未就绪 / 异常| H[返回 HLS manifest + 占位分片/字幕]
     H --> HR{真实 .strm 就绪?}
     HR -->|尚未就绪| H
-    HR -->|复杂片源 / ffmpeg 不可用| E[ENDLIST 结束当前占位会话]
+    HR -->|复杂片源 / ffmpeg 不可用| E[仅 continue：ENDLIST 结束当前占位会话]
     HR -->|是| RM{placeholder_hls_ready_mode}
-    RM -->|endlist 默认| HS[字幕提示「视频已就绪，请重新点击播放」约 2s → ENDLIST → 重新点播 302]
+    RM -->|endlist 默认| HS[保持 spinner +「视频已就绪，请重新点击播放」；不写 ENDLIST；重新点播 302]
     RM -->|continue| HC[追加 DISCONTINUITY + 2s 真实分片 → ENDLIST]
     X[非 B 站刷新并发最多 6] -.异步.-> Q
     B[B 站独立扩展] -.异步.-> Q

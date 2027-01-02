@@ -519,17 +519,23 @@ class PlaybackUrlsTest(unittest.TestCase):
     def test_placeholder_hls_manifests_sign_every_uri(self):
         session = {"base_path": PATH, "started": placeholder.time.time(), "ph_count": 2,
                    "subtitles": True, "width": 640, "height": 360}
+        held = dict(
+            session, ready=True, ready_mode="endlist",
+            ready_at=placeholder.time.time() - placeholder._HLS_READY_HOLD_SECONDS - 1,
+            ph_text=placeholder._HLS_READY_TEXT)
         sign = lambda path: P.signed_url(path, "https://example.test", CFG)
-        for manifest in (placeholder._hls_manifest(session, sign),
-                         placeholder._hls_subtitle_manifest(session, sign)):
-            uris = [line for line in manifest.splitlines()
-                    if line.startswith("https://") or "URI=\"" in line]
-            self.assertTrue(uris)
-            for line in uris:
-                uri = (line.split('URI="', 1)[1].split('"', 1)[0]
-                       if 'URI="' in line else line)
-                self.assertIn(P.PREFIX, uri)
-                self.assertTrue(P.verify(uri.split(P.PREFIX, 1)[1], CFG))
+        for entry in (session, held):
+            for manifest in (placeholder._hls_manifest(entry, sign),
+                             placeholder._hls_subtitle_manifest(entry, sign)):
+                self.assertNotIn("#EXT-X-ENDLIST", manifest)
+                uris = [line for line in manifest.splitlines()
+                        if line.startswith("https://") or "URI=\"" in line]
+                self.assertTrue(uris)
+                for line in uris:
+                    uri = (line.split('URI="', 1)[1].split('"', 1)[0]
+                           if 'URI="' in line else line)
+                    self.assertIn(P.PREFIX, uri)
+                    self.assertTrue(P.verify(uri.split(P.PREFIX, 1)[1], CFG))
 
     def test_signed_placeholder_submanifests_and_vtt_are_served(self):
         class Handler:
