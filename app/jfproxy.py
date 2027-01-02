@@ -9,6 +9,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+import hls_utils
 
 HOP = ("connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
        "te", "trailers", "transfer-encoding", "upgrade")
@@ -289,15 +290,54 @@ def _with_status_subtitle(playlist, item_id, prefix="/jellyfin"):
             continue
         if insert_at is None:
             insert_at = i
+        line = _add_webvtt_codec(line)
         lines[i] = line + ',SUBTITLES="anifin-status"'
     if insert_at is None:
         return bytes(playlist)
     media = ('#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="anifin-status",'
              'NAME="Anifin 状态",DEFAULT=YES,AUTOSELECT=YES,'
-             'FORCED=NO,LANGUAGE="zho",URI="%s/Videos/%s/anifin-status.m3u8"' %
+             'FORCED=NO,LANGUAGE="zh",URI="%s/Videos/%s/anifin-status.m3u8"' %
              (prefix, item_id))
     lines.insert(insert_at, media)
     return ("\n".join(lines) + ("\n" if text.endswith("\n") else "")).encode("utf-8")
+
+
+def _add_webvtt_codec(stream_inf):
+    """Include Apple's recommended WebVTT codec while retaining other codecs."""
+    match = re.search(r'(^|,)\s*CODECS="([^"]*)"', stream_inf, re.I)
+    if not match:
+        return stream_inf
+    codecs = [codec.strip() for codec in match.group(2).split(",") if codec.strip()]
+    if not any(codec.lower() == "wvtt" for codec in codecs):
+        codecs.append("wvtt")
+    replacement = match.group(1) + 'CODECS="%s"' % ",".join(codecs)
+    return stream_inf[:match.start()] + replacement + stream_inf[match.end():]
+
+
+def _send_hls_playlist(handler, status, reason, upstream_headers, body,
+                       cache_control=None):
+    compressed = hls_utils.accepts_gzip(getattr(handler, "headers", {}))
+    if compressed:
+        body = hls_utils.gzip_bytes(body)
+    handler.send_response(status, reason)
+    for key, value in upstream_headers or []:
+        if key.lower() in HOP or key.lower() in (
+                "content-length", "content-encoding", "content-type", "vary"):
+            continue
+        handler.send_header(key, _safe_hdr(value))
+    handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+    if compressed:
+        handler.send_header("Content-Encoding", "gzip")
+    handler.send_header("Vary", "Accept-Encoding")
+    handler.send_header("Content-Length", str(len(body)))
+    if cache_control:
+        handler.send_header("Cache-Control", cache_control)
+    handler.end_headers()
+    if handler.command != "HEAD":
+        try:
+            handler.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 def _item_placeholder_status(item_id, host, port, headers):
@@ -346,13 +386,20 @@ def _send_status_subtitle(handler, item_id, host, port, headers, vtt=False):
     handler.send_response(200)
     if vtt:
         safe = status.replace("\r", " ").replace("-->", "—>")
-        out = ("WEBVTT\n\n00:00:00.000 --> 00:10:00.000\n" + safe + "\n").encode("utf-8")
+        out = ("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n"
+               "00:00:00.000 --> 00:10:00.000\n" + safe + "\n").encode("utf-8")
         handler.send_header("Content-Type", "text/vtt; charset=utf-8")
     else:
-        out = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:600\n"
+        out = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+               "#EXT-X-TARGETDURATION:600\n"
                "#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:600.0,\n"
                "anifin-status.vtt\n#EXT-X-ENDLIST\n").encode("utf-8")
-        handler.send_header("Content-Type", "application/vnd.apple.mpegurl")
+        handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+        compressed = hls_utils.accepts_gzip(getattr(handler, "headers", {}))
+        if compressed:
+            out = hls_utils.gzip_bytes(out)
+            handler.send_header("Content-Encoding", "gzip")
+        handler.send_header("Vary", "Accept-Encoding")
     handler.send_header("Content-Length", str(len(out)))
     handler.send_header("Cache-Control", "no-store")
     handler.end_headers()
@@ -563,21 +610,27 @@ def proxy(handler):
             candidate = _with_status_subtitle(playlist, master_item)
             if candidate != playlist and _item_placeholder_status(
                     master_item, host, port, headers) is not None:
-                handler.send_response(r.status, r.reason)
-                for k, v in r.getheaders():
-                    if k.lower() not in HOP and k.lower() not in ("content-length", "content-encoding"):
-                        handler.send_header(k, _safe_hdr(v))
-                handler.send_header("Content-Length", str(len(candidate)))
-                handler.send_header("Cache-Control", "private, no-store")
-                handler.end_headers()
-                try:
-                    handler.wfile.write(candidate)
-                except (BrokenPipeError, ConnectionResetError):
-                    pass
-                finally:
-                    conn.close()
+                _send_hls_playlist(handler, r.status, r.reason,
+                                   r.getheaders(), candidate,
+                                   cache_control="private, no-store")
+                conn.close()
                 return
         prefix = playlist
+
+    # Playlists are small text responses. Buffer and gzip them so the Apple
+    # authoring requirement is met even when no master rewrite is needed.
+    is_hls_playlist = urllib.parse.urlsplit(handler.path).path.lower().endswith(".m3u8")
+    if is_hls_playlist and handler.command != "HEAD" and r.status == 200:
+        max_playlist_bytes = 16 * 1024 * 1024
+        remaining = max_playlist_bytes + 1 - len(prefix)
+        if remaining > 0:
+            playlist_body = prefix + r.read(remaining)
+            if len(playlist_body) <= max_playlist_bytes:
+                _send_hls_playlist(handler, r.status, r.reason,
+                                   r.getheaders(), playlist_body)
+                conn.close()
+                return
+            prefix = playlist_body
 
     # Jellyfin exposes STRM URLs as direct-play paths. Translate our internal
     # URLs before clients see them, including cached metadata and PlaybackInfo.
@@ -639,9 +692,11 @@ def proxy(handler):
     handler.send_response(r.status, r.reason)
     for k, v in r.getheaders():
         lk = k.lower()
-        if lk in HOP:
+        if lk in HOP or (is_hls_playlist and lk == "content-type"):
             continue
         handler.send_header(k, _safe_hdr(v))
+    if is_hls_playlist:
+        handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
     if cl is None:
         handler.send_header("Transfer-Encoding", "chunked")
     handler.end_headers()

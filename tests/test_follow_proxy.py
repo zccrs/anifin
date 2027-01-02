@@ -1,5 +1,6 @@
 import sys
 import io
+import gzip
 import tempfile
 import unittest
 from pathlib import Path
@@ -69,9 +70,11 @@ class ProxyConnection:
     def __init__(self, _host, _port, response=None, **_kwargs):
         self.response = response or ProxyResponse(b"JF original subtitle")
         self.requested = False
+        self.request_args = None
 
-    def request(self, *_args, **_kwargs):
+    def request(self, *args, **kwargs):
         self.requested = True
+        self.request_args = (args, kwargs)
 
     def getresponse(self):
         return self.response
@@ -135,16 +138,39 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(jfproxy._master_hls_item(
             f"/jellyfin-extra/Videos/{iid}/master.m3u8"), "")
         source = ("#EXTM3U\n#EXT-X-VERSION:3\n"
-                  '#EXT-X-STREAM-INF:BANDWIDTH=1200000\nstream.m3u8\n')
+                  '#EXT-X-STREAM-INF:BANDWIDTH=1200000,CODECS="avc1.640028"\n'
+                  "stream.m3u8\n")
         out = jfproxy._with_status_subtitle(source, iid).decode()
         self.assertIn('TYPE=SUBTITLES,GROUP-ID="anifin-status"', out)
         self.assertIn('SUBTITLES="anifin-status"', out)
+        self.assertIn('CODECS="avc1.640028,wvtt"', out)
         self.assertIn(f'/jellyfin/Videos/{iid}/anifin-status.m3u8', out)
+        unknown = '#EXT-X-SESSION-DATA:DATA-ID="opaque",VALUE="kept"'
+        extended = ("#EXTM3U\n" + unknown + "\n"
+                    '#EXT-X-STREAM-INF:BANDWIDTH=1200000,CODECS="avc1.640028,mp4a.40.2"\n'
+                    "stream.m3u8?api_key=kept&DeviceId=tv\n")
+        extended_out = jfproxy._with_status_subtitle(extended, iid).decode()
+        self.assertIn(unknown, extended_out)
+        self.assertIn("stream.m3u8?api_key=kept&DeviceId=tv", extended_out)
         multi = ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\na.m3u8\n"
                  "#EXT-X-STREAM-INF:BANDWIDTH=1600000\nb.m3u8\n")
         multi_out = jfproxy._with_status_subtitle(multi, iid).decode()
         self.assertEqual(multi_out.count('SUBTITLES="anifin-status"'), 2)
         self.assertNotIn("api_key", multi_out)
+
+    def test_hls_playlist_gzip_negotiation_and_mime(self):
+        handler = ProxyHandler("/Videos/master.m3u8")
+        handler.headers["Accept-Encoding"] = "gzip, identity;q=0.1"
+        playlist = b"#EXTM3U\n#EXT-X-VERSION:3\n"
+        jfproxy._send_hls_playlist(
+            handler, 200, "OK", [("Content-Type", "text/plain"),
+                                  ("Content-Length", "999")], playlist)
+        sent = dict(handler.sent_headers)
+        self.assertEqual(sent["Content-Type"],
+                         "application/vnd.apple.mpegurl; charset=utf-8")
+        self.assertEqual(sent["Content-Encoding"], "gzip")
+        self.assertEqual(sent["Vary"], "Accept-Encoding")
+        self.assertEqual(gzip.decompress(handler.wfile.getvalue()), playlist)
 
     def test_master_hls_preserves_all_existing_subtitle_groups(self):
         iid = "e" * 32
@@ -284,6 +310,25 @@ class FollowTests(unittest.TestCase):
         self.assertTrue(upstream.requested)
         self.assertFalse(hasattr(jfproxy, "_subtitle_stream_request"))
         self.assertFalse(hasattr(jfproxy, "_send_wait_subtitle"))
+
+    def test_jellyfin_hls_playlist_passthrough_preserves_query_and_normalizes_type(self):
+        iid = "a" * 32
+        path = f"/jellyfin/Videos/{iid}/master.m3u8?api_key=private&DeviceId=tv"
+        playlist = b"#EXTM3U\r\n#EXT-X-VERSION:3\r\n#EXT-X-STREAM-INF:BANDWIDTH=9\r\na.m3u8?x=1\r\n"
+        handler = ProxyHandler(path)
+        upstream = ProxyConnection("jf", 8096)
+        upstream.response = ProxyResponse(playlist, "application/vnd.apple.mpegurl")
+        with patch("direct_stream.redirect_target", return_value=""), \
+             patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+             patch("danmu_refresh.intercept", return_value=False), \
+             patch("http.client.HTTPConnection", return_value=upstream), \
+             patch.object(jfproxy, "_item_placeholder_status", return_value=None):
+            jfproxy.proxy(handler)
+        self.assertEqual(handler.wfile.getvalue(), playlist)
+        self.assertIn(("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8"),
+                      handler.sent_headers)
+        self.assertEqual(upstream.request_args[0][1],
+                         f"/Videos/{iid}/master.m3u8?api_key=private&DeviceId=tv")
 
     def test_proxy_routes(self):
         uid, iid = "a" * 32, "b" * 32

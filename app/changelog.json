@@ -1,6 +1,13 @@
 {
   "versions": [
     {
+      "version": "2.1.124",
+      "date": "2027-01-02",
+      "changes": [
+        "HLS 占位清单按实际分片报告带宽与编码信息，补齐字幕语言和 WebVTT 清单元数据，并统一所有 m3u8 响应为 UTF-8 HLS MIME 类型。"
+      ]
+    },
+    {
       "version": "2.1.123",
       "date": "2027-01-02",
       "changes": [

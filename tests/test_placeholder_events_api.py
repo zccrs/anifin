@@ -363,6 +363,8 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertIn("42%", first)
         self.assertIn("《葬送的芙莉莲》第 1 集「初始」  115 离线下载 42%", first)
         self.assertIn("53%", second)
+        self.assertIn("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000", second)
+        self.assertIn("00:00:00.000 --> 00:00:01.000", second)
         self.assertNotIn("进行中", second)
         session["ready"] = True
         ready_cue = placeholder._hls_subtitle_vtt(session, 2)
@@ -423,7 +425,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
             subs = placeholder._hls_subtitle_manifest(session)
             self.assertIn("#EXT-X-ENDLIST", video)
             self.assertIn("#EXT-X-ENDLIST", subs)
-            self.assertIn("#EXTINF:1.000,", subs)
+            self.assertIn("#EXTINF:1.000000,", subs)
             self.assertNotIn("#EXT-X-DISCONTINUITY", video)
             self.assertNotIn("/hls/real/", video)
             spinner = placeholder._hls_placeholder_ts("must not be rendered", static=True,
@@ -536,7 +538,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h2, "/v/placeholder/abcdef123456/S01E01")
         self.assertEqual(h2.responses, [200])
-        self.assertEqual(h2.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertEqual(h2.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
         self.assertIn("#EXTM3U", h2.wfile.getvalue().decode())
         placeholder._HLS_SESSIONS.clear()
         h3 = FakeHandler()
@@ -573,7 +575,7 @@ class PlaceholderServeTest(unittest.TestCase):
                      patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
                     placeholder.serve(handler, "/v/placeholder/abcdef123456/S01E01")
                 self.assertEqual(handler.responses, [200])
-                self.assertEqual(handler.header("Content-Type"), "application/vnd.apple.mpegurl")
+                self.assertEqual(handler.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
                 self.assertIn("#EXTM3U", handler.wfile.getvalue().decode())
                 self.assertNotIn(502, handler.responses)
 
@@ -678,7 +680,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertGreaterEqual(len(waits), 2)
         self.assertNotIn(key, cfg_state.get("playback_errors") or {})
         self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
 
     def test_serve_wait_loop_stops_on_new_playback_error_and_serves_hls(self):
         ts = self.root / "ph.ts"
@@ -706,7 +708,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(h, "/v/placeholder/abcdef123456/S01E01")
         self.assertNotIn(302, h.responses)
         self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
 
     def _hls_cfg(self):
         return {"timing": {"placeholder_wait_seconds": 0,
@@ -780,7 +782,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h, path)
         self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
         body = h.wfile.getvalue().decode()
         self.assertIn("#EXTM3U", body)
         self.assertIn('TYPE=SUBTITLES', body)
@@ -813,7 +815,7 @@ class PlaceholderServeTest(unittest.TestCase):
                  "ok": True, "task": {"progress_text": "115 离线下载 42%"}}):
             placeholder.serve(subs, path + "/hls/subs.m3u8")
         subbody = subs.wfile.getvalue().decode()
-        self.assertIn("#EXTINF:1.000,", subbody)
+        self.assertIn("#EXTINF:1.000000,", subbody)
         self.assertIn(path + "/hls/sub/0.vtt", subbody)
         self.assertNotIn("#EXT-X-ENDLIST", subbody)
         vtt = FakeHandler()
@@ -967,7 +969,7 @@ class PlaceholderServeTest(unittest.TestCase):
             },
         })
         switched = placeholder._hls_manifest(session)
-        self.assertIn('CODECS="avc1.640028,mp4a.40.2"', switched)
+        self.assertIn('CODECS="avc1.640028,mp4a.40.2,wvtt"', switched)
         self.assertIn("RESOLUTION=1920x1080", switched)
         self.assertIn("FRAME-RATE=23.976", switched)
         # Endlist mode never serves real segments, so it keeps placeholder format.
@@ -1251,7 +1253,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertGreaterEqual(len(waits), 1)
         wait_mock.assert_called()
         self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
         request_playback.assert_called_once()
         self.assertEqual(len(placeholder._HLS_SESSIONS), 1)
         media = FakeHandler()
@@ -1317,7 +1319,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - started, 0.08)
         self.assertGreaterEqual(len(waits), 1)
         self.assertEqual(h.responses, [200])
-        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
         self.assertIn("#EXTM3U", h.wfile.getvalue().decode())
 
     def test_wait_mode_helpers_removed(self):
@@ -1375,7 +1377,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h_head, path)
         self.assertEqual(h_head.responses, [200])
-        self.assertEqual(h_head.header("Content-Type"), "application/vnd.apple.mpegurl")
+        self.assertEqual(h_head.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
         wait.assert_not_called()
         request_playback.assert_not_called()
         self.assertEqual(placeholder._HLS_SESSIONS, {})
@@ -1576,9 +1578,30 @@ class PlaceholderServeTest(unittest.TestCase):
                    "ready": True, "ready_at": time.time(),
                    "ph_text": "视频已就绪，请重新点击播放"}
         master = placeholder._hls_manifest(session)
-        self.assertIn('CODECS="avc1.42c01e,mp4a.40.2"', master)
+        self.assertIn('CODECS="avc1.42c01e,mp4a.40.2,wvtt"', master)
         self.assertIn("RESOLUTION=640x360", master)
         self.assertIn("FRAME-RATE=24.000", master)
+        self.assertIn("AVERAGE-BANDWIDTH=1500000", master)
+        self.assertIn("CLOSED-CAPTIONS=NONE", master)
+        self.assertIn('FORCED=NO,LANGUAGE="zh"', master)
+        self.assertIn("#EXT-X-PLAYLIST-TYPE:EVENT", placeholder._hls_video_manifest(session))
+        self.assertIn("#EXT-X-PLAYLIST-TYPE:EVENT", placeholder._hls_subtitle_manifest(session))
+
+    def test_hls_real_target_duration_rounds_up_and_bandwidth_uses_segments(self):
+        rdir = self.root / "real"
+        rdir.mkdir()
+        (rdir / "real.m3u8").write_text(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.125,\nreal_0.ts\n"
+            "#EXT-X-ENDLIST\n", encoding="utf-8")
+        (rdir / "real_0.ts").write_bytes(b"x" * 1000)
+        segments, target, ended = placeholder._hls_parse_real_playlist(str(rdir))
+        self.assertEqual(target, 2)
+        self.assertTrue(ended)
+        self.assertEqual(segments[0][1], 2.125)
+        bandwidth, average = placeholder._hls_bandwidths({
+            "ph_ts": "", "real_dir": str(rdir), "real_segments": segments}, 0)
+        self.assertEqual(average, 3765)
+        self.assertGreaterEqual(bandwidth, average)
 
     def test_hls_ready_holds_prompt_then_endlist_without_real_segments(self):
         ff = self.root / "ff"

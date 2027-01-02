@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import config as C
 import v115
 import vquark
+import hls_utils
 
 CHUNK = 1 << 18
 UA_CANDIDATES = [v115.DL_UA]
@@ -294,15 +295,40 @@ def _handle_request(handler, path, trace):
             err = (err + "；回退失败: " + str(fallback_exc)[:80])[:200]
         _jerr(handler, 502, "获取播放流失败：" + err); return
     try:
+        prefix = b""
+        is_hls_playlist = urllib.parse.urlsplit(req_path).path.lower().endswith(".m3u8")
+        if is_hls_playlist and handler.command != "HEAD" and r.status == 200:
+            playlist = r.read(16 * 1024 * 1024 + 1)
+            if len(playlist) <= 16 * 1024 * 1024:
+                compressed = hls_utils.accepts_gzip(handler.headers)
+                if compressed:
+                    playlist = hls_utils.gzip_bytes(playlist)
+                handler.send_response(r.status)
+                handler.send_header(
+                    "Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+                if compressed:
+                    handler.send_header("Content-Encoding", "gzip")
+                handler.send_header("Vary", "Accept-Encoding")
+                handler.send_header("Content-Length", str(len(playlist)))
+                handler.end_headers()
+                handler.wfile.write(playlist)
+                return
+            prefix = playlist
         handler.send_response(r.status)
         for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+            if is_hls_playlist and k == "Content-Type":
+                continue
             v = r.headers.get(k)
             if v:
                 handler.send_header(k, _safe_hdr(v))
+        if is_hls_playlist:
+            handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
         handler.end_headers()
         if handler.command == "HEAD":
             return
         read = getattr(r, "read1", r.read)
+        if prefix:
+            handler.wfile.write(prefix)
         first_started = time.perf_counter()
         first = True
         while True:

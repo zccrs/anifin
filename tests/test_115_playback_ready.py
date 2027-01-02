@@ -1,6 +1,7 @@
 import sys
 import tempfile
 import io
+import gzip
 import re
 import unittest
 from contextlib import redirect_stdout
@@ -54,6 +55,31 @@ class PlaybackReadyTest(unittest.TestCase):
         stages = set(re.findall(r"stage=([a-z_]+)", "\n".join(lines)))
         self.assertTrue({"config_load", "open_stream", "stream_first_chunk",
                          "proxy_total"}.issubset(stages), stages)
+
+    def test_proxy_hls_playlist_content_type_is_utf8_mpegurl(self):
+        response = Mock(status=200, headers={"Content-Type": "text/plain"})
+        response.read.return_value = b"#EXTM3U\n"
+        handler = Mock(command="GET", headers={}, wfile=io.BytesIO())
+        with patch.object(proxy.C, "load",
+                          return_value={"storage": {"115": {"cookies": "test"}}}), \
+             patch.object(proxy, "open_stream", return_value=(response, "ua")):
+            proxy.handle_request(handler, "115/f1/master.m3u8")
+        handler.send_header.assert_any_call(
+            "Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+
+    def test_proxy_hls_playlist_gzip_negotiation(self):
+        body = b"#EXTM3U\n#EXT-X-VERSION:3\n"
+        response = Mock(status=200, headers={"Content-Type": "text/plain"})
+        response.read.return_value = body
+        handler = Mock(command="GET", headers={"Accept-Encoding": "gzip"},
+                       wfile=io.BytesIO())
+        with patch.object(proxy.C, "load",
+                          return_value={"storage": {"115": {"cookies": "test"}}}), \
+             patch.object(proxy, "open_stream", return_value=(response, "ua")):
+            proxy.handle_request(handler, "115/f1/master.m3u8")
+        handler.send_header.assert_any_call("Content-Encoding", "gzip")
+        handler.send_header.assert_any_call("Vary", "Accept-Encoding")
+        self.assertEqual(gzip.decompress(handler.wfile.getvalue()), body)
 
     def test_video_named_folder_is_not_a_file(self):
         rows = [{"cid": "10", "pc": "folder", "fc": 0, "n": "Episode.mkv"},
