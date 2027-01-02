@@ -6,7 +6,8 @@
       "changes": [
         "状态字幕改为复用进 fMP4 媒体分片的可选 soft subtitle track，不再请求独立 WebVTT 清单；6 秒占位素材重制为每 3 秒含 IDR 的两段 3 秒关键帧对齐分片循环播放，每段携带当前状态 cue。PlaybackInfo 仍为兼容 SenPlayer 提供外部状态字幕流，JF Stream.vtt 拦截需通过 JF token 鉴权，正片开始后返回就绪文案。",
         "正片保留原视频编码，改为 ffmpeg 关键帧对齐的流式 fragmented MP4 渐进续播：每完成一个关键帧分片立即原子发布并追加到同一播放清单（EXT-X-MAP 指向 init.mp4，后续 .m4s 编号单调递增），第一片就绪即可播放，不再等待整集 remux；常规源 2–4 秒一片、长 GOP 最多 12 秒，fMP4 会话从一开始固定声明 TARGETDURATION 上界，播放器轮询清单不会出现空洞、TARGETDURATION 中途变化或未完成分片，附短暂就绪字幕 cue。",
-        "新增 fMP4 init/segment Range 分块转发，支持 init.mp4 与分片按 Range/HEAD 读取；legacy 配置续播 real 分片时 URL、EXT-X-MAP 与 Content-Type 按真实分片格式判定。"
+        "新增 fMP4 init/segment Range 分块转发，支持 init.mp4 与分片按 Range/HEAD 读取；legacy 配置续播 real 分片时 URL、EXT-X-MAP 与 Content-Type 按真实分片格式判定。",
+        "已知限制：FFmpeg/mpv/ffprobe 的 HLS demuxer 在同一媒体清单中切换 #EXT-X-MAP 时不会重建 MOV 上下文，占位 fMP4 切到真实 fMP4 分片会出现 H.264 解码错误；hls.js/MSE 与浏览器路径正常。本轮未落地 mpv/FFmpeg 的变体切换（variant switch）兼容修法，未使用 ENDLIST 结束占位流；SenPlayer 实机播放仍需验证，后续以独立 TS/fMP4 变体切换兼容 FFmpeg 系客户端。"
       ]
     },
     {
