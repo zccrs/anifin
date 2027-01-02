@@ -2169,6 +2169,33 @@ class CompletionProcessingTest(unittest.TestCase):
         self.assertEqual(records[-1]["status"], "failed")
         self.assertIn("链接失效", records[-1]["error"])
 
+    def test_process_legacy_tasks_negative_status_text_percent_100_is_incomplete(self):
+        for text in ("无法完成", "失败", "未完成"):
+            with self.subTest(status_text=text):
+                tk = {"hash": "a" * 40, "title": "Demo",
+                      "work": self.work["id"], "season": 1, "ep": 1,
+                      "rel": self.work["path"], "progress": 40}
+                result = {"done": 0, "failed": 0}
+                records = []
+                with patch.object(engine, "offline_tasks",
+                                  return_value=[{"info_hash": "a" * 40,
+                                                 "percentDone": 100,
+                                                 "status": "1",
+                                                 "status_text": text}]), \
+                     patch.object(engine, "offline_dir_cid",
+                                  return_value="root"), \
+                     patch.object(engine, "locate_downloaded") as locate, \
+                     patch.object(video_store, "ensure_115_ready") as ready:
+                    pending = DM.process_legacy_tasks(
+                        {}, [tk], "ck", str(self.meta), result,
+                        records.append, log=lambda *a: None)
+                self.assertEqual(pending, [tk])
+                self.assertEqual(tk["progress"], 40)
+                self.assertEqual(tk["progress_text"], "115 离线下载 40%")
+                locate.assert_not_called()
+                ready.assert_not_called()
+                self.assertNotIn("100%", tk["progress_text"])
+
     def test_process_legacy_tasks_negative_status_text_is_not_completed(self):
         tk = {"hash": "a" * 40, "title": "Demo", "work": self.work["id"],
               "season": 1, "ep": 1, "rel": self.work["path"]}
@@ -2185,6 +2212,21 @@ class CompletionProcessingTest(unittest.TestCase):
         self.assertEqual(pending, [tk])
         self.assertEqual(tk["progress"], 0)
         self.assertEqual(tk["progress_text"], "115 离线下载 0%")
+
+    def test_offline_row_completed_negative_text_beats_percent_100(self):
+        for text in ("无法完成", "失败", "未完成", "取消", "中断"):
+            with self.subTest(status_text=text):
+                self.assertFalse(DM._offline_row_completed(
+                    {"status": "1", "percentDone": 100,
+                     "status_text": text}))
+                self.assertFalse(DM._offline_row_completed(
+                    {"status": "2", "percentDone": 100,
+                     "status_text": text}))
+        self.assertTrue(DM._offline_row_completed(
+            {"status": "2", "percentDone": 0}))
+        self.assertTrue(DM._offline_row_completed(
+            {"status": "1", "percentDone": 100,
+             "status_text": "已完成"}))
 
     def test_process_legacy_tasks_completed_status_with_zero_percent_reports_100(self):
         tk = {"hash": "a" * 40, "title": "Demo", "work": self.work["id"],

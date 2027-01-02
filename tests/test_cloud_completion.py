@@ -73,6 +73,25 @@ class CloudCompletionTest(unittest.TestCase):
                 self.assertNotIn("100%", task.get("progress_text") or "")
                 self.assertNotIn("等待定位视频", task.get("progress_text") or "")
 
+    def test_negative_status_text_with_percent_100_is_not_completed(self):
+        for text in ("无法完成", "失败", "未完成"):
+            with self.subTest(status_text=text):
+                c = Mock()
+                c.clouddownload_task_list.return_value = {"tasks": [
+                    {"wp_path_id": "123", "status": 1, "percentDone": 100,
+                     "status_text": text}]}
+                task = {"cloud_destination": {"mount_id": "m",
+                                              "task_cid": "123"},
+                        "progress": 40}
+                with patch.object(V, "cookies", return_value="test"), \
+                     patch.object(V.v115, "client", return_value=c), \
+                     patch.object(V, "_list_115_files", return_value=[]):
+                    self.assertIsNone(V.completed({}, task))
+                self.assertEqual(task["progress"], 40)
+                self.assertEqual(task["progress_text"], "115 离线下载 40%")
+                self.assertNotIn("100%", task["progress_text"])
+                self.assertNotIn("等待定位视频", task["progress_text"])
+
     def test_downloading_status_with_zero_percent_is_not_completed(self):
         c = Mock()
         c.clouddownload_task_list.return_value = {"tasks": [

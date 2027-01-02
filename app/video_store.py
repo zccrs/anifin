@@ -580,21 +580,30 @@ def _completed_115(cfg, task):
         raise CloudTaskFailed("115 离线任务失败" + (("：" + detail) if detail else ""))
     if row:
         status_text = str(row.get("status_text") or "")
+        negative = any(word in status_text for word in (
+            "未完成", "无法完成", "不能完成", "没完成",
+            "失败", "取消", "中断"))
         completed = False
         try:
             completed = int(float(row.get("status"))) == 2
         except (TypeError, ValueError):
             pass
-        if not completed and status_text and "完成" in status_text:
-            negative = ("未完成", "无法完成", "不能完成", "没完成",
-                        "失败", "取消", "中断")
-            completed = not any(word in status_text for word in negative)
+        if negative:
+            completed = False
+        elif not completed and status_text and "完成" in status_text:
+            completed = True
         try:
             pct = max(0, min(100, int(float(row.get("percentDone") or 0))))
         except (TypeError, ValueError):
             pct = 0
         if completed:
             pct = 100
+        elif negative:
+            try:
+                prev = int(float(task.get("progress") or 0))
+            except (TypeError, ValueError):
+                prev = 0
+            pct = max(0, min(99, prev))
         task["progress"] = pct
         task["cloud_status"] = str(row.get("status"))
         task["progress_text"] = "115 离线下载 %d%%" % pct
