@@ -31,7 +31,8 @@ import hls_utils
 PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
 _HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real|sub)/(\d+)\.(ts|vtt)$")
-_HLS_SEG_DURATION = 1.0
+_HLS_SEG_DURATION = 6.0
+_HLS_SUB_SEG_DURATION = 1.0
 _HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
@@ -1015,8 +1016,9 @@ def _hls_prewarm_texts():
 def _hls_ph_cache_path(text, cfg=None):
     normalized = _wrap(_hls_status_text(text))
     width, height = _hls_dimensions(cfg)
-    key = hashlib.sha1(("%s|hls-ph-v3-1s|%dx%d|%s" % (
-        _HLS_SPINNER_CACHE_VERSION, width, height, normalized)).encode("utf-8")).hexdigest()
+    key = hashlib.sha1(("%s|hls-ph-v3-%.1fs|%dx%d|%s" % (
+        _HLS_SPINNER_CACHE_VERSION, _HLS_SEG_DURATION,
+        width, height, normalized)).encode("utf-8")).hexdigest()
     return os.path.join(_cache_dir(), "hls-ph-%s.ts" % key)
 
 
@@ -1054,15 +1056,247 @@ def _trim_hls_ph_cache(cdir, keep=120):
         pass
 
 
+_HLS_TS_PACKET_SIZE = 188
+_HLS_TS_CLOCK = 90000
+_HLS_TS_META = {}
+_HLS_TS_META_LOCK = threading.Lock()
+
+
+def _hls_ts_read_clock(data):
+    return (((data[0] >> 1) & 0x07) << 30
+            | (data[1] << 22)
+            | (((data[2] >> 1) & 0x7f) << 15)
+            | (data[3] << 7)
+            | ((data[4] >> 1) & 0x7f))
+
+
+def _hls_ts_write_clock(value, prefix=2):
+    value &= (1 << 33) - 1
+    return bytes((
+        ((prefix & 0x0f) << 4) | (((value >> 30) & 0x07) << 1) | 1,
+        (value >> 22) & 0xff,
+        (((value >> 15) & 0x7f) << 1) | 1,
+        (value >> 7) & 0xff,
+        ((value & 0x7f) << 1) | 1,
+    ))
+
+
+def _hls_ts_pes_flags(payload):
+    if len(payload) < 9 or payload[0:3] != b"\x00\x00\x01":
+        return 0
+    if payload[3] in (0xbc, 0xbe, 0xbf, 0xf0, 0xf1, 0xf2, 0xf8, 0xff):
+        return 0
+    flags = (payload[7] >> 6) & 3
+    if flags == 2 and len(payload) >= 14:
+        return 2
+    if flags == 3 and len(payload) >= 19:
+        return 3
+    return 0
+
+
+def _hls_ts_analyze(data):
+    """Collect placeholder TS clock bounds and per-PID payload counts."""
+    min_pts = max_pts = None
+    first_video_pts = None
+    min_pcr = max_pcr = None
+    counts = {}
+    packets = 0
+    for off in range(0, len(data) - _HLS_TS_PACKET_SIZE + 1, _HLS_TS_PACKET_SIZE):
+        if data[off] != 0x47:
+            continue
+        packets += 1
+        pid = ((data[off + 1] & 0x1f) << 8) | data[off + 2]
+        afc = (data[off + 3] >> 4) & 3
+        if pid != 0x1fff and (afc & 1):
+            counts[pid] = counts.get(pid, 0) + 1
+        pos = off + 4
+        if afc & 2:
+            alen = data[off + 4]
+            if alen > 0 and pos + 1 + alen <= off + _HLS_TS_PACKET_SIZE:
+                if (data[off + 5] & 0x10) and alen >= 7:
+                    b = data[off + 6:off + 12]
+                    base = ((b[0] << 25) | (b[1] << 17) | (b[2] << 9)
+                            | (b[3] << 1) | (b[4] >> 7))
+                    min_pcr = base if min_pcr is None else min(min_pcr, base)
+                    max_pcr = base if max_pcr is None else max(max_pcr, base)
+            pos = off + 5 + data[off + 4]
+        if afc & 1 and pos < off + _HLS_TS_PACKET_SIZE and (data[off + 1] & 0x40):
+            payload = data[pos:off + _HLS_TS_PACKET_SIZE]
+            flags = _hls_ts_pes_flags(payload)
+            if flags:
+                pts = _hls_ts_read_clock(payload[9:14])
+                if (first_video_pts is None
+                        and 0xE0 <= payload[3] <= 0xEF):
+                    first_video_pts = pts
+                min_pts = pts if min_pts is None else min(min_pts, pts)
+                max_pts = pts if max_pts is None else max(max_pts, pts)
+                if flags == 3:
+                    dts = _hls_ts_read_clock(payload[14:19])
+                    min_pts = min(min_pts, dts)
+                    max_pts = max(max_pts, dts)
+    if not packets or min_pts is None:
+        return None
+    return {
+        "min_pts": min_pts, "max_pts": max_pts,
+        "first_video_pts": first_video_pts,
+        "min_pcr": min_pcr if min_pcr is not None else min_pts,
+        "max_pcr": max_pcr if max_pcr is not None else max_pts,
+        "counts": counts,
+    }
+
+
+def _hls_ts_meta(path):
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        with _HLS_TS_META_LOCK:
+            meta = _HLS_TS_META.get(key)
+    except OSError:
+        return None, b""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None, b""
+    if meta is not None:
+        return meta, data
+    meta = _hls_ts_analyze(data)
+    if meta is not None:
+        with _HLS_TS_META_LOCK:
+            if len(_HLS_TS_META) >= 256:
+                _HLS_TS_META.pop(next(iter(_HLS_TS_META)), None)
+            _HLS_TS_META[key] = meta
+    return meta, data
+
+
+def _hls_ts_rewrite(data, meta, index, cc_starts=None):
+    """Lay one cached placeholder segment onto a continuous TS timeline.
+
+    All placeholder segments share one cached TS file. Rewriting PTS/DTS,
+    PCR and continuity counters per index keeps the stream monotonic without
+    per-segment #EXT-X-DISCONTINUITY resets. If the file is not MPEG-TS (or
+    rewriting fails), return the original bytes unchanged.
+    """
+    if not meta or not data:
+        return data
+    out = bytearray(data)
+    seg_index = max(0, int(index))
+    seg_ticks = int(round(_HLS_SEG_DURATION * _HLS_TS_CLOCK))
+    target = seg_index * seg_ticks
+    delta_pts = target - meta["min_pts"]
+    delta_pcr = target - meta["min_pcr"]
+    counts = meta.get("counts") or {}
+    if cc_starts is not None:
+        cc = {pid: (int(cc_starts.get(pid, (seg_index * count) % 16)) & 0x0f)
+              for pid, count in counts.items()}
+    else:
+        cc = {pid: (seg_index * count) % 16 for pid, count in counts.items()}
+    try:
+        for off in range(0, len(out) - _HLS_TS_PACKET_SIZE + 1, _HLS_TS_PACKET_SIZE):
+            if out[off] != 0x47:
+                continue
+            pid = ((out[off + 1] & 0x1f) << 8) | out[off + 2]
+            afc = (out[off + 3] >> 4) & 3
+            if pid != 0x1fff and pid in cc and (afc & 1):
+                out[off + 3] = (out[off + 3] & 0xf0) | (cc[pid] & 0x0f)
+                cc[pid] = (cc[pid] + 1) & 0x0f
+            pos = off + 4
+            if afc & 2:
+                alen = out[off + 4]
+                if alen > 0 and pos + 1 + alen <= off + _HLS_TS_PACKET_SIZE:
+                    if (out[off + 5] & 0x10) and alen >= 7:
+                        b = bytes(out[off + 6:off + 12])
+                        base = ((b[0] << 25) | (b[1] << 17) | (b[2] << 9)
+                                | (b[3] << 1) | (b[4] >> 7))
+                        ext = ((b[4] & 1) << 8) | b[5]
+                        base = (base + delta_pcr) & ((1 << 33) - 1)
+                        out[off + 6:off + 12] = bytes((
+                            (base >> 25) & 0xff,
+                            (base >> 17) & 0xff,
+                            (base >> 9) & 0xff,
+                            (base >> 1) & 0xff,
+                            ((base & 1) << 7) | 0x7e | ((ext >> 8) & 1),
+                            ext & 0xff,
+                        ))
+                pos = off + 5 + out[off + 4]
+            if afc & 1 and pos < off + _HLS_TS_PACKET_SIZE and (out[off + 1] & 0x40):
+                payload = out[pos:off + _HLS_TS_PACKET_SIZE]
+                flags = _hls_ts_pes_flags(payload)
+                if flags:
+                    old = bytes(out[pos + 9:pos + 14])
+                    prefix = (old[0] >> 4) & 0x0f
+                    value = (_hls_ts_read_clock(old) + delta_pts) & ((1 << 33) - 1)
+                    out[pos + 9:pos + 14] = _hls_ts_write_clock(value, prefix)
+                    if flags == 3:
+                        oldd = bytes(out[pos + 14:pos + 19])
+                        prefixd = (oldd[0] >> 4) & 0x0f
+                        valued = (_hls_ts_read_clock(oldd) + delta_pts) & ((1 << 33) - 1)
+                        out[pos + 14:pos + 19] = _hls_ts_write_clock(valued, prefixd)
+        return bytes(out)
+    except Exception:
+        return data
+
+
+def _hls_ts_segment_bytes(path, index, cc_starts=None):
+    meta, data = _hls_ts_meta(path)
+    return _hls_ts_rewrite(data, meta, index, cc_starts=cc_starts)
+
+
+def _hls_ph_cc_plan(session, path, index):
+    """Return per-PID starting continuity counters for a served ph segment.
+
+    The default spinner reuses one file so index*packet_count is enough, but
+    legacy burned-text TS files change packet counts when the status text
+    changes. Track cumulative counts in the session so CC stays continuous
+    across those base-file switches.
+    """
+    if session is None:
+        return None
+    meta, _data = _hls_ts_meta(path)
+    counts = (meta or {}).get("counts") or {}
+    if not counts:
+        return None
+    index = max(0, int(index))
+    with _HLS_LOCK:
+        starts = session.setdefault("ph_cc_starts", {})
+        saved = starts.get(index)
+        if saved is not None:
+            return {pid: saved.get(pid, (index * count) % 16)
+                    for pid, count in counts.items()}
+        next_index = session.get("ph_cc_next")
+        totals = session.get("ph_cc_totals")
+        if next_index is None:
+            if index != 0:
+                return None
+            next_index = 0
+            totals = {}
+        if next_index != index:
+            return None
+        start = {}
+        new_totals = dict(totals)
+        for pid, count in counts.items():
+            current = int(new_totals.get(pid, 0)) & 0x0f
+            start[pid] = current
+            new_totals[pid] = (current + int(count)) & 0x0f
+        starts[index] = dict(start)
+        if len(starts) > 256:
+            for old in sorted(starts)[:-256]:
+                starts.pop(old, None)
+        session["ph_cc_totals"] = new_totals
+        session["ph_cc_next"] = index + 1
+        return start
+
+
 def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
-    """Return a cached 1s H.264 + silent AAC TS segment."""
+    """Return a cached placeholder H.264 + silent AAC TS segment."""
     text = str(text or "") if static else _hls_status_text(text)
     wrapped = _wrap(text)
     try:
         if static:
             dimensions = _hls_dimensions(cfg)
-            key = hashlib.sha1(("%s|%dx%d" % (
-                (_HLS_SPINNER_CACHE_VERSION,) + dimensions)).encode("utf-8")).hexdigest()
+            key = hashlib.sha1(("%s|%.1fs|%dx%d" % (
+                (_HLS_SPINNER_CACHE_VERSION, _HLS_SEG_DURATION) + dimensions))
+                .encode("utf-8")).hexdigest()
             out = os.path.join(_cache_dir(), "hls-ph-static-%s.ts" % key)
         else:
             out = _hls_ph_cache_path(text, cfg)
@@ -1110,12 +1344,14 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                 ]
                 parts = ["drawbox=x=%s:y=%s:w=%s:h=%s:color=0x334155:t=fill" %
                          (x, y, dot, dot) for x, y in coords]
+                phase = "mod(t\\,1)"
                 for i, (x, y) in enumerate(coords):
                     start, end = i / 8.0, (i + 1) / 8.0
                     if i == 0:
-                        enable = "lt(t\\,%.3f)" % end
+                        enable = "lt(%s\\,%.3f)" % (phase, end)
                     else:
-                        enable = "gte(t\\,%.3f)*lt(t\\,%.3f)" % (start, end)
+                        enable = "gte(%s\\,%.3f)*lt(%s\\,%.3f)" % (
+                            phase, start, phase, end)
                     parts.append("drawbox=x=%s:y=%s:w=%s:h=%s:color=0x38bdf8:t=fill:enable='%s'" %
                                  (x, y, dot, dot, enable))
                 filt = ",".join(parts)
@@ -1129,16 +1365,20 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                     filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
             cmd = [
                 ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-f", "lavfi", "-i", "color=c=%s:s=%dx%d:r=%d:d=1" % (
+                "-f", "lavfi", "-i", "color=c=%s:s=%dx%d:r=%d:d=%g" % (
                     "0x000000" if static else "0x0f172a",
-                    width, height, _HLS_FRAME_RATE),
+                    width, height, _HLS_FRAME_RATE, _HLS_SEG_DURATION),
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-                "-vf", filt, "-map", "0:v:0", "-map", "1:a:0", "-t", "1",
+                "-vf", filt, "-map", "0:v:0", "-map", "1:a:0",
+                "-t", "%g" % _HLS_SEG_DURATION,
                 "-c:v", "libx264", "-profile:v", "baseline", "-level:v",
                 "%d.%d" % (level // 10, level % 10),
                 "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
                 "-r", str(_HLS_FRAME_RATE), "-g", str(_HLS_FRAME_RATE),
                 "-keyint_min", str(_HLS_FRAME_RATE), "-sc_threshold", "0",
+                # Keep noisy AAC frame padding from overlapping the next
+                # repeated segment when timestamps are laid out back-to-back.
+                "-af", "atrim=end=%g" % max(0.0, _HLS_SEG_DURATION - 0.05),
                 "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
                 "-f", "mpegts", tmp,
             ]
@@ -1607,22 +1847,32 @@ def _hls_video_manifest(session, sign_url=None):
         real_started = bool(session.get("real_started"))
         ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
         started = float(session.get("started") or now)
-        target = max(1, int(session.get("real_target_duration") or 1))
+        target = max(int(math.ceil(_HLS_SEG_DURATION)),
+                     int(session.get("real_target_duration") or 1))
         base_path = str(session.get("base_path") or "")
-        if not real_started and not segments:
+        if segments and not real_started:
+            session["real_started"] = True
+            real_started = True
+        endlist = (_hls_manifest_ended(session, now)
+                   or bool(session.get("endlist_served")))
+        hold_mode = str(session.get("ready_mode") or "endlist") == "endlist"
+        frozen = bool(
+            endlist or real_started or segments
+            or (not hold_mode and (session.get("ready")
+                                   or session.get("fallback")
+                                   or session.get("real_done"))))
+        if not frozen:
             elapsed = max(0.0, now - started)
-            wanted = int(elapsed // _HLS_SEG_DURATION) + 1
+            # Keep one placeholder segment ahead of the clock so playlist
+            # reloads never race the next segment boundary.
+            wanted = int(elapsed // _HLS_SEG_DURATION) + 2
             wanted = max(_HLS_INITIAL_SEGMENTS,
                          min(wanted, _HLS_MAX_PLACEHOLDER_SEGMENTS))
             if wanted > ph_count:
                 ph_count = wanted
                 session["ph_count"] = ph_count
-        if segments and not real_started:
-            session["real_started"] = True
-            real_started = True
         if segments:
             target = max(target, int(math.ceil(max(d for _n, d in segments))))
-        endlist = _hls_manifest_ended(session, now)
         if endlist:
             _hls_mark_endlist_locked(session, now)
     lines = [
@@ -1634,11 +1884,9 @@ def _hls_video_manifest(session, sign_url=None):
         "#EXT-X-MEDIA-SEQUENCE:0",
     ]
     for index in range(ph_count):
-        # Every placeholder URI serves the same one-second TS file. Its
-        # transport timestamps restart at zero, so each repeated segment is
-        # a declared timestamp discontinuity for HLS demuxers.
-        if index:
-            lines.append("#EXT-X-DISCONTINUITY")
+        # Every placeholder URI serves the same cached TS file, with its
+        # PTS/DTS/PCR and continuity counters rebased per segment index, so
+        # the stream advances monotonically without per-segment resets.
         lines.append("#EXTINF:%.3f," % _HLS_SEG_DURATION)
         lines.append(_hls_segment_url(base_path, "ph", index, sign_url))
     if segments:
@@ -1705,22 +1953,40 @@ def _hls_subtitle_manifest(session, sign_url=None):
     with _HLS_LOCK:
         started = float(session.get("started") or now)
         ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
-        real_started = bool(session.get("real_started"))
         real_segments = list(session.get("real_segments") or [])
-        if not real_started and not real_segments:
-            elapsed_count = max(
+        ph_slots = max(0, int(round(
+            ph_count * _HLS_SEG_DURATION / _HLS_SUB_SEG_DURATION)))
+        max_slots = max(1, int(round(
+            _HLS_MAX_PLACEHOLDER_SEGMENTS * _HLS_SEG_DURATION
+            / _HLS_SUB_SEG_DURATION)))
+        ended = _hls_manifest_ended(session, now)
+        hold_mode = str(session.get("ready_mode") or "endlist") == "endlist"
+        frozen = bool(
+            ended or session.get("endlist_served")
+            or (not hold_mode and (session.get("ready")
+                                   or session.get("fallback")
+                                   or session.get("real_done"))))
+        if real_segments or frozen:
+            ph_sub_count = min(ph_slots, max_slots)
+        else:
+            # Clients backed by 6s video segments refresh the subtitle
+            # playlist only when the video playlist reloads. Keep one full
+            # video segment plus a one-second margin of 1s VTT segments
+            # listed so subtitles stay visible between video reloads.
+            lookahead_slots = max(1, int(math.ceil(
+                _HLS_SEG_DURATION / _HLS_SUB_SEG_DURATION)))
+            elapsed_slots = max(
                 _HLS_INITIAL_SEGMENTS,
-                min(int(max(0, now - started) // _HLS_SEG_DURATION) + 1,
-                    _HLS_MAX_PLACEHOLDER_SEGMENTS))
-            ph_count = max(ph_count, elapsed_count)
-            session["ph_count"] = ph_count
-        count = ph_count + len(real_segments)
+                min(int(max(0, now - started) // _HLS_SUB_SEG_DURATION)
+                    + 1 + lookahead_slots, max_slots))
+            ph_sub_count = min(ph_slots, elapsed_slots)
+        count = ph_sub_count + len(real_segments)
         session["sub_count"] = count
-        target = max(1, int(session.get("real_target_duration") or 1))
+        target = max(int(math.ceil(_HLS_SUB_SEG_DURATION)),
+                     int(session.get("real_target_duration") or 1))
         if real_segments:
             target = max(target, int(math.ceil(max(
                 float(duration) for _name, duration in real_segments))))
-        ended = _hls_manifest_ended(session, now)
         if ended:
             _hls_mark_endlist_locked(session, now)
         base = str(session.get("base_path") or "")
@@ -1728,10 +1994,11 @@ def _hls_subtitle_manifest(session, sign_url=None):
              "#EXT-X-TARGETDURATION:%d" % target,
              "#EXT-X-MEDIA-SEQUENCE:0"]
     for i in range(count):
-        if i and (i < ph_count or (i == ph_count and real_segments)):
+        if i == ph_sub_count and real_segments:
             lines.append("#EXT-X-DISCONTINUITY")
-        duration = (float(real_segments[i - ph_count][1])
-                    if i >= ph_count else float(_HLS_SEG_DURATION))
+        duration = (float(real_segments[i - ph_sub_count][1])
+                    if i >= ph_sub_count and real_segments
+                    else float(_HLS_SUB_SEG_DURATION))
         lines.extend(("#EXTINF:%.6f," % duration,
                       _hls_sign_path("%s/hls/sub/%d.vtt" % (base, i), sign_url)))
     if ended:
@@ -1751,20 +2018,35 @@ def _hls_subtitle_vtt(session, index):
         ph_ts = str(session.get("ph_ts") or "")
         real_dir = str(session.get("real_dir") or "")
     index = max(0, int(index))
-    if index < ph_count:
-        duration = float(_HLS_SEG_DURATION)
-        ts_path = ph_ts
+    ph_slots = max(0, int(round(
+        ph_count * _HLS_SEG_DURATION / _HLS_SUB_SEG_DURATION)))
+    if index < ph_slots:
+        duration = float(_HLS_SUB_SEG_DURATION)
+        mpegts = _hls_placeholder_vtt_pts(ph_ts, index)
     else:
-        real_index = index - ph_count
+        real_index = index - ph_slots
         if real_index >= len(real_segments):
-            duration = float(_HLS_SEG_DURATION)
-            ts_path = ""
+            duration = float(_HLS_SUB_SEG_DURATION)
+            mpegts = 0
         else:
             duration = max(0.001, float(real_segments[real_index][1]))
-            ts_path = os.path.join(real_dir, os.path.basename(str(real_segments[real_index][0])))
-    mpegts = _hls_first_video_pts(ts_path)
+            ts_path = os.path.join(
+                real_dir, os.path.basename(str(real_segments[real_index][0])))
+            mpegts = _hls_first_video_pts(ts_path)
     safe = title + ("  " if title else "") + status
     return hls_utils.webvtt_segment(safe, duration, mpegts)
+
+
+def _hls_placeholder_vtt_pts(ts_path, index):
+    """First video PTS at the start of placeholder WebVTT segment index."""
+    ticks = int(round(max(0, int(index)) * _HLS_SUB_SEG_DURATION * _HLS_TS_CLOCK))
+    meta, _data = _hls_ts_meta(ts_path)
+    if meta:
+        first_video = meta.get("first_video_pts")
+        if first_video is None:
+            first_video = _hls_first_video_pts(ts_path)
+        return (ticks + int(first_video) - int(meta["min_pts"])) % (1 << 33)
+    return _hls_first_video_pts(ts_path)
 
 
 def _hls_first_video_pts(ts_path):
@@ -1807,6 +2089,7 @@ def _hls_first_video_pts(ts_path):
             _HLS_PTS_CACHE.clear()
         _HLS_PTS_CACHE[key] = pts
     return pts
+
 
 
 def _send_hls_manifest(handler, body):
@@ -1895,9 +2178,14 @@ def _serve_hls_segment(handler, seg):
         end = min(end, size - 1)
     payload = b""
     if getattr(handler, "command", "") != "HEAD":
-        with open(fp, "rb") as fh:
-            fh.seek(start)
-            payload = fh.read(end - start + 1)
+        if seg["kind"] == "ph":
+            cc_starts = _hls_ph_cc_plan(session, fp, seg["index"])
+            payload = _hls_ts_segment_bytes(
+                fp, seg["index"], cc_starts=cc_starts)[start:end + 1]
+        else:
+            with open(fp, "rb") as fh:
+                fh.seek(start)
+                payload = fh.read(end - start + 1)
         if len(payload) != end - start + 1:
             raise OSError("HLS 分片读取不完整")
     handler.send_response(206 if rng else 200)
@@ -2141,11 +2429,13 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
         with _HLS_LOCK:
             session_aux["last_seen"] = time.time()
             need_real_check = session_aux.get("real_status") == "idle"
-        if aux.group(2) == "subs" or need_real_check:
+        need_status = (aux.group(2) == "subs"
+                       or not session_aux.get("subtitles", True))
+        if need_status or need_real_check:
             try:
                 cfg_aux = timing.timed(trace, "config_load", C.load)
                 deadline_aux = time.monotonic() + 1.5
-                if aux.group(2) == "subs":
+                if need_status:
                     _hls_refresh_status(session_aux, cfg_aux, trace, deadline_aux)
                 if need_real_check:
                     _hls_ensure_real(session_aux, cfg_aux, trace, deadline_aux)
