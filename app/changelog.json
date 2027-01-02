@@ -1,19 +1,13 @@
 {
   "versions": [
     {
-      "version": "2.1.126",
-      "date": "2027-01-02",
-      "changes": [
-        "点播缺少视频来源时，下载历史会显示来源获取进度；查找失败会保留失败原因，成功加入下载后切换为真实下载任务。"
-      ]
-    },
-    {
       "version": "2.1.125",
       "date": "2027-01-02",
       "changes": [
         "用户开启观看历史共享且小龙猫连接在线并协商回调地址后，Anifin 会在 Jellyfin 代理收到成功的播放开始/停止及合并进度事件时异步推送作品、集数、播放位置和时长；开始/停止按会话去重、进度按分钟合并，发送失败不记为已发送，关闭授权后停止推送。仅经 Anifin Jellyfin 地址的播放会触发事件。",
         "占位尺寸不再读取旧配置：忽略旧 640×360 配置 placeholder_video_width/placeholder_video_height，不读取、不迁移、不改写用户配置；无论旧配置保存什么值，占位流固定输出 3840×2160 4K 资产（legacy 文本模式同样固定 4K 生成），缓存版本升至 hls-ph-spinner-v9 使旧 360p 缓存失效。",
-        "修复 SenPlayer 等 Apple 播放器不显示占位状态字幕：WebVTT 字幕清单改为与视频一致的 6 秒分片，target duration、内容时长和分片边界 1:1 对齐（Apple HLS 5.5/5.6），每个 VTT 的 X-TIMESTAMP-MAP 对应同索引重写视频分片的首个视频 PTS；PlaybackInfo 占位 Profile 同步按 High（默认资产）/Constrained Baseline（legacy 文本）公告。"
+        "修复 SenPlayer 等 Apple 播放器不显示占位状态字幕：WebVTT 字幕清单改为与视频一致的 6 秒分片，target duration、内容时长和分片边界 1:1 对齐（Apple HLS 5.5/5.6），每个 VTT 的 X-TIMESTAMP-MAP 对应同索引重写视频分片的首个视频 PTS；PlaybackInfo 占位 Profile 同步按 High（默认资产）/Constrained Baseline（legacy 文本）公告。",
+        "点播缺少视频来源时，下载历史会显示来源获取进度；查找失败会保留失败原因，成功加入下载后切换为真实下载任务。"
       ]
     },
     {
