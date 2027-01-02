@@ -87,13 +87,11 @@ def parse_hls_path(path):
     wid, season, ep = m.group(1).lower(), m.group(2), m.group(3)
     kind, index = m.group(4), int(m.group(5))
     ext = m.group(6)
-    if (kind == "sub") != (ext == "vtt"):
-        return None
     if season is None:
         return {"work_id": wid, "movie": True, "season": 1, "episode": 1,
-                "kind": kind, "index": index}
+                "kind": kind, "index": index, "ext": ext}
     return {"work_id": wid, "movie": False, "season": int(season),
-            "episode": int(ep), "kind": kind, "index": index}
+            "episode": int(ep), "kind": kind, "index": index, "ext": ext}
 
 
 def is_placeholder_url(text):
@@ -2073,7 +2071,7 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
     hls_seg = parse_hls_path(path)
     if hls_seg:
         try:
-            if hls_seg.get("kind") == "sub":
+            if hls_seg.get("ext") == "vtt":
                 session_sub = _hls_session(hls_seg)
                 if not session_sub:
                     handler.send_error(404)

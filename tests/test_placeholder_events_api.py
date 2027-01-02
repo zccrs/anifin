@@ -114,7 +114,11 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertEqual(placeholder.parse_hls_path(
             "/v/placeholder/ABCDEF123456/S02E03/hls/ph/2.ts"),
             {"work_id": "abcdef123456", "movie": False, "season": 2, "episode": 3,
-             "kind": "ph", "index": 2})
+             "kind": "ph", "index": 2, "ext": "ts"})
+        self.assertEqual(placeholder.parse_hls_path(
+            "/v/placeholder/ABCDEF123456/S02E03/hls/real/2.vtt"),
+            {"work_id": "abcdef123456", "movie": False, "season": 2, "episode": 3,
+             "kind": "real", "index": 2, "ext": "vtt"})
         self.assertIsNone(placeholder.parse_hls_path("/v/placeholder/abcdef123456/S01E01"))
         for bad in ("/v/placeholder/xyz/S01E01", "/v/placeholder/abcdef123456/S01",
                     "/v/placeholder/abcdef123456/S01E01.mkv", "/v/placeholder/",
