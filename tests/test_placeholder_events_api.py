@@ -358,8 +358,10 @@ class PlaceholderHelpersTest(unittest.TestCase):
                    "ph_text": "115 离线下载 42%", "subtitle_title": "《葬送的芙莉莲》第 1 集「初始」",
                    "real_done": False, "fallback": False}
         first = placeholder._hls_subtitle_vtt(session, 0)
+        self.assertIn("X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000", first)
         session["ph_text"] = "115 离线下载 53%"
         second = placeholder._hls_subtitle_vtt(session, 1)
+        self.assertIn("X-TIMESTAMP-MAP=MPEGTS:90000,LOCAL:00:00:00.000", second)
         self.assertIn("42%", first)
         self.assertIn("《葬送的芙莉莲》第 1 集「初始」  115 离线下载 42%", first)
         self.assertIn("53%", second)
@@ -784,6 +786,8 @@ class PlaceholderServeTest(unittest.TestCase):
         body = h.wfile.getvalue().decode()
         self.assertIn("#EXTM3U", body)
         self.assertIn('TYPE=SUBTITLES', body)
+        self.assertIn('LANGUAGE="zh-Hans"', body)
+        self.assertIn('FORCED=NO', body)
         self.assertIn(path + "/hls/subs.m3u8", body)
         self.assertIn(path + "/hls/video.m3u8", body)
         video = FakeHandler()

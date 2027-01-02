@@ -17,11 +17,12 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import uuid
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-SERVER_ID = "d2c9c7dd09c4482e92cf1eb5dd38fd10"
+SERVER_ID = uuid.uuid4().hex
 USER_ID = "a984bdb88ce34e748bcd81a342681981"
 LIBRARY_ID = "be3464d31b6f4057a361de5339074ace"
 ITEM_ID = "c4334d76418148209fa7e9a9b3b18c73"
@@ -68,13 +69,23 @@ class Handler(BaseHTTPRequestHandler):
             "Channels": 2, "SampleRate": 48000, "ChannelLayout": "stereo",
             "BitRate": 64000, "IsDefault": True, "IsExternal": False,
         }
+        subtitle = {
+            "Index": 2, "Type": "Subtitle", "Codec": "webvtt",
+            "Language": "zh-Hans", "Title": "中文状态字幕",
+            "DisplayTitle": "中文状态字幕", "IsDefault": True,
+            "IsForced": False, "IsExternal": True,
+            "IsTextSubtitleStream": True, "SupportsExternalStream": True,
+            "DeliveryMethod": "Hls",
+            "DeliveryUrl": "http://%s:%d/Videos/%s/subs.m3u8" %
+                           (self.server.server_address[0], self.server.server_address[1], ITEM_ID),
+        }
         if mode == "none":
             return []
         if mode == "incomplete":
             return [{"Index": 0, "Type": "Video"}, {"Index": 1, "Type": "Audio"}]
         if mode == "video":
             return [video]
-        return [video, audio]
+        return [video, audio, subtitle]
 
     def _source(self):
         base = "http://%s:%d" % self.server.server_address[:2]
@@ -109,6 +120,11 @@ class Handler(BaseHTTPRequestHandler):
                 "ProductName": "Jellyfin Server", "Id": SERVER_ID,
                 "StartupWizardCompleted": True,
             })
+        if path == ("/Videos/%s/mock-hls-source/Subtitles/2/Stream.webvtt" % ITEM_ID):
+            payload = ("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n\n"
+                       "00:00:00.000 --> 99:59:59.000\n"
+                       "SenPlayer Jellyfin WebVTT endpoint test\n").encode()
+            return self._bytes(payload, "text/vtt; charset=utf-8")
         if path.lower().startswith("/videos/"):
             return self._serve_hls(path)
         if not self._authorized():
@@ -180,9 +196,30 @@ class Handler(BaseHTTPRequestHandler):
         rel = path[len(prefix):] if path.lower().startswith(prefix.lower()) else ""
         if rel in ("master.m3u8", "stream.m3u8"):
             data = ("#EXTM3U\n#EXT-X-VERSION:3\n"
-                    '#EXT-X-STREAM-INF:BANDWIDTH=1600000,CODECS="avc1.42c01f,mp4a.40.2",RESOLUTION=1280x720\n'
+                    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="中文状态字幕",'
+                    'LANGUAGE="zh-Hans",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI="subs.m3u8"\n'
+                    '#EXT-X-STREAM-INF:BANDWIDTH=1600000,CODECS="avc1.42c01f,mp4a.40.2",'
+                    'RESOLUTION=1280x720,SUBTITLES="subs"\n'
                     "media.m3u8\n").encode()
             return self._bytes(data, "application/vnd.apple.mpegurl")
+        if rel == "subs.m3u8":
+            media = (root / "media.m3u8").read_text(encoding="utf-8").splitlines()
+            durations = [float(line.split(":", 1)[1].split(",", 1)[0])
+                         for line in media if line.startswith("#EXTINF:")]
+            target = max(1, int(max(durations or [3]) + 0.999))
+            lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:%d" % target,
+                     "#EXT-X-MEDIA-SEQUENCE:0"]
+            for index, duration in enumerate(durations):
+                lines += ["#EXTINF:%.3f," % duration, "sub%d.vtt" % index]
+            lines.append("#EXT-X-ENDLIST")
+            return self._bytes(("\n".join(lines) + "\n").encode(),
+                               "application/vnd.apple.mpegurl")
+        if rel.endswith(".vtt") and rel[3:-4].isdigit() and rel.startswith("sub"):
+            index = int(rel[3:-4])
+            payload = ("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:%d,LOCAL:00:00:00.000\n\n"
+                       "00:00:00.000 --> 00:00:03.000\n"
+                       "SenPlayer HLS 外置 VTT 字幕验证分片 %d\n" % (index * 270000, index + 1))
+            return self._bytes(payload.encode(), "text/vtt; charset=utf-8")
         file_path = (root / rel).resolve()
         if not file_path.is_relative_to(root.resolve()) or not file_path.is_file():
             return self._json({"Message": "Not found"}, 404)
@@ -220,6 +257,7 @@ def main():
             "-c:v", "libx264", "-profile:v", "baseline", "-level:v", "3.1",
             "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-tune", "zerolatency",
             "-c:a", "aac", "-b:a", "64k", "-ac", "2", "-ar", "48000",
+            "-muxdelay", "0", "-muxpreload", "0",
             "-f", "hls", "-hls_time", "3", "-hls_playlist_type", "vod",
             "-hls_segment_filename", str(fixture / "segment%03d.ts"),
             str(fixture / "media.m3u8"),

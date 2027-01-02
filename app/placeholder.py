@@ -35,7 +35,7 @@ _HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
-_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v5"
+_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v6"
 _HLS_REAL_TIMEOUT = 1800
 _HLS_READY_HOLD_SECONDS = 2.0
 _HLS_READY_TEXT = "视频已就绪，请重新点击播放"
@@ -1000,7 +1000,7 @@ def _hls_prewarm_texts():
 
 def _hls_ph_cache_path(text):
     normalized = _wrap(_hls_status_text(text))
-    key = hashlib.sha1(("hls-ph-v3-1s|" + normalized).encode("utf-8")).hexdigest()
+    key = hashlib.sha1(("hls-ph-v4-1s|" + normalized).encode("utf-8")).hexdigest()
     return os.path.join(_cache_dir(), "hls-ph-%s.ts" % key)
 
 
@@ -1122,6 +1122,7 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                 "-r", str(_HLS_FRAME_RATE), "-g", str(_HLS_FRAME_RATE),
                 "-keyint_min", str(_HLS_FRAME_RATE), "-sc_threshold", "0",
                 "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
+                "-muxdelay", "0", "-muxpreload", "0",
                 "-f", "mpegts", tmp,
             ]
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -1594,7 +1595,7 @@ def _hls_manifest(session, sign_url=None):
     attrs += ',SUBTITLES="status"'
     return ("#EXTM3U\n#EXT-X-VERSION:3\n"
             '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="status",NAME="播放状态",'
-            'DEFAULT=YES,AUTOSELECT=YES,URI="%s"\n'
+            'LANGUAGE="zh-Hans",DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,URI="%s"\n'
             "#EXT-X-STREAM-INF:%s\n%s\n" % (sub, attrs, video))
 
 
@@ -1627,7 +1628,11 @@ def _hls_subtitle_vtt(session, index):
             status = str(session.get("ph_text") or "正在准备播放")
         title = str(session.get("subtitle_title") or "")
     safe = (title + ("  " if title else "") + status).replace("-->", "→")
-    return "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n%s\n" % safe
+    # Map each 1-second WebVTT segment to its position in the HLS timeline.
+    # The placeholder TS encoder starts at PTS zero (see -muxdelay/-muxpreload).
+    mpegts = max(0, int(index)) * 90000
+    return ("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:%d,LOCAL:00:00:00.000\n\n"
+            "00:00:00.000 --> 00:00:01.000\n%s\n" % (mpegts, safe))
 
 
 def _send_hls_manifest(handler, body):
@@ -1870,6 +1875,7 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
     text = _hls_status_text(info)
     use_static = bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
         cfg.get("placeholder_legacy_text_video", False))
+    subtitles = use_static
     if not use_static:
         ts = _hls_cached_placeholder_ts(text)
         if not ts:
@@ -1894,8 +1900,7 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "subtitle_title": _hls_subtitle_title(work, parsed),
         "width": _hls_dimensions(cfg)[0],
         "height": _hls_dimensions(cfg)[1],
-        "subtitles": bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
-            cfg.get("placeholder_legacy_text_video", False)),
+        "subtitles": subtitles,
         "ph_ready_text": text,
         "ph_pending_text": "",
         "ph_count": _HLS_INITIAL_SEGMENTS,
