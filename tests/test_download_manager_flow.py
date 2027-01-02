@@ -2169,6 +2169,23 @@ class CompletionProcessingTest(unittest.TestCase):
         self.assertEqual(records[-1]["status"], "failed")
         self.assertIn("链接失效", records[-1]["error"])
 
+    def test_process_legacy_tasks_negative_status_text_is_not_completed(self):
+        tk = {"hash": "a" * 40, "title": "Demo", "work": self.work["id"],
+              "season": 1, "ep": 1, "rel": self.work["path"]}
+        result = {"done": 0, "failed": 0}
+        records = []
+        with patch.object(engine, "offline_tasks",
+                          return_value=[{"info_hash": "a" * 40, "percentDone": 0,
+                                         "status": "1",
+                                         "status_text": "无法完成"}]), \
+             patch.object(engine, "offline_dir_cid", return_value="root"):
+            pending = DM.process_legacy_tasks({}, [tk], "ck", str(self.meta),
+                                              result, records.append,
+                                              log=lambda *a: None)
+        self.assertEqual(pending, [tk])
+        self.assertEqual(tk["progress"], 0)
+        self.assertEqual(tk["progress_text"], "115 离线下载 0%")
+
     def test_process_legacy_tasks_completed_status_with_zero_percent_reports_100(self):
         tk = {"hash": "a" * 40, "title": "Demo", "work": self.work["id"],
               "season": 1, "ep": 1, "rel": self.work["path"]}

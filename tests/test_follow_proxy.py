@@ -210,7 +210,8 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(head.wfile.getvalue(), b"")
         vtt = gzip.decompress(get.wfile.getvalue()).decode("utf-8")
         self.assertTrue(vtt.startswith("WEBVTT\r\n"))
-        self.assertIn("A&amp;B &lt;tag&gt; --&gt; 第二行", vtt)
+        self.assertIn("A&amp;B &lt;tag&gt; --&gt;\n第二行", vtt)
+        self.assertNotIn("--&gt; 第二行", vtt)
         self.assertNotIn("\ufeff", vtt)
 
     def test_status_vtt_maps_to_first_pts_from_its_jellyfin_variant(self):

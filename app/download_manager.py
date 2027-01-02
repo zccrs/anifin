@@ -67,14 +67,18 @@ def _offline_row_completed(row):
     """115 marks finished offline tasks as status 2; progress may lag or read 0."""
     if not isinstance(row, dict):
         return False
-    if "完成" in str(row.get("status_text") or ""):
-        return True
     try:
         status = int(float(row.get("status")))
-        if status == 2:
-            return True
     except (TypeError, ValueError):
-        pass
+        status = None
+    if status in (-1, 2):
+        return status == 2
+    status_text = str(row.get("status_text") or "")
+    if "完成" in status_text:
+        negative = ("未完成", "无法完成", "不能完成", "没完成",
+                    "失败", "取消", "中断")
+        if not any(word in status_text for word in negative):
+            return True
     try:
         pct = int(float(row.get("percentDone") or 0))
     except (TypeError, ValueError):

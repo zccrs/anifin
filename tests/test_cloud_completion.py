@@ -48,6 +48,44 @@ class CloudCompletionTest(unittest.TestCase):
         self.assertEqual(task["progress"], 99)
         self.assertNotIn("下载 0%", task["progress_text"])
 
+    def test_failed_status_and_negative_status_text_are_not_completed(self):
+        cases = (
+            ({"wp_path_id": "123", "status": -1, "status_text": "无法完成",
+              "percentDone": 100}, True),
+            ({"wp_path_id": "123", "status": 1, "status_text": "无法完成",
+              "percentDone": 0}, False),
+        )
+        for row, raises in cases:
+            with self.subTest(row=row):
+                c = Mock()
+                c.clouddownload_task_list.return_value = {"tasks": [row]}
+                task = {"cloud_destination": {"mount_id": "m", "task_cid": "123"},
+                        "progress": 0}
+                with patch.object(V, "cookies", return_value="test"), \
+                     patch.object(V.v115, "client", return_value=c), \
+                     patch.object(V, "_list_115_files", return_value=[]):
+                    if raises:
+                        with self.assertRaises(V.CloudTaskFailed):
+                            V.completed({}, task)
+                    else:
+                        self.assertIsNone(V.completed({}, task))
+                self.assertNotEqual(task.get("progress"), 100)
+                self.assertNotIn("100%", task.get("progress_text") or "")
+                self.assertNotIn("等待定位视频", task.get("progress_text") or "")
+
+    def test_downloading_status_with_zero_percent_is_not_completed(self):
+        c = Mock()
+        c.clouddownload_task_list.return_value = {"tasks": [
+            {"wp_path_id": "123", "status": 1, "percentDone": 0}]}
+        task = {"cloud_destination": {"mount_id": "m", "task_cid": "123"},
+                "progress": 0}
+        with patch.object(V, "cookies", return_value="test"), \
+             patch.object(V.v115, "client", return_value=c), \
+             patch.object(V, "_list_115_files", return_value=[]):
+            self.assertIsNone(V.completed({}, task))
+        self.assertEqual(task["progress"], 0)
+        self.assertEqual(task["progress_text"], "115 离线下载 0%")
+
     def test_completed_updates_progress_before_finish(self):
         c = Mock()
         c.clouddownload_task_list.return_value = {"tasks": [
