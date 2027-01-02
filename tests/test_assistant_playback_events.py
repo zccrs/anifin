@@ -1,4 +1,5 @@
 import json
+import queue
 import sys
 import tempfile
 import unittest
@@ -39,10 +40,10 @@ class AssistantPlaybackEventTest(unittest.TestCase):
                            "PlaySessionId": "session-1", "PositionTicks": TICKS_PER_MINUTE,
                            "IsPaused": False}).encode()
         event = jfproxy._assistant_playback_event(
-            "/jellyfin/Sessions/Playing/Progress", "POST", body)
+            "/jellyfin/Sessions/Playing/Progress?UserId=attacker", "POST", body)
         self.assertEqual(event["action"], "progress")
         self.assertEqual(event["item_id"], "a" * 32)
-        self.assertEqual(event["user_id"], "jf-user")
+        self.assertEqual(event["user_id"], "")
         self.assertEqual(event["position_ticks"], TICKS_PER_MINUTE)
         standard = json.dumps({"ItemId": "a" * 32, "PlaySessionId": "s1",
                                "PositionTicks": TICKS_PER_MINUTE,
@@ -188,6 +189,37 @@ class AssistantPlaybackEventTest(unittest.TestCase):
             self.assertFalse(AST.notify_playback_event(event))
         send.assert_not_called()
         self.assertFalse(C.load().get("assistant_playback_dedupe"))
+
+    def test_missing_token_rejects_forged_body_user_id(self):
+        event = self.event()
+        event["user_id"] = "f" * 32
+        with patch.object(jfproxy, "_playback_user_id") as resolve, \
+             patch.object(AST, "notify_playback_event") as notify:
+            jfproxy._dispatch_assistant_playback(event, "jf", 8096)
+        resolve.assert_not_called()
+        notify.assert_not_called()
+        self.assertFalse(C.load().get("assistant_playback_dedupe"))
+
+    def test_failed_token_resolution_rejects_forged_body_user_id(self):
+        event = self.event()
+        event["user_id"] = "f" * 32
+        event["_auth_token"] = "invalid-viewer-token"
+        with patch.object(jfproxy, "_playback_user_id", return_value="") as resolve, \
+             patch.object(AST, "notify_playback_event") as notify:
+            jfproxy._dispatch_assistant_playback(event, "jf", 8096)
+        resolve.assert_called_once_with("invalid-viewer-token", "jf", 8096)
+        notify.assert_not_called()
+        self.assertFalse(C.load().get("assistant_playback_dedupe"))
+
+    def test_full_playback_event_queue_drops_without_starting_worker(self):
+        full_queue = queue.Queue(maxsize=1)
+        full_queue.put(({}, "jf", 8096))
+        with patch.object(jfproxy, "_ASSISTANT_PLAYBACK_QUEUE", full_queue), \
+             patch.object(jfproxy, "_ASSISTANT_PLAYBACK_WORKER_STARTED", False), \
+             patch.object(jfproxy.threading, "Thread") as thread:
+            self.assertFalse(jfproxy._queue_assistant_playback(self.event(), "jf", 8096))
+        thread.assert_not_called()
+        self.assertEqual(full_queue.qsize(), 1)
 
     def test_same_item_from_distinct_users_uses_distinct_dedupe_keys(self):
         first = self.event("progress", TICKS_PER_MINUTE)

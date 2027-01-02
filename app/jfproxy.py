@@ -227,8 +227,6 @@ def _assistant_playback_event(path, method, body):
     action = (match.group(1) or "Started").lower()
     if action == "playing":
         action = "started"
-    qs = urllib.parse.parse_qs(route.query)
-    user_id = str(fields.get("userid") or (qs.get("UserId") or qs.get("userId") or [""])[0])
     def _ticks(value):
         try:
             return max(0, int(value or 0))
@@ -238,7 +236,9 @@ def _assistant_playback_event(path, method, body):
     paused = fields.get("ispaused")
     is_paused = (paused is True or paused == 1 or
                  isinstance(paused, str) and paused.strip().lower() in ("true", "1", "yes"))
-    return {"action": action, "item_id": item_id, "user_id": user_id,
+    # Jellyfin's Session* payloads do not authenticate UserId; never trust a
+    # body/query value here. The dispatcher fills user_id from /Users/Me only.
+    return {"action": action, "item_id": item_id, "user_id": "",
             "session_id": str(fields.get("playsessionid") or ""),
             "position_ticks": _ticks(fields.get("positionticks")),
             "runtime_ticks": _ticks(fields.get("runtimeticks")),
@@ -727,14 +727,12 @@ def _dispatch_assistant_playback(event, host, port):
                 not assistant.connection_status(cfg).get("online")):
             return
         token = str(event.pop("_auth_token", "") or "")
-        if token:
-            user_id = _playback_user_id(token, host, port)
-            if user_id:
-                event["user_id"] = user_id
-            else:
-                return
-        if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", str(event.get("user_id") or "")):
+        if not token:
             return
+        user_id = _playback_user_id(token, host, port)
+        if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", str(user_id or "")):
+            return
+        event["user_id"] = user_id
         assistant.notify_playback_event(event)
     except Exception as exc:  # noqa: BLE001
         print(f"[jfproxy] assistant playback notification failed: {str(exc)[:120]}", flush=True)
