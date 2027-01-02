@@ -676,6 +676,12 @@ class DetachedSourceRefreshTest(unittest.TestCase):
             self.assertTrue(DM._refresh_sources_detached(
                 cfg, work["id"], work, 1, 1, fallback=False))
             self.assertTrue(done.wait(2), "detached refresh did not run when monotonic < TTL")
+            key = DM._source_refresh_key(work["id"], 1)
+            for _ in range(200):
+                with DM._SOURCE_REFRESH_LOCK:
+                    if key not in DM._SOURCE_REFRESH_ACTIVE:
+                        break
+                time.sleep(0.01)
             # Immediate second call within TTL is still throttled by cooldown.
             self.assertFalse(DM._refresh_sources_detached(
                 cfg, work["id"], work, 1, 1, fallback=False))
