@@ -28,7 +28,7 @@ DEFAULTS = {
     "user_meta_host": "",               # 高级：写入用户元数据 .strm 的地址前缀；空=自动（懒猫内网地址优先，否则 public_base）
     "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "direct",            # direct 或 proxy；直连不可用时自动回退代理
-    "placeholder_hls_ready_mode": "fmp4",  # endlist=就绪提示保持占位待重播；fmp4=整集一个真实视频分片续播
+    "placeholder_hls_ready_mode": "fmp4",  # endlist=就绪提示保持占位待重播；fmp4=渐进真实视频分片续播
     "placeholder_hls_subtitles": True,    # fMP4 视频分片携带可选状态字幕轨
     "placeholder_legacy_text_video": False,  # 兼容不支持字幕的播放器
     "storage": {

@@ -713,18 +713,18 @@ class ApiPathsTest(unittest.TestCase):
 
     def test_placeholder_hls_ready_mode_default_legacy_and_validation(self):
         cfg = self.call("/api/state")["config"]
-        self.assertEqual(cfg["placeholder_hls_ready_mode"], "endlist")
+        self.assertEqual(cfg["placeholder_hls_ready_mode"], "fmp4")
         # 老配置缺少新字段或含旧字段时升级读取不崩，使用默认值。
         Path(A.C.CFG_PATH).write_text(json.dumps({
             "stream_mode": "proxy", "vod_mode": "hls", "timing": {},
             "placeholder_hls_subtitles": False,
         }), encoding="utf-8")
         self.assertEqual(
-            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "endlist")
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "fmp4")
         Path(A.C.CFG_PATH).write_text(
             json.dumps({"placeholder_hls_ready_mode": "invalid"}), encoding="utf-8")
         self.assertEqual(
-            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "endlist")
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "fmp4")
         Path(A.C.CFG_PATH).write_text(
             json.dumps({"placeholder_hls_ready_mode": "continue"}), encoding="utf-8")
         self.assertEqual(
@@ -742,6 +742,10 @@ class ApiPathsTest(unittest.TestCase):
             "/api/config", {"placeholder_hls_ready_mode": "continue"})["ok"])
         self.assertEqual(
             self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "continue")
+        self.assertTrue(self.call(
+            "/api/config", {"placeholder_hls_ready_mode": "fmp4"})["ok"])
+        self.assertEqual(
+            self.call("/api/state")["config"]["placeholder_hls_ready_mode"], "fmp4")
 
     def test_events_snapshot_covers_download_page_data_sources(self):
         with tempfile.TemporaryDirectory() as td:

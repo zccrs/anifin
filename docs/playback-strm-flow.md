@@ -6,7 +6,7 @@
 2. 真实 `.strm` 可用时返回真实地址。direct 模式的鉴权、Item Path、地址解析和 Range `0-0` 探测共用 `playback_direct_budget_seconds` deadline，默认 20 秒，可配置为 1–120 秒；失败或超时回退 Anifin 流代理。探测只校验上游响应头（最多 1 秒），不等待响应体首字节：302 之后由播放器直接向真实上游取流，服务端若在此等待首字节会让同一段上游启动耗时被计算两次。探测超时按可用处理并乐观返回 302，HTTP 失效错误（401/403/404/410/412）仍刷新直链后重试一次。
 3. placeholder 没有真实 `.strm` 时，点播入队在后台执行，播放请求不做同步下载。非 B 站来源刷新仍由 `collect_sources` 并行查询，最多 6 个站点任务；B 站候选由独立扩展处理。没有“先非 B 站、再 B 站”的优先保证。
 4. placeholder 请求从入口开始共用 `placeholder_request_seconds` deadline，默认 20 秒，可配置为 1–120 秒；`placeholder_wait_seconds` 默认 3 秒，可配置为 0–120 秒，设为 0 时不等待：过了这个时间还没取到真实视频就返回占位 HLS 流。配置/状态读取、等待真实视频和占位 HLS 分片生成都受请求 deadline 约束；任一调用超时或抛异常时不返回 500/502，HLS 分片不可用时返回 503。等待超时后不会额外延长请求 deadline；默认 20 秒请求预算在 3 秒等待后仍余 17 秒用于状态刷新和占位分片生成。下载任务继续在后台进行。
-5. 如果真实 `.strm` 在等待期内到达，当前请求 302 到真实流；HLS 占位流已返回后，后续 manifest 刷新与分片请求会继续检查真实地址，真实视频就绪后按 `placeholder_hls_ready_mode` 处理：默认 `fmp4` 将正片封装为单个整集分片并在同一 manifest 续播；`endlist` 等用户重新点播；旧 `continue` 保留原 2 秒 TS 行为。
+5. 如果真实 `.strm` 在等待期内到达，当前请求 302 到真实流；HLS 占位流已返回后，后续 manifest 刷新与分片请求会继续检查真实地址，真实视频就绪后按 `placeholder_hls_ready_mode` 处理：默认 `fmp4` 将正片流式封装为渐进分片，每完成一个 2–4 秒分片立即追加到同一 manifest 续播；`endlist` 等用户重新点播；旧 `continue` 保留原 2 秒 TS 行为。
 
 一次点播仍只按现有选择逻辑选一个可下载候选。下载失败不会自动换到下一来源。用户重复点击由播放触发节流与下载任务去重保护。
 
@@ -14,9 +14,9 @@
 
 - 统一使用 HLS 占位流，不再提供点播模式（`vod_mode`）设置；旧配置中的 `vod_mode=wait/hls` 或非法值读取时忽略并按 HLS 行为处理，不报错；设置页不再显示点播模式下拉。
 - 设置页「内置媒体服务」保留 `placeholder_wait_seconds`：过了这个时间还没取到真实视频就返回占位 HLS 流（0 表示不等待）。该值仅约束等待窗口，与 `placeholder_request_seconds` 共用请求 deadline。
-- 真实 `.strm` 已可用时保持原生 302（已有视频路径不变，不等待）；尚未就绪时先按 `placeholder_wait_seconds` 等待，等待期内真实视频就绪直接 302，超时才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放占位 TS 分片（约 6 秒一片、连续时间戳且不逐片声明 discontinuity，H.264 + 静音 AAC）。HEAD 请求不等待且不创建持久会话。
+- 真实 `.strm` 已可用时保持原生 302（已有视频路径不变，不等待）；尚未就绪时先按 `placeholder_wait_seconds` 等待，等待期内真实视频就绪直接 302，超时才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放 3 秒 fMP4 占位分片（6 秒 4K 素材拆成两段循环、连续 tfdt 且不逐片声明 discontinuity，H.264 + 静音 AAC，状态字幕在片内）。HEAD 请求不等待且不创建持久会话。
 - 占位素材为 6 秒 4K H.264 视频，拆成两个 3 秒 fMP4 分片循环播放。每个片段内有可选 `mov_text` 软字幕轨，写入当前作品名、检索状态或下载进度；字幕随视频片段返回，不生成独立的 `subs.m3u8` / `.vtt` 请求。状态在视频清单或下一个片段请求时检查，0.5 秒节流，因此实际 cue 更新节奏约为 3 秒。
-- 真实视频就绪后，默认 `fmp4` 模式把源视频编码复制到一个完整正片 fMP4 大分片，音频封装成 AAC，并给该分片附加短暂的「视频已就绪」软字幕 cue。播放清单追加 `#EXT-X-DISCONTINUITY` 与新的 `#EXT-X-MAP`，正片只占一条整集 HLS segment；容器内部的 fragment box 不代表 HLS 清单另切多段。服务支持 Range/HEAD，并按 1 MiB 块发送大分片。
+- 真实视频就绪后，默认 `fmp4` 模式保留源视频编码，由 ffmpeg 流式输出 fragmented MP4（`frag_keyframe` + 2–4 秒边界），音频封装成 AAC，并附短暂「视频已就绪」软字幕 cue。每个已完成的 moof+mdat 分片立即原子落盘并追加到会话，播放清单在 `#EXT-X-DISCONTINUITY` 与新的 `#EXT-X-MAP`（`init.mp4`）后只列出已完成分片，`.m4s` 编号单调递增；第一片就绪即可续播，不等待整集 remux。`TARGETDURATION` 按已发布分片时长同步抬高，不暴露未完成分片或空洞。init 与分片支持 Range/HEAD，并按 1 MiB 块发送。
 - `endlist` 模式继续占位并提示重新点播；遗留 `continue` 配置仍走原 2 秒 TS 续播。正片若包含多个视频流、多音轨、内嵌字幕或编码不是 H.264/HEVC，或 fMP4 封装失败，当前会话按 fallback 结束，不改变已有真实视频的普通播放路径。
 
 ## Jellyfin Web 对 HLS 占位字幕的限制

@@ -3,9 +3,11 @@ import hashlib
 import io
 import gzip
 import json
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -75,9 +77,9 @@ class FakeHandler:
 def assert_placeholder_hls_discontinuities(test_case, manifest):
     lines = manifest.splitlines()
     ph_positions = [i for i, line in enumerate(lines)
-                    if re.search(r"/hls/ph/\d+\.ts(?:\?.*)?$", line)]
+                    if re.search(r"/hls/ph/\d+\.(?:ts|m4s)(?:\?.*)?$", line)]
     real_positions = [i for i, line in enumerate(lines)
-                      if re.search(r"/hls/real/\d+\.ts(?:\?.*)?$", line)]
+                      if re.search(r"/hls/real/\d+\.(?:ts|m4s)(?:\?.*)?$", line)]
     discontinuity_positions = [i for i, line in enumerate(lines)
                                if line == "#EXT-X-DISCONTINUITY"]
     expected_positions = []
@@ -95,8 +97,11 @@ def assert_placeholder_hls_discontinuities(test_case, manifest):
         first_real_pos = real_positions[0]
         test_case.assertGreaterEqual(first_real_pos, 2)
         test_case.assertTrue(lines[first_real_pos - 1].startswith("#EXTINF:"))
-        test_case.assertEqual(lines[first_real_pos - 2], "#EXT-X-DISCONTINUITY")
-        expected_positions.append(first_real_pos - 2)
+        boundary = first_real_pos - 2
+        if lines[boundary].startswith("#EXT-X-MAP:"):
+            boundary -= 1
+        test_case.assertEqual(lines[boundary], "#EXT-X-DISCONTINUITY")
+        expected_positions.append(boundary)
 
     test_case.assertEqual(discontinuity_positions, expected_positions)
 
@@ -167,6 +172,33 @@ def _synthetic_ts(with_dts=False):
         packet(0x100, payload=pes(214170), pusi=True, cc=7),
         packet(0x100, pcr=147420, cc=8),
     ))
+
+
+def _mp4_box(kind, payload):
+    return struct.pack(">I4s", 8 + len(payload), kind) + payload
+
+
+def _synthetic_fmp4_init(track_id=1, timescale=12288, handler=b"vide"):
+    tkhd = bytes(4) + bytes(8) + struct.pack(">I", track_id)
+    mdhd = bytes(4) + bytes(8) + struct.pack(">I", timescale)
+    hdlr = bytes(4) + bytes(4) + handler + bytes(4)
+    trak = _mp4_box(
+        b"trak",
+        _mp4_box(b"tkhd", tkhd) + _mp4_box(
+            b"mdia", _mp4_box(b"mdhd", mdhd) + _mp4_box(b"hdlr", hdlr)))
+    trex = _mp4_box(
+        b"trex", bytes(4) + struct.pack(">IIIII", track_id, 1, 0, 0, 0))
+    moov = _mp4_box(b"moov", _mp4_box(b"mvex", trex) + trak)
+    return _mp4_box(b"ftyp", b"isom\x00\x00\x00\x00isom") + moov
+
+
+def _synthetic_fmp4_fragment(start_ticks, duration_ticks, track_id=1):
+    tfhd = _mp4_box(b"tfhd", bytes(4) + struct.pack(">I", track_id))
+    tfdt = _mp4_box(b"tfdt", bytes(4) + struct.pack(">I", start_ticks))
+    trun = _mp4_box(b"trun", bytes([0, 0, 1, 0]) +
+                    struct.pack(">II", 1, duration_ticks))
+    moof = _mp4_box(b"moof", _mp4_box(b"traf", tfhd + tfdt + trun))
+    return moof + _mp4_box(b"mdat", b"fragment-data")
 
 
 class PlaceholderHelpersTest(unittest.TestCase):
@@ -245,7 +277,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 match = re.search(r"MPEGTS:(\d+)", vtt)
                 self.assertIsNotNone(match, vtt)
                 self.assertEqual(int(match.group(1)), first_video_pts)
-                self.assertIn("00:00:00.000 --> 00:00:06.000", vtt)
+                self.assertIn("00:00:00.000 --> 00:00:03.000", vtt)
 
     def test_placeholder_vtt_gzip_mime_and_head_match_get(self):
         path = "/v/placeholder/abcdef123456/S01E01/hls/sub/0.vtt"
@@ -307,8 +339,8 @@ class PlaceholderHelpersTest(unittest.TestCase):
                         "real_started": True, "real_target_duration": 2})
         video = placeholder._hls_video_manifest(session)
         subtitles = placeholder._hls_subtitle_manifest(session)
-        self.assertEqual(discontinuity_times(video), [12.0])
-        self.assertEqual(discontinuity_times(subtitles), [12.0])
+        self.assertEqual(discontinuity_times(video), [6.0])
+        self.assertEqual(discontinuity_times(subtitles), [6.0])
 
     def test_status_for_not_found_and_real_url(self):
         with patch.object(placeholder.library, "catalog_entry", return_value=None), \
@@ -590,7 +622,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertIn("《葬送的芙莉莲》第 1 集「初始」  115 离线下载 42%", first)
         self.assertIn("53%", second)
         self.assertIn("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0", second)
-        self.assertIn("00:00:00.000 --> 00:00:06.000", second)
+        self.assertIn("00:00:00.000 --> 00:00:03.000", second)
         self.assertNotIn("进行中", second)
         session["ready"] = True
         ready_cue = placeholder._hls_subtitle_vtt(session, 2)
@@ -662,9 +694,9 @@ class PlaceholderHelpersTest(unittest.TestCase):
             self.assertIn("anullsrc=r=48000:cl=stereo", cmd)
             self.assertEqual(cmd[cmd.index("-map") + 1], "0:v:0")
             self.assertEqual(cmd[cmd.index("-map") + 3], "1:a:0")
-            self.assertEqual(cmd[cmd.index("-t") + 1], "6")
+            self.assertEqual(cmd[cmd.index("-t") + 1], "3")
             self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
-            self.assertIn("atrim=end=5.95", cmd[cmd.index("-af") + 1])
+            self.assertIn("atrim=end=2.95", cmd[cmd.index("-af") + 1])
             self.assertNotIn("drawtext", cmd)
             expected_key = hashlib.sha1(("%s|%.1fs|%dx%d" % (
                 placeholder._HLS_SPINNER_CACHE_VERSION,
@@ -836,8 +868,11 @@ class PlaceholderHelpersTest(unittest.TestCase):
                        "started": time.time(), "ph_count": 2, "ph_text": "115 离线下载 42%",
                        "subtitle_title": "《Test》第 1 集「第一集」",
                        "ph_ready_text": "", "fallback": False,
-                       "real_done": False, "subtitles": True}
-            placeholder._hls_real_worker(session, {}, source, "integration")
+                       "real_done": False, "subtitles": True,
+                       "ready_mode": "endlist"}
+            placeholder._hls_real_worker(
+                session, {"placeholder_hls_ready_mode": "endlist"},
+                source, "integration")
             self.assertEqual(session["real_status"], "ready")
             self.assertTrue(session["ready"])
             self.assertGreater(session["ready_at"], 0)
@@ -855,7 +890,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
             subs = placeholder._hls_subtitle_manifest(session)
             self.assertNotIn("#EXT-X-ENDLIST", video)
             self.assertNotIn("#EXT-X-ENDLIST", subs)
-            self.assertIn("#EXTINF:6.000000,", subs)
+            self.assertIn("#EXTINF:3.000000,", subs)
             assert_placeholder_hls_discontinuities(self, video)
             self.assertNotIn("/hls/real/", video)
             self.assertIn("视频已就绪，请重新点击播放",
@@ -1044,11 +1079,11 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertEqual(placeholder._hls_video_manifest(session), body)
         subs = placeholder._hls_subtitle_manifest(session)
         self.assertIn("#EXT-X-ENDLIST", subs)
-        sub_count = subs.count("#EXTINF:6.000000,")
+        sub_count = subs.count("#EXTINF:3.000000,")
         self.assertEqual(sub_count, 2)
         session["started"] = now - 200.0
         self.assertEqual(
-            placeholder._hls_subtitle_manifest(session).count("#EXTINF:6.000000,"),
+            placeholder._hls_subtitle_manifest(session).count("#EXTINF:3.000000,"),
             sub_count)
         # Worst-case ready right after a segment-boundary growth leaves at
         # most 12s of published placeholder; early ready also stays <=12s.
@@ -1086,17 +1121,17 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 "subtitles": True}
         held = placeholder._hls_video_manifest(hold)
         self.assertNotIn("#EXT-X-ENDLIST", held)
-        self.assertEqual(count_ph(held), 7)
+        self.assertEqual(count_ph(held), 12)
         self.assertNotIn("#EXT-X-ENDLIST",
                          placeholder._hls_subtitle_manifest(hold))
         hold["started"] = now - 36.0
-        self.assertEqual(count_ph(placeholder._hls_video_manifest(hold)), 8)
+        self.assertEqual(count_ph(placeholder._hls_video_manifest(hold)), 14)
         fallback = {"base_path": base, "started": now - 30.0, "ph_count": 2,
                     "ready_mode": "endlist", "fallback": True, "real_done": True,
                     "ready": True, "subtitles": True}
         fallback_body = placeholder._hls_video_manifest(fallback)
         self.assertNotIn("#EXT-X-ENDLIST", fallback_body)
-        self.assertEqual(count_ph(fallback_body), 7)
+        self.assertEqual(count_ph(fallback_body), 12)
 
     def test_legacy_text_base_switch_keeps_ts_cc_continuous(self):
         base_path = "/v/placeholder/abcdef123456/S01E01"
@@ -1232,30 +1267,275 @@ class PlaceholderHelpersTest(unittest.TestCase):
             subs = placeholder._hls_subtitle_manifest(session)
             # Apple HLS 5.5/5.6: live subtitle rendition shares the video
             # target duration, segment duration and content span.
-            self.assertIn("#EXT-X-TARGETDURATION:6", video)
-            self.assertIn("#EXT-X-TARGETDURATION:6", subs)
-            self.assertEqual(video.count("#EXTINF:6.000,"), 2)
-            self.assertEqual(subs.count("#EXTINF:6.000000,"), 2)
+            self.assertIn("#EXT-X-TARGETDURATION:3", video)
+            self.assertIn("#EXT-X-TARGETDURATION:3", subs)
+            self.assertEqual(video.count("#EXTINF:3.000,"), 2)
+            self.assertEqual(subs.count("#EXTINF:3.000000,"), 2)
             self.assertNotIn("#EXT-X-DISCONTINUITY", video)
             self.assertNotIn("#EXT-X-DISCONTINUITY", subs)
 
             session["started"] = time.time() - 3.2
             subs3 = placeholder._hls_subtitle_manifest(session)
-            self.assertEqual(subs3.count("#EXTINF:6.000000,"), 2)
+            self.assertEqual(subs3.count("#EXTINF:3.000000,"), 2)
             session["ph_text"] = "下载中 50%"
             self.assertIn("下载中 50%", placeholder._hls_subtitle_vtt(session, 1))
             session["started"] = time.time() - 7.2
             video7 = placeholder._hls_video_manifest(session)
-            self.assertEqual(video7.count("#EXTINF:6.000,"), 3)
+            self.assertEqual(video7.count("#EXTINF:3.000,"), 4)
             self.assertNotIn("#EXT-X-DISCONTINUITY", video7)
             subs7 = placeholder._hls_subtitle_manifest(session)
-            self.assertIn("#EXT-X-TARGETDURATION:6", subs7)
-            self.assertEqual(subs7.count("#EXTINF:6.000000,"), 3)
+            self.assertIn("#EXT-X-TARGETDURATION:3", subs7)
+            self.assertEqual(subs7.count("#EXTINF:3.000000,"), 4)
             session["ph_text"] = "下载中 90%"
             cue = placeholder._hls_subtitle_vtt(session, 2)
             self.assertIn("下载中 90%", cue)
-            self.assertIn("MPEGTS:1080000", cue)
-            self.assertIn("00:00:00.000 --> 00:00:06.000", cue)
+            self.assertIn("MPEGTS:540000", cue)
+            self.assertIn("00:00:00.000 --> 00:00:03.000", cue)
+
+    def test_hls_real_fmp4_stream_publishes_progressively(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            init = _synthetic_fmp4_init()
+            seg0 = _synthetic_fmp4_fragment(0, 24576)
+            seg1 = _synthetic_fmp4_fragment(24576, 43008)
+            seg2 = _synthetic_fmp4_fragment(67584, 24576)
+            (root / "p0.bin").write_bytes(init + seg0)
+            (root / "p1.bin").write_bytes(seg1)
+            (root / "p2.bin").write_bytes(seg2)
+            ff = root / "ffmpeg"
+            ff.write_text(
+                "#!/bin/sh\n"
+                "d=$(dirname \"$0\")\n"
+                "cat \"$d/p0.bin\"\n"
+                "sleep 0.4\n"
+                "cat \"$d/p1.bin\"\n"
+                "sleep 0.4\n"
+                "cat \"$d/p2.bin\"\n",
+                encoding="utf-8")
+            ff.chmod(0o755)
+            base = "/v/placeholder/abcdef123456/S01E01"
+            key = placeholder._hls_key(placeholder.parse_path(base))
+            session = {
+                "key": key, "base_path": base, "work_id": "abcdef123456",
+                "season": 1, "episode": 1, "movie": False,
+                "started": time.time(), "last_seen": time.time(),
+                "ph_count": 2, "ph_text": "waiting", "subtitles": True,
+                "inband_subtitles": True, "real_status": "probing",
+                "ready_mode": "fmp4", "real_segments": [], "fallback": False,
+                "real_done": False, "real_started": False,
+                "real_target_duration": 1, "endlist_served": False,
+                "endlist_served_at": 0.0, "real_stream_info": {},
+            }
+            with placeholder._HLS_LOCK:
+                placeholder._HLS_SESSIONS[key] = session
+            self.addCleanup(placeholder._HLS_SESSIONS.pop, key, None)
+            self.addCleanup(placeholder._hls_cleanup_session_resources, session)
+            done = threading.Event()
+            def run_worker():
+                try:
+                    placeholder._hls_real_worker(
+                        session, {"placeholder_hls_ready_mode": "fmp4"},
+                        "http://x/real", "trace")
+                finally:
+                    done.set()
+            with patch.object(placeholder, "_find_ffmpeg", return_value=str(ff)), \
+                 patch.object(placeholder, "_hls_source_url", return_value="src"), \
+                 patch.object(placeholder, "_hls_probe_source", return_value={
+                     "ok": True, "duration": 7.5, "codec_name": "h264",
+                     "audio_streams": 1, "width": 1920, "height": 1080}), \
+                 patch.object(placeholder, "_cache_dir", return_value=str(root)):
+                worker = threading.Thread(target=run_worker, daemon=True)
+                worker.start()
+                saw_partial = False
+                seen_counts = []
+                deadline = time.monotonic() + 5
+                while not done.is_set():
+                    body = placeholder._hls_video_manifest(session)
+                    urls = [line for line in body.splitlines()
+                            if "/hls/real/" in line and not line.startswith("#")]
+                    idxs = [int(re.search(r"/hls/real/(\d+)\.m4s", url).group(1))
+                            for url in urls]
+                    self.assertEqual(idxs, list(range(len(idxs))))
+                    seen_counts.append(len(idxs))
+                    if len(idxs) == 1 and not session.get("real_done"):
+                        saw_partial = True
+                        self.assertIn("#EXT-X-DISCONTINUITY", body)
+                        self.assertIn('#EXT-X-MAP:URI="%s/hls/real/init.mp4"' % base, body)
+                        self.assertNotIn("#EXT-X-ENDLIST", body)
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+                worker.join(2)
+            self.assertTrue(saw_partial, "first fragment was not exposed before completion")
+            self.assertEqual(sorted(seen_counts), seen_counts)
+            self.assertEqual(session["real_status"], "done")
+            self.assertTrue(session["real_done"])
+            self.assertFalse(session["fallback"])
+            self.assertEqual([name for name, _duration in session["real_segments"]],
+                             ["real_00000.m4s", "real_00001.m4s", "real_00002.m4s"])
+            self.assertEqual([round(duration, 3)
+                              for _name, duration in session["real_segments"]],
+                             [2.0, 3.5, 2.0])
+            body = placeholder._hls_video_manifest(session)
+            self.assertIn("#EXT-X-TARGETDURATION:4", body)
+            self.assertIn("#EXT-X-ENDLIST", body)
+            self.assertIn("#EXTINF:2.000,", body)
+            self.assertIn("#EXTINF:3.500,", body)
+            seg = FakeHandler(headers={"Range": "bytes=0-3"})
+            placeholder.serve(seg, base + "/hls/real/0.m4s")
+            self.assertEqual(seg.responses, [206])
+            self.assertEqual(seg.header("Content-Type"), "video/mp4")
+            self.assertEqual(seg.wfile.getvalue(), seg0[:4])
+            self.assertTrue(seg.header("Content-Range").startswith("bytes 0-3/"))
+            init_resp = FakeHandler(command="HEAD")
+            placeholder.serve(init_resp, base + "/hls/real/init.mp4")
+            self.assertEqual(init_resp.responses, [200])
+            self.assertEqual(init_resp.header("Content-Length"), str(len(init)))
+            self.assertEqual(init_resp.wfile.getvalue(), b"")
+
+    def test_hls_real_fmp4_worker_with_real_ffmpeg(self):
+        ff = placeholder._find_ffmpeg()
+        if not ff or not os.path.isfile(ff):
+            self.skipTest("ffmpeg unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            source = os.path.join(tmp, "src.mp4")
+            gen = subprocess.run([
+                ff, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24:d=6",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=6",
+                "-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30",
+                "-g", "48", "-keyint_min", "48", "-sc_threshold", "0",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+                "-shortest", source,
+            ], capture_output=True, text=True)
+            if gen.returncode != 0 or not os.path.isfile(source):
+                self.skipTest("ffmpeg cannot generate H.264/AAC source: " +
+                              gen.stderr[-200:])
+            base = "/v/placeholder/abcdef123456/S01E01"
+            key = placeholder._hls_key(placeholder.parse_path(base))
+            session = {
+                "key": key, "base_path": base, "work_id": "abcdef123456",
+                "season": 1, "episode": 1, "movie": False,
+                "started": time.time(), "last_seen": time.time(),
+                "ph_count": 2, "ph_text": "waiting", "subtitles": True,
+                "subtitle_title": "《Test》第 1 集",
+                "inband_subtitles": True, "real_status": "probing",
+                "ready_mode": "fmp4", "real_segments": [], "fallback": False,
+                "real_done": False, "real_started": False,
+                "real_target_duration": 1, "endlist_served": False,
+                "endlist_served_at": 0.0, "real_stream_info": {},
+            }
+            with placeholder._HLS_LOCK:
+                placeholder._HLS_SESSIONS[key] = session
+            self.addCleanup(placeholder._HLS_SESSIONS.pop, key, None)
+            self.addCleanup(placeholder._hls_cleanup_session_resources, session)
+            with patch.object(placeholder, "_find_ffmpeg", return_value=ff), \
+                 patch.object(placeholder, "_hls_source_url", return_value=source), \
+                 patch.object(placeholder, "_cache_dir", return_value=tmp):
+                placeholder._hls_real_worker(
+                    session, {"placeholder_hls_ready_mode": "fmp4"},
+                    source, "integration-fmp4")
+            self.assertEqual(session["real_status"], "done")
+            self.assertTrue(session["real_done"])
+            self.assertFalse(session["fallback"])
+            segments = session["real_segments"]
+            self.assertGreaterEqual(len(segments), 2)
+            rdir = session["real_dir"]
+            init_path = os.path.join(rdir, "init.mp4")
+            self.assertTrue(os.path.isfile(init_path))
+            for index, (name, duration) in enumerate(segments):
+                self.assertEqual(name, "real_%05d.m4s" % index)
+                self.assertTrue(os.path.isfile(os.path.join(rdir, name)))
+                self.assertGreater(duration, 0)
+                self.assertLessEqual(duration, 4.1)
+            body = placeholder._hls_video_manifest(session)
+            self.assertIn("#EXT-X-MAP:URI=\"%s/hls/real/init.mp4\"" % base, body)
+            self.assertIn("#EXT-X-ENDLIST", body)
+            target = int(re.search(r"#EXT-X-TARGETDURATION:(\d+)", body).group(1))
+            max_duration = max(duration for _name, duration in segments)
+            self.assertGreaterEqual(target, max(3, math.ceil(max_duration)))
+            playback = [base + "/hls/real/%d.m4s" % index
+                        for index in range(len(segments))]
+            for url in playback:
+                self.assertIn(url, body)
+            merged = os.path.join(tmp, "merged.mp4")
+            with open(merged, "wb") as out:
+                out.write(Path(init_path).read_bytes())
+                for name, _duration in segments:
+                    out.write(Path(os.path.join(rdir, name)).read_bytes())
+            decoded = subprocess.run([ff, "-v", "error", "-i", merged, "-f", "null", "-"],
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(decoded.returncode, 0, decoded.stderr[-500:])
+            self.assertNotIn("Invalid data", decoded.stderr)
+            ranged = FakeHandler(headers={"Range": "bytes=4-11"})
+            placeholder.serve(ranged, base + "/hls/real/0.m4s")
+            self.assertEqual(ranged.responses, [206])
+            sample = Path(os.path.join(rdir, segments[0][0])).read_bytes()
+            self.assertEqual(ranged.wfile.getvalue(), sample[4:12])
+            self.assertEqual(ranged.header("Content-Range"),
+                             "bytes 4-11/%d" % len(sample))
+
+    def test_placeholder_fmp4_two_halves_loop_and_timestamps(self):
+        ff = placeholder._find_ffmpeg()
+        if not ff or not os.path.isfile(ff):
+            self.skipTest("ffmpeg unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(placeholder, "_find_ffmpeg", return_value=ff):
+                init = os.path.join(tmp, "init.mp4")
+                for index, (offset, source_offset) in enumerate(
+                        ((0.0, 0.0), (3.0, 3.0), (6.0, 0.0))):
+                    self.assertTrue(placeholder._hls_make_fmp4(
+                        placeholder._hls_placeholder_asset_path(),
+                        "状态%d" % index, init,
+                        os.path.join(tmp, "%d.m4s" % index),
+                        offset=offset, source_offset=source_offset,
+                        cue_duration=3.0, limit_duration=3.0,
+                        silent_audio=True, timeout=30))
+            init_data = Path(init).read_bytes()
+            tracks, defaults = placeholder._hls_mp4_parse_init(init_data)
+            self.assertEqual({info["handler"] for info in tracks.values()},
+                             {b"vide", b"soun", b"sbtl"})
+            self.assertTrue(any(info["handler"] == b"vide" for info in tracks.values()))
+            video_track = next(tid for tid, info in tracks.items()
+                               if info["handler"] == b"vide")
+            timescale = tracks[video_track]["timescale"]
+            seg_paths = [os.path.join(tmp, "%d.m4s" % index) for index in range(3)]
+            durations = []
+            for index, seg_path in enumerate(seg_paths):
+                data = Path(seg_path).read_bytes()
+                durations.append(placeholder._hls_mp4_fragment_duration(
+                    data, tracks, defaults))
+                found = None
+                for kind, body, end in placeholder._hls_mp4_children(data, 0, len(data)):
+                    if kind != b"moof":
+                        continue
+                    for k2, b2, e2 in placeholder._hls_mp4_children(data, body, end):
+                        if k2 != b"traf":
+                            continue
+                        tid = None
+                        tfdt = None
+                        for k3, b3, e3 in placeholder._hls_mp4_children(data, b2, e2):
+                            if k3 == b"tfhd":
+                                tid = struct.unpack_from(">I", data, b3 + 4)[0]
+                            elif k3 == b"tfdt":
+                                version = data[b3]
+                                tfdt = (struct.unpack_from(">Q", data, b3 + 4)[0]
+                                        if version == 1 else
+                                        struct.unpack_from(">I", data, b3 + 4)[0])
+                        if tid == video_track:
+                            found = tfdt
+                self.assertEqual(found, int(round(index * 3.0 * timescale)))
+            for duration in durations:
+                self.assertAlmostEqual(duration, 3.0, delta=0.08)
+            merged = os.path.join(tmp, "merged.mp4")
+            with open(merged, "wb") as out:
+                out.write(init_data)
+                for seg_path in seg_paths:
+                    out.write(Path(seg_path).read_bytes())
+            decoded = subprocess.run([ff, "-v", "error", "-i", merged, "-f", "null", "-"],
+                                     capture_output=True, text=True, timeout=30)
+            self.assertEqual(decoded.returncode, 0, decoded.stderr[-500:])
+            self.assertNotIn("Invalid data", decoded.stderr)
+
 
 class PlaceholderServeTest(unittest.TestCase):
     def setUp(self):
@@ -1560,8 +1840,8 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(h.header("Content-Type"), "application/vnd.apple.mpegurl; charset=utf-8")
         body = h.wfile.getvalue().decode()
         self.assertIn("#EXTM3U", body)
-        self.assertIn('TYPE=SUBTITLES', body)
-        self.assertIn(path + "/hls/subs.m3u8", body)
+        self.assertIn('CODECS="avc1.640033,mp4a.40.2,tx3g"', body)
+        self.assertNotIn("TYPE=SUBTITLES", body)
         self.assertIn(path + "/hls/video.m3u8", body)
         video = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1570,20 +1850,25 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_find_real_url", return_value=""):
             placeholder.serve(video, path + "/hls/video.m3u8")
         vbody = video.wfile.getvalue().decode()
-        self.assertIn("#EXT-X-TARGETDURATION:6", vbody)
-        self.assertIn("#EXTINF:6.000,", vbody)
+        self.assertIn("#EXT-X-VERSION:7", vbody)
+        self.assertIn("#EXT-X-TARGETDURATION:3", vbody)
+        self.assertIn("#EXTINF:3.000,", vbody)
+        self.assertIn('#EXT-X-MAP:URI="%s/hls/ph/init.mp4"' % path, vbody)
         self.assertEqual(vbody.count("#EXT-X-DISCONTINUITY"), 0)
-        self.assertIn(path + "/hls/ph/0.ts", vbody)
-        self.assertIn(path + "/hls/ph/1.ts", vbody)
+        self.assertIn(path + "/hls/ph/0.m4s", vbody)
+        self.assertIn(path + "/hls/ph/1.m4s", vbody)
         assert_placeholder_hls_discontinuities(self, vbody)
         self.assertNotIn("#EXT-X-ENDLIST", vbody)
         self.assertNotIn("/hls/real/", vbody)
         self.assertNotIn(302, h.responses)
-        self.assertIsNotNone(placeholder.parse_hls_path(path + "/hls/real/0.ts"))
+        self.assertIsNotNone(placeholder.parse_hls_path(path + "/hls/real/0.m4s"))
+        self.assertIsNotNone(placeholder.parse_hls_path(path + "/hls/ph/init.mp4"))
         real_route = FakeHandler()
-        placeholder.serve(real_route, path + "/hls/real/0.ts")
+        placeholder.serve(real_route, path + "/hls/real/0.m4s")
         self.assertEqual(real_route.errors, [404])
 
+        session = placeholder._hls_session(placeholder.parse_path(path))
+        session["status_refresh_at"] = 0
         subs = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder.library, "get", return_value=None), \
@@ -1592,8 +1877,8 @@ class PlaceholderServeTest(unittest.TestCase):
                  "ok": True, "task": {"progress_text": "115 离线下载 42%"}}):
             placeholder.serve(subs, path + "/hls/subs.m3u8")
         subbody = subs.wfile.getvalue().decode()
-        self.assertIn("#EXT-X-TARGETDURATION:6", subbody)
-        self.assertIn("#EXTINF:6.000000,", subbody)
+        self.assertIn("#EXT-X-TARGETDURATION:3", subbody)
+        self.assertIn("#EXTINF:3.000000,", subbody)
         self.assertIn(path + "/hls/sub/0.vtt", subbody)
         self.assertNotIn("#EXT-X-ENDLIST", subbody)
         vtt = FakeHandler()
@@ -1602,11 +1887,24 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertIn("115 离线下载 42%", cue)
         self.assertIn("《Test》第 1 集「第一集」", cue)
 
+        session = placeholder._hls_session(placeholder.parse_path(path))
         hseg = FakeHandler()
-        placeholder.serve(hseg, path + "/hls/ph/0.ts")
+        placeholder.serve(hseg, path + "/hls/ph/0.m4s")
         self.assertEqual(hseg.responses, [200])
-        self.assertEqual(hseg.header("Content-Type"), "video/mp2t")
-        self.assertEqual(hseg.wfile.getvalue(), b"ts-placeholder")
+        self.assertEqual(hseg.header("Content-Type"), "video/mp4")
+        segment_file = os.path.join(session["ph_dir"], "0.m4s")
+        self.assertEqual(hseg.wfile.getvalue(), Path(segment_file).read_bytes())
+        init = FakeHandler()
+        placeholder.serve(init, path + "/hls/ph/init.mp4")
+        self.assertEqual(init.responses, [200])
+        self.assertEqual(init.header("Content-Type"), "video/mp4")
+        self.assertEqual(init.wfile.getvalue(),
+                         Path(session["ph_init"]).read_bytes())
+        ranged = FakeHandler(headers={"Range": "bytes=0-187"})
+        placeholder.serve(ranged, path + "/hls/ph/0.m4s")
+        self.assertEqual(ranged.responses, [206])
+        self.assertEqual(len(ranged.wfile.getvalue()), 188)
+        self.assertTrue(ranged.header("Content-Range").startswith("bytes 0-187/"))
 
     def test_hls_ready_prompt_holds_without_endlist_and_replay_302(self):
         path = "/v/placeholder/abcdef123456/S01E01"
@@ -1614,7 +1912,7 @@ class PlaceholderServeTest(unittest.TestCase):
         ts.write_bytes(b"ts-placeholder")
         ff = self.root / "ff"
         ff.write_bytes(b"#!/bin/sh\n")
-        cfg = self._hls_cfg()
+        cfg = dict(self._hls_cfg(), placeholder_hls_ready_mode="endlist")
         real = "http://x/real"
         h = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1879,11 +2177,13 @@ class PlaceholderServeTest(unittest.TestCase):
                         self.assertIn("#EXT-X-ENDLIST", subs)
 
     def test_hls_ready_mode_default_and_session_selection(self):
-        self.assertEqual(placeholder._hls_ready_mode({}), "endlist")
+        self.assertEqual(placeholder._hls_ready_mode({}), "fmp4")
         self.assertEqual(placeholder._hls_ready_mode(
             {"placeholder_hls_ready_mode": "continue"}), "continue")
         self.assertEqual(placeholder._hls_ready_mode(
-            {"placeholder_hls_ready_mode": "invalid"}), "endlist")
+            {"placeholder_hls_ready_mode": "endlist"}), "endlist")
+        self.assertEqual(placeholder._hls_ready_mode(
+            {"placeholder_hls_ready_mode": "invalid"}), "fmp4")
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
@@ -1900,7 +2200,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_hls_placeholder_ts", return_value=str(ts)):
             placeholder.serve(h, path)
         session = placeholder._hls_session(placeholder.parse_path(path))
-        self.assertEqual(session["ready_mode"], "endlist")
+        self.assertEqual(session["ready_mode"], "fmp4")
         with placeholder._HLS_LOCK:
             placeholder._HLS_SESSIONS.clear()
 
@@ -1924,17 +2224,18 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(h.responses, [200])
         master = h.wfile.getvalue().decode()
         self.assertIn("RESOLUTION=3840x2160", master)
-        self.assertIn("#EXT-X-MEDIA:TYPE=SUBTITLES", master)
-        self.assertIn('SUBTITLES="status"', master)
+        self.assertIn('CODECS="avc1.640033,mp4a.40.2,tx3g"', master)
+        self.assertNotIn("#EXT-X-MEDIA:TYPE=SUBTITLES", master)
         session = placeholder._hls_session(placeholder.parse_path(path))
         self.assertEqual((session["width"], session["height"]), (3840, 2160))
+        self.assertTrue(session["inband_subtitles"])
         video = placeholder._hls_video_manifest(session)
         subs = placeholder._hls_subtitle_manifest(session)
-        self.assertIn("#EXT-X-TARGETDURATION:6", video)
-        self.assertIn("#EXT-X-TARGETDURATION:6", subs)
-        self.assertEqual(video.count("#EXTINF:6.000,"),
-                         subs.count("#EXTINF:6.000000,"))
-        self.assertIn("#EXTINF:6.000000,", subs)
+        self.assertIn("#EXT-X-TARGETDURATION:3", video)
+        self.assertIn("#EXT-X-TARGETDURATION:3", subs)
+        self.assertEqual(video.count("#EXTINF:3.000,"),
+                         subs.count("#EXTINF:3.000000,"))
+        self.assertIn("#EXTINF:3.000000,", subs)
 
     def test_hls_text_mode_serve_4k_baseline_with_real_ffmpeg(self):
         ffmpeg = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
@@ -1996,7 +2297,7 @@ class PlaceholderServeTest(unittest.TestCase):
                 "", static=True, cfg={})
         self.assertTrue(generated and os.path.isfile(generated))
         ts = Path(generated)
-        self.assertGreaterEqual(ts.stat().st_size, 700 * 1024)
+        self.assertGreaterEqual(ts.stat().st_size, 300 * 1024)
         self.assertLess(ts.stat().st_size, 2 * 1024 * 1024)
         session = {
             "key": placeholder._hls_key(placeholder.parse_path(base)),
@@ -2045,7 +2346,7 @@ class PlaceholderServeTest(unittest.TestCase):
             self.assertGreater(int(response.headers["Content-Length"]), 0)
         with urllib.request.urlopen(url + "/hls/video.m3u8", timeout=5) as response:
             video_manifest = response.read().decode()
-            self.assertIn("#EXTINF:6.000,", video_manifest)
+            self.assertIn("#EXTINF:3.000,", video_manifest)
             self.assertNotIn("#EXT-X-ENDLIST", video_manifest)
         range_request = urllib.request.Request(
             url + "/hls/ph/0.ts", headers={"Range": "bytes=0-187"})
@@ -2131,7 +2432,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(len(placeholder._HLS_SESSIONS), 1)
         media = FakeHandler()
         placeholder.serve(media, path + "/hls/video.m3u8")
-        self.assertIn("#EXT-X-TARGETDURATION:6", media.wfile.getvalue().decode())
+        self.assertIn("#EXT-X-TARGETDURATION:3", media.wfile.getvalue().decode())
 
     def test_hls_wait_returns_real_302_when_ready_during_wait(self):
         path = "/v/placeholder/abcdef123456/S01E01"
@@ -2378,7 +2679,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_find_real_url", return_value=""), \
              patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
              patch("video_events.request_playback"), \
-             patch.object(placeholder, "_hls_placeholder_ts", return_value=""):
+             patch.object(placeholder, "_hls_make_fmp4", return_value=False):
             placeholder.serve(h, path)
         self.assertEqual(h.errors, [503])
         self.assertEqual(h.responses, [])
@@ -2405,7 +2706,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual((result["width"], result["height"]), (640, 360))
         self.assertEqual(result["frame_rate"], 24.0)
         cases = [
-            ([dict(video, codec_name="hevc")], "不是 H.264"),
+            ([dict(video, codec_name="vp9")], "暂不支持 vp9"),
             ([video, video], "多个视频流"),
             ([video, audio, audio], "多个音轨"),
             ([video, dict(audio, codec_type="subtitle", codec_name="ass")], "内嵌字幕"),
@@ -2548,9 +2849,9 @@ class PlaceholderServeTest(unittest.TestCase):
         }
         video_manifest = placeholder._hls_video_manifest(session)
         subtitle_manifest = placeholder._hls_subtitle_manifest(session)
-        self.assertIn("#EXT-X-TARGETDURATION:6", video_manifest)
-        self.assertIn("#EXT-X-TARGETDURATION:6", subtitle_manifest)
-        self.assertIn("#EXTINF:6.000000,", subtitle_manifest)
+        self.assertIn("#EXT-X-TARGETDURATION:3", video_manifest)
+        self.assertIn("#EXT-X-TARGETDURATION:3", subtitle_manifest)
+        self.assertIn("#EXTINF:3.000000,", subtitle_manifest)
         bandwidth, average = placeholder._hls_bandwidths({
             "ph_ts": "", "real_dir": str(rdir), "real_segments": segments}, 0)
         self.assertEqual(average, 3765)
@@ -2568,7 +2869,9 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_hls_source_url", return_value="src"), \
              patch.object(placeholder, "_hls_probe_source", return_value={"ok": True}), \
              patch.object(placeholder, "_hls_kick_placeholder_ts") as kick:
-            placeholder._hls_real_worker(session, {}, "http://x/real", "trace")
+            placeholder._hls_real_worker(
+                session, {"placeholder_hls_ready_mode": "endlist"},
+                "http://x/real", "trace")
         kick.assert_not_called()
         self.assertEqual(session["real_status"], "ready")
         self.assertTrue(session["ready"])
@@ -2595,7 +2898,7 @@ class PlaceholderServeTest(unittest.TestCase):
         ts.write_bytes(b"ts-placeholder")
         ff = self.root / "ff"
         ff.write_bytes(b"")
-        cfg = self._hls_cfg()
+        cfg = dict(self._hls_cfg(), placeholder_hls_ready_mode="endlist")
         h1 = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder, "status_for",
@@ -2686,7 +2989,9 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_hls_source_url", return_value="src"), \
              patch.object(placeholder, "_hls_probe_source",
                           return_value={"ok": False, "reason": "多个音轨"}):
-            placeholder._hls_real_worker(session, {}, "http://x/real", "trace")
+            placeholder._hls_real_worker(
+                session, {"placeholder_hls_ready_mode": "endlist"},
+                "http://x/real", "trace")
         self.assertEqual(session["real_status"], "complex")
         self.assertTrue(session["real_done"])
         self.assertTrue(session["fallback"])
@@ -2703,7 +3008,9 @@ class PlaceholderServeTest(unittest.TestCase):
     def test_hls_real_worker_ffmpeg_unavailable_holds_ready(self):
         session = {"real_status": "probing"}
         with patch.object(placeholder, "_find_ffmpeg", return_value=""):
-            placeholder._hls_real_worker(session, {}, "http://x/real", "trace")
+            placeholder._hls_real_worker(
+                session, {"placeholder_hls_ready_mode": "endlist"},
+                "http://x/real", "trace")
         self.assertEqual(session["real_status"], "failed")
         self.assertTrue(session["real_done"])
         self.assertTrue(session["fallback"])

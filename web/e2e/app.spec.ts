@@ -78,14 +78,14 @@ test('placeholder wait timeout saves without vod mode setting', async ({ page })
   await expect(media.getByLabel('占位等待超时（秒）')).toHaveValue('3')
   await expect(media.getByText('过了这个时间还没取到真实视频就返回占位 HLS 流；0 表示不等待。')).toBeVisible()
   await expect(media.getByText(/两种点播模式/)).toHaveCount(0)
-  await expect(media.getByLabel('HLS 真实就绪处理')).toHaveValue('endlist')
+  await expect(media.getByLabel('HLS 真实就绪处理')).toHaveValue('fmp4')
   await media.getByLabel('占位等待超时（秒）').fill('7')
   await page.getByRole('button', { name: '保存设置' }).click()
   await expect.poll(() => saved?.timing?.placeholder_wait_seconds).toBe(7)
   expect(saved?.vod_mode).toBeUndefined()
 })
 
-test('hls ready mode defaults to endlist and saves continue', async ({ page }) => {
+test('hls ready mode defaults to progressive fmp4 and saves endlist', async ({ page }) => {
   await mockApi(page)
   let saved: { placeholder_hls_ready_mode?: string } | undefined
   await page.route('**/api/config', async route => {
@@ -97,12 +97,12 @@ test('hls ready mode defaults to endlist and saves continue', async ({ page }) =
   if (await skip.isVisible()) await skip.click()
   await page.getByRole('radio', { name: '设置', exact: true }).click()
   const media = page.locator('#set-jellyfin')
-  await expect(media.getByLabel('HLS 真实就绪处理')).toHaveValue('endlist')
-  await expect(page.getByText(/提示后结束：真实视频就绪后保持转圈画面与字幕提示「视频已就绪，请重新点击播放」，占位清单不追加 ENDLIST/)).toBeVisible()
-  await expect(page.getByText(/续播：用 ffmpeg 把真实视频切成 2s TS 分片并在同一清单追加 DISCONTINUITY/)).toBeVisible()
-  await media.getByLabel('HLS 真实就绪处理').selectOption('continue')
+  await expect(media.getByLabel('HLS 真实就绪处理')).toHaveValue('fmp4')
+  await expect(page.getByText(/默认渐进 fMP4 续播：6 秒占位素材分为两个 3 秒 fMP4 片段/)).toBeVisible()
+  await expect(page.getByText(/第一片就绪即可续播/)).toBeVisible()
+  await media.getByLabel('HLS 真实就绪处理').selectOption('endlist')
   await page.getByRole('button', { name: '保存设置' }).click()
-  await expect.poll(() => saved?.placeholder_hls_ready_mode).toBe('continue')
+  await expect.poll(() => saved?.placeholder_hls_ready_mode).toBe('endlist')
 })
 
 test('danmu settings live in built-in media service panel', async ({ page }) => {

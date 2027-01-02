@@ -4450,10 +4450,10 @@ function Settings(p: Any) {
           <Field label="HLS 真实就绪处理" htmlFor="hls-ready-mode">
             <select id="hls-ready-mode" aria-label="HLS 真实就绪处理" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
               value={f.hls_ready_mode} onChange={(e) => set('hls_ready_mode', e.target.value)}>
-              <option value="fmp4">切换到整集（单个大分片，默认）</option>
+              <option value="fmp4">渐进 fMP4 续播（默认）</option>
               <option value="endlist">提示后等待重新点播</option>
             </select>
-            <span className="text-xs leading-5 opacity-75">默认整集续播：6 秒占位素材分为两个 3 秒 fMP4 片段，状态字幕作为可选字幕轨封装在视频片段里，每 3 秒随下一片更新，不单独请求字幕清单。真实视频就绪后保留原视频编码并封装成一个覆盖整集的 fMP4 大分片，追加 DISCONTINUITY 和初始化段后续播；音频统一封装为 AAC。需要完整读取并封装源视频，临时占用与源文件相近的磁盘空间。等待重新点播：维持占位画面和状态提示，用户再次点击后走原视频路径。</span>
+            <span className="text-xs leading-5 opacity-75">默认渐进 fMP4 续播：6 秒占位素材分为两个 3 秒 fMP4 片段，状态字幕作为可选字幕轨封装在视频片段里，每 3 秒随下一片更新，不单独请求字幕清单。真实视频就绪后保留原视频编码，ffmpeg 流式输出 fragmented MP4，每完成一个 2–4 秒分片就追加到播放清单，第一片就绪即可续播，不必等待整集封装；音频统一封装为 AAC，init.mp4 与分片支持 Range。临时磁盘占用与已发布的真实分片总量相近。等待重新点播：维持占位画面和状态提示，用户再次点击后走原视频路径。</span>
           </Field>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">

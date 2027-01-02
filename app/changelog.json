@@ -5,7 +5,8 @@
       "date": "2027-01-02",
       "changes": [
         "状态字幕改为复用进 fMP4 媒体分片的可选 soft subtitle track，不再请求独立 WebVTT 清单；6 秒占位素材按 3 秒切成两段循环播放，每段携带当前状态 cue。",
-        "正片保留原视频编码并作为一个整集大分片接入播放清单，附短暂就绪字幕 cue；新增 fMP4 init/segment Range 分块转发。"
+        "正片保留原视频编码，改为 ffmpeg 流式输出 fragmented MP4 渐进续播：每完成一个 2–4 秒分片立即原子发布并追加到同一播放清单（EXT-X-MAP 指向 init.mp4，后续 .m4s 编号单调递增），第一片就绪即可播放，不再等待整集 remux；同步抬高 TARGETDURATION，播放器轮询清单不会出现空洞或未完成分片，附短暂就绪字幕 cue。",
+        "新增 fMP4 init/segment Range 分块转发，支持 init.mp4 与分片按 Range/HEAD 读取。"
       ]
     },
     {
