@@ -1,6 +1,13 @@
 {
   "versions": [
     {
+      "version": "2.1.123",
+      "date": "2027-01-02",
+      "changes": [
+        "重复占位 TS 分片之间声明 #EXT-X-DISCONTINUITY，标记每段复用同一 TS 内容时重置的 MPEG-TS 时间戳。"
+      ]
+    },
+    {
       "version": "2.1.122",
       "date": "2027-01-02",
       "changes": [
