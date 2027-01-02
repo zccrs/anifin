@@ -15,15 +15,42 @@ class OverlayFuseTest(unittest.TestCase):
     def test_broken_fuse_recovery_stops_remounts_and_restarts_jellyfin(self):
         calls = []
         logs = []
-        recovered = supervisor._recover_fuse_mounts(
-            ["/data/quarter-library: probe failed ([Errno 107] ENOTCONN)"],
-            lambda: calls.append("stop-jellyfin"),
-            lambda: calls.append("reload-mounts"),
-            lambda reason: calls.append("start-jellyfin:" + reason),
-            logs.append)
-        self.assertTrue(recovered)
-        self.assertEqual(calls, ["stop-jellyfin", "reload-mounts",
-                                 "start-jellyfin:FUSE mount recovery"])
+        class FuseProc:
+            def __init__(self):
+                self.alive = True
+                self.returncode = None
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                calls.append("terminate-fuse")
+                self.alive = False
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                calls.append("wait-fuse")
+                return self.returncode
+
+            def kill(self):
+                calls.append("kill-fuse")
+                self.alive = False
+                self.returncode = -9
+
+        fuse_proc = FuseProc()
+        with patch.dict(supervisor._FUSE_PROCS, {"/fixture/quarter-library": fuse_proc}, clear=True):
+            recovered = supervisor._recover_fuse_mounts(
+                ["/fixture/quarter-library: probe failed ([Errno 107] ENOTCONN)"],
+                lambda: calls.append("stop-jellyfin"),
+                lambda: calls.append("reload-mounts:" + str(fuse_proc.poll())),
+                lambda reason: calls.append("start-jellyfin:" + reason),
+                logs.append)
+            self.assertTrue(recovered)
+            self.assertEqual(calls, ["stop-jellyfin", "terminate-fuse", "wait-fuse",
+                                     "reload-mounts:0", "start-jellyfin:FUSE mount recovery"])
+            self.assertEqual(supervisor._FUSE_PROCS, {})
+
+        calls.clear()
         self.assertIn("ENOTCONN", logs[0])
         self.assertEqual(logs[-1], "[supervisor] FUSE recovery completed")
 
@@ -81,6 +108,16 @@ class OverlayFuseTest(unittest.TestCase):
             with patch.dict(supervisor._FUSE_PROCS, {str(mountpoint): ExitedProc()}, clear=True):
                 failures = supervisor._fuse_mount_failures()
             self.assertEqual(failures, [f"{mountpoint}: daemon exited (1)"])
+
+            for code in (errno.EPERM, errno.ENOENT, errno.EBUSY):
+                with patch.dict(supervisor._FUSE_PROCS, {str(mountpoint): RunningProc()}, clear=True), \
+                     patch.object(supervisor.os, "scandir", side_effect=OSError(code, "transient")):
+                    self.assertEqual(supervisor._fuse_mount_failures(), [])
+
+            for code in (errno.ENOTCONN, errno.EIO, errno.ESTALE):
+                with patch.dict(supervisor._FUSE_PROCS, {str(mountpoint): RunningProc()}, clear=True), \
+                     patch.object(supervisor.os, "scandir", side_effect=OSError(code, "fuse")):
+                    self.assertEqual(len(supervisor._fuse_mount_failures()), 1)
 
     def test_old_local_and_user_library_files_import_once_without_clobbering_upper(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,5 +1,6 @@
 """Run Anifin and Jellyfin in one mount namespace over a persistent OverlayFS."""
 import ctypes
+import errno
 import json
 import os
 import shutil
@@ -133,8 +134,8 @@ def _mount_fuse_layer(src, mp, cache_dir="", state_path="",
         raise
 
 
-def _stop_fuse_layer(path):
-    proc = _FUSE_PROCS.pop(str(path), None)
+def _stop_fuse_layer(path, strict=False):
+    proc = _FUSE_PROCS.get(str(path))
     if proc is None:
         return
     if proc.poll() is None:
@@ -142,13 +143,16 @@ def _stop_fuse_layer(path):
             proc.terminate()
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            try:
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
+            proc.kill()
+            proc.wait(timeout=5)
         except OSError:
-            pass
+            if strict:
+                raise
+        if proc.poll() is None:
+            if strict:
+                raise RuntimeError(f"FUSE daemon did not exit: {path}")
+            return
+    _FUSE_PROCS.pop(str(path), None)
 
 
 def _fuse_mount_failures():
@@ -165,6 +169,8 @@ def _fuse_mount_failures():
             with os.scandir(mountpoint) as entries:
                 next(entries, None)
         except OSError as exc:
+            if exc.errno not in (errno.ENOTCONN, errno.EIO, errno.ESTALE):
+                continue
             failures.append(f"{mountpoint}: probe failed ({exc})")
     return failures
 
@@ -178,6 +184,11 @@ def _recover_fuse_mounts(failures, stop_jellyfin, reload_mounts,
     log(f"[supervisor] FUSE unhealthy; rebuilding metadata mounts: {reason}")
     stop_jellyfin()
     try:
+        # Stop and reap every old FUSE process before detach/remount. A live
+        # daemon can otherwise retain the broken connection while the new
+        # mount is being established.
+        for mountpoint in list(_FUSE_PROCS):
+            _stop_fuse_layer(mountpoint, strict=True)
         reload_mounts()
     except Exception as exc:
         log(f"[supervisor] FUSE recovery failed: {exc}")
