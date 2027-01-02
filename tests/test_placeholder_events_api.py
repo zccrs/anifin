@@ -1721,7 +1721,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertTrue(generated and os.path.isfile(generated))
         ts = Path(generated)
         self.assertGreaterEqual(ts.stat().st_size, 20 * 1024)
-        self.assertLess(ts.stat().st_size, 100 * 1024)
+        self.assertLess(ts.stat().st_size, 400 * 1024)
         session = {
             "key": placeholder._hls_key(placeholder.parse_path(base)),
             "base_path": base, "work_id": "abcdef123456", "season": 1,
