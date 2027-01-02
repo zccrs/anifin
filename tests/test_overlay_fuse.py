@@ -2,6 +2,7 @@ import os
 import sys
 import tempfile
 import unittest
+import errno
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +12,76 @@ import overlay_supervisor as supervisor
 
 
 class OverlayFuseTest(unittest.TestCase):
+    def test_broken_fuse_recovery_stops_remounts_and_restarts_jellyfin(self):
+        calls = []
+        logs = []
+        recovered = supervisor._recover_fuse_mounts(
+            ["/data/quarter-library: probe failed ([Errno 107] ENOTCONN)"],
+            lambda: calls.append("stop-jellyfin"),
+            lambda: calls.append("reload-mounts"),
+            lambda reason: calls.append("start-jellyfin:" + reason),
+            logs.append)
+        self.assertTrue(recovered)
+        self.assertEqual(calls, ["stop-jellyfin", "reload-mounts",
+                                 "start-jellyfin:FUSE mount recovery"])
+        self.assertIn("ENOTCONN", logs[0])
+        self.assertEqual(logs[-1], "[supervisor] FUSE recovery completed")
+
+        calls.clear()
+        def fail_reload():
+            raise RuntimeError("mount failed")
+
+        with self.assertRaisesRegex(RuntimeError, "mount failed"):
+            supervisor._recover_fuse_mounts(
+                ["/data/quarter-library: daemon exited (1)"],
+                lambda: calls.append("stop-jellyfin"),
+                fail_reload,
+                lambda reason: calls.append("start-jellyfin"), logs.append)
+        self.assertEqual(calls, ["stop-jellyfin"])
+        self.assertIn("mount failed", logs[-1])
+
+    def test_exited_jellyfin_is_restarted_with_exit_reason(self):
+        calls = []
+        logs = []
+        restarted = supervisor._restart_jellyfin_after_exit(
+            1, lambda reason: calls.append("start:" + reason), lambda: False,
+            sleep_fn=lambda seconds: calls.append(f"wait:{seconds}"), log=logs.append)
+        self.assertTrue(restarted)
+        self.assertEqual(calls, ["wait:2", "start:previous process exited (1)"])
+        self.assertIn("Jellyfin exited (1)", logs[0])
+
+        calls.clear()
+        restarted = supervisor._restart_jellyfin_after_exit(
+            1, lambda reason: calls.append("start"), lambda: True,
+            sleep_fn=lambda _seconds: calls.append("wait"), log=logs.append)
+        self.assertFalse(restarted)
+        self.assertEqual(calls, [])
+
+    def test_fuse_health_check_detects_dead_daemon_and_broken_mount(self):
+        with tempfile.TemporaryDirectory() as td:
+            mountpoint = Path(td) / "quarter-library"
+            mountpoint.mkdir()
+
+            class RunningProc:
+                def poll(self):
+                    return None
+
+            class ExitedProc:
+                def poll(self):
+                    return 1
+
+            with patch.dict(supervisor._FUSE_PROCS, {str(mountpoint): RunningProc()}, clear=True), \
+                 patch.object(supervisor.os, "scandir",
+                              side_effect=OSError(errno.ENOTCONN, "Transport endpoint is not connected")):
+                failures = supervisor._fuse_mount_failures()
+            self.assertEqual(len(failures), 1)
+            self.assertIn("quarter-library", failures[0])
+            self.assertIn("Transport endpoint is not connected", failures[0])
+
+            with patch.dict(supervisor._FUSE_PROCS, {str(mountpoint): ExitedProc()}, clear=True):
+                failures = supervisor._fuse_mount_failures()
+            self.assertEqual(failures, [f"{mountpoint}: daemon exited (1)"])
+
     def test_old_local_and_user_library_files_import_once_without_clobbering_upper(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
