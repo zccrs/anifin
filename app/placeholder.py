@@ -36,7 +36,7 @@ _HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
-_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v5"
+_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v6"
 _HLS_REAL_TIMEOUT = 1800
 _HLS_READY_HOLD_SECONDS = 2.0
 _HLS_READY_TEXT = "视频已就绪，请重新点击播放"
@@ -999,15 +999,17 @@ def _hls_prewarm_texts():
     return out
 
 
-def _hls_ph_cache_path(text):
+def _hls_ph_cache_path(text, cfg=None):
     normalized = _wrap(_hls_status_text(text))
-    key = hashlib.sha1(("hls-ph-v3-1s|" + normalized).encode("utf-8")).hexdigest()
+    width, height = _hls_dimensions(cfg)
+    key = hashlib.sha1(("%s|hls-ph-v3-1s|%dx%d|%s" % (
+        _HLS_SPINNER_CACHE_VERSION, width, height, normalized)).encode("utf-8")).hexdigest()
     return os.path.join(_cache_dir(), "hls-ph-%s.ts" % key)
 
 
-def _hls_cached_placeholder_ts(text):
+def _hls_cached_placeholder_ts(text, cfg=None):
     try:
-        path = _hls_ph_cache_path(text)
+        path = _hls_ph_cache_path(text, cfg)
         if os.path.isfile(path) and os.path.getsize(path) > 1000:
             return path
     except Exception:
@@ -1050,7 +1052,7 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                 (_HLS_SPINNER_CACHE_VERSION,) + dimensions)).encode("utf-8")).hexdigest()
             out = os.path.join(_cache_dir(), "hls-ph-static-%s.ts" % key)
         else:
-            out = _hls_ph_cache_path(text)
+            out = _hls_ph_cache_path(text, cfg)
     except Exception:
         return ""
     if os.path.isfile(out) and os.path.getsize(out) > 1000:
@@ -1079,28 +1081,30 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
             if static:
                 # Eight dim dots with a bright dot advancing clockwise at 1 Hz.
                 # The frame contains no work, episode, or status text.
+                dot = "min(iw\\,ih)/18"
+                half_dot = "min(iw\\,ih)/36"
                 radius = "min(iw\\,ih)*0.12"
                 diagonal = "min(iw\\,ih)*0.085"
                 coords = [
-                    ("iw/2-10", "ih/2-10-%s" % radius),
-                    ("iw/2-10+%s" % diagonal, "ih/2-10-%s" % diagonal),
-                    ("iw/2-10+%s" % radius, "ih/2-10"),
-                    ("iw/2-10+%s" % diagonal, "ih/2-10+%s" % diagonal),
-                    ("iw/2-10", "ih/2-10+%s" % radius),
-                    ("iw/2-10-%s" % diagonal, "ih/2-10+%s" % diagonal),
-                    ("iw/2-10-%s" % radius, "ih/2-10"),
-                    ("iw/2-10-%s" % diagonal, "ih/2-10-%s" % diagonal),
+                    ("iw/2-%s" % half_dot, "ih/2-%s-%s" % (half_dot, radius)),
+                    ("iw/2-%s+%s" % (half_dot, diagonal), "ih/2-%s-%s" % (half_dot, diagonal)),
+                    ("iw/2-%s+%s" % (half_dot, radius), "ih/2-%s" % half_dot),
+                    ("iw/2-%s+%s" % (half_dot, diagonal), "ih/2-%s+%s" % (half_dot, diagonal)),
+                    ("iw/2-%s" % half_dot, "ih/2-%s+%s" % (half_dot, radius)),
+                    ("iw/2-%s-%s" % (half_dot, diagonal), "ih/2-%s+%s" % (half_dot, diagonal)),
+                    ("iw/2-%s-%s" % (half_dot, radius), "ih/2-%s" % half_dot),
+                    ("iw/2-%s-%s" % (half_dot, diagonal), "ih/2-%s-%s" % (half_dot, diagonal)),
                 ]
-                parts = ["drawbox=x=%s:y=%s:w=20:h=20:color=0x334155:t=fill" % xy
-                         for xy in coords]
+                parts = ["drawbox=x=%s:y=%s:w=%s:h=%s:color=0x334155:t=fill" %
+                         (x, y, dot, dot) for x, y in coords]
                 for i, (x, y) in enumerate(coords):
                     start, end = i / 8.0, (i + 1) / 8.0
                     if i == 0:
                         enable = "lt(t\\,%.3f)" % end
                     else:
                         enable = "gte(t\\,%.3f)*lt(t\\,%.3f)" % (start, end)
-                    parts.append("drawbox=x=%s:y=%s:w=20:h=20:color=0x38bdf8:t=fill:enable='%s'" %
-                                 (x, y, enable))
+                    parts.append("drawbox=x=%s:y=%s:w=%s:h=%s:color=0x38bdf8:t=fill:enable='%s'" %
+                                 (x, y, dot, dot, enable))
                 filt = ",".join(parts)
             else:
                 with open(txt, "w", encoding="utf-8") as fh:
@@ -1151,11 +1155,13 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
 
 def _hls_dimensions(cfg=None):
     cfg = cfg if isinstance(cfg, dict) else {}
-    try:
-        width = int(cfg.get("placeholder_video_width", 640))
-        height = int(cfg.get("placeholder_video_height", 360))
-    except (TypeError, ValueError):
-        width, height = 640, 360
+    def _read(key, default):
+        try:
+            return int(cfg.get(key, default))
+        except (TypeError, ValueError):
+            return default
+    width = _read("placeholder_video_width", 3840)
+    height = _read("placeholder_video_height", 2160)
     width = max(320, min(width, 3840))
     height = max(180, min(height, 2160))
     return width - width % 2, height - height % 2
@@ -1191,18 +1197,19 @@ def _hls_subtitle_title(work, parsed):
 
 def _hls_prewarm_worker(texts=None):
     try:
-        if texts is None:
-            try:
-                cfg = C.load()
-            except Exception:
-                cfg = {}
-            if (cfg.get("placeholder_hls_subtitles", True)
-                    and not cfg.get("placeholder_legacy_text_video", False)):
-                return
+        try:
+            cfg = C.load()
+        except Exception:
+            cfg = {}
+        if (texts is None
+                and cfg.get("placeholder_hls_subtitles", True)
+                and not cfg.get("placeholder_legacy_text_video", False)):
+            _hls_placeholder_ts("", prewarm=True, static=True, cfg=cfg)
+            return
         items = list(texts) if texts is not None else _hls_prewarm_texts()
         for text in items:
             try:
-                _hls_placeholder_ts(text, prewarm=True)
+                _hls_placeholder_ts(text, prewarm=True, cfg=cfg)
             except Exception:
                 pass
     finally:
@@ -1352,7 +1359,7 @@ def _hls_real_worker(session, cfg, real_url, trace):
                 session["ph_text"] = _HLS_READY_TEXT
                 subtitles = bool(session.get("subtitles", True))
             if not subtitles:
-                _hls_kick_placeholder_ts(session, _HLS_READY_TEXT)
+                _hls_kick_placeholder_ts(session, _HLS_READY_TEXT, cfg=cfg)
             print("[placeholder] HLS 真实视频已就绪，%d 秒后结束占位会话" % int(
                 _HLS_READY_HOLD_SECONDS), flush=True)
             return
@@ -1480,16 +1487,21 @@ def _hls_ensure_real(session, cfg, trace, deadline):
     worker.start()
 
 
-def _hls_kick_placeholder_ts(session, text):
+def _hls_kick_placeholder_ts(session, text, cfg=None):
     if not text:
         return
+    if cfg is None:
+        try:
+            cfg = C.load()
+        except Exception:
+            cfg = {}
     with _HLS_LOCK:
         if session.get("ph_pending_text") == text:
             return
         session["ph_pending_text"] = text
     def worker():
         try:
-            path = _hls_placeholder_ts(text)
+            path = _hls_placeholder_ts(text, cfg=cfg)
         except Exception:
             path = ""
         with _HLS_LOCK:
@@ -1525,7 +1537,7 @@ def _hls_refresh_status(session, cfg, trace, deadline):
                 session["ph_text"] = text
             changed = text != session.get("ph_ready_text")
             if changed and not session.get("subtitles", True):
-                _hls_kick_placeholder_ts(session, text)
+                _hls_kick_placeholder_ts(session, text, cfg=cfg)
 
 
 def _hls_segment_url(base_path, kind, index, sign_url=None):
@@ -1631,8 +1643,9 @@ def _hls_manifest(session, sign_url=None):
         frame_rate = float(real_info.get("frame_rate") or 0)
         audio_streams = int(real_info.get("audio_streams") or 0)
     else:
-        width = max(320, int(session.get("width") or 640))
-        height = max(180, int(session.get("height") or 360))
+        default_width, default_height = _hls_dimensions(None)
+        width = max(320, int(session.get("width") or default_width))
+        height = max(180, int(session.get("height") or default_height))
         level = _hls_h264_level(width, height)
         codec = "avc1.42c0%02x" % level
         frame_rate = float(_HLS_FRAME_RATE)
@@ -1804,11 +1817,17 @@ def _serve_hls_segment(handler, seg):
         ph_ready = str(session.get("ph_ready_text") or "")
         rdir = session.get("real_dir") or ""
         segments = list(session.get("real_segments") or [])
+        session_width = session.get("width")
+        session_height = session.get("height")
     fp = ""
     if seg["kind"] == "ph":
         if (ph_text and ph_text != ph_ready
                 and not session.get("subtitles", True)):
-            _hls_kick_placeholder_ts(session, ph_text)
+            session_cfg = None
+            if session_width and session_height:
+                session_cfg = {"placeholder_video_width": session_width,
+                               "placeholder_video_height": session_height}
+            _hls_kick_placeholder_ts(session, ph_text, cfg=session_cfg)
         fp = ph_ts
     else:
         index = int(seg["index"])
@@ -2016,9 +2035,10 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
     use_static = bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
         cfg.get("placeholder_legacy_text_video", False))
     if not use_static:
-        ts = _hls_cached_placeholder_ts(text)
+        ts = _hls_cached_placeholder_ts(text, cfg)
         if not ts:
-            ts = _bounded_call(request_deadline, lambda: _hls_placeholder_ts(text), "")
+            ts = _bounded_call(request_deadline,
+                               lambda: _hls_placeholder_ts(text, cfg=cfg), "")
     else:
         ts = _bounded_call(request_deadline,
                            lambda: _hls_placeholder_ts("", static=True, cfg=cfg), "")
