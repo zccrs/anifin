@@ -297,7 +297,16 @@ test('follow dialog lists Bilibili UP groups separately and persists the selecte
   await expect(dialog.getByText('UP主：Iris艾莉丝')).toBeVisible()
   await expect(dialog.getByText('UP主：默默爱分享')).toBeVisible()
   await expect(dialog.getByText('缺 23 集')).toBeVisible()
-  await dialog.getByRole('button').filter({ hasText: 'UP主：默默爱分享' }).click()
+  // The dialog enters with a spring scale animation. Wait for its hit-test geometry to settle,
+  // then scroll the actual selectable button into the dialog's scrollport before tapping it.
+  await dialog.evaluate(async element => {
+    await Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => undefined)))
+  })
+  const selectedUp = dialog.getByText('UP主：默默爱分享', { exact: true }).locator('xpath=ancestor::button[1]')
+  await expect(selectedUp).toBeVisible()
+  await selectedUp.scrollIntoViewIfNeeded()
+  await expect(selectedUp).toBeInViewport({ ratio: 0.5 })
+  await selectedUp.click()
   await dialog.getByRole('button', { name: '开始追番' }).click()
   await expect.poll(() => followBody?.up).toBe('默默爱分享')
   await expect.poll(() => followBody?.group).toBe('B站')
