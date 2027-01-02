@@ -1,11 +1,13 @@
 """把 /jellyfin/* 反代到内嵌 Jellyfin（支持流式响应与 WebSocket）"""
 import timing
+import hashlib
 import http.client
 import json
 import os
 import re
 import socket
 import threading
+import tempfile
 import time
 import urllib.parse
 import uuid
@@ -25,6 +27,11 @@ def upstream():
 
 # Set by the startup probe. The proxy has no access to Jellyfin's config volume.
 _base_path = ""
+_STATUS_PTS_LOCK = threading.Lock()
+_STATUS_PTS_CONTEXTS = {}
+_STATUS_PTS_TTL = 1800.0
+_STATUS_PTS_NEGATIVE_TTL = 10.0
+_STATUS_PTS_PROBE_BUDGET = 11.5
 
 
 def set_upstream_base(url):
@@ -266,7 +273,7 @@ def _hls_attributes(line):
     return attrs
 
 
-def _with_status_subtitle(playlist, item_id, prefix="/jellyfin"):
+def _with_status_subtitle(playlist, item_id, prefix="/jellyfin", context_id=""):
     """Add Anifin's WebVTT rendition to a placeholder HLS master playlist."""
     if not isinstance(playlist, (bytes, bytearray)):
         playlist = str(playlist).encode("utf-8")
@@ -294,10 +301,12 @@ def _with_status_subtitle(playlist, item_id, prefix="/jellyfin"):
         lines[i] = line + ',SUBTITLES="anifin-status"'
     if insert_at is None:
         return bytes(playlist)
+    subtitle_uri = "%s/Videos/%s/anifin-status.m3u8" % (prefix, item_id)
+    if context_id:
+        subtitle_uri += "?" + urllib.parse.urlencode({"ContextId": context_id})
     media = ('#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="anifin-status",'
              'NAME="Anifin 状态",DEFAULT=YES,AUTOSELECT=YES,'
-             'FORCED=NO,LANGUAGE="zh",URI="%s/Videos/%s/anifin-status.m3u8"' %
-             (prefix, item_id))
+             'FORCED=NO,LANGUAGE="zh",URI="%s"' % subtitle_uri)
     lines.insert(insert_at, media)
     return ("\n".join(lines) + ("\n" if text.endswith("\n") else "")).encode("utf-8")
 
@@ -390,28 +399,224 @@ def _item_placeholder_status(item_id, host, port, headers):
         conn.close()
 
 
+def _hls_first_variant_url(playlist, master_url, host, port):
+    """Find the first same-origin variant URI so its first TS PTS can be mapped."""
+    try:
+        text = (bytes(playlist).decode("utf-8-sig", "replace")
+                if isinstance(playlist, (bytes, bytearray))
+                else str(playlist or ""))
+    except Exception:
+        return ""
+    try:
+        await_uri = False
+        master_query = urllib.parse.urlsplit(master_url).query
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.upper().startswith("#EXT-X-STREAM-INF:"):
+                await_uri = True
+                continue
+            if line.startswith("#") or not await_uri:
+                continue
+            variant = urllib.parse.urljoin(master_url, line)
+            parsed = urllib.parse.urlsplit(variant)
+            if not parsed.query and master_query:
+                parsed = parsed._replace(query=master_query)
+                variant = urllib.parse.urlunsplit(parsed)
+            if (parsed.scheme not in ("http", "https") or
+                    (parsed.hostname or "").lower() != str(host or "").lower() or
+                    parsed.port not in (None, int(port))):
+                return ""
+            return variant
+    except (TypeError, ValueError, UnicodeError):
+        return ""
+    return ""
+
+
+def _register_status_pts_context(context_id, variant_url, host, port, headers):
+    if not context_id or not variant_url:
+        return
+    auth_headers = {}
+    allowed = {"authorization", "x-emby-token", "x-emby-authorization",
+               "user-agent", "x-emby-device-id", "x-emby-client", "x-emby-device-name"}
+    for key, value in (headers or {}).items():
+        if str(key).lower() in allowed:
+            auth_headers[key] = value
+    auth_headers["Accept-Encoding"] = "identity"
+    auth_headers["Host"] = "%s:%s" % (host, port)
+    with _STATUS_PTS_LOCK:
+        now = time.monotonic()
+        for key in [key for key, entry in _STATUS_PTS_CONTEXTS.items()
+                    if float(entry.get("expires") or 0) <= now]:
+            _STATUS_PTS_CONTEXTS.pop(key, None)
+        existing = _STATUS_PTS_CONTEXTS.get(context_id)
+        if (existing and float(existing.get("expires") or 0) > now and
+                (existing.get("probing") or existing.get("resolved") or
+                 float(existing.get("negative_until") or 0) > now)):
+            return
+        _STATUS_PTS_CONTEXTS[context_id] = {
+            "variant_url": variant_url, "host": host, "port": int(port),
+            "headers": auth_headers, "pts": 0, "resolved": False,
+            "negative_until": 0.0,
+            "expires": now + _STATUS_PTS_TTL,
+            "probing": False, "ready": threading.Event(),
+        }
+
+
+def _probe_status_pts_context(context):
+    """Fetch the selected HLS variant's first TS segment and read its video PTS."""
+    host, port = context["host"], context["port"]
+    variant_url = context["variant_url"]
+    try:
+        parsed = urllib.parse.urlsplit(variant_url)
+    except (TypeError, ValueError):
+        return None
+    variant_path = urllib.parse.urlunsplit(("", "", parsed.path, parsed.query, ""))
+    conn = http.client.HTTPConnection(host, port, timeout=3)
+    try:
+        conn.request("GET", variant_path, headers=context["headers"])
+        response = conn.getresponse()
+        if response.status != 200:
+            response.read(4096)
+            return None
+        playlist = response.read(1024 * 1024 + 1)
+        if len(playlist) > 1024 * 1024:
+            return None
+    except Exception:
+        return None
+    finally:
+        conn.close()
+    try:
+        text = playlist.decode("utf-8-sig", "replace")
+        segment_uri = ""
+        after_extinf = False
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.upper().startswith("#EXTINF:"):
+                after_extinf = True
+                continue
+            if line.startswith("#") or not after_extinf:
+                continue
+            segment_uri = urllib.parse.urljoin(variant_url, line)
+            segment_parts = urllib.parse.urlsplit(segment_uri)
+            if not segment_parts.query and parsed.query:
+                segment_parts = segment_parts._replace(query=parsed.query)
+                segment_uri = urllib.parse.urlunsplit(segment_parts)
+            break
+        segment = urllib.parse.urlsplit(segment_uri)
+        if (not segment_uri or not segment.path.lower().endswith(".ts") or
+                segment.hostname != parsed.hostname or segment.port not in (None, int(port))):
+            return None
+        segment_path = urllib.parse.urlunsplit(("", "", segment.path, segment.query, ""))
+    except Exception:
+        return None
+    conn = http.client.HTTPConnection(host, port, timeout=3)
+    try:
+        conn.request("GET", segment_path, headers=context["headers"])
+        response = conn.getresponse()
+        if response.status != 200:
+            response.read(4096)
+            return None
+        data = response.read(256 * 1024)
+        if not data:
+            return None
+    except Exception:
+        return None
+    finally:
+        conn.close()
+    path = ""
+    try:
+        import placeholder
+        with tempfile.NamedTemporaryFile(prefix="anifin-status-pts-", suffix=".ts",
+                                         delete=False) as stream:
+            stream.write(data)
+            path = stream.name
+        return placeholder._hls_first_video_pts(path)
+    except Exception:
+        return None
+    finally:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def _status_pts_for_context(context_id):
+    if not context_id:
+        return 0
+    with _STATUS_PTS_LOCK:
+        context = _STATUS_PTS_CONTEXTS.get(context_id)
+        if not context or float(context.get("expires") or 0) <= time.monotonic():
+            _STATUS_PTS_CONTEXTS.pop(context_id, None)
+            return 0
+        if context.get("resolved"):
+            return int(context["pts"])
+        if float(context.get("negative_until") or 0) > time.monotonic():
+            return 0
+        if context.get("probing"):
+            ready = context["ready"]
+            owner = False
+        else:
+            context["probing"] = True
+            ready = context["ready"]
+            owner = True
+    if owner:
+        try:
+            pts = _probe_status_pts_context(context)
+        except Exception:
+            pts = None
+        with _STATUS_PTS_LOCK:
+            now = time.monotonic()
+            if pts is None:
+                context["pts"] = 0
+                context["resolved"] = False
+                context["negative_until"] = now + _STATUS_PTS_NEGATIVE_TTL
+            else:
+                context["pts"] = int(pts) % (1 << 33)
+                context["resolved"] = True
+                context["negative_until"] = 0.0
+            context["expires"] = now + _STATUS_PTS_TTL
+            context["probing"] = False
+            ready.set()
+            return int(context["pts"])
+    ready.wait(_STATUS_PTS_PROBE_BUDGET)
+    with _STATUS_PTS_LOCK:
+        return int(context.get("pts") or 0)
+
+
 def _send_status_subtitle(handler, item_id, host, port, headers, vtt=False):
     status = _item_placeholder_status(item_id, host, port, headers)
     if status is None:
         handler.send_error(404)
         return
     handler.send_response(200)
+    compressed = hls_utils.accepts_gzip(getattr(handler, "headers", {}))
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query)
+    context_id = str((query.get("ContextId") or [""])[0])
     if vtt:
-        safe = status.replace("\r", " ").replace("-->", "—>")
-        out = ("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0\n\n"
-               "00:00:00.000 --> 00:10:00.000\n" + safe + "\n").encode("utf-8")
+        mpegts = _status_pts_for_context(context_id)
+        out = hls_utils.webvtt_segment(status, 600, mpegts).encode("utf-8")
         handler.send_header("Content-Type", "text/vtt; charset=utf-8")
     else:
+        segment_uri = "anifin-status.vtt"
+        if context_id:
+            segment_uri += "?" + urllib.parse.urlencode({"ContextId": context_id})
         out = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n"
                "#EXT-X-TARGETDURATION:600\n"
                "#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:600.0,\n"
-               "anifin-status.vtt\n#EXT-X-ENDLIST\n").encode("utf-8")
+               + segment_uri + "\n#EXT-X-ENDLIST\n").encode("utf-8")
         handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
-        compressed = hls_utils.accepts_gzip(getattr(handler, "headers", {}))
         if compressed:
             out = hls_utils.gzip_bytes(out)
-            handler.send_header("Content-Encoding", "gzip")
-        handler.send_header("Vary", "Accept-Encoding")
+    if compressed:
+        if vtt:
+            out = hls_utils.gzip_bytes(out)
+        handler.send_header("Content-Encoding", "gzip")
+    handler.send_header("Vary", "Accept-Encoding")
     handler.send_header("Content-Length", str(len(out)))
     handler.send_header("Cache-Control", "no-store")
     handler.end_headers()
@@ -621,9 +826,19 @@ def proxy(handler):
         max_master_bytes = 4 * 1024 * 1024
         playlist = r.read(max_master_bytes + 1)
         if len(playlist) <= max_master_bytes:
-            candidate = _with_status_subtitle(playlist, master_item)
+            master_url = "http://%s:%s%s" % (
+                host, port, fwd_path(handler.path))
+            variant_url = _hls_first_variant_url(playlist, master_url, host, port)
+            context_id = (hashlib.sha256(
+                (master_item + "\0" + variant_url).encode("utf-8")).hexdigest()[:32]
+                if variant_url else "")
+            candidate = _with_status_subtitle(
+                playlist, master_item, context_id=context_id)
             if candidate != playlist and _item_placeholder_status(
                     master_item, host, port, headers) is not None:
+                if context_id:
+                    _register_status_pts_context(
+                        context_id, variant_url, host, port, headers)
                 _send_hls_playlist(handler, r.status, r.reason,
                                    r.getheaders(), candidate,
                                    cache_control="private, no-store")

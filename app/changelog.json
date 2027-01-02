@@ -4,7 +4,9 @@
       "version": "2.1.124",
       "date": "2027-01-02",
       "changes": [
-        "修复代理状态字幕在 #EXT-X-STREAM-INF 以 CODECS 作为首个属性时未追加 wvtt 的问题。"
+        "修复代理状态字幕在 #EXT-X-STREAM-INF 以 CODECS 作为首个属性时未追加 wvtt 的问题。",
+        "WebVTT HLS 字幕按对应 TS 的首个视频 PTS 写入 X-TIMESTAMP-MAP，并让视频与字幕 rendition 在相同分片位置声明 discontinuity；Jellyfin 代理状态字幕从当前 variant 的首个 TS 读取 PTS。无法读取对应 TS 时回退到 MPEGTS:0，此时只按时间轴零点映射，不能保证与非零起始 PTS 精确同步。最终实现尚未完成真实播放器/Vue 端到端复验：本次 JF 12.4 live.m3u8 探测超时并使用 MPEGTS:0 回退；mpv 仅验证早期隔离样本。",
+        "状态 cue 统一输出 UTF-8/CRLF WebVTT，转义 &、<、> 并压平换行；字幕 VTT 与 m3u8 支持 gzip，HEAD 与 GET 返回一致的 MIME、编码和 Content-Length。"
       ]
     },
     {

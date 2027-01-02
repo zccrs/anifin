@@ -1,5 +1,6 @@
 """占位点播、视频事件与下载/点播 API 单测。"""
 import io
+import gzip
 import json
 import os
 import re
@@ -142,6 +143,97 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertEqual(placeholder.episode_from_name("Show - 05.mkv"), 5)
         self.assertIsNone(placeholder.episode_from_name("Show [1080p].mkv"))
         self.assertIsNone(placeholder.episode_from_name(""))
+
+    def test_webvtt_timestamp_map_uses_first_pts_of_actual_placeholder_ts(self):
+        ff = placeholder._find_ffmpeg()
+        fp = placeholder._find_ffprobe(ff) if ff else ""
+        if not ff or not fp:
+            self.skipTest("ffmpeg/ffprobe runtime unavailable")
+        with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ, {
+                "ANIFIN_FFMPEG": ff, "ANIFIN_PLACEHOLDER_CACHE": cache}):
+            ts_path = placeholder._hls_placeholder_ts(
+                "ignored", static=True, cfg={"placeholder_video_width": 640,
+                                               "placeholder_video_height": 360})
+            if not ts_path:
+                self.skipTest("could not generate an MPEG-TS test segment")
+            result = subprocess.run(
+                [fp, "-v", "error", "-show_packets", "-select_streams", "v:0",
+                 "-show_entries", "packet=pts", "-of", "csv=p=0",
+                 "-read_intervals", "%+0.05", ts_path],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
+                env=placeholder._ffmpeg_env(fp), check=True)
+            expected = next(int(line.split(",", 1)[0]) for line in result.stdout.splitlines()
+                            if line.split(",", 1)[0].strip().lstrip("-").isdigit()) % (1 << 33)
+            session = {"ph_ts": ts_path, "ph_count": 2,
+                       "ph_text": "status", "subtitle_title": "title"}
+            for index in (0, 1):
+                vtt = placeholder._hls_subtitle_vtt(session, index)
+                match = re.search(r"MPEGTS:(\d+)", vtt)
+                self.assertIsNotNone(match, vtt)
+                self.assertEqual(int(match.group(1)), expected)
+
+    def test_placeholder_vtt_gzip_mime_and_head_match_get(self):
+        path = "/v/placeholder/abcdef123456/S01E01/hls/sub/0.vtt"
+        parsed = placeholder.parse_path("/v/placeholder/abcdef123456/S01E01")
+        key = placeholder._hls_key(parsed)
+        previous = placeholder._HLS_SESSIONS.get(key)
+        session = {"ph_ts": "/unused/not-an-ts.ts", "ph_count": 2,
+                   "ph_text": "A&B <tag>\nnext -->", "subtitle_title": "Title",
+                   "base_path": "/v/placeholder/abcdef123456/S01E01", "started": time.time()}
+        with placeholder._HLS_LOCK:
+            placeholder._HLS_SESSIONS[key] = session
+        try:
+            handlers = []
+            for command in ("GET", "HEAD"):
+                handler = FakeHandler(command, headers={"Accept-Encoding": "gzip"}, path=path)
+                with patch.object(placeholder, "_hls_first_video_pts", return_value=127920):
+                    placeholder.serve(handler, path)
+                handlers.append(handler)
+            get, head = handlers
+            self.assertEqual(get.header("Content-Type"), "text/vtt; charset=utf-8")
+            self.assertEqual(get.header("Content-Encoding"), "gzip")
+            self.assertEqual(get.header("Vary"), "Accept-Encoding")
+            self.assertEqual(get.header("Content-Length"), head.header("Content-Length"))
+            self.assertEqual(get.sent_headers, head.sent_headers)
+            self.assertEqual(head.wfile.getvalue(), b"")
+            body = gzip.decompress(get.wfile.getvalue()).decode("utf-8")
+            self.assertIn("MPEGTS:127920", body)
+            self.assertIn("A&amp;B &lt;tag&gt; next --&gt;", body)
+        finally:
+            with placeholder._HLS_LOCK:
+                if previous is None:
+                    placeholder._HLS_SESSIONS.pop(key, None)
+                else:
+                    placeholder._HLS_SESSIONS[key] = previous
+
+    def test_hls_video_and_subtitle_discontinuities_match(self):
+        def discontinuity_positions(manifest):
+            pending = False
+            segment_index = 0
+            positions = []
+            for line in manifest.splitlines():
+                if line == "#EXT-X-DISCONTINUITY":
+                    pending = True
+                elif line and not line.startswith("#"):
+                    if pending:
+                        positions.append(segment_index)
+                    pending = False
+                    segment_index += 1
+            return positions
+
+        session = {"started": time.time(), "ph_count": 3, "base_path": "/fixture",
+                   "real_started": False, "real_segments": [], "ready_mode": "continue"}
+        video = placeholder._hls_video_manifest(session)
+        subtitles = placeholder._hls_subtitle_manifest(session)
+        self.assertEqual(discontinuity_positions(video), [1, 2])
+        self.assertEqual(discontinuity_positions(subtitles), [1, 2])
+        session.update({"ph_count": 2, "real_segments": [("real_00000.ts", 2.0),
+                                                             ("real_00001.ts", 2.0)],
+                        "real_started": True, "real_target_duration": 2})
+        video = placeholder._hls_video_manifest(session)
+        subtitles = placeholder._hls_subtitle_manifest(session)
+        self.assertEqual(discontinuity_positions(video), [1, 2])
+        self.assertEqual(discontinuity_positions(subtitles), [1, 2])
 
     def test_status_for_not_found_and_real_url(self):
         with patch.object(placeholder.library, "catalog_entry", return_value=None), \
@@ -397,7 +489,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertIn("42%", first)
         self.assertIn("《葬送的芙莉莲》第 1 集「初始」  115 离线下载 42%", first)
         self.assertIn("53%", second)
-        self.assertIn("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:90000", second)
+        self.assertIn("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0", second)
         self.assertIn("00:00:00.000 --> 00:00:01.000", second)
         self.assertNotIn("进行中", second)
         session["ready"] = True

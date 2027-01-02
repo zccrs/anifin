@@ -52,6 +52,8 @@ _HLS_PREWARMED_NAMES = set()
 _HLS_PREWARM_LOCK = threading.Lock()
 _HLS_PREWARM_STARTED = False
 _HLS_PREWARM_DONE = threading.Event()
+_HLS_PTS_CACHE = {}
+_HLS_PTS_LOCK = threading.Lock()
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
 _PROMPT_WORK_SLOTS = threading.BoundedSemaphore(8)
@@ -1686,7 +1688,7 @@ def _hls_subtitle_manifest(session, sign_url=None):
              "#EXT-X-TARGETDURATION:%d" % target,
              "#EXT-X-MEDIA-SEQUENCE:0"]
     for i in range(count):
-        if i == ph_count and real_segments:
+        if i and (i < ph_count or (i == ph_count and real_segments)):
             lines.append("#EXT-X-DISCONTINUITY")
         duration = (float(real_segments[i - ph_count][1])
                     if i >= ph_count else float(_HLS_SEG_DURATION))
@@ -1706,28 +1708,65 @@ def _hls_subtitle_vtt(session, index):
         title = str(session.get("subtitle_title") or "")
         ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
         real_segments = list(session.get("real_segments") or [])
+        ph_ts = str(session.get("ph_ts") or "")
+        real_dir = str(session.get("real_dir") or "")
     index = max(0, int(index))
     if index < ph_count:
         duration = float(_HLS_SEG_DURATION)
-        timestamp = index * _HLS_SEG_DURATION
+        ts_path = ph_ts
     else:
         real_index = index - ph_count
         if real_index >= len(real_segments):
             duration = float(_HLS_SEG_DURATION)
-            timestamp = index * _HLS_SEG_DURATION
+            ts_path = ""
         else:
             duration = max(0.001, float(real_segments[real_index][1]))
-            timestamp = ph_count * _HLS_SEG_DURATION + sum(
-                max(0.001, float(entry[1])) for entry in real_segments[:real_index])
-    duration_ms = max(1, int(round(duration * 1000)))
-    dh, remainder = divmod(duration_ms, 3_600_000)
-    dm, remainder = divmod(remainder, 60_000)
-    ds, dms = divmod(remainder, 1000)
-    cue_end = "%02d:%02d:%02d.%03d" % (dh, dm, ds, dms)
-    mpegts = int(round(timestamp * 90_000)) % (1 << 33)
-    safe = (title + ("  " if title else "") + status).replace("-->", "→")
-    return ("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:%d\n\n"
-            "00:00:00.000 --> %s\n%s\n" % (mpegts, cue_end, safe))
+            ts_path = os.path.join(real_dir, os.path.basename(str(real_segments[real_index][0])))
+    mpegts = _hls_first_video_pts(ts_path)
+    safe = title + ("  " if title else "") + status
+    return hls_utils.webvtt_segment(safe, duration, mpegts)
+
+
+def _hls_first_video_pts(ts_path):
+    """Read the first video PES PTS from an MPEG-TS segment in 90 kHz ticks."""
+    if not ts_path:
+        return 0
+    try:
+        stat = os.stat(ts_path)
+        key = (os.path.abspath(ts_path), stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return 0
+    with _HLS_PTS_LOCK:
+        cached = _HLS_PTS_CACHE.get(key)
+        if cached is not None:
+            return cached
+    ff = _find_ffmpeg()
+    fp = _find_ffprobe(ff) if ff else ""
+    if not fp:
+        return 0
+    try:
+        result = subprocess.run(
+            [fp, "-v", "error", "-show_packets", "-select_streams", "v:0",
+             "-show_entries", "packet=pts", "-of", "csv=p=0",
+             "-read_intervals", "%+0.05", ts_path],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+            timeout=5, env=_ffmpeg_env(fp))
+        pts = None
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                value = line.split(",", 1)[0].strip()
+                if value.lstrip("-").isdigit():
+                    pts = int(value) % (1 << 33)
+                    break
+        if pts is None:
+            return 0
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    with _HLS_PTS_LOCK:
+        if len(_HLS_PTS_CACHE) >= 2048:
+            _HLS_PTS_CACHE.clear()
+        _HLS_PTS_CACHE[key] = pts
+    return pts
 
 
 def _send_hls_manifest(handler, body):
@@ -2077,8 +2116,14 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
                     handler.send_error(404)
                     return
                 payload = _hls_subtitle_vtt(session_sub, hls_seg["index"]).encode("utf-8")
+                compressed = hls_utils.accepts_gzip(getattr(handler, "headers", {}))
+                if compressed:
+                    payload = hls_utils.gzip_bytes(payload)
                 handler.send_response(200)
                 handler.send_header("Content-Type", "text/vtt; charset=utf-8")
+                if compressed:
+                    handler.send_header("Content-Encoding", "gzip")
+                handler.send_header("Vary", "Accept-Encoding")
                 handler.send_header("Cache-Control", "no-store")
                 handler.send_header("Content-Length", str(len(payload)))
                 handler.end_headers()
