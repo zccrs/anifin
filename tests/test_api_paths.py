@@ -776,6 +776,31 @@ class ApiPathsTest(unittest.TestCase):
         self.assertEqual(by_id[1]["total_works"], 4)
         self.assertEqual(by_id[2]["total_works"], 3)
 
+    def test_meta_job_history_total_is_not_frozen_when_catalog_is_temporarily_empty(self):
+        history = [{"id": 1, "kind": "meta_git", "title": "oldsha", "done": 0,
+                    "changelog": "新增 0 部；修改 0 部；删除 0 部；更改 0 个文件。"}]
+        snapshot = {"history": history, "labels": {}}
+        with patch.object(A.metajobs, "snapshot", return_value=snapshot), \
+             patch.object(A.library, "catalog", return_value=[]), \
+             patch.object(A.backfill_history, "status", return_value={"ok": True, "current": None, "history": []}):
+            first = self.call("/api/meta/job")
+        self.assertEqual(first["history"][0]["total_works"], 0)
+        self.assertNotIn("total_works", history[0])
+        with patch.object(A.metajobs, "snapshot", return_value=snapshot), \
+             patch.object(A.library, "catalog", return_value=[{}, {}, {}]), \
+             patch.object(A.backfill_history, "status", return_value={"ok": True, "current": None, "history": []}):
+            second = self.call("/api/meta/job")
+        self.assertEqual(second["history"][0]["total_works"], 3)
+
+    def test_meta_job_history_skips_catalog_read_when_total_is_stored(self):
+        history = [{"id": 1, "kind": "meta_git", "title": "newsha", "done": 0, "total_works": 5}]
+        with patch.object(A.metajobs, "snapshot", return_value={"history": history, "labels": {}}), \
+             patch.object(A.library, "catalog") as catalog, \
+             patch.object(A.backfill_history, "status", return_value={"ok": True, "current": None, "history": []}):
+            r = self.call("/api/meta/job")
+        self.assertEqual(r["history"][0]["total_works"], 5)
+        catalog.assert_not_called()
+
     def test_metajobs_progress_persists_for_event_stream(self):
         with tempfile.TemporaryDirectory() as td:
             jobs = Path(td) / "meta_jobs.json"
