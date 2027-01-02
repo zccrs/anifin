@@ -32,10 +32,10 @@ mkdir -p "$RUN_DIR"/{config,data,cache,logs,library}
 先启动占位 HLS fixture。fixture 直接导入当前 worktree 的 `app/placeholder.py`，HTTP 只绑定回环地址 `8787`。保存为 `$RUN_DIR/fixture.py`：
 
 ```python
-import sys, threading
+import os, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-sys.path.insert(0, __import__('os').environ['ANIFIN_CHECKOUT'])
 import placeholder, video_events
+PORT = int(os.environ.get('FIXTURE_PORT', '8787'))
 
 cfg = {
     'timing': {'placeholder_wait_seconds': 0, 'placeholder_request_seconds': 10},
@@ -70,15 +70,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self): placeholder.serve(self, self.path.split('?', 1)[0])
     def log_message(self, fmt, *args): print('[fixture]', fmt % args, flush=True)
 
-ThreadingHTTPServer(('127.0.0.1', 8787), Handler).serve_forever()
+ThreadingHTTPServer(('127.0.0.1', PORT), Handler).serve_forever()
 ```
 
 Run it in a terminal and leave it running:
 
 ```sh
-cd "$ANIFIN_CHECKOUT"
-uv run python "$RUN_DIR/fixture.py"
+PYTHONPATH="$ANIFIN_CHECKOUT/app${PYTHONPATH:+:$PYTHONPATH}" uv run --no-project python "$RUN_DIR/fixture.py"
 ```
+
+`--no-project` is intentional: this repository has no root or `app/pyproject.toml`; `PYTHONPATH` points directly at the modules imported by the fixture. To use a free port for a parallel local smoke test, prefix the command with `FIXTURE_PORT=18798`; the normal fixture port remains `8787`.
 
 Create one STRM item that points at the fixture, then add `$RUN_DIR/library` as a temporary Jellyfin Shows library:
 
@@ -136,11 +137,12 @@ Save this loopback server as `$RUN_DIR/vue_proxy.py`. It serves the generated Vu
 ```python
 import http.client, http.server, mimetypes, os, sys, urllib.parse
 from pathlib import Path
-sys.path.insert(0, os.environ['ANIFIN_CHECKOUT'])
 import config, jfproxy
 RUN = Path(os.environ['RUN_DIR'])
 STATIC = (RUN / 'jellyfin-vue/packages/frontend/dist').resolve()
-PORT = 18789
+PORT = int(os.environ.get('VUE_PROXY_PORT', '18789'))
+FIXTURE_PORT = int(os.environ.get('FIXTURE_PORT', '8787'))
+os.environ['CHASEANIME_JELLYFIN_HINT'] = 'http://127.0.0.1:18196'
 jfproxy.set_upstream_base('http://127.0.0.1:18196')
 config.load = lambda: {'public_base': f'http://127.0.0.1:{PORT}',
     'jellyfin': {'api_key': ''}, 'library_root': str(RUN/'library'),
@@ -160,7 +162,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path.startswith('/jellyfin'):
             jfproxy.proxy(self); return
         if path.startswith('/v/placeholder/'):
-            conn = http.client.HTTPConnection('127.0.0.1', 8787, timeout=30)
+            conn = http.client.HTTPConnection('127.0.0.1', FIXTURE_PORT, timeout=30)
             length = int(self.headers.get('Content-Length') or 0)
             body = self.rfile.read(length) if length else None
             headers = {k:v for k,v in self.headers.items() if k.lower() not in HOP}
@@ -189,9 +191,10 @@ http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Handler).serve_forever()
 Run it in another terminal and leave it running:
 
 ```sh
-ANIFIN_CHECKOUT="$ANIFIN_CHECKOUT" RUN_DIR="$RUN_DIR" \
-  uv run --project "$ANIFIN_CHECKOUT" python "$RUN_DIR/vue_proxy.py"
+ANIFIN_CHECKOUT="$ANIFIN_CHECKOUT" RUN_DIR="$RUN_DIR" PYTHONPATH="$ANIFIN_CHECKOUT/app${PYTHONPATH:+:$PYTHONPATH}" uv run --no-project python "$RUN_DIR/vue_proxy.py"
 ```
+
+`--no-project` avoids trying to discover a nonexistent `pyproject.toml`. For a parallel local smoke test, set `FIXTURE_PORT=18798 VUE_PROXY_PORT=18799` on this command and start the fixture with `FIXTURE_PORT=18798`; the normal ports are `8787` and `18789`.
 
 Open `http://127.0.0.1:18789/` in Playwright Chromium. In Vue, enter server URL `http://127.0.0.1:18789/jellyfin`, click **Connect**, sign in as the temporary test user, open **HLS Subtitle Test**, then click **Play**. Capture the actual `POST /Items/{id}/PlaybackInfo` request body after redacting item/user/device/session IDs and credentials. In the same browser session record Hls.js request/response/failure events, including URL path (without query), status, elapsed time, and response headers. Repeat from a fresh playback session for each proxy/direct comparison.
 
