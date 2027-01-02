@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 import sys
 from pathlib import Path
@@ -40,15 +41,52 @@ class ChangelogTests(unittest.TestCase):
         self.assertIn("删除 0 部", summary)
         self.assertIn("更改 3 个文件", summary)
 
+    def test_catalog_change_summary_normalizes_file_count_inputs(self):
+        for value, expected in ((None, 0), ("4", 4), (-3, 0), ("invalid", 0)):
+            with self.subTest(value=value):
+                summary = main._catalog_change_summary([], [], files=value)
+                self.assertIn(f"更改 {expected} 个文件", summary)
+        self.assertIn("更改 0 个文件", main._catalog_change_summary([], []))
+
     def test_legacy_meta_job_gets_truthful_chinese_explanation(self):
         summary = main._meta_job_changelog({"title": "abc123", "done": 9})
         self.assertIn("元数据版本 abc123", summary)
-        self.assertIn("9 个文件变更", summary)
+        self.assertIn("更改 9 个文件", summary)
         self.assertIn("无法还原具体作品、季度或分集差异", summary)
 
-    def test_meta_job_keeps_real_catalog_diff(self):
+    def test_meta_job_adds_file_count_to_existing_summary_when_missing(self):
         expected = "新增 1 部；修改 0 部；删除 0 部。"
-        self.assertEqual(main._meta_job_changelog({"changelog": expected}), expected)
+        summary = main._meta_job_changelog({"changelog": expected, "done": "6"})
+        self.assertEqual(summary, "新增 1 部；修改 0 部；删除 0 部；更改 6 个文件。")
+
+    def test_meta_job_preserves_existing_file_count_and_normalizes_legacy_done(self):
+        existing = "新增 1 部；修改 0 部；删除 0 部；更改 2 个文件。"
+        self.assertEqual(main._meta_job_changelog({"changelog": existing, "done": 8}), existing)
+        for value, expected in ((None, 0), ("invalid", 0), (-1, 0), ("4", 4)):
+            with self.subTest(value=value):
+                summary = main._meta_job_changelog({"title": "old", "done": value})
+                self.assertIn(f"更改 {expected} 个文件", summary)
+
+    def test_after_meta_git_update_keeps_empty_snapshot_file_count_summary(self):
+        for value, expected in ((None, 0), ("5", 5), ("invalid", 0), (-2, 0)):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
+                jobs_path = str(Path(directory) / "meta_jobs.json")
+                with patch.object(main.metajobs, "PATH", jobs_path), \
+                     patch.object(main.metajobs, "record") as record, \
+                     patch.object(main.library, "catalog", return_value=[]), \
+                     patch.object(main.library, "invalidate"), \
+                     patch.object(main.events, "publish"), \
+                     patch.object(main, "_sync_metadata_libraries"), \
+                     patch.object(main.C, "load", return_value={}):
+                    main._after_meta_git_update({
+                        "updated": True, "version": "abc123", "files": value,
+                    })
+
+                self.assertTrue(record.called)
+                kwargs = record.call_args.kwargs
+                self.assertEqual(kwargs["done"], expected)
+                self.assertIn(f"涉及 {expected} 个文件", kwargs["changelog"])
+                self.assertIn("本次尚无上次目录快照", kwargs["changelog"])
 
 
 if __name__ == "__main__":
