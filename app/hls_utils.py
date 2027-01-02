@@ -1,5 +1,6 @@
 """Small shared helpers for HLS HTTP response negotiation."""
 import gzip
+import math
 
 
 def accepts_gzip(headers):
@@ -30,3 +31,33 @@ def accepts_gzip(headers):
 def gzip_bytes(payload):
     """Return deterministic gzip bytes suitable for an HLS playlist response."""
     return gzip.compress(payload, mtime=0)
+
+
+def webvtt_text(value):
+    """Normalize generated cue payload text and escape WebVTT/HTML references."""
+    lines = str(value or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    text = " ".join(part.strip() for part in lines if part.strip())
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def webvtt_segment(text, duration, mpegts):
+    """Build one UTF-8 WebVTT HLS segment with a valid timestamp map."""
+    try:
+        duration = float(duration)
+    except (TypeError, ValueError):
+        duration = 0.001
+    if not math.isfinite(duration):
+        duration = 0.001
+    duration_ms = max(1, int(round(duration * 1000)))
+    hours, remainder = divmod(duration_ms, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    seconds, milliseconds = divmod(remainder, 1000)
+    cue_end = "%02d:%02d:%02d.%03d" % (hours, minutes, seconds, milliseconds)
+    try:
+        timestamp = int(mpegts) % (1 << 33)
+    except (TypeError, ValueError):
+        timestamp = 0
+    payload = webvtt_text(text)
+    return ("WEBVTT\r\n"
+            "X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:%d\r\n\r\n"
+            "00:00:00.000 --> %s\r\n%s\r\n" % (timestamp, cue_end, payload))
