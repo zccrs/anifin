@@ -427,6 +427,21 @@ class PlaceholderHelpersTest(unittest.TestCase):
             placeholder._record_trial_failure("w", 1, 1, "boom", "Title")
         self.assertEqual(len(state["history"]), 2)
 
+    def test_placeholder_replay_with_real_skips_download_queue(self):
+        state = {"tasks": [], "follow": [], "playback_trials": {},
+                 "playback_errors": {}}
+        with patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder, "_find_real_url", return_value="http://x/real"), \
+             patch.object(placeholder.C, "load", return_value=state), \
+             patch.object(video_events, "request_playback") as request, \
+             patch.object(placeholder, "_trigger_engine") as trigger:
+            self.assertEqual(
+                placeholder.on_placeholder_playback(
+                    "/v/placeholder/abcdef123456/S01E01"),
+                {"ok": True, "real": True})
+        request.assert_not_called()
+        trigger.assert_not_called()
+
     def test_on_placeholder_playback_and_on_playback(self):
         self.assertFalse(placeholder.on_placeholder_playback("bad")["ok"])
         with patch.object(placeholder.library, "catalog_entry", return_value=None):
@@ -637,11 +652,13 @@ class PlaceholderHelpersTest(unittest.TestCase):
             session["ready_at"] = time.time() - placeholder._HLS_READY_HOLD_SECONDS - 0.1
             video = placeholder._hls_video_manifest(session)
             subs = placeholder._hls_subtitle_manifest(session)
-            self.assertIn("#EXT-X-ENDLIST", video)
-            self.assertIn("#EXT-X-ENDLIST", subs)
+            self.assertNotIn("#EXT-X-ENDLIST", video)
+            self.assertNotIn("#EXT-X-ENDLIST", subs)
             self.assertIn("#EXTINF:1.000000,", subs)
             assert_placeholder_hls_discontinuities(self, video)
             self.assertNotIn("/hls/real/", video)
+            self.assertIn("视频已就绪，请重新点击播放",
+                          placeholder._hls_subtitle_vtt(session, 0))
             spinner = placeholder._hls_placeholder_ts("must not be rendered", static=True,
                                                        cfg={"placeholder_video_width": 640,
                                                             "placeholder_video_height": 360})
@@ -1048,7 +1065,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(hseg.header("Content-Type"), "video/mp2t")
         self.assertEqual(hseg.wfile.getvalue(), b"ts-placeholder")
 
-    def test_hls_ready_prompt_hold_then_endlist_and_next_play_302(self):
+    def test_hls_ready_prompt_holds_without_endlist_and_replay_302(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
@@ -1088,7 +1105,7 @@ class PlaceholderServeTest(unittest.TestCase):
             self.assertTrue(session.get("ready"), "real readiness was not detected")
         self.assertEqual(session["real_status"], "ready")
         self.assertEqual(session["ph_text"], "视频已就绪，请重新点击播放")
-        # Prompt is visible in the subtitle stream and no ENDLIST yet.
+        # Prompt is visible in the subtitle stream and no ENDLIST is emitted.
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
              patch.object(placeholder.library, "get", return_value=None), \
@@ -1104,7 +1121,7 @@ class PlaceholderServeTest(unittest.TestCase):
         assert_placeholder_hls_discontinuities(self, v1.wfile.getvalue().decode())
         self.assertNotIn("/hls/real/", v1.wfile.getvalue().decode())
         self.assertIn("视频已就绪，请重新点击播放", vtt.wfile.getvalue().decode())
-        # After the ~2s hold both manifests end with ENDLIST.
+        # The prompt must stay without ENDLIST even well past the old 2s hold.
         session["ready_at"] = time.time() - placeholder._HLS_READY_HOLD_SECONDS - 0.1
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
@@ -1114,11 +1131,16 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(v2, path + "/hls/video.m3u8")
             s2 = FakeHandler()
             placeholder.serve(s2, path + "/hls/subs.m3u8")
+            vtt2 = FakeHandler()
+            placeholder.serve(vtt2, path + "/hls/sub/0.vtt")
         v2body = v2.wfile.getvalue().decode()
-        self.assertIn("#EXT-X-ENDLIST", v2body)
+        s2body = s2.wfile.getvalue().decode()
+        self.assertNotIn("#EXT-X-ENDLIST", v2body)
+        self.assertNotIn("#EXT-X-ENDLIST", s2body)
         assert_placeholder_hls_discontinuities(self, v2body)
         self.assertNotIn("/hls/real/", v2body)
-        self.assertIn("#EXT-X-ENDLIST", s2.wfile.getvalue().decode())
+        self.assertIn("视频已就绪，请重新点击播放", vtt2.wfile.getvalue().decode())
+        self.assertIsNotNone(placeholder._hls_session(placeholder.parse_path(path)))
         # The next playback goes through the existing real-video 302 path.
         replay = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1128,6 +1150,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(replay, path, redirect_url=lambda u: "signed:" + u)
         self.assertEqual(replay.responses, [302])
         self.assertEqual(replay.header("Location"), "signed:" + real)
+        self.assertIsNone(placeholder._hls_session(placeholder.parse_path(path)))
 
     def test_hls_continue_mode_worker_slices_real_segments(self):
         ff = self.root / "ff"
@@ -1267,7 +1290,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(hreplay.header("Location"), "signed:http://x/real")
         self.assertFalse(rdir.exists())
 
-    def test_hls_fallback_ends_manifest_in_both_ready_modes(self):
+    def test_hls_fallback_holds_in_endlist_and_ends_in_continue(self):
         ff = self.root / "ff"
         ff.write_bytes(b"#!/bin/sh\n")
         for mode in ("endlist", "continue"):
@@ -1294,14 +1317,23 @@ class PlaceholderServeTest(unittest.TestCase):
                         placeholder._hls_real_worker(session, {}, "http://x/real", "trace")
                     self.assertTrue(session["fallback"])
                     self.assertTrue(session["real_done"])
-                    self.assertFalse(session.get("ready"))
                     self.assertNotIn("real_segments", session)
                     video = placeholder._hls_video_manifest(session)
-                    self.assertIn("#EXT-X-ENDLIST", video)
+                    subs = placeholder._hls_subtitle_manifest(session)
                     assert_placeholder_hls_discontinuities(self, video)
                     self.assertNotIn("/hls/real/", video)
-                    self.assertIn("#EXT-X-ENDLIST",
-                                  placeholder._hls_subtitle_manifest(session))
+                    if mode == "endlist":
+                        self.assertTrue(session.get("ready"))
+                        self.assertEqual(session["ph_text"],
+                                         placeholder._HLS_READY_TEXT)
+                        self.assertNotIn("#EXT-X-ENDLIST", video)
+                        self.assertNotIn("#EXT-X-ENDLIST", subs)
+                        self.assertIn(placeholder._HLS_READY_TEXT,
+                                      placeholder._hls_subtitle_vtt(session, 0))
+                    else:
+                        self.assertFalse(session.get("ready"))
+                        self.assertIn("#EXT-X-ENDLIST", video)
+                        self.assertIn("#EXT-X-ENDLIST", subs)
 
     def test_hls_ready_mode_default_and_session_selection(self):
         self.assertEqual(placeholder._hls_ready_mode({}), "endlist")
@@ -1910,7 +1942,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(average, 3765)
         self.assertGreaterEqual(bandwidth, average)
 
-    def test_hls_ready_holds_prompt_then_endlist_without_real_segments(self):
+    def test_hls_ready_holds_prompt_without_endlist_or_real_segments(self):
         ff = self.root / "ff"
         ff.write_bytes(b"#!/bin/sh\n")
         session = {"real_status": "probing", "subtitles": True,
@@ -1935,11 +1967,15 @@ class PlaceholderServeTest(unittest.TestCase):
                       placeholder._hls_subtitle_vtt(session, 0))
         session["ready_at"] = time.time() - placeholder._HLS_READY_HOLD_SECONDS - 0.1
         body = placeholder._hls_video_manifest(session)
-        self.assertIn("#EXT-X-ENDLIST", body)
+        self.assertNotIn("#EXT-X-ENDLIST", body)
         assert_placeholder_hls_discontinuities(self, body)
         self.assertNotIn("/hls/real/", body)
+        self.assertNotIn("#EXT-X-ENDLIST",
+                         placeholder._hls_subtitle_manifest(session))
+        self.assertIn("视频已就绪，请重新点击播放",
+                      placeholder._hls_subtitle_vtt(session, 2))
 
-    def test_hls_active_complex_session_ends_manifest(self):
+    def test_hls_active_complex_session_holds_until_replay(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
         ts.write_bytes(b"ts-placeholder")
@@ -1968,6 +2004,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder._hls_real_worker(session, cfg, "http://x/real", "trace")
         self.assertEqual(session["real_status"], "complex")
         self.assertTrue(session["fallback"])
+        self.assertTrue(session["ready"])
         video = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
              patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
@@ -1975,7 +2012,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "_find_real_url", return_value=""):
             placeholder.serve(video, path + "/hls/video.m3u8")
         vbody = video.wfile.getvalue().decode()
-        self.assertIn("#EXT-X-ENDLIST", vbody)
+        self.assertNotIn("#EXT-X-ENDLIST", vbody)
         assert_placeholder_hls_discontinuities(self, vbody)
         self.assertNotIn("/hls/real/", vbody)
         subs = FakeHandler()
@@ -1986,7 +2023,7 @@ class PlaceholderServeTest(unittest.TestCase):
              patch.object(placeholder, "status_for",
                           return_value={"ok": True, "text": "waiting"}):
             placeholder.serve(subs, path + "/hls/subs.m3u8")
-        self.assertIn("#EXT-X-ENDLIST", subs.wfile.getvalue().decode())
+        self.assertNotIn("#EXT-X-ENDLIST", subs.wfile.getvalue().decode())
         # The next playback uses the original real-video path.
         h2 = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1996,6 +2033,21 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(h2, path)
         self.assertEqual(h2.responses, [302])
         self.assertEqual(h2.header("Location"), "http://x/real")
+        self.assertIsNone(placeholder._hls_session(placeholder.parse_path(path)))
+
+    def test_hls_cleanup_drops_ready_endlist_session_after_ttl(self):
+        key = ("z", 1, 1, False)
+        now = time.time()
+        ready = {"key": key, "started": now, "last_seen": now,
+                 "ready": True, "ready_mode": "endlist",
+                 "ready_at": now - placeholder._HLS_READY_HOLD_SECONDS - 1}
+        with placeholder._HLS_LOCK:
+            placeholder._HLS_SESSIONS[key] = ready
+        self.addCleanup(placeholder._HLS_SESSIONS.pop, key, None)
+        placeholder._hls_cleanup_stale(now + placeholder._HLS_ENDLIST_GRACE + 1)
+        self.assertIn(key, placeholder._HLS_SESSIONS)
+        placeholder._hls_cleanup_stale(now + placeholder._HLS_TTL + 1)
+        self.assertNotIn(key, placeholder._HLS_SESSIONS)
 
     def test_hls_cleanup_drops_ended_session_after_grace(self):
         key = ("x", 1, 1, False)
@@ -2012,7 +2064,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertIn(("y", 1, 1, False), placeholder._HLS_SESSIONS)
         placeholder._HLS_SESSIONS.pop(("y", 1, 1, False), None)
 
-    def test_hls_real_worker_complex_source_falls_back(self):
+    def test_hls_real_worker_complex_source_holds_ready(self):
         ff = self.root / "ff"
         ff.write_bytes(b"")
         session = {"real_status": "probing"}
@@ -2026,19 +2078,27 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertTrue(session["fallback"])
         self.assertEqual(session["real_reason"], "多个音轨")
         self.assertNotIn("real_segments", session)
-        self.assertNotIn("ready", session)
+        self.assertTrue(session.get("ready"))
+        self.assertEqual(session["ph_text"], placeholder._HLS_READY_TEXT)
+        body = placeholder._hls_video_manifest(dict(
+            session, base_path="/v/placeholder/abcdef123456/S01E01",
+            started=time.time(), ph_count=2, ready_mode="endlist"))
+        self.assertNotIn("#EXT-X-ENDLIST", body)
+        assert_placeholder_hls_discontinuities(self, body)
 
-    def test_hls_real_worker_ffmpeg_unavailable_falls_back(self):
+    def test_hls_real_worker_ffmpeg_unavailable_holds_ready(self):
         session = {"real_status": "probing"}
         with patch.object(placeholder, "_find_ffmpeg", return_value=""):
             placeholder._hls_real_worker(session, {}, "http://x/real", "trace")
         self.assertEqual(session["real_status"], "failed")
         self.assertTrue(session["real_done"])
         self.assertTrue(session["fallback"])
+        self.assertTrue(session.get("ready"))
+        self.assertEqual(session["ph_text"], placeholder._HLS_READY_TEXT)
         body = placeholder._hls_video_manifest(dict(
             session, base_path="/v/placeholder/abcdef123456/S01E01",
-            started=time.time(), ph_count=2))
-        self.assertIn("#EXT-X-ENDLIST", body)
+            started=time.time(), ph_count=2, ready_mode="endlist"))
+        self.assertNotIn("#EXT-X-ENDLIST", body)
         assert_placeholder_hls_discontinuities(self, body)
 
 

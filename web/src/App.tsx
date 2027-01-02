@@ -4453,7 +4453,7 @@ function Settings(p: Any) {
               <option value="endlist">提示后结束（默认）</option>
               <option value="continue">切真实分片续播</option>
             </select>
-            <span className="text-xs leading-5 opacity-75">提示后结束：真实视频就绪后字幕提示「视频已就绪，请重新点击播放」约 2 秒并结束本次占位清单，重新点播走已有真实视频原路径（302 或原路径），几乎不额外占用 CPU/磁盘。续播：用 ffmpeg 把真实视频切成 2s TS 分片并在同一清单追加 DISCONTINUITY 继续播放，不重新点播，但会增加 ffmpeg 封装 CPU、内存与临时磁盘写入。</span>
+            <span className="text-xs leading-5 opacity-75">提示后结束：真实视频就绪后保持转圈画面与字幕提示「视频已就绪，请重新点击播放」，占位清单不追加 ENDLIST，避免播放器误判播完自动跳集；用户手动返回并重新点播时走已有真实视频原路径（302 或原路径），几乎不额外占用 CPU/磁盘。续播：用 ffmpeg 把真实视频切成 2s TS 分片并在同一清单追加 DISCONTINUITY 继续播放，不重新点播，但会增加 ffmpeg 封装 CPU、内存与临时磁盘写入。</span>
           </Field>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
