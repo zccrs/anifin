@@ -187,6 +187,18 @@ def _sanitize(cfg):
     cfg.pop("vod_mode", None)
     if cfg.get("placeholder_hls_ready_mode") not in PLACEHOLDER_HLS_READY_MODES:
         cfg["placeholder_hls_ready_mode"] = "endlist"
+    # Migrate pre-4K default 640x360 dimensions. Default asset/subtitle mode
+    # always uses the bundled 4K asset; legacy text mode keeps explicit sizes.
+    if (cfg.get("placeholder_hls_subtitles", True)
+            and not cfg.get("placeholder_legacy_text_video", False)):
+        try:
+            width = int(cfg.get("placeholder_video_width", 3840))
+            height = int(cfg.get("placeholder_video_height", 2160))
+        except (TypeError, ValueError):
+            width = height = 0
+        if (width, height) == (640, 360):
+            cfg["placeholder_video_width"] = 3840
+            cfg["placeholder_video_height"] = 2160
     timing_cfg = cfg.get("timing")
     if isinstance(timing_cfg, dict):
         cfg["timing"] = {k: v for k, v in timing_cfg.items() if k in timing.LIMITS}

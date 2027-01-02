@@ -4,7 +4,7 @@
 播放请求到达时：
 - 已有真实视频/.strm → 302 到真实播放地址；
 - 真实视频未就绪 → 先按 placeholder_wait_seconds 等待，超时后返回占位 HLS 流
-  （内置 6 秒 4K 占位视频直接作为 6 秒分片 + 每秒刷新的 WebVTT 状态字幕）；
+  （内置 6 秒 4K 占位视频直接作为 6 秒分片 + 与视频分片对齐的 WebVTT 状态字幕）；
 - 真实视频就绪后按 placeholder_hls_ready_mode 处理：默认保持占位流、占位视频
   与字幕提示直到用户重新点播，重新点播走原路径；continue 则切真实分片续播；
 - 未加入喜爱 → 同时触发单集试看下载。
@@ -32,13 +32,16 @@ PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
 _HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real|sub)/(\d+)\.(ts|vtt)$")
 _HLS_SEG_DURATION = 6.0
-_HLS_SUB_SEG_DURATION = 1.0
+# Apple HLS authoring 5.5/5.6: live subtitle renditions must use the same
+# target duration and content span as video. Keep VTT segments aligned 1:1
+# with the 6s placeholder video segments so AVPlayer/SenPlayer can attach them.
+_HLS_SUB_SEG_DURATION = _HLS_SEG_DURATION
 _HLS_STATUS_REFRESH_INTERVAL = 0.5
 _HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
-_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v8"
+_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v9"
 _HLS_PLACEHOLDER_ASSET = os.path.join("assets", "placeholder-loop.mp4")
 _HLS_REAL_TIMEOUT = 1800
 _HLS_READY_HOLD_SECONDS = 2.0
@@ -760,6 +763,10 @@ def _hls_use_static_video(cfg=None):
         cfg.get("placeholder_legacy_text_video", False))
 
 
+def _hls_placeholder_profile(cfg=None):
+    return "High" if _hls_use_static_video(cfg) else "Constrained Baseline"
+
+
 def _hls_placeholder_codec(cfg=None, static=True):
     width, height = _hls_dimensions(cfg)
     level = _hls_h264_level(width, height)
@@ -1444,6 +1451,11 @@ def _hls_dimensions(cfg=None):
     height = _read("placeholder_video_height", 2160)
     width = max(320, min(width, 3840))
     height = max(180, min(height, 2160))
+    # Pre-4K configs explicitly persisted 640x360. In default asset/subtitle
+    # mode always serve the native 4K asset instead of staying at 360p; keep
+    # explicit dimensions for legacy text mode and other custom sizes.
+    if (width, height) == (640, 360) and _hls_use_static_video(cfg):
+        width, height = 3840, 2160
     return width - width % 2, height - height % 2
 
 
@@ -2010,10 +2022,9 @@ def _hls_subtitle_manifest(session, sign_url=None):
         if real_segments or frozen:
             ph_sub_count = min(ph_slots, max_slots)
         else:
-            # Clients backed by 6s video segments refresh the subtitle
-            # playlist only when the video playlist reloads. Keep one full
-            # video segment plus a one-second margin of 1s VTT segments
-            # listed so subtitles stay visible between video reloads.
+            # Subtitle rendition uses the same 6s segmentation/target
+            # duration as video (Apple HLS 5.5/5.6) and mirrors the video
+            # manifest's lookahead so both playlists expose the same span.
             lookahead_slots = max(1, int(math.ceil(
                 _HLS_SEG_DURATION / _HLS_SUB_SEG_DURATION)))
             elapsed_slots = max(

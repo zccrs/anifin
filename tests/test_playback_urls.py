@@ -340,8 +340,18 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertEqual(len(streams), 2)
         self.assertEqual((streams[0]["Profile"], streams[0]["Level"],
                           streams[0]["Width"], streams[0]["Height"]),
-                         ("Constrained Baseline", 30, 640, 360))
+                         ("High", 51, 3840, 2160))
         self.assertEqual((streams[1]["Type"], streams[1]["Codec"]), ("Audio", "aac"))
+        # Legacy text mode keeps explicit 640x360 dimensions and Baseline.
+        legacy_cfg = dict(cfg, placeholder_hls_subtitles=False)
+        legacy_source = {"Path": INTERNAL + PATH, "Container": "strm",
+                         "MediaStreams": []}
+        self.assertTrue(P.normalize_playback_info(
+            {"MediaSources": [legacy_source]}, legacy_cfg))
+        legacy_streams = legacy_source["MediaStreams"]
+        self.assertEqual((legacy_streams[0]["Profile"], legacy_streams[0]["Level"],
+                          legacy_streams[0]["Width"], legacy_streams[0]["Height"]),
+                         ("Constrained Baseline", 30, 640, 360))
 
     def test_playback_info_uses_active_continue_real_stream_metadata(self):
         cfg = dict(CFG, placeholder_hls_ready_mode="continue",
