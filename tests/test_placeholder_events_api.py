@@ -70,6 +70,12 @@ class FakeHandler:
         return None
 
 
+def assert_placeholder_hls_discontinuities(test_case, manifest):
+    segments = re.findall(r"/hls/ph/\d+\.ts", manifest)
+    test_case.assertEqual(
+        manifest.count("#EXT-X-DISCONTINUITY"), max(0, len(segments) - 1))
+
+
 class PlaceholderHelpersTest(unittest.TestCase):
     def test_make_url_and_parse_path_edge_cases(self):
         cfg = {"public_base": "http://example.test"}
@@ -417,7 +423,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
             subs = placeholder._hls_subtitle_manifest(session)
             self.assertNotIn("#EXT-X-ENDLIST", video)
             self.assertNotIn("#EXT-X-ENDLIST", subs)
-            self.assertNotIn("#EXT-X-DISCONTINUITY", video)
+            assert_placeholder_hls_discontinuities(self, video)
             self.assertNotIn("/hls/real/", video)
             self.assertIn("视频已就绪，请重新点击播放", placeholder._hls_subtitle_vtt(session, 0))
             session["ready_at"] = time.time() - placeholder._HLS_READY_HOLD_SECONDS - 0.1
@@ -426,7 +432,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
             self.assertIn("#EXT-X-ENDLIST", video)
             self.assertIn("#EXT-X-ENDLIST", subs)
             self.assertIn("#EXTINF:1.000000,", subs)
-            self.assertNotIn("#EXT-X-DISCONTINUITY", video)
+            assert_placeholder_hls_discontinuities(self, video)
             self.assertNotIn("/hls/real/", video)
             spinner = placeholder._hls_placeholder_ts("must not be rendered", static=True,
                                                        cfg={"placeholder_video_width": 640,
@@ -798,7 +804,7 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertIn("#EXT-X-TARGETDURATION:1", vbody)
         self.assertIn(path + "/hls/ph/0.ts", vbody)
         self.assertIn(path + "/hls/ph/1.ts", vbody)
-        self.assertNotIn("#EXT-X-DISCONTINUITY", vbody)
+        assert_placeholder_hls_discontinuities(self, vbody)
         self.assertNotIn("#EXT-X-ENDLIST", vbody)
         self.assertNotIn("/hls/real/", vbody)
         self.assertNotIn(302, h.responses)
@@ -883,7 +889,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(vtt, path + "/hls/sub/0.vtt")
         self.assertNotIn("#EXT-X-ENDLIST", v1.wfile.getvalue().decode())
         self.assertNotIn("#EXT-X-ENDLIST", s1.wfile.getvalue().decode())
-        self.assertNotIn("#EXT-X-DISCONTINUITY", v1.wfile.getvalue().decode())
+        assert_placeholder_hls_discontinuities(self, v1.wfile.getvalue().decode())
         self.assertNotIn("/hls/real/", v1.wfile.getvalue().decode())
         self.assertIn("视频已就绪，请重新点击播放", vtt.wfile.getvalue().decode())
         # After the ~2s hold both manifests end with ENDLIST.
@@ -898,7 +904,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(s2, path + "/hls/subs.m3u8")
         v2body = v2.wfile.getvalue().decode()
         self.assertIn("#EXT-X-ENDLIST", v2body)
-        self.assertNotIn("#EXT-X-DISCONTINUITY", v2body)
+        assert_placeholder_hls_discontinuities(self, v2body)
         self.assertNotIn("/hls/real/", v2body)
         self.assertIn("#EXT-X-ENDLIST", s2.wfile.getvalue().decode())
         # The next playback goes through the existing real-video 302 path.
@@ -1080,7 +1086,7 @@ class PlaceholderServeTest(unittest.TestCase):
                     self.assertNotIn("real_segments", session)
                     video = placeholder._hls_video_manifest(session)
                     self.assertIn("#EXT-X-ENDLIST", video)
-                    self.assertNotIn("#EXT-X-DISCONTINUITY", video)
+                    assert_placeholder_hls_discontinuities(self, video)
                     self.assertNotIn("/hls/real/", video)
                     self.assertIn("#EXT-X-ENDLIST",
                                   placeholder._hls_subtitle_manifest(session))
@@ -1633,13 +1639,13 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertNotIn("real_segments", session)
         body = placeholder._hls_video_manifest(session)
         self.assertNotIn("#EXT-X-ENDLIST", body)
-        self.assertNotIn("#EXT-X-DISCONTINUITY", body)
+        assert_placeholder_hls_discontinuities(self, body)
         self.assertIn("视频已就绪，请重新点击播放",
                       placeholder._hls_subtitle_vtt(session, 0))
         session["ready_at"] = time.time() - placeholder._HLS_READY_HOLD_SECONDS - 0.1
         body = placeholder._hls_video_manifest(session)
         self.assertIn("#EXT-X-ENDLIST", body)
-        self.assertNotIn("#EXT-X-DISCONTINUITY", body)
+        assert_placeholder_hls_discontinuities(self, body)
         self.assertNotIn("/hls/real/", body)
 
     def test_hls_active_complex_session_ends_manifest(self):
@@ -1679,7 +1685,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(video, path + "/hls/video.m3u8")
         vbody = video.wfile.getvalue().decode()
         self.assertIn("#EXT-X-ENDLIST", vbody)
-        self.assertNotIn("#EXT-X-DISCONTINUITY", vbody)
+        assert_placeholder_hls_discontinuities(self, vbody)
         self.assertNotIn("/hls/real/", vbody)
         subs = FakeHandler()
         with patch.object(placeholder.C, "load", return_value=cfg), \
@@ -1742,7 +1748,7 @@ class PlaceholderServeTest(unittest.TestCase):
             session, base_path="/v/placeholder/abcdef123456/S01E01",
             started=time.time(), ph_count=2))
         self.assertIn("#EXT-X-ENDLIST", body)
-        self.assertNotIn("#EXT-X-DISCONTINUITY", body)
+        assert_placeholder_hls_discontinuities(self, body)
 
 
 class HlsPrewarmTest(unittest.TestCase):

@@ -1595,6 +1595,11 @@ def _hls_video_manifest(session, sign_url=None):
         "#EXT-X-MEDIA-SEQUENCE:0",
     ]
     for index in range(ph_count):
+        # Every placeholder URI serves the same one-second TS file. Its
+        # transport timestamps restart at zero, so each repeated segment is
+        # a declared timestamp discontinuity for HLS demuxers.
+        if index:
+            lines.append("#EXT-X-DISCONTINUITY")
         lines.append("#EXTINF:%.3f," % _HLS_SEG_DURATION)
         lines.append(_hls_segment_url(base_path, "ph", index, sign_url))
     if segments:
