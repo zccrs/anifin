@@ -26,6 +26,7 @@ import config as C
 import meta_layout as ML
 import library
 import timing
+import hls_utils
 
 PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
@@ -1241,7 +1242,7 @@ def _hls_parse_real_playlist(rdir):
         line = raw.strip()
         if line.startswith("#EXT-X-TARGETDURATION:"):
             try:
-                target = max(2, int(float(line.split(":", 1)[1])))
+                target = max(2, int(math.ceil(float(line.split(":", 1)[1]))))
             except Exception:
                 pass
         elif line.startswith("#EXTINF:"):
@@ -1258,6 +1259,53 @@ def _hls_parse_real_playlist(rdir):
                 segments.append((name, max(0.001, duration)))
             duration = None
     return segments, target, endlist
+
+
+def _hls_bandwidths(session, ph_count):
+    """Measure the currently available single-rendition HLS segment window."""
+    entries = []
+    ph_path = str(session.get("ph_ts") or "")
+    try:
+        ph_size = os.path.getsize(ph_path) if ph_path else 0
+    except OSError:
+        ph_size = 0
+    if ph_size:
+        entries.extend((ph_size, float(_HLS_SEG_DURATION)) for _ in range(max(0, ph_count)))
+    real_dir = str(session.get("real_dir") or "")
+    for item in session.get("real_segments") or []:
+        if not isinstance(item, (tuple, list)) or len(item) < 2:
+            continue
+        name, duration = item[0], item[1]
+        try:
+            size = os.path.getsize(os.path.join(real_dir, os.path.basename(str(name))))
+            duration = float(duration)
+        except (OSError, TypeError, ValueError):
+            continue
+        if size > 0 and math.isfinite(duration) and duration > 0:
+            entries.append((size, duration))
+    if not entries:
+        # The placeholder encoder's configured video and audio rates plus TS
+        # mux overhead give a conservative representative value during startup.
+        return 1_500_000, 1_500_000
+
+    total_bits = sum(size * 8 for size, _duration in entries)
+    total_duration = sum(duration for _size, duration in entries)
+    average = max(1, int(math.ceil(total_bits / total_duration)))
+    target = max(1, int(math.ceil(max(duration for _size, duration in entries))))
+    min_window = target * 0.5
+    max_window = target * 1.5
+    peak = average
+    for start in range(len(entries)):
+        bits = 0
+        duration = 0.0
+        for size, segment_duration in entries[start:]:
+            bits += size * 8
+            duration += segment_duration
+            if duration >= min_window and duration < max_window:
+                peak = max(peak, int(math.ceil(bits / duration)))
+            if duration >= max_window:
+                break
+    return max(average, peak), average
 
 
 def _hls_real_worker(session, cfg, real_url, trace):
@@ -1540,7 +1588,9 @@ def _hls_video_manifest(session, sign_url=None):
             _hls_mark_endlist_locked(session, now)
     lines = [
         "#EXTM3U",
-        "#EXT-X-VERSION:3",
+        "#EXT-X-VERSION:4",
+        "#EXT-X-PLAYLIST-TYPE:EVENT",
+        "#EXT-X-INDEPENDENT-SEGMENTS",
         "#EXT-X-TARGETDURATION:%d" % target,
         "#EXT-X-MEDIA-SEQUENCE:0",
     ]
@@ -1562,6 +1612,7 @@ def _hls_manifest(session, sign_url=None):
         return _hls_video_manifest(session, sign_url)
     with _HLS_LOCK:
         base = str(session.get("base_path") or "")
+        ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
         real_info = (dict(session.get("real_stream_info") or {})
                      if session.get("real_started") or session.get("real_segments") else {})
     sub = _hls_sign_path(base + "/hls/subs.m3u8", sign_url)
@@ -1581,20 +1632,26 @@ def _hls_manifest(session, sign_url=None):
         codec = "avc1.42c0%02x" % level
         frame_rate = float(_HLS_FRAME_RATE)
         audio_streams = 1
-    codecs = [codec] if codec else []
+    # Our own HLS encoder is always H.264 Baseline plus AAC when present.
+    # Do not emit an incomplete CODECS value if probe metadata is unavailable.
+    if not codec:
+        codec = "avc1.42c0%02x" % _hls_h264_level(width, height)
+    codecs = [codec]
     if audio_streams:
         codecs.append("mp4a.40.2")
-    attrs = "BANDWIDTH=1500000"
-    if codecs:
-        attrs += ',CODECS="%s"' % ",".join(codecs)
+    if session.get("subtitles", True):
+        codecs.append("wvtt")
+    bandwidth, average_bandwidth = _hls_bandwidths(session, ph_count)
+    attrs = "BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d" % (bandwidth, average_bandwidth)
+    attrs += ',CODECS="%s"' % ",".join(codecs)
     if width > 0 and height > 0:
         attrs += ",RESOLUTION=%dx%d" % (width, height)
     if frame_rate > 0:
         attrs += ",FRAME-RATE=%.3f" % frame_rate
-    attrs += ',SUBTITLES="status"'
-    return ("#EXTM3U\n#EXT-X-VERSION:3\n"
+    attrs += ',CLOSED-CAPTIONS=NONE,SUBTITLES="status"'
+    return ("#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-INDEPENDENT-SEGMENTS\n"
             '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="status",NAME="播放状态",'
-            'DEFAULT=YES,AUTOSELECT=YES,URI="%s"\n'
+            'DEFAULT=YES,AUTOSELECT=YES,FORCED=NO,LANGUAGE="zh",URI="%s"\n'
             "#EXT-X-STREAM-INF:%s\n%s\n" % (sub, attrs, video))
 
 
@@ -1602,18 +1659,36 @@ def _hls_subtitle_manifest(session, sign_url=None):
     now = time.time()
     with _HLS_LOCK:
         started = float(session.get("started") or now)
-        count = max(_HLS_INITIAL_SEGMENTS, min(int(max(0, now - started)) + 1,
-                                               _HLS_MAX_PLACEHOLDER_SEGMENTS))
-        session["sub_count"] = max(count, int(session.get("sub_count") or 0))
-        count = session["sub_count"]
+        ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
+        real_started = bool(session.get("real_started"))
+        real_segments = list(session.get("real_segments") or [])
+        if not real_started and not real_segments:
+            elapsed_count = max(
+                _HLS_INITIAL_SEGMENTS,
+                min(int(max(0, now - started) // _HLS_SEG_DURATION) + 1,
+                    _HLS_MAX_PLACEHOLDER_SEGMENTS))
+            ph_count = max(ph_count, elapsed_count)
+            session["ph_count"] = ph_count
+        count = ph_count + len(real_segments)
+        session["sub_count"] = count
+        target = max(1, int(session.get("real_target_duration") or 1))
+        if real_segments:
+            target = max(target, int(math.ceil(max(
+                float(duration) for _name, duration in real_segments))))
         ended = _hls_manifest_ended(session, now)
         if ended:
             _hls_mark_endlist_locked(session, now)
         base = str(session.get("base_path") or "")
-    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:1",
+    lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-PLAYLIST-TYPE:EVENT",
+             "#EXT-X-TARGETDURATION:%d" % target,
              "#EXT-X-MEDIA-SEQUENCE:0"]
     for i in range(count):
-        lines.extend(("#EXTINF:1.000,", _hls_sign_path("%s/hls/sub/%d.vtt" % (base, i), sign_url)))
+        if i == ph_count and real_segments:
+            lines.append("#EXT-X-DISCONTINUITY")
+        duration = (float(real_segments[i - ph_count][1])
+                    if i >= ph_count else float(_HLS_SEG_DURATION))
+        lines.extend(("#EXTINF:%.6f," % duration,
+                      _hls_sign_path("%s/hls/sub/%d.vtt" % (base, i), sign_url)))
     if ended:
         lines.append("#EXT-X-ENDLIST")
     return "\n".join(lines) + "\n"
@@ -1626,14 +1701,42 @@ def _hls_subtitle_vtt(session, index):
         else:
             status = str(session.get("ph_text") or "正在准备播放")
         title = str(session.get("subtitle_title") or "")
+        ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
+        real_segments = list(session.get("real_segments") or [])
+    index = max(0, int(index))
+    if index < ph_count:
+        duration = float(_HLS_SEG_DURATION)
+        timestamp = index * _HLS_SEG_DURATION
+    else:
+        real_index = index - ph_count
+        if real_index >= len(real_segments):
+            duration = float(_HLS_SEG_DURATION)
+            timestamp = index * _HLS_SEG_DURATION
+        else:
+            duration = max(0.001, float(real_segments[real_index][1]))
+            timestamp = ph_count * _HLS_SEG_DURATION + sum(
+                max(0.001, float(entry[1])) for entry in real_segments[:real_index])
+    duration_ms = max(1, int(round(duration * 1000)))
+    dh, remainder = divmod(duration_ms, 3_600_000)
+    dm, remainder = divmod(remainder, 60_000)
+    ds, dms = divmod(remainder, 1000)
+    cue_end = "%02d:%02d:%02d.%03d" % (dh, dm, ds, dms)
+    mpegts = int(round(timestamp * 90_000)) % (1 << 33)
     safe = (title + ("  " if title else "") + status).replace("-->", "→")
-    return "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n%s\n" % safe
+    return ("WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:%d\n\n"
+            "00:00:00.000 --> %s\n%s\n" % (mpegts, cue_end, safe))
 
 
 def _send_hls_manifest(handler, body):
     data = body.encode("utf-8")
+    compressed = hls_utils.accepts_gzip(getattr(handler, "headers", {}))
+    if compressed:
+        data = hls_utils.gzip_bytes(data)
     handler.send_response(200)
-    handler.send_header("Content-Type", "application/vnd.apple.mpegurl")
+    handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+    if compressed:
+        handler.send_header("Content-Encoding", "gzip")
+    handler.send_header("Vary", "Accept-Encoding")
     handler.send_header("Cache-Control", "no-store")
     handler.send_header("Content-Length", str(len(data)))
     handler.end_headers()
