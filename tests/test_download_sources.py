@@ -399,6 +399,112 @@ class DownloadSourcesTest(unittest.TestCase):
         self.assertTrue((wd / "测试电影 (2026).sources.json").is_file())
         self.assertFalse((wd / "Season 01").exists())
 
+    def _fuse_shadow_layers(self, rel, work):
+        """Build visible FUSE shadow + upper + metadata lower work layers."""
+        import meta_layout as ML
+        meta = self.root
+        upper = self.root / "upper"
+        lower = self.root / "lower"
+        vis_dir = meta / rel / "Season 01"
+        up_dir = upper / rel / "Season 01"
+        low_dir = lower / rel / "Season 01"
+        for d in (vis_dir, up_dir, low_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        subset = [{"source": "bilibili", "release_title": "魂环 P1",
+                   "season": 1, "episode": 1,
+                   "bili_ep": {"bvid": "BVOLD", "page": 1, "cid": 1}}]
+        meta_rows = [
+            {"source": "mikan_cn", "release_title": "[元数据] 魂环 - 01",
+             "infohash": "a" * 40, "season": 1, "episode": 1},
+            {"source": "anime_garden", "release_title": "[元数据字幕组] 魂环 - 01",
+             "infohash": "b" * 40, "season": 1, "episode": 1},
+        ]
+        ep2_row = {"source": "mikan_cn", "release_title": "[元数据] 魂环 - 02",
+                   "infohash": "e" * 40, "season": 1, "episode": 2}
+        for d, rows in ((vis_dir, subset), (up_dir, subset)):
+            (d / "S01E01.sources.json").write_text(json.dumps({
+                "season": 1, "episode": 1, "default_index": 0, "sources": rows,
+            }, ensure_ascii=False), encoding="utf-8")
+        (low_dir / "S01E01.sources.json").write_text(json.dumps({
+            "season": 1, "episode": 1, "default_index": 0, "sources": meta_rows,
+        }, ensure_ascii=False), encoding="utf-8")
+        (low_dir / "S01E02.sources.json").write_text(json.dumps({
+            "season": 1, "episode": 2, "default_index": 0, "sources": [ep2_row],
+        }, ensure_ascii=False), encoding="utf-8")
+        patches = [
+            patch.object(ML, "writable_meta_root", return_value=str(upper)),
+            patch.object(ML, "is_fuse_view_path", return_value=True),
+            patch.object(ML, "META_ROOT", str(meta)),
+            patch.object(ML, "OFFICIAL_ROOT", str(lower)),
+            patch.object(ML, "BUILTIN_ROOT", str(self.root / "missing-builtin")),
+            patch.object(ML, "LOCAL_ROOT", str(self.root / "missing-local")),
+        ]
+        return meta, upper, lower, patches
+
+    def test_fuse_shadowed_metadata_sources_survive_refresh_and_read(self):
+        """FUSE upper sidecar shadowing lower must not drop metadata sources."""
+        rel = "动漫/2027年-冬季番/魂环 (2027)"
+        work = {
+            "id": "w1", "title": "魂环", "year": "2027", "path": rel,
+            "seasons": [{"season": 1, "episodes": [{"ep": 1}, {"ep": 2}]}],
+        }
+        meta, upper, lower, patches = self._fuse_shadow_layers(rel, work)
+        for p in patches:
+            p.start()
+        try:
+            new_row = {"source": "mikan_cn", "release_title": "[刷新] 魂环 - 01",
+                       "infohash": "d" * 40, "season": 1, "episode": 1}
+            DS.merge_and_write_sidecars(work, str(meta), rel, 1, {1: [new_row]})
+            saved = json.loads((upper / rel / "Season 01" / "S01E01.sources.json")
+                               .read_text(encoding="utf-8"))["sources"]
+            saved_hashes = {s.get("infohash") for s in saved}
+            self.assertTrue({"a" * 40, "b" * 40, "d" * 40} <= saved_hashes, saved_hashes)
+            self.assertIn("BVOLD", {(s.get("bili_ep") or {}).get("bvid") for s in saved})
+            # The read path must also merge the shadowed metadata lower rows.
+            rows = DS.sources_for_work("w1", meta_dir=str(meta), rel_path=rel, work=work)
+            row_hashes = {s.get("infohash") for s in rows}
+            self.assertTrue({"a" * 40, "b" * 40, "d" * 40, "e" * 40} <= row_hashes,
+                            row_hashes)
+            eps = DS.episode_sources(str(meta / rel), work=work)
+            ep_hashes = {s.get("infohash") for s in eps[(1, 1)]["sources"]}
+            self.assertTrue({"a" * 40, "b" * 40} <= ep_hashes, ep_hashes)
+            all_eps = DS.episode_sources(
+                str(meta / rel), work=work,
+                extra_roots=DS.work_layer_dirs("w1", meta_dir=str(meta), rel_path=rel))
+            all_hashes = {s.get("infohash") for s in all_eps[(1, 1)]["sources"]}
+            self.assertTrue({"a" * 40, "b" * 40, "d" * 40} <= all_hashes, all_hashes)
+            defs = DS.defaults_for_work("w1", meta_dir=str(meta), rel_path=rel)
+            self.assertIn((1, 2), defs)
+        finally:
+            for p in reversed(patches):
+                p.stop()
+
+    def test_fuse_shadowed_metadata_sources_survive_ugc_refresh(self):
+        """Bilibili UGC refresh must also merge lower metadata sidecars."""
+        rel = "动漫/2027年-冬季番/魂环 (2027)"
+        work = {
+            "id": "w1", "title": "魂环", "year": "2027", "path": rel,
+            "seasons": [{"season": 1, "episodes": [{"ep": 1}]}],
+        }
+        meta, upper, _lower, patches = self._fuse_shadow_layers(rel, work)
+        for p in patches:
+            p.start()
+        try:
+            DS.persist_ugc_bili_sources("w1", str(meta), rel, [{
+                "source": "bilibili", "release_title": "[新B站] 魂环 P1",
+                "season": 1, "episode": 1,
+                "bili_ep": {"bvid": "BVNEW", "page": 1, "cid": 2},
+            }])
+            saved = json.loads((upper / rel / "Season 01" / "S01E01.sources.json")
+                               .read_text(encoding="utf-8"))["sources"]
+            hashes = {s.get("infohash") for s in saved}
+            self.assertTrue({"a" * 40, "b" * 40} <= hashes, hashes)
+            bvids = {(s.get("bili_ep") or {}).get("bvid") for s in saved}
+            self.assertTrue({"BVOLD", "BVNEW"} <= bvids, bvids)
+        finally:
+            for p in reversed(patches):
+                p.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

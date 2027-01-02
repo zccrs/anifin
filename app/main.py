@@ -2083,7 +2083,13 @@ class H(BaseHTTPRequestHandler):
                 try:
                     import download_sources as _DS
                     root = _work_metadata_root(cfg, w)
-                    sources = _DS.episode_sources(root, work=w)
+                    try:
+                        _layer_roots = _DS.work_layer_dirs(
+                            str(wid), meta_dir=cfg.get("meta_dir") or ML.DEFAULT_USER_ROOT,
+                            rel_path=w.get("path"))
+                    except Exception:
+                        _layer_roots = []
+                    sources = _DS.episode_sources(root, work=w, extra_roots=_layer_roots)
                     import danmaku
                     danmaku_files = danmaku.files(root)
                     # Detail is a local read path only: real stream addresses are
