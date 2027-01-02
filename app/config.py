@@ -29,8 +29,6 @@ DEFAULTS = {
     "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "direct",            # direct 或 proxy；直连不可用时自动回退代理
     "placeholder_hls_ready_mode": "endlist",  # endlist=就绪提示保持占位待重播；continue=切 2s 真实分片续播
-    "placeholder_video_width": 3840,      # 占位画面尺寸；最高支持 3840x2160
-    "placeholder_video_height": 2160,
     "placeholder_hls_subtitles": True,    # HLS 播放状态与进度使用 WebVTT
     "placeholder_legacy_text_video": False,  # 兼容不支持字幕的播放器
     "storage": {

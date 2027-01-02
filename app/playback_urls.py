@@ -369,7 +369,8 @@ def normalize_playback_info(data, cfg, device_profile=None):
     has_device_profile = isinstance(device_profile, dict)
     for source in placeholders:
         real_info = placeholder.hls_current_stream_info(source.get("Path"))
-        profile = str(real_info.get("profile") or "Constrained Baseline")
+        profile = str(real_info.get("profile")
+                      or placeholder._hls_placeholder_profile(cfg))
         stream_level = int(real_info.get("level") or level)
         stream_width = int(real_info.get("width") or width)
         stream_height = int(real_info.get("height") or height)
