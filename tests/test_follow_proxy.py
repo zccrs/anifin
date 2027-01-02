@@ -158,6 +158,16 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(multi_out.count('SUBTITLES="anifin-status"'), 2)
         self.assertNotIn("api_key", multi_out)
 
+    def test_master_hls_adds_webvtt_when_codecs_is_first_attribute(self):
+        iid = "9" * 32
+        source = ("#EXTM3U\n"
+                  '#EXT-X-STREAM-INF:CODECS="avc1.640028,mp4a.40.2"\n'
+                  "stream.m3u8\n")
+        out = jfproxy._with_status_subtitle(source, iid).decode()
+        self.assertIn('CODECS="avc1.640028,mp4a.40.2,wvtt"', out)
+        self.assertIn('SUBTITLES="anifin-status"', out)
+        self.assertIn('TYPE=SUBTITLES,GROUP-ID="anifin-status"', out)
+
     def test_hls_playlist_gzip_negotiation_and_mime(self):
         handler = ProxyHandler("/Videos/master.m3u8")
         handler.headers["Accept-Encoding"] = "gzip, identity;q=0.1"
