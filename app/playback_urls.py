@@ -40,7 +40,7 @@ def allowed_hosts(cfg=None):
     if um:
         hosts.add(urllib.parse.urlsplit(um).netloc.lower())
     return hosts
-_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:(?:S\d+E\d+|movie)(?:\.mp4)?|(?:S\d+E\d+|movie)/hls/(?:video\.m3u8|subs\.m3u8|(?:ph|real)/(?:init\.mp4|\d+\.(?:ts|m4s|vtt))|sub/\d+\.vtt))|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
+_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:(?:S\d+E\d+|movie)(?:\.mp4)?|(?:S\d+E\d+|movie)/hls/(?:video\.m3u8|ts\.m3u8|fmp4\.m3u8|subs\.m3u8|(?:ph|real)/(?:init\.mp4|\d+\.(?:ts|m4s|vtt))|sub/\d+\.vtt))|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
 
 
 def valid_path(path):
@@ -527,7 +527,9 @@ def serve_placeholder_subtitle(handler, item_id, media_source_id, stream_index):
         return False
     import placeholder
     parsed = placeholder.parse_path(entry[0])
-    session = placeholder._hls_session(parsed) if parsed else None
+    session = ((placeholder._hls_session(parsed)
+                or placeholder._hls_session(parsed, compat=True))
+               if parsed else None)
     if not session:
         return False
     with placeholder._HLS_LOCK:
