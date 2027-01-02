@@ -499,17 +499,30 @@ def normalize_playback_info(data, cfg, device_profile=None, item_id=""):
     return changed
 
 
-def serve_placeholder_subtitle(handler, item_id, media_source_id, stream_index):
-    """Serve the external WebVTT route used by Jellyfin clients such as SenPlayer."""
+def _placeholder_subtitle_entry(item_id, media_source_id, stream_index):
     key = _subtitle_source_key(item_id, media_source_id, stream_index)
     if not key:
-        return False
+        return None
     now = time.time()
     with _PLACEHOLDER_SUBTITLE_LOCK:
         entry = _PLACEHOLDER_SUBTITLE_SOURCES.get(key)
         if entry and entry[1] <= now:
             _PLACEHOLDER_SUBTITLE_SOURCES.pop(key, None)
             entry = None
+    return entry
+
+
+def placeholder_subtitle_registered(item_id, media_source_id, stream_index):
+    """True when this item source advertises an Anifin status subtitle route."""
+    return _placeholder_subtitle_entry(item_id, media_source_id, stream_index) is not None
+
+
+def serve_placeholder_subtitle(handler, item_id, media_source_id, stream_index):
+    """Serve the external WebVTT route used by Jellyfin clients such as SenPlayer.
+
+    The caller must authenticate the Jellyfin request before calling this.
+    """
+    entry = _placeholder_subtitle_entry(item_id, media_source_id, stream_index)
     if not entry:
         return False
     import placeholder
@@ -518,7 +531,8 @@ def serve_placeholder_subtitle(handler, item_id, media_source_id, stream_index):
     if not session:
         return False
     with placeholder._HLS_LOCK:
-        if session.get("ready") and not session.get("fallback"):
+        real_active = bool(session.get("real_started") or session.get("real_done"))
+        if (session.get("ready") and not session.get("fallback")) or real_active:
             status = placeholder._HLS_READY_TEXT
         else:
             status = str(session.get("ph_text") or "正在准备播放")

@@ -137,6 +137,16 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertEqual(handler.status, 200)
         self.assertIn(b"WEBVTT", handler.wfile.getvalue())
         self.assertIn("42%", handler.wfile.getvalue().decode())
+        for flag in ("real_started", "real_done"):
+            session = {"ph_text": "正在离线下载 42%", "subtitle_title": "测试番剧 第 1 集",
+                       flag: True}
+            ready = Handler()
+            with patch.object(placeholder, "_hls_session", return_value=session):
+                self.assertTrue(P.serve_placeholder_subtitle(
+                    ready, item_id, source_id, subtitle["Index"]))
+            text = ready.wfile.getvalue().decode()
+            self.assertIn(placeholder._HLS_READY_TEXT, text)
+            self.assertNotIn("42%", text)
 
     def test_jellyfin_standard_subtitle_stream_is_intercepted_by_anifin(self):
         item_id, source_id, index = "a" * 32, "placeholder-source", "2"
@@ -144,11 +154,28 @@ class PlaybackUrlsTest(unittest.TestCase):
             path="/jellyfin/Videos/%s/%s/Subtitles/%s/Stream.webvtt" %
                  (item_id, source_id, index),
             command="GET")
-        with patch.object(P, "serve_placeholder_subtitle", return_value=True) as serve, \
-             patch.object(jfproxy, "upstream") as upstream:
+        with patch.object(P, "placeholder_subtitle_registered", return_value=True), \
+             patch.object(P, "serve_placeholder_subtitle", return_value=True) as serve, \
+             patch.object(jfproxy, "upstream", return_value=("127.0.0.1", 8096)), \
+             patch.object(direct_stream, "redirect_target", return_value=""), \
+             patch.object(jfproxy, "_playback_identity", return_value="u" * 32):
             jfproxy.proxy(handler)
         serve.assert_called_once_with(handler, item_id, source_id, index)
-        upstream.assert_not_called()
+
+    def test_unauthenticated_placeholder_subtitle_stream_is_rejected(self):
+        item_id, source_id, index = "a" * 32, "placeholder-source", "2"
+        handler = SimpleNamespace(
+            path="/jellyfin/Videos/%s/%s/Subtitles/%s/Stream.webvtt" %
+                 (item_id, source_id, index),
+            command="GET", send_error=MagicMock())
+        with patch.object(P, "placeholder_subtitle_registered", return_value=True), \
+             patch.object(P, "serve_placeholder_subtitle") as serve, \
+             patch.object(jfproxy, "upstream", return_value=("127.0.0.1", 8096)), \
+             patch.object(direct_stream, "redirect_target", return_value=""), \
+             patch.object(jfproxy, "_playback_identity", return_value=""):
+            jfproxy.proxy(handler)
+        serve.assert_not_called()
+        handler.send_error.assert_called_once_with(403)
 
     def test_web_device_profile_marks_placeholder_hls_as_direct_playable(self):
         # Mirrors the direct HLS entries built by jellyfin-web's

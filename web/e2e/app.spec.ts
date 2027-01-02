@@ -98,7 +98,7 @@ test('hls ready mode defaults to progressive fmp4 and saves endlist', async ({ p
   await page.getByRole('radio', { name: '设置', exact: true }).click()
   const media = page.locator('#set-jellyfin')
   await expect(media.getByLabel('HLS 真实就绪处理')).toHaveValue('fmp4')
-  await expect(page.getByText(/默认渐进 fMP4 续播：6 秒占位素材分为两个 3 秒 fMP4 片段/)).toBeVisible()
+  await expect(page.getByText(/默认渐进 fMP4 续播：6 秒占位素材分为两个带关键帧的 3 秒 fMP4 片段/)).toBeVisible()
   await expect(page.getByText(/第一片就绪即可续播/)).toBeVisible()
   await media.getByLabel('HLS 真实就绪处理').selectOption('endlist')
   await page.getByRole('button', { name: '保存设置' }).click()

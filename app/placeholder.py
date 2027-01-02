@@ -51,6 +51,10 @@ _HLS_REAL_TIMEOUT = 1800
 _HLS_FMP4_MIN_FRAGMENT_SECONDS = 2.0
 _HLS_FMP4_MAX_FRAGMENT_SECONDS = 4.0
 _HLS_FMP4_POLL_SECONDS = 0.2
+# HLS target duration must stay stable for the playlist lifetime. fMP4 final
+# fragments are keyframe-aligned and may be longer than the placeholder's 3s
+# cadence on long-GOP sources; reserve a fixed upper bound from session start.
+_HLS_FMP4_TARGET_DURATION = 12
 _HLS_READY_HOLD_SECONDS = 2.0
 _HLS_READY_TEXT = "视频已就绪，请重新点击播放"
 _HLS_ENDLIST_GRACE = 5.0
@@ -911,28 +915,15 @@ def _hls_make_fmp4(source, text, init_path, segment_path, *,
     cue_duration = min(cue_duration, 6.0)
     srt_path = segment_path + ".srt"
     full_path = segment_path + ".full.mp4"
-    trim_path = ""
     init_tmp = init_path + ".tmp"
     try:
         _hls_write_srt_cue(srt_path, text, cue_duration)
+        cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin"]
         if float(source_offset) > 0:
-            # Copy-trim the second half of the looped asset as a separate
-            # video-only source so the in-band cue still starts at t=0.05.
-            trim_path = segment_path + ".trim.mp4"
-            seek = max(0.0, float(source_offset) - _HLS_PLACEHOLDER_HALF_LEAD)
-            trim_cmd = [
-                ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-i", source, "-ss", "%.6f" % seek, "-copyinkf",
-                "-map", "0:v:0", "-c:v", "copy",
-                "-movflags", "+empty_moov+default_base_moof+frag_keyframe",
-                "-f", "mp4", trim_path,
-            ]
-            subprocess.run(trim_cmd, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, timeout=max(1, float(timeout)),
-                           check=True, env=_ffmpeg_env(ff))
-            source = trim_path
-        cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-               "-i", source]
+            # The bundled loop has IDRs at 0s and 3s; input seeking lands on
+            # the second half's keyframe while cue/audio inputs still start at 0.
+            cmd += ["-ss", "%.6f" % max(0.0, float(source_offset))]
+        cmd += ["-i", source]
         audio_input = None
         if silent_audio:
             cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -945,15 +936,13 @@ def _hls_make_fmp4(source, text, init_path, segment_path, *,
         else:
             cmd += ["-map", "0:a:0?"]
         cmd += ["-map", "%d:s:0" % subtitle_input,
-                "-c:v", "copy", "-copyinkf", "-c:a", "aac", "-b:a", "128k",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
                 "-ar", "48000", "-ac", "2", "-c:s", "mov_text",
                 "-metadata:s:s:0", "language=zho",
                 "-metadata:s:s:0", "title=播放状态",
                 "-movflags", "+empty_moov+default_base_moof+frag_keyframe+separate_moof"]
         if limit_duration is not None:
-            lead = (1.0 / _HLS_FRAME_RATE if float(source_offset) > 0
-                    else _HLS_PLACEHOLDER_HALF_LEAD)
-            limit = max(0.1, float(limit_duration) - lead)
+            limit = max(0.1, float(limit_duration) - _HLS_PLACEHOLDER_HALF_LEAD)
             cmd += ["-t", "%.6f" % limit]
         cmd += ["-f", "mp4", full_path]
         subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -982,7 +971,7 @@ def _hls_make_fmp4(source, text, init_path, segment_path, *,
         print("[placeholder] fMP4 字幕片段封装失败：%s" % str(exc)[:120], flush=True)
         return False
     finally:
-        for path in (srt_path, full_path, trim_path, init_tmp):
+        for path in (srt_path, full_path, init_tmp):
             if not path:
                 continue
             try:
@@ -1018,9 +1007,11 @@ def _hls_real_fmp4_stream(session, ff, source, probe, rdir, caption, timeout=Non
     if str(probe.get("codec_name") or "") == "hevc":
         cmd += ["-tag:v", "hvc1"]
     cmd += [
+        # Start every fragment on a keyframe. Do not add -frag_duration: on
+        # long-GOP sources it cuts mid-GOP fragments that are not decodable on
+        # their own. min_frag_duration only coalesces shorter keyframe cycles.
         "-movflags", "+empty_moov+default_base_moof+frag_keyframe",
         "-min_frag_duration", str(int(_HLS_FMP4_MIN_FRAGMENT_SECONDS * 1_000_000)),
-        "-frag_duration", str(int(_HLS_FMP4_MAX_FRAGMENT_SECONDS * 1_000_000)),
         "-f", "mp4", "-",
     ]
     err_path = os.path.join(rdir, "ffmpeg.err")
@@ -1034,6 +1025,9 @@ def _hls_real_fmp4_stream(session, ff, source, probe, rdir, caption, timeout=Non
     reason = ""
     timed_out = False
     init_done = False
+    target_limit = int(session.get("playlist_target_duration") or
+                       (_HLS_FMP4_TARGET_DURATION
+                        if str(session.get("ready_mode") or "") == "fmp4" else 0))
     try:
         proc = subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -1135,6 +1129,11 @@ def _hls_real_fmp4_stream(session, ff, source, probe, rdir, caption, timeout=Non
             if current["target"] == "moof":
                 seg_duration = _hls_mp4_fragment_duration(
                     bytes(seg_moof), tracks, defaults)
+                if (target_limit > 0 and math.isfinite(seg_duration)
+                        and seg_duration > target_limit + 0.01):
+                    raise OSError(
+                        "fragment duration %.3fs exceeds target duration %ds"
+                        % (seg_duration, target_limit))
                 seg_moof = bytearray()
                 return
             if current["target"] == "seg" and current["kind"] == b"mdat":
@@ -1338,7 +1337,12 @@ def _hls_cleanup_cache_dirs(now=None):
         if now - _HLS_DIR_CLEAN_AT < _HLS_DIR_CLEAN_INTERVAL:
             return
         _HLS_DIR_CLEAN_AT = now
-        active_dirs = {str(s.get("real_dir") or "") for s in _HLS_SESSIONS.values()}
+        active_dirs = set()
+        for active in _HLS_SESSIONS.values():
+            for key_name in ("real_dir", "ph_dir"):
+                value = str(active.get(key_name) or "")
+                if value:
+                    active_dirs.add(value)
     cdir = _cache_dir()
     try:
         names = os.listdir(cdir)
@@ -2293,6 +2297,8 @@ def _hls_real_worker(session, cfg, real_url, trace):
             with _HLS_LOCK:
                 session["real_segment_format"] = "fmp4"
                 session["real_segments"] = []
+                if not session.get("playlist_target_duration"):
+                    session["playlist_target_duration"] = _HLS_FMP4_TARGET_DURATION
             published, rc, reason, timed_out = _hls_real_fmp4_stream(
                 session, ff, source, probe, rdir, caption,
                 timeout=_HLS_REAL_TIMEOUT)
@@ -2506,8 +2512,13 @@ def _hls_refresh_status(session, cfg, trace, deadline):
 def _hls_segment_url(base_path, kind, index, sign_url=None):
     parsed = parse_path(base_path)
     session = _hls_session(parsed) if parsed else None
-    is_fmp4 = bool(session and session.get("inband_subtitles"))
-    if is_fmp4 and (kind == "ph" or session.get("real_segment_format") == "fmp4"):
+    is_fmp4 = False
+    if session:
+        if kind == "ph":
+            is_fmp4 = bool(session.get("inband_subtitles"))
+        elif kind == "real":
+            is_fmp4 = str(session.get("real_segment_format") or "") == "fmp4"
+    if is_fmp4:
         suffix = "init.mp4" if int(index) < 0 else "%d.m4s" % int(index)
     else:
         suffix = "%d.ts" % int(index)
@@ -2560,6 +2571,9 @@ def _hls_video_manifest(session, sign_url=None):
         started = float(session.get("started") or now)
         target = max(int(math.ceil(_HLS_SEG_DURATION)),
                      int(session.get("real_target_duration") or 1))
+        fixed_target = int(session.get("playlist_target_duration") or 0)
+        if fixed_target:
+            target = max(int(math.ceil(_HLS_SEG_DURATION)), fixed_target)
         base_path = str(session.get("base_path") or "")
         if segments and not real_started:
             session["real_started"] = True
@@ -2582,7 +2596,7 @@ def _hls_video_manifest(session, sign_url=None):
             if wanted > ph_count:
                 ph_count = wanted
                 session["ph_count"] = ph_count
-        if segments:
+        if segments and not fixed_target:
             target = max(target, int(math.ceil(max(d for _n, d in segments))))
         if endlist:
             _hls_mark_endlist_locked(session, now)
@@ -2736,6 +2750,9 @@ def _hls_subtitle_manifest(session, sign_url=None):
         session["sub_count"] = count
         target = max(int(math.ceil(_HLS_SUB_SEG_DURATION)),
                      int(session.get("real_target_duration") or 1))
+        fixed_target = int(session.get("playlist_target_duration") or 0)
+        if fixed_target:
+            target = max(target, fixed_target)
         if real_segments and real_format != "fmp4":
             target = max(target, int(math.ceil(max(
                 float(duration) for _name, duration in real_segments))))
@@ -2971,7 +2988,9 @@ def _serve_hls_segment(handler, seg):
         if payload and len(payload) != end - start + 1:
             raise OSError("HLS 分片读取不完整")
     handler.send_response(206 if rng else 200)
-    handler.send_header("Content-Type", "video/mp4" if inband_subtitles else "video/mp2t")
+    is_mp4 = (seg.get("ext") in ("mp4", "m4s")
+              or (seg["kind"] == "real" and real_format == "fmp4"))
+    handler.send_header("Content-Type", "video/mp4" if is_mp4 else "video/mp2t")
     handler.send_header("Accept-Ranges", "bytes")
     handler.send_header("Content-Length", str(end - start + 1))
     if rng:
@@ -3167,6 +3186,7 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         if not ph_ts or not os.path.isfile(ph_ts):
             return False
     session_started = time.time()
+    ready_mode = _hls_ready_mode(cfg)
     session = {
         "key": key,
         "base_path": _hls_base_path(parsed),
@@ -3202,7 +3222,9 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "proc": None,
         "ready": False,
         "ready_at": 0.0,
-        "ready_mode": _hls_ready_mode(cfg),
+        "ready_mode": ready_mode,
+        "playlist_target_duration": (
+            _HLS_FMP4_TARGET_DURATION if ready_mode == "fmp4" else 0),
     }
     # HEAD must not persist a session: a following GET still needs the
     # playback event and queue trigger. Only GET creates a session.

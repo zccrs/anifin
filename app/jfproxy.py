@@ -815,11 +815,6 @@ def proxy(handler):
         r"/(?:jellyfin/)?Videos/([0-9a-fA-F-]{32,36})/([^/]+)/Subtitles/([0-9]+)/"
         r"(?:[0-9]+/)?Stream\.(?:vtt|webvtt)",
         urllib.parse.urlsplit(handler.path).path, re.I)
-    if subtitle:
-        import playback_urls
-        if playback_urls.serve_placeholder_subtitle(
-                handler, subtitle.group(1), subtitle.group(2), subtitle.group(3)):
-            return
     playback_related = bool(re.search(
         r"/(?:Items|Videos)/[0-9a-fA-F-]{32,36}/(?:PlaybackInfo|stream(?:\.[A-Za-z0-9]+)?)(?:/|$)",
         urllib.parse.urlsplit(handler.path).path, re.I))
@@ -831,6 +826,16 @@ def proxy(handler):
         handler.send_error(404)
         return
     host, port = up
+    if subtitle:
+        import playback_urls
+        if playback_urls.placeholder_subtitle_registered(
+                subtitle.group(1), subtitle.group(2), subtitle.group(3)):
+            if not _playback_identity(handler, host, port):
+                handler.send_error(403)
+                return
+            if playback_urls.serve_placeholder_subtitle(
+                    handler, subtitle.group(1), subtitle.group(2), subtitle.group(3)):
+                return
     if _is_ws(handler):
         return _ws_tunnel(handler, host, port)
     try:
