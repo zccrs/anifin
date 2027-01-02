@@ -14,6 +14,21 @@ import engine
 
 
 class HistoryTests(unittest.TestCase):
+    def test_existing_bili_provenance_is_matched_per_episode(self):
+        target = {"work": "w", "season": 1, "ep": 44, "download_type": "115"}
+        history = [
+            {"work": "w", "season": 1, "ep": 43, "bili_job": "other", "bili_kind": "115"},
+            {"work": "w", "season": 1, "ep": 44, "bili_job": "job", "bili_kind": "115"},
+        ]
+        self.assertEqual(dh.existing_bili_download_type(history, target), "bili_115")
+        self.assertEqual(dh.existing_bili_download_type(history[:1], target), "")
+        self.assertEqual(dh.existing_bili_download_type([
+            {"work": "w", "season": 1, "ep": 44, "download_type": "bili_local"}], target),
+            "bili_local")
+        stale_bili = {"work": "w", "season": 1, "ep": 44, "bili_job": "old",
+                      "bili_kind": "115", "hash": "torrent-attempt"}
+        self.assertEqual(dh.bili_download_type(stale_bili), "")
+
     def test_unidentified_records_and_new_downloads_are_preserved(self):
         history = [{"status": "done", "title": "a"}, {"status": "done", "title": "b"},
                    {"status": "done", "work": "w", "ep": 1, "hash": "old"}]

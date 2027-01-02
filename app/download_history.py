@@ -46,6 +46,34 @@ def record_key(item):
     return episode_key(item)
 
 
+def bili_download_type(item):
+    """Return B站 provenance for a record, respecting its latest attempt."""
+    dtype = str(item.get("download_type") or "").strip().lower()
+    if dtype in ("bili_115", "bili_local"):
+        return dtype
+    if latest_attempt_family(item) not in ("", "bili"):
+        return ""
+    kind = str(item.get("bili_kind") or "").strip().lower()
+    has_bili = bool(item.get("bili_job") or item.get("bili_ep") or
+                    item.get("bili") is True or kind)
+    if not has_bili:
+        return ""
+    return "bili_115" if kind == "115" else "bili_local"
+
+
+def existing_bili_download_type(history, item):
+    """Find B站 provenance for the same work, season and episode."""
+    key = record_key(item)
+    if key is None:
+        return ""
+    for old in reversed(list(history or [])):
+        if isinstance(old, dict) and record_key(old) == key:
+            found = bili_download_type(old)
+            if found:
+                return found
+    return ""
+
+
 _VOLATILE = (
     "error", "warning", "stage", "state", "progress", "progress_text",
     "task_state", "retries", "cooldown_until", "state_updated",
