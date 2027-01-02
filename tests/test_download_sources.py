@@ -410,9 +410,13 @@ class DownloadSourcesTest(unittest.TestCase):
         low_dir = lower / rel / "Season 01"
         for d in (vis_dir, up_dir, low_dir):
             d.mkdir(parents=True, exist_ok=True)
-        subset = [{"source": "bilibili", "release_title": "魂环 P1",
-                   "season": 1, "episode": 1,
-                   "bili_ep": {"bvid": "BVOLD", "page": 1, "cid": 1}}]
+        subset = [
+            {"source": "dmhy", "release_title": "[其他] 魂环 - 01",
+             "infohash": "c" * 40, "season": 1, "episode": 1},
+            {"source": "bilibili", "release_title": "魂环 P1",
+             "season": 1, "episode": 1,
+             "bili_ep": {"bvid": "BVOLD", "page": 1, "cid": 1}},
+        ]
         meta_rows = [
             {"source": "mikan_cn", "release_title": "[元数据] 魂环 - 01",
              "infohash": "a" * 40, "season": 1, "episode": 1},
@@ -423,7 +427,7 @@ class DownloadSourcesTest(unittest.TestCase):
                    "infohash": "e" * 40, "season": 1, "episode": 2}
         for d, rows in ((vis_dir, subset), (up_dir, subset)):
             (d / "S01E01.sources.json").write_text(json.dumps({
-                "season": 1, "episode": 1, "default_index": 0, "sources": rows,
+                "season": 1, "episode": 1, "default_index": 1, "sources": rows,
             }, ensure_ascii=False), encoding="utf-8")
         (low_dir / "S01E01.sources.json").write_text(json.dumps({
             "season": 1, "episode": 1, "default_index": 0, "sources": meta_rows,
@@ -455,26 +459,44 @@ class DownloadSourcesTest(unittest.TestCase):
             new_row = {"source": "mikan_cn", "release_title": "[刷新] 魂环 - 01",
                        "infohash": "d" * 40, "season": 1, "episode": 1}
             DS.merge_and_write_sidecars(work, str(meta), rel, 1, {1: [new_row]})
-            saved = json.loads((upper / rel / "Season 01" / "S01E01.sources.json")
-                               .read_text(encoding="utf-8"))["sources"]
+            saved_obj = json.loads((upper / rel / "Season 01" / "S01E01.sources.json")
+                                   .read_text(encoding="utf-8"))
+            saved = saved_obj["sources"]
             saved_hashes = {s.get("infohash") for s in saved}
-            self.assertTrue({"a" * 40, "b" * 40, "d" * 40} <= saved_hashes, saved_hashes)
-            self.assertIn("BVOLD", {(s.get("bili_ep") or {}).get("bvid") for s in saved})
-            # The read path must also merge the shadowed metadata lower rows.
+            self.assertTrue({"a" * 40, "b" * 40, "c" * 40, "d" * 40} <= saved_hashes,
+                            saved_hashes)
+            self.assertEqual(len(saved), 5, saved)
+            self.assertEqual(len(saved_hashes), len(saved), "merged rows must be deduped")
+            self.assertEqual(len({s.get("release_title") for s in saved}), len(saved))
+            default_idx = saved_obj.get("default_index")
+            self.assertIsInstance(default_idx, int)
+            self.assertTrue(0 <= default_idx < len(saved), saved_obj)
+            # The read path must also merge the shadowed metadata lower rows,
+            # including the upper file written by the refresh above.
             rows = DS.sources_for_work("w1", meta_dir=str(meta), rel_path=rel, work=work)
             row_hashes = {s.get("infohash") for s in rows}
-            self.assertTrue({"a" * 40, "b" * 40, "d" * 40, "e" * 40} <= row_hashes,
+            self.assertTrue({"a" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40} <= row_hashes,
                             row_hashes)
+            self.assertEqual(len(rows), 6, rows)
             eps = DS.episode_sources(str(meta / rel), work=work)
             ep_hashes = {s.get("infohash") for s in eps[(1, 1)]["sources"]}
-            self.assertTrue({"a" * 40, "b" * 40} <= ep_hashes, ep_hashes)
+            self.assertTrue({"a" * 40, "b" * 40, "c" * 40, "d" * 40} <= ep_hashes, ep_hashes)
+            self.assertEqual(len(eps[(1, 1)]["sources"]), 5)
+            ep_default_idx = eps[(1, 1)]["default_index"]
+            self.assertEqual(ep_default_idx, 1)
+            self.assertEqual(
+                (eps[(1, 1)]["sources"][ep_default_idx].get("bili_ep") or {}).get("bvid"),
+                "BVOLD")
             all_eps = DS.episode_sources(
                 str(meta / rel), work=work,
                 extra_roots=DS.work_layer_dirs("w1", meta_dir=str(meta), rel_path=rel))
             all_hashes = {s.get("infohash") for s in all_eps[(1, 1)]["sources"]}
-            self.assertTrue({"a" * 40, "b" * 40, "d" * 40} <= all_hashes, all_hashes)
+            self.assertTrue({"a" * 40, "b" * 40, "c" * 40, "d" * 40} <= all_hashes, all_hashes)
             defs = DS.defaults_for_work("w1", meta_dir=str(meta), rel_path=rel)
             self.assertIn((1, 2), defs)
+            self.assertEqual((defs[(1, 1)].get("bili_ep") or {}).get("bvid"), "BVOLD")
+            summary = DS.summary("w1", meta_dir=str(meta), rel_path=rel)
+            self.assertEqual(summary["files"], 2, summary)
         finally:
             for p in reversed(patches):
                 p.stop()
@@ -498,12 +520,72 @@ class DownloadSourcesTest(unittest.TestCase):
             saved = json.loads((upper / rel / "Season 01" / "S01E01.sources.json")
                                .read_text(encoding="utf-8"))["sources"]
             hashes = {s.get("infohash") for s in saved}
-            self.assertTrue({"a" * 40, "b" * 40} <= hashes, hashes)
+            self.assertTrue({"a" * 40, "b" * 40, "c" * 40} <= hashes, hashes)
+            self.assertEqual(len(saved), 5, saved)
+            self.assertEqual(len({s.get("release_title") for s in saved}), len(saved))
             bvids = {(s.get("bili_ep") or {}).get("bvid") for s in saved}
             self.assertTrue({"BVOLD", "BVNEW"} <= bvids, bvids)
         finally:
             for p in reversed(patches):
                 p.stop()
+
+    def test_ugc_refresh_does_not_cross_copy_sources_between_sidecar_names(self):
+        """Per-target merge must not copy one sidecar's rows into another path."""
+        rel = "动漫/2027年-冬季番/魂环 (2027)"
+        wd = self.root / rel / "Season 01"
+        wd.mkdir(parents=True)
+        for name in ("S01E01.sources.json", "S01E01.ugc.sources.json"):
+            (wd / name).write_text(json.dumps({
+                "season": 1, "episode": 1, "default_index": 0,
+                "sources": [{"source": "mikan_cn", "release_title": "[旧] 魂环 - 01",
+                             "infohash": "a" * 40, "season": 1, "episode": 1}],
+            }, ensure_ascii=False), encoding="utf-8")
+
+        def fake_read(path):
+            name = os.path.basename(path)
+            ih = "1" * 40 if name.endswith(".ugc.sources.json") else "2" * 40
+            return [{"source": "local", "release_title": "[extra " + name + "]",
+                     "infohash": ih, "season": 1, "episode": 1}]
+
+        with patch.object(DS, "_read_sidecar_sources", side_effect=fake_read):
+            DS.persist_ugc_bili_sources("w1", str(self.root), rel, [{
+                "source": "bilibili", "release_title": "[新B站] 魂环 P1",
+                "season": 1, "episode": 1,
+                "bili_ep": {"bvid": "BVNEW", "page": 1, "cid": 2},
+            }])
+        for name in ("S01E01.sources.json", "S01E01.ugc.sources.json"):
+            saved = json.loads((wd / name).read_text(encoding="utf-8"))["sources"]
+            titles = {s.get("release_title") for s in saved}
+            own = "[extra " + name + "]"
+            other = "[extra " + (
+                "S01E01.ugc.sources.json" if name == "S01E01.sources.json"
+                else "S01E01.sources.json") + "]"
+            self.assertIn(own, titles)
+            self.assertNotIn(other, titles, "must not cross-copy another sidecar's rows")
+            self.assertIn("a" * 40, {s.get("infohash") for s in saved})
+            self.assertIn("BVNEW", {(s.get("bili_ep") or {}).get("bvid") for s in saved})
+
+    def test_layer_path_judgement_without_mocking_fuse_views(self):
+        """Real mountpoint parsing and non-FUSE temp dirs must be distinguished."""
+        import meta_layout as ML
+        rel = "动漫/2027年-冬季番/魂环 (2027)"
+        self.assertTrue(ML.is_fuse_view_path("/data/meta-view/" + rel))
+        self.assertTrue(ML.is_fuse_view_path("/data/user-library/" + rel))
+        self.assertTrue(ML.is_fuse_view_path("/data/quarter-library/" + rel))
+        self.assertFalse(ML.is_fuse_view_path(str(self.root / rel)))
+        self.assertEqual(DS._fuse_view_rel("/data/meta-view/" + rel), rel)
+        self.assertEqual(DS._fuse_view_rel("/data/user-library/" + rel), rel)
+        self.assertEqual(DS._fuse_view_rel("/data/quarter-library/" + rel), rel)
+        meta = self.root / "meta"
+        lower = self.root / "lower"
+        (meta / rel).mkdir(parents=True)
+        (lower / rel).mkdir(parents=True)
+        with patch.object(ML, "OFFICIAL_ROOT", str(lower)), \
+             patch.object(ML, "BUILTIN_ROOT", str(self.root / "missing-builtin")), \
+             patch.object(ML, "LOCAL_ROOT", str(self.root / "missing-local")):
+            dirs = DS.work_layer_dirs("w1", meta_dir=str(meta), rel_path=rel)
+        self.assertEqual([os.path.realpath(d) for d in dirs],
+                         [os.path.realpath(meta / rel)])
 
 
 if __name__ == "__main__":
