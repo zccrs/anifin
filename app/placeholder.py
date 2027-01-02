@@ -1817,11 +1817,17 @@ def _serve_hls_segment(handler, seg):
         ph_ready = str(session.get("ph_ready_text") or "")
         rdir = session.get("real_dir") or ""
         segments = list(session.get("real_segments") or [])
+        session_width = session.get("width")
+        session_height = session.get("height")
     fp = ""
     if seg["kind"] == "ph":
         if (ph_text and ph_text != ph_ready
                 and not session.get("subtitles", True)):
-            _hls_kick_placeholder_ts(session, ph_text)
+            session_cfg = None
+            if session_width and session_height:
+                session_cfg = {"placeholder_video_width": session_width,
+                               "placeholder_video_height": session_height}
+            _hls_kick_placeholder_ts(session, ph_text, cfg=session_cfg)
         fp = ph_ts
     else:
         index = int(seg["index"])

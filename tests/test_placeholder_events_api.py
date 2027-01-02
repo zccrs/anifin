@@ -537,9 +537,9 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertEqual(placeholder._hls_dimensions(loaded), (640, 2160))
 
     def test_static_hls_spinner_uses_black_background(self):
-        ff = "/tmp/anifin-pr6-audit/ffmpeg"
-        if not (os.path.isfile(ff) and os.access(ff, os.X_OK)):
-            self.skipTest("audit ffmpeg unavailable")
+        ff = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
+        if not ff or not (os.path.isfile(ff) and os.access(ff, os.X_OK)):
+            self.skipTest("ffmpeg unavailable")
         with tempfile.TemporaryDirectory() as tmp:
             commands = []
             def fake_run(cmd, **_kwargs):
@@ -607,7 +607,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 self.assertEqual(video["level"], placeholder._hls_h264_level(*expected))
 
     def test_hls_real_mp4_12s_integration(self):
-        ff = "/tmp/anifin-pr6-audit/ffmpeg"
+        ff = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
         source = "/tmp/anifin-pr6-audit/input-12s.mp4"
         if not (os.path.isfile(ff) and os.access(ff, os.X_OK) and os.path.isfile(source)):
             self.skipTest("12s H.264/AAC audit fixture unavailable")
@@ -936,7 +936,7 @@ class PlaceholderServeTest(unittest.TestCase):
         spinner.write_bytes(b"static-spinner-ts")
         session = {"ph_ts": str(spinner), "ph_text": "试看下载未能开始，请稍后重新点击播放",
                    "ph_ready_text": "已提交单集试看下载，正在等待开始",
-                   "subtitles": True}
+                   "subtitles": True, "width": 640, "height": 360}
         handler = FakeHandler()
         with patch.object(placeholder, "_hls_session", return_value=session), \
              patch.object(placeholder, "_hls_kick_placeholder_ts") as kick:
@@ -955,7 +955,9 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder._serve_hls_segment(
                 legacy_handler, placeholder.parse_hls_path(path))
         self.assertEqual(legacy_handler.responses, [200])
-        kick.assert_called_once_with(legacy, legacy["ph_text"])
+        kick.assert_called_once_with(
+            legacy, legacy["ph_text"],
+            cfg={"placeholder_video_width": 640, "placeholder_video_height": 360})
 
     def test_legacy_text_video_flag_keeps_burned_status_ts(self):
         path = "/v/placeholder/abcdef123456/S01E01"
