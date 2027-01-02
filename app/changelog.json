@@ -6,7 +6,8 @@
       "changes": [
         "修复代理状态字幕在 #EXT-X-STREAM-INF 以 CODECS 作为首个属性时未追加 wvtt 的问题。",
         "WebVTT HLS 字幕按对应 TS 的首个视频 PTS 写入 X-TIMESTAMP-MAP，并让视频与字幕 rendition 在相同分片位置声明 discontinuity；Jellyfin 代理状态字幕从当前 variant 的首个 TS 读取 PTS。无法读取对应 TS 时回退到 MPEGTS:0，此时只按时间轴零点映射，不能保证与非零起始 PTS 精确同步。最终实现尚未完成真实播放器/Vue 端到端复验：本次 JF 12.4 live.m3u8 探测超时并使用 MPEGTS:0 回退；mpv 仅验证早期隔离样本。",
-        "状态 cue 统一输出 UTF-8/CRLF WebVTT，转义 &、<、> 并压平换行；字幕 VTT 与 m3u8 支持 gzip，HEAD 与 GET 返回一致的 MIME、编码和 Content-Length。"
+        "状态 cue 统一输出 UTF-8/CRLF WebVTT，转义 &、<、> 并压平换行；字幕 VTT 与 m3u8 支持 gzip，HEAD 与 GET 返回一致的 MIME、编码和 Content-Length。",
+        "占位 HLS 画面默认分辨率改为 4K（3840×2160），spinner 圆点尺寸、中心偏移和环形半径按画面短边等比缩放；老配置中显式设置的分辨率继续保留。"
       ]
     },
     {
@@ -16,8 +17,7 @@
         "重复占位 TS 分片之间声明 #EXT-X-DISCONTINUITY，标记每段复用同一 TS 内容时重置的 MPEG-TS 时间戳。",
         "增强 Jellyfin 与元数据 FUSE 的故障自愈：监测 FUSE daemon 和挂载状态，异常时回收旧 daemon、重建视图并重启 Jellyfin；Jellyfin 单独退出时自动重启。",
         "修复移动端追番弹窗选择 B 站 UP 主选项时 Playwright 点击偶发超时：等待弹窗入场动画结束并将真实选项滚动到可视区域；保留并验证 UP 主与字幕组提交结果。",
-        "占位 HLS 视频/字幕子清单与 TS/WebVTT 分片均支持签名访问，SenPlayer 等客户端可正常加载完整轨道。",
-        "占位 HLS 画面默认分辨率改为 4K（3840×2160），spinner 圆点尺寸、中心偏移和环形半径按画面短边等比缩放；老配置中显式设置的分辨率继续保留。"
+        "占位 HLS 视频/字幕子清单与 TS/WebVTT 分片均支持签名访问，SenPlayer 等客户端可正常加载完整轨道。"
       ]
     },
     {
