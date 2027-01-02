@@ -77,7 +77,14 @@ def _load():
             return
         records = data.get("records") if isinstance(data, dict) else data
         if isinstance(records, list):
-            loaded = [dict(r) for r in records if isinstance(r, dict)]
+            # Older versions recorded a throttled skip on every repeated
+            # playback; drop those misleading rows when migrating.
+            loaded = [
+                dict(r) for r in records
+                if isinstance(r, dict)
+                and not (str(r.get("status") or "") == "skipped"
+                         and str(r.get("reason") or "") == "throttled")
+            ]
             # Legacy files (v2.1.107+) appended one row per status change; fold
             # duplicate rows of the same task into the first slot, latest state wins.
             merged = []
@@ -123,6 +130,25 @@ def _save():
                 pass
 
 
+def _keep_existing(existing, rec):
+    """Skip noisy repeated skip rows and never downgrade saved to skipped."""
+    if str(rec.get("status") or "") != "skipped":
+        return False
+    old_status = str(existing.get("status") or "")
+    if old_status == "saved":
+        return True
+    if old_status != "skipped":
+        return False
+    for key in ("reason", "message", "error"):
+        if str(existing.get(key) or "") != str(rec.get(key) or ""):
+            return False
+    for key in _META_FIELDS:
+        value = rec.get(key)
+        if value not in (None, "") and value != existing.get(key):
+            return False
+    return True
+
+
 def record(status, *, item_id="", series="", season=None, episode=None,
            episode_name="", site_id="", comment_id="", provider="",
            message="", error="", reason="", **extra):
@@ -135,13 +161,7 @@ def record(status, *, item_id="", series="", season=None, episode=None,
     now = int(time.time())
     with _LOCK:
         global _SEQ
-        _SEQ += 1
         rec = {
-            "id": "dm-%d-%d" % (now * 1000, _SEQ),
-            "seq": _SEQ,
-            "at": now,
-            "time": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now)),
-            "status": str(status or ""),
             "item_id": str(item_id or ""),
             "series": str(series or ""),
             "season": season,
@@ -151,12 +171,13 @@ def record(status, *, item_id="", series="", season=None, episode=None,
             "comment_id": str(comment_id or ""),
             "provider": str(provider or (
                 f"{site_id}:{comment_id}" if site_id and comment_id else "")),
+            "status": str(status or ""),
             "message": str(message or ""),
             "error": str(error or ""),
             "reason": str(reason or ""),
         }
         for key, value in extra.items():
-            if key not in rec:
+            if key not in rec and key not in ("id", "seq", "at", "time"):
                 rec[key] = value
         key = _record_task_key(rec)
         existing = None
@@ -165,6 +186,13 @@ def record(status, *, item_id="", series="", season=None, episode=None,
                 if _record_task_key(old) == key:
                     existing = old
                     break
+        if existing is not None and _keep_existing(existing, rec):
+            return dict(existing)
+        _SEQ += 1
+        rec["id"] = "dm-%d-%d" % (now * 1000, _SEQ)
+        rec["seq"] = _SEQ
+        rec["at"] = now
+        rec["time"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
         if existing is not None:
             _merge_into(existing, rec)
             saved = existing
