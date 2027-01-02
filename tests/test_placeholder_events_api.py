@@ -71,9 +71,33 @@ class FakeHandler:
 
 
 def assert_placeholder_hls_discontinuities(test_case, manifest):
-    segments = re.findall(r"/hls/ph/\d+\.ts", manifest)
-    test_case.assertEqual(
-        manifest.count("#EXT-X-DISCONTINUITY"), max(0, len(segments) - 1))
+    lines = manifest.splitlines()
+    ph_positions = [i for i, line in enumerate(lines)
+                    if re.search(r"/hls/ph/\d+\.ts(?:\?.*)?$", line)]
+    real_positions = [i for i, line in enumerate(lines)
+                      if re.search(r"/hls/real/\d+\.ts(?:\?.*)?$", line)]
+    discontinuity_positions = [i for i, line in enumerate(lines)
+                               if line == "#EXT-X-DISCONTINUITY"]
+    expected_positions = []
+
+    test_case.assertTrue(ph_positions)
+    for index, segment_pos in enumerate(ph_positions):
+        test_case.assertGreaterEqual(segment_pos, 1)
+        test_case.assertTrue(lines[segment_pos - 1].startswith("#EXTINF:"))
+        if index == 0:
+            test_case.assertNotIn("#EXT-X-DISCONTINUITY", lines[:segment_pos])
+        else:
+            test_case.assertEqual(lines[segment_pos - 2], "#EXT-X-DISCONTINUITY")
+            expected_positions.append(segment_pos - 2)
+
+    if real_positions:
+        first_real_pos = real_positions[0]
+        test_case.assertGreaterEqual(first_real_pos, 2)
+        test_case.assertTrue(lines[first_real_pos - 1].startswith("#EXTINF:"))
+        test_case.assertEqual(lines[first_real_pos - 2], "#EXT-X-DISCONTINUITY")
+        expected_positions.append(first_real_pos - 2)
+
+    test_case.assertEqual(discontinuity_positions, expected_positions)
 
 
 class PlaceholderHelpersTest(unittest.TestCase):
@@ -1592,6 +1616,35 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertIn('FORCED=NO,LANGUAGE="zh"', master)
         self.assertIn("#EXT-X-PLAYLIST-TYPE:EVENT", placeholder._hls_video_manifest(session))
         self.assertIn("#EXT-X-PLAYLIST-TYPE:EVENT", placeholder._hls_subtitle_manifest(session))
+
+    def test_hls_manifest_marks_placeholder_to_real_boundary(self):
+        session = {
+            "base_path": "/v/placeholder/abcdef123456/S01E01",
+            "started": time.time(),
+            "ph_count": 2,
+            "real_started": True,
+            "real_segments": [("real_00000.ts", 2.0), ("real_00001.ts", 2.0)],
+            "real_target_duration": 2,
+        }
+
+        manifest = placeholder._hls_video_manifest(session)
+        lines = manifest.splitlines()
+        assert_placeholder_hls_discontinuities(self, manifest)
+        self.assertEqual(
+            [line for line in lines if line == "#EXT-X-DISCONTINUITY"],
+            ["#EXT-X-DISCONTINUITY", "#EXT-X-DISCONTINUITY"])
+        self.assertEqual(
+            [line for line in lines if "/hls/" in line and line.endswith(".ts")],
+            ["/v/placeholder/abcdef123456/S01E01/hls/ph/0.ts",
+             "/v/placeholder/abcdef123456/S01E01/hls/ph/1.ts",
+             "/v/placeholder/abcdef123456/S01E01/hls/real/0.ts",
+             "/v/placeholder/abcdef123456/S01E01/hls/real/1.ts"])
+        boundary = lines.index("/v/placeholder/abcdef123456/S01E01/hls/real/0.ts")
+        self.assertEqual(lines[boundary - 2], "#EXT-X-DISCONTINUITY")
+        self.assertEqual(lines[boundary - 1], "#EXTINF:2.000,")
+        self.assertEqual(lines[boundary + 1], "#EXTINF:2.000,")
+        self.assertEqual(lines[boundary + 2],
+                         "/v/placeholder/abcdef123456/S01E01/hls/real/1.ts")
 
     def test_hls_real_target_duration_rounds_up_and_bandwidth_uses_segments(self):
         rdir = self.root / "real"
