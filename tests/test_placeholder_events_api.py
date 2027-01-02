@@ -1043,7 +1043,10 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertEqual(pes_clocks(seg1),
                          [(3, step + 10000, 1, step)])
 
-    def test_hls_continue_endlist_freezes_placeholder_and_endlist_mode_holds(self):
+    def test_hls_continue_fallback_never_endlists_and_real_media_ends(self):
+        """Regression {{SECRET_4q6s3f8a}} / v2.1.126: continue mode must keep
+        the placeholder playlist alive forever when no real segment is
+        published, and only emit ENDLIST after real media was published."""
         base = "/v/placeholder/abcdef123456/S01E01"
         now = time.time()
         seg = placeholder._HLS_SEG_DURATION
@@ -1051,11 +1054,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
         def count_ph(body):
             return body.count("#EXTINF:%.3f," % seg)
 
-        def remaining_at_ready(body, ready_elapsed):
-            return count_ph(body) * seg - ready_elapsed
-
-        # continue mode: ready freezes ph_count immediately; ENDLIST appears
-        # after the hold and the playlist stays stable.
+        # continue/ready without real segments never ends and keeps growing.
         session = {"base_path": base, "started": now - 6.1, "ph_count": 2,
                    "ready_mode": "continue", "ready": True, "ready_at": now,
                    "subtitles": True,
@@ -1063,50 +1062,45 @@ class PlaceholderHelpersTest(unittest.TestCase):
                    "ph_ready_text": "视频已就绪，请重新点击播放"}
         body = placeholder._hls_video_manifest(session)
         self.assertNotIn("#EXT-X-ENDLIST", body)
-        self.assertEqual(count_ph(body), 2)
-        self.assertLessEqual(remaining_at_ready(body, 6.1), 2 * seg)
+        self.assertEqual(count_ph(body), 4)
         session["started"] = now - 20.0
         body = placeholder._hls_video_manifest(session)
-        self.assertEqual(count_ph(body), 2)
         self.assertNotIn("#EXT-X-ENDLIST", body)
+        self.assertEqual(count_ph(body), 8)
         session["started"] = now - 6.1
         session["ready_at"] = now - placeholder._HLS_READY_HOLD_SECONDS - 0.1
         body = placeholder._hls_video_manifest(session)
-        self.assertIn("#EXT-X-ENDLIST", body)
-        self.assertEqual(count_ph(body), 2)
-        self.assertLessEqual(remaining_at_ready(body, 6.1), 2 * seg)
-        session["started"] = now - 100.0
-        self.assertEqual(placeholder._hls_video_manifest(session), body)
+        self.assertNotIn("#EXT-X-ENDLIST", body)
+        self.assertEqual(count_ph(body), 8)
         subs = placeholder._hls_subtitle_manifest(session)
-        self.assertIn("#EXT-X-ENDLIST", subs)
-        sub_count = subs.count("#EXTINF:3.000000,")
-        self.assertEqual(sub_count, 2)
-        session["started"] = now - 200.0
-        self.assertEqual(
-            placeholder._hls_subtitle_manifest(session).count("#EXTINF:3.000000,"),
-            sub_count)
-        # Worst-case ready right after a segment-boundary growth leaves at
-        # most 12s of published placeholder; early ready also stays <=12s.
-        for started_ago, ph_count, ready_ago, expected in (
-                (6.1, 3, 1.0, 3), (0.1, 2, 0.1, 2)):
-            ready = {"base_path": base, "started": now - started_ago,
-                     "ph_count": ph_count, "ready_mode": "continue",
-                     "ready": True, "ready_at": now - ready_ago,
-                     "subtitles": True}
-            ready_body = placeholder._hls_video_manifest(ready)
-            self.assertEqual(count_ph(ready_body), expected)
-            self.assertLessEqual(
-                remaining_at_ready(ready_body, started_ago), 2 * seg)
-        # continue fallback / real_done immediately emit ENDLIST and never grow.
+        self.assertNotIn("#EXT-X-ENDLIST", subs)
+        self.assertEqual(subs.count("#EXTINF:3.000000,"), 8)
+
+        # continue fallback / real_done without real segments keep the
+        # placeholder growing (infinite placeholder; no auto-next).
         for flag in ("fallback", "real_done"):
-            ended = {"base_path": base, "started": now - 30.0,
-                     "ph_count": 2, "ready_mode": "continue",
-                     flag: True, "subtitles": True}
-            first = placeholder._hls_video_manifest(ended)
-            self.assertIn("#EXT-X-ENDLIST", first)
-            self.assertEqual(count_ph(first), 2)
-            ended["started"] = now - 100.0
-            self.assertEqual(placeholder._hls_video_manifest(ended), first)
+            held = {"base_path": base, "started": now - 30.0,
+                    "ph_count": 2, "ready_mode": "continue",
+                    flag: True, "subtitles": True}
+            first = placeholder._hls_video_manifest(held)
+            self.assertNotIn("#EXT-X-ENDLIST", first)
+            self.assertEqual(count_ph(first), 12)
+            held["started"] = now - 100.0
+            later = placeholder._hls_video_manifest(held)
+            self.assertNotIn("#EXT-X-ENDLIST", later)
+            self.assertEqual(count_ph(later), 35)
+            self.assertNotIn("#EXT-X-ENDLIST",
+                             placeholder._hls_subtitle_manifest(held))
+
+        # Real media actually published: ENDLIST is allowed and freezes span.
+        ended = {"base_path": base, "started": now - 100.0, "ph_count": 2,
+                 "ready_mode": "continue", "real_done": True,
+                 "real_segments": [("real_00000.m4s", 2.0)],
+                 "subtitles": True, "real_segment_format": "fmp4"}
+        first = placeholder._hls_video_manifest(ended)
+        self.assertIn("#EXT-X-ENDLIST", first)
+        self.assertEqual(count_ph(first), 2)
+        self.assertIn("/hls/real/", first)
         # Once ENDLIST was served the playlist must never grow again.
         served = {"base_path": base, "started": now - 100.0,
                   "ph_count": 2, "endlist_served": True, "subtitles": True}
@@ -1276,7 +1270,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
 
             session["started"] = time.time() - 3.2
             subs3 = placeholder._hls_subtitle_manifest(session)
-            self.assertEqual(subs3.count("#EXTINF:3.000000,"), 2)
+            self.assertEqual(subs3.count("#EXTINF:3.000000,"), 3)
             session["ph_text"] = "下载中 50%"
             self.assertIn("下载中 50%", placeholder._hls_subtitle_vtt(session, 1))
             session["started"] = time.time() - 7.2
@@ -2286,6 +2280,128 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertIn("RESOLUTION=640x360", end_master)
         self.assertIn("FRAME-RATE=24.000", end_master)
 
+    def test_hls_continue_inband_probe_failure_never_ends_playlist(self):
+        """Regression {{SECRET_4q6s3f8a}} / v2.1.126: continue mode with the
+        default in-band fMP4 placeholder ended with ENDLIST when the legacy
+        4K-format probe rejected a normal 1080p real source, so players
+        auto-advanced after ~20-30s of placeholder playback."""
+        base = "/v/placeholder/abcdef123456/S01E01"
+        key = placeholder._hls_key(placeholder.parse_path(base))
+        session = {"key": key, "real_status": "probing", "ready_mode": "continue",
+                   "inband_subtitles": True, "subtitles": True,
+                   "base_path": base, "started": time.time(), "ph_count": 2,
+                   "ph_text": "下载中 10%", "fallback": False,
+                   "real_done": False, "endlist_served": False,
+                   "endlist_served_at": 0.0}
+        with placeholder._HLS_LOCK:
+            placeholder._HLS_SESSIONS[key] = session
+        self.addCleanup(placeholder._HLS_SESSIONS.pop, key, None)
+        probe = {"ok": False,
+                 "reason": "真实 H.264 参数与占位 HLS master 不一致"}
+        with patch.object(placeholder, "_find_ffmpeg", return_value="/bin/sh"), \
+             patch.object(placeholder, "_hls_source_url", return_value="src"), \
+             patch.object(placeholder, "_hls_probe_source", return_value=probe):
+            placeholder._hls_real_worker(
+                session, {"placeholder_hls_ready_mode": "continue"},
+                "http://x/real", "trace")
+        self.assertTrue(session["fallback"])
+        self.assertTrue(session["real_done"])
+        self.assertFalse(session.get("real_segments"))
+        self.assertFalse(session.get("ready"))
+        for started_ago in (10.0, 30.0, 120.0):
+            session["started"] = time.time() - started_ago
+            video = placeholder._hls_video_manifest(session)
+            subs = placeholder._hls_subtitle_manifest(session)
+            self.assertNotIn("#EXT-X-ENDLIST", video)
+            self.assertNotIn("#EXT-X-ENDLIST", subs)
+            self.assertIn("/hls/ph/", video)
+            self.assertNotIn("/hls/real/", video)
+        self.assertEqual(session["ph_count"], 42)
+
+    def test_hls_continue_inband_real_source_uses_progressive_fmp4(self):
+        """Regression {{SECRET_4q6s3f8a}} / v2.1.126: continue mode with the
+        in-band fMP4 placeholder must continue with progressive fMP4 real
+        segments (no legacy 4K format match requirement)."""
+        base = "/v/placeholder/abcdef123456/S01E01"
+        key = placeholder._hls_key(placeholder.parse_path(base))
+        session = {
+            "key": key, "real_status": "probing", "ready_mode": "continue",
+            "inband_subtitles": True, "subtitles": True, "base_path": base,
+            "started": time.time(), "ph_count": 2, "ph_text": "下载中 10%",
+            "fallback": False, "real_done": False, "endlist_served": False,
+            "endlist_served_at": 0.0, "real_segments": [],
+            "real_target_duration": 1,
+            "playlist_target_duration": placeholder._HLS_FMP4_TARGET_DURATION,
+        }
+        with placeholder._HLS_LOCK:
+            placeholder._HLS_SESSIONS[key] = session
+        self.addCleanup(placeholder._HLS_SESSIONS.pop, key, None)
+        self.addCleanup(placeholder._hls_cleanup_session_resources, session)
+        probe = {"ok": True, "codec": "avc1.640028", "profile": "High",
+                 "level": 40, "width": 1920, "height": 1080,
+                 "frame_rate": 23.976, "pixel_format": "yuv420p",
+                 "audio_streams": 1}
+        seen = {}
+
+        def fake_probe(ff, source, cfg=None, require_placeholder_format=False):
+            seen["require"] = require_placeholder_format
+            return probe
+
+        def fake_stream(sess, ff, source, probe_info, rdir, caption, timeout=None):
+            os.makedirs(rdir, exist_ok=True)
+            Path(rdir, "init.mp4").write_bytes(b"init")
+            Path(rdir, "real_00000.m4s").write_bytes(b"seg0")
+            with placeholder._HLS_LOCK:
+                sess["real_segments"] = [("real_00000.m4s", 2.0)]
+            return 1, 0, "", False
+
+        with patch.object(placeholder, "_find_ffmpeg", return_value="/bin/sh"), \
+             patch.object(placeholder, "_hls_source_url", return_value="src"), \
+             patch.object(placeholder, "_hls_probe_source", side_effect=fake_probe), \
+             patch.object(placeholder, "_hls_real_fmp4_stream",
+                          side_effect=fake_stream), \
+             patch.object(placeholder, "_cache_dir", return_value=str(self.root)):
+            placeholder._hls_real_worker(
+                session, {"placeholder_hls_ready_mode": "continue"},
+                "http://x/real", "trace")
+        self.assertFalse(seen["require"])
+        self.assertEqual(session["real_segment_format"], "fmp4")
+        self.assertEqual(session["real_status"], "done")
+        self.assertTrue(session["real_done"])
+        self.assertFalse(session["fallback"])
+        video = placeholder._hls_video_manifest(session)
+        self.assertIn("#EXT-X-TARGETDURATION:12", video)
+        self.assertIn('#EXT-X-MAP:URI="%s/hls/real/init.mp4"' % base, video)
+        self.assertIn(base + "/hls/real/0.m4s", video)
+        self.assertIn("#EXT-X-ENDLIST", video)
+        master = placeholder._hls_manifest(session)
+        self.assertIn("RESOLUTION=1920x1080", master)
+
+    def test_hls_continue_fallback_fresh_playback_follows_real_path(self):
+        """Regression {{SECRET_4q6s3f8a}}: an infinite fallback placeholder
+        must still let a fresh playback request use the real video path."""
+        path = "/v/placeholder/abcdef123456/S01E01"
+        cfg = self._hls_cfg()
+        key = placeholder._hls_key(placeholder.parse_path(path))
+        session = {
+            "key": key, "base_path": path, "ready_mode": "continue",
+            "fallback": True, "real_done": True, "real_segments": [],
+            "started": time.time(), "last_seen": time.time(),
+            "subtitles": True, "inband_subtitles": True,
+        }
+        with placeholder._HLS_LOCK:
+            placeholder._HLS_SESSIONS[key] = session
+        self.addCleanup(placeholder._HLS_SESSIONS.pop, key, None)
+        handler = FakeHandler()
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value="http://x/real"):
+            placeholder.serve(handler, path, redirect_url=lambda u: "signed:" + u)
+        self.assertEqual(handler.responses, [302])
+        self.assertEqual(handler.header("Location"), "signed:http://x/real")
+        self.assertIsNone(placeholder._hls_session(placeholder.parse_path(path)))
+
     def test_hls_continue_mode_active_session_and_grace_redirect(self):
         path = "/v/placeholder/abcdef123456/S01E01"
         ts = self.root / "ph.ts"
@@ -2354,15 +2470,15 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(hreplay.header("Location"), "signed:http://x/real")
         self.assertFalse(rdir.exists())
 
-    def test_hls_fallback_holds_in_endlist_and_ends_in_continue(self):
+    def test_hls_fallback_holds_placeholder_without_endlist_in_all_modes(self):
         ff = self.root / "ff"
         ff.write_bytes(b"#!/bin/sh\n")
-        for mode in ("endlist", "continue"):
+        for mode in ("endlist", "continue", "fmp4"):
             for kind in ("complex", "missing_ffmpeg"):
                 with self.subTest(mode=mode, kind=kind):
                     session = {"real_status": "probing", "ready_mode": mode,
                                "base_path": "/v/placeholder/abcdef123456/S01E01",
-                               "started": time.time(), "ph_count": 2,
+                               "started": time.time() - 30.0, "ph_count": 2,
                                "ph_text": "下载中 10%", "fallback": False,
                                "real_done": False, "subtitles": True}
                     if kind == "complex":
@@ -2386,18 +2502,19 @@ class PlaceholderServeTest(unittest.TestCase):
                     subs = placeholder._hls_subtitle_manifest(session)
                     assert_placeholder_hls_discontinuities(self, video)
                     self.assertNotIn("/hls/real/", video)
+                    self.assertNotIn("#EXT-X-ENDLIST", video)
+                    self.assertNotIn("#EXT-X-ENDLIST", subs)
+                    self.assertEqual(video.count("#EXTINF:3.000,"), 12)
+                    self.assertEqual(subs.count("#EXTINF:3.000000,"), 12)
                     if mode == "endlist":
                         self.assertTrue(session.get("ready"))
                         self.assertEqual(session["ph_text"],
                                          placeholder._HLS_READY_TEXT)
-                        self.assertNotIn("#EXT-X-ENDLIST", video)
-                        self.assertNotIn("#EXT-X-ENDLIST", subs)
                         self.assertIn(placeholder._HLS_READY_TEXT,
                                       placeholder._hls_subtitle_vtt(session, 0))
                     else:
                         self.assertFalse(session.get("ready"))
-                        self.assertIn("#EXT-X-ENDLIST", video)
-                        self.assertIn("#EXT-X-ENDLIST", subs)
+                        self.assertEqual(session["ph_text"], "下载中 10%")
 
     def test_hls_ready_mode_default_and_session_selection(self):
         self.assertEqual(placeholder._hls_ready_mode({}), "fmp4")
