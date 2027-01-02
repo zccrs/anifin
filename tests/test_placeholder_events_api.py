@@ -569,30 +569,16 @@ class PlaceholderHelpersTest(unittest.TestCase):
     def test_hls_status_subtitle_tracks_live_percent_and_default_mode(self):
         self.assertNotIn("vod_mode", placeholder.C.DEFAULTS)
         self.assertTrue(placeholder.C.DEFAULTS["placeholder_hls_subtitles"])
-        self.assertEqual(placeholder.C.DEFAULTS["placeholder_video_width"], 3840)
-        self.assertEqual(placeholder.C.DEFAULTS["placeholder_video_height"], 2160)
-        self.assertEqual(placeholder._hls_dimensions({}), (3840, 2160))
-        self.assertEqual(placeholder._hls_dimensions({"placeholder_video_width": "bad"}),
-                         (3840, 2160))
-        self.assertEqual(placeholder._hls_dimensions(
-            {"placeholder_video_width": "bad", "placeholder_video_height": 360}),
-            (3840, 360))
-        self.assertEqual(placeholder._hls_dimensions(
-            {"placeholder_video_width": 640, "placeholder_video_height": "bad"}),
-            (640, 2160))
-        # Old 640x360 leftover configs migrate to 4K in default asset/subtitle
-        # mode; legacy text mode and explicit other dimensions keep their size.
-        legacy_cfg = placeholder.C._merge(
-            dict(placeholder.C.DEFAULTS),
-            {"placeholder_video_width": 640, "placeholder_video_height": 360})
-        self.assertEqual(placeholder._hls_dimensions(legacy_cfg), (3840, 2160))
-        self.assertEqual(placeholder._hls_dimensions(dict(
-            legacy_cfg, placeholder_hls_subtitles=False)), (640, 360))
-        self.assertEqual(placeholder._hls_dimensions(dict(
-            legacy_cfg, placeholder_legacy_text_video=True)), (640, 360))
-        self.assertEqual(placeholder._hls_dimensions({
-            "placeholder_video_width": 1280, "placeholder_video_height": 720}),
-            (1280, 720))
+        self.assertNotIn("placeholder_video_width", placeholder.C.DEFAULTS)
+        self.assertNotIn("placeholder_video_height", placeholder.C.DEFAULTS)
+        for cfg in ({}, {"placeholder_video_width": "bad"},
+                    {"placeholder_video_width": 640, "placeholder_video_height": 360},
+                    {"placeholder_video_width": 1280, "placeholder_video_height": 720},
+                    {"placeholder_video_width": 640, "placeholder_video_height": 360,
+                     "placeholder_hls_subtitles": False},
+                    {"placeholder_video_width": 640, "placeholder_video_height": 360,
+                     "placeholder_legacy_text_video": True}):
+            self.assertEqual(placeholder._hls_dimensions(cfg), (3840, 2160))
         self.assertEqual(placeholder._hls_h264_level(3840, 2160), 51)
         session = {"started": time.time(), "base_path": "/v/placeholder/abcdef123456/S01E01",
                    "ph_text": "115 离线下载 42%", "subtitle_title": "《葬送的芙莉莲》第 1 集「初始」",
@@ -610,7 +596,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
         ready_cue = placeholder._hls_subtitle_vtt(session, 2)
         self.assertIn("视频已就绪，请重新点击播放", ready_cue)
 
-    def test_config_load_migrates_legacy_placeholder_dimensions(self):
+    def test_config_load_leaves_legacy_dimension_keys_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = os.path.join(tmp, "config.json")
             legacy = dict(placeholder.C.DEFAULTS)
@@ -620,11 +606,13 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 json.dump(legacy, fh)
             with patch.object(placeholder.C, "CFG_PATH", cfg_path):
                 loaded = placeholder.C.load()
-        self.assertEqual((loaded["placeholder_video_width"],
-                          loaded["placeholder_video_height"]), (3840, 2160))
+        # Legacy 640x360 config is ignored without reading, migrating or
+        # rewriting user config: placeholder output is always 4K.
+        self.assertEqual((loaded.get("placeholder_video_width"),
+                          loaded.get("placeholder_video_height")), (640, 360))
         self.assertNotIn("vod_mode", loaded)
         self.assertEqual(placeholder._hls_dimensions(loaded), (3840, 2160))
-        # Legacy text mode keeps explicit 640x360 dimensions.
+        # Legacy text mode / old keys are ignored for dimensions too.
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = os.path.join(tmp, "config.json")
             legacy = dict(placeholder.C.DEFAULTS)
@@ -634,17 +622,9 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 json.dump(legacy, fh)
             with patch.object(placeholder.C, "CFG_PATH", cfg_path):
                 loaded = placeholder.C.load()
-        self.assertEqual((loaded["placeholder_video_width"],
-                          loaded["placeholder_video_height"]), (640, 360))
-        self.assertEqual(placeholder._hls_dimensions(loaded), (640, 360))
-        # Partially upgraded config only inherits the missing key from 4K default.
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg_path = os.path.join(tmp, "config.json")
-            with open(cfg_path, "w", encoding="utf-8") as fh:
-                json.dump({"placeholder_video_width": 640}, fh)
-            with patch.object(placeholder.C, "CFG_PATH", cfg_path):
-                loaded = placeholder.C.load()
-        self.assertEqual(placeholder._hls_dimensions(loaded), (640, 2160))
+        self.assertEqual((loaded.get("placeholder_video_width"),
+                          loaded.get("placeholder_video_height")), (640, 360))
+        self.assertEqual(placeholder._hls_dimensions(loaded), (3840, 2160))
 
     def test_static_hls_placeholder_uses_bundled_asset_and_silent_aac(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -663,17 +643,18 @@ class PlaceholderHelpersTest(unittest.TestCase):
                  patch.object(placeholder, "_cache_dir", return_value=tmp), \
                  patch.object(placeholder.subprocess, "run", side_effect=fake_run):
                 path = placeholder._hls_placeholder_ts("", static=True, cfg={})
-                migrated = placeholder._hls_placeholder_ts(
+                ignored_640 = placeholder._hls_placeholder_ts(
                     "", static=True,
                     cfg={"placeholder_video_width": 640,
                          "placeholder_video_height": 360})
-                custom = placeholder._hls_placeholder_ts(
+                ignored_custom = placeholder._hls_placeholder_ts(
                     "", static=True,
                     cfg={"placeholder_video_width": 1280,
                          "placeholder_video_height": 720})
-            self.assertTrue(path and migrated and custom)
+            self.assertTrue(path and ignored_640 and ignored_custom)
             self.assertNotEqual(path, old_path)
-            self.assertEqual(migrated, path)
+            self.assertEqual(ignored_640, path)
+            self.assertEqual(ignored_custom, path)
             cmd = commands[0]
             self.assertNotIn("-stream_loop", cmd)
             self.assertEqual(cmd[cmd.index("-i") + 1],
@@ -690,13 +671,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 placeholder._HLS_SEG_DURATION, 3840, 2160)).encode("utf-8")).hexdigest()
             self.assertEqual(os.path.basename(path), "hls-ph-static-%s.ts" % expected_key)
             self.assertEqual(placeholder._HLS_SPINNER_CACHE_VERSION, "hls-ph-spinner-v9")
-            self.assertEqual(len(commands), 2)
-            custom_cmd = commands[1]
-            self.assertEqual(custom_cmd[custom_cmd.index("-c:v") + 1], "libx264")
-            self.assertEqual(custom_cmd[custom_cmd.index("-profile:v") + 1], "high")
-            self.assertEqual(custom_cmd[custom_cmd.index("-preset") + 1], "superfast")
-            self.assertIn("scale=1280:720:flags=lanczos",
-                          custom_cmd[custom_cmd.index("-vf") + 1])
+            self.assertEqual(len(commands), 1)
             self.assertEqual(
                 placeholder._hls_placeholder_asset_path(),
                 os.path.join(os.path.dirname(placeholder.__file__),
@@ -808,8 +783,8 @@ class PlaceholderHelpersTest(unittest.TestCase):
             self.assertNotIn("Packet corrupt", full.stderr)
             self.assertNotIn("Invalid", full.stderr)
 
-    def test_hls_text_placeholder_cfg_and_versioned_dimension_cache(self):
-        """Legacy 640x360 + subtitles=false and default 4K must not share text TS caches."""
+    def test_hls_text_placeholder_ignores_legacy_dimensions_and_versions_cache(self):
+        """Old 640x360 keys are not read/migrated; text TS cache varies by text/version."""
         ffmpeg = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
         ffprobe = os.environ.get("ANIFIN_FFPROBE") or shutil.which("ffprobe")
         if not ffmpeg or not ffprobe:
@@ -831,24 +806,21 @@ class PlaceholderHelpersTest(unittest.TestCase):
             legacy_path = placeholder._hls_placeholder_ts(text, cfg=legacy_cfg)
             default_path = placeholder._hls_placeholder_ts(text, cfg={})
             self.assertTrue(legacy_path and os.path.isfile(legacy_path))
-            self.assertTrue(default_path and os.path.isfile(default_path))
-            self.assertNotEqual(legacy_path, default_path)
+            self.assertEqual(legacy_path, default_path)
             self.assertNotEqual(os.path.basename(legacy_path), os.path.basename(old_path))
             self.assertEqual(placeholder._hls_cached_placeholder_ts(text, legacy_cfg), legacy_path)
             self.assertEqual(placeholder._hls_cached_placeholder_ts(text, {}), default_path)
-            for path, expected in ((legacy_path, (640, 360)),
-                                   (default_path, (3840, 2160))):
-                self.assertGreater(os.path.getsize(path), 1000)
-                probe = subprocess.run([
-                    ffprobe, "-v", "error",
-                    "-show_entries", "stream=codec_name,level,width,height",
-                    "-of", "json", path,
-                ], capture_output=True, text=True, timeout=15)
-                self.assertEqual(probe.returncode, 0, probe.stderr)
-                video = next(s for s in json.loads(probe.stdout)["streams"]
-                             if s.get("codec_name") == "h264")
-                self.assertEqual((video["width"], video["height"]), expected)
-                self.assertEqual(video["level"], placeholder._hls_h264_level(*expected))
+            self.assertGreater(os.path.getsize(legacy_path), 1000)
+            probe = subprocess.run([
+                ffprobe, "-v", "error",
+                "-show_entries", "stream=codec_name,level,width,height",
+                "-of", "json", legacy_path,
+            ], capture_output=True, text=True, timeout=15)
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            video = next(s for s in json.loads(probe.stdout)["streams"]
+                         if s.get("codec_name") == "h264")
+            self.assertEqual((video["width"], video["height"]), (3840, 2160))
+            self.assertEqual(video["level"], placeholder._hls_h264_level(3840, 2160))
 
     def test_hls_real_mp4_12s_integration(self):
         ff = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
@@ -921,10 +893,10 @@ class PlaceholderHelpersTest(unittest.TestCase):
             source = os.path.join(tmp, "source.mp4")
             gen = subprocess.run([
                 ff, "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=1280x720:r=24:d=6",
+                "-f", "lavfi", "-i", "color=c=black:s=3840x2160:r=24:d=6",
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
                 "-t", "6", "-c:v", "libx264", "-preset", "superfast", "-crf", "30",
-                "-profile:v", "high", "-level:v", "3.1", "-pix_fmt", "yuv420p",
+                "-profile:v", "high", "-level:v", "5.1", "-pix_fmt", "yuv420p",
                 "-g", "24", "-c:a", "aac", "-ar", "48000", "-ac", "1",
                 "-movflags", "+faststart", source,
             ], capture_output=True, text=True)
@@ -942,9 +914,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                  patch.object(placeholder, "_hls_source_url", return_value=source), \
                  patch.object(placeholder, "_cache_dir", return_value=tmp):
                 placeholder._hls_real_worker(
-                    session, {"placeholder_hls_ready_mode": "continue",
-                              "placeholder_video_width": 1280,
-                              "placeholder_video_height": 720},
+                    session, {"placeholder_hls_ready_mode": "continue"},
                     source, "integration-continue")
             self.assertEqual(session["real_status"], "done")
             self.assertTrue(session["real_done"])
@@ -961,7 +931,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
             self.assertIn("/hls/real/0.ts", video)
             self.assertIn("#EXT-X-ENDLIST", video)
             master = placeholder._hls_manifest(session)
-            self.assertIn("RESOLUTION=1280x720", master)
+            self.assertIn("RESOLUTION=3840x2160", master)
             placeholder._hls_cleanup_session_resources(session)
 
     def test_hls_ts_rewrite_lays_repeated_segment_on_continuous_timeline(self):
@@ -1516,9 +1486,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder._serve_hls_segment(
                 legacy_handler, placeholder.parse_hls_path(path))
         self.assertEqual(legacy_handler.responses, [200])
-        kick.assert_called_once_with(
-            legacy, legacy["ph_text"],
-            cfg={"placeholder_video_width": 640, "placeholder_video_height": 360})
+        kick.assert_called_once_with(legacy, legacy["ph_text"])
 
     def test_legacy_text_video_flag_keeps_burned_status_ts(self):
         path = "/v/placeholder/abcdef123456/S01E01"
@@ -1968,7 +1936,7 @@ class PlaceholderServeTest(unittest.TestCase):
                          subs.count("#EXTINF:6.000000,"))
         self.assertIn("#EXTINF:6.000000,", subs)
 
-    def test_hls_text_mode_serve_legacy_dimensions_with_real_ffmpeg(self):
+    def test_hls_text_mode_serve_4k_baseline_with_real_ffmpeg(self):
         ffmpeg = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
         ffprobe = os.environ.get("ANIFIN_FFPROBE") or shutil.which("ffprobe")
         if not ffmpeg or not ffprobe:
@@ -1997,7 +1965,7 @@ class PlaceholderServeTest(unittest.TestCase):
             placeholder.serve(h, path)
             self.assertEqual(h.responses, [200])
             session = placeholder._hls_session(placeholder.parse_path(path))
-            self.assertEqual((session["width"], session["height"]), (640, 360))
+            self.assertEqual((session["width"], session["height"]), (3840, 2160))
             self.assertFalse(session["subtitles"])
             ts = session["ph_ts"]
             self.assertTrue(ts and os.path.isfile(ts))
@@ -2009,8 +1977,8 @@ class PlaceholderServeTest(unittest.TestCase):
             self.assertEqual(probe.returncode, 0, probe.stderr)
             video = next(s for s in json.loads(probe.stdout)["streams"]
                          if s.get("codec_name") == "h264")
-            self.assertEqual((video["width"], video["height"]), (640, 360))
-            self.assertEqual(video["level"], placeholder._hls_h264_level(640, 360))
+            self.assertEqual((video["width"], video["height"]), (3840, 2160))
+            self.assertEqual(video["level"], placeholder._hls_h264_level(3840, 2160))
             self.assertIn("/hls/ph/0.ts", h.wfile.getvalue().decode())
             self.assertEqual(placeholder._hls_manifest(session),
                              placeholder._hls_video_manifest(session))
@@ -2480,16 +2448,22 @@ class PlaceholderServeTest(unittest.TestCase):
                 require_placeholder_format=True)
         self.assertFalse(res["ok"], res)
         self.assertIn("与占位 HLS master 不一致", res["reason"])
+        ok_video = dict(video, profile="High", level=51, width=3840, height=2160)
         with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
              patch.object(placeholder.subprocess, "run",
-                          return_value=Res([dict(video, width=1280, height=720,
-                                                profile="High", level=31), audio])):
+                          return_value=Res([ok_video, audio])):
             res = placeholder._hls_probe_source(
-                "/ff", "src", {"placeholder_video_width": 1280,
-                                "placeholder_video_height": 720},
+                "/ff", "src", {}, require_placeholder_format=True)
+        self.assertTrue(res["ok"], res)
+        # Legacy dimension keys are ignored: 4K asset format still expected.
+        with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
+             patch.object(placeholder.subprocess, "run",
+                          return_value=Res([ok_video, audio])):
+            res = placeholder._hls_probe_source(
+                "/ff", "src", {"placeholder_video_width": 640,
+                                "placeholder_video_height": 360},
                 require_placeholder_format=True)
         self.assertTrue(res["ok"], res)
-        # Old 640x360 explicit config now maps to 4K in default asset mode.
         with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
              patch.object(placeholder.subprocess, "run",
                           return_value=Res([dict(video, profile="High"), audio])):
@@ -2498,8 +2472,11 @@ class PlaceholderServeTest(unittest.TestCase):
                                 "placeholder_video_height": 360},
                 require_placeholder_format=True)
         self.assertFalse(res["ok"], res)
+        # Legacy text mode expects 4K Constrained Baseline placeholder format.
+        baseline4k = dict(video, level=51, width=3840, height=2160)
         with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
-             patch.object(placeholder.subprocess, "run", return_value=Res([video, audio])):
+             patch.object(placeholder.subprocess, "run",
+                          return_value=Res([baseline4k, audio])):
             res = placeholder._hls_probe_source(
                 "/ff", "src", {"placeholder_video_width": 640,
                                 "placeholder_video_height": 360,

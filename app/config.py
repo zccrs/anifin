@@ -29,8 +29,6 @@ DEFAULTS = {
     "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "direct",            # direct 或 proxy；直连不可用时自动回退代理
     "placeholder_hls_ready_mode": "endlist",  # endlist=就绪提示保持占位待重播；continue=切 2s 真实分片续播
-    "placeholder_video_width": 3840,      # 占位画面尺寸；最高支持 3840x2160
-    "placeholder_video_height": 2160,
     "placeholder_hls_subtitles": True,    # HLS 播放状态与进度使用 WebVTT
     "placeholder_legacy_text_video": False,  # 兼容不支持字幕的播放器
     "storage": {
@@ -187,18 +185,6 @@ def _sanitize(cfg):
     cfg.pop("vod_mode", None)
     if cfg.get("placeholder_hls_ready_mode") not in PLACEHOLDER_HLS_READY_MODES:
         cfg["placeholder_hls_ready_mode"] = "endlist"
-    # Migrate pre-4K default 640x360 dimensions. Default asset/subtitle mode
-    # always uses the bundled 4K asset; legacy text mode keeps explicit sizes.
-    if (cfg.get("placeholder_hls_subtitles", True)
-            and not cfg.get("placeholder_legacy_text_video", False)):
-        try:
-            width = int(cfg.get("placeholder_video_width", 3840))
-            height = int(cfg.get("placeholder_video_height", 2160))
-        except (TypeError, ValueError):
-            width = height = 0
-        if (width, height) == (640, 360):
-            cfg["placeholder_video_width"] = 3840
-            cfg["placeholder_video_height"] = 2160
     timing_cfg = cfg.get("timing")
     if isinstance(timing_cfg, dict):
         cfg["timing"] = {k: v for k, v in timing_cfg.items() if k in timing.LIMITS}

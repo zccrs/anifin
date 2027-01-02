@@ -75,8 +75,9 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertEqual([(s["Type"], s["Codec"]) for s in placeholder_source["MediaStreams"]],
                          [("Video", "h264"), ("Audio", "aac")])
         self.assertEqual((placeholder_source["MediaStreams"][0]["Width"],
-                          placeholder_source["MediaStreams"][0]["Height"]), (1280, 720))
-        self.assertEqual(placeholder_source["MediaStreams"][0]["Level"], 31)
+                          placeholder_source["MediaStreams"][0]["Height"]), (3840, 2160))
+        self.assertEqual(placeholder_source["MediaStreams"][0]["Level"], 51)
+        self.assertEqual(placeholder_source["MediaStreams"][0]["Profile"], "High")
         self.assertEqual(placeholder_source["MediaStreams"][1]["SampleRate"], 48000)
 
         real_source = {
@@ -260,7 +261,7 @@ class PlaybackUrlsTest(unittest.TestCase):
                 "Conditions": [
                     {"Property": "VideoProfile", "Condition": "EqualsAny",
                      "Value": "High|Constrained Baseline"},
-                    {"Property": "VideoLevel", "Condition": "LessThanEqual", "Value": "31"},
+                    {"Property": "VideoLevel", "Condition": "LessThanEqual", "Value": "51"},
                     {"Property": "Width", "Condition": "GreaterThanEqual", "Value": "1280"},
                     {"Property": "VideoFramerate", "Condition": "Equals", "Value": "24"}],
                 "ApplyConditions": [{"Property": "Height", "Condition": "GreaterThanEqual",
@@ -276,7 +277,7 @@ class PlaybackUrlsTest(unittest.TestCase):
         }
         rejected = [
             {"CodecProfiles": [{"Type": "Video", "Codec": "h264", "Conditions": [
-                {"Property": "VideoLevel", "Condition": "GreaterThanEqual", "Value": "32"}]}]},
+                {"Property": "VideoLevel", "Condition": "GreaterThanEqual", "Value": "52"}]}]},
             {"CodecProfiles": [{"Type": "VideoAudio", "Codec": "aac", "Conditions": [
                 {"Property": "AudioChannels", "Condition": "LessThanEqual", "Value": "1"}]}]},
             {"ContainerProfiles": [{"Type": "Video", "Container": "hls", "Conditions": [
@@ -351,7 +352,7 @@ class PlaybackUrlsTest(unittest.TestCase):
         legacy_streams = legacy_source["MediaStreams"]
         self.assertEqual((legacy_streams[0]["Profile"], legacy_streams[0]["Level"],
                           legacy_streams[0]["Width"], legacy_streams[0]["Height"]),
-                         ("Constrained Baseline", 30, 640, 360))
+                         ("Constrained Baseline", 51, 3840, 2160))
 
     def test_playback_info_uses_active_continue_real_stream_metadata(self):
         cfg = dict(CFG, placeholder_hls_ready_mode="continue",

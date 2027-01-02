@@ -1371,21 +1371,7 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
                     "-map", "0:v:0", "-map", "1:a:0",
                     "-t", "%g" % _HLS_SEG_DURATION,
-                ]
-                if (width, height) == (3840, 2160):
-                    cmd += ["-c:v", "copy"]
-                else:
-                    cmd += [
-                        "-vf", "scale=%d:%d:flags=lanczos" % (width, height),
-                        "-c:v", "libx264", "-profile:v", "high", "-level:v",
-                        "%d.%d" % (level // 10, level % 10),
-                        "-preset", "superfast", "-crf", "28", "-pix_fmt", "yuv420p",
-                        "-r", str(_HLS_FRAME_RATE),
-                        "-g", str(_HLS_FRAME_RATE * int(round(_HLS_SEG_DURATION))),
-                        "-keyint_min", str(_HLS_FRAME_RATE * int(round(_HLS_SEG_DURATION))),
-                        "-sc_threshold", "0",
-                    ]
-                cmd += [
+                    "-c:v", "copy",
                     # Keep AAC frame padding from overlapping the next repeated
                     # segment when timestamps are laid out back-to-back.
                     "-af", "atrim=end=%g" % max(0.0, _HLS_SEG_DURATION - 0.05),
@@ -1441,22 +1427,9 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
 
 
 def _hls_dimensions(cfg=None):
-    cfg = cfg if isinstance(cfg, dict) else {}
-    def _read(key, default):
-        try:
-            return int(cfg.get(key, default))
-        except (TypeError, ValueError):
-            return default
-    width = _read("placeholder_video_width", 3840)
-    height = _read("placeholder_video_height", 2160)
-    width = max(320, min(width, 3840))
-    height = max(180, min(height, 2160))
-    # Pre-4K configs explicitly persisted 640x360. In default asset/subtitle
-    # mode always serve the native 4K asset instead of staying at 360p; keep
-    # explicit dimensions for legacy text mode and other custom sizes.
-    if (width, height) == (640, 360) and _hls_use_static_video(cfg):
-        width, height = 3840, 2160
-    return width - width % 2, height - height % 2
+    # Placeholder dimensions are fixed to the bundled 4K asset. Legacy
+    # placeholder dimension settings are no longer read.
+    return 3840, 2160
 
 
 def _hls_h264_level(width, height, frame_rate=_HLS_FRAME_RATE):
@@ -2179,17 +2152,11 @@ def _serve_hls_segment(handler, seg):
         ph_ready = str(session.get("ph_ready_text") or "")
         rdir = session.get("real_dir") or ""
         segments = list(session.get("real_segments") or [])
-        session_width = session.get("width")
-        session_height = session.get("height")
     fp = ""
     if seg["kind"] == "ph":
         if (ph_text and ph_text != ph_ready
                 and not session.get("subtitles", True)):
-            session_cfg = None
-            if session_width and session_height:
-                session_cfg = {"placeholder_video_width": session_width,
-                               "placeholder_video_height": session_height}
-            _hls_kick_placeholder_ts(session, ph_text, cfg=session_cfg)
+            _hls_kick_placeholder_ts(session, ph_text)
         fp = ph_ts
     else:
         index = int(seg["index"])
