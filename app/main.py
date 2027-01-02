@@ -837,7 +837,7 @@ def _version_changelog():
             "changelog_history": versions}
 
 
-def _catalog_change_summary(previous, current):
+def _catalog_change_summary(previous, current, files=0):
     """Summarize two catalog snapshots in Chinese for metadata sync history."""
     def index(rows):
         out = {}
@@ -867,7 +867,11 @@ def _catalog_change_summary(previous, current):
         if not details:
             details.append("作品信息修改")
         changed.append(title + "（" + "、".join(details) + "）")
-    parts = [f"新增 {len(added)} 部", f"修改 {len(changed)} 部", f"删除 {len(removed)} 部"]
+    try:
+        files = int(files or 0)
+    except (TypeError, ValueError):
+        files = 0
+    parts = [f"新增 {len(added)} 部", f"修改 {len(changed)} 部", f"删除 {len(removed)} 部", f"更改 {files} 个文件"]
     for label, values in (("新增", added), ("修改", changed), ("删除", removed)):
         if values:
             parts.append(label + "：《" + "》《".join(values[:20]) + "》" + (f"等 {len(values)} 部" if len(values) > 20 else ""))
@@ -1329,7 +1333,7 @@ def _after_meta_git_update(res):
                     previous_catalog = json.load(fh)
             except (OSError, ValueError, TypeError):
                 pass
-            summary = (_catalog_change_summary(previous_catalog, current_catalog) if previous_catalog else
+            summary = (_catalog_change_summary(previous_catalog, current_catalog, files) if previous_catalog else
                        f"元数据已同步到 {str(res.get('version') or '')[:12]}，涉及 {files} 个文件；本次尚无上次目录快照，后续同步将列出作品级新增、修改、删除及季/集变化。")
             try:
                 tmp_path = snapshot_path + ".tmp"

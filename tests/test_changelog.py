@@ -24,13 +24,21 @@ class ChangelogTests(unittest.TestCase):
             {"path": "a", "title": "新名", "seasons": [{"episodes": [1, 2]}]},
             {"path": "new", "title": "新增作品"},
         ]
-        summary = main._catalog_change_summary(previous, current)
+        summary = main._catalog_change_summary(previous, current, files=7)
         self.assertIn("新增 1 部", summary)
         self.assertIn("修改 1 部", summary)
         self.assertIn("删除 1 部", summary)
+        self.assertIn("更改 7 个文件", summary)
         self.assertIn("新增作品", summary)
         self.assertIn("删除作品", summary)
         self.assertIn("新名", summary)
+
+    def test_catalog_change_summary_reports_file_changes_without_catalog_diff(self):
+        summary = main._catalog_change_summary([], [], files=3)
+        self.assertIn("新增 0 部", summary)
+        self.assertIn("修改 0 部", summary)
+        self.assertIn("删除 0 部", summary)
+        self.assertIn("更改 3 个文件", summary)
 
     def test_legacy_meta_job_gets_truthful_chinese_explanation(self):
         summary = main._meta_job_changelog({"title": "abc123", "done": 9})
