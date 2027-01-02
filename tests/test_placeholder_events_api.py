@@ -479,7 +479,17 @@ class PlaceholderHelpersTest(unittest.TestCase):
     def test_hls_status_subtitle_tracks_live_percent_and_default_mode(self):
         self.assertNotIn("vod_mode", placeholder.C.DEFAULTS)
         self.assertTrue(placeholder.C.DEFAULTS["placeholder_hls_subtitles"])
-        self.assertEqual(placeholder.C.DEFAULTS["placeholder_video_width"], 640)
+        self.assertEqual(placeholder.C.DEFAULTS["placeholder_video_width"], 3840)
+        self.assertEqual(placeholder.C.DEFAULTS["placeholder_video_height"], 2160)
+        self.assertEqual(placeholder._hls_dimensions({}), (3840, 2160))
+        self.assertEqual(placeholder._hls_dimensions({"placeholder_video_width": "bad"}),
+                         (3840, 2160))
+        # Legacy configs keep explicit dimensions; only missing keys inherit new defaults.
+        legacy_cfg = placeholder.C._merge(
+            dict(placeholder.C.DEFAULTS),
+            {"placeholder_video_width": 640, "placeholder_video_height": 360})
+        self.assertEqual(placeholder._hls_dimensions(legacy_cfg), (640, 360))
+        self.assertEqual(placeholder._hls_h264_level(3840, 2160), 51)
         session = {"started": time.time(), "base_path": "/v/placeholder/abcdef123456/S01E01",
                    "ph_text": "115 离线下载 42%", "subtitle_title": "《葬送的芙莉莲》第 1 集「初始」",
                    "real_done": False, "fallback": False}
@@ -513,9 +523,11 @@ class PlaceholderHelpersTest(unittest.TestCase):
             cmd = commands[0]
             input_spec = cmd[cmd.index("-i") + 1]
             spinner_filter = cmd[cmd.index("-vf") + 1]
-            self.assertEqual(input_spec, "color=c=0x000000:s=640x360:r=24:d=1")
+            self.assertEqual(input_spec, "color=c=0x000000:s=3840x2160:r=24:d=1")
             self.assertIn("0x38bdf8", spinner_filter)
             self.assertIn("iw/2", spinner_filter)
+            self.assertIn("w=min(iw\\,ih)/18:h=min(iw\\,ih)/18", spinner_filter)
+            self.assertIn("iw/2-min(iw\\,ih)/36", spinner_filter)
             self.assertNotIn("drawtext", spinner_filter)
 
     def test_hls_real_mp4_12s_integration(self):
@@ -616,7 +628,9 @@ class PlaceholderHelpersTest(unittest.TestCase):
                  patch.object(placeholder, "_hls_source_url", return_value=source), \
                  patch.object(placeholder, "_cache_dir", return_value=tmp):
                 placeholder._hls_real_worker(
-                    session, {"placeholder_hls_ready_mode": "continue"},
+                    session, {"placeholder_hls_ready_mode": "continue",
+                              "placeholder_video_width": 640,
+                              "placeholder_video_height": 360},
                     source, "integration-continue")
             self.assertEqual(session["real_status"], "done")
             self.assertTrue(session["real_done"])
@@ -1247,17 +1261,18 @@ class PlaceholderServeTest(unittest.TestCase):
         with patch.object(placeholder, "_find_ffmpeg", return_value=ffmpeg), \
              patch.object(placeholder, "_cache_dir", return_value=str(self.root)):
             generated = placeholder._hls_placeholder_ts(
-                "", static=True, cfg={"placeholder_video_width": 640,
-                                      "placeholder_video_height": 360})
+                "", static=True, cfg={})
         self.assertTrue(generated and os.path.isfile(generated))
         ts = Path(generated)
+        self.assertGreaterEqual(ts.stat().st_size, 20 * 1024)
+        self.assertLess(ts.stat().st_size, 100 * 1024)
         session = {
             "key": placeholder._hls_key(placeholder.parse_path(base)),
             "base_path": base, "work_id": "abcdef123456", "season": 1,
             "episode": 1, "movie": False, "started": time.time(),
             "last_seen": time.time(), "ph_ts": str(ts), "ph_text": "status",
-            "subtitle_title": "Test", "subtitles": True, "width": 640,
-            "height": 360, "ph_count": 1,
+            "subtitle_title": "Test", "subtitles": True, "width": 3840,
+            "height": 2160, "ph_count": 1,
             "real_status": "ready", "real_done": False, "ready": False,
             "ready_at": 0.0, "fallback": False,
         }
@@ -1322,8 +1337,8 @@ class PlaceholderServeTest(unittest.TestCase):
         subtitle = next(s for s in streams if s["codec_type"] == "subtitle")
         self.assertEqual(video["codec_name"], "h264")
         self.assertEqual(video["profile"], "Constrained Baseline")
-        self.assertEqual(video["level"], placeholder._hls_h264_level(640, 360))
-        self.assertEqual((video["width"], video["height"]), (640, 360))
+        self.assertEqual(video["level"], placeholder._hls_h264_level(3840, 2160))
+        self.assertEqual((video["width"], video["height"]), (3840, 2160))
         self.assertEqual(video["avg_frame_rate"], "24/1")
         self.assertEqual(video["pix_fmt"], "yuv420p")
         self.assertEqual(audio["codec_name"], "aac")
@@ -1695,7 +1710,9 @@ class PlaceholderServeTest(unittest.TestCase):
         with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
              patch.object(placeholder.subprocess, "run", return_value=Res([video, audio])):
             res = placeholder._hls_probe_source(
-                "/ff", "src", {}, require_placeholder_format=True)
+                "/ff", "src", {"placeholder_video_width": 640,
+                                "placeholder_video_height": 360},
+                require_placeholder_format=True)
         self.assertTrue(res["ok"], res)
 
     def test_hls_master_keeps_placeholder_format_after_ready(self):
@@ -2055,11 +2072,12 @@ class HlsPrewarmTest(unittest.TestCase):
         self.assertEqual(session["ph_ts"], str(ts))
         self.assertEqual(session["ph_text"], "正在搜索片源…")
 
-    def test_hls_default_mode_skips_legacy_status_video_prewarm(self):
+    def test_hls_default_mode_prewarms_static_spinner(self):
         with patch.object(placeholder.C, "load", return_value=dict(placeholder.C.DEFAULTS)), \
              patch.object(placeholder, "_hls_placeholder_ts") as make_ts:
             placeholder._hls_prewarm_worker()
-        make_ts.assert_not_called()
+        make_ts.assert_called_once_with("", prewarm=True, static=True,
+                                        cfg=placeholder.C.DEFAULTS)
         self.assertTrue(placeholder._HLS_PREWARM_DONE.is_set())
 
 

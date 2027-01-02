@@ -36,7 +36,7 @@ _HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
-_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v5"
+_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v6"
 _HLS_REAL_TIMEOUT = 1800
 _HLS_READY_HOLD_SECONDS = 2.0
 _HLS_READY_TEXT = "视频已就绪，请重新点击播放"
@@ -1079,28 +1079,30 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
             if static:
                 # Eight dim dots with a bright dot advancing clockwise at 1 Hz.
                 # The frame contains no work, episode, or status text.
+                dot = "min(iw\\,ih)/18"
+                half_dot = "min(iw\\,ih)/36"
                 radius = "min(iw\\,ih)*0.12"
                 diagonal = "min(iw\\,ih)*0.085"
                 coords = [
-                    ("iw/2-10", "ih/2-10-%s" % radius),
-                    ("iw/2-10+%s" % diagonal, "ih/2-10-%s" % diagonal),
-                    ("iw/2-10+%s" % radius, "ih/2-10"),
-                    ("iw/2-10+%s" % diagonal, "ih/2-10+%s" % diagonal),
-                    ("iw/2-10", "ih/2-10+%s" % radius),
-                    ("iw/2-10-%s" % diagonal, "ih/2-10+%s" % diagonal),
-                    ("iw/2-10-%s" % radius, "ih/2-10"),
-                    ("iw/2-10-%s" % diagonal, "ih/2-10-%s" % diagonal),
+                    ("iw/2-%s" % half_dot, "ih/2-%s-%s" % (half_dot, radius)),
+                    ("iw/2-%s+%s" % (half_dot, diagonal), "ih/2-%s-%s" % (half_dot, diagonal)),
+                    ("iw/2-%s+%s" % (half_dot, radius), "ih/2-%s" % half_dot),
+                    ("iw/2-%s+%s" % (half_dot, diagonal), "ih/2-%s+%s" % (half_dot, diagonal)),
+                    ("iw/2-%s" % half_dot, "ih/2-%s+%s" % (half_dot, radius)),
+                    ("iw/2-%s-%s" % (half_dot, diagonal), "ih/2-%s+%s" % (half_dot, diagonal)),
+                    ("iw/2-%s-%s" % (half_dot, radius), "ih/2-%s" % half_dot),
+                    ("iw/2-%s-%s" % (half_dot, diagonal), "ih/2-%s-%s" % (half_dot, diagonal)),
                 ]
-                parts = ["drawbox=x=%s:y=%s:w=20:h=20:color=0x334155:t=fill" % xy
-                         for xy in coords]
+                parts = ["drawbox=x=%s:y=%s:w=%s:h=%s:color=0x334155:t=fill" %
+                         (x, y, dot, dot) for x, y in coords]
                 for i, (x, y) in enumerate(coords):
                     start, end = i / 8.0, (i + 1) / 8.0
                     if i == 0:
                         enable = "lt(t\\,%.3f)" % end
                     else:
                         enable = "gte(t\\,%.3f)*lt(t\\,%.3f)" % (start, end)
-                    parts.append("drawbox=x=%s:y=%s:w=20:h=20:color=0x38bdf8:t=fill:enable='%s'" %
-                                 (x, y, enable))
+                    parts.append("drawbox=x=%s:y=%s:w=%s:h=%s:color=0x38bdf8:t=fill:enable='%s'" %
+                                 (x, y, dot, dot, enable))
                 filt = ",".join(parts)
             else:
                 with open(txt, "w", encoding="utf-8") as fh:
@@ -1152,10 +1154,10 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
 def _hls_dimensions(cfg=None):
     cfg = cfg if isinstance(cfg, dict) else {}
     try:
-        width = int(cfg.get("placeholder_video_width", 640))
-        height = int(cfg.get("placeholder_video_height", 360))
+        width = int(cfg.get("placeholder_video_width", 3840))
+        height = int(cfg.get("placeholder_video_height", 2160))
     except (TypeError, ValueError):
-        width, height = 640, 360
+        width, height = 3840, 2160
     width = max(320, min(width, 3840))
     height = max(180, min(height, 2160))
     return width - width % 2, height - height % 2
@@ -1198,6 +1200,7 @@ def _hls_prewarm_worker(texts=None):
                 cfg = {}
             if (cfg.get("placeholder_hls_subtitles", True)
                     and not cfg.get("placeholder_legacy_text_video", False)):
+                _hls_placeholder_ts("", prewarm=True, static=True, cfg=cfg)
                 return
         items = list(texts) if texts is not None else _hls_prewarm_texts()
         for text in items:
