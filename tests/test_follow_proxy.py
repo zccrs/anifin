@@ -39,29 +39,35 @@ class ProxyHandler:
 
 
 class ProxyResponse:
-    status, reason = 200, "OK"
-
-    def __init__(self, body):
+    def __init__(self, body, status=200, content_type="text/vtt; charset=utf-8"):
         self.body = body
-        self.sent = False
+        self.status, self.reason = status, "OK"
+        self.content_type = content_type
+        self.offset = 0
 
     def getheader(self, name):
-        return str(len(self.body)) if name.lower() == "content-length" else None
+        if name.lower() == "content-length":
+            return str(len(self.body))
+        if name.lower() == "content-type":
+            return self.content_type
+        return None
 
     def getheaders(self):
-        return [("Content-Type", "text/vtt; charset=utf-8"),
+        return [("Content-Type", self.content_type),
                 ("Content-Length", str(len(self.body)))]
 
-    def read(self, _size=-1):
-        if self.sent:
-            return b""
-        self.sent = True
-        return self.body
+    def read(self, size=-1):
+        end = len(self.body) if size is None or size < 0 else min(len(self.body), self.offset + size)
+        data = self.body[self.offset:end]
+        self.offset = end
+        return data
+
+    read1 = read
 
 
 class ProxyConnection:
-    def __init__(self, _host, _port, **_kwargs):
-        self.response = ProxyResponse(b"JF original subtitle")
+    def __init__(self, _host, _port, response=None, **_kwargs):
+        self.response = response or ProxyResponse(b"JF original subtitle")
         self.requested = False
 
     def request(self, *_args, **_kwargs):
@@ -72,6 +78,11 @@ class ProxyConnection:
 
     def close(self):
         pass
+
+
+class FailingProxyConnection(ProxyConnection):
+    def request(self, *_args, **_kwargs):
+        raise OSError("upstream unavailable")
 
 
 class FollowTests(unittest.TestCase):
@@ -109,7 +120,8 @@ class FollowTests(unittest.TestCase):
                 self.assertEqual(jfproxy._item_placeholder_status(
                     iid, "jf", 8096, {"Authorization": "token"}), "正在搜索片源…")
             path.write_text("http://media.test/video.mp4")
-            with patch("jfproxy.http.client.HTTPConnection", return_value=Connection(str(path))):
+            with patch("jfproxy.http.client.HTTPConnection", return_value=Connection(str(path))), \
+                 patch("config.load", return_value={}):
                 self.assertIsNone(jfproxy._item_placeholder_status(
                     iid, "jf", 8096, {"Authorization": "token"}))
 
@@ -117,7 +129,11 @@ class FollowTests(unittest.TestCase):
         iid = "d" * 32
         self.assertEqual(jfproxy._master_hls_item(
             f"/jellyfin/Videos/{iid}/master.m3u8?api_key=x"), iid)
+        self.assertEqual(jfproxy._master_hls_item(
+            f"/jellyfin/Videos/{iid}/master.m3u8/"), iid)
         self.assertEqual(jfproxy._master_hls_item(f"/Videos/{iid}/stream.m3u8"), "")
+        self.assertEqual(jfproxy._master_hls_item(
+            f"/jellyfin-extra/Videos/{iid}/master.m3u8"), "")
         source = ("#EXTM3U\n#EXT-X-VERSION:3\n"
                   '#EXT-X-STREAM-INF:BANDWIDTH=1200000\nstream.m3u8\n')
         out = jfproxy._with_status_subtitle(source, iid).decode()
@@ -126,20 +142,87 @@ class FollowTests(unittest.TestCase):
         self.assertIn(f'/jellyfin/Videos/{iid}/anifin-status.m3u8', out)
         multi = ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\na.m3u8\n"
                  "#EXT-X-STREAM-INF:BANDWIDTH=1600000\nb.m3u8\n")
-        multi_out = jfproxy._with_status_subtitle(
-            multi, iid, query="api_key=secret&DeviceId=player").decode()
+        multi_out = jfproxy._with_status_subtitle(multi, iid).decode()
         self.assertEqual(multi_out.count('SUBTITLES="anifin-status"'), 2)
-        self.assertIn("anifin-status.m3u8?api_key=secret&DeviceId=player", multi_out)
+        self.assertNotIn("api_key", multi_out)
 
-    def test_master_hls_keeps_existing_subtitle_group(self):
+    def test_master_hls_preserves_all_existing_subtitle_groups(self):
         iid = "e" * 32
-        source = ("#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"jf\"\n"
-                  '#EXT-X-STREAM-INF:BANDWIDTH=1200000,SUBTITLES="jf"\nstream.m3u8\n')
-        out = jfproxy._with_status_subtitle(source, iid).decode()
-        self.assertIn('GROUP-ID="jf"', out)
-        self.assertIn('NAME="Anifin 状态"', out)
-        self.assertIn('DEFAULT=NO', out)
-        self.assertIn('SUBTITLES="jf"', out)
+        source = ("#EXTM3U\n"
+                  "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"jf-a\",NAME=\"中文\"\n"
+                  "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"jf-b\",NAME=\"English\"\n"
+                  '#EXT-X-STREAM-INF:BANDWIDTH=1200000,SUBTITLES="jf-a"\na.m3u8\n'
+                  '#EXT-X-STREAM-INF:BANDWIDTH=1800000,SUBTITLES="jf-b"\nb.m3u8\n')
+        self.assertEqual(jfproxy._with_status_subtitle(source, iid), source.encode())
+
+    def _run_master_proxy(self, path, response, status_text="正在搜索片源…", command="GET",
+                          connection_type=ProxyConnection):
+        handler = ProxyHandler(path, command=command)
+        upstream = connection_type("jf", 8096, response=response)
+        with patch("direct_stream.redirect_target", return_value=""), \
+             patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+             patch("danmu_refresh.intercept", return_value=False), \
+             patch("http.client.HTTPConnection", return_value=upstream), \
+             patch.object(jfproxy, "_item_placeholder_status", return_value=status_text) as lookup:
+            jfproxy.proxy(handler)
+        return handler, lookup, upstream
+
+    def test_proxy_master_placeholder_injects_status_without_copying_query(self):
+        iid = "a" * 32
+        playlist = ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nstream.m3u8\n").encode()
+        handler, lookup, _ = self._run_master_proxy(
+            f"/jellyfin/Videos/{iid}/master.m3u8?api_key=private&DeviceId=tv",
+            ProxyResponse(playlist, content_type="application/vnd.apple.mpegurl"))
+        out = handler.wfile.getvalue().decode()
+        self.assertEqual(handler.responses, [200])
+        self.assertIn("TYPE=SUBTITLES", out)
+        self.assertIn('SUBTITLES="anifin-status"', out)
+        self.assertIn(f"/jellyfin/Videos/{iid}/anifin-status.m3u8", out)
+        self.assertNotIn("api_key", out)
+        lookup.assert_called_once_with(iid, "jf", 8096, {
+            "Host": "jf:8096", "Accept-Encoding": "identity"})
+
+    def test_proxy_master_non_placeholder_bytes_are_unchanged(self):
+        iid = "b" * 32
+        playlist = b"#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=9\r\na.m3u8\r\n"
+        handler, lookup, _ = self._run_master_proxy(
+            f"/jellyfin/Videos/{iid}/master.m3u8",
+            ProxyResponse(playlist, content_type="application/vnd.apple.mpegurl"),
+            status_text=None)
+        self.assertEqual(handler.wfile.getvalue(), playlist)
+        lookup.assert_called_once()
+
+    def test_proxy_master_over_limit_falls_back_to_original_bytes(self):
+        iid = "c" * 32
+        playlist = b"#EXTM3U\n" + (b"x" * (4 * 1024 * 1024))
+        handler, lookup, _ = self._run_master_proxy(
+            f"/jellyfin/Videos/{iid}/master.m3u8",
+            ProxyResponse(playlist, content_type="application/vnd.apple.mpegurl"))
+        self.assertEqual(handler.wfile.getvalue(), playlist)
+        lookup.assert_not_called()
+
+    def test_proxy_master_non_200_head_and_upstream_error(self):
+        iid = "d" * 32
+        playlist = b"upstream error body"
+        handler, lookup, _ = self._run_master_proxy(
+            f"/jellyfin/Videos/{iid}/master.m3u8",
+            ProxyResponse(playlist, status=503, content_type="text/plain"))
+        self.assertEqual(handler.responses, [503])
+        self.assertEqual(handler.wfile.getvalue(), playlist)
+        lookup.assert_not_called()
+
+        handler, lookup, _ = self._run_master_proxy(
+            f"/jellyfin/Videos/{iid}/master.m3u8/",
+            ProxyResponse(b"#EXTM3U\n", content_type="application/vnd.apple.mpegurl"),
+            command="HEAD")
+        self.assertEqual(handler.responses, [200])
+        self.assertEqual(handler.wfile.getvalue(), b"")
+        lookup.assert_not_called()
+
+        handler, _, _ = self._run_master_proxy(
+            f"/jellyfin/Videos/{iid}/master.m3u8",
+            ProxyResponse(b""), connection_type=FailingProxyConnection)
+        self.assertEqual(handler.responses, [502])
 
     def test_proxy_uses_detected_base(self):
         with patch.object(jfproxy, "_base_path", ""):

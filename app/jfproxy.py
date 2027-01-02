@@ -237,52 +237,52 @@ def _master_hls_item(path):
     return match.group(1) if match else ""
 
 
-def _with_status_subtitle(playlist, item_id, prefix="/jellyfin", query=""):
+def _with_status_subtitle(playlist, item_id, prefix="/jellyfin"):
     """Add Anifin's WebVTT rendition to a placeholder HLS master playlist."""
     if not isinstance(playlist, (bytes, bytearray)):
         playlist = str(playlist).encode("utf-8")
     text = bytes(playlist).decode("utf-8-sig", "replace")
-    if "#EXTM3U" not in text or 'GROUP-ID="anifin-status"' in text or not item_id:
+    if "#EXTM3U" not in text or not item_id:
         return bytes(playlist)
     lines = text.splitlines()
+    # STREAM-INF can reference only one subtitle group. Preserve Jellyfin's
+    # existing subtitle selections exactly instead of merging into their groups.
+    if any(line.upper().startswith("#EXT-X-MEDIA:TYPE=SUBTITLES") for line in lines):
+        return bytes(playlist)
+    if any(line.startswith("#EXT-X-STREAM-INF:") and
+           re.search(r"(?:^|,)\s*SUBTITLES=", line.split(":", 1)[1], re.I)
+           for line in lines):
+        return bytes(playlist)
     insert_at = None
-    groups = []
     for i, line in enumerate(lines):
         if not line.startswith("#EXT-X-STREAM-INF:"):
             continue
         if insert_at is None:
             insert_at = i
-        attrs = line.split(":", 1)[1]
-        subtitle_group = re.search(r'SUBTITLES="([^"]+)"', attrs, re.I)
-        group_id = subtitle_group.group(1) if subtitle_group else "anifin-status"
-        if not subtitle_group:
-            lines[i] = line + ',SUBTITLES="anifin-status"'
-        if group_id not in groups:
-            groups.append(group_id)
+        lines[i] = line + ',SUBTITLES="anifin-status"'
     if insert_at is None:
         return bytes(playlist)
-    qs = ("?" + query) if query else ""
-    media = []
-    for group_id in groups:
-        default = "NO" if group_id != "anifin-status" else "YES"
-        media.append(('#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="%s",' % group_id) +
-                     'NAME="Anifin 状态",DEFAULT=%s,AUTOSELECT=YES,' % default +
-                     'FORCED=NO,LANGUAGE="zho",URI="%s/Videos/%s/anifin-status.m3u8%s"' %
-                     (prefix, item_id, qs))
-    lines[insert_at:insert_at] = media
+    media = ('#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="anifin-status",'
+             'NAME="Anifin 状态",DEFAULT=YES,AUTOSELECT=YES,'
+             'FORCED=NO,LANGUAGE="zho",URI="%s/Videos/%s/anifin-status.m3u8"' %
+             (prefix, item_id))
+    lines.insert(insert_at, media)
     return ("\n".join(lines) + ("\n" if text.endswith("\n") else "")).encode("utf-8")
 
 
-def _item_placeholder_status(item_id, host, port, headers, query=""):
+def _item_placeholder_status(item_id, host, port, headers):
     """Return current status text only when the Jellyfin item is an Anifin placeholder."""
+    import config as C
+    cfg = C.load() or {}
     conn = http.client.HTTPConnection(host, port, timeout=timing.seconds("network_seconds"))
     try:
         auth = {k: v for k, v in headers.items()
                 if k.lower() in ("authorization", "x-emby-token", "x-emby-authorization")}
-        item_path = "/jellyfin/Items/" + item_id
-        if query:
-            item_path += "?" + query
-        conn.request("GET", fwd_path(item_path), headers=auth)
+        if not auth:
+            token = str((cfg.get("jellyfin") or {}).get("api_key") or "").strip()
+            if token:
+                auth["Authorization"] = 'MediaBrowser Token="%s"' % token
+        conn.request("GET", fwd_path("/jellyfin/Items/" + item_id), headers=auth)
         response = conn.getresponse()
         if response.status != 200:
             response.read()
@@ -299,8 +299,6 @@ def _item_placeholder_status(item_id, host, port, headers, query=""):
             parsed = placeholder.parse_path(stream.read(512).decode("utf-8", "ignore"))
         if not parsed:
             return None
-        import config as C
-        cfg = C.load() or {}
         status = placeholder.status_for(
             cfg, parsed["work_id"], parsed["season"], parsed["episode"], parsed["movie"])
         return str(status.get("text") or "正在搜索片源…") if status.get("ok") else None
@@ -310,8 +308,8 @@ def _item_placeholder_status(item_id, host, port, headers, query=""):
         conn.close()
 
 
-def _send_status_subtitle(handler, item_id, host, port, headers, vtt=False, query=""):
-    status = _item_placeholder_status(item_id, host, port, headers, query=query)
+def _send_status_subtitle(handler, item_id, host, port, headers, vtt=False):
+    status = _item_placeholder_status(item_id, host, port, headers)
     if status is None:
         handler.send_error(404)
         return
@@ -323,8 +321,7 @@ def _send_status_subtitle(handler, item_id, host, port, headers, vtt=False, quer
     else:
         out = ("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:600\n"
                "#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:600.0,\n"
-               "anifin-status.vtt" + (("?" + query) if query else "") +
-               "\n#EXT-X-ENDLIST\n").encode("utf-8")
+               "anifin-status.vtt\n#EXT-X-ENDLIST\n").encode("utf-8")
         handler.send_header("Content-Type", "application/vnd.apple.mpegurl")
     handler.send_header("Content-Length", str(len(out)))
     handler.send_header("Cache-Control", "no-store")
@@ -444,10 +441,9 @@ def proxy(handler):
     subtitle_match = re.fullmatch(
         r"/Videos/([0-9a-fA-F-]{32,36})/anifin-status\.(m3u8|vtt)", clean_path, re.I)
     if subtitle_match:
-        route_query = urllib.parse.urlsplit(handler.path).query
         return _send_status_subtitle(
             handler, subtitle_match.group(1), host, port, headers,
-            vtt=subtitle_match.group(2).lower() == "vtt", query=route_query)
+            vtt=subtitle_match.group(2).lower() == "vtt")
 
     played = _played_event(handler.path, handler.command)
     if played:
@@ -531,21 +527,21 @@ def proxy(handler):
     content_type = (r.getheader("Content-Type") or "").lower()
     if (master_item and handler.command != "HEAD" and r.status == 200 and
             ("mpegurl" in content_type or "m3u8" in content_type)):
-        playlist = r.read(4 * 1024 * 1024 + 1)
-        route_query = urllib.parse.urlsplit(handler.path).query
-        status = _item_placeholder_status(master_item, host, port, headers, query=route_query)
-        if status is not None:
-            out = _with_status_subtitle(playlist, master_item, query=route_query)
-            if out != playlist:
+        max_master_bytes = 4 * 1024 * 1024
+        playlist = r.read(max_master_bytes + 1)
+        if len(playlist) <= max_master_bytes:
+            candidate = _with_status_subtitle(playlist, master_item)
+            if candidate != playlist and _item_placeholder_status(
+                    master_item, host, port, headers) is not None:
                 handler.send_response(r.status, r.reason)
                 for k, v in r.getheaders():
                     if k.lower() not in HOP and k.lower() not in ("content-length", "content-encoding"):
                         handler.send_header(k, _safe_hdr(v))
-                handler.send_header("Content-Length", str(len(out)))
+                handler.send_header("Content-Length", str(len(candidate)))
                 handler.send_header("Cache-Control", "private, no-store")
                 handler.end_headers()
                 try:
-                    handler.wfile.write(out)
+                    handler.wfile.write(candidate)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
                 finally:
