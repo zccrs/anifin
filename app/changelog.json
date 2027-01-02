@@ -15,7 +15,8 @@
         "占位 HLS 主清单补回 WebVTT 状态字幕；保留已有字幕组，并避免把认证 query 写入状态轨 URL。",
         "修复同集已有 B 站直下上传记录时，目录预检和旧下载记录回填误标为「115 离线」的问题；有 B 站证据时显示「B站直下(115)」或「B站直下」，无证据时仍按 STRM provider 判定。",
         "兼容 SenPlayer 等客户端省略 HLS 编解码器字段的播放配置；没有 codec profile 时仍可正常判定并播放 HLS 占位流。",
-        "HLS 占位清单按实际分片报告带宽与编码信息，补齐字幕语言和 WebVTT 清单元数据，并统一所有 m3u8 响应为 UTF-8 HLS MIME 类型。"
+        "HLS 占位清单按实际分片报告带宽与编码信息，补齐字幕语言和 WebVTT 清单元数据，并统一所有 m3u8 响应为 UTF-8 HLS MIME 类型。",
+        "增强 Jellyfin 与元数据 FUSE 的故障自愈：监测 FUSE daemon 和挂载状态，异常时回收旧 daemon、重建视图并重启 Jellyfin；Jellyfin 单独退出时自动重启。"
       ]
     },
     {
