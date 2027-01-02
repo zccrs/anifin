@@ -7,7 +7,8 @@
   （内置 6 秒 4K 占位视频按 3 秒拆成两个 fMP4 分片循环，状态字幕写在分片内）；
 - 真实视频就绪后默认把原视频流式封装为渐进 fMP4 分片，每完成一片立即追加到同一
   HLS 会话（init.mp4 + 单调编号 .m4s），第一片就绪即可续播；endlist 等待重新点播，
-  旧 continue 值保留 2 秒 TS 分片续播；
+  旧 continue 值对 fMP4 占位同样走渐进 fMP4 续播，legacy TS 占位保留 2 秒 TS 续播；
+  续播失败或复杂片源时占位清单继续循环增长，不写 #EXT-X-ENDLIST；
 - 未加入喜爱 → 同时触发单集试看下载。
 """
 import hashlib
@@ -2232,9 +2233,10 @@ def _hls_bandwidths(session, ph_count):
 def _hls_real_worker(session, cfg, real_url, trace):
     """Handle the real video after it becomes ready, according to the mode.
 
-    - continue: probe strictly, then slice real video to 2s TS segments with
-      ffmpeg -c:v copy and continue the placeholder playlist with
-      #EXT-X-DISCONTINUITY (original behavior).
+    - continue: when the placeholder is legacy TS, probe strictly and slice
+      real video to 2s TS segments with ffmpeg -c:v copy, continuing the
+      placeholder playlist with #EXT-X-DISCONTINUITY. When the placeholder is
+      in-band fMP4, real media must also be fMP4 and uses the progressive path.
     - fmp4 (default): stream-copy the source video through ffmpeg fragmented MP4
       output and publish each completed fragment as init.mp4 + N.m4s, then
       switch at a discontinuity as soon as the first fragment is ready.
@@ -2242,11 +2244,13 @@ def _hls_real_worker(session, cfg, real_url, trace):
       placeholder playlist alive without #EXT-X-ENDLIST; a fresh playback
       request uses the original real-video path.
 
-    Complex sources or missing ffmpeg/ffprobe keep the fallback behavior:
-    continue ends the active playlist immediately with #EXT-X-ENDLIST;
-    endlist keeps the placeholder alive with the ready prompt for replay.
+    Complex sources, probe failures or missing ffmpeg/ffprobe keep the
+    placeholder playlist alive indefinitely without #EXT-X-ENDLIST in
+    continuation modes; endlist holds the ready prompt for replay.
     """
     mode = str(session.get("ready_mode") or _hls_ready_mode(cfg))
+    inband = bool(session.get("inband_subtitles"))
+    use_fmp4 = mode == "fmp4" or (mode == "continue" and inband)
     ff = ""
     proc = None
     err_fh = None
@@ -2258,7 +2262,8 @@ def _hls_real_worker(session, cfg, real_url, trace):
         if not source:
             raise RuntimeError("真实播放地址为空")
         probe = _hls_probe_source(
-            ff, source, cfg, require_placeholder_format=(mode == "continue"))
+            ff, source, cfg,
+            require_placeholder_format=(mode == "continue" and not inband))
         if not probe.get("ok"):
             reason = str(probe.get("reason") or "复杂片源")
             with _HLS_LOCK:
@@ -2272,7 +2277,8 @@ def _hls_real_worker(session, cfg, real_url, trace):
                 print("[placeholder] HLS 复杂片源保持占位提示，等待用户重新点播：%s"
                       % reason[:120], flush=True)
             else:
-                print("[placeholder] HLS 复杂片源结束占位会话：%s" % reason[:120], flush=True)
+                print("[placeholder] HLS 复杂片源保持占位流继续循环：%s"
+                      % reason[:120], flush=True)
             return
         if mode == "endlist":
             with _HLS_LOCK:
@@ -2281,8 +2287,8 @@ def _hls_real_worker(session, cfg, real_url, trace):
             print("[placeholder] HLS 真实视频已就绪，保持占位流等待用户重新点播",
                   flush=True)
             return
-        # continue retains the legacy 2s TS path; fmp4 streams the source video
-        # through fragmented MP4 output and publishes each completed fragment.
+        # continue + in-band fMP4 placeholder must also append fMP4 real
+        # segments; legacy TS placeholders retain the 2s TS continuation.
         with _HLS_LOCK:
             session["real_stream_info"] = dict(probe)
         cdir = _cache_dir()
@@ -2291,7 +2297,7 @@ def _hls_real_worker(session, cfg, real_url, trace):
         with _HLS_LOCK:
             session["real_dir"] = rdir
             session["real_status"] = "packaging"
-        if mode == "fmp4":
+        if use_fmp4:
             caption = str(session.get("subtitle_title") or "")
             caption += ("  " if caption else "") + _HLS_READY_TEXT
             with _HLS_LOCK:
@@ -2386,7 +2392,8 @@ def _hls_real_worker(session, cfg, real_url, trace):
                 session["real_reason"] = "真实视频分片失败"
                 session["real_done"] = True
                 session["fallback"] = True
-                print("[placeholder] HLS 真实分片失败，结束占位会话：%s" % reason[:120], flush=True)
+                print("[placeholder] HLS 真实分片失败，保持占位流继续循环：%s"
+                      % reason[:120], flush=True)
     except Exception as exc:
         reason = str(exc)[:160]
         with _HLS_LOCK:
@@ -2401,7 +2408,7 @@ def _hls_real_worker(session, cfg, real_url, trace):
             print("[placeholder] HLS 真实视频处理异常，保持占位提示等待用户重新点播：%s"
                   % reason[:120], flush=True)
         else:
-            print("[placeholder] HLS 真实视频处理异常，结束占位会话：%s"
+            print("[placeholder] HLS 真实视频处理异常，保持占位流继续循环：%s"
                   % reason[:120], flush=True)
     finally:
         if proc is not None:
@@ -2479,7 +2486,7 @@ def _hls_kick_placeholder_ts(session, text, cfg=None):
 def _hls_refresh_status(session, cfg, trace, deadline):
     with _HLS_LOCK:
         if (session.get("ready") or session.get("real_started")
-                or session.get("real_done") or session.get("fallback")):
+                or session.get("real_segments")):
             return
         now = time.monotonic()
         if now - float(session.get("status_refresh_at") or 0) < _HLS_STATUS_REFRESH_INTERVAL:
@@ -2497,11 +2504,16 @@ def _hls_refresh_status(session, cfg, trace, deadline):
     except Exception:
         info = None
     if isinstance(info, dict):
+        meaningful = bool(info.get("task") or info.get("error")
+                          or info.get("refreshing") or info.get("followed"))
         text = _hls_status_text(info, progress_step=progress_step)
         if text:
             with _HLS_LOCK:
                 if (session.get("ready") or session.get("real_started")
-                        or session.get("real_done") or session.get("fallback")):
+                        or session.get("real_segments")):
+                    return
+                if ((session.get("fallback") or session.get("real_done"))
+                        and not meaningful):
                     return
                 session["ph_text"] = text
             changed = text != session.get("ph_ready_text")
@@ -2537,16 +2549,16 @@ def _hls_sign_path(path, sign_url=None):
     return path
 
 
+def _hls_has_real_media(session):
+    return bool(session.get("real_started") or session.get("real_segments"))
+
+
 def _hls_manifest_ended(session, now):
-    """Continuation modes end after real media is packaged; endlist holds."""
+    """End only after real media was published; fallback keeps placeholder alive."""
     if str(session.get("ready_mode") or "endlist") == "endlist":
         return False
     if session.get("fallback") or session.get("real_done"):
-        return True
-    if session.get("ready"):
-        ready_at = float(session.get("ready_at") or 0)
-        if ready_at > 0 and now - ready_at >= _HLS_READY_HOLD_SECONDS:
-            return True
+        return _hls_has_real_media(session)
     return False
 
 
@@ -2580,12 +2592,10 @@ def _hls_video_manifest(session, sign_url=None):
             real_started = True
         endlist = (_hls_manifest_ended(session, now)
                    or bool(session.get("endlist_served")))
-        hold_mode = str(session.get("ready_mode") or "endlist") == "endlist"
-        frozen = bool(
-            endlist or real_started or segments
-            or (not hold_mode and (session.get("ready")
-                                   or session.get("fallback")
-                                   or session.get("real_done"))))
+        # Only real media (or an explicit ENDLIST) freezes the placeholder
+        # span. Fallback/ready states without real segments keep the
+        # placeholder playlist growing forever so players never see EOF.
+        frozen = bool(endlist or real_started or segments)
         if not frozen:
             elapsed = max(0.0, now - started)
             # Keep one placeholder segment ahead of the clock so playlist
@@ -2725,13 +2735,9 @@ def _hls_subtitle_manifest(session, sign_url=None):
             _HLS_MAX_PLACEHOLDER_SEGMENTS * _HLS_SEG_DURATION
             / _HLS_SUB_SEG_DURATION)))
         ended = _hls_manifest_ended(session, now)
-        hold_mode = str(session.get("ready_mode") or "endlist") == "endlist"
-        frozen = bool(
-            ended or session.get("endlist_served")
-            or (not hold_mode and (session.get("ready")
-                                   or session.get("fallback")
-                                   or session.get("real_done"))))
-        if real_segments or frozen:
+        has_real = bool(session.get("real_started") or real_segments)
+        frozen = bool(ended or session.get("endlist_served") or has_real)
+        if has_real or frozen:
             ph_sub_count = min(ph_slots, max_slots)
         else:
             # Subtitle rendition uses the same 6s segmentation/target
@@ -2743,7 +2749,11 @@ def _hls_subtitle_manifest(session, sign_url=None):
                 _HLS_INITIAL_SEGMENTS,
                 min(int(max(0, now - started) // _HLS_SUB_SEG_DURATION)
                     + 1 + lookahead_slots, max_slots))
-            ph_sub_count = min(ph_slots, elapsed_slots)
+            # Never shrink below the video manifest's published span; keep
+            # both playlists growing monotonically.
+            ph_sub_count = min(max(ph_slots, elapsed_slots), max_slots)
+            if ph_sub_count > ph_count:
+                session["ph_count"] = ph_sub_count
         real_sub_count = (2 if real_segments and real_format == "fmp4"
                           else len(real_segments))
         count = ph_sub_count + real_sub_count
@@ -3085,6 +3095,13 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
                 if now - served_at >= _HLS_ENDLIST_GRACE:
                     stale = _HLS_SESSIONS.pop(key, None)
                     session = None
+            elif (mode == "continue" and session.get("fallback")
+                    and not _hls_has_real_media(session)):
+                # Fallback placeholder never ENDLISTs; a fresh playback
+                # request (base manifest, not aux playlist refresh) should
+                # follow the real-video path when one exists.
+                stale = _HLS_SESSIONS.pop(key, None)
+                session = None
             elif mode != "continue" and _hls_ready_for_replay(session):
                 # A fresh playback request after readiness/fallback follows the
                 # original real-video path (native 302); held HLS manifest
@@ -3224,7 +3241,9 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "ready_at": 0.0,
         "ready_mode": ready_mode,
         "playlist_target_duration": (
-            _HLS_FMP4_TARGET_DURATION if ready_mode == "fmp4" else 0),
+            _HLS_FMP4_TARGET_DURATION
+            if ready_mode == "fmp4" or (ready_mode == "continue" and use_inband)
+            else 0),
     }
     # HEAD must not persist a session: a following GET still needs the
     # playback event and queue trigger. Only GET creates a session.

@@ -118,7 +118,9 @@
 
 | B71 | 本次修复 | `c_5eo8sl` | 115 并发/写操作并发上限、限流冷却、请求过快与网络瞬态超时被直接记为下载失败；cloud_gate 等槽超时抛错且写等待占用信号量槽饿死读，v115 直链另有 10 秒超时旁路；任务层无瞬态分类/自动重试，云目标提交/预检、本地下载器失败、115 离线 status -1 与 HTTP/ed2k 重提交缺失 | `tests/test_download_transient_retry.py::DirectTransientRetryTest.*`、`OtherTaskTransientRetryTest.*`、`OldHistoryCompatibilityTest.*`、`TransientBackoffPolicyTest.*`；`tests/test_cloud_gate.py::V115GateTest.test_transient_error_classifier_and_labels`、`test_acquire_timeout_configuration_semantics`、`test_explicit_acquire_timeout_raises_cloud_busy`、`test_queued_waiter_rechecks_cooldown_and_releases_slot`、`test_saturated_slots_queue_and_writes_do_not_starve_reads`、`test_direct_link_uses_same_gate_slot_as_other_115_calls`；`tests/test_direct_stream_stress.py::V115AccountConcurrencyTest.test_full_semaphore_queues_instead_of_raising`；`web/e2e/app.spec.ts`（`transient download retry status replaces old failure without retry button`） | **本次修复** |
 
-> 注：第 2 节共 71 项有效回归条目（B01–B71，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
+| B72 | 本次修复 | `{{SECRET_4q6s3f8a}}` | v2.1.126 continue 模式 + 默认片内 fMP4 占位时，legacy 严格 4K 格式探测拒绝普通真实片源并触发 fallback，占位清单立即写 `#EXT-X-ENDLIST` 并冻结，播放器在 20–30 秒后误判播完自动跳下一集；continue 对片内 fMP4 占位追加 TS 真实分片也与 `EXT-X-MAP` 不兼容。现在 continue+片内 fMP4 走渐进 fMP4 真实续播（不要求 4K 格式完全一致），legacy TS 占位保留 2 秒 TS 续播；任何续播失败/复杂片源/尚未发布真实分片时占位与字幕清单继续无限增长且不写 ENDLIST，只有真实分片已发布并结束后才 ENDLIST；fallback 后重新点播仍走真实视频路径。 | `tests/test_placeholder_events_api.py::PlaceholderServeTest.test_hls_continue_inband_probe_failure_never_ends_playlist`、`test_hls_continue_inband_real_source_uses_progressive_fmp4`、`test_hls_continue_fallback_fresh_playback_follows_real_path`、`test_hls_fallback_holds_placeholder_without_endlist_in_all_modes`；`PlaceholderHelpersTest.test_hls_continue_fallback_never_endlists_and_real_media_ends` | 已覆盖 |
+
+> 注：第 2 节共 72 项有效回归条目（B01–B72，按关联修复归组覆盖历史修复/关键回归 commit）；跨仓与已失效项见第 3、4 节。
 
 ---
 
