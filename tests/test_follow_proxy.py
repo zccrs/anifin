@@ -155,6 +155,13 @@ class FollowTests(unittest.TestCase):
                   '#EXT-X-STREAM-INF:BANDWIDTH=1800000,SUBTITLES="jf-b"\nb.m3u8\n')
         self.assertEqual(jfproxy._with_status_subtitle(source, iid), source.encode())
 
+    def test_master_hls_detects_subtitle_type_after_other_attributes(self):
+        iid = "7" * 32
+        source = ("#EXTM3U\n"
+                  '#EXT-X-MEDIA:GROUP-ID="jf-a",NAME="中文, 简体",TYPE=SUBTITLES,DEFAULT=YES\n'
+                  "#EXT-X-STREAM-INF:BANDWIDTH=1200000\na.m3u8\n")
+        self.assertEqual(jfproxy._with_status_subtitle(source, iid), source.encode())
+
     def _run_master_proxy(self, path, response, status_text="正在搜索片源…", command="GET",
                           connection_type=ProxyConnection):
         handler = ProxyHandler(path, command=command)

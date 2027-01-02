@@ -237,6 +237,34 @@ def _master_hls_item(path):
     return match.group(1) if match else ""
 
 
+def _hls_attributes(line):
+    """Parse an HLS attribute list, allowing quoted values to contain commas."""
+    _, separator, payload = str(line or "").partition(":")
+    if not separator:
+        return {}
+    parts = []
+    start = 0
+    quoted = False
+    escaped = False
+    for i, char in enumerate(payload):
+        if escaped:
+            escaped = False
+        elif char == "\\" and quoted:
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif char == "," and not quoted:
+            parts.append(payload[start:i])
+            start = i + 1
+    parts.append(payload[start:])
+    attrs = {}
+    for part in parts:
+        key, equals, value = part.partition("=")
+        if equals:
+            attrs[key.strip().upper()] = value.strip().strip('"')
+    return attrs
+
+
 def _with_status_subtitle(playlist, item_id, prefix="/jellyfin"):
     """Add Anifin's WebVTT rendition to a placeholder HLS master playlist."""
     if not isinstance(playlist, (bytes, bytearray)):
@@ -247,10 +275,12 @@ def _with_status_subtitle(playlist, item_id, prefix="/jellyfin"):
     lines = text.splitlines()
     # STREAM-INF can reference only one subtitle group. Preserve Jellyfin's
     # existing subtitle selections exactly instead of merging into their groups.
-    if any(line.upper().startswith("#EXT-X-MEDIA:TYPE=SUBTITLES") for line in lines):
+    if any(line.upper().startswith("#EXT-X-MEDIA:") and
+           _hls_attributes(line).get("TYPE", "").upper() == "SUBTITLES"
+           for line in lines):
         return bytes(playlist)
     if any(line.startswith("#EXT-X-STREAM-INF:") and
-           re.search(r"(?:^|,)\s*SUBTITLES=", line.split(":", 1)[1], re.I)
+           "SUBTITLES" in _hls_attributes(line)
            for line in lines):
         return bytes(playlist)
     insert_at = None
