@@ -628,7 +628,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 loaded = placeholder.C.load()
         self.assertEqual(placeholder._hls_dimensions(loaded), (640, 2160))
 
-    def test_static_hls_spinner_uses_black_background(self):
+    def test_static_hls_placeholder_uses_bundled_asset_and_silent_aac(self):
         with tempfile.TemporaryDirectory() as tmp:
             ff = os.path.join(tmp, "ffmpeg")
             Path(ff).write_bytes(b"#!/bin/sh\n")
@@ -637,26 +637,134 @@ class PlaceholderHelpersTest(unittest.TestCase):
             def fake_run(cmd, **_kwargs):
                 commands.append(cmd)
                 Path(cmd[-1]).write_bytes(b"x" * 2048)
+            old_key = hashlib.sha1(("hls-ph-spinner-v6|%.1fs|%dx%d" % (
+                placeholder._HLS_SEG_DURATION, 3840, 2160)).encode("utf-8")).hexdigest()
+            old_path = os.path.join(tmp, "hls-ph-static-%s.ts" % old_key)
+            Path(old_path).write_bytes(b"old" * 1024)
             with patch.object(placeholder, "_find_ffmpeg", return_value=ff), \
                  patch.object(placeholder, "_cache_dir", return_value=tmp), \
                  patch.object(placeholder.subprocess, "run", side_effect=fake_run):
                 path = placeholder._hls_placeholder_ts("", static=True, cfg={})
-            self.assertTrue(path)
+                custom = placeholder._hls_placeholder_ts(
+                    "", static=True,
+                    cfg={"placeholder_video_width": 640,
+                         "placeholder_video_height": 360})
+            self.assertTrue(path and custom)
+            self.assertNotEqual(path, old_path)
             cmd = commands[0]
-            input_spec = cmd[cmd.index("-i") + 1]
-            spinner_filter = cmd[cmd.index("-vf") + 1]
-            self.assertEqual(input_spec, "color=c=0x000000:s=3840x2160:r=24:d=6")
-            self.assertIn("0x38bdf8", spinner_filter)
-            self.assertIn("iw/2", spinner_filter)
-            self.assertIn("w=min(iw\\,ih)/18:h=min(iw\\,ih)/18", spinner_filter)
-            self.assertIn("iw/2-min(iw\\,ih)/36", spinner_filter)
-            self.assertIn("mod(t\\,1)", spinner_filter)
-            self.assertNotIn("drawtext", spinner_filter)
+            self.assertEqual(cmd[cmd.index("-stream_loop") + 1], "2")
+            self.assertEqual(cmd[cmd.index("-i") + 1],
+                             placeholder._hls_placeholder_asset_path())
+            self.assertIn("anullsrc=r=48000:cl=stereo", cmd)
+            self.assertEqual(cmd[cmd.index("-map") + 1], "0:v:0")
+            self.assertEqual(cmd[cmd.index("-map") + 3], "1:a:0")
+            self.assertEqual(cmd[cmd.index("-t") + 1], "6")
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], "copy")
+            self.assertIn("atrim=end=5.95", cmd[cmd.index("-af") + 1])
+            self.assertNotIn("drawtext", cmd)
             expected_key = hashlib.sha1(("%s|%.1fs|%dx%d" % (
                 placeholder._HLS_SPINNER_CACHE_VERSION,
                 placeholder._HLS_SEG_DURATION, 3840, 2160)).encode("utf-8")).hexdigest()
             self.assertEqual(os.path.basename(path), "hls-ph-static-%s.ts" % expected_key)
-            self.assertEqual(placeholder._HLS_SPINNER_CACHE_VERSION, "hls-ph-spinner-v6")
+            self.assertEqual(placeholder._HLS_SPINNER_CACHE_VERSION, "hls-ph-spinner-v7")
+            custom_cmd = commands[1]
+            self.assertEqual(custom_cmd[custom_cmd.index("-c:v") + 1], "libx264")
+            self.assertEqual(custom_cmd[custom_cmd.index("-profile:v") + 1], "high")
+            self.assertEqual(custom_cmd[custom_cmd.index("-preset") + 1], "superfast")
+            self.assertIn("scale=640:360:flags=lanczos",
+                          custom_cmd[custom_cmd.index("-vf") + 1])
+            self.assertEqual(
+                placeholder._hls_placeholder_asset_path(),
+                os.path.join(os.path.dirname(placeholder.__file__),
+                             "assets", "placeholder-loop.mp4"))
+
+    def test_placeholder_asset_file_is_bundled(self):
+        asset = placeholder._hls_placeholder_asset_path()
+        self.assertTrue(os.path.isfile(asset), asset)
+        self.assertGreater(os.path.getsize(asset), 800 * 1024)
+        with open(asset, "rb") as fh:
+            header = fh.read(12)
+        self.assertIn(b"ftyp", header)
+        self.assertEqual(placeholder._HLS_SPINNER_CACHE_VERSION,
+                         "hls-ph-spinner-v7")
+
+    def test_placeholder_asset_ts_has_h264_high_aac_and_continuous_loops(self):
+        ff = placeholder._find_ffmpeg()
+        fp = placeholder._find_ffprobe(ff) if ff else ""
+        if not ff or not fp:
+            self.skipTest("ffmpeg/ffprobe runtime unavailable")
+        with tempfile.TemporaryDirectory() as cache, \
+             patch.object(placeholder, "_find_ffmpeg", return_value=ff), \
+             patch.object(placeholder, "_cache_dir", return_value=cache):
+            ts_path = placeholder._hls_placeholder_ts("", static=True, cfg={})
+            if not ts_path:
+                self.skipTest("could not generate asset placeholder TS")
+            probe = subprocess.run(
+                [fp, "-v", "error", "-show_entries",
+                 "stream=codec_name,profile,level,codec_type,width,height,"
+                 "avg_frame_rate,pix_fmt,sample_rate,channels",
+                 "-of", "json", ts_path],
+                capture_output=True, text=True, timeout=15, check=True)
+            streams = json.loads(probe.stdout)["streams"]
+            self.assertEqual({s["codec_type"] for s in streams},
+                             {"video", "audio"})
+            video = next(s for s in streams if s["codec_type"] == "video")
+            audio = next(s for s in streams if s["codec_type"] == "audio")
+            self.assertEqual(video["codec_name"], "h264")
+            self.assertEqual(video["profile"], "High")
+            self.assertEqual(video["level"], placeholder._hls_h264_level(3840, 2160))
+            self.assertEqual((video["width"], video["height"]), (3840, 2160))
+            self.assertEqual(video["avg_frame_rate"], "24/1")
+            self.assertEqual(video["pix_fmt"], "yuv420p")
+            self.assertEqual(audio["codec_name"], "aac")
+            self.assertEqual(audio["profile"], "LC")
+            self.assertEqual(audio["sample_rate"], "48000")
+            self.assertEqual(audio["channels"], 2)
+
+            packets = subprocess.run(
+                [fp, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "packet=pts,flags", "-of", "csv=p=0", ts_path],
+                capture_output=True, text=True, timeout=15, check=True)
+            key_pts = [int(line.split(",", 1)[0]) for line in packets.stdout.splitlines()
+                       if ",K" in line]
+            self.assertEqual(len(key_pts), 3)
+            self.assertEqual([b - a for a, b in zip(key_pts, key_pts[1:])],
+                             [180000, 180000])
+
+            decoded = subprocess.run(
+                [ff, "-v", "error", "-i", ts_path, "-f", "null", "-"],
+                capture_output=True, text=True, timeout=20)
+            self.assertEqual(decoded.returncode, 0, decoded.stderr[-500:])
+            self.assertNotIn("Packet corrupt", decoded.stderr)
+            self.assertNotIn("Invalid", decoded.stderr)
+
+            meta = placeholder._hls_ts_analyze(open(ts_path, "rb").read())
+            self.assertIsNotNone(meta)
+            step = int(round(placeholder._HLS_SEG_DURATION * 90000))
+            offset = meta["first_video_pts"] - meta["min_pts"]
+            blobs = []
+            for index in range(3):
+                blob = placeholder._hls_ts_segment_bytes(ts_path, index)
+                blobs.append(blob)
+                seg_path = os.path.join(cache, "asset-rw-%d.ts" % index)
+                with open(seg_path, "wb") as stream:
+                    stream.write(blob)
+                first = subprocess.run(
+                    [fp, "-v", "error", "-select_streams", "v:0",
+                     "-show_entries", "packet=pts", "-of", "csv=p=0",
+                     "-read_intervals", "%+0.05", seg_path],
+                    capture_output=True, text=True, timeout=15, check=True)
+                first_pts = int(first.stdout.splitlines()[0].split(",", 1)[0])
+                self.assertEqual(first_pts, index * step + offset)
+            merged = os.path.join(cache, "asset-all.ts")
+            with open(merged, "wb") as stream:
+                stream.write(b"".join(blobs))
+            full = subprocess.run(
+                [ff, "-v", "error", "-i", merged, "-f", "null", "-"],
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(full.returncode, 0, full.stderr[-500:])
+            self.assertNotIn("Packet corrupt", full.stderr)
+            self.assertNotIn("Invalid", full.stderr)
 
     def test_hls_text_placeholder_cfg_and_versioned_dimension_cache(self):
         """Legacy 640x360 + subtitles=false and default 4K must not share text TS caches."""
@@ -746,6 +854,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                                                              cfg={"placeholder_video_width": 640,
                                                                   "placeholder_video_height": 360})
             self.assertEqual(spinner_again, spinner)
+            self.assertGreater(os.path.getsize(spinner), 100 * 1024)
             frames = subprocess.run(
                 [ff, "-hide_banner", "-loglevel", "error", "-i", spinner,
                  "-map", "0:v:0", "-f", "framemd5", "-"],
@@ -753,15 +862,6 @@ class PlaceholderHelpersTest(unittest.TestCase):
             hashes = {line.rsplit(",", 1)[-1].strip() for line in frames.splitlines()
                       if line.startswith("0,")}
             self.assertGreater(len(hashes), 4)
-            rgb = subprocess.run(
-                [ff, "-hide_banner", "-loglevel", "error", "-i", spinner,
-                 "-map", "0:v:0", "-frames:v", "1", "-f", "rawvideo",
-                 "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
-            self.assertLessEqual(max(rgb[:3]), 2)  # top-left pixel remains pure black
-            cyan = [(i // 3 % 640, i // 3 // 640) for i in range(0, len(rgb), 3)
-                    if rgb[i + 2] > 130 and rgb[i + 1] > 120 and rgb[i] < 100]
-            self.assertGreater(len(cyan), 100)
-            self.assertTrue(all(220 <= x <= 420 and 80 <= y <= 280 for x, y in cyan))
             status_session = {"started": time.time(),
                               "ph_text": "115 离线下载 53%",
                               "subtitle_title": "《Test》第 1 集「第一集」"}
@@ -781,8 +881,8 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 ff, "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", "color=c=black:s=640x360:r=24:d=6",
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
-                "-t", "6", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30",
-                "-profile:v", "baseline", "-level:v", "3.0", "-pix_fmt", "yuv420p",
+                "-t", "6", "-c:v", "libx264", "-preset", "superfast", "-crf", "30",
+                "-profile:v", "high", "-level:v", "3.0", "-pix_fmt", "yuv420p",
                 "-g", "24", "-c:a", "aac", "-ar", "48000", "-ac", "1",
                 "-movflags", "+faststart", source,
             ], capture_output=True, text=True)
@@ -1853,8 +1953,8 @@ class PlaceholderServeTest(unittest.TestCase):
                 "", static=True, cfg={})
         self.assertTrue(generated and os.path.isfile(generated))
         ts = Path(generated)
-        self.assertGreaterEqual(ts.stat().st_size, 20 * 1024)
-        self.assertLess(ts.stat().st_size, 400 * 1024)
+        self.assertGreaterEqual(ts.stat().st_size, 2 * 1024 * 1024)
+        self.assertLess(ts.stat().st_size, 4 * 1024 * 1024)
         session = {
             "key": placeholder._hls_key(placeholder.parse_path(base)),
             "base_path": base, "work_id": "abcdef123456", "season": 1,
@@ -1925,7 +2025,7 @@ class PlaceholderServeTest(unittest.TestCase):
         audio = next(s for s in streams if s["codec_type"] == "audio")
         subtitle = next(s for s in streams if s["codec_type"] == "subtitle")
         self.assertEqual(video["codec_name"], "h264")
-        self.assertEqual(video["profile"], "Constrained Baseline")
+        self.assertEqual(video["profile"], "High")
         self.assertEqual(video["level"], placeholder._hls_h264_level(3840, 2160))
         self.assertEqual((video["width"], video["height"]), (3840, 2160))
         self.assertEqual(video["avg_frame_rate"], "24/1")
@@ -2255,7 +2355,8 @@ class PlaceholderServeTest(unittest.TestCase):
         with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
              patch.object(placeholder.subprocess, "run", return_value=Res([video, audio])):
             result = placeholder._hls_probe_source("/ff", "src")
-        self.assertEqual(result["codec"], "avc1.42c01e")
+        self.assertEqual(result["codec"],
+                         placeholder._hls_h264_codec_string("Constrained Baseline", 30))
         self.assertEqual(result["profile"], "Constrained Baseline")
         self.assertEqual(result["level"], 30)
         self.assertEqual((result["width"], result["height"]), (640, 360))
@@ -2302,6 +2403,23 @@ class PlaceholderServeTest(unittest.TestCase):
                 "/ff", "src", {"placeholder_video_width": 640,
                                 "placeholder_video_height": 360},
                 require_placeholder_format=True)
+        self.assertFalse(res["ok"], res)
+        self.assertIn("与占位 HLS master 不一致", res["reason"])
+        with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
+             patch.object(placeholder.subprocess, "run",
+                          return_value=Res([dict(video, profile="High"), audio])):
+            res = placeholder._hls_probe_source(
+                "/ff", "src", {"placeholder_video_width": 640,
+                                "placeholder_video_height": 360},
+                require_placeholder_format=True)
+        self.assertTrue(res["ok"], res)
+        with patch.object(placeholder, "_find_ffprobe", return_value="/ffprobe"), \
+             patch.object(placeholder.subprocess, "run", return_value=Res([video, audio])):
+            res = placeholder._hls_probe_source(
+                "/ff", "src", {"placeholder_video_width": 640,
+                                "placeholder_video_height": 360,
+                                "placeholder_hls_subtitles": False},
+                require_placeholder_format=True)
         self.assertTrue(res["ok"], res)
 
     def test_hls_master_keeps_placeholder_format_after_ready(self):
@@ -2310,7 +2428,8 @@ class PlaceholderServeTest(unittest.TestCase):
                    "ready": True, "ready_at": time.time(),
                    "ph_text": "视频已就绪，请重新点击播放"}
         master = placeholder._hls_manifest(session)
-        self.assertIn('CODECS="avc1.42c01e,mp4a.40.2,wvtt"', master)
+        self.assertIn('CODECS="%s,mp4a.40.2,wvtt"' % (
+            placeholder._hls_h264_codec_string("High", 30)), master)
         self.assertIn("RESOLUTION=640x360", master)
         self.assertIn("FRAME-RATE=24.000", master)
         self.assertIn("AVERAGE-BANDWIDTH=1500000", master)
