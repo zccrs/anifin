@@ -575,24 +575,45 @@ def _completed_115(cfg, task):
                        "info_hash": want_hash, "wp_path_id": want_cid}
         except Exception:
             row = None
-    if row:
-        try:
-            pct = max(0, min(100, int(row.get("percentDone") or 0)))
-        except (TypeError, ValueError):
-            pct = 0
-        task["progress"] = pct
-        task["cloud_status"] = str(row.get("status"))
-        task["progress_text"] = "115 离线下载 %d%%" % pct
-        if row.get("status_text"):
-            task["status_text"] = str(row.get("status_text"))[:80]
     if row and str(row.get("status")) == "-1":
         detail = str(row.get("status_text") or "").strip()
         raise CloudTaskFailed("115 离线任务失败" + (("：" + detail) if detail else ""))
+    if row:
+        status_text = str(row.get("status_text") or "")
+        negative = any(word in status_text for word in (
+            "未完成", "无法完成", "不能完成", "没完成",
+            "失败", "取消", "中断"))
+        completed = False
+        try:
+            completed = int(float(row.get("status"))) == 2
+        except (TypeError, ValueError):
+            pass
+        if negative:
+            completed = False
+        elif not completed and status_text and "完成" in status_text:
+            completed = True
+        try:
+            pct = max(0, min(100, int(float(row.get("percentDone") or 0))))
+        except (TypeError, ValueError):
+            pct = 0
+        if completed:
+            pct = 100
+        elif negative:
+            try:
+                prev = int(float(task.get("progress") or 0))
+            except (TypeError, ValueError):
+                prev = 0
+            pct = max(0, min(99, prev))
+        task["progress"] = pct
+        task["cloud_status"] = str(row.get("status"))
+        task["progress_text"] = "115 离线下载 %d%%" % pct
+        if status_text:
+            task["status_text"] = status_text[:80]
     if not row:
         if not want_cid or want_cid == "0":
             raise CloudTaskFailed("115 复用离线任务无法定位 wp_path_id/file_id（任务记录已失效）")
         return None
-    if str(row.get("status")) != "2":
+    if not completed:
         return None
     task["progress"] = 99
     task["progress_text"] = "115 离线已完成，等待定位视频"

@@ -1,4 +1,5 @@
 import io
+import os
 import re
 import sys
 import tempfile
@@ -185,6 +186,63 @@ class PlaceholderTest(unittest.TestCase):
                  patch.object(library, "builtin_dir", return_value=str(root)):
                 st3 = placeholder.status_for(cfg, "abcdef123456", 1, 1)
                 self.assertIn("115 离线下载", st3["text"])
+
+    def test_wrap_counts_fullwidth_as_two_columns_and_keeps_breaks(self):
+        self.assertEqual(placeholder._display_width("中文A"), 5)
+        self.assertEqual(placeholder._wrap("中文中文", width=6), "中文中\n文")
+        self.assertEqual(placeholder._wrap("ab cd ef", width=5), "ab cd\nef")
+        self.assertEqual(placeholder._wrap("第一行\n第二行", width=40),
+                         "第一行\n第二行")
+
+    def test_hls_subtitle_caption_wraps_long_title_and_keeps_status_line(self):
+        title = "《飙马野郎 JOJO的奇妙冒险 第二&第三赛段》第 5 集「杰洛·齐贝林的宿命」"
+        caption = placeholder._hls_subtitle_caption(title, "115 离线下载 100%")
+        lines = caption.split("\n")
+        self.assertGreaterEqual(len(lines), 3)
+        self.assertEqual(lines[-1], "115 离线下载 100%")
+        self.assertTrue(lines[0].startswith("《飙马野郎"))
+        self.assertNotIn("115 离线下载 100%", lines[0])
+        for line in lines:
+            self.assertLessEqual(placeholder._display_width(line),
+                                 placeholder._HLS_SUBTITLE_WIDTH, line)
+
+    def test_srt_cue_and_webvtt_preserve_line_breaks(self):
+        import hls_utils
+        with tempfile.TemporaryDirectory() as tmp:
+            srt = Path(tmp) / "cue.srt"
+            placeholder._hls_write_srt_cue(
+                str(srt), "第一行标题\n第二行状态", 3.0)
+            body = srt.read_text(encoding="utf-8")
+        self.assertIn("第一行标题\n第二行状态", body)
+        vtt = hls_utils.webvtt_segment("第一行\n第二行", 3.0, 0)
+        self.assertIn("第一行\n第二行", vtt)
+
+    def test_fmp4_soft_subtitle_preserves_line_breaks(self):
+        ff = placeholder._find_ffmpeg()
+        if not ff or not os.path.isfile(ff):
+            self.skipTest("ffmpeg unavailable")
+        with tempfile.TemporaryDirectory() as tmp:
+            init = os.path.join(tmp, "init.mp4")
+            seg = os.path.join(tmp, "0.m4s")
+            with patch.object(placeholder, "_find_ffmpeg", return_value=ff):
+                ok = placeholder._hls_make_fmp4(
+                    placeholder._hls_placeholder_asset_path(),
+                    "第一行标题\n第二行状态", init, seg,
+                    cue_duration=3.0, limit_duration=3.0,
+                    silent_audio=True, timeout=60)
+            self.assertTrue(ok)
+            data = Path(seg).read_bytes()
+        self.assertIn("第一行标题\n第二行状态".encode("utf-8"), data)
+
+    def test_completed_115_task_never_reports_zero_progress(self):
+        for task in (
+                {"progress_text": "115 离线下载 0%", "cloud_status": "2"},
+                {"progress_text": "115 离线下载 0%", "progress": 100}):
+            self.assertEqual(placeholder._task_progress(task),
+                             "115 离线下载 100%")
+            self.assertEqual(
+                placeholder._hls_task_status_text(task, progress_step=1),
+                "115 离线下载 100%")
 
     def test_enqueue_trial_episode_queues_one_episode(self):
         work = {"id": "abcdef123456", "title": "Trial", "path": "动漫/Trial", "library": "动漫", "year": "2026"}
