@@ -37,7 +37,7 @@ def allowed_hosts(cfg=None):
     if um:
         hosts.add(urllib.parse.urlsplit(um).netloc.lower())
     return hosts
-_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:S\d+E\d+|movie)(?:\.mp4)?(?:/hls/(?:ph|real)/\d+\.ts)?|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
+_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:(?:S\d+E\d+|movie)(?:\.mp4)?|(?:S\d+E\d+|movie)/hls/(?:video\.m3u8|subs\.m3u8|(?:ph|real)/\d+\.(?:ts|vtt)|sub/\d+\.vtt))|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
 
 
 def valid_path(path):

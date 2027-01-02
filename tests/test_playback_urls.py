@@ -1,7 +1,10 @@
 import io
+import http.server
 import json
 import re
 import sys
+import threading
+import urllib.request
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -477,6 +480,173 @@ class PlaybackUrlsTest(unittest.TestCase):
             self.assertEqual(P.verify(signed.split(P.PREFIX)[1], CFG),
                              PATH + "/hls/ph/1.ts")
             trigger.assert_not_called()
+
+    def test_all_placeholder_hls_paths_are_signable_and_strict(self):
+        paths = [
+            PATH + "/hls/video.m3u8",
+            PATH + "/hls/subs.m3u8",
+            PATH + "/hls/ph/0.ts",
+            PATH + "/hls/ph/0.vtt",
+            PATH + "/hls/real/12.ts",
+            PATH + "/hls/real/12.vtt",
+            PATH + "/hls/sub/2.vtt",
+            "/v/placeholder/336d316f770c/movie/hls/video.m3u8",
+        ]
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertTrue(P.valid_path(path))
+                if path.endswith((".ts", ".vtt")):
+                    self.assertIsNotNone(placeholder.parse_hls_path(path))
+                url = P.signed_url(path, "https://example.test", CFG, now=100)
+                self.assertTrue(url)
+                token = url.split(P.PREFIX, 1)[1]
+                self.assertEqual(P.claims(token, CFG, now=101)[1], path)
+                self.assertEqual(P.verify(token, CFG, now=101), path)
+
+        for path in [
+            PATH + "/hls/video.m3u8/extra",
+            PATH + ".mp4/hls/video.m3u8",
+            PATH + "/hls/../video.m3u8",
+            PATH + "/hls/sub/2.ts",
+            PATH + "/hls/ph/-1.ts",
+            PATH + "/hls/ph/1.ts?x=1",
+            "/v/placeholder/336d316f770c/S01E01/hls/video.m3u8/../../x",
+        ]:
+            with self.subTest(path=path):
+                self.assertFalse(P.valid_path(path))
+                self.assertFalse(P.signed_url(path, "https://example.test", CFG))
+
+    def test_placeholder_hls_manifests_sign_every_uri(self):
+        session = {"base_path": PATH, "started": placeholder.time.time(), "ph_count": 2,
+                   "subtitles": True, "width": 640, "height": 360}
+        sign = lambda path: P.signed_url(path, "https://example.test", CFG)
+        for manifest in (placeholder._hls_manifest(session, sign),
+                         placeholder._hls_subtitle_manifest(session, sign)):
+            uris = [line for line in manifest.splitlines()
+                    if line.startswith("https://") or "URI=\"" in line]
+            self.assertTrue(uris)
+            for line in uris:
+                uri = (line.split('URI="', 1)[1].split('"', 1)[0]
+                       if 'URI="' in line else line)
+                self.assertIn(P.PREFIX, uri)
+                self.assertTrue(P.verify(uri.split(P.PREFIX, 1)[1], CFG))
+
+    def test_signed_placeholder_submanifests_and_vtt_are_served(self):
+        class Handler:
+            command = "GET"
+            headers = {"Host": "anifin.example"}
+            def __init__(self, path):
+                self.path = path
+                self.wfile = io.BytesIO()
+                self.responses = []
+            def send_response(self, code): self.responses.append(("status", code))
+            def send_header(self, name, value): self.responses.append((name, value))
+            def end_headers(self): pass
+            def send_error(self, code): self.responses.append(("status", code))
+
+        parsed = placeholder.parse_path(PATH)
+        key = placeholder._hls_key(parsed)
+        session = {"key": key, "base_path": PATH, "started": placeholder.time.time(), "ph_count": 2,
+                   "subtitles": True, "width": 640, "height": 360,
+                   "real_status": "running", "real_segments": [], "real_started": False,
+                   "real_done": False, "fallback": False, "ready": False}
+        with patch.dict(placeholder._HLS_SESSIONS, {key: session}, clear=False), \
+             patch("config.load", return_value=CFG), \
+             patch.object(placeholder, "_hls_refresh_status"), \
+             patch.object(placeholder, "_hls_ensure_real"):
+            for resource, content_type in (
+                    ("hls/video.m3u8", "application/vnd.apple.mpegurl; charset=utf-8"),
+                    ("hls/subs.m3u8", "application/vnd.apple.mpegurl; charset=utf-8"),
+                    ("hls/sub/0.vtt", "text/vtt; charset=utf-8"),
+                    ("hls/ph/0.vtt", "text/vtt; charset=utf-8"),
+                    ("hls/real/0.vtt", "text/vtt; charset=utf-8")):
+                target = PATH + "/" + resource
+                signed = P.signed_url(target, "https://anifin.example", CFG)
+                h = Handler(signed.split("anifin.example", 1)[1])
+                P.serve(h)
+                self.assertIn(("status", 200), h.responses)
+                self.assertIn(("Content-Type", content_type), h.responses)
+                self.assertTrue(h.wfile.getvalue())
+
+    def test_local_http_signed_master_to_video_subs_ts_and_vtt_chain(self):
+        parsed = placeholder.parse_path(PATH)
+        key = placeholder._hls_key(parsed)
+        session = {"key": key, "base_path": PATH, "started": placeholder.time.time(),
+                   "ph_count": 2, "subtitles": True, "width": 640, "height": 360,
+                   "real_status": "running", "real_segments": [], "real_started": False,
+                   "real_done": False, "fallback": False, "ready": False}
+
+        class LocalHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.headers["X-Forwarded-Proto"] = "http"
+                P.serve(self)
+            def log_message(self, _format, *_args): pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
+        base = "http://127.0.0.1:%d" % server.server_address[1]
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        original_serve = placeholder.serve
+
+        def serve_master(handler, target, **kwargs):
+            if target != PATH:
+                return original_serve(handler, target, **kwargs)
+            body = placeholder._hls_manifest(session, kwargs.get("sign_url")).encode()
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+            handler.send_header("Content-Length", str(len(body)))
+            handler.end_headers()
+            handler.wfile.write(body)
+
+        def serve_ts(handler, _segment):
+            payload = b"fixture-ts"
+            handler.send_response(200)
+            handler.send_header("Content-Type", "video/mp2t")
+            handler.send_header("Content-Length", str(len(payload)))
+            handler.end_headers()
+            handler.wfile.write(payload)
+
+        server_thread.start()
+        try:
+            with patch.dict(placeholder._HLS_SESSIONS, {key: session}, clear=False), \
+                 patch("config.load", return_value=CFG), \
+                 patch.object(placeholder, "serve", side_effect=serve_master), \
+                 patch.object(placeholder, "_hls_refresh_status"), \
+                 patch.object(placeholder, "_hls_ensure_real"), \
+                 patch.object(placeholder, "_serve_hls_segment", side_effect=serve_ts):
+                master = P.signed_url(PATH, base, CFG)
+                with urllib.request.urlopen(master) as response:
+                    master_text = response.read().decode()
+                    self.assertEqual(response.status, 200)
+                    self.assertIn("application/vnd.apple.mpegurl", response.headers["Content-Type"])
+                master_uris = [line for line in master_text.splitlines()
+                               if line.startswith(("http://", "https://")) or "URI=\"" in line]
+                video_url = master_text.splitlines()[-1]
+                subs_url = next(line.split('URI="', 1)[1].split('"', 1)[0]
+                                for line in master_text.splitlines() if 'URI="' in line)
+                self.assertEqual(len(master_uris), 2, master_text)
+                for url in (video_url, subs_url):
+                    self.assertIn(P.PREFIX, url)
+                    with urllib.request.urlopen(url) as response:
+                        body = response.read().decode()
+                        self.assertEqual(response.status, 200)
+                        self.assertIn("#EXTM3U", body)
+                    if url == video_url:
+                        ph_url = next(line for line in body.splitlines()
+                                      if line.startswith("http://"))
+                    else:
+                        vtt_url = next(line for line in body.splitlines()
+                                       if line.startswith("http://"))
+                with urllib.request.urlopen(ph_url) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), b"fixture-ts")
+                with urllib.request.urlopen(vtt_url) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertIn("text/vtt", response.headers["Content-Type"])
+                    self.assertIn(b"WEBVTT", response.read())
+        finally:
+            server.shutdown()
+            server.server_close()
+            server_thread.join(timeout=2)
 
     def test_placeholder_direct_play_queues_work(self):
         work = {"id": "336d316f770c"}
