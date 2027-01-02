@@ -328,7 +328,7 @@ def _send_hls_playlist(handler, status, reason, upstream_headers, body,
     handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
     if compressed:
         handler.send_header("Content-Encoding", "gzip")
-    handler.send_header("Vary", "Accept-Encoding")
+    handler.send_header("Vary", _hls_vary(upstream_headers))
     handler.send_header("Content-Length", str(len(body)))
     if cache_control:
         handler.send_header("Cache-Control", cache_control)
@@ -338,6 +338,18 @@ def _send_hls_playlist(handler, status, reason, upstream_headers, body,
             handler.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+
+def _hls_vary(headers):
+    values = []
+    for key, value in headers or []:
+        if key.lower() == "vary":
+            values.extend(part.strip() for part in value.split(",") if part.strip())
+    if any(value == "*" for value in values):
+        return "*"
+    if not any(value.lower() == "accept-encoding" for value in values):
+        values.append("Accept-Encoding")
+    return ", ".join(values)
 
 
 def _item_placeholder_status(item_id, host, port, headers):
@@ -511,6 +523,7 @@ def proxy(handler):
         headers[k] = v
     headers["Host"] = f"{host}:{port}"
     headers["Accept-Encoding"] = "identity"
+    is_hls_request = urllib.parse.urlsplit(handler.path).path.lower().endswith(".m3u8")
 
     clean_path = urllib.parse.urlsplit(handler.path).path
     if clean_path.startswith("/jellyfin/"):
@@ -587,7 +600,8 @@ def proxy(handler):
     conn = http.client.HTTPConnection(host, port, timeout=timing.seconds("stream_seconds"))
     forward_started = time.perf_counter()
     try:
-        conn.request(handler.command, fwd_path(handler.path), body=body, headers=headers)
+        upstream_method = "GET" if is_hls_request and handler.command == "HEAD" else handler.command
+        conn.request(upstream_method, fwd_path(handler.path), body=body, headers=headers)
         r = conn.getresponse()
     except Exception:
         handler.send_error(502)
@@ -602,7 +616,7 @@ def proxy(handler):
     prefix = b""
     master_item = _master_hls_item(handler.path)
     content_type = (r.getheader("Content-Type") or "").lower()
-    if (master_item and handler.command != "HEAD" and r.status == 200 and
+    if (master_item and r.status == 200 and
             ("mpegurl" in content_type or "m3u8" in content_type)):
         max_master_bytes = 4 * 1024 * 1024
         playlist = r.read(max_master_bytes + 1)
@@ -619,8 +633,8 @@ def proxy(handler):
 
     # Playlists are small text responses. Buffer and gzip them so the Apple
     # authoring requirement is met even when no master rewrite is needed.
-    is_hls_playlist = urllib.parse.urlsplit(handler.path).path.lower().endswith(".m3u8")
-    if is_hls_playlist and handler.command != "HEAD" and r.status == 200:
+    is_hls_playlist = is_hls_request
+    if is_hls_playlist and r.status == 200:
         max_playlist_bytes = 16 * 1024 * 1024
         remaining = max_playlist_bytes + 1 - len(prefix)
         if remaining > 0:
@@ -692,11 +706,12 @@ def proxy(handler):
     handler.send_response(r.status, r.reason)
     for k, v in r.getheaders():
         lk = k.lower()
-        if lk in HOP or (is_hls_playlist and lk == "content-type"):
+        if lk in HOP or (is_hls_playlist and lk in ("content-type", "vary")):
             continue
         handler.send_header(k, _safe_hdr(v))
     if is_hls_playlist:
         handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+        handler.send_header("Vary", _hls_vary(r.getheaders()))
     if cl is None:
         handler.send_header("Transfer-Encoding", "chunked")
     handler.end_headers()

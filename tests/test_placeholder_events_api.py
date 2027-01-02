@@ -1598,6 +1598,16 @@ class PlaceholderServeTest(unittest.TestCase):
         self.assertEqual(target, 2)
         self.assertTrue(ended)
         self.assertEqual(segments[0][1], 2.125)
+        session = {
+            "base_path": "/v/placeholder/abcdef123456/S01E01",
+            "started": time.time(), "ph_count": 2, "real_started": True,
+            "real_segments": segments, "real_target_duration": target,
+            "real_dir": str(rdir), "subtitles": True,
+        }
+        video_manifest = placeholder._hls_video_manifest(session)
+        subtitle_manifest = placeholder._hls_subtitle_manifest(session)
+        self.assertIn("#EXT-X-TARGETDURATION:3", video_manifest)
+        self.assertIn("#EXT-X-TARGETDURATION:3", subtitle_manifest)
         bandwidth, average = placeholder._hls_bandwidths({
             "ph_ts": "", "real_dir": str(rdir), "real_segments": segments}, 0)
         self.assertEqual(average, 3765)

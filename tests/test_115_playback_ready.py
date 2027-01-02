@@ -81,6 +81,28 @@ class PlaybackReadyTest(unittest.TestCase):
         handler.send_header.assert_any_call("Vary", "Accept-Encoding")
         self.assertEqual(gzip.decompress(handler.wfile.getvalue()), body)
 
+    def test_proxy_hls_head_matches_gzipped_get_headers(self):
+        body = b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-ENDLIST\n"
+        responses = []
+        for command in ("GET", "HEAD"):
+            response = Mock(status=200, headers={"Content-Type": "text/plain"})
+            response.read.return_value = body
+            handler = Mock(command=command,
+                           headers={"Accept-Encoding": "gzip"}, wfile=io.BytesIO())
+            with patch.object(proxy.C, "load",
+                              return_value={"storage": {"115": {"cookies": "test"}}}), \
+                 patch.object(proxy, "open_stream", return_value=(response, "ua")):
+                proxy.handle_request(handler, "115/f1/master.m3u8")
+            headers = {args[0]: args[1] for args, _kwargs
+                       in handler.send_header.call_args_list}
+            self.assertEqual(headers["Content-Encoding"], "gzip")
+            self.assertEqual(headers["Vary"], "Accept-Encoding")
+            responses.append((headers, handler.wfile.getvalue()))
+        self.assertEqual(responses[0][0]["Content-Length"],
+                         responses[1][0]["Content-Length"])
+        self.assertEqual(gzip.decompress(responses[0][1]), body)
+        self.assertEqual(responses[1][1], b"")
+
     def test_video_named_folder_is_not_a_file(self):
         rows = [{"cid": "10", "pc": "folder", "fc": 0, "n": "Episode.mkv"},
                 {"cid": "10", "fid": "20", "pc": "video", "fc": 1,

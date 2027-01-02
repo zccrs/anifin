@@ -297,7 +297,7 @@ def _handle_request(handler, path, trace):
     try:
         prefix = b""
         is_hls_playlist = urllib.parse.urlsplit(req_path).path.lower().endswith(".m3u8")
-        if is_hls_playlist and handler.command != "HEAD" and r.status == 200:
+        if is_hls_playlist and r.status == 200:
             playlist = r.read(16 * 1024 * 1024 + 1)
             if len(playlist) <= 16 * 1024 * 1024:
                 compressed = hls_utils.accepts_gzip(handler.headers)
@@ -311,7 +311,8 @@ def _handle_request(handler, path, trace):
                 handler.send_header("Vary", "Accept-Encoding")
                 handler.send_header("Content-Length", str(len(playlist)))
                 handler.end_headers()
-                handler.wfile.write(playlist)
+                if handler.command != "HEAD":
+                    handler.wfile.write(playlist)
                 return
             prefix = playlist
         handler.send_response(r.status)
@@ -323,6 +324,7 @@ def _handle_request(handler, path, trace):
                 handler.send_header(k, _safe_hdr(v))
         if is_hls_playlist:
             handler.send_header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+            handler.send_header("Vary", "Accept-Encoding")
         handler.end_headers()
         if handler.command == "HEAD":
             return

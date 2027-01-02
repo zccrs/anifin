@@ -164,12 +164,12 @@ class FollowTests(unittest.TestCase):
         playlist = b"#EXTM3U\n#EXT-X-VERSION:3\n"
         jfproxy._send_hls_playlist(
             handler, 200, "OK", [("Content-Type", "text/plain"),
-                                  ("Content-Length", "999")], playlist)
+                                  ("Content-Length", "999"), ("Vary", "Origin")], playlist)
         sent = dict(handler.sent_headers)
         self.assertEqual(sent["Content-Type"],
                          "application/vnd.apple.mpegurl; charset=utf-8")
         self.assertEqual(sent["Content-Encoding"], "gzip")
-        self.assertEqual(sent["Vary"], "Accept-Encoding")
+        self.assertEqual(sent["Vary"], "Origin, Accept-Encoding")
         self.assertEqual(gzip.decompress(handler.wfile.getvalue()), playlist)
 
     def test_master_hls_preserves_all_existing_subtitle_groups(self):
@@ -189,8 +189,10 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(jfproxy._with_status_subtitle(source, iid), source.encode())
 
     def _run_master_proxy(self, path, response, status_text="正在搜索片源…", command="GET",
-                          connection_type=ProxyConnection):
+                          connection_type=ProxyConnection, accept_encoding=None):
         handler = ProxyHandler(path, command=command)
+        if accept_encoding:
+            handler.headers["Accept-Encoding"] = accept_encoding
         upstream = connection_type("jf", 8096, response=response)
         with patch("direct_stream.redirect_target", return_value=""), \
              patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
@@ -199,6 +201,27 @@ class FollowTests(unittest.TestCase):
              patch.object(jfproxy, "_item_placeholder_status", return_value=status_text) as lookup:
             jfproxy.proxy(handler)
         return handler, lookup, upstream
+
+    def test_proxy_hls_head_matches_gzipped_get_headers(self):
+        playlist = (b"#EXTM3U\n#EXT-X-VERSION:3\n"
+                    b'#EXT-X-STREAM-INF:BANDWIDTH=1200000,CODECS="avc1.640028"\n'
+                    b"stream.m3u8\n#EXT-X-ENDLIST\n")
+        responses = []
+        item_id = "a" * 32
+        for command in ("GET", "HEAD"):
+            handler, _, upstream = self._run_master_proxy(
+                f"/jellyfin/Videos/{item_id}/master.m3u8",
+                ProxyResponse(playlist, content_type="application/vnd.apple.mpegurl"),
+                command=command, accept_encoding="gzip")
+            headers = dict(handler.sent_headers)
+            self.assertEqual(upstream.request_args[0][0], "GET")
+            self.assertEqual(headers["Content-Encoding"], "gzip")
+            self.assertEqual(headers["Vary"], "Accept-Encoding")
+            responses.append((headers, handler.wfile.getvalue()))
+        self.assertEqual(responses[0][0]["Content-Length"],
+                         responses[1][0]["Content-Length"])
+        self.assertIn(b"anifin-status.m3u8", gzip.decompress(responses[0][1]))
+        self.assertEqual(responses[1][1], b"")
 
     def test_proxy_master_placeholder_injects_status_without_copying_query(self):
         iid = "a" * 32
@@ -246,11 +269,14 @@ class FollowTests(unittest.TestCase):
 
         handler, lookup, _ = self._run_master_proxy(
             f"/jellyfin/Videos/{iid}/master.m3u8/",
-            ProxyResponse(b"#EXTM3U\n", content_type="application/vnd.apple.mpegurl"),
+            ProxyResponse(
+                b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000\nstream.m3u8\n',
+                content_type="application/vnd.apple.mpegurl"),
             command="HEAD")
         self.assertEqual(handler.responses, [200])
         self.assertEqual(handler.wfile.getvalue(), b"")
-        lookup.assert_not_called()
+        lookup.assert_called_once()
+        self.assertIn(("Vary", "Accept-Encoding"), handler.sent_headers)
 
         handler, _, _ = self._run_master_proxy(
             f"/jellyfin/Videos/{iid}/master.m3u8",
