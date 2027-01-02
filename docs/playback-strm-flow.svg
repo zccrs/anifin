@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="640" viewBox="0 0 1100 640" role="img" aria-labelledby="title desc">
   <title id="title">Anifin 点播：HLS 占位流与真实就绪处理</title>
-  <desc id="desc">placeholder_wait_seconds 控制等待窗口：过了这个时间还没取到真实视频就返回占位 HLS 流。真实 .strm 已可用时原生 302；尚未就绪时先等待（受请求 deadline 约束），超时后在同一 URL 返回 HLS manifest；6 秒占位分片与 WebVTT 字幕显示作品名/集数/检索状态/下载进度。真实就绪后按 placeholder_hls_ready_mode 处理：默认 endlist 保持转圈画面与「视频已就绪，请重新点击播放」提示、不追加 ENDLIST，直到用户重新点播走 302/原路径；continue 则用 ffmpeg 切 2s 真实分片追加 DISCONTINUITY 与 ENDLIST（输出 ENDLIST 后冻结占位分片，清单不再追加，已发布 6 秒占位分片最多再播约 12 秒）。复杂片源或 ffmpeg 失败在 endlist 下保持提示等待重新点播，在 continue 下冻结分片并追加 ENDLIST 结束当前会话（已发布占位分片最多再播约 12 秒）。旧 wait 模式与 vod_mode 设置已移除。</desc>
+  <desc id="desc">placeholder_wait_seconds 控制等待窗口：过了这个时间还没取到真实视频就返回占位 HLS 流。真实 .strm 已可用时原生 302；尚未就绪时先等待（受请求 deadline 约束），超时后在同一 URL 返回 HLS manifest；内置 6 秒 4K 占位视频分片与 WebVTT 字幕显示作品名/集数/检索状态/下载进度。真实就绪后按 placeholder_hls_ready_mode 处理：默认 endlist 保持占位视频画面与「视频已就绪，请重新点击播放」提示、不追加 ENDLIST，直到用户重新点播走 302/原路径；continue 则用 ffmpeg 切 2s 真实分片追加 DISCONTINUITY 与 ENDLIST（输出 ENDLIST 后冻结占位分片，清单不再追加，已发布 6 秒占位分片最多再播约 12 秒）。复杂片源或 ffmpeg 失败在 endlist 下保持提示等待重新点播，在 continue 下冻结分片并追加 ENDLIST 结束当前会话（已发布占位分片最多再播约 12 秒）。旧 wait 模式与 vod_mode 设置已移除。</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0 0L10 4L0 8Z" fill="#526174"/></marker>
     <style>text{font:17px system-ui,-apple-system,"Segoe UI",sans-serif;fill:#152238}.small{font-size:14px}.box{fill:#f5f8fc;stroke:#60758f;stroke-width:2}.green{fill:#e8f6ef;stroke:#32805b;stroke-width:2}.amber{fill:#fff4da;stroke:#a87512;stroke-width:2}.blue{fill:#eaf2ff;stroke:#416ca8;stroke-width:2}.line{fill:none;stroke:#526174;stroke-width:2;marker-end:url(#arrow)}.dash{fill:none;stroke:#8269a5;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#arrow)}</style>
@@ -21,7 +21,7 @@
   <path class="line" d="M740 375H810"/>
   <rect class="green" x="810" y="475" width="230" height="60" rx="12"/><text x="925" y="512" text-anchor="middle">等待期内就绪：302 真实流</text>
   <path class="line" d="M925 410V475"/>
-  <rect class="blue" x="440" y="475" width="300" height="70" rx="12"/><text x="590" y="505" text-anchor="middle">超时或异常：返回 HLS manifest</text><text class="small" x="590" y="529" text-anchor="middle">静态黑底转圈 + WebVTT 字幕刷新</text>
+  <rect class="blue" x="440" y="475" width="300" height="70" rx="12"/><text x="590" y="505" text-anchor="middle">超时或异常：返回 HLS manifest</text><text class="small" x="590" y="529" text-anchor="middle">内置 4K 占位视频循环 + WebVTT 字幕刷新</text>
   <path class="line" d="M810 505H740"/>
   <rect class="green" x="440" y="575" width="300" height="55" rx="12"/><text x="590" y="601" text-anchor="middle">endlist：保持提示，不写 ENDLIST，重播 302</text><text class="small" x="590" y="620" text-anchor="middle">continue 追加 DISCONTINUITY+真实分片</text>
   <path class="line" d="M590 545V575"/>

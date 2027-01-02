@@ -16,12 +16,12 @@
 - 设置页「内置媒体服务」保留 `placeholder_wait_seconds`：过了这个时间还没取到真实视频就返回占位 HLS 流（0 表示不等待）。该值仅约束等待窗口，与 `placeholder_request_seconds` 共用请求 deadline。
 - 真实 `.strm` 已可用时保持原生 302（已有视频路径不变，不等待）；尚未就绪时先按 `placeholder_wait_seconds` 等待，等待期内真实视频就绪直接 302，超时才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放占位 TS 分片（约 6 秒一片、连续时间戳且不逐片声明 discontinuity，H.264 + 静音 AAC）。HEAD 请求不等待且不创建持久会话。
 - HLS 占位状态文案有限集合：`status_for()` 中的标题、集数、错误详情等动态字段映射为固定状态文案（如「正在搜索片源…」「正在准备播放」「尚未下载，请重新点击播放」「已提交单集试看下载，正在等待开始」「试看下载未能开始，请稍后重新点击播放」「正在准备下载整季」「本季下载任务进行中」「视频整理失败，等待重试」「115 离线已完成，等待定位视频」「夸克离线下载完成，等待文件就绪」「懒猫下载器下载中」等），进度文案使用固定模板（「下载中 %d%%」「115 离线下载 %d%%」「夸克离线下载 %d%%」「夸克离线下载中 %d%%」「懒猫下载器下载 %d%%」「B站直下 %d%%」），百分比按 10% 分档。
-- 默认 `placeholder_hls_subtitles=true`（且未启用 `placeholder_legacy_text_video`）时，占位画面是缓存的静态黑底循环 spinner（`hls-ph-static-<版本+尺寸+时长>.ts`），作品名/集数/状态与精确下载进度通过单行 WebVTT 字幕显示；服务端按 1 秒 VTT 分片、清单每秒增长，并提前暴露覆盖当前 6 秒视频分片及 1 秒余量的字幕段。实测 mpv/FFmpeg 只在视频清单刷新时重读字幕清单：6 秒视频分片下约每 6 秒更新一次状态但显示持续不中断；客户端若按字幕清单自身 targetduration 独立重读则可按 1 秒分片更新，未在本机实测。`placeholder_hls_subtitles=false` 或 `placeholder_legacy_text_video=true` 时回退上述有限文案集合的 6s TS 文本分片。应用启动时（`initialize_background`）在后台调用 `hls_prewarm_async()`：静态 spinner 模式只预生成该尺寸对应的静态 spinner 分片，文本模式预生成有限文案集合对应的 6s TS 分片（`hls-ph-<版本+尺寸+时长+文案>.ts`），均写入 `hls-ph-*` 缓存且不阻塞请求线程；播放时优先命中对应模式的缓存，未覆盖的文案仍回退 `_hls_kick_placeholder_ts` 按需生成且不报错。`_trim_hls_ph_cache` 保护预生成分片，不因普通分片数量增长而删除它们。每次刷新 manifest 都会更新当前状态；后台继续触发下载。HEAD 请求不持久化会话。
-- 占位画面默认分辨率为 3840×2160（H.264 Baseline Level 5.1）；spinner 的点尺寸、中心位置和环形半径按画面短边等比缩放（360p 时约 20px 点，4K 时约 120px 点）。旧配置显式指定的 `placeholder_video_width` / `placeholder_video_height` 在默认静态 spinner 模式与 `placeholder_hls_subtitles=false` 文本分片模式下均保持原值（文本分片缓存键含尺寸、版本与分片时长，不跨分辨率命中），未设置的配置项继承 4K 默认值。4K 占位分片要求播放器支持 H.264 L5.1；`placeholder_hls_ready_mode=continue` 严格校验真实视频的 H.264 参数与分辨率同占位 master 一致，4K 默认下不易满足，可显式保留 640×360 或改用默认 `endlist`。
+- 默认 `placeholder_hls_subtitles=true`（且未启用 `placeholder_legacy_text_video`）时，占位画面是缓存的 6 秒 4K 资产直接封装的 H.264 High + 静音 AAC TS（`hls-ph-static-<版本+尺寸+时长>.ts`，资产 `app/assets/placeholder-loop.mp4`，6.0s/144 帧/单关键帧），作品名/集数/状态与精确下载进度通过单行 WebVTT 字幕显示；服务端按 1 秒 VTT 分片、清单每秒增长，并提前暴露覆盖当前 6 秒视频分片及 1 秒余量的字幕段。实测 mpv/FFmpeg 只在视频清单刷新时重读字幕清单：6 秒视频分片下约每 6 秒更新一次状态但显示持续不中断；客户端若按字幕清单自身 targetduration 独立重读则可按 1 秒分片更新，未在本机实测。`placeholder_hls_subtitles=false` 或 `placeholder_legacy_text_video=true` 时回退上述有限文案集合的 6s TS 文本分片（H.264 Baseline）。应用启动时（`initialize_background`）在后台调用 `hls_prewarm_async()`：默认模式只预生成该尺寸对应的资产占位分片，文本模式预生成有限文案集合对应的 6s TS 分片（`hls-ph-<版本+尺寸+时长+文案>.ts`），均写入 `hls-ph-*` 缓存且不阻塞请求线程；播放时优先命中对应模式的缓存，未覆盖的文案仍回退 `_hls_kick_placeholder_ts` 按需生成且不报错。`_trim_hls_ph_cache` 保护预生成分片，不因普通分片数量增长而删除它们。每次刷新 manifest 都会更新当前状态；后台继续触发下载。HEAD 请求不持久化会话。
+- 占位画面默认使用内置 6 秒 4K H.264 High Level 5.1 资产（3840×2160、24fps、144 帧、yuv420p、单关键帧、无音轨；直接作为 6 秒分片并配静音 AAC 立体声）。旧配置显式指定的 `placeholder_video_width` / `placeholder_video_height` 在默认资产模式（4K 直接 `-c:v copy`，非 4K 尺寸按比例缩放转码为 High profile）与 `placeholder_hls_subtitles=false` 文本分片模式（H.264 Baseline 文本 TS）下均保持原值（文本分片缓存键含尺寸、版本与分片时长，不跨分辨率命中），未设置的配置项继承 4K 默认值。4K 占位分片要求播放器支持 H.264 High L5.1；`placeholder_hls_ready_mode=continue` 严格校验真实视频的 H.264 参数与分辨率同占位 master 一致，4K 默认下不易满足，可显式保留 640×360 或改用默认 `endlist`。
 - 「HLS 真实就绪处理」由顶层配置 `placeholder_hls_ready_mode` 选择（设置页「HLS 真实就绪处理」，默认 `endlist`；老配置缺省或非法值读取/保存取默认值，不报错）。两种模式均在真实 `.strm` 写好、`_find_real_url` 能直出（直连模式等直连链接可拿到或 fallback 可播）后触发就绪处理：
-  - `endlist`（默认，提示后结束）：占位 HLS 会话不用 ffmpeg 切真实视频分片、不追加真实分片边界；占位分片之间仍按重复 TS 时间戳语义声明 `#EXT-X-DISCONTINUITY`。真实视频就绪后字幕流持续提示「视频已就绪，请重新点击播放」，视频与字幕 manifest 不追加 `#EXT-X-ENDLIST`，保持黑底转圈占位流直到用户手动返回并重新点播；重新点播请求会丢弃保持中的占位会话并走已有真实视频原路径（302 直连或原路径）。
-  - `continue`（续播）：服务端用 ffmpeg 探测并生成真实 TS 分片（`-c:v copy`，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`；活动 HLS 会话不中途 302，真实 `.strm` 已可用时首次请求仍保持原生 302。该模式严格校验真实 H.264 参数与占位 master 一致（4K 默认对应 H.264 L5.1 与 3840×2160），不满足时按复杂片源回退 `ENDLIST` 结束；`continue` 模式结束/fallback/real_done 时冻结占位分片数量，`ENDLIST` 输出后清单稳定不再追加分片，已发布 6 秒占位分片最多再播约 12 秒。
-- 复杂片源（非 H.264、多视频、多音轨、内嵌字幕，或与占位流 H.264 Level/分辨率不匹配）或 ffmpeg/ffprobe 不可用/就绪检查失败时：`endlist` 模式不追加 `#EXT-X-ENDLIST`、不切换为其它格式，保持占位流与「视频已就绪，请重新点击播放」提示等待用户重新点播，重新点播后走真实原路径；`continue` 模式保留 fallback 结束行为，冻结占位分片并只在当前活动 manifest 追加 `#EXT-X-ENDLIST` 立即结束（已发布占位分片最多再播约 12 秒），不中途 302，下次播放重新检查真实视频或按原路径播放。
+  - `endlist`（默认，提示后结束）：占位 HLS 会话不用 ffmpeg 切真实视频分片、不追加真实分片边界；占位分片跨分片使用连续时间戳与连续性计数器，不输出 `#EXT-X-DISCONTINUITY`（仅真实分片边界输出）。真实视频就绪后字幕流持续提示「视频已就绪，请重新点击播放」，视频与字幕 manifest 不追加 `#EXT-X-ENDLIST`，保持内置占位视频画面直到用户手动返回并重新点播；重新点播请求会丢弃保持中的占位会话并走已有真实视频原路径（302 直连或原路径）。
+  - `continue`（续播）：服务端用 ffmpeg 探测并生成真实 TS 分片（`-c:v copy`，首条音轨转码为 AAC 48k stereo），在同一 manifest 追加 `#EXT-X-DISCONTINUITY` 与真实分片，完成后追加 `#EXT-X-ENDLIST`；活动 HLS 会话不中途 302，真实 `.strm` 已可用时首次请求仍保持原生 302。该模式严格校验真实 H.264 参数与占位 master 一致（4K 默认对应 H.264 High L5.1 与 3840×2160），不满足时按复杂片源回退 `ENDLIST` 结束；`continue` 模式结束/fallback/real_done 时冻结占位分片数量，`ENDLIST` 输出后清单稳定不再追加分片，已发布 6 秒占位分片最多再播约 12 秒。
+- 复杂片源（非 H.264、多视频、多音轨、内嵌字幕）或 ffmpeg/ffprobe 不可用/就绪检查失败时：`endlist` 模式不追加 `#EXT-X-ENDLIST`、不切换为其它格式，保持占位流与「视频已就绪，请重新点击播放」提示等待用户重新点播，重新点播后走真实原路径；`continue` 模式额外严格校验真实视频的 H.264 Profile/Level/参数与分辨率同占位 master 一致（`require_placeholder_format=True`），不匹配也触发 fallback：冻结占位分片并只在当前活动 manifest 追加 `#EXT-X-ENDLIST` 立即结束（已发布占位分片最多再播约 12 秒），不中途 302，下次播放重新检查真实视频或按原路径播放。
 - HLS 分片与 manifest 使用同一签名/合法路径校验；占位分片和 `continue` 模式真实分片均支持 Range 与 HEAD。会话最多保留 4 小时，`endlist` 模式就绪保持中的会话同样按空闲 TTL 清理以避免累积，清理时释放临时目录（`continue` 真实分片缓存与 `hls-*` 目录）；`endlist` 模式不生成真实分片缓存或临时目录。
 - 已移除旧 wait 模式的提示 MP4 与 JF 字幕流代理拦截；占位字幕统一通过 HLS WebVTT 轨道刷新。
 
@@ -53,7 +53,7 @@ flowchart TD
     HR -->|尚未就绪| H
     HR -->|复杂片源 / ffmpeg 不可用| E[仅 continue：ENDLIST 结束当前占位会话]
     HR -->|是| RM{placeholder_hls_ready_mode}
-    RM -->|endlist 默认| HS[保持 spinner +「视频已就绪，请重新点击播放」；不写 ENDLIST；重新点播 302]
+    RM -->|endlist 默认| HS[保持占位视频 +「视频已就绪，请重新点击播放」；不写 ENDLIST；重新点播 302]
     RM -->|continue| HC[追加 DISCONTINUITY + 2s 真实分片 → ENDLIST]
     X[非 B 站刷新并发最多 6] -.异步.-> Q
     B[B 站独立扩展] -.异步.-> Q
@@ -64,6 +64,7 @@ flowchart TD
 ## 关键代码
 
 - `app/placeholder.py`: 可配置请求 deadline、HLS 占位流/字幕刷新、真实分片续播与状态异常兜底。
+- `app/assets/placeholder-loop.mp4`: 内置 6 秒 4K H.264 High 占位资产（3840×2160、24fps、144 帧、单关键帧、无音轨），直接封装为 6 秒分片并配静音 AAC。
 - `app/direct_stream.py`、`app/timing.py`: direct 检查共享可配置 deadline，探测只读响应头且超时不阻塞 302，并输出 trace 阶段耗时。
 - `app/playback_urls.py`、`app/proxy.py`、`app/lazy_drive.py`、`app/jfproxy.py`: 签名分发、代理取流、本地文件与 JF 回落的阶段耗时。
 - `app/download_manager.py`: 选单一候选并异步入队、来源刷新。

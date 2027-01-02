@@ -4,6 +4,7 @@
       "version": "2.1.124",
       "date": "2027-01-02",
       "changes": [
+        "占位视频改用内置 6 秒 4K H.264 High 资产（app/assets/placeholder-loop.mp4，3840×2160、24fps、144 帧、单关键帧、无音轨），直接封装为 6 秒分片（4K 默认 -c:v copy，自定义尺寸按比例缩放）并配静音 AAC 双轨；跨分片重写 PTS/DTS/PCR/连续性计数器保持连续且无 DISCONTINUITY，缓存版本升至 v8 使旧缓存失效；保留 4K 默认、状态 WebVTT 与 #59 保持语义，legacy 文本模式仍用 H.264 Baseline 文本 TS。",
         "修复代理状态字幕在 #EXT-X-STREAM-INF 以 CODECS 作为首个属性时未追加 wvtt 的问题。",
         "WebVTT HLS 字幕按对应 TS 的首个视频 PTS 写入 X-TIMESTAMP-MAP，并让视频与字幕 rendition 在相同分片位置声明 discontinuity；Jellyfin 代理状态字幕从当前 variant 的首个 TS 读取 PTS。无法读取对应 TS 时回退到 MPEGTS:0，此时只按时间轴零点映射，不能保证与非零起始 PTS 精确同步。最终实现尚未完成真实播放器/Vue 端到端复验：本次 JF 12.4 live.m3u8 探测超时并使用 MPEGTS:0 回退；mpv 仅验证早期隔离样本。",
         "状态 cue 统一输出 UTF-8/CRLF WebVTT，转义 &、<、> 并压平换行；字幕 VTT 与 m3u8 支持 gzip，HEAD 与 GET 返回一致的 MIME、编码和 Content-Length。",

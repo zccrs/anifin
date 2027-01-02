@@ -4,8 +4,8 @@
 播放请求到达时：
 - 已有真实视频/.strm → 302 到真实播放地址；
 - 真实视频未就绪 → 先按 placeholder_wait_seconds 等待，超时后返回占位 HLS 流
-  （静态黑底转圈 + 每秒刷新的 WebVTT 状态字幕）；
-- 真实视频就绪后按 placeholder_hls_ready_mode 处理：默认保持占位流、spinner
+  （内置 6 秒 4K 占位视频直接作为 6 秒分片 + 每秒刷新的 WebVTT 状态字幕）；
+- 真实视频就绪后按 placeholder_hls_ready_mode 处理：默认保持占位流、占位视频
   与字幕提示直到用户重新点播，重新点播走原路径；continue 则切真实分片续播；
 - 未加入喜爱 → 同时触发单集试看下载。
 """
@@ -37,7 +37,8 @@ _HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
-_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v6"
+_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v8"
+_HLS_PLACEHOLDER_ASSET = os.path.join("assets", "placeholder-loop.mp4")
 _HLS_REAL_TIMEOUT = 1800
 _HLS_READY_HOLD_SECONDS = 2.0
 _HLS_READY_TEXT = "视频已就绪，请重新点击播放"
@@ -748,6 +749,24 @@ def _hls_source_url(cfg, real_url):
     return value
 
 
+def _hls_placeholder_asset_path():
+    return os.path.join(os.path.dirname(__file__), _HLS_PLACEHOLDER_ASSET)
+
+
+def _hls_use_static_video(cfg=None):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    return bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
+        cfg.get("placeholder_legacy_text_video", False))
+
+
+def _hls_placeholder_codec(cfg=None, static=True):
+    width, height = _hls_dimensions(cfg)
+    level = _hls_h264_level(width, height)
+    if static:
+        return _hls_h264_codec_string("High", level)
+    return "avc1.42c0%02x" % level
+
+
 def _hls_h264_codec_string(profile, level):
     profile_idc = {
         "Constrained Baseline": "42c0", "Baseline": "4200",
@@ -824,7 +843,8 @@ def _hls_probe_source(ff, source, cfg=None, require_placeholder_format=False):
     if require_placeholder_format:
         expected_width, expected_height = _hls_dimensions(cfg)
         expected_level = _hls_h264_level(expected_width, expected_height)
-        expected_codec = "avc1.42c0%02x" % expected_level
+        expected_codec = _hls_placeholder_codec(
+            cfg, static=_hls_use_static_video(cfg))
         if (codec != expected_codec or width != expected_width
                 or height != expected_height
                 or abs(rate - _HLS_FRAME_RATE) > 0.01
@@ -1245,7 +1265,7 @@ def _hls_ts_segment_bytes(path, index, cc_starts=None):
 def _hls_ph_cc_plan(session, path, index):
     """Return per-PID starting continuity counters for a served ph segment.
 
-    The default spinner reuses one file so index*packet_count is enough, but
+    The default asset placeholder reuses one file so index*packet_count is enough, but
     legacy burned-text TS files change packet counts when the status text
     changes. Track cumulative counts in the session so CC stays continuous
     across those base-file switches.
@@ -1288,7 +1308,12 @@ def _hls_ph_cc_plan(session, path, index):
 
 
 def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
-    """Return a cached placeholder H.264 + silent AAC TS segment."""
+    """Return a cached placeholder H.264 + silent AAC TS segment.
+
+    Static mode muxes the bundled 6s 4K H.264 asset directly into a 6s
+    segment (video copied at native dimensions, scaled/re-encoded only for
+    explicit legacy dimensions) with a silent AAC stereo track.
+    """
     text = str(text or "") if static else _hls_status_text(text)
     wrapped = _wrap(text)
     try:
@@ -1309,6 +1334,9 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
     ff = _find_ffmpeg()
     if not ff or not os.path.isfile(ff):
         return ""
+    asset = _hls_placeholder_asset_path() if static else ""
+    if static and not os.path.isfile(asset):
+        return ""
     font = "" if static else _find_font()
     cdir = os.path.dirname(out)
     try:
@@ -1326,35 +1354,33 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
             width, height = _hls_dimensions(cfg)
             level = _hls_h264_level(width, height)
             if static:
-                # Eight dim dots with a bright dot advancing clockwise at 1 Hz.
-                # The frame contains no work, episode, or status text.
-                dot = "min(iw\\,ih)/18"
-                half_dot = "min(iw\\,ih)/36"
-                radius = "min(iw\\,ih)*0.12"
-                diagonal = "min(iw\\,ih)*0.085"
-                coords = [
-                    ("iw/2-%s" % half_dot, "ih/2-%s-%s" % (half_dot, radius)),
-                    ("iw/2-%s+%s" % (half_dot, diagonal), "ih/2-%s-%s" % (half_dot, diagonal)),
-                    ("iw/2-%s+%s" % (half_dot, radius), "ih/2-%s" % half_dot),
-                    ("iw/2-%s+%s" % (half_dot, diagonal), "ih/2-%s+%s" % (half_dot, diagonal)),
-                    ("iw/2-%s" % half_dot, "ih/2-%s+%s" % (half_dot, radius)),
-                    ("iw/2-%s-%s" % (half_dot, diagonal), "ih/2-%s+%s" % (half_dot, diagonal)),
-                    ("iw/2-%s-%s" % (half_dot, radius), "ih/2-%s" % half_dot),
-                    ("iw/2-%s-%s" % (half_dot, diagonal), "ih/2-%s-%s" % (half_dot, diagonal)),
+                cmd = [
+                    ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+                    "-i", asset,
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-t", "%g" % _HLS_SEG_DURATION,
                 ]
-                parts = ["drawbox=x=%s:y=%s:w=%s:h=%s:color=0x334155:t=fill" %
-                         (x, y, dot, dot) for x, y in coords]
-                phase = "mod(t\\,1)"
-                for i, (x, y) in enumerate(coords):
-                    start, end = i / 8.0, (i + 1) / 8.0
-                    if i == 0:
-                        enable = "lt(%s\\,%.3f)" % (phase, end)
-                    else:
-                        enable = "gte(%s\\,%.3f)*lt(%s\\,%.3f)" % (
-                            phase, start, phase, end)
-                    parts.append("drawbox=x=%s:y=%s:w=%s:h=%s:color=0x38bdf8:t=fill:enable='%s'" %
-                                 (x, y, dot, dot, enable))
-                filt = ",".join(parts)
+                if (width, height) == (3840, 2160):
+                    cmd += ["-c:v", "copy"]
+                else:
+                    cmd += [
+                        "-vf", "scale=%d:%d:flags=lanczos" % (width, height),
+                        "-c:v", "libx264", "-profile:v", "high", "-level:v",
+                        "%d.%d" % (level // 10, level % 10),
+                        "-preset", "superfast", "-crf", "28", "-pix_fmt", "yuv420p",
+                        "-r", str(_HLS_FRAME_RATE),
+                        "-g", str(_HLS_FRAME_RATE * int(round(_HLS_SEG_DURATION))),
+                        "-keyint_min", str(_HLS_FRAME_RATE * int(round(_HLS_SEG_DURATION))),
+                        "-sc_threshold", "0",
+                    ]
+                cmd += [
+                    # Keep AAC frame padding from overlapping the next repeated
+                    # segment when timestamps are laid out back-to-back.
+                    "-af", "atrim=end=%g" % max(0.0, _HLS_SEG_DURATION - 0.05),
+                    "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
+                    "-f", "mpegts", tmp,
+                ]
             else:
                 with open(txt, "w", encoding="utf-8") as fh:
                     fh.write(wrapped)
@@ -1363,25 +1389,22 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                         "line_spacing=10:x=(w-text_w)/2:y=(h-text_h)/2" % esc(txt))
                 if font:
                     filt = "drawtext=fontfile='%s':" % esc(font) + filt.split("drawtext=", 1)[1]
-            cmd = [
-                ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-f", "lavfi", "-i", "color=c=%s:s=%dx%d:r=%d:d=%g" % (
-                    "0x000000" if static else "0x0f172a",
-                    width, height, _HLS_FRAME_RATE, _HLS_SEG_DURATION),
-                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-                "-vf", filt, "-map", "0:v:0", "-map", "1:a:0",
-                "-t", "%g" % _HLS_SEG_DURATION,
-                "-c:v", "libx264", "-profile:v", "baseline", "-level:v",
-                "%d.%d" % (level // 10, level % 10),
-                "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
-                "-r", str(_HLS_FRAME_RATE), "-g", str(_HLS_FRAME_RATE),
-                "-keyint_min", str(_HLS_FRAME_RATE), "-sc_threshold", "0",
-                # Keep noisy AAC frame padding from overlapping the next
-                # repeated segment when timestamps are laid out back-to-back.
-                "-af", "atrim=end=%g" % max(0.0, _HLS_SEG_DURATION - 0.05),
-                "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
-                "-f", "mpegts", tmp,
-            ]
+                cmd = [
+                    ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+                    "-f", "lavfi", "-i", "color=c=0x0f172a:s=%dx%d:r=%d:d=%g" % (
+                        width, height, _HLS_FRAME_RATE, _HLS_SEG_DURATION),
+                    "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                    "-vf", filt, "-map", "0:v:0", "-map", "1:a:0",
+                    "-t", "%g" % _HLS_SEG_DURATION,
+                    "-c:v", "libx264", "-profile:v", "baseline", "-level:v",
+                    "%d.%d" % (level // 10, level % 10),
+                    "-preset", "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p",
+                    "-r", str(_HLS_FRAME_RATE), "-g", str(_HLS_FRAME_RATE),
+                    "-keyint_min", str(_HLS_FRAME_RATE), "-sc_threshold", "0",
+                    "-af", "atrim=end=%g" % max(0.0, _HLS_SEG_DURATION - 0.05),
+                    "-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "2",
+                    "-f", "mpegts", tmp,
+                ]
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=30, check=True, env=_ffmpeg_env(ff))
             if os.path.isfile(tmp) and os.path.getsize(tmp) > 1000:
@@ -1922,13 +1945,20 @@ def _hls_manifest(session, sign_url=None):
         width = max(320, int(session.get("width") or default_width))
         height = max(180, int(session.get("height") or default_height))
         level = _hls_h264_level(width, height)
-        codec = "avc1.42c0%02x" % level
+        if session.get("subtitles", True):
+            codec = _hls_h264_codec_string("High", level)
+        else:
+            codec = "avc1.42c0%02x" % level
         frame_rate = float(_HLS_FRAME_RATE)
         audio_streams = 1
-    # Our own HLS encoder is always H.264 Baseline plus AAC when present.
+    # Default placeholder uses the bundled H.264 High asset; legacy text TS
+    # uses H.264 Baseline. Both carry AAC audio when audio_streams is non-zero.
     # Do not emit an incomplete CODECS value if probe metadata is unavailable.
     if not codec:
-        codec = "avc1.42c0%02x" % _hls_h264_level(width, height)
+        level = _hls_h264_level(width, height)
+        codec = (_hls_h264_codec_string("High", level)
+                 if session.get("subtitles", True)
+                 else "avc1.42c0%02x" % level)
     codecs = [codec]
     if audio_streams:
         codecs.append("mp4a.40.2")
