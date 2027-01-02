@@ -484,6 +484,40 @@ class FollowTests(unittest.TestCase):
             jfproxy._playback_start_item(
                 "/jellyfin/Sessions/Playing", "POST", b'{"ItemId":"bad"}'), "")
 
+    def test_assistant_playback_event_dispatches_only_after_jellyfin_accepts(self):
+        iid = "e" * 32
+        body = ('{"ItemId":"%s","UserId":"viewer","PlaySessionId":"s1",'
+                '"PositionTicks":600000000}' % iid).encode()
+
+        class CapturedThread:
+            calls = []
+
+            def __init__(self, target=None, args=(), daemon=None):
+                self.target, self.args = target, args
+
+            def start(self):
+                self.calls.append((self.target, self.args))
+
+        for status, expected in ((204, 1), (403, 0)):
+            with self.subTest(status=status):
+                CapturedThread.calls = []
+                handler = ProxyHandler("/jellyfin/Sessions/Playing/Progress", "POST")
+                handler.headers["Content-Length"] = str(len(body))
+                handler.rfile = io.BytesIO(body)
+                upstream = ProxyConnection("jf", 8096)
+                upstream.response = ProxyResponse(b"", status=status)
+                with patch("direct_stream.redirect_target", return_value=""), \
+                     patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+                     patch("danmu_refresh.intercept", return_value=False), \
+                     patch("http.client.HTTPConnection", return_value=upstream), \
+                     patch.object(jfproxy.threading, "Thread", CapturedThread):
+                    jfproxy.proxy(handler)
+                assistant_calls = [call for call in CapturedThread.calls
+                                   if call[0] is jfproxy._dispatch_assistant_playback]
+                self.assertEqual(len(assistant_calls), expected)
+                if expected:
+                    self.assertEqual(assistant_calls[0][1][0]["action"], "progress")
+
     def test_subtitle_stream_proxies_to_jellyfin_without_wait_intercept(self):
         iid = "d" * 32
         path = f"/jellyfin/Videos/{iid}/ms1/Subtitles/0/Stream.vtt?UserId=spoofed"

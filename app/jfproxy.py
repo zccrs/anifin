@@ -196,6 +196,46 @@ def _playing_item(path, body):
         return ""
 
 
+def _assistant_playback_event(path, method, body):
+    """Extract only the playback fields needed for the opt-in assistant callback."""
+    if str(method or "").upper() != "POST":
+        return None
+    route = urllib.parse.urlsplit(path)
+    p = route.path
+    if p.startswith("/jellyfin/"):
+        p = p[len("/jellyfin"):]
+    match = re.fullmatch(r"/Sessions/Playing(?:/(Progress|Stopped|Started|Playing))?/?", p, re.I)
+    if not match:
+        return None
+    try:
+        data = json.loads((body or b"{}").decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    fields = {str(k).lower(): v for k, v in data.items()}
+    item_id = str(fields.get("itemid") or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", item_id):
+        return None
+    action = (match.group(1) or "Started").lower()
+    if action == "playing":
+        action = "started"
+    qs = urllib.parse.parse_qs(route.query)
+    user_id = str(fields.get("userid") or (qs.get("UserId") or qs.get("userId") or [""])[0])
+    try:
+        position = max(0, int(fields.get("positionticks") or 0))
+        runtime = max(0, int(fields.get("runtimeticks") or 0))
+    except (TypeError, ValueError):
+        position, runtime = 0, 0
+    return {"action": action, "item_id": item_id, "user_id": user_id,
+            "session_id": str(fields.get("playsessionid") or ""),
+            "position_ticks": position, "runtime_ticks": runtime,
+            "is_paused": bool(fields.get("ispaused")),
+            "title": str(fields.get("itemname") or fields.get("name") or ""),
+            "series_name": str(fields.get("seriesname") or ""),
+            "season": fields.get("parentindexnumber"), "episode": fields.get("indexnumber")}
+
+
 def _playback_event(path, method):
     route = urllib.parse.urlsplit(path)
     p = route.path
@@ -664,6 +704,14 @@ def _dispatch_playback(event):
         print(f"[jfproxy] playback event failed: {str(exc)[:120]}", flush=True)
 
 
+def _dispatch_assistant_playback(event):
+    try:
+        import assistant
+        assistant.notify_playback_event(event)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[jfproxy] assistant playback notification failed: {str(exc)[:120]}", flush=True)
+
+
 def _playback_identity(handler, host, port):
     """Resolve the Jellyfin identity used to request media sources."""
     import json
@@ -718,6 +766,7 @@ def proxy(handler):
 
     length = int(handler.headers.get("Content-Length") or 0)
     body = handler.rfile.read(length) if length else None
+    assistant_event = _assistant_playback_event(handler.path, handler.command, body)
     headers = {}
     for k, v in handler.headers.items():
         if k.lower() == "x-hc-user-ticket":
@@ -811,6 +860,9 @@ def proxy(handler):
     except Exception:
         handler.send_error(502)
         return
+    if assistant_event and 200 <= r.status < 300:
+        threading.Thread(target=_dispatch_assistant_playback,
+                         args=(assistant_event,), daemon=True).start()
     if playback_related:
         timing.emit(trace, "jf_headers",
                     (time.perf_counter() - forward_started) * 1000)

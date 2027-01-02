@@ -1,4 +1,4 @@
-"""小龙猫（AI 助手）联动：任务队列 + 可选外部消息接口。
+"""小龙猫（AI 助手）联动：任务队列、播放事件与可选外部消息接口。
 
 应用不内嵌 AI：
   - 小龙猫 → 应用：通过 MCP（/mcp）+ Skill（/skill）主动操作
@@ -6,18 +6,26 @@
     若配置了 assistant.endpoint 则同时 POST 一条文本消息过去；
     小龙猫读取技能后可用 MCP 工具 anifin_assistant_tasks 拉取并处理。
 """
+import hashlib
 import http.client
 import ipaddress
 import json
 import socket
 import ssl
 import time
+import threading
 import urllib.parse
 import uuid
 
 import timing
 
 import config as C
+
+
+_PLAYBACK_EVENT_LOCK = threading.Lock()
+_PLAYBACK_PROGRESS_STEP = 60 * 10_000_000  # Jellyfin ticks: one minute
+_PLAYBACK_DEDUPE_TTL = 30 * 86400
+_PLAYBACK_DEDUPE_LIMIT = 500
 
 
 def _mask_objs(v):
@@ -184,6 +192,133 @@ def send_callback(endpoint, payload, timeout=None):
     if last_error is not None:
         raise last_error
     raise ValueError("callback connection failed")
+
+
+def _playback_item(cfg, user_id, item_id):
+    """Resolve display metadata without exposing Jellyfin credentials to the client."""
+    jf = cfg.get("jellyfin") or {}
+    base = str(jf.get("url") or "").strip().rstrip("/")
+    token = str(jf.get("api_key") or "").strip()
+    if not base or not token or not user_id or not item_id:
+        return {}
+    try:
+        import jelly
+        path = (base + "/Users/" + urllib.parse.quote(str(user_id)) + "/Items/" +
+                urllib.parse.quote(str(item_id)) + "?Fields=ProviderIds,SeriesName,SeasonName,IndexNumber,ParentIndexNumber,RunTimeTicks")
+        code, data = jelly._req(path, token)
+        if code and int(code) >= 400:
+            return {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _playback_event_key(event):
+    raw = "|".join(str(event.get(k) or "") for k in
+                   ("user_id", "session_id", "item_id", "action"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def notify_playback_event(event):
+    """Push an opted-in Jellyfin playback event to the connected assistant callback.
+
+    Started/stopped duplicates are coalesced per user/session/item. Progress is
+    emitted only after another minute of playback, keeping routine progress pings
+    from flooding the assistant. The dedupe ledger stores hashes and timestamps,
+    not titles or playback details.
+    """
+    event = event if isinstance(event, dict) else {}
+    item_id = str(event.get("item_id") or "").strip()
+    action = str(event.get("action") or "").strip().lower()
+    if not item_id or action not in ("started", "progress", "stopped"):
+        return False
+    cfg = C.load()
+    assistant = cfg.get("assistant") or {}
+    if assistant.get("share_watch_history") is False:
+        return False
+    endpoint = str(assistant.get("endpoint") or "").strip()
+    try:
+        if not endpoint or not connection_status(cfg).get("online"):
+            return False
+    except Exception:
+        return False
+
+    now = int(time.time())
+    key = _playback_event_key(event)
+    position = max(0, int(event.get("position_ticks") or 0))
+    # Serialize dedupe check + delivery so concurrent repeated proxy pings cannot
+    # send the same event twice. This runs on a daemon worker, outside playback I/O.
+    with _PLAYBACK_EVENT_LOCK:
+        cfg = C.load()
+        assistant = cfg.get("assistant") or {}
+        if assistant.get("share_watch_history") is False or assistant.get("endpoint") != endpoint:
+            return False
+        conn = assistant.get("connection") or {}
+        if conn.get("disconnected") or not conn.get("connected"):
+            return False
+        ledger = cfg.get("assistant_playback_dedupe")
+        ledger = [x for x in ledger if isinstance(x, dict) and
+                  now - int(x.get("at") or 0) < _PLAYBACK_DEDUPE_TTL] if isinstance(ledger, list) else []
+        previous = next((x for x in ledger if x.get("key") == key), None)
+        if previous:
+            age = max(0, now - int(previous.get("at") or 0))
+            if action == "progress":
+                old_position = max(0, int(previous.get("position_ticks") or 0))
+                # Resume/replay can reset position while a client reuses an empty
+                # session id; treat a reset or a long gap as a new playback.
+                if (position >= old_position and
+                        position < old_position + _PLAYBACK_PROGRESS_STEP and age < 300):
+                    return False
+            elif event.get("session_id") or age < 300:
+                return False
+
+        jf = cfg.get("jellyfin") or {}
+        user_id = event.get("user_id") or jf.get("user_id") or jf.get("admin_user")
+        media = _playback_item(cfg, user_id, item_id)
+        title = str(media.get("Name") or event.get("title") or "").strip()
+        series = str(media.get("SeriesName") or event.get("series_name") or "").strip()
+        season = media.get("ParentIndexNumber", event.get("season"))
+        episode = media.get("IndexNumber", event.get("episode"))
+        try:
+            season = int(season) if season is not None else None
+        except (TypeError, ValueError):
+            season = None
+        try:
+            episode = int(episode) if episode is not None else None
+        except (TypeError, ValueError):
+            episode = None
+        runtime = max(0, int(media.get("RunTimeTicks") or event.get("runtime_ticks") or 0))
+        playback = {
+            "action": action,
+            "item_id": item_id,
+            "title": title,
+            "series_name": series,
+            "season": season,
+            "episode": episode,
+            "position_ticks": position,
+            "position_seconds": round(position / 10_000_000, 1),
+            "runtime_ticks": runtime,
+            "runtime_seconds": round(runtime / 10_000_000, 1),
+            "is_paused": bool(event.get("is_paused")),
+            "occurred_at": now,
+        }
+        label = title or series or item_id
+        where = (" 第%d季第%d集" % (season, episode)
+                 if season is not None and episode is not None else "")
+        payload = {"event": "anifin_playback", "type": "playback_event",
+                   "text": "播放事件：%s%s，%s，进度 %.1f / %.1f 分钟。" % (
+                       label, where, {"started": "开始播放", "progress": "播放进度更新",
+                                      "stopped": "停止播放"}[action],
+                       position / 600_000_000, runtime / 600_000_000),
+                   "playback": playback}
+        try:
+            send_callback(endpoint, payload, timeout=timing.seconds("notify_seconds"))
+        except Exception:
+            return False
+        ledger = [x for x in ledger if x.get("key") != key]
+        ledger.append({"key": key, "at": now, "position_ticks": position})
+        C.patch({"assistant_playback_dedupe": ledger[-_PLAYBACK_DEDUPE_LIMIT:]})
+        return True
 
 
 def test_connection():
