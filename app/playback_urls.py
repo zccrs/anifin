@@ -14,6 +14,7 @@ import config as C
 import timing
 
 PREFIX = "/v/signed/"
+PLACEHOLDER_HLS_BITRATE = 1_500_000
 
 
 def allowed_hosts(cfg=None):
@@ -203,33 +204,121 @@ def _dedupe_media_sources(data, cfg):
     return changed
 
 
-def _profile_placeholder_hls_container(device_profile):
-    """Return a matching HLS container advertised by the requesting client."""
+def _profile_tokens(value):
+    return {part.strip().lower() for part in str(value or "").split(",") if part.strip()}
+
+
+def _profile_supports(value, candidate):
+    raw = str(value or "").strip()
+    if not raw:
+        return True
+    denied = raw.startswith("-")
+    tokens = _profile_tokens(raw[1:] if denied else raw)
+    matches = candidate.lower() in tokens
+    return not matches if denied else matches
+
+
+def _condition_matches(condition, values):
+    """Evaluate a DeviceProfile condition against the emitted HLS streams."""
+    if not isinstance(condition, dict):
+        return True
+    prop = str(condition.get("Property") or "").lower()
+    current = values.get(prop)
+    required = condition.get("IsRequired", True) is not False
+    if current is None or current == "":
+        return not required
+    expected = condition.get("Value")
+    op = str(condition.get("Condition") or "Equals").lower()
+    if op == "equalsany":
+        expected_values = [part.strip() for part in str(expected or "").split("|")]
+        if isinstance(current, str):
+            return any(current.casefold() == item.casefold() for item in expected_values)
+        try:
+            return any(float(current) == float(item) for item in expected_values)
+        except (TypeError, ValueError):
+            return False
+    if isinstance(current, str):
+        if op == "equals":
+            return current.casefold() == str(expected or "").casefold()
+        if op == "notequals":
+            return current.casefold() != str(expected or "").casefold()
+        return False
+    try:
+        actual = float(current)
+        target = float(expected)
+    except (TypeError, ValueError):
+        return False
+    return {
+        "equals": lambda: actual == target,
+        "notequals": lambda: actual != target,
+        "lessthanequal": lambda: actual <= target,
+        "greaterthanequal": lambda: actual >= target,
+    }.get(op, lambda: False)()
+
+
+def _conditions_match(conditions, values):
+    return all(_condition_matches(condition, values) for condition in conditions or [])
+
+
+def _profile_placeholder_hls_container(device_profile, stream_values=None):
+    """Return a container label when the profile accepts our H.264/AAC HLS.
+
+    The profile fields follow Jellyfin's DeviceProfile matching model. Codec
+    and container profiles further constrain a direct-play profile; HLS
+    transcoding profiles advertise acceptable HLS output formats/codecs.
+    """
     if not isinstance(device_profile, dict):
-        return False
-    profiles = device_profile.get("DirectPlayProfiles")
-    if not isinstance(profiles, list):
-        return False
-    for profile in profiles:
-        if not isinstance(profile, dict):
+        return ""
+    values = stream_values or {}
+
+    def codecs_match(profile):
+        return (_profile_supports(profile.get("VideoCodec"), "h264")
+                and _profile_supports(profile.get("AudioCodec"), "aac"))
+
+    def condition_profiles_match(container):
+        # Jellyfin applies all matching container profile conditions and codec
+        # profile conditions whose ApplyConditions match.
+        for profile in device_profile.get("ContainerProfiles") or []:
+            if not isinstance(profile, dict) or str(profile.get("Type") or "").strip().lower() != "video":
+                continue
+            if not _profile_supports(profile.get("Container"), container):
+                continue
+            if not _conditions_match(profile.get("Conditions"), values):
+                return False
+        for profile in device_profile.get("CodecProfiles") or []:
+            if not isinstance(profile, dict):
+                continue
+            kind = str(profile.get("Type") or "").strip().lower()
+            codec = profile.get("Codec")
+            if not _profile_supports(profile.get("Container"), container):
+                continue
+            applies = ((kind == "video" and _profile_supports(codec, "h264"))
+                       or (kind == "audio" and _profile_supports(codec, "aac"))
+                       or (kind == "videoaudio" and (_profile_supports(codec, "h264")
+                                                       or _profile_supports(codec, "aac"))))
+            if applies and _conditions_match(profile.get("ApplyConditions"), values):
+                if not _conditions_match(profile.get("Conditions"), values):
+                    return False
+        return True
+
+    for profile in device_profile.get("DirectPlayProfiles") or []:
+        if not isinstance(profile, dict) or str(profile.get("Type") or "").strip().lower() != "video":
             continue
-        containers = {value.strip().lower() for value in
-                      str(profile.get("Container") or "").split(",")}
-        if str(profile.get("Type") or "").lower() != "video":
+        if not (_profile_supports(profile.get("Container"), "hls")
+                or _profile_supports(profile.get("Container"), "m3u8")):
             continue
-        if not containers.intersection({"hls", "m3u8"}):
+        container = "hls" if _profile_supports(profile.get("Container"), "hls") else "m3u8"
+        if codecs_match(profile) and condition_profiles_match(container):
+            return container
+
+    for profile in device_profile.get("TranscodingProfiles") or []:
+        if not isinstance(profile, dict) or str(profile.get("Type") or "").strip().lower() != "video":
             continue
-        # Jellyfin DeviceProfile codec fields are optional. An omitted codec
-        # list means the client accepts the container without restricting that
-        # stream type; only a non-empty list can rule H.264/AAC out. Some native
-        # clients advertise HLS this way, while jellyfin-web lists codecs.
-        video_codecs = {value.strip().lower() for value in
-                        str(profile.get("VideoCodec") or "").split(",") if value.strip()}
-        audio_codecs = {value.strip().lower() for value in
-                        str(profile.get("AudioCodec") or "").split(",") if value.strip()}
-        if (not video_codecs or "h264" in video_codecs) and (
-                not audio_codecs or "aac" in audio_codecs):
-            return "hls" if "hls" in containers else "m3u8"
+        containers = _profile_tokens(profile.get("Container"))
+        if (str(profile.get("Protocol") or "").strip().lower() == "hls"
+                and (not containers or "ts" in containers) and codecs_match(profile)
+                and condition_profiles_match("m3u8")):
+            return "m3u8"
     return ""
 
 
@@ -277,7 +366,6 @@ def normalize_playback_info(data, cfg, device_profile=None):
     width, height = placeholder._hls_dimensions(cfg)
     level = placeholder._hls_h264_level(width, height)
 
-    hls_container = _profile_placeholder_hls_container(device_profile)
     has_device_profile = isinstance(device_profile, dict)
     for source in placeholders:
         real_info = placeholder.hls_current_stream_info(source.get("Path"))
@@ -288,6 +376,34 @@ def normalize_playback_info(data, cfg, device_profile=None):
         frame_rate = float(real_info.get("frame_rate") or 24.0)
         pixel_format = str(real_info.get("pixel_format") or "yuv420p")
         audio_count = int(real_info.get("audio_streams") or 0) if real_info else 1
+        stream_values = {
+            "videoprofile": profile,
+            "videolevel": stream_level,
+            "width": stream_width,
+            "height": stream_height,
+            "videoframerate": frame_rate,
+            "videobitrate": PLACEHOLDER_HLS_BITRATE,
+            "videobitdepth": 8 if "10" not in pixel_format else 10,
+            "isavc": True,
+            "isinterlaced": False,
+            "isanamorphic": False,
+            "numstreams": 1 + bool(audio_count),
+            "numvideostreams": 1,
+            "numaudiostreams": audio_count,
+            "audioprofile": "LC",
+            "audiochannels": 2,
+            "audiosamplerate": 48000,
+            "audiobitrate": 64000,
+            "audiobitdepth": 16,
+        }
+        hls_container = _profile_placeholder_hls_container(device_profile, stream_values)
+        max_bitrate = device_profile.get("MaxStreamingBitrate") if has_device_profile else None
+        try:
+            max_bitrate = int(max_bitrate) if max_bitrate is not None else None
+        except (TypeError, ValueError):
+            max_bitrate = None
+        if max_bitrate and max_bitrate < PLACEHOLDER_HLS_BITRATE:
+            hls_container = ""
         streams = source.get("MediaStreams")
         if not isinstance(streams, list):
             streams = []
@@ -301,7 +417,7 @@ def normalize_playback_info(data, cfg, device_profile=None):
                 "Profile": profile, "Level": stream_level,
                 "Width": stream_width, "Height": stream_height,
                 "AverageFrameRate": frame_rate, "RealFrameRate": frame_rate,
-                "BitRate": 1500000, "PixelFormat": pixel_format,
+                "BitRate": PLACEHOLDER_HLS_BITRATE, "PixelFormat": pixel_format,
                 "IsDefault": True, "IsExternal": False,
             })
             changed = True
