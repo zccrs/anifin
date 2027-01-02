@@ -1,4 +1,5 @@
 """占位点播、视频事件与下载/点播 API 单测。"""
+import hashlib
 import io
 import gzip
 import json
@@ -484,6 +485,12 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertEqual(placeholder._hls_dimensions({}), (3840, 2160))
         self.assertEqual(placeholder._hls_dimensions({"placeholder_video_width": "bad"}),
                          (3840, 2160))
+        self.assertEqual(placeholder._hls_dimensions(
+            {"placeholder_video_width": "bad", "placeholder_video_height": 360}),
+            (3840, 360))
+        self.assertEqual(placeholder._hls_dimensions(
+            {"placeholder_video_width": 640, "placeholder_video_height": "bad"}),
+            (640, 2160))
         # Legacy configs keep explicit dimensions; only missing keys inherit new defaults.
         legacy_cfg = placeholder.C._merge(
             dict(placeholder.C.DEFAULTS),
@@ -505,6 +512,29 @@ class PlaceholderHelpersTest(unittest.TestCase):
         session["ready"] = True
         ready_cue = placeholder._hls_subtitle_vtt(session, 2)
         self.assertIn("视频已就绪，请重新点击播放", ready_cue)
+
+    def test_config_load_preserves_legacy_placeholder_dimensions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            legacy = dict(placeholder.C.DEFAULTS)
+            legacy.update(placeholder_video_width=640, placeholder_video_height=360,
+                          vod_mode="wait")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump(legacy, fh)
+            with patch.object(placeholder.C, "CFG_PATH", cfg_path):
+                loaded = placeholder.C.load()
+        self.assertEqual((loaded["placeholder_video_width"],
+                          loaded["placeholder_video_height"]), (640, 360))
+        self.assertNotIn("vod_mode", loaded)
+        self.assertEqual(placeholder._hls_dimensions(loaded), (640, 360))
+        # Partially upgraded config inherits only the missing key from the 4K default.
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as fh:
+                json.dump({"placeholder_video_width": 640}, fh)
+            with patch.object(placeholder.C, "CFG_PATH", cfg_path):
+                loaded = placeholder.C.load()
+        self.assertEqual(placeholder._hls_dimensions(loaded), (640, 2160))
 
     def test_static_hls_spinner_uses_black_background(self):
         ff = "/tmp/anifin-pr6-audit/ffmpeg"
@@ -529,6 +559,52 @@ class PlaceholderHelpersTest(unittest.TestCase):
             self.assertIn("w=min(iw\\,ih)/18:h=min(iw\\,ih)/18", spinner_filter)
             self.assertIn("iw/2-min(iw\\,ih)/36", spinner_filter)
             self.assertNotIn("drawtext", spinner_filter)
+            expected_key = hashlib.sha1(("%s|%dx%d" % (
+                placeholder._HLS_SPINNER_CACHE_VERSION, 3840, 2160)).encode("utf-8")).hexdigest()
+            self.assertEqual(os.path.basename(path), "hls-ph-static-%s.ts" % expected_key)
+            self.assertEqual(placeholder._HLS_SPINNER_CACHE_VERSION, "hls-ph-spinner-v6")
+
+    def test_hls_text_placeholder_cfg_and_versioned_dimension_cache(self):
+        """Legacy 640x360 + subtitles=false and default 4K must not share text TS caches."""
+        ffmpeg = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
+        ffprobe = os.environ.get("ANIFIN_FFPROBE") or shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            self.skipTest("real ffmpeg and ffprobe binaries are required")
+        text = "正在搜索片源…"
+        legacy_cfg = {"placeholder_video_width": 640, "placeholder_video_height": 360,
+                      "placeholder_hls_subtitles": False}
+        with tempfile.TemporaryDirectory() as cache_dir, \
+             patch.object(placeholder, "_find_ffmpeg", return_value=ffmpeg), \
+             patch.object(placeholder, "_find_font", return_value=""), \
+             patch.object(placeholder, "_cache_dir", return_value=cache_dir):
+            old_normalized = placeholder._wrap(placeholder._hls_status_text(text))
+            old_key = hashlib.sha1(("hls-ph-v3-1s|" + old_normalized).encode("utf-8")).hexdigest()
+            old_path = os.path.join(cache_dir, "hls-ph-%s.ts" % old_key)
+            with open(old_path, "wb") as fh:
+                fh.write(b"x" * 2048)
+            self.assertEqual(placeholder._hls_cached_placeholder_ts(text, legacy_cfg), "")
+
+            legacy_path = placeholder._hls_placeholder_ts(text, cfg=legacy_cfg)
+            default_path = placeholder._hls_placeholder_ts(text, cfg={})
+            self.assertTrue(legacy_path and os.path.isfile(legacy_path))
+            self.assertTrue(default_path and os.path.isfile(default_path))
+            self.assertNotEqual(legacy_path, default_path)
+            self.assertNotEqual(os.path.basename(legacy_path), os.path.basename(old_path))
+            self.assertEqual(placeholder._hls_cached_placeholder_ts(text, legacy_cfg), legacy_path)
+            self.assertEqual(placeholder._hls_cached_placeholder_ts(text, {}), default_path)
+            for path, expected in ((legacy_path, (640, 360)),
+                                   (default_path, (3840, 2160))):
+                self.assertGreater(os.path.getsize(path), 1000)
+                probe = subprocess.run([
+                    ffprobe, "-v", "error",
+                    "-show_entries", "stream=codec_name,level,width,height",
+                    "-of", "json", path,
+                ], capture_output=True, text=True, timeout=15)
+                self.assertEqual(probe.returncode, 0, probe.stderr)
+                video = next(s for s in json.loads(probe.stdout)["streams"]
+                             if s.get("codec_name") == "h264")
+                self.assertEqual((video["width"], video["height"]), expected)
+                self.assertEqual(video["level"], placeholder._hls_h264_level(*expected))
 
     def test_hls_real_mp4_12s_integration(self):
         ff = "/tmp/anifin-pr6-audit/ffmpeg"
@@ -902,7 +978,7 @@ class PlaceholderServeTest(unittest.TestCase):
             segment = FakeHandler()
             placeholder.serve(segment, path + "/hls/ph/0.ts")
         self.assertFalse(session["subtitles"])
-        render.assert_called_once_with("试看下载未能开始，请稍后重新点击播放")
+        render.assert_called_once_with("试看下载未能开始，请稍后重新点击播放", cfg=cfg)
         self.assertEqual(segment.wfile.getvalue(), b"burned-status-ts")
 
     def test_hls_placeholder_manifest_and_segments(self):
@@ -1251,6 +1327,53 @@ class PlaceholderServeTest(unittest.TestCase):
         with placeholder._HLS_LOCK:
             placeholder._HLS_SESSIONS.clear()
 
+    def test_hls_text_mode_serve_legacy_dimensions_with_real_ffmpeg(self):
+        ffmpeg = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
+        ffprobe = os.environ.get("ANIFIN_FFPROBE") or shutil.which("ffprobe")
+        if not ffmpeg or not ffprobe:
+            self.skipTest("real ffmpeg and ffprobe binaries are required")
+        self._cached_ts.stop()
+        self.addCleanup(self._cached_ts.start)
+        cfg = {
+            "placeholder_video_width": 640, "placeholder_video_height": 360,
+            "placeholder_hls_subtitles": False,
+            "timing": {"placeholder_wait_seconds": 0,
+                       "placeholder_request_seconds": 20},
+        }
+        path = "/v/placeholder/abcdef123456/S01E01"
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder, "status_for",
+                          return_value={"ok": True, "text": "waiting"}), \
+             patch.object(placeholder.library, "catalog_entry", return_value=WORK), \
+             patch.object(placeholder.library, "get", return_value=None), \
+             patch.object(placeholder, "_find_real_url", return_value=""), \
+             patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
+             patch.object(placeholder, "_find_ffmpeg", return_value=ffmpeg), \
+             patch.object(placeholder, "_find_font", return_value=""), \
+             patch.object(placeholder, "_cache_dir", return_value=str(self.root)), \
+             patch("video_events.request_playback"):
+            h = FakeHandler()
+            placeholder.serve(h, path)
+            self.assertEqual(h.responses, [200])
+            session = placeholder._hls_session(placeholder.parse_path(path))
+            self.assertEqual((session["width"], session["height"]), (640, 360))
+            self.assertFalse(session["subtitles"])
+            ts = session["ph_ts"]
+            self.assertTrue(ts and os.path.isfile(ts))
+            probe = subprocess.run([
+                ffprobe, "-v", "error",
+                "-show_entries", "stream=codec_name,level,width,height",
+                "-of", "json", ts,
+            ], capture_output=True, text=True, timeout=15)
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+            video = next(s for s in json.loads(probe.stdout)["streams"]
+                         if s.get("codec_name") == "h264")
+            self.assertEqual((video["width"], video["height"]), (640, 360))
+            self.assertEqual(video["level"], placeholder._hls_h264_level(640, 360))
+            self.assertIn("/hls/ph/0.ts", h.wfile.getvalue().decode())
+            self.assertEqual(placeholder._hls_manifest(session),
+                             placeholder._hls_video_manifest(session))
+
     def test_hls_http_master_probe_with_real_ffmpeg_and_ffprobe(self):
         """Exercise the exact HTTP master/media/segment path, not a file URL."""
         ffmpeg = os.environ.get("ANIFIN_FFMPEG") or shutil.which("ffmpeg")
@@ -1583,7 +1706,7 @@ class PlaceholderServeTest(unittest.TestCase):
         path = "/v/placeholder/abcdef123456/S01E01"
         files = {}
 
-        def make_ts(text):
+        def make_ts(text, cfg=None):
             fp = self.root / ("ts-%d.ts" % len(files))
             if text not in files:
                 files[text] = fp
@@ -2023,19 +2146,24 @@ class HlsPrewarmTest(unittest.TestCase):
 
     def test_hls_prewarm_worker_marks_every_text(self):
         calls = []
-        def fake_ts(text, prewarm=False):
-            calls.append((text, prewarm))
+        def fake_ts(text, prewarm=False, cfg=None):
+            calls.append((text, prewarm, cfg))
             return ""
-        with patch.object(placeholder, "_hls_placeholder_ts", side_effect=fake_ts):
+        cfg = dict(placeholder.C.DEFAULTS,
+                   placeholder_video_width=640, placeholder_video_height=360)
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder, "_hls_placeholder_ts", side_effect=fake_ts):
             placeholder._hls_prewarm_worker(texts=["下载中 40%", "正在搜索片源…"])
-        self.assertEqual(calls, [("下载中 40%", True), ("正在搜索片源…", True)])
+        self.assertEqual(calls, [("下载中 40%", True, cfg), ("正在搜索片源…", True, cfg)])
 
     def test_hls_uncovered_text_falls_back_to_on_demand(self):
         fake = self.root / "fallback.ts"
         fake.write_bytes(b"x" * 2048)
         session = {"ph_text": "未覆盖文案", "ph_ready_text": "",
                    "ph_pending_text": "", "ph_ts": ""}
-        with patch.object(placeholder, "_hls_placeholder_ts",
+        cfg = {"placeholder_video_width": 640, "placeholder_video_height": 360}
+        with patch.object(placeholder.C, "load", return_value=cfg), \
+             patch.object(placeholder, "_hls_placeholder_ts",
                           return_value=str(fake)) as make:
             placeholder._hls_kick_placeholder_ts(session, "未覆盖文案")
             for _ in range(100):
@@ -2044,7 +2172,7 @@ class HlsPrewarmTest(unittest.TestCase):
                 time.sleep(0.01)
         self.assertEqual(session.get("ph_ready_text"), "未覆盖文案")
         self.assertEqual(session.get("ph_ts"), str(fake))
-        make.assert_called_once_with("未覆盖文案")
+        make.assert_called_once_with("未覆盖文案", cfg=cfg)
 
     def test_hls_serve_uses_prewarmed_cache_without_generating(self):
         path = "/v/placeholder/abcdef123456/S01E01"
@@ -2063,10 +2191,11 @@ class HlsPrewarmTest(unittest.TestCase):
              patch.object(placeholder, "_queue_playback", return_value={"ok": True}), \
              patch("video_events.request_playback"), \
              patch.object(placeholder, "_hls_cached_placeholder_ts",
-                          return_value=str(ts)), \
+                          return_value=str(ts)) as cached, \
              patch.object(placeholder, "_hls_placeholder_ts",
                           side_effect=AssertionError("must hit cache")):
             placeholder.serve(h, path)
+        cached.assert_called_once_with("正在搜索片源…", cfg)
         self.assertEqual(h.responses, [200])
         session = placeholder._hls_session(placeholder.parse_path(path))
         self.assertEqual(session["ph_ts"], str(ts))
