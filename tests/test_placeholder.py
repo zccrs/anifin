@@ -3,6 +3,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -15,6 +16,57 @@ import placeholder
 
 
 class PlaceholderTest(unittest.TestCase):
+    def test_vtt_requests_refresh_status_and_throttle_repeated_requests(self):
+        class Handler:
+            command = "GET"
+            headers = {}
+            def __init__(self):
+                self.wfile = io.BytesIO()
+                self.status = None
+            def send_response(self, status):
+                self.status = status
+            def send_header(self, *_args):
+                pass
+            def end_headers(self):
+                pass
+            def send_error(self, status):
+                self.status = status
+
+        parsed = {"work_id": "abcdef123456", "season": 1, "episode": 1,
+                  "movie": False, "kind": "sub", "index": 0, "ext": "vtt"}
+        session = {"key": placeholder._hls_key(parsed), "subtitles": True,
+                   "ph_text": "尚未下载，请重新点击播放", "ph_count": 2,
+                   "ph_ts": "", "subtitle_title": "Fixture", "real_segments": [],
+                   "real_dir": "", "ready": False, "last_seen": 0,
+                   "status_refresh_at": 0}
+        placeholder._HLS_SESSIONS[session["key"]] = session
+        calls = []
+        info = {"task": {"progress_text": "下载中 41%"}}
+        try:
+            with patch.object(placeholder.C, "load", return_value={}), \
+                 patch.object(placeholder, "status_for", side_effect=lambda *a, **k: calls.append(1) or info):
+                first = Handler()
+                placeholder._serve(first, "/v/placeholder/abcdef123456/S01E01/hls/sub/0.vtt",
+                                    None, None, time.monotonic(), "a" * 12)
+                self.assertEqual(first.status, 200)
+                self.assertIn("41%", first.wfile.getvalue().decode("utf-8"))
+                second = Handler()
+                placeholder._serve(second, "/v/placeholder/abcdef123456/S01E01/hls/sub/1.vtt",
+                                    None, None, time.monotonic(), "a" * 12)
+                self.assertEqual(len(calls), 1)
+                session["status_refresh_at"] = time.monotonic() - 1
+                third = Handler()
+                placeholder._serve(third, "/v/placeholder/abcdef123456/S01E01/hls/sub/2.vtt",
+                                    None, None, time.monotonic(), "a" * 12)
+                self.assertEqual(len(calls), 2)
+        finally:
+            placeholder._HLS_SESSIONS.pop(session["key"], None)
+
+    def test_hls_progress_buckets_are_fine_for_vtt_and_coarse_for_ts(self):
+        info = {"task": {"progress_text": "下载中 47%"}}
+        self.assertEqual(placeholder._hls_status_text(info, progress_step=1), "下载中 47%")
+        self.assertEqual(placeholder._hls_status_text(info, progress_step=10), "下载中 40%")
+
     def test_serve_trace_groups_response_and_background_queue(self):
         class Handler:
             command = "GET"
