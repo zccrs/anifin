@@ -1467,9 +1467,13 @@ test('downloads page refreshes all panels from SSE change events', async ({ page
   metaData = {
     ok: true,
     current: { id: 1, kind: 'work_refresh', title: '元数据任务甲', running: true, total: 2, done: 1 },
-    history: [{ id: 2, kind: 'work_refresh', title: '历史任务乙', running: false,
-      started: 1700000000, ended: 1700000010 }],
-    labels: {},
+    history: [
+      { id: 2, kind: 'work_refresh', title: '历史任务乙', running: false,
+        started: 1700000000, ended: 1700000010 },
+      { id: 3, kind: 'meta_git', title: 'abc123def456', running: false, done: 0,
+        total_works: 2, source: 'GitHub 官方', started: 1700000000, ended: 1700000010 },
+    ],
+    labels: { meta_git: 'git 元数据更新' },
   }
   cacheItems = [
     { path: '动漫/作品/new.webp', relative_path: '动漫/作品/new.webp', size: 1024, mtime: 1700000200 },
@@ -1482,7 +1486,11 @@ test('downloads page refreshes all panels from SSE change events', async ({ page
   })
   await expect(page.getByText('任务 1 个 · 历史 1 条')).toBeVisible()
   await expect(page.getByText(/元数据任务甲 · 运行中 1\/2/)).toBeVisible()
-  await expect(page.getByText('历史任务 · 1')).toBeVisible()
+  await expect(page.getByText('历史任务 · 2')).toBeVisible()
+  await page.getByRole('button', { name: /历史任务 · 2/ }).click()
+  await expect(page.getByText('git 元数据更新 abc123def456 · 来源：GitHub 官方')).toBeVisible()
+  await expect(page.getByText('2 部', { exact: true })).toBeVisible()
+  await expect(page.getByText('0 条', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: /测试作品 第一季/ }).last().click()
   await expect(page.getByText('115 离线下载 42%')).toBeVisible()
   await expect(page.getByText('2 条 · 2 KB')).toBeVisible()

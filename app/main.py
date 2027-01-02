@@ -898,6 +898,25 @@ def _meta_job_changelog(job):
             "该记录创建于作品目录快照功能上线前，未保存旧 catalog，无法还原具体作品、季度或分集差异。")
 
 
+def _meta_job_stored_total_works(job):
+    job = job if isinstance(job, dict) else {}
+    try:
+        stored = int(job.get("total_works"))
+        if stored >= 0:
+            return stored
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def _meta_job_total_works(job, fallback=0):
+    """Return the metadata catalog total for a git-sync history row."""
+    stored = _meta_job_stored_total_works(job)
+    if stored is not None:
+        return stored
+    return _nonnegative_file_count(fallback)
+
+
 def _about_payload():
     bd = library.builtin_dir()
     works = library.catalog()
@@ -1350,6 +1369,7 @@ def _after_meta_git_update(res):
                 log(f"保存元数据目录快照失败：{str(exc)[:100]}")
             metajobs.record("meta_git", str(res.get("version") or ""),
                             done=files, total=files, ok=files,
+                            total_works=len(current_catalog),
                             started=res.get("checked_at"), ended=int(time.time()),
                             source=res.get("source") or "", changelog=summary)
         cleaned = res.get("cleaned") or {}
@@ -1658,10 +1678,20 @@ class H(BaseHTTPRequestHandler):
                 snap = dict(metajobs.snapshot())
                 labels = dict(snap.get("labels") or {})
                 labels["backfill_history"] = "补全历史季度元数据"
-                hist = list(snap.get("history") or [])
+                hist = [dict(x) if isinstance(x, dict) else x for x in (snap.get("history") or [])]
+                catalog_total = None
                 for job in hist:
                     if isinstance(job, dict) and job.get("kind") == "meta_git":
                         job["changelog"] = _meta_job_changelog(job)
+                        stored = _meta_job_stored_total_works(job)
+                        if stored is None:
+                            if catalog_total is None:
+                                try:
+                                    catalog_total = len(library.catalog())
+                                except Exception:      # noqa: BLE001
+                                    catalog_total = 0
+                            stored = _meta_job_total_works(job, catalog_total)
+                        job["total_works"] = stored
                 try:
                     bh = backfill_history.status()
                     bcur = bh.get("current")

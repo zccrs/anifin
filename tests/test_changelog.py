@@ -77,6 +77,34 @@ class ChangelogTests(unittest.TestCase):
                 summary = main._meta_job_changelog({"title": "old", "done": value})
                 self.assertIn(f"更改 {expected} 个文件", summary)
 
+    def test_meta_job_total_works_prefers_stored_and_falls_back_for_legacy(self):
+        self.assertEqual(main._meta_job_total_works({"total_works": 12}, fallback=99), 12)
+        self.assertEqual(main._meta_job_total_works({"total_works": 0}, fallback=99), 0)
+        self.assertEqual(main._meta_job_total_works({"title": "old"}, fallback=99), 99)
+        self.assertEqual(main._meta_job_total_works({"total_works": "bad"}, fallback=7), 7)
+        self.assertEqual(main._meta_job_total_works({"total_works": -3}, fallback=7), 7)
+        self.assertEqual(main._meta_job_total_works(None, fallback="invalid"), 0)
+
+    def test_after_meta_git_update_records_catalog_total_in_history(self):
+        works = [{"path": "a", "title": "作品甲"}, {"path": "b", "title": "作品乙"}]
+        with tempfile.TemporaryDirectory() as directory:
+            jobs_path = str(Path(directory) / "meta_jobs.json")
+            with patch.object(main.metajobs, "PATH", jobs_path), \
+                 patch.object(main.metajobs, "record") as record, \
+                 patch.object(main.library, "catalog", return_value=works), \
+                 patch.object(main.library, "invalidate"), \
+                 patch.object(main.events, "publish"), \
+                 patch.object(main, "_sync_metadata_libraries"), \
+                 patch.object(main.C, "load", return_value={}):
+                main._after_meta_git_update({
+                    "updated": True, "version": "abc123", "files": 0,
+                })
+
+        kwargs = record.call_args.kwargs
+        self.assertEqual(kwargs["total_works"], 2)
+        self.assertEqual(kwargs["done"], 0)
+        self.assertIn("本次尚无上次目录快照", kwargs["changelog"])
+
     def test_after_meta_git_update_keeps_empty_snapshot_file_count_summary(self):
         for value, expected in ((None, 0), ("5", 5), ("invalid", 0), (-2, 0)):
             with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
@@ -95,6 +123,7 @@ class ChangelogTests(unittest.TestCase):
                 self.assertTrue(record.called)
                 kwargs = record.call_args.kwargs
                 self.assertEqual(kwargs["done"], expected)
+                self.assertEqual(kwargs["total_works"], 0)
                 self.assertIn(f"涉及 {expected} 个文件", kwargs["changelog"])
                 self.assertIn("本次尚无上次目录快照", kwargs["changelog"])
 
