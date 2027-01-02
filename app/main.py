@@ -837,6 +837,14 @@ def _version_changelog():
             "changelog_history": versions}
 
 
+def _nonnegative_file_count(value):
+    """Coerce metadata file counts safely for older or malformed job records."""
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def _catalog_change_summary(previous, current, files=0):
     """Summarize two catalog snapshots in Chinese for metadata sync history."""
     def index(rows):
@@ -867,10 +875,7 @@ def _catalog_change_summary(previous, current, files=0):
         if not details:
             details.append("作品信息修改")
         changed.append(title + "（" + "、".join(details) + "）")
-    try:
-        files = int(files or 0)
-    except (TypeError, ValueError):
-        files = 0
+    files = _nonnegative_file_count(files)
     parts = [f"新增 {len(added)} 部", f"修改 {len(changed)} 部", f"删除 {len(removed)} 部", f"更改 {files} 个文件"]
     for label, values in (("新增", added), ("修改", changed), ("删除", removed)):
         if values:
@@ -881,14 +886,13 @@ def _catalog_change_summary(previous, current, files=0):
 def _meta_job_changelog(job):
     """Return truthful Chinese detail even for sync rows created before snapshots existed."""
     existing = str((job or {}).get("changelog") or "").strip()
+    files = _nonnegative_file_count((job or {}).get("done"))
     if existing:
-        return existing
+        if re.search(r"更改\s*\d+\s*个文件", existing):
+            return existing
+        return existing.rstrip("。；; ") + f"；更改 {files} 个文件。"
     title = str((job or {}).get("title") or "未知版本")
-    try:
-        files = int((job or {}).get("done") or 0)
-    except (TypeError, ValueError):
-        files = 0
-    return (f"已同步到元数据版本 {title}，历史记录登记 {files} 个文件变更。"
+    return (f"已同步到元数据版本 {title}，历史记录登记更改 {files} 个文件。"
             "该记录创建于作品目录快照功能上线前，未保存旧 catalog，无法还原具体作品、季度或分集差异。")
 
 
@@ -1321,10 +1325,10 @@ def _after_meta_git_update(res):
     """After the official Git delta layer is mounted, refresh app/JF views."""
     res = res or {}
     updated = bool(res.get("updated"))
+    files = _nonnegative_file_count(res.get("files"))
     try:
         import metajobs
         if updated:
-            files = int(res.get("files") or 0)
             snapshot_path = os.path.join(os.path.dirname(getattr(metajobs, "PATH", "/data/meta_jobs.json")), "meta_catalog_snapshot.json")
             current_catalog = library.catalog()
             previous_catalog = []
@@ -1368,7 +1372,7 @@ def _after_meta_git_update(res):
     try:
         events.publish(event_checker.META_UPDATED,
                        {"source": "meta_git", "version": res.get("version") or "",
-                        "files": res.get("files") or 0})
+                        "files": files})
     except Exception:                             # noqa: BLE001
         pass
     try:
