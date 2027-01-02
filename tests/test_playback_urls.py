@@ -583,6 +583,8 @@ class PlaybackUrlsTest(unittest.TestCase):
     def test_all_placeholder_hls_paths_are_signable_and_strict(self):
         paths = [
             PATH + "/hls/video.m3u8",
+            PATH + "/hls/ts.m3u8",
+            PATH + "/hls/fmp4.m3u8",
             PATH + "/hls/subs.m3u8",
             PATH + "/hls/ph/init.mp4",
             PATH + "/hls/ph/0.m4s",
@@ -627,6 +629,7 @@ class PlaybackUrlsTest(unittest.TestCase):
             session, ready=True, ready_mode="endlist",
             ready_at=placeholder.time.time() - placeholder._HLS_READY_HOLD_SECONDS - 1,
             ph_text=placeholder._HLS_READY_TEXT)
+        compat = dict(session, compat_ts=True, ready_mode="continue")
         sign = lambda path: P.signed_url(path, "https://example.test", CFG)
         for entry in (session, held):
             for manifest in (placeholder._hls_manifest(entry, sign),
@@ -640,6 +643,19 @@ class PlaybackUrlsTest(unittest.TestCase):
                            if 'URI="' in line else line)
                     self.assertIn(P.PREFIX, uri)
                     self.assertTrue(P.verify(uri.split(P.PREFIX, 1)[1], CFG))
+        compat_master = placeholder._hls_manifest(compat, sign)
+        signed_variants = {
+            P.verify(line.split(P.PREFIX, 1)[1], CFG)
+            for line in compat_master.splitlines() if line.startswith("https://")
+        }
+        self.assertEqual(signed_variants, {
+            PATH + "/hls/ts.m3u8", PATH + "/hls/fmp4.m3u8"})
+        for line in compat_master.splitlines():
+            if "URI=\"" in line:
+                uri = line.split('URI="', 1)[1].split('"', 1)[0]
+                self.assertIn(P.PREFIX, uri)
+                self.assertEqual(P.verify(uri.split(P.PREFIX, 1)[1], CFG),
+                                 PATH + "/hls/subs.m3u8")
 
     def test_signed_placeholder_submanifests_and_vtt_are_served(self):
         class Handler:

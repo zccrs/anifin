@@ -14,12 +14,12 @@
 
 - 统一使用 HLS 占位流，不再提供点播模式（`vod_mode`）设置；旧配置中的 `vod_mode=wait/hls` 或非法值读取时忽略并按 HLS 行为处理，不报错；设置页不再显示点播模式下拉。
 - 设置页「内置媒体服务」保留 `placeholder_wait_seconds`：过了这个时间还没取到真实视频就返回占位 HLS 流（0 表示不等待）。该值仅约束等待窗口，与 `placeholder_request_seconds` 共用请求 deadline。
-- 真实 `.strm` 已可用时保持原生 302（已有视频路径不变，不等待）；尚未就绪时先按 `placeholder_wait_seconds` 等待，等待期内真实视频就绪直接 302，超时才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放 3 秒 fMP4 占位分片（6 秒 4K 素材拆成两段循环、连续 tfdt 且不逐片声明 discontinuity，H.264 + 静音 AAC，状态字幕在片内）。HEAD 请求不等待且不创建持久会话。
-- 占位素材为 6 秒 4K H.264 视频，t=0 和 t=3 各有一个 IDR，拆成两个 3 秒关键帧对齐 fMP4 分片循环播放。每个片段内有可选 `mov_text` 软字幕轨，写入当前作品名、检索状态或下载进度；HLS 媒体清单使用片内字幕，不生成独立 `subs.m3u8` / `.vtt` 引用。为兼容 SenPlayer 等读取 PlaybackInfo 字幕流的客户端，仍会声明外部状态字幕流（`/hls/subs.m3u8` 与 JF `Stream.vtt`）；JF 的 `Stream.vtt` 拦截必须先通过 token/用户校验，正片开始/完成后返回就绪文案而不是旧的下载进度。状态在视频清单或下一个片段请求时检查，0.5 秒节流，因此实际 cue 更新节奏约为 3 秒。
-- 真实视频就绪后，默认 `fmp4` 模式保留源视频编码，由 ffmpeg 仅按关键帧切分输出 fragmented MP4（`frag_keyframe`，不使用会切出 GOP 中间分片的 `-frag_duration`；`min_frag_duration=2s` 只合并过密关键帧），音频封装成 AAC，并附短暂「视频已就绪」软字幕 cue。常规源 2–4 秒一片，长 GOP 源按关键帧切成更长分片、最多 12 秒；超过 12 秒的源按失败回退，不发布超过目标的片段。每个已完成的 moof+mdat 分片立即原子落盘并追加到会话，播放清单在 `#EXT-X-DISCONTINUITY` 与新的 `#EXT-X-MAP`（`init.mp4`）后只列出已完成分片，`.m4s` 编号单调递增；第一片就绪即可续播，不等待整集 remux。fMP4 会话从开始即固定 `EXT-X-TARGETDURATION` 上界（12 秒，与占位 3 秒分片共用），清单生命周期内不中途变化，不暴露未完成分片或空洞。init 与分片支持 Range/HEAD，并按 1 MiB 块发送。
+- 真实 `.strm` 已可用时保持原生 302（已有视频路径不变，不等待）；尚未就绪时先按 `placeholder_wait_seconds` 等待，等待期内真实视频就绪直接 302，超时才在同一占位 URL 返回 HLS manifest（`application/vnd.apple.mpegurl`），后台触发播放事件与下载队列，并播放 3 秒 fMP4 占位分片（6 秒 4K 素材拆成两段循环、连续 tfdt 且不逐片声明 discontinuity，H.264 + 静音 AAC；状态字幕走既有 WebVTT 轨道）。HEAD 请求不等待且不创建持久会话。
+- 占位素材为 6 秒 4K H.264 视频，t=0 和 t=3 各有一个 IDR，拆成两个 3 秒关键帧对齐 fMP4 分片循环播放；分片仅包含视频与静音 AAC 音频，不再写入 `mov_text` 字幕轨。状态字幕按既有方式通过 HLS WebVTT 轨道提供（`/hls/subs.m3u8` 与对齐的 `/hls/sub/N.vtt`），并继续为 PlaybackInfo 与 JF `Stream.vtt` 提供外部状态字幕流；JF 的 `Stream.vtt` 拦截必须先通过 token/用户校验，正片开始/完成后返回就绪文案而不是旧的下载进度。状态在视频清单或下一个片段请求时检查，0.5 秒节流，因此实际 cue 更新节奏约为 3 秒。
+- 真实视频就绪后，默认 `fmp4` 模式保留源视频编码，由 ffmpeg 仅按关键帧切分输出 fragmented MP4（`frag_keyframe`，不使用会切出 GOP 中间分片的 `-frag_duration`；`min_frag_duration=2s` 只合并过密关键帧），音频封装成 AAC；分片不写字幕轨，「视频已就绪」提示由既有 WebVTT 状态字幕提供。常规源 2–4 秒一片，长 GOP 源按关键帧切成更长分片、最多 12 秒；超过 12 秒的源按失败回退，不发布超过目标的片段。每个已完成的 moof+mdat 分片立即原子落盘并追加到会话，播放清单在 `#EXT-X-DISCONTINUITY` 与新的 `#EXT-X-MAP`（`init.mp4`）后只列出已完成分片，`.m4s` 编号单调递增；第一片就绪即可续播，不等待整集 remux。fMP4 会话从开始即固定 `EXT-X-TARGETDURATION` 上界（12 秒，与占位 3 秒分片共用），清单生命周期内不中途变化，不暴露未完成分片或空洞。init 与分片支持 Range/HEAD，并按 1 MiB 块发送。
 - legacy 模式（`placeholder_hls_subtitles=false` 或 `placeholder_legacy_text_video=true`）的占位/真实分片扩展名、`EXT-X-MAP` 与响应 `Content-Type` 按各自真实格式判定：占位仍可为 3 秒 TS，真实 `fmp4` 续播仍使用 `init.mp4` + `.m4s` 和 `video/mp4`；旧 `continue` 的 TS 分片始终返回 `video/mp2t`。
-- 已知边界：`mov_text`/tx3g 不是 Apple HLS fMP4 标准的 `wvtt`，仍等待目标播放器实机复验；ffmpeg 当前输出的 `tfdt` 为 64 位，若未来降为 32 位，字幕轨 timescale=1e6 时约 71.6 分钟处会回绕；fMP4 中途失败时已发布分片会保留并以 `ENDLIST` 结束，下一次点播恢复原路径；尚未发布任何真实分片时（探测失败、复杂片源、ffmpeg 不可用）占位与字幕清单无限增长且不写 `ENDLIST`。
-- 已知限制（FFmpeg/mpv/ffprobe 兼容性）：同一媒体清单中从占位 `#EXT-X-MAP` 切换到真实 `#EXT-X-MAP` 时，FFmpeg 系 HLS demuxer 不会重建 MOV 上下文，占位 4K 与真实 1080p 参数变化会触发 H.264 解码错误；hls.js/MSE 与浏览器路径不受影响。当前未使用 `ENDLIST` 结束占位流，也未落地独立的 TS/fMP4 变体切换（variant switch）兼容修法；后续需通过 master 变体切换让 FFmpeg/mpv/ffprobe 选择 TS 兼容变体，同时保留 hls.js/SenPlayer 的 fMP4 片内字幕路径。
+- 已知边界：不再写入 fMP4 片内 `mov_text`/tx3g 字幕轨；ffmpeg 当前输出的 `tfdt` 为 64 位，若未来降为 32 位，长时间播放会回绕；fMP4 中途失败时已发布分片会保留并以 `ENDLIST` 结束，下一次点播恢复原路径；尚未发布任何真实分片时（探测失败、复杂片源、ffmpeg 不可用）占位与字幕清单无限增长且不写 `ENDLIST`。
+- FFmpeg/mpv/ffprobe 兼容（variant switch）：FFmpeg 系 HLS demuxer 在同一媒体清单中切换 `#EXT-X-MAP` 时不会重建 MOV 上下文，因此对带 `Icy-MetaData` 或 Lavf/mpv/ffmpeg UA 的请求，master 提供 TS 兼容变体（高带宽，占位 TS + `#EXT-X-DISCONTINUITY` 后的真实 2 秒 TS 分片）与 fMP4 占位变体；FFmpeg 请求的 fMP4 init 清理 tkhd enabled 标记，使 ffmpeg/ffprobe 默认选择 TS 变体，mpv 按高带宽选择 TS 变体，不再在同一清单切换 `EXT-X-MAP`。兼容 fMP4 占位变体补 `ENDLIST` 避免 FFmpeg 映射全部流时等待；compat TS 会话固定 `continue` 模式（忽略显式 `endlist` 配置），仅接受 H.264 真实源，HEVC 在探测阶段拒绝并保持占位流继续循环，真实 TS 分片超过固定 `TARGETDURATION:12` 时在发布前失败回退；compat real WebVTT 的 MPEGTS 对齐重写后的真实 TS 首视频 PTS，避免字幕流非单调 DTS 与重复字幕事件。
 - `endlist` 模式继续占位并提示重新点播；遗留 `continue` 配置在片内 fMP4 占位下走渐进 fMP4 续播，legacy TS 占位保留原 2 秒 TS 续播。正片若包含多个视频流、多音轨、内嵌字幕或编码不是 H.264/HEVC，或封装失败，且尚未发布任何真实分片时，当前会话保持占位流无限循环且不写 `ENDLIST`；fallback 后重新点播仍走真实视频路径，不改变已有真实视频的普通播放路径。
 
 ## Jellyfin Web 对 HLS 占位字幕的限制
@@ -28,7 +28,7 @@
 
 测试也添加过与 `.strm` 同名的本地外挂 `.vtt`。Jellyfin `PlaybackInfo` 能把外挂 VTT 列为独立字幕流，但 Web 播放仍走服务端生成的 master，浏览器未请求字幕文件且没有 text track；对应 FFmpeg 日志排除了字幕流（`-map -0:s`）。把上游 HLS 声明改为 `LANGUAGE="zh"` 也没有改变结果。PlaybackInfo 报告支持 direct play，但这次 Jellyfin Web 实际播放仍创建了 FFmpeg HLS 转码任务，没有观察到 direct play 请求。
 
-这些证据针对旧的独立 HLS WebVTT rendition：它在特定 Jellyfin Web 路径中会丢失。当前实现改为把状态字幕轨复用进 fMP4 媒体片段，不再请求独立 VTT 清单；此改动尚未完成 SenPlayer 实机复验，不能据此声称播放端已验证通过。
+这些证据针对旧的独立 HLS WebVTT rendition：它在特定 Jellyfin Web 路径中会丢失。当前实现已统一移除 fMP4 片内 `mov_text`/`tx3g`，状态字幕仍按既有方式通过 WebVTT 轨道与 PlaybackInfo/JF 状态字幕流保留；SenPlayer 实机复验仍待进行，不能据此声称播放端已验证通过。
 
 ## 兜底边界
 

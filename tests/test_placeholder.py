@@ -206,18 +206,15 @@ class PlaceholderTest(unittest.TestCase):
             self.assertLessEqual(placeholder._display_width(line),
                                  placeholder._HLS_SUBTITLE_WIDTH, line)
 
-    def test_srt_cue_and_webvtt_preserve_line_breaks(self):
+    def test_webvtt_caption_preserves_line_breaks(self):
         import hls_utils
-        with tempfile.TemporaryDirectory() as tmp:
-            srt = Path(tmp) / "cue.srt"
-            placeholder._hls_write_srt_cue(
-                str(srt), "第一行标题\n第二行状态", 3.0)
-            body = srt.read_text(encoding="utf-8")
-        self.assertIn("第一行标题\n第二行状态", body)
-        vtt = hls_utils.webvtt_segment("第一行\n第二行", 3.0, 0)
-        self.assertIn("第一行\n第二行", vtt)
+        caption = placeholder._hls_subtitle_caption(
+            "第一行标题", "第二行状态")
+        self.assertIn("第一行标题\n第二行状态", caption)
+        vtt = hls_utils.webvtt_segment(caption, 3.0, 0)
+        self.assertIn("第一行标题\n第二行状态", vtt)
 
-    def test_fmp4_soft_subtitle_preserves_line_breaks(self):
+    def test_fmp4_placeholder_has_no_inband_subtitle_track(self):
         ff = placeholder._find_ffmpeg()
         if not ff or not os.path.isfile(ff):
             self.skipTest("ffmpeg unavailable")
@@ -226,13 +223,13 @@ class PlaceholderTest(unittest.TestCase):
             seg = os.path.join(tmp, "0.m4s")
             with patch.object(placeholder, "_find_ffmpeg", return_value=ff):
                 ok = placeholder._hls_make_fmp4(
-                    placeholder._hls_placeholder_asset_path(),
-                    "第一行标题\n第二行状态", init, seg,
-                    cue_duration=3.0, limit_duration=3.0,
-                    silent_audio=True, timeout=60)
+                    placeholder._hls_placeholder_asset_path(), init, seg,
+                    limit_duration=3.0, silent_audio=True, timeout=60)
             self.assertTrue(ok)
-            data = Path(seg).read_bytes()
-        self.assertIn("第一行标题\n第二行状态".encode("utf-8"), data)
+            tracks, _defaults = placeholder._hls_mp4_parse_init(
+                Path(init).read_bytes())
+        self.assertEqual({track["handler"] for track in tracks.values()},
+                         {b"vide", b"soun"})
 
     def test_completed_115_task_never_reports_zero_progress(self):
         for task in (
