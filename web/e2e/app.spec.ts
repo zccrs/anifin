@@ -302,7 +302,7 @@ test('follow dialog lists Bilibili UP groups separately and persists the selecte
   await dialog.evaluate(async element => {
     await Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => undefined)))
   })
-  const selectedUp = dialog.getByRole('button', { name: /UP主：默默爱分享/ })
+  const selectedUp = dialog.getByText('UP主：默默爱分享', { exact: true }).locator('xpath=ancestor::button[1]')
   await expect(selectedUp).toBeVisible()
   await selectedUp.scrollIntoViewIfNeeded()
   await expect(selectedUp).toBeInViewport({ ratio: 0.5 })
