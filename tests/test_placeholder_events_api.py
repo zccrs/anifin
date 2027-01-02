@@ -207,18 +207,33 @@ class PlaceholderHelpersTest(unittest.TestCase):
                     placeholder._HLS_SESSIONS[key] = previous
 
     def test_hls_video_and_subtitle_discontinuities_match(self):
+        def discontinuity_positions(manifest):
+            pending = False
+            segment_index = 0
+            positions = []
+            for line in manifest.splitlines():
+                if line == "#EXT-X-DISCONTINUITY":
+                    pending = True
+                elif line and not line.startswith("#"):
+                    if pending:
+                        positions.append(segment_index)
+                    pending = False
+                    segment_index += 1
+            return positions
+
         session = {"started": time.time(), "ph_count": 3, "base_path": "/fixture",
                    "real_started": False, "real_segments": [], "ready_mode": "continue"}
         video = placeholder._hls_video_manifest(session)
         subtitles = placeholder._hls_subtitle_manifest(session)
-        self.assertEqual(video.count("#EXT-X-DISCONTINUITY"), 2)
-        self.assertEqual(subtitles.count("#EXT-X-DISCONTINUITY"), 2)
-        session.update({"ph_count": 2, "real_segments": [("real_00000.ts", 2.0)],
+        self.assertEqual(discontinuity_positions(video), [1, 2])
+        self.assertEqual(discontinuity_positions(subtitles), [1, 2])
+        session.update({"ph_count": 2, "real_segments": [("real_00000.ts", 2.0),
+                                                             ("real_00001.ts", 2.0)],
                         "real_started": True, "real_target_duration": 2})
         video = placeholder._hls_video_manifest(session)
         subtitles = placeholder._hls_subtitle_manifest(session)
-        self.assertEqual(video.count("#EXT-X-DISCONTINUITY"), 2)
-        self.assertEqual(subtitles.count("#EXT-X-DISCONTINUITY"), 2)
+        self.assertEqual(discontinuity_positions(video), [1, 2])
+        self.assertEqual(discontinuity_positions(subtitles), [1, 2])
 
     def test_status_for_not_found_and_real_url(self):
         with patch.object(placeholder.library, "catalog_entry", return_value=None), \

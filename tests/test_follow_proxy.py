@@ -2,6 +2,7 @@ import sys
 import io
 import gzip
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -160,6 +161,10 @@ class FollowTests(unittest.TestCase):
         no_codecs = jfproxy._with_status_subtitle(
             "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\na.m3u8\n", iid).decode()
         self.assertNotIn("CODECS=", no_codecs)
+        codecs_first = jfproxy._with_status_subtitle(
+            '#EXTM3U\n#EXT-X-STREAM-INF:CODECS="avc1.640028,mp4a.40.2",BANDWIDTH=800000\n'
+            'a.m3u8\n', iid).decode()
+        self.assertIn('CODECS="avc1.640028,mp4a.40.2,wvtt",BANDWIDTH=800000', codecs_first)
 
     def test_master_hls_adds_webvtt_when_codecs_is_first_attribute(self):
         iid = "9" * 32
@@ -234,6 +239,64 @@ class FollowTests(unittest.TestCase):
             "e" * 32, context_id=context_id).count(
                 ("ContextId=" + context_id).encode("ascii")), 1)
 
+    def test_status_vtt_response_contains_context_pts_map(self):
+        context_id = "a" * 32
+        handler = ProxyHandler(f"/Videos/{'b' * 32}/anifin-status.vtt?ContextId={context_id}")
+        with patch.object(jfproxy, "_item_placeholder_status", return_value="状态"), \
+             patch.object(jfproxy, "_status_pts_for_context", return_value=1027500):
+            jfproxy._send_status_subtitle(handler, "b" * 32, "jf", 8096, {}, vtt=True)
+        body = handler.wfile.getvalue().decode("utf-8")
+        self.assertIn("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:1027500", body)
+
+    def test_status_pts_context_single_flight_survives_refresh(self):
+        context_id = "c" * 32
+        original_url = "http://jf:8096/Videos/one/live.m3u8"
+        jfproxy._register_status_pts_context(context_id, original_url, "jf", 8096, {})
+        self.addCleanup(jfproxy._STATUS_PTS_CONTEXTS.pop, context_id, None)
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def probe(_context):
+            calls.append(1)
+            entered.set()
+            self.assertTrue(release.wait(2))
+            return 1027500
+
+        results = []
+        with patch.object(jfproxy, "_probe_status_pts_context", side_effect=probe):
+            owner = threading.Thread(target=lambda: results.append(
+                jfproxy._status_pts_for_context(context_id)))
+            owner.start()
+            self.assertTrue(entered.wait(1))
+            jfproxy._register_status_pts_context(
+                context_id, "http://jf:8096/Videos/two/live.m3u8", "jf", 8096, {})
+            waiter = threading.Thread(target=lambda: results.append(
+                jfproxy._status_pts_for_context(context_id)))
+            waiter.start()
+            release.set()
+            owner.join(2)
+            waiter.join(2)
+        self.assertFalse(owner.is_alive())
+        self.assertFalse(waiter.is_alive())
+        self.assertEqual(sorted(results), [1027500, 1027500])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(jfproxy._STATUS_PTS_CONTEXTS[context_id]["variant_url"], original_url)
+        self.assertGreaterEqual(jfproxy._STATUS_PTS_PROBE_BUDGET, 11)
+
+    def test_status_pts_probe_failure_has_short_negative_cache(self):
+        context_id = "d" * 32
+        jfproxy._register_status_pts_context(
+            context_id, "http://jf:8096/Videos/one/live.m3u8", "jf", 8096, {})
+        self.addCleanup(jfproxy._STATUS_PTS_CONTEXTS.pop, context_id, None)
+        with patch.object(jfproxy, "_probe_status_pts_context", side_effect=[None, 1027500]) as probe:
+            self.assertEqual(jfproxy._status_pts_for_context(context_id), 0)
+            self.assertEqual(jfproxy._status_pts_for_context(context_id), 0)
+            self.assertEqual(probe.call_count, 1)
+            with jfproxy._STATUS_PTS_LOCK:
+                jfproxy._STATUS_PTS_CONTEXTS[context_id]["negative_until"] = 0
+            self.assertEqual(jfproxy._status_pts_for_context(context_id), 1027500)
+            self.assertEqual(probe.call_count, 2)
+
     def test_master_variant_resolution_rejects_cross_origin(self):
         valid = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\nlive.m3u8\n"
         self.assertEqual(jfproxy._hls_first_variant_url(
@@ -244,6 +307,10 @@ class FollowTests(unittest.TestCase):
                   "https://elsewhere.invalid/live.m3u8\n")
         self.assertEqual(jfproxy._hls_first_variant_url(
             master, "http://jf:8096/Videos/id/master.m3u8", "jf", 8096), "")
+        for malformed in ("http://jf:bad/Videos/id/master.m3u8",
+                          "http://[broken/Videos/id/master.m3u8"):
+            self.assertEqual(jfproxy._hls_first_variant_url(
+                valid, malformed, "jf", 8096), "")
 
     def test_status_pts_probe_falls_back_to_zero_when_variant_unavailable(self):
         context_id = "9" * 32

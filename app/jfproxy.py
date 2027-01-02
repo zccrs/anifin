@@ -30,6 +30,8 @@ _base_path = ""
 _STATUS_PTS_LOCK = threading.Lock()
 _STATUS_PTS_CONTEXTS = {}
 _STATUS_PTS_TTL = 1800.0
+_STATUS_PTS_NEGATIVE_TTL = 10.0
+_STATUS_PTS_PROBE_BUDGET = 11.5
 
 
 def set_upstream_base(url):
@@ -405,27 +407,30 @@ def _hls_first_variant_url(playlist, master_url, host, port):
                 else str(playlist or ""))
     except Exception:
         return ""
-    await_uri = False
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if line.upper().startswith("#EXT-X-STREAM-INF:"):
-            await_uri = True
-            continue
-        if line.startswith("#") or not await_uri:
-            continue
-        variant = urllib.parse.urljoin(master_url, line)
-        parsed = urllib.parse.urlsplit(variant)
+    try:
+        await_uri = False
         master_query = urllib.parse.urlsplit(master_url).query
-        if not parsed.query and master_query:
-            parsed = parsed._replace(query=master_query)
-            variant = urllib.parse.urlunsplit(parsed)
-        if (parsed.scheme not in ("http", "https") or
-                (parsed.hostname or "").lower() != str(host or "").lower() or
-                parsed.port not in (None, int(port))):
-            return ""
-        return variant
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            if line.upper().startswith("#EXT-X-STREAM-INF:"):
+                await_uri = True
+                continue
+            if line.startswith("#") or not await_uri:
+                continue
+            variant = urllib.parse.urljoin(master_url, line)
+            parsed = urllib.parse.urlsplit(variant)
+            if not parsed.query and master_query:
+                parsed = parsed._replace(query=master_query)
+                variant = urllib.parse.urlunsplit(parsed)
+            if (parsed.scheme not in ("http", "https") or
+                    (parsed.hostname or "").lower() != str(host or "").lower() or
+                    parsed.port not in (None, int(port))):
+                return ""
+            return variant
+    except (TypeError, ValueError, UnicodeError):
+        return ""
     return ""
 
 
@@ -445,9 +450,15 @@ def _register_status_pts_context(context_id, variant_url, host, port, headers):
         for key in [key for key, entry in _STATUS_PTS_CONTEXTS.items()
                     if float(entry.get("expires") or 0) <= now]:
             _STATUS_PTS_CONTEXTS.pop(key, None)
+        existing = _STATUS_PTS_CONTEXTS.get(context_id)
+        if (existing and float(existing.get("expires") or 0) > now and
+                (existing.get("probing") or existing.get("resolved") or
+                 float(existing.get("negative_until") or 0) > now)):
+            return
         _STATUS_PTS_CONTEXTS[context_id] = {
             "variant_url": variant_url, "host": host, "port": int(port),
-            "headers": auth_headers, "pts": None,
+            "headers": auth_headers, "pts": 0, "resolved": False,
+            "negative_until": 0.0,
             "expires": now + _STATUS_PTS_TTL,
             "probing": False, "ready": threading.Event(),
         }
@@ -457,7 +468,10 @@ def _probe_status_pts_context(context):
     """Fetch the selected HLS variant's first TS segment and read its video PTS."""
     host, port = context["host"], context["port"]
     variant_url = context["variant_url"]
-    parsed = urllib.parse.urlsplit(variant_url)
+    try:
+        parsed = urllib.parse.urlsplit(variant_url)
+    except (TypeError, ValueError):
+        return None
     variant_path = urllib.parse.urlunsplit(("", "", parsed.path, parsed.query, ""))
     conn = http.client.HTTPConnection(host, port, timeout=3)
     try:
@@ -465,12 +479,12 @@ def _probe_status_pts_context(context):
         response = conn.getresponse()
         if response.status != 200:
             response.read(4096)
-            return 0
+            return None
         playlist = response.read(1024 * 1024 + 1)
         if len(playlist) > 1024 * 1024:
-            return 0
+            return None
     except Exception:
-        return 0
+        return None
     finally:
         conn.close()
     try:
@@ -495,22 +509,22 @@ def _probe_status_pts_context(context):
         segment = urllib.parse.urlsplit(segment_uri)
         if (not segment_uri or not segment.path.lower().endswith(".ts") or
                 segment.hostname != parsed.hostname or segment.port not in (None, int(port))):
-            return 0
+            return None
         segment_path = urllib.parse.urlunsplit(("", "", segment.path, segment.query, ""))
     except Exception:
-        return 0
+        return None
     conn = http.client.HTTPConnection(host, port, timeout=3)
     try:
         conn.request("GET", segment_path, headers=context["headers"])
         response = conn.getresponse()
         if response.status != 200:
             response.read(4096)
-            return 0
+            return None
         data = response.read(256 * 1024)
         if not data:
-            return 0
+            return None
     except Exception:
-        return 0
+        return None
     finally:
         conn.close()
     path = ""
@@ -522,7 +536,7 @@ def _probe_status_pts_context(context):
             path = stream.name
         return placeholder._hls_first_video_pts(path)
     except Exception:
-        return 0
+        return None
     finally:
         if path:
             try:
@@ -539,8 +553,10 @@ def _status_pts_for_context(context_id):
         if not context or float(context.get("expires") or 0) <= time.monotonic():
             _STATUS_PTS_CONTEXTS.pop(context_id, None)
             return 0
-        if context.get("pts") is not None:
+        if context.get("resolved"):
             return int(context["pts"])
+        if float(context.get("negative_until") or 0) > time.monotonic():
+            return 0
         if context.get("probing"):
             ready = context["ready"]
             owner = False
@@ -549,14 +565,25 @@ def _status_pts_for_context(context_id):
             ready = context["ready"]
             owner = True
     if owner:
-        pts = _probe_status_pts_context(context)
+        try:
+            pts = _probe_status_pts_context(context)
+        except Exception:
+            pts = None
         with _STATUS_PTS_LOCK:
-            context["pts"] = int(pts) % (1 << 33)
-            context["expires"] = time.monotonic() + _STATUS_PTS_TTL
+            now = time.monotonic()
+            if pts is None:
+                context["pts"] = 0
+                context["resolved"] = False
+                context["negative_until"] = now + _STATUS_PTS_NEGATIVE_TTL
+            else:
+                context["pts"] = int(pts) % (1 << 33)
+                context["resolved"] = True
+                context["negative_until"] = 0.0
+            context["expires"] = now + _STATUS_PTS_TTL
             context["probing"] = False
             ready.set()
             return int(context["pts"])
-    ready.wait(3.5)
+    ready.wait(_STATUS_PTS_PROBE_BUDGET)
     with _STATUS_PTS_LOCK:
         return int(context.get("pts") or 0)
 
