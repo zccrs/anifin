@@ -204,32 +204,52 @@ def _dedupe_media_sources(data, cfg):
 
 
 def _profile_placeholder_hls_container(device_profile):
-    """Return a matching HLS container advertised by the requesting client."""
+    """Return an HLS container the client can play directly or as HLS output.
+
+    Some native Jellyfin clients (including SenPlayer) do not advertise a
+    direct-play profile for m3u8. They instead advertise HLS under
+    TranscodingProfiles, with the elementary-stream container (usually ts).
+    Our placeholder is already an H.264/AAC HLS stream, so that profile still
+    proves the client can play it; rejecting it leaves the source with no
+    playable capability flags even though the client accepts the same stream.
+    """
     if not isinstance(device_profile, dict):
         return False
-    profiles = device_profile.get("DirectPlayProfiles")
-    if not isinstance(profiles, list):
-        return False
-    for profile in profiles:
-        if not isinstance(profile, dict):
-            continue
-        containers = {value.strip().lower() for value in
-                      str(profile.get("Container") or "").split(",")}
-        if str(profile.get("Type") or "").lower() != "video":
-            continue
-        if not containers.intersection({"hls", "m3u8"}):
-            continue
-        # Jellyfin DeviceProfile codec fields are optional. An omitted codec
-        # list means the client accepts the container without restricting that
-        # stream type; only a non-empty list can rule H.264/AAC out. Some native
-        # clients advertise HLS this way, while jellyfin-web lists codecs.
+    def codecs_match(profile):
+        # An omitted codec list means no restriction for that stream type.
         video_codecs = {value.strip().lower() for value in
                         str(profile.get("VideoCodec") or "").split(",") if value.strip()}
         audio_codecs = {value.strip().lower() for value in
                         str(profile.get("AudioCodec") or "").split(",") if value.strip()}
-        if (not video_codecs or "h264" in video_codecs) and (
-                not audio_codecs or "aac" in audio_codecs):
-            return "hls" if "hls" in containers else "m3u8"
+        return ((not video_codecs or "h264" in video_codecs)
+                and (not audio_codecs or "aac" in audio_codecs))
+
+    profiles = device_profile.get("DirectPlayProfiles")
+    if isinstance(profiles, list):
+        for profile in profiles:
+            if not isinstance(profile, dict):
+                continue
+            containers = {value.strip().lower() for value in
+                          str(profile.get("Container") or "").split(",")}
+            if (str(profile.get("Type") or "").lower() == "video"
+                    and containers.intersection({"hls", "m3u8"})
+                    and codecs_match(profile)):
+                return "hls" if "hls" in containers else "m3u8"
+
+    profiles = device_profile.get("TranscodingProfiles")
+    if isinstance(profiles, list):
+        for profile in profiles:
+            if not isinstance(profile, dict):
+                continue
+            containers = {value.strip().lower() for value in
+                          str(profile.get("Container") or "").split(",") if value.strip()}
+            if (str(profile.get("Type") or "").lower() == "video"
+                    and str(profile.get("Protocol") or "").lower() == "hls"
+                    and (not containers or "ts" in containers)
+                    and codecs_match(profile)):
+                # The source is an HLS manifest; m3u8 is the stable Jellyfin
+                # container label for a native HLS source.
+                return "m3u8"
     return ""
 
 

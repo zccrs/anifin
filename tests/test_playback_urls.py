@@ -159,6 +159,52 @@ class PlaybackUrlsTest(unittest.TestCase):
                                   for stream in source["MediaStreams"]},
                                  {("Video", "h264"), ("Audio", "aac")})
 
+    def test_senplayer_hls_transcoding_profile_accepts_placeholder_hls(self):
+        # Captured from SenPlayer on macOS: DirectPlayProfiles omit HLS, while
+        # TranscodingProfiles advertise HLS/TS with H.264 and AAC support.
+        profile = {
+            "DirectPlayProfiles": [{
+                "Container": "mov,mp4,mkv,webm", "Type": "Video",
+                "VideoCodec": "h264,hevc,dvhe,dvh1,h264,hevc,hev1,mpeg4,vp9",
+                "AudioCodec": "aac,mp3,wav,ac3,eac3,flac,truehd,dts,dca,opus",
+            }],
+            "TranscodingProfiles": [{
+                "Container": "ts", "Type": "Video", "Protocol": "hls",
+                "VideoCodec": "hevc,h264,mpeg4",
+                "AudioCodec": "aac,mp3,wav,ac3,eac3,flac,opus",
+            }],
+        }
+        source = {"Path": INTERNAL + PATH, "Container": "strm",
+                  "MediaStreams": [], "SupportsDirectPlay": False,
+                  "SupportsDirectStream": False, "SupportsTranscoding": False}
+        response = {"MediaSources": [source]}
+        self.assertTrue(P.normalize_playback_info(
+            response, dict(CFG, vod_mode="hls"), device_profile=profile))
+        self.assertEqual(source["Container"], "m3u8")
+        self.assertTrue(source["SupportsDirectPlay"])
+        self.assertTrue(source["SupportsDirectStream"])
+        self.assertEqual([(stream["Type"], stream["Codec"])
+                          for stream in source["MediaStreams"]],
+                         [("Video", "h264"), ("Audio", "aac")])
+
+    def test_senplayer_hls_profile_rejects_unsupported_codec(self):
+        profile = {"DirectPlayProfiles": [{
+            "Container": "mov,mp4,mkv,webm", "Type": "Video",
+            "VideoCodec": "h264", "AudioCodec": "aac",
+        }], "TranscodingProfiles": [{
+            "Container": "ts", "Type": "Video", "Protocol": "hls",
+            "VideoCodec": "hevc,mpeg4", "AudioCodec": "aac",
+        }]}
+        source = {"Path": INTERNAL + PATH, "Container": "strm",
+                  "MediaStreams": [], "SupportsDirectPlay": True,
+                  "SupportsDirectStream": True}
+        response = {"MediaSources": [source]}
+        self.assertTrue(P.normalize_playback_info(
+            response, dict(CFG, vod_mode="hls"), device_profile=profile))
+        self.assertEqual(source["Container"], "m3u8")
+        self.assertFalse(source["SupportsDirectPlay"])
+        self.assertFalse(source["SupportsDirectStream"])
+
     def test_unmatched_profiles_clear_upstream_playback_flags(self):
         profiles = [
             {"DirectPlayProfiles": [
