@@ -4,7 +4,8 @@
       "version": "2.1.123",
       "date": "2027-01-02",
       "changes": [
-        "重复占位 TS 分片之间声明 #EXT-X-DISCONTINUITY，标记每段复用同一 TS 内容时重置的 MPEG-TS 时间戳。"
+        "重复占位 TS 分片之间声明 #EXT-X-DISCONTINUITY，标记每段复用同一 TS 内容时重置的 MPEG-TS 时间戳。",
+        "增强 Jellyfin 与元数据 FUSE 的故障自愈：监测 FUSE daemon 和挂载状态，异常时回收旧 daemon、重建视图并重启 Jellyfin；Jellyfin 单独退出时自动重启。"
       ]
     },
     {

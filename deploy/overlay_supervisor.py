@@ -1,5 +1,6 @@
 """Run Anifin and Jellyfin in one mount namespace over a persistent OverlayFS."""
 import ctypes
+import errno
 import json
 import os
 import shutil
@@ -133,8 +134,8 @@ def _mount_fuse_layer(src, mp, cache_dir="", state_path="",
         raise
 
 
-def _stop_fuse_layer(path):
-    proc = _FUSE_PROCS.pop(str(path), None)
+def _stop_fuse_layer(path, strict=False):
+    proc = _FUSE_PROCS.get(str(path))
     if proc is None:
         return
     if proc.poll() is None:
@@ -142,13 +143,72 @@ def _stop_fuse_layer(path):
             proc.terminate()
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            try:
-                proc.kill()
-                proc.wait(timeout=5)
-            except Exception:
-                pass
+            proc.kill()
+            proc.wait(timeout=5)
         except OSError:
-            pass
+            if strict:
+                raise
+        if proc.poll() is None:
+            if strict:
+                raise RuntimeError(f"FUSE daemon did not exit: {path}")
+            return
+    _FUSE_PROCS.pop(str(path), None)
+
+
+def _fuse_mount_failures():
+    """Report dead FUSE daemons and mounts that no longer answer operations."""
+    failures = []
+    for mountpoint, proc in list(_FUSE_PROCS.items()):
+        rc = proc.poll()
+        if rc is not None:
+            failures.append(f"{mountpoint}: daemon exited ({rc})")
+            continue
+        try:
+            # Access the mounted root: ismount() alone remains true for a dead
+            # FUSE connection and will not report ENOTCONN.
+            with os.scandir(mountpoint) as entries:
+                next(entries, None)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOTCONN, errno.EIO, errno.ESTALE):
+                continue
+            failures.append(f"{mountpoint}: probe failed ({exc})")
+    return failures
+
+
+def _recover_fuse_mounts(failures, stop_jellyfin, reload_mounts,
+                         start_jellyfin, log=print):
+    """Rebuild all metadata views around a broken FUSE connection."""
+    if not failures:
+        return False
+    reason = "; ".join(failures)
+    log(f"[supervisor] FUSE unhealthy; rebuilding metadata mounts: {reason}")
+    stop_jellyfin()
+    try:
+        # Stop and reap every old FUSE process before detach/remount. A live
+        # daemon can otherwise retain the broken connection while the new
+        # mount is being established.
+        for mountpoint in list(_FUSE_PROCS):
+            _stop_fuse_layer(mountpoint, strict=True)
+        reload_mounts()
+    except Exception as exc:
+        log(f"[supervisor] FUSE recovery failed: {exc}")
+        raise
+    log("[supervisor] FUSE recovery completed")
+    start_jellyfin("FUSE mount recovery")
+    return True
+
+
+def _restart_jellyfin_after_exit(returncode, start_jellyfin, is_stopping,
+                                 sleep_fn=time.sleep, log=print):
+    """Keep the app supervisor alive and relaunch an exited Jellyfin child."""
+    log(f"[supervisor] Jellyfin exited ({returncode}); restarting")
+    if is_stopping():
+        return False
+    sleep_fn(2)
+    if is_stopping():
+        return False
+    start_jellyfin(f"previous process exited ({returncode})")
+    return True
 
 
 def _meta_priority():
@@ -578,22 +638,50 @@ def main():
             JELLYFIN_FFMPEG=str(jf_runtime / "ffmpeg/ffmpeg"),
         )
         jellyfin_cmd = [str(jf_runtime / "jellyfin/jellyfin")]
-        jellyfin_child = subprocess.Popen(jellyfin_cmd, env=jf_env)
-        while not stopping and children[0].poll() is None:
-            if jellyfin_child.poll() is not None:
-                return 1
-            dm = _file_mtime(danmu_restart_file)
-            if dm is not None and dm != last_danmu_restart:
-                last_danmu_restart = dm
+        def start_jellyfin(reason):
+            nonlocal jellyfin_child
+            jellyfin_child = subprocess.Popen(jellyfin_cmd, env=jf_env)
+            print(f"[supervisor] Jellyfin started pid={jellyfin_child.pid}; reason={reason}",
+                  flush=True)
+
+        def stop_jellyfin():
+            if jellyfin_child.poll() is None:
                 jellyfin_child.terminate()
                 try:
                     jellyfin_child.wait(timeout=20)
                 except subprocess.TimeoutExpired:
                     jellyfin_child.kill()
                     jellyfin_child.wait()
+
+        start_jellyfin("initial start")
+        last_fuse_probe = 0.0
+        while not stopping and children[0].poll() is None:
+            now = time.monotonic()
+            if now - last_fuse_probe >= 5:
+                last_fuse_probe = now
+                failures = _fuse_mount_failures()
+                if failures:
+                    try:
+                        _recover_fuse_mounts(
+                            failures, stop_jellyfin, do_reload,
+                            lambda reason: start_jellyfin(reason) if not stopping else None,
+                            log=lambda message: print(message, file=sys.stderr, flush=True))
+                    except Exception as exc:
+                        return 1
+                    continue
+            if jellyfin_child.poll() is not None:
+                rc = jellyfin_child.returncode
+                _restart_jellyfin_after_exit(
+                    rc, start_jellyfin, lambda: stopping, sleep_fn=time.sleep,
+                    log=lambda message: print(message, file=sys.stderr, flush=True))
+                continue
+            dm = _file_mtime(danmu_restart_file)
+            if dm is not None and dm != last_danmu_restart:
+                last_danmu_restart = dm
+                stop_jellyfin()
                 if stopping:
                     break
-                jellyfin_child = subprocess.Popen(jellyfin_cmd, env=jf_env)
+                start_jellyfin("Danmu plugin configuration changed")
                 print("Jellyfin 已重启以加载 Danmu 插件配置", flush=True)
             # Restore requests are handled only while the overlay is detached.
             for request in sorted(storage.glob("restore-*.request")):
