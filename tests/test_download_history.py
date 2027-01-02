@@ -202,6 +202,13 @@ class DownloadHistoryApiTests(unittest.TestCase):
         with urllib.request.urlopen(self.url + path, timeout=10) as resp:
             return json.load(resp)
 
+    def post(self, path, body):
+        data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(self.url + path, data=data,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return json.load(resp)
+
     def test_downloads_api_annotates_legacy_history_and_tasks(self):
         A = self.A
         A.C.patch({
@@ -272,6 +279,129 @@ class DownloadHistoryApiTests(unittest.TestCase):
              patch("download_manager.source_refresh_records", return_value=[]):
             payload = self.call("/api/downloads")
         self.assertFalse(any(h.get("work") == "w-refresh" for h in payload["history"]))
+
+    def test_downloads_api_real_refresh_enqueues_task_without_refresh_row_duplicates(self):
+        A = self.A
+        import download_manager as DM
+        import library
+        import video_manager
+        import video_store
+        wid = "w-refresh"
+        work = {"id": wid, "title": "无片源作品", "library": "动漫", "year": "2026",
+                "tmdb": "1", "path": "动漫/2026年-秋季番/无片源作品 (2026)",
+                "seasons": [{"season": 1, "episodes": [{"ep": 1}, {"ep": 4}]}]}
+        meta = Path(self.tmp.name) / "meta-refresh-api"
+        (meta / work["path"] / "Season 01").mkdir(parents=True, exist_ok=True)
+        existing_task = {"work": wid, "season": 1, "ep": 1, "hash": "d" * 40,
+                         "status": "queued", "task_state": "queued",
+                         "title": "已有下载任务"}
+        A.C.patch({"meta_dir": str(meta), "tasks": [existing_task],
+                   "history": [], "follow": [],
+                   "public_base": "http://anifin.test",
+                   "sources": {"bilibili": {"cookies": ""}},
+                   "storage": {"115": {"cookies": "ck"}}})
+
+        def candidate(ep, digest):
+            ih = digest * 40
+            title = f"[GroupA] 无片源作品 - {ep:02d} [1080p]"
+            return {"title": title, "release_title": title, "source": "mikan",
+                    "season": 1, "episode": ep, "score": 500, "infohash": ih,
+                    "magnet": "magnet:?xt=urn:btih:" + ih,
+                    "quality": {"group": "GroupA", "resolution": "1080p"}}
+
+        release = threading.Event()
+        finished = threading.Event()
+        added = []
+
+        def collect(*_args, **_kwargs):
+            release.wait(5)
+            return [candidate(4, "e"), candidate(1, "a")]
+
+        def offline_add(*_args, **_kwargs):
+            added.append(True)
+            return True
+
+        with patch.dict(DM._SOURCE_REFRESH_COOLDOWN, {}, clear=True), \
+             patch.object(DM, "_SOURCE_REFRESH_ACTIVE", set()), \
+             patch.object(DM, "_SOURCE_REFRESH_STATE", {}), \
+             patch.object(DM, "_SOURCE_REFRESH_WAITERS", {}), \
+             patch.object(DM, "_engine", return_value=engine), \
+             patch.object(engine, "collect_sources", side_effect=collect), \
+             patch.object(engine, "offline_add_url", side_effect=offline_add), \
+             patch.object(library, "get", return_value=work), \
+             patch.object(library, "catalog_entry", return_value=work), \
+             patch.object(video_manager.VideoManager, "cleanup_invalid_entries"), \
+             patch.object(video_manager.VideoManager, "find_real_url", return_value=""), \
+             patch.object(DM.BUS, "expand_and_persist", return_value=False), \
+             patch.object(video_store, "target_error", return_value=""), \
+             patch.object(A.event_checker, "download_requested",
+                          side_effect=lambda *a, **k: finished.set()), \
+             patch.object(A, "_download_work_index", return_value=dh.WorkIndex([])):
+            try:
+                # Unit tests normally suppress detached refresh startup; run the
+                # production playback route without that guard so the real refresh
+                # state and auto-enqueue path feed /api/downloads.
+                with patch.dict(sys.modules):
+                    sys.modules.pop("unittest", None)
+                    r4 = self.post("/api/work/download_episode",
+                                   {"id": wid, "season": 1, "ep": 4})
+                    r1 = self.post("/api/work/download_episode",
+                                   {"id": wid, "season": 1, "ep": 1})
+                self.assertEqual(r4, {"ok": True, "refreshing": True,
+                                      "message": "已触发来源刷新，正在刷新"})
+                self.assertEqual(r1, {"ok": True, "refreshing": True,
+                                      "message": "已触发来源刷新，正在刷新"})
+
+                running = self.call("/api/downloads")
+                self.assertTrue(running["ok"])
+                ep4_rows = [h for h in running["history"]
+                            if h.get("work") == wid and int(h.get("ep") or 0) == 4]
+                self.assertEqual(len(ep4_rows), 1, running["history"])
+                row = ep4_rows[0]
+                self.assertEqual((row.get("season"), row.get("status"),
+                                  row.get("state"), row.get("source_refresh")),
+                                 (1, "searching", "正在获取视频来源", True))
+                # Refresh for ep1 is running too, but a real queued task already
+                # covers it: /api/downloads must show the task, not a refresh row.
+                self.assertEqual([h for h in running["history"]
+                                  if h.get("work") == wid and int(h.get("ep") or 0) == 1],
+                                 [])
+                ep1_tasks = [t for t in running["tasks"]
+                             if t.get("work") == wid and int(t.get("ep") or 0) == 1]
+                self.assertEqual(len(ep1_tasks), 1)
+                self.assertEqual(ep1_tasks[0].get("hash"), "d" * 40)
+                self.assertEqual([t for t in running["tasks"]
+                                  if t.get("work") == wid and int(t.get("ep") or 0) == 4],
+                                 [])
+
+                release.set()
+                self.assertTrue(finished.wait(5), "refresh did not finish enqueueing")
+                deadline = time.time() + 3
+                while time.time() < deadline:
+                    states = [DM.source_refresh_state(wid, 1, ep).get("status")
+                              for ep in (1, 4)]
+                    if states == ["queued", "queued"]:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(
+                    [DM.source_refresh_state(wid, 1, ep).get("status")
+                     for ep in (1, 4)], ["queued", "queued"])
+
+                done = self.call("/api/downloads")
+                self.assertTrue(done["ok"])
+                self.assertEqual(done["history"], [])
+                tasks = [t for t in done["tasks"] if t.get("work") == wid]
+                self.assertEqual(len(tasks), 2)
+                by_ep = {int(t["ep"]): t for t in tasks}
+                self.assertEqual(by_ep[1].get("hash"), "d" * 40)
+                self.assertEqual(by_ep[4].get("hash"), "e" * 40)
+                self.assertIn("e" * 40, str(by_ep[4].get("source_url") or ""))
+                self.assertEqual(len(added), 1)
+                saved = [t for t in (A.C.load().get("tasks") or [])
+                         if t.get("work") == wid]
+                self.assertEqual(len(saved), 2)
+            finally:
+                release.set()
 
     def test_downloads_api_heals_failed_history_for_existing_video(self):
         A = self.A
