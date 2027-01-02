@@ -2400,6 +2400,14 @@ class H(BaseHTTPRequestHandler):
                 # 拆分后的单季作品：旧 work_id 解析到对应季的新作品，并补齐
                 # series_id / season_number / group_key 供前端按作品或系列归档。
                 hist = download_history.annotate_history(hist, work_index)
+                # B站直下后上传到 115 的记录，其 STRM provider 不能覆盖来源类型。
+                for h in hist:
+                    if not isinstance(h, dict) or h.get("status") != "done":
+                        continue
+                    dtype = download_history.existing_bili_download_type(
+                        cfg.get("history") or [], h)
+                    if dtype:
+                        h["download_type"] = dtype
                 tasks_raw = download_history.annotate_history(cfg.get("tasks") or [], work_index)
                 hist, tasks_view = download_history.completed_view(
                     hist, tasks_raw, keep_active=engine.state_snapshot()["running"])

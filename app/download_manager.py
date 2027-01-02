@@ -444,9 +444,15 @@ def add_video_download(cfg, args, log=None):
                            "ep": episode, "title": title, "status": "done", "preexisting": True,
                            "stage": "目标目录已有视频", "added": int(time.time())}
                     if linked:
+                        try:
+                            import download_history as _DH
+                            dtype = (_DH.existing_bili_download_type(
+                                C.load().get("history") or [], rec) or provider)
+                        except Exception:
+                            dtype = provider
                         rec.update({"name": linked.get("name") or "",
                                     "size_bytes": _byte_count(linked.get("size")),
-                                    "download_type": provider})
+                                    "download_type": dtype})
                     if repaired:
                         rec["strm"] = repaired
                     if repaired:
@@ -457,10 +463,16 @@ def add_video_download(cfg, args, log=None):
                             pass
                     cur = C.load()
                     hist = list(cur.get("history") or [])
-                    if not any(str(h.get("work") or "") == rec["work"] and
-                               str(h.get("season") or "") == str(season) and
-                               str(h.get("ep") or "") == str(episode) and
-                               h.get("preexisting") for h in hist if isinstance(h, dict)):
+                    prior = next((h for h in reversed(hist) if isinstance(h, dict) and
+                                  str(h.get("work") or "") == rec["work"] and
+                                  str(h.get("season") or "") == str(season) and
+                                  str(h.get("ep") or "") == str(episode) and
+                                  h.get("preexisting")), None)
+                    if prior:
+                        if rec.get("download_type", "").startswith("bili_"):
+                            prior["download_type"] = rec["download_type"]
+                            C.patch({"history": hist[-300:]})
+                    else:
                         hist.append(rec)
                         C.patch({"history": hist[-300:]})
                 except Exception:

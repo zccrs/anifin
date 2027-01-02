@@ -301,6 +301,12 @@ class ValidationAndCreationTest(unittest.TestCase):
         linked = {"name": "Test - S01E01.mkv", "fid": "f1", "pc": "p1", "size": 321,
                   "mount_id": "m1", "provider": "115"}
         patched = []
+        history = [
+            {"work": work["id"], "season": 1, "ep": 1, "status": "done",
+             "preexisting": True, "download_type": "115"},
+            {"work": work["id"], "season": 1, "ep": 1, "status": "done",
+             "download_type": "bili_115", "bili_job": "bj1", "bili_kind": "115"},
+        ]
         with patch.object(video_store, "target_error", return_value=""), \
              patch.object(library, "scan", return_value=[work]), \
              patch.object(library, "invalidate"), \
@@ -310,7 +316,7 @@ class ValidationAndCreationTest(unittest.TestCase):
              patch("videolayout.ensure_work_dir"), \
              patch("played_guard.clear_local_path"), \
              patch("video_events.notify"), \
-             patch.object(DM.C, "load", return_value={"history": []}), \
+             patch.object(DM.C, "load", return_value={"history": history}), \
              patch.object(DM.C, "patch", side_effect=lambda d: patched.append(d)):
             r = DM.add_video_download(cfg, {"title": "Test", "url": MAGNET, "library": "动漫",
                                             "year": "2026", "season": 1, "episode": 1},
@@ -321,13 +327,10 @@ class ValidationAndCreationTest(unittest.TestCase):
         self.assertIn("/v/115/m1~p1/Test%20-%20S01E01.mkv", strm.read_text(encoding="utf-8"))
         self.assertEqual(cfg["tasks"], [])
         self.assertTrue(patched)
-        rec = patched[-1]["history"][-1]
-        self.assertTrue(rec["preexisting"])
-        self.assertEqual(rec["status"], "done")
-        self.assertEqual(rec["name"], "Test - S01E01.mkv")
-        self.assertEqual(rec["size_bytes"], 321)
-        self.assertEqual(rec["download_type"], "115")
-        self.assertEqual(rec["strm"], str(r["strm"]))
+        self.assertEqual(len(patched[-1]["history"]), 2)
+        existing = patched[-1]["history"][0]
+        self.assertTrue(existing["preexisting"])
+        self.assertEqual(existing["download_type"], "bili_115")
 
     def test_add_video_download_precheck_existing_quark_video_repairs_quark_strm(self):
         work = make_work()
