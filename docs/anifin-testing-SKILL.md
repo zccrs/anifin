@@ -94,7 +94,7 @@ ANIFIN_PLAYWRIGHT_LD_LIBRARY_PATH=/tmp/chromelibs/root/usr/lib/x86_64-linux-gnu:
   bash scripts/test_all.sh --e2e
 ```
 
-Playwright 使用 mock API，不依赖懒猫/真实网盘；桌面/移动两个 project。若 `web/node_modules` 不存在，先 `cd web && npm ci`。
+Playwright 使用 mock API，不依赖懒猫/真实网盘；桌面/移动两个 project。若 `web/node_modules` 不存在，先 `cd web && npm ci`。Playwright E2E 现在是手动测试用例，不进 PR 阻塞门禁：本地运行 `cd web && npm run test:e2e -- --reporter=line`（或 `bash scripts/test_all.sh --e2e`），或在 GitHub Actions 手动触发 `Playwright E2E (manual)` workflow（`workflow_dispatch`）。
 
 ## 4. 本地起 Anifin 服务（不装懒猫应用）
 

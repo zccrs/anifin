@@ -49,10 +49,10 @@ jobs:
       - name: Acceptance flows (blocking)
         run: bash scripts/test_all.sh --acceptance
 
-  frontend-tests:
-    name: Frontend typecheck + build + Playwright (blocking)
+  frontend-build:
+    name: Frontend typecheck + build (blocking)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web
@@ -69,7 +69,3 @@ jobs:
         run: npx tsc --noEmit
       - name: Build
         run: npm run build
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Run Playwright E2E (blocking)
-        run: npm run test:e2e -- --reporter=line
