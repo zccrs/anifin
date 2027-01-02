@@ -33,6 +33,7 @@ _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:
 _HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real|sub)/(\d+)\.(ts|vtt)$")
 _HLS_SEG_DURATION = 6.0
 _HLS_SUB_SEG_DURATION = 1.0
+_HLS_STATUS_REFRESH_INTERVAL = 0.5
 _HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
@@ -902,7 +903,7 @@ _HLS_PROGRESS_STATUS_TEMPLATES = (
 _HLS_PERCENT_RE = re.compile(r"(\d{1,3})\s*[%％]")
 
 
-def _hls_bucket_percent(value):
+def _hls_bucket_percent(value, step=None):
     try:
         if isinstance(value, str):
             m = re.search(r"(\d{1,3})\s*[%％]", value)
@@ -914,7 +915,8 @@ def _hls_bucket_percent(value):
     except (TypeError, ValueError):
         p = 0
     p = max(0, min(100, p))
-    return (p // _HLS_PROGRESS_STEP) * _HLS_PROGRESS_STEP
+    step = max(1, int(step or _HLS_PROGRESS_STEP))
+    return (p // step) * step
 
 
 def _hls_percent(value):
@@ -931,34 +933,36 @@ def _hls_percent(value):
     return max(0, min(100, p))
 
 
-def _hls_normalize_percent_text(text):
+def _hls_normalize_percent_text(text, step=None):
     return _HLS_PERCENT_RE.sub(
-        lambda m: "%d%%" % _hls_bucket_percent(m.group(1)), str(text or ""))
+        lambda m: "%d%%" % _hls_bucket_percent(m.group(1), step), str(text or ""))
 
 
-def _hls_task_status_text(task):
+def _hls_task_status_text(task, progress_step=None):
     if not isinstance(task, dict):
         return "等待开始下载（0%）"
     if task.get("error"):
         return "下载任务出错，请稍后重试"
     raw = str(task.get("progress_text") or "").strip()
+    percent = (_hls_percent if progress_step is None else
+               lambda value: _hls_bucket_percent(value, progress_step))
     if raw:
         if "视频整理失败" in raw:
             return "视频整理失败，等待重试"
         if "B站直下" in raw:
-            return "B站直下 %d%%" % _hls_percent(raw)
+            return "B站直下 %d%%" % percent(raw)
         if "115 离线下载" in raw:
-            return "115 离线下载 %d%%" % _hls_percent(raw)
+            return "115 离线下载 %d%%" % percent(raw)
         if "夸克离线下载中" in raw:
-            return "夸克离线下载中 %d%%" % _hls_percent(raw)
+            return "夸克离线下载中 %d%%" % percent(raw)
         if "懒猫下载器下载" in raw:
-            return "懒猫下载器下载 %d%%" % _hls_percent(raw)
+            return "懒猫下载器下载 %d%%" % percent(raw)
         if raw in _HLS_STATIC_STATUS_TEXTS:
             return raw
         if "%" in raw or "％" in raw:
-            return "下载中 %d%%" % _hls_percent(raw)
+            return "下载中 %d%%" % percent(raw)
         return "下载进行中"
-    p = _hls_percent(task.get("progress"))
+    p = percent(task.get("progress"))
     if task.get("cloud_destination") or task.get("quark_destination"):
         label = "夸克离线下载" if (
             task.get("quark_destination")
@@ -969,11 +973,11 @@ def _hls_task_status_text(task):
     return "等待开始下载（0%）"
 
 
-def _hls_status_text(info):
-    """Collapse status_for() output into the finite HLS status text space.
+def _hls_status_text(info, progress_step=None):
+    """Collapse status_for() output into stable HLS status categories.
 
-    Progress percentages are bucketed to 10% steps; title/episode/error
-    details that vary per work are mapped to fixed status categories.
+    Pass a progress_step for mode-specific progress precision (1% for VTT,
+    10% for legacy text TS); title/episode/error details map to fixed text.
     """
     if isinstance(info, dict):
         if info.get("error"):
@@ -982,7 +986,7 @@ def _hls_status_text(info):
             return "试看下载未能开始，请稍后重新点击播放"
         task = info.get("task")
         if isinstance(task, dict):
-            return _hls_task_status_text(task)
+            return _hls_task_status_text(task, progress_step)
         if info.get("refreshing"):
             return "已触发来源刷新，正在刷新"
         text = str(info.get("text") or "").strip()
@@ -998,7 +1002,7 @@ def _hls_status_text(info):
             return "尚未下载，请重新点击播放"
         if "正在准备播放" in text or "正在搜索" in text:
             return "正在搜索片源…"
-        return _hls_normalize_percent_text(text or "正在搜索片源…")
+        return _hls_normalize_percent_text(text or "正在搜索片源…", progress_step)
     raw = str(info or "").strip() or "正在搜索片源…"
     if "找不到对应的番剧" in raw:
         return "找不到对应的番剧信息"
@@ -1014,7 +1018,7 @@ def _hls_status_text(info):
         return "尚未下载，请重新点击播放"
     if "正在准备播放" in raw or "正在搜索片源" in raw:
         return "正在搜索片源…"
-    return _hls_normalize_percent_text(raw)
+    return _hls_normalize_percent_text(raw, progress_step)
 
 
 def _hls_prewarm_texts():
@@ -1802,6 +1806,13 @@ def _hls_refresh_status(session, cfg, trace, deadline):
         if (session.get("ready") or session.get("real_started")
                 or session.get("real_done") or session.get("fallback")):
             return
+        now = time.monotonic()
+        if now - float(session.get("status_refresh_at") or 0) < _HLS_STATUS_REFRESH_INTERVAL:
+            return
+        # Claim the refresh slot before releasing the lock so simultaneous VTT
+        # requests cannot all query status_for() at once.
+        session["status_refresh_at"] = now
+        progress_step = 1 if session.get("subtitles", True) else _HLS_PROGRESS_STEP
     try:
         info = _bounded_call(
             deadline,
@@ -1811,7 +1822,7 @@ def _hls_refresh_status(session, cfg, trace, deadline):
     except Exception:
         info = None
     if isinstance(info, dict):
-        text = _hls_status_text(info)
+        text = _hls_status_text(info, progress_step=progress_step)
         if text:
             with _HLS_LOCK:
                 if (session.get("ready") or session.get("real_started")
@@ -2483,6 +2494,15 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
                 if not session_sub:
                     handler.send_error(404)
                     return
+                now = time.time()
+                with _HLS_LOCK:
+                    session_sub["last_seen"] = now
+                try:
+                    cfg_sub = timing.timed(trace, "config_load", C.load)
+                    _hls_refresh_status(
+                        session_sub, cfg_sub, trace, time.monotonic() + 1.5)
+                except Exception:
+                    pass
                 payload = _hls_subtitle_vtt(session_sub, hls_seg["index"]).encode("utf-8")
                 compressed = hls_utils.accepts_gzip(getattr(handler, "headers", {}))
                 if compressed:
