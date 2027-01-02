@@ -22,6 +22,10 @@ class HistoryTests(unittest.TestCase):
         ]
         self.assertEqual(dh.existing_bili_download_type(history, target), "bili_115")
         self.assertEqual(dh.existing_bili_download_type(history[:1], target), "")
+        latest_generic = [history[-1],
+                          {"work": "w", "season": 1, "ep": 44, "hash": "new-torrent",
+                           "download_type": "115"}]
+        self.assertEqual(dh.existing_bili_download_type(latest_generic, target), "")
         self.assertEqual(dh.existing_bili_download_type([
             {"work": "w", "season": 1, "ep": 44, "download_type": "bili_local"}], target),
             "bili_local")

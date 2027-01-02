@@ -68,9 +68,9 @@ def existing_bili_download_type(history, item):
         return ""
     for old in reversed(list(history or [])):
         if isinstance(old, dict) and record_key(old) == key:
-            found = bili_download_type(old)
-            if found:
-                return found
+            # Like completed_view, the latest record for this episode is
+            # authoritative, including when it records a generic attempt.
+            return bili_download_type(old)
     return ""
 
 
