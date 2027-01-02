@@ -1,7 +1,9 @@
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -59,6 +61,98 @@ class DriveTest(unittest.TestCase):
             self.assertIn("/v/local/", Path(cfg["history"][0]["strm"]).read_text())
             self.assertFalse(cfg["tasks"])
             self.assertFalse((self.home / "下载/sample.mp4").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "coarse filesystem clock is Linux-specific")
+    def test_fresh_source_in_submit_tick_is_removed(self):
+        tick = time.clock_gettime_ns(5)
+        while time.time_ns() <= tick:
+            tick = time.clock_gettime_ns(5)
+        target = {"uid": "alice", "source": "/下载", "path": "/电影"}
+        # A file created right after submit is stamped with the coarse tick
+        # floor, which can be earlier than a fine-grained wall clock reading.
+        with patch("time.clock_gettime_ns", return_value=tick), \
+                patch.object(drive, "call", return_value={"id": "a" * 32}):
+            local = drive.submit(target, "https://example.org/sample.mp4")
+        self.assertFalse(local.get("preexisting_sources"))
+        stat = SimpleNamespace(st_ctime_ns=tick, st_ino=2, st_dev=1, st_size=4)
+
+        class _File:
+            name = "sample.mp4"
+
+            def __init__(self, ctime_ns):
+                self.deleted = False
+                self._stat = SimpleNamespace(st_ctime_ns=ctime_ns, st_ino=2,
+                                             st_dev=1, st_size=4)
+
+            def lstat(self):
+                return self._stat
+
+            def stat(self):
+                return self._stat
+
+            def is_symlink(self):
+                return False
+
+            def is_file(self):
+                return True
+
+            def samefile(self, other):
+                return False
+
+            def unlink(self):
+                self.deleted = True
+
+        src = _File(tick)
+        dst = _File(tick)
+        task = {"submitted_ns": local["submitted_ns"],
+                "preexisting_sources": local.get("preexisting_sources") or {},
+                "_transfers": [(src, dst, stat)]}
+        drive.finish_transfer(task)
+        self.assertTrue(src.deleted)
+        self.assertNotIn("warning", task)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "coarse filesystem clock is Linux-specific")
+    def test_preexisting_source_in_submit_tick_is_kept(self):
+        src = self.home / "下载/sample.mp4"
+        src.write_bytes(b"test")
+        before = src.stat()
+        dest = self.home / "电影/电影/Demo/Demo.mp4"
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"test")
+        target = {"uid": "alice", "source": "/下载", "path": "/电影"}
+        # Pre-existing file in the submit tick shares its coarse timestamp.
+        with patch("time.clock_gettime_ns", return_value=before.st_ctime_ns), \
+                patch.object(drive, "call", return_value={"id": "a" * 32}):
+            local = drive.submit(target, "https://example.org/sample.mp4")
+        self.assertEqual(local["preexisting_sources"].get("sample.mp4"),
+                         [before.st_dev, before.st_ino, before.st_ctime_ns, before.st_size])
+        task = {"submitted_ns": local["submitted_ns"],
+                "preexisting_sources": local["preexisting_sources"],
+                "_transfers": [(src, dest, before)]}
+        drive.finish_transfer(task)
+        self.assertTrue(src.exists())
+        self.assertIn("warning", task)
+        self.assertNotIn("preexisting_sources", task)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "coarse filesystem clock is Linux-specific")
+    def test_overwritten_preexisting_source_is_removed(self):
+        src = self.home / "下载/sample.mp4"
+        src.write_bytes(b"test")
+        dest = self.home / "电影/电影/Demo/Demo.mp4"
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"new download")
+        target = {"uid": "alice", "source": "/下载", "path": "/电影"}
+        with patch("time.clock_gettime_ns", return_value=src.stat().st_ctime_ns), \
+                patch.object(drive, "call", return_value={"id": "a" * 32}):
+            local = drive.submit(target, "https://example.org/sample.mp4")
+        src.write_bytes(b"new download")
+        before = src.stat()
+        task = {"submitted_ns": local["submitted_ns"],
+                "preexisting_sources": local["preexisting_sources"],
+                "_transfers": [(src, dest, before)]}
+        drive.finish_transfer(task)
+        self.assertFalse(src.exists())
+        self.assertNotIn("warning", task)
 
     def test_same_directory_and_unowned_source(self):
         for dest in ["/下载", "/电影"]:

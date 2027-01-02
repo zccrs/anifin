@@ -1909,12 +1909,15 @@ def process_local_tasks(cfg, local_tasks, meta_dir, result, record, log=None):
                 task.pop("resubmit_pending", None)
                 task.pop("error", None)
                 task.pop("_transfers", None)
+                task.pop("preexisting_sources", None)
                 task.pop("retrieved", None)
                 task["downloader_id"] = local.get("downloader_id") or task.get("downloader_id")
                 if isinstance(local.get("destination"), dict):
                     task["destination"] = local["destination"]
                 if local.get("submitted_ns") is not None:
                     task["submitted_ns"] = local["submitted_ns"]
+                if local.get("preexisting_sources") is not None:
+                    task["preexisting_sources"] = local["preexisting_sources"]
                 task["status"] = "waiting"
                 task["progress"] = 0
                 task.pop("progress_text", None)

@@ -1896,7 +1896,8 @@ def _submit_video_fallback(cfg, task, log=_log, primary_error=""):
         task["fallback_error"] = str(exc)[:120]
         return ""
     for key in ("cloud_destination", "cloud_hash", "downloader_id", "destination",
-                "submitted_ns", "status", "progress", "progress_text", "retrieved", "_transfers",
+                "submitted_ns", "preexisting_sources", "status", "progress", "progress_text",
+                "retrieved", "_transfers",
                 "_staged_items", "_legacy_staged", "_normalizing", "_115_check_at",
                 "_115_ready_since", "_quark_check_at", "_quark_ready_since",
                 "error", "fallback_error", "retries", "retry_after",

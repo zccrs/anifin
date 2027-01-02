@@ -7,6 +7,8 @@ import os
 import re
 import secrets
 import shutil
+import stat
+import sys
 import tempfile
 import time
 import uuid
@@ -122,15 +124,62 @@ def configure(headers, body):
     return dict(uid=uid, source=src, path=dst)
 
 
+_CLOCK_REALTIME_COARSE = 5  # Linux ABI; filesystem inode timestamps use this tick
+
+
+def _fs_clock_ns():
+    """Now on the clock that stamps downloaded files.
+
+    File ctime/mtime are quantized to the kernel coarse tick (1-10 ms), so a
+    file the downloader creates right after submit can carry a timestamp
+    earlier than a fine-grained ``time.time_ns()`` submission time. Record the
+    submission on the same coarse clock so finish_transfer never treats a fresh
+    download as older than the task.
+    """
+    if sys.platform.startswith("linux"):
+        try:
+            return time.clock_gettime_ns(_CLOCK_REALTIME_COARSE)
+        except (AttributeError, OSError):
+            pass
+    return time.time_ns()
+
+
+def _source_snapshot(source, started):
+    """Identify source files that share the submission coarse tick.
+
+    Files created just before submit can carry the same tick timestamp as
+    files created just after, so finish_transfer needs their pre-submit
+    identities to avoid deleting an unchanged pre-existing file.
+    """
+    snapshot = {}
+    try:
+        entries = list(source.iterdir())
+    except OSError:
+        return snapshot
+    for path in entries:
+        if not path.name.lower().endswith(VIDEO):
+            continue
+        try:
+            st = path.lstat()
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode) or st.st_ctime_ns < started:
+            continue
+        snapshot[path.name] = [st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size]
+    return snapshot
+
+
 def submit(target, url):
     uid = target["uid"]
     resolve(uid, target["path"])
-    resolve(uid, target["source"])
-    started = time.time_ns()
+    source = resolve(uid, target["source"])
+    started = _fs_clock_ns()
+    preexisting = _source_snapshot(source, started)
     r = call(ticket(uid), "create_download_task", url=url)
     if not re.fullmatch("[0-9a-f]{32}", r.get("id", "")):
         raise ValueError("下载器未返回有效任务编号")
-    return {"downloader_id": r["id"], "destination": dict(target), "submitted_ns": started}
+    return {"downloader_id": r["id"], "destination": dict(target), "submitted_ns": started,
+            "preexisting_sources": preexisting}
 
 
 def destination_file(target, name, task=None, variant=""):
@@ -229,10 +278,13 @@ def completed(task, cfg=None):
 
 def finish_transfer(task):
     """Only remove files belonging to a completed task after every STRM is written."""
+    preexisting = task.pop("preexisting_sources", None) or {}
     for src, dst, before in task.pop("_transfers", []):
         try:
             current = src.lstat()
+            identity = [before.st_dev, before.st_ino, before.st_ctime_ns, before.st_size]
             if (not task.get("submitted_ns") or before.st_ctime_ns < task["submitted_ns"]
+                    or preexisting.get(src.name) == identity
                     or before.st_ino != current.st_ino or before.st_dev != current.st_dev
                     or before.st_ctime_ns != current.st_ctime_ns or dst.is_symlink()
                     or not dst.is_file() or dst.stat().st_size != before.st_size
