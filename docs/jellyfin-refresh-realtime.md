@@ -186,10 +186,11 @@
 - `jfproxy` 检测开始播放请求：`GET/POST /Items|Videos/{id}/PlaybackInfo`，以及 `POST /Sessions/Playing`、`/Sessions/Playing/Started` 的 `ItemId`；`/Sessions/Playing/Progress`、`Stopped` 和 `stream` 不触发。
 - `danmu_refresh.ensure_playback_danmu`：
   - 先请求插件 `/api/danmu/{id}`，已有 XML 则跳过；
-  - 同一集 5 分钟内去重节流（`PLAYBACK_COOLDOWN_SECONDS=300`），避免一次播放的多个请求重复触发；
+  - 同一集 5 分钟内去重节流（`PLAYBACK_COOLDOWN_SECONDS=300`），只在成功保存或已回退插件排队后占用冷却；失败不占位，下次触发会重试；同一集并发/重复触发直接忽略且不写入「跳过」记录；
   - 剧集已有 `DanmuID` 时优先按该来源下载；否则用季 `DanmuID` 或按标题/年份/集数匹配来源，写入剧集 `DanmuID`；
   - 通过插件 `/api/{site}/danmu/{commentId}/download` 获取 XML，由 Anifin 原子写入可写 upper（`meta_layout.writable_meta_root()`），并将 `quarter-library` / `user-library` / `meta-view` 路径映射回真实元数据相对路径；
   - 下载或写入失败时回退到插件 `/api/danmu/{id}/refresh`（`ForceSingle`）作为兼容路径。手动单集/整季 refresh 在插件自动下载关闭后也走同一显式触发/写入链路。
+- 弹幕下载记录：已有 XML 的跳过记录会按需读取剧集元数据补齐作品/季/集标题；同一任务的重复「跳过」合并为一条且不重复发布 SSE 事件；已保存记录不会被跳过覆盖，旧版持久化的「300 秒内已检查」节流跳过行在加载时清理。
 - `danmu_api`（`cloud.lazycat.app.danmu-api`）默认 `RATE_LIMIT_MAX_REQUESTS=3/min` 调整为 `50/min`（服务端说明上限 50，0 表示不限流），避免单集播放的搜索+分集+下载请求触发 429。
 
 ### 12.2 测试与发布核验（2.1.36）

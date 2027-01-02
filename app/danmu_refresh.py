@@ -51,7 +51,11 @@ GUID_RE = re.compile(r"^[0-9a-fA-F-]{32,36}$")
 # Serialize all background refresh work through this process-wide lock.
 _REFRESH_LOCK = threading.Lock()
 PLAYBACK_COOLDOWN_SECONDS = 300
+PLAYBACK_ITEM_FIELDS = (
+    "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,SeriesId,"
+    "SeriesName,ProductionYear,Name,Type,Path")
 _PLAYBACK_RECENT = {}
+_PLAYBACK_ACTIVE = set()
 _PLAYBACK_LOCK = threading.Lock()
 _ITEM_META_CACHE = {}
 _ITEM_META_LOCK = threading.Lock()
@@ -773,9 +777,7 @@ def save_episode_danmu(item_id, base, token, user_id="", item=None, season=None,
         return {"ok": False, "error": "missing jellyfin connection"}
     if item is None:
         item = _fetch_item(
-            req, base, token, user_id, item_id,
-            "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,SeriesId,"
-            "SeriesName,ProductionYear,Name,Type,Path")
+            req, base, token, user_id, item_id, PLAYBACK_ITEM_FIELDS)
     if not isinstance(item, dict) or item.get("Type") != "Episode":
         return {"ok": False, "error": "not an episode"}
     if season is None:
@@ -872,18 +874,57 @@ def _season_episode_ids(req, base, token, user_id, season_id):
         return []
 
 
-def _playback_throttled(item_id, now=None):
+def _throttled_locked(item_id, now):
+    previous = _PLAYBACK_RECENT.get(item_id)
+    return previous is not None and now - previous < PLAYBACK_COOLDOWN_SECONDS
+
+
+def _playback_begin(item_id, now=None):
+    """Claim one playback check, rejecting cooldown hits and concurrent checks."""
     now = time.monotonic() if now is None else now
     with _PLAYBACK_LOCK:
-        previous = _PLAYBACK_RECENT.get(item_id)
-        if previous is not None and now - previous < PLAYBACK_COOLDOWN_SECONDS:
-            return True
+        if _throttled_locked(item_id, now):
+            return "throttled"
+        if item_id in _PLAYBACK_ACTIVE:
+            return "busy"
+        _PLAYBACK_ACTIVE.add(item_id)
+        return ""
+
+
+def _playback_end(item_id, now=None, *, cooldown=False):
+    now = time.monotonic() if now is None else now
+    with _PLAYBACK_LOCK:
+        _PLAYBACK_ACTIVE.discard(item_id)
+        if not cooldown:
+            return
         if len(_PLAYBACK_RECENT) > 512:
             for key in [k for k, ts in _PLAYBACK_RECENT.items()
                         if now - ts >= PLAYBACK_COOLDOWN_SECONDS]:
                 _PLAYBACK_RECENT.pop(key, None)
         _PLAYBACK_RECENT[item_id] = now
-        return False
+
+
+def _has_cached_item_meta(item_id):
+    with _ITEM_META_LOCK:
+        meta = _ITEM_META_CACHE.get(item_id)
+    return bool(meta and (meta.get("series") or meta.get("season") is not None
+                          or meta.get("episode") is not None
+                          or meta.get("episode_name")))
+
+
+def _playback_item_meta(item_id, base, token, user_id, req):
+    """Best-effort metadata lookup for skip records when the cache is empty."""
+    if _has_cached_item_meta(item_id):
+        return None
+    try:
+        item = _fetch_item(
+            req, base, token, user_id, item_id, PLAYBACK_ITEM_FIELDS)
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(item, dict):
+        _cache_item_meta(item_id, item)
+        return item
+    return None
 
 
 def _cache_item_meta(item_id, item):
@@ -937,7 +978,9 @@ def ensure_playback_danmu(item_id, base, token, user_id="", req=None, now=None):
     the same item, resolves the Season source when needed, downloads the XML
     through the plugin and writes it into the writable upper layer. Falls back
     to alternative plugin-matched sources and then the plugin's ForceSingle
-    download. Every trigger and outcome is recorded for the downloads page.
+    download. Successful/queued attempts occupy the playback cooldown; failures
+    retry on the next trigger. In-flight and cooldown hits are ignored without
+    writing skip rows so the previous task state stays visible.
     """
     req = req or jelly._req
     base = str(base or "").rstrip("/")
@@ -946,11 +989,11 @@ def ensure_playback_danmu(item_id, base, token, user_id="", req=None, now=None):
         out = {"ok": False, "error": "missing jellyfin connection"}
         _record_playback(item_id, "failed", result=out, message="播放触发失败")
         return out
-    _record_playback(item_id, "triggered", message="播放触发弹幕下载检查")
     try:
         if _danmu_exists(req, base, token, item_id):
+            item = _playback_item_meta(item_id, base, token, user_id, req)
             out = {"ok": True, "skipped": True, "reason": "exists"}
-            _record_playback(item_id, "skipped", result=out,
+            _record_playback(item_id, "skipped", item=item, result=out,
                              reason="exists", message="已有弹幕 XML，跳过下载")
             return out
     except Exception as exc:  # noqa: BLE001
@@ -959,53 +1002,56 @@ def ensure_playback_danmu(item_id, base, token, user_id="", req=None, now=None):
         _record_playback(item_id, "failed", result=out,
                          error=str(exc)[:160], message="弹幕状态检查失败")
         return out
-    if _playback_throttled(item_id, now=now):
-        out = {"ok": True, "skipped": True, "reason": "throttled"}
-        _record_playback(item_id, "skipped", result=out,
-                         reason="throttled",
-                         message=f"{PLAYBACK_COOLDOWN_SECONDS} 秒内已检查，跳过重复下载")
-        return out
-    with _REFRESH_LOCK:
-        try:
-            item = _fetch_item(
-                req, base, token, user_id, item_id,
-                "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,SeriesId,"
-                "SeriesName,ProductionYear,Name,Type,Path")
-            if not isinstance(item, dict):
-                out = {"ok": False, "error": "item not found"}
+    blocked = _playback_begin(item_id, now=now)
+    if blocked:
+        return {"ok": True, "skipped": True, "reason": blocked}
+    cooldown = False
+    try:
+        with _REFRESH_LOCK:
+            try:
+                item = _fetch_item(
+                    req, base, token, user_id, item_id, PLAYBACK_ITEM_FIELDS)
+                if not isinstance(item, dict):
+                    out = {"ok": False, "error": "item not found"}
+                    _record_playback(item_id, "failed", result=out,
+                                     message="未找到剧集元数据")
+                    return out
+                _cache_item_meta(item_id, item)
+                _record_playback(item_id, "triggered", item=item,
+                                 message="播放触发弹幕下载检查")
+                if item.get("Type") != "Episode":
+                    out = {"ok": True, "skipped": True, "reason": "not an episode"}
+                    _record_playback(item_id, "skipped", item=item, result=out,
+                                     reason="not an episode", message="非剧集，跳过弹幕下载")
+                    return out
+                saved = save_episode_danmu(
+                    item_id, base, token, user_id=user_id, item=item, req=req)
+                if saved.get("ok") and saved.get("saved"):
+                    _record_playback(item_id, "saved", item=item, result=saved,
+                                     message="弹幕下载成功并写入元数据层"
+                                     + ("（已自动切换可用源）" if saved.get("fallback") else ""))
+                    cooldown = True
+                    return saved
+                if _trigger_plugin_refresh(req, base, token, item_id):
+                    out = {"ok": True, "queued": True, "fallback": True,
+                           "item_id": item_id}
+                    _record_playback(item_id, "queued", item=item, result=saved,
+                                     message="已回退为插件 ForceSingle 排队下载",
+                                     reason="plugin refresh")
+                    cooldown = True
+                    return out
+                out = saved if not saved.get("ok") else {
+                    "ok": False, "error": "plugin refresh failed"}
+                _record_playback(item_id, "failed", item=item, result=out,
+                                 message="弹幕下载失败")
+                return out
+            except Exception as exc:  # noqa: BLE001
+                out = {"ok": False, "error": str(exc)[:160]}
                 _record_playback(item_id, "failed", result=out,
-                                 message="未找到剧集元数据")
+                                 message="弹幕下载异常")
                 return out
-            _cache_item_meta(item_id, item)
-            if item.get("Type") != "Episode":
-                out = {"ok": True, "skipped": True, "reason": "not an episode"}
-                _record_playback(item_id, "skipped", item=item, result=out,
-                                 reason="not an episode", message="非剧集，跳过弹幕下载")
-                return out
-            saved = save_episode_danmu(
-                item_id, base, token, user_id=user_id, item=item, req=req)
-            if saved.get("ok") and saved.get("saved"):
-                _record_playback(item_id, "saved", item=item, result=saved,
-                                 message="弹幕下载成功并写入元数据层"
-                                 + ("（已自动切换可用源）" if saved.get("fallback") else ""))
-                return saved
-            if _trigger_plugin_refresh(req, base, token, item_id):
-                out = {"ok": True, "queued": True, "fallback": True,
-                       "item_id": item_id}
-                _record_playback(item_id, "queued", item=item, result=saved,
-                                 message="已回退为插件 ForceSingle 排队下载",
-                                 reason="plugin refresh")
-                return out
-            out = saved if not saved.get("ok") else {
-                "ok": False, "error": "plugin refresh failed"}
-            _record_playback(item_id, "failed", item=item, result=out,
-                             message="弹幕下载失败")
-            return out
-        except Exception as exc:  # noqa: BLE001
-            out = {"ok": False, "error": str(exc)[:160]}
-            _record_playback(item_id, "failed", result=out,
-                             message="弹幕下载异常")
-            return out
+    finally:
+        _playback_end(item_id, now=now, cooldown=cooldown)
 
 
 def _send_json(handler, status, payload):
@@ -1152,8 +1198,7 @@ def intercept(handler, host, port):
                             jelly._req, base, token, user_id, item_id):
                         ep_item = _fetch_item(
                             jelly._req, base, token, user_id, ep_id,
-                            "ProviderIds,IndexNumber,ParentIndexNumber,SeasonId,"
-                            "SeriesId,SeriesName,ProductionYear,Name,Type,Path")
+                            PLAYBACK_ITEM_FIELDS)
                         saved = False
                         if isinstance(ep_item, dict):
                             saved = bool(save_episode_danmu(

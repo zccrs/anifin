@@ -199,6 +199,85 @@ class DanmuHistoryTests(unittest.TestCase):
         self.assertEqual({r["item_id"] for r in rows}, {"o" * 32, "n" * 32})
         self.assertEqual(danmu_history.latest_seq(), 2)
 
+    def test_repeated_skip_updates_same_row_without_new_event(self):
+        first = danmu_history.record(
+            "skipped", item_id="s" * 32, series="魂环", season=1, episode=1,
+            episode_name="1輪目", reason="exists", message="已有弹幕 XML，跳过下载")
+        seq = danmu_history.latest_seq()
+        published = []
+        off = events.subscribe("danmu.download", published.append)
+        self.addCleanup(off)
+        second = danmu_history.record(
+            "skipped", item_id="s" * 32, series="魂环", season=1, episode=1,
+            episode_name="1輪目", reason="exists", message="已有弹幕 XML，跳过下载")
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(second["seq"], first["seq"])
+        self.assertEqual(danmu_history.latest_seq(), seq)
+        self.assertEqual(danmu_history.records()[0]["seq"], first["seq"])
+        self.assertEqual(published, [])
+
+    def test_skip_metadata_backfill_updates_existing_row(self):
+        first = danmu_history.record(
+            "skipped", item_id="t" * 32, reason="exists",
+            message="已有弹幕 XML，跳过下载")
+        self.assertEqual(first["series"], "")
+        second = danmu_history.record(
+            "skipped", item_id="t" * 32, series="魂环", season=1, episode=1,
+            episode_name="1輪目", reason="exists", message="已有弹幕 XML，跳过下载")
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(second["series"], "魂环")
+        self.assertEqual(second["season"], 1)
+        self.assertEqual(second["episode"], 1)
+        self.assertEqual(second["episode_name"], "1輪目")
+        self.assertEqual(danmu_history.latest_seq(), 2)
+        third = danmu_history.record(
+            "skipped", item_id="t" * 32, series="魂环", season=1, episode=1,
+            episode_name="1輪目", reason="exists", message="已有弹幕 XML，跳过下载")
+        self.assertEqual(third["seq"], second["seq"])
+        self.assertEqual(danmu_history.latest_seq(), 2)
+
+    def test_saved_record_not_downgraded_by_skip(self):
+        saved = danmu_history.record(
+            "saved", item_id="u" * 32, series="作品", season=1, episode=1,
+            provider="danmuapi:1")
+        seq = danmu_history.latest_seq()
+        skipped = danmu_history.record(
+            "skipped", item_id="u" * 32, series="作品", season=1, episode=1,
+            reason="exists", message="已有弹幕 XML，跳过下载")
+        self.assertEqual(skipped["id"], saved["id"])
+        self.assertEqual(skipped["status"], "saved")
+        self.assertEqual(skipped["provider"], "danmuapi:1")
+        self.assertEqual(skipped["seq"], saved["seq"])
+        self.assertEqual(danmu_history.latest_seq(), seq)
+        self.assertEqual(danmu_history.records()[0]["status"], "saved")
+
+    def test_legacy_throttled_skips_dropped_on_load(self):
+        legacy = {
+            "seq": 3,
+            "records": [
+                {"id": "dm-old-1", "seq": 1, "at": 10, "time": "t1",
+                 "status": "skipped", "item_id": "a" * 32, "series": "",
+                 "season": None, "episode": None, "episode_name": "",
+                 "site_id": "", "comment_id": "", "provider": "",
+                 "message": "300 秒内已检查，跳过重复下载", "error": "",
+                 "reason": "throttled"},
+                {"id": "dm-old-2", "seq": 2, "at": 20, "time": "t2",
+                 "status": "failed", "item_id": "b" * 32, "series": "作品",
+                 "season": 1, "episode": 1, "episode_name": "",
+                 "site_id": "", "comment_id": "", "provider": "",
+                 "message": "弹幕下载失败", "error": "no matching source",
+                 "reason": ""},
+            ],
+        }
+        with open(danmu_history.PATH, "w", encoding="utf-8") as stream:
+            json.dump(legacy, stream, ensure_ascii=False)
+        with patch.object(danmu_history, "_LOADED", False):
+            rows = danmu_history.records()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["item_id"], "b" * 32)
+            self.assertEqual(rows[0]["status"], "failed")
+            self.assertEqual(danmu_history.latest_seq(), 3)
+
     def test_records_are_bounded(self):
         for _ in range(danmu_history.MAX_RECORDS + 25):
             danmu_history.record("skipped", reason="throttled")
