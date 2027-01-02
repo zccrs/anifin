@@ -59,6 +59,16 @@ class ChangelogTests(unittest.TestCase):
         summary = main._meta_job_changelog({"changelog": expected, "done": "6"})
         self.assertEqual(summary, "新增 1 部；修改 0 部；删除 0 部；更改 6 个文件。")
 
+    def test_meta_job_replaces_negative_file_count_in_existing_summary(self):
+        existing = "新增 0 部；修改 0 部；删除 0 部；更改 -2 个文件。"
+        summary = main._meta_job_changelog({"changelog": existing, "done": 5})
+        self.assertEqual(summary, "新增 0 部；修改 0 部；删除 0 部；更改 5 个文件。")
+        self.assertNotIn("-2 个文件", summary)
+
+        summary = main._meta_job_changelog({"changelog": existing, "done": -1})
+        self.assertIn("更改 0 个文件", summary)
+        self.assertNotIn("-2 个文件", summary)
+
     def test_meta_job_preserves_existing_file_count_and_normalizes_legacy_done(self):
         existing = "新增 1 部；修改 0 部；删除 0 部；更改 2 个文件。"
         self.assertEqual(main._meta_job_changelog({"changelog": existing, "done": 8}), existing)
