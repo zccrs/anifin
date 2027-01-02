@@ -16,7 +16,8 @@ import jfproxy
 import direct_stream
 import placeholder
 
-CFG = {"public_base": "https://anifin.example", "jellyfin": {"api_key": "secret"}}
+CFG = {"public_base": "https://anifin.example", "jellyfin": {"api_key": "secret"},
+       "placeholder_hls_subtitles": False}
 INTERNAL = "http://anifin.cloud.lazycat.app.anifin.lzcapp:8787"
 PATH = "/v/placeholder/336d316f770c/S01E01"
 
@@ -94,6 +95,61 @@ class PlaybackUrlsTest(unittest.TestCase):
         }]}
         self.assertTrue(P.normalize_playback_info(data, cfg))
         self.assertEqual(data["MediaSources"], [real_source])
+
+    def test_hls_placeholder_advertises_senplayer_external_subtitle_stream(self):
+        item_id = "a" * 32
+        source_id = "placeholder-source"
+        source = {"Id": source_id, "Path": INTERNAL + PATH,
+                  "Container": "strm", "MediaStreams": []}
+        data = {"MediaSources": [source]}
+        cfg = dict(CFG, placeholder_hls_subtitles=True)
+
+        self.assertTrue(P.normalize_playback_info(data, cfg, item_id=item_id))
+        subtitle = next(s for s in source["MediaStreams"]
+                        if s["Type"] == "Subtitle")
+        self.assertEqual(subtitle["Codec"], "webvtt")
+        self.assertEqual(subtitle["DeliveryMethod"], "Hls")
+        self.assertEqual(subtitle["DeliveryUrl"], INTERNAL + PATH + "/hls/subs.m3u8")
+        cfg = dict(CFG)
+        self.assertTrue(P.rewrite(data, {"Host": "anifin.example"}, cfg,
+                                  user_id="b" * 32, item_id=item_id))
+        claims = P.claims(subtitle["DeliveryUrl"].split(P.PREFIX, 1)[1], cfg)
+        self.assertEqual(claims[1:], [PATH + "/hls/subs.m3u8", item_id, "b" * 32])
+
+        class Handler:
+            command = "GET"
+            def __init__(self):
+                self.wfile = io.BytesIO()
+                self.headers_out = []
+                self.status = None
+            def send_response(self, status): self.status = status
+            def send_header(self, name, value): self.headers_out.append((name, value))
+            def end_headers(self): pass
+
+        session = {"ph_text": "正在离线下载 42%", "subtitle_title": "测试番剧 第 1 集"}
+        key = P._subtitle_source_key(item_id, source_id, subtitle["Index"])
+        with P._PLACEHOLDER_SUBTITLE_LOCK:
+            P._PLACEHOLDER_SUBTITLE_SOURCES[key] = (PATH, 9999999999)
+        self.addCleanup(P._PLACEHOLDER_SUBTITLE_SOURCES.pop, key, None)
+        handler = Handler()
+        with patch.object(placeholder, "_hls_session", return_value=session):
+            self.assertTrue(P.serve_placeholder_subtitle(
+                handler, item_id, source_id, subtitle["Index"]))
+        self.assertEqual(handler.status, 200)
+        self.assertIn(b"WEBVTT", handler.wfile.getvalue())
+        self.assertIn("42%", handler.wfile.getvalue().decode())
+
+    def test_jellyfin_standard_subtitle_stream_is_intercepted_by_anifin(self):
+        item_id, source_id, index = "a" * 32, "placeholder-source", "2"
+        handler = SimpleNamespace(
+            path="/jellyfin/Videos/%s/%s/Subtitles/%s/Stream.webvtt" %
+                 (item_id, source_id, index),
+            command="GET")
+        with patch.object(P, "serve_placeholder_subtitle", return_value=True) as serve, \
+             patch.object(jfproxy, "upstream") as upstream:
+            jfproxy.proxy(handler)
+        serve.assert_called_once_with(handler, item_id, source_id, index)
+        upstream.assert_not_called()
 
     def test_web_device_profile_marks_placeholder_hls_as_direct_playable(self):
         # Mirrors the direct HLS entries built by jellyfin-web's

@@ -1,6 +1,14 @@
 {
   "versions": [
     {
+      "version": "2.1.126",
+      "date": "2027-01-02",
+      "changes": [
+        "状态字幕改为复用进 fMP4 媒体分片的可选 soft subtitle track，不再请求独立 WebVTT 清单；6 秒占位素材按 3 秒切成两段循环播放，每段携带当前状态 cue。",
+        "正片保留原视频编码并作为一个整集大分片接入播放清单，附短暂就绪字幕 cue；新增 fMP4 init/segment Range 分块转发。"
+      ]
+    },
+    {
       "version": "2.1.125",
       "date": "2027-01-02",
       "changes": [
