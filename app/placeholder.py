@@ -4,7 +4,7 @@
 播放请求到达时：
 - 已有真实视频/.strm → 302 到真实播放地址；
 - 真实视频未就绪 → 先按 placeholder_wait_seconds 等待，超时后返回占位 HLS 流
-  （内置 2 秒 4K 占位视频循环 3 次为 6 秒分片 + 每秒刷新的 WebVTT 状态字幕）；
+  （内置 6 秒 4K 占位视频直接作为 6 秒分片 + 每秒刷新的 WebVTT 状态字幕）；
 - 真实视频就绪后按 placeholder_hls_ready_mode 处理：默认保持占位流、占位视频
   与字幕提示直到用户重新点播，重新点播走原路径；continue 则切真实分片续播；
 - 未加入喜爱 → 同时触发单集试看下载。
@@ -37,7 +37,7 @@ _HLS_FRAME_RATE = 24
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
-_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v7"
+_HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v8"
 _HLS_PLACEHOLDER_ASSET = os.path.join("assets", "placeholder-loop.mp4")
 _HLS_REAL_TIMEOUT = 1800
 _HLS_READY_HOLD_SECONDS = 2.0
@@ -1310,9 +1310,9 @@ def _hls_ph_cc_plan(session, path, index):
 def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
     """Return a cached placeholder H.264 + silent AAC TS segment.
 
-    Static mode loops the bundled 2s 4K H.264 asset three times into a 6s
+    Static mode muxes the bundled 6s 4K H.264 asset directly into a 6s
     segment (video copied at native dimensions, scaled/re-encoded only for
-    explicit legacy dimensions) and muxes a silent AAC stereo track.
+    explicit legacy dimensions) with a silent AAC stereo track.
     """
     text = str(text or "") if static else _hls_status_text(text)
     wrapped = _wrap(text)
@@ -1356,7 +1356,7 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
             if static:
                 cmd = [
                     ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
-                    "-stream_loop", "2", "-i", asset,
+                    "-i", asset,
                     "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
                     "-map", "0:v:0", "-map", "1:a:0",
                     "-t", "%g" % _HLS_SEG_DURATION,
@@ -1370,8 +1370,8 @@ def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
                         "%d.%d" % (level // 10, level % 10),
                         "-preset", "superfast", "-crf", "28", "-pix_fmt", "yuv420p",
                         "-r", str(_HLS_FRAME_RATE),
-                        "-g", str(_HLS_FRAME_RATE * 2),
-                        "-keyint_min", str(_HLS_FRAME_RATE * 2),
+                        "-g", str(_HLS_FRAME_RATE * int(round(_HLS_SEG_DURATION))),
+                        "-keyint_min", str(_HLS_FRAME_RATE * int(round(_HLS_SEG_DURATION))),
                         "-sc_threshold", "0",
                     ]
                 cmd += [

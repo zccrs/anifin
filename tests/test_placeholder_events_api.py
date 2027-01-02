@@ -637,7 +637,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
             def fake_run(cmd, **_kwargs):
                 commands.append(cmd)
                 Path(cmd[-1]).write_bytes(b"x" * 2048)
-            old_key = hashlib.sha1(("hls-ph-spinner-v6|%.1fs|%dx%d" % (
+            old_key = hashlib.sha1(("hls-ph-spinner-v7|%.1fs|%dx%d" % (
                 placeholder._HLS_SEG_DURATION, 3840, 2160)).encode("utf-8")).hexdigest()
             old_path = os.path.join(tmp, "hls-ph-static-%s.ts" % old_key)
             Path(old_path).write_bytes(b"old" * 1024)
@@ -652,7 +652,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
             self.assertTrue(path and custom)
             self.assertNotEqual(path, old_path)
             cmd = commands[0]
-            self.assertEqual(cmd[cmd.index("-stream_loop") + 1], "2")
+            self.assertNotIn("-stream_loop", cmd)
             self.assertEqual(cmd[cmd.index("-i") + 1],
                              placeholder._hls_placeholder_asset_path())
             self.assertIn("anullsrc=r=48000:cl=stereo", cmd)
@@ -666,7 +666,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 placeholder._HLS_SPINNER_CACHE_VERSION,
                 placeholder._HLS_SEG_DURATION, 3840, 2160)).encode("utf-8")).hexdigest()
             self.assertEqual(os.path.basename(path), "hls-ph-static-%s.ts" % expected_key)
-            self.assertEqual(placeholder._HLS_SPINNER_CACHE_VERSION, "hls-ph-spinner-v7")
+            self.assertEqual(placeholder._HLS_SPINNER_CACHE_VERSION, "hls-ph-spinner-v8")
             custom_cmd = commands[1]
             self.assertEqual(custom_cmd[custom_cmd.index("-c:v") + 1], "libx264")
             self.assertEqual(custom_cmd[custom_cmd.index("-profile:v") + 1], "high")
@@ -686,9 +686,9 @@ class PlaceholderHelpersTest(unittest.TestCase):
             header = fh.read(12)
         self.assertIn(b"ftyp", header)
         self.assertEqual(placeholder._HLS_SPINNER_CACHE_VERSION,
-                         "hls-ph-spinner-v7")
+                         "hls-ph-spinner-v8")
 
-    def test_placeholder_asset_ts_has_h264_high_aac_and_continuous_loops(self):
+    def test_placeholder_asset_ts_has_h264_high_aac_and_continuous_segments(self):
         ff = placeholder._find_ffmpeg()
         fp = placeholder._find_ffprobe(ff) if ff else ""
         if not ff or not fp:
@@ -696,6 +696,26 @@ class PlaceholderHelpersTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as cache, \
              patch.object(placeholder, "_find_ffmpeg", return_value=ff), \
              patch.object(placeholder, "_cache_dir", return_value=cache):
+            asset_probe = subprocess.run(
+                [fp, "-v", "error", "-show_entries",
+                 "format=duration:stream=codec_name,profile,level,codec_type,"
+                 "width,height,avg_frame_rate,nb_frames,pix_fmt",
+                 "-of", "json", placeholder._hls_placeholder_asset_path()],
+                capture_output=True, text=True, timeout=15, check=True)
+            asset_streams = json.loads(asset_probe.stdout)["streams"]
+            self.assertEqual([s["codec_type"] for s in asset_streams], ["video"])
+            asset_video = asset_streams[0]
+            self.assertEqual(asset_video["codec_name"], "h264")
+            self.assertEqual(asset_video["profile"], "High")
+            self.assertEqual(asset_video["level"], 51)
+            self.assertEqual((asset_video["width"], asset_video["height"]),
+                             (3840, 2160))
+            self.assertEqual(asset_video["avg_frame_rate"], "24/1")
+            self.assertEqual(asset_video["nb_frames"], "144")
+            self.assertEqual(asset_video["pix_fmt"], "yuv420p")
+            self.assertAlmostEqual(
+                float(json.loads(asset_probe.stdout)["format"]["duration"]),
+                6.0, places=3)
             ts_path = placeholder._hls_placeholder_ts("", static=True, cfg={})
             if not ts_path:
                 self.skipTest("could not generate asset placeholder TS")
@@ -727,9 +747,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                 capture_output=True, text=True, timeout=15, check=True)
             key_pts = [int(line.split(",", 1)[0]) for line in packets.stdout.splitlines()
                        if ",K" in line]
-            self.assertEqual(len(key_pts), 3)
-            self.assertEqual([b - a for a, b in zip(key_pts, key_pts[1:])],
-                             [180000, 180000])
+            self.assertEqual(len(key_pts), 1)
 
             decoded = subprocess.run(
                 [ff, "-v", "error", "-i", ts_path, "-f", "null", "-"],
@@ -1953,8 +1971,8 @@ class PlaceholderServeTest(unittest.TestCase):
                 "", static=True, cfg={})
         self.assertTrue(generated and os.path.isfile(generated))
         ts = Path(generated)
-        self.assertGreaterEqual(ts.stat().st_size, 2 * 1024 * 1024)
-        self.assertLess(ts.stat().st_size, 4 * 1024 * 1024)
+        self.assertGreaterEqual(ts.stat().st_size, 700 * 1024)
+        self.assertLess(ts.stat().st_size, 2 * 1024 * 1024)
         session = {
             "key": placeholder._hls_key(placeholder.parse_path(base)),
             "base_path": base, "work_id": "abcdef123456", "season": 1,
