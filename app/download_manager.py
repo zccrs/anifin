@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import queue
 import sys
 import time
 import threading
@@ -34,6 +35,8 @@ _SOURCE_REFRESH_COOLDOWN = {}
 _SOURCE_REFRESH_STATE = {}
 _SOURCE_REFRESH_WAITERS = {}
 _SOURCE_REFRESH_TTL = 60.0
+SOURCE_REFRESH_SEARCH_TIMEOUT = 120.0
+SOURCE_REFRESH_STATE_RETENTION = 6 * 60 * 60
 MAX_NORMALIZE_RETRIES = 3
 
 
@@ -627,13 +630,50 @@ def _source_refresh_key(wid, season):
 def source_refresh_state(wid, season, episode):
     """Return playback refresh state for one episode, if a detached search ran."""
     with _SOURCE_REFRESH_LOCK:
+        _prune_source_refresh_states_locked(time.time())
         return dict(_SOURCE_REFRESH_STATE.get((str(wid), int(season), int(episode))) or {})
 
 
 def source_refresh_records():
     """Return detached playback refreshes for the downloads UI."""
     with _SOURCE_REFRESH_LOCK:
+        _prune_source_refresh_states_locked(time.time())
         return [(key, dict(value)) for key, value in _SOURCE_REFRESH_STATE.items()]
+
+
+def _prune_source_refresh_states_locked(now):
+    """Close orphaned running rows and discard old terminal refresh state."""
+    for key, state in list(_SOURCE_REFRESH_STATE.items()):
+        status = str(state.get("status") or "")
+        try:
+            updated = float(state.get("updated") or now)
+        except (TypeError, ValueError, OverflowError):
+            updated = now
+        age = max(0.0, now - updated)
+        if status == "running" and age > SOURCE_REFRESH_SEARCH_TIMEOUT + 30:
+            state.update(status="failed", error="来源刷新超时，请重新点播", updated=now)
+        elif status in ("failed", "queued") and age > SOURCE_REFRESH_STATE_RETENTION:
+            _SOURCE_REFRESH_STATE.pop(key, None)
+
+
+def _collect_sources_with_timeout(engine, cfg, title, channels, log=None):
+    """Collect sources on a daemon worker and bound how long refresh stays running."""
+    result = queue.Queue(maxsize=1)
+
+    def collect():
+        try:
+            result.put((True, engine.collect_sources(cfg, title, channels, log=log)))
+        except BaseException as exc:  # propagate worker errors into the refresh finalizer
+            result.put((False, exc))
+
+    threading.Thread(target=collect, name="source-refresh-search", daemon=True).start()
+    try:
+        ok, value = result.get(timeout=max(0.01, float(SOURCE_REFRESH_SEARCH_TIMEOUT)))
+    except queue.Empty as exc:
+        raise TimeoutError("在线来源搜索超时") from exc
+    if not ok:
+        raise value
+    return value or []
 
 
 def _persist_live_sources(work, meta_dir, rel, season, items):
@@ -686,7 +726,8 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
             for ep in waiting_eps:
                 _SOURCE_REFRESH_STATE[(str(wid), int(season), ep)] = {
                     "status": "running", "done": 0, "total": 0,
-                    "current": "正在搜索可用来源"}
+                        "current": "正在搜索可用来源", "work_name": str(work.get("title") or ""),
+                        "updated": time.time()}
             return True
         if last is not None and now - last < _SOURCE_REFRESH_TTL:
             return False
@@ -695,7 +736,8 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
         _SOURCE_REFRESH_WAITERS[key] = set(waiting_eps)
         for ep in waiting_eps:
             _SOURCE_REFRESH_STATE[(str(wid), int(season), ep)] = {
-                "status": "running", "done": 0, "total": 0, "current": "正在搜索可用来源"}
+                "status": "running", "done": 0, "total": 0, "current": "正在搜索可用来源",
+                "work_name": str(work.get("title") or ""), "updated": time.time()}
 
     def run():
         queued_any = False
@@ -704,7 +746,7 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
             title = work.get("title") or ""
             chans = next((f.get("channels") for f in (cfg.get("follow") or [])
                           if str(f.get("id")) == str(wid)), None) or []
-            fresh = E.collect_sources(cfg, title, chans, log=log) or []
+            fresh = _collect_sources_with_timeout(E, cfg, title, chans, log=log)
             for item in fresh:
                 item.setdefault("season", int(season))
             fresh = E._normalize_season_items(fresh, work, season)
@@ -733,7 +775,8 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
                     with _SOURCE_REFRESH_LOCK:
                         _SOURCE_REFRESH_STATE[state_key] = {
                             "status": "failed", "done": len(fresh), "total": len(fresh),
-                            "error": refresh_error or "来源刷新未能完成"}
+                            "error": refresh_error or "来源刷新未能完成",
+                            "work_name": str(work.get("title") or ""), "updated": time.time()}
                     continue
                 current = C.load()
                 already_queued = any(
@@ -755,14 +798,16 @@ def _refresh_sources_detached(cfg, wid, work, season, episode, log=None, fallbac
                         _SOURCE_REFRESH_STATE[state_key] = {
                             "status": "queued", "done": len(fresh), "total": len(fresh),
                             "current": ("已存在下载任务" if result.get("already")
-                                        else "新来源已找到，已自动加入下载")}
+                                        else "新来源已找到，已自动加入下载"),
+                            "work_name": str(work.get("title") or ""), "updated": time.time()}
                     if log and not result.get("already"):
                         log(f"在线来源兜底已加入下载：{title} S{season:02d}E{ep:02d}")
                 else:
                     with _SOURCE_REFRESH_LOCK:
                         _SOURCE_REFRESH_STATE[state_key] = {
                             "status": "failed", "done": len(fresh), "total": len(fresh),
-                            "error": str(result.get("error") or "新来源未能加入下载")}
+                            "error": str(result.get("error") or "新来源未能加入下载"),
+                            "work_name": str(work.get("title") or ""), "updated": time.time()}
         if queued_any:
             try:
                 import video_events

@@ -251,6 +251,28 @@ class DownloadHistoryApiTests(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertEqual(row["error"], "没有找到可下载来源")
 
+    def test_downloads_api_hands_off_refresh_row_to_real_task_and_restart_clears_it(self):
+        A = self.A
+        task = {"work": "w-refresh", "season": 1, "ep": 4, "hash": "refresh-hash",
+                "status": "queued", "title": "真实下载任务"}
+        A.C.patch({"history": [], "tasks": [task]})
+        for state in ({"status": "running"}, {"status": "queued"}):
+            with patch.object(A, "_download_work_index", return_value=dh.WorkIndex([])), \
+                 patch("download_manager.source_refresh_records", return_value=[
+                     (("w-refresh", 1, 4), {**state, "work_name": "无片源作品", "updated": 125})]):
+                payload = self.call("/api/downloads")
+            self.assertFalse(any(h.get("work") == "w-refresh" for h in payload["history"]))
+            self.assertTrue(any(t.get("work") == "w-refresh" and t.get("ep") == 4
+                                for t in payload["tasks"]))
+
+        # Refresh state is not persisted: after a process restart the registry
+        # is empty, so no synthetic searching row can be resurrected.
+        A.C.patch({"history": [], "tasks": []})
+        with patch.object(A, "_download_work_index", return_value=dh.WorkIndex([])), \
+             patch("download_manager.source_refresh_records", return_value=[]):
+            payload = self.call("/api/downloads")
+        self.assertFalse(any(h.get("work") == "w-refresh" for h in payload["history"]))
+
     def test_downloads_api_heals_failed_history_for_existing_video(self):
         A = self.A
         work = {"id": "w1", "title": "Existing Show", "library": "动漫",
