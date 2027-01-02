@@ -49,6 +49,13 @@ def make_tree(season_one_entries):
 
 
 class VideoManagerTest(unittest.TestCase):
+    def test_source_refresh_records_delegates_to_download_manager(self):
+        import download_manager
+        records = [(('w1', 1, 2), {'status': 'running'})]
+        vm = video_manager.VideoManager({})
+        with patch.object(download_manager, 'source_refresh_records', return_value=records):
+            self.assertEqual(vm.source_refresh_records(), records)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

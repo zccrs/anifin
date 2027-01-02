@@ -2417,13 +2417,12 @@ class H(BaseHTTPRequestHandler):
                 # downloadable tasks, so include their live/failed state here.
                 refresh_rows = []
                 try:
-                    import download_manager
                     real_keys = {
                         (str(row.get("work") or ""), str(row.get("season") or 1), str(row.get("ep") or ""))
                         for row in list(tasks_view or []) + list(hist or [])
                         if isinstance(row, dict) and row.get("work") and row.get("ep")
                     }
-                    for (wid, season, ep), state in download_manager.source_refresh_records():
+                    for (wid, season, ep), state in video_manager.VideoManager(cfg).source_refresh_records():
                         if state.get("status") not in ("running", "failed"):
                             continue
                         if (str(wid), str(season), str(ep)) in real_keys:
