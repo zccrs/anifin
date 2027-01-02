@@ -1,9 +1,14 @@
-name: Playwright E2E (manual)
+name: Playwright E2E
 
-# Playwright E2E is a manual test case, not a blocking PR gate.
+# Runs on PRs that touch UI/frontend paths, and can be triggered manually.
+# Non-UI PRs skip it; typecheck + build stays blocking in quality-gate.yml.
 # Run locally: cd web && npm run test:e2e -- --reporter=line
-# Or trigger this workflow manually from the Actions tab.
 on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "app/static_web/**"
+      - ".github/workflows/playwright-e2e.yml"
   workflow_dispatch:
 
 permissions:
@@ -15,7 +20,7 @@ concurrency:
 
 jobs:
   playwright-e2e:
-    name: Playwright E2E (manual)
+    name: Playwright E2E
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:

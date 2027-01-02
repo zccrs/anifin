@@ -133,7 +133,7 @@ ANIFIN_PUBLIC_BASE=http://127.0.0.1:18787 \
   - `test-pairing`：`python3 scripts/check_test_pairing.py "$BASE_SHA" "$HEAD_SHA"`（提交级测试绑定）。
   - `unit-tests`：`python3 -B -m unittest discover -s tests -v` + `bash scripts/test_all.sh --acceptance`（全量 Python 单测与验收流程）。
   - `frontend-build`：`npm ci` + `npx tsc --noEmit` + `npm run build`（阻塞门禁）。
-  - Playwright E2E 现在是手动测试用例，不进阻塞门禁：本地运行 `cd web && npm run test:e2e -- --reporter=line`（或 `bash scripts/test_all.sh --e2e`），或在 GitHub Actions 手动触发 `Playwright E2E (manual)` workflow（`workflow_dispatch`）。
+  - Playwright E2E 不在 `quality-gate.yml` 阻塞门禁里：仅在 PR 改动界面相关路径（`web/**`、`app/static_web/**`、`.github/workflows/playwright-e2e.yml`）时由 `Playwright E2E` workflow 自动运行，其他 PR 不跑；也可在 GitHub Actions 手动触发（`workflow_dispatch`），或本地运行 `cd web && npm run test:e2e -- --reporter=line`（或 `bash scripts/test_all.sh --e2e`）。
   - 已有 `.github/workflows/test.yml` 的容器冒烟继续并行执行；所有门禁 job 均不得设置 `continue-on-error`。
 - **修复卡配套**：e1-e6 等修复卡新增的测试也按本规范；验收时按第 6 节格式提供证据与 Actions run 链接。
 
