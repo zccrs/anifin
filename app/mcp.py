@@ -1146,13 +1146,13 @@ TOOLS = [
          "channel": {"type": "string"}, "source": {"type": "string"},
          "note": {"type": "string"}, "episode": {"type": "string"}}, "required": ["work_id", "source"]}},
     {"name": "anifin_watch_history",
-     "description": "读取用户观看历史清单（已看哪些剧/电影、各看了多少分钟、最近观看与偏好），数据来自内置媒体服务（Jellyfin）或本地缓存。需要用户在设置→小龙猫联动中允许共享观看历史；关闭时会拒绝。",
+     "description": "读取用户观看历史清单（已看哪些剧/电影、各看了多少分钟、最近观看与偏好），数据来自内置媒体服务（Jellyfin）或本地缓存。用户开启设置→小龙猫联动的观看历史共享后，Anifin 还会在已连接的回调地址推送经 Anifin Jellyfin 代理确认成功的播放事件；关闭时拒绝读取且停止推送。",
      "inputSchema": {"type": "object", "properties": {
          "limit": {"type": "integer", "description": "最多返回作品数，默认 50，最大 200"},
          "refresh": {"type": "boolean", "description": "true=立即从媒体服务重新采集；默认使用 5 分钟内缓存"},
          "user_id": {"type": "string", "description": "指定媒体服务用户（可空，默认管理员用户）"}}}},
     {"name": "anifin_recommend",
-     "description": "向 Anifin 首页轮播推荐一部媒体库作品，必须附推荐理由。推荐作品不受当前首页季度筛选限制，会标注“来自小龙猫推荐”，用户点击可查看理由。",
+     "description": "向 Anifin 首页轮播推荐一部媒体库作品，必须附推荐理由。生成个性化推荐前先结合近期 anifin_playback 回调和 anifin_watch_history；推荐作品不受当前首页季度筛选限制，会标注“来自小龙猫推荐”，用户点击可查看理由。",
      "inputSchema": {"type": "object", "properties": {
          "id": {"type": "string", "description": "作品 id（可先用 anifin_search 得到）"},
          "work_id": {"type": "string", "description": "同 id"},

@@ -4749,7 +4749,7 @@ function Settings(p: Any) {
         </div>
         <div className="mb-4 flex flex-col gap-1 rounded-xl border border-current/10 bg-current/[0.02] px-3 py-2">
           <Toggle label="允许小龙猫读取我的观看历史（已看剧集、观看时长）与偏好" labelSide="left" checked={!!f.asst_share_history} onChange={(v: boolean) => set('asst_share_history', v as Any)} />
-          <div className="text-xs leading-5 text-[color:var(--text-3)]">默认开启。开启后小龙猫可通过 MCP 读取你看过哪些剧、各看了多少分钟与题材偏好，用于推荐；关闭后相关接口会拒绝返回。</div>
+          <div className="text-xs leading-5 text-[color:var(--text-3)]">默认开启。开启后，小龙猫可通过 MCP 读取观看历史；连接在线且已协商消息回调时，经 Anifin /jellyfin 代理播放也会发送开始、停止及合并后的进度事件。直接连接 Jellyfin 的播放不经过 Anifin，无法触发事件。关闭后停止推送并拒绝读取。</div>
         </div>
         {!(asstStatus && asstStatus.connected) ? (
           <>

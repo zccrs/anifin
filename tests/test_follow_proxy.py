@@ -484,6 +484,35 @@ class FollowTests(unittest.TestCase):
             jfproxy._playback_start_item(
                 "/jellyfin/Sessions/Playing", "POST", b'{"ItemId":"bad"}'), "")
 
+    def test_assistant_playback_event_dispatches_only_after_jellyfin_accepts(self):
+        iid = "e" * 32
+        body = ('{"ItemId":"%s","PlaySessionId":"s1",'
+                '"PositionTicks":600000000}' % iid).encode()
+
+        for status, expected in ((204, 1), (403, 0)):
+            with self.subTest(status=status):
+                queued = []
+                handler = ProxyHandler("/jellyfin/Sessions/Playing/Progress", "POST")
+                handler.headers["Content-Length"] = str(len(body))
+                handler.headers["Authorization"] = 'MediaBrowser Token="viewer-token"'
+                handler.rfile = io.BytesIO(body)
+                upstream = ProxyConnection("jf", 8096)
+                upstream.response = ProxyResponse(b"", status=status)
+                with patch("direct_stream.redirect_target", return_value=""), \
+                     patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
+                     patch("danmu_refresh.intercept", return_value=False), \
+                     patch("http.client.HTTPConnection", return_value=upstream), \
+                     patch.object(jfproxy, "_queue_assistant_playback",
+                                  side_effect=lambda *args: queued.append(args)):
+                    jfproxy.proxy(handler)
+                self.assertEqual(len(queued), expected)
+                if expected:
+                    event, host, port = queued[0]
+                    self.assertEqual(event["action"], "progress")
+                    self.assertEqual(event["user_id"], "")
+                    self.assertEqual(event["_auth_token"], "viewer-token")
+                    self.assertEqual((host, port), ("jf", 8096))
+
     def test_subtitle_stream_proxies_to_jellyfin_without_wait_intercept(self):
         iid = "d" * 32
         path = f"/jellyfin/Videos/{iid}/ms1/Subtitles/0/Stream.vtt?UserId=spoofed"

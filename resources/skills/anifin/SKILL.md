@@ -81,7 +81,7 @@ curl -s -X POST "$ANIFIN_MCP_URL" \
 - **改设置**：先 `anifin_settings_get`，再 `anifin_settings_set` 只传要改的字段（脱敏占位 `***已配置***` 不会被覆盖）
 - **排障**：`anifin_logs` + `anifin_engine_status` + `anifin_notifications`，结合 `anifin_work`/`anifin_downloads` 判断问题，向用户给出结论与建议
 - **处理小龙猫任务**：`anifin_assistant_tasks(pending_only=true)` 拉取待办 → 逐项处理 → 用 `anifin_source_decision` 或 `anifin_assistant_task_done` 回写结果
-- **看用户看过什么 / 按偏好推荐**：先 `anifin_watch_history(limit=20)`（默认使用 5 分钟内缓存，需要最新数据传 `refresh=true`）→ 得到 `items`（每部作品 `title`、`minutes`、`watched_episodes`、`in_progress`、`last_played`）、`total_minutes` 与 `preferences`（`top_genres`/`top_libraries`/`recent_titles`）→ 再 `anifin_search` 找候选 → 用 `anifin_recommend(id=..., reason="...")` 推荐。若返回“用户未允许共享…”说明用户在设置→小龙猫联动关闭了开关，不要绕过或猜测历史。
+- **按观看情况推荐**：收到 `event=anifin_playback` 回调时，结合 `playback` 中的作品/集数/进度更新当前对话的近期观看线索；用户请求个性化推荐时，再调用 `anifin_watch_history(limit=20)` 取完整历史与偏好（需要最新快照传 `refresh=true`）→ `anifin_search` 找候选 → `anifin_recommend(id=..., reason="...")`。回调需要分享开关开启、MCP 连接在线并协商回调地址；只覆盖经 Anifin `/jellyfin` 代理播放的成功事件，直连 Jellyfin 不会经过此通知。它是事件提示，不代替完整历史读取。若历史工具返回拒绝，停止使用回调及缓存中的观看线索。
 - **推荐上首页轮播**：`anifin_recommend` 写入的推荐会进入首页轮播最前面，不受当前季度筛选限制；轮播卡片标注“来自小龙猫推荐”，用户点击会弹出推荐理由并可进入作品详情，也可在弹窗中移除。推荐理由要具体（结合用户观看历史/题材偏好/该作看点），不要写空泛的“好看”。用 `anifin_recommendations` 查看现有推荐，用 `anifin_recommend_remove` 撤回。
 
 当待办类型为 `connection_test` 时，请在当前对话告诉用户已收到 Anifin 联动测试消息，然后调用 `anifin_assistant_task_done` 标记完成。无需修改设置或执行其他操作。
@@ -102,6 +102,7 @@ curl -s -X POST "$ANIFIN_MCP_URL" \
 - 操作前先 `anifin_status`；修改类操作（追番/取消/改设置/触发更新）要确认对应用户意图。
 - 不要试图读取或回显敏感字段（cookie/token/api_key）；设置接口已自动脱敏。
 - 观看历史/偏好属于用户隐私：仅在用户明确要求分析观看记录、推荐作品或询问观看时长时调用 `anifin_watch_history`，不要在无关操作中顺手读取或向第三方转述。用户关闭「允许小龙猫读取我的观看历史（已看剧集、观看时长）与偏好」时接口会拒绝，不要尝试绕过。
+- `anifin_playback` 回调只在用户开启观看历史共享且连接在线、回调地址已协商时发送；事件包含播放作品/集数/位置，进度事件会合并。仅经 Anifin `/jellyfin` 代理的播放会触发回调。关闭授权后不得继续依据先前收到的播放事件做推荐。
 - 应用不内置 AI；一切智能判断由你（小龙猫）完成。
 
 ## 元数据社区贡献 / 作为用户与项目之间的客服桥梁
