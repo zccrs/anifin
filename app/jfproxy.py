@@ -304,7 +304,7 @@ def _with_status_subtitle(playlist, item_id, prefix="/jellyfin"):
 
 def _add_webvtt_codec(stream_inf):
     """Include Apple's recommended WebVTT codec while retaining other codecs."""
-    match = re.search(r'(^|,)\s*CODECS="([^"]*)"', stream_inf, re.I)
+    match = re.search(r'(^|[:,])\s*CODECS="([^"]*)"', stream_inf, re.I)
     if not match:
         return stream_inf
     codecs = [codec.strip() for codec in match.group(2).split(",") if codec.strip()]

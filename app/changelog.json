@@ -1,6 +1,13 @@
 {
   "versions": [
     {
+      "version": "2.1.124",
+      "date": "2027-01-02",
+      "changes": [
+        "修复代理状态字幕在 #EXT-X-STREAM-INF 以 CODECS 作为首个属性时未追加 wvtt 的问题。"
+      ]
+    },
+    {
       "version": "2.1.123",
       "date": "2027-01-02",
       "changes": [
