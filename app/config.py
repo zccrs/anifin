@@ -9,7 +9,7 @@ CFG_PATH = os.environ.get("CHASEANIME_CFG", "/data/config.json")
 UNIFIED_META_ROOT = os.environ.get("ANIFIN_META_ROOT", "/data/meta")
 _lock = threading.RLock()
 
-PLACEHOLDER_HLS_READY_MODES = ("endlist", "continue")
+PLACEHOLDER_HLS_READY_MODES = ("endlist", "continue", "fmp4")
 DEFAULTS = {
     # 统一元数据目录 = Git/镜像只读下层 + 持久化用户可写上层
     "meta_dir": UNIFIED_META_ROOT,
@@ -28,8 +28,8 @@ DEFAULTS = {
     "user_meta_host": "",               # 高级：写入用户元数据 .strm 的地址前缀；空=自动（懒猫内网地址优先，否则 public_base）
     "image_cache_ttl_days": 90,          # 本地图片缓存过期天数；0 表示永不清理
     "stream_mode": "direct",            # direct 或 proxy；直连不可用时自动回退代理
-    "placeholder_hls_ready_mode": "endlist",  # endlist=就绪提示保持占位待重播；continue=切 2s 真实分片续播
-    "placeholder_hls_subtitles": True,    # HLS 播放状态与进度使用 WebVTT
+    "placeholder_hls_ready_mode": "fmp4",  # endlist=就绪提示保持占位待重播；fmp4=渐进真实视频分片续播
+    "placeholder_hls_subtitles": True,    # fMP4 视频分片携带可选状态字幕轨
     "placeholder_legacy_text_video": False,  # 兼容不支持字幕的播放器
     "storage": {
         "115": {"enabled": False, "cookies": ""},
@@ -184,7 +184,7 @@ def _sanitize(cfg):
     # 旧 wait 模式已移除，历史配置中的 vod_mode 字段直接忽略。
     cfg.pop("vod_mode", None)
     if cfg.get("placeholder_hls_ready_mode") not in PLACEHOLDER_HLS_READY_MODES:
-        cfg["placeholder_hls_ready_mode"] = "endlist"
+        cfg["placeholder_hls_ready_mode"] = "fmp4"
     timing_cfg = cfg.get("timing")
     if isinstance(timing_cfg, dict):
         cfg["timing"] = {k: v for k, v in timing_cfg.items() if k in timing.LIMITS}

@@ -811,6 +811,10 @@ def _playback_identity(handler, host, port):
 def proxy(handler):
     import direct_stream
     trace = uuid.uuid4().hex[:12]
+    subtitle = re.fullmatch(
+        r"/(?:jellyfin/)?Videos/([0-9a-fA-F-]{32,36})/([^/]+)/Subtitles/([0-9]+)/"
+        r"(?:[0-9]+/)?Stream\.(?:vtt|webvtt)",
+        urllib.parse.urlsplit(handler.path).path, re.I)
     playback_related = bool(re.search(
         r"/(?:Items|Videos)/[0-9a-fA-F-]{32,36}/(?:PlaybackInfo|stream(?:\.[A-Za-z0-9]+)?)(?:/|$)",
         urllib.parse.urlsplit(handler.path).path, re.I))
@@ -822,6 +826,16 @@ def proxy(handler):
         handler.send_error(404)
         return
     host, port = up
+    if subtitle:
+        import playback_urls
+        if playback_urls.placeholder_subtitle_registered(
+                subtitle.group(1), subtitle.group(2), subtitle.group(3)):
+            if not _playback_identity(handler, host, port):
+                handler.send_error(403)
+                return
+            if playback_urls.serve_placeholder_subtitle(
+                    handler, subtitle.group(1), subtitle.group(2), subtitle.group(3)):
+                return
     if _is_ws(handler):
         return _ws_tunnel(handler, host, port)
     try:
@@ -1019,7 +1033,7 @@ def proxy(handler):
                         request_body.get("DeviceProfile")
                         if isinstance(request_body, dict) else None)
                     changed = playback_urls.normalize_playback_info(
-                        data, cfg, device_profile=device_profile)
+                        data, cfg, device_profile=device_profile, item_id=item_id)
                 if user_id:
                     changed = playback_urls.rewrite(
                         data, handler.headers, cfg, user_id=user_id,

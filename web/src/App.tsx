@@ -4124,7 +4124,7 @@ function Settings(p: Any) {
     jf_refresh_enabled: cfg.jellyfin_refresh?.enabled ?? true,
     jf_refresh_time: cfg.jellyfin_refresh?.time || '02:00',
     public_base: cfg.public_base || '', user_meta_host: cfg.user_meta_host || '', stream_mode: cfg.stream_mode || 'direct',
-    hls_ready_mode: cfg.placeholder_hls_ready_mode === 'continue' ? 'continue' : 'endlist',
+    hls_ready_mode: cfg.placeholder_hls_ready_mode === 'endlist' ? 'endlist' : cfg.placeholder_hls_ready_mode === 'continue' ? 'continue' : 'fmp4',
     meta_enabled: (cfg.meta_sync || {}).enabled ?? true,
     meta_branch: (cfg.meta_sync || {}).branch || 'master',
     meta_interval: (cfg.meta_sync || {}).interval_minutes || 60,
@@ -4301,7 +4301,7 @@ function Settings(p: Any) {
       jellyfin_refresh: { enabled: !!f.jf_refresh_enabled, time: f.jf_refresh_time || '02:00' },
       public_base: f.public_base,
       user_meta_host: String(f.user_meta_host || '').trim(), stream_mode: f.stream_mode,
-      placeholder_hls_ready_mode: f.hls_ready_mode === 'continue' ? 'continue' : 'endlist',
+      placeholder_hls_ready_mode: f.hls_ready_mode === 'endlist' ? 'endlist' : f.hls_ready_mode === 'continue' ? 'continue' : 'fmp4',
       image_cache_ttl_days: f.image_cache_ttl_days === 'never' ? 0 : Math.max(0, Number(f.image_cache_ttl_days) || 0),
       meta_sync: {
         mode: 'git', enabled: !!f.meta_enabled,
@@ -4450,10 +4450,11 @@ function Settings(p: Any) {
           <Field label="HLS 真实就绪处理" htmlFor="hls-ready-mode">
             <select id="hls-ready-mode" aria-label="HLS 真实就绪处理" className="rounded-xl border border-current/20 bg-transparent px-3 py-2"
               value={f.hls_ready_mode} onChange={(e) => set('hls_ready_mode', e.target.value)}>
-              <option value="endlist">提示后结束（默认）</option>
-              <option value="continue">切真实分片续播</option>
+              <option value="fmp4">渐进 fMP4 续播（默认）</option>
+              <option value="endlist">提示后等待重新点播</option>
+              {f.hls_ready_mode === 'continue' ? <option value="continue">旧版 2 秒 TS 续播（兼容）</option> : null}
             </select>
-            <span className="text-xs leading-5 opacity-75">提示后结束：真实视频就绪后保持转圈画面与字幕提示「视频已就绪，请重新点击播放」，占位清单不追加 ENDLIST，避免播放器误判播完自动跳集；用户手动返回并重新点播时走已有真实视频原路径（302 或原路径），几乎不额外占用 CPU/磁盘。续播：用 ffmpeg 把真实视频切成 2s TS 分片并在同一清单追加 DISCONTINUITY 继续播放，不重新点播，但会增加 ffmpeg 封装 CPU、内存与临时磁盘写入。</span>
+            <span className="text-xs leading-5 opacity-75">默认渐进 fMP4 续播：6 秒占位素材分为两个带关键帧的 3 秒 fMP4 片段，状态字幕作为可选字幕轨封装在视频片段里，每 3 秒随下一片更新；PlaybackInfo 仍为兼容 SenPlayer 提供外部状态字幕流。真实视频就绪后保留原视频编码，ffmpeg 流式输出关键帧对齐的 fragmented MP4 分片（通常 2–4 秒，长 GOP 最多 12 秒）并追加到播放清单，第一片就绪即可续播，不必等待整集封装；音频统一封装为 AAC，init.mp4 与分片支持 Range。等待重新点播：维持占位画面和状态提示，用户再次点击后走原视频路径。</span>
           </Field>
         </div>
         <div className="mt-3 flex flex-wrap gap-2">

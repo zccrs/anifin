@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 import uuid
@@ -14,6 +15,8 @@ import config as C
 import timing
 
 PREFIX = "/v/signed/"
+_PLACEHOLDER_SUBTITLE_LOCK = threading.RLock()
+_PLACEHOLDER_SUBTITLE_SOURCES = {}
 PLACEHOLDER_HLS_BITRATE = 1_500_000
 
 
@@ -37,7 +40,7 @@ def allowed_hosts(cfg=None):
     if um:
         hosts.add(urllib.parse.urlsplit(um).netloc.lower())
     return hosts
-_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:(?:S\d+E\d+|movie)(?:\.mp4)?|(?:S\d+E\d+|movie)/hls/(?:video\.m3u8|subs\.m3u8|(?:ph|real)/\d+\.(?:ts|vtt)|sub/\d+\.vtt))|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
+_PATH = re.compile(r"^/v/(?:placeholder/[0-9a-fA-F]{6,24}/(?:(?:S\d+E\d+|movie)(?:\.mp4)?|(?:S\d+E\d+|movie)/hls/(?:video\.m3u8|subs\.m3u8|(?:ph|real)/(?:init\.mp4|\d+\.(?:ts|m4s|vtt))|sub/\d+\.vtt))|(?:115|quark)/[A-Za-z0-9_~-]+/[^/?#]+|local/[A-Za-z0-9_~-]+(?:/[^/?#]+)?|test302/(?:stream|target\.mp4))$")
 
 
 def valid_path(path):
@@ -322,7 +325,33 @@ def _profile_placeholder_hls_container(device_profile, stream_values=None):
     return ""
 
 
-def normalize_playback_info(data, cfg, device_profile=None):
+def _subtitle_source_key(item_id, media_source_id, stream_index):
+    item = re.sub(r"[^0-9a-f]", "", str(item_id or "").lower())
+    source = str(media_source_id or "").strip().lower()
+    try:
+        index = int(stream_index)
+    except (TypeError, ValueError):
+        return ""
+    return "%s|%s|%d" % (item, source, index) if item and source else ""
+
+
+def _register_placeholder_subtitle(item_id, source_id, stream_index, placeholder_path):
+    key = _subtitle_source_key(item_id, source_id, stream_index)
+    path = urllib.parse.urlsplit(str(placeholder_path or "")).path
+    if not key or not _is_placeholder_source({"Path": path}):
+        return
+    now = time.time()
+    with _PLACEHOLDER_SUBTITLE_LOCK:
+        _PLACEHOLDER_SUBTITLE_SOURCES[key] = (path, now + 4 * 3600)
+        if len(_PLACEHOLDER_SUBTITLE_SOURCES) > 4096:
+            for old_key, (_path, expiry) in list(_PLACEHOLDER_SUBTITLE_SOURCES.items()):
+                if expiry <= now:
+                    _PLACEHOLDER_SUBTITLE_SOURCES.pop(old_key, None)
+            while len(_PLACEHOLDER_SUBTITLE_SOURCES) > 4096:
+                _PLACEHOLDER_SUBTITLE_SOURCES.pop(next(iter(_PLACEHOLDER_SUBTITLE_SOURCES)))
+
+
+def normalize_playback_info(data, cfg, device_profile=None, item_id=""):
     """Normalize Anifin duplicate views and zero-stream placeholder sources.
 
     Jellyfin 12.4 probes remote .strm sources while building PlaybackInfo. If
@@ -430,6 +459,29 @@ def normalize_playback_info(data, cfg, device_profile=None):
                 "IsDefault": True, "IsExternal": False,
             })
             changed = True
+        if (cfg.get("placeholder_hls_subtitles", True)
+                and not cfg.get("placeholder_legacy_text_video", False)
+                and not real_info
+                and "subtitle" not in kinds):
+            next_index = max((int(s.get("Index", -1)) for s in streams
+                              if isinstance(s, dict)
+                              and str(s.get("Index", "")).lstrip("-").isdigit()),
+                             default=-1) + 1
+            stream_path = str(source.get("Path") or "").split("?", 1)[0].rstrip("/")
+            streams.append({
+                "Index": next_index, "Type": "Subtitle", "Codec": "webvtt",
+                "Language": "zh-Hans", "Title": "播放状态",
+                "DisplayTitle": "播放状态", "IsDefault": True,
+                "IsForced": False, "IsExternal": True,
+                "IsTextSubtitleStream": True, "SupportsExternalStream": True,
+                "DeliveryMethod": "Hls",
+                # Sign this relative Anifin URL with the request host below;
+                # never expose the container-only internal .lzcapp host.
+                "DeliveryUrl": stream_path + "/hls/subs.m3u8",
+            })
+            _register_placeholder_subtitle(
+                item_id, source.get("Id"), next_index, source.get("Path"))
+            changed = True
         wanted_container = hls_container or "m3u8"
         if str(source.get("Container") or "").lower() != wanted_container:
             source["Container"] = wanted_container
@@ -445,6 +497,60 @@ def normalize_playback_info(data, cfg, device_profile=None):
                     source[key] = wanted
                     changed = True
     return changed
+
+
+def _placeholder_subtitle_entry(item_id, media_source_id, stream_index):
+    key = _subtitle_source_key(item_id, media_source_id, stream_index)
+    if not key:
+        return None
+    now = time.time()
+    with _PLACEHOLDER_SUBTITLE_LOCK:
+        entry = _PLACEHOLDER_SUBTITLE_SOURCES.get(key)
+        if entry and entry[1] <= now:
+            _PLACEHOLDER_SUBTITLE_SOURCES.pop(key, None)
+            entry = None
+    return entry
+
+
+def placeholder_subtitle_registered(item_id, media_source_id, stream_index):
+    """True when this item source advertises an Anifin status subtitle route."""
+    return _placeholder_subtitle_entry(item_id, media_source_id, stream_index) is not None
+
+
+def serve_placeholder_subtitle(handler, item_id, media_source_id, stream_index):
+    """Serve the external WebVTT route used by Jellyfin clients such as SenPlayer.
+
+    The caller must authenticate the Jellyfin request before calling this.
+    """
+    entry = _placeholder_subtitle_entry(item_id, media_source_id, stream_index)
+    if not entry:
+        return False
+    import placeholder
+    parsed = placeholder.parse_path(entry[0])
+    session = placeholder._hls_session(parsed) if parsed else None
+    if not session:
+        return False
+    with placeholder._HLS_LOCK:
+        real_active = bool(session.get("real_started") or session.get("real_done"))
+        if (session.get("ready") and not session.get("fallback")) or real_active:
+            status = placeholder._HLS_READY_TEXT
+        else:
+            status = str(session.get("ph_text") or "正在准备播放")
+        title = str(session.get("subtitle_title") or "")
+    text = (title + ("  " if title else "") + status).replace("-->", "→")
+    payload = ("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n\n"
+               "00:00:00.000 --> 99:59:59.000\n%s\n" % text).encode("utf-8")
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/vtt; charset=utf-8")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Content-Length", str(len(payload)))
+    handler.end_headers()
+    if getattr(handler, "command", "") != "HEAD":
+        try:
+            handler.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+    return True
 
 
 def verify(token, cfg, now=None):
@@ -479,6 +585,27 @@ def rewrite(data, headers, cfg, user_id="", item_id=""):
                     if url:
                         source["Path"] = url
                         changed = True
+                    streams = source.get("MediaStreams")
+                    if isinstance(streams, list):
+                        for stream in streams:
+                            if (not isinstance(stream, dict)
+                                    or str(stream.get("DeliveryMethod") or "").lower() != "hls"):
+                                continue
+                            delivery = stream.get("DeliveryUrl")
+                            try:
+                                delivery_path = urllib.parse.urlsplit(
+                                    str(delivery or "")).path
+                            except ValueError:
+                                delivery_path = ""
+                            if (not delivery_path.startswith("/v/placeholder/")
+                                    or not valid_path(delivery_path)):
+                                continue
+                            delivery_url = signed_url(
+                                delivery_path, base, cfg, item_id=current_id,
+                                user_id=user_id)
+                            if delivery_url and delivery != delivery_url:
+                                stream["DeliveryUrl"] = delivery_url
+                                changed = True
             for value in obj.values():
                 visit(value, current_id)
         elif isinstance(obj, list):

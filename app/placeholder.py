@@ -4,9 +4,10 @@
 播放请求到达时：
 - 已有真实视频/.strm → 302 到真实播放地址；
 - 真实视频未就绪 → 先按 placeholder_wait_seconds 等待，超时后返回占位 HLS 流
-  （内置 6 秒 4K 占位视频直接作为 6 秒分片 + 与视频分片对齐的 WebVTT 状态字幕）；
-- 真实视频就绪后按 placeholder_hls_ready_mode 处理：默认保持占位流、占位视频
-  与字幕提示直到用户重新点播，重新点播走原路径；continue 则切真实分片续播；
+  （内置 6 秒 4K 占位视频按 3 秒拆成两个 fMP4 分片循环，状态字幕写在分片内）；
+- 真实视频就绪后默认把原视频流式封装为渐进 fMP4 分片，每完成一片立即追加到同一
+  HLS 会话（init.mp4 + 单调编号 .m4s），第一片就绪即可续播；endlist 等待重新点播，
+  旧 continue 值保留 2 秒 TS 分片续播；
 - 未加入喜爱 → 同时触发单集试看下载。
 """
 import hashlib
@@ -14,7 +15,9 @@ import json
 import math
 import os
 import re
+import select
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -30,20 +33,28 @@ import hls_utils
 
 PREFIX = "/v/placeholder/"
 _RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)(?:\.mp4)?/?$")
-_HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real|sub)/(\d+)\.(ts|vtt)$")
-_HLS_SEG_DURATION = 6.0
-# Apple HLS authoring 5.5/5.6: live subtitle renditions must use the same
-# target duration and content span as video. Keep VTT segments aligned 1:1
-# with the 6s placeholder video segments so AVPlayer/SenPlayer can attach them.
+_HLS_RE = re.compile(r"^/v/placeholder/([0-9a-fA-F]{6,24})/(?:S(\d+)E(\d+)|movie)/hls/(ph|real|sub)/(init\.mp4|\d+\.(?:ts|m4s|vtt))$")
+_HLS_SEG_DURATION = 3.0
+# In-band fMP4 text samples are refreshed with each 3s media segment.
 _HLS_SUB_SEG_DURATION = _HLS_SEG_DURATION
 _HLS_STATUS_REFRESH_INTERVAL = 0.5
 _HLS_FRAME_RATE = 24
+# The bundled 6s asset has a two-frame B-frame delay; copy-trimming at the
+# 3s midpoint needs this lead so both halves contain exactly 72 frames.
+_HLS_PLACEHOLDER_HALF_LEAD = 2.0 / _HLS_FRAME_RATE
 _HLS_INITIAL_SEGMENTS = 2
 _HLS_MAX_PLACEHOLDER_SEGMENTS = 7200
 _HLS_TTL = 4 * 3600
 _HLS_SPINNER_CACHE_VERSION = "hls-ph-spinner-v9"
 _HLS_PLACEHOLDER_ASSET = os.path.join("assets", "placeholder-loop.mp4")
 _HLS_REAL_TIMEOUT = 1800
+_HLS_FMP4_MIN_FRAGMENT_SECONDS = 2.0
+_HLS_FMP4_MAX_FRAGMENT_SECONDS = 4.0
+_HLS_FMP4_POLL_SECONDS = 0.2
+# HLS target duration must stay stable for the playlist lifetime. fMP4 final
+# fragments are keyframe-aligned and may be longer than the placeholder's 3s
+# cadence on long-GOP sources; reserve a fixed upper bound from session start.
+_HLS_FMP4_TARGET_DURATION = 12
 _HLS_READY_HOLD_SECONDS = 2.0
 _HLS_READY_TEXT = "视频已就绪，请重新点击播放"
 _HLS_ENDLIST_GRACE = 5.0
@@ -93,8 +104,20 @@ def parse_hls_path(path):
     if not m:
         return None
     wid, season, ep = m.group(1).lower(), m.group(2), m.group(3)
-    kind, index = m.group(4), int(m.group(5))
-    ext = m.group(6)
+    kind, filename = m.group(4), m.group(5)
+    ext = filename.rsplit(".", 1)[-1]
+    index = -1 if filename == "init.mp4" else int(filename.rsplit(".", 1)[0])
+    if kind == "sub":
+        if ext != "vtt":
+            return None
+    elif kind in ("ph", "real"):
+        if ext == "mp4":
+            if filename != "init.mp4":
+                return None
+        elif ext not in ("ts", "m4s", "vtt"):
+            return None
+    else:
+        return None
     if season is None:
         return {"work_id": wid, "movie": True, "season": 1, "episode": 1,
                 "kind": kind, "index": index, "ext": ext}
@@ -649,7 +672,617 @@ def _hls_session(parsed):
 
 def _hls_ready_mode(cfg=None):
     value = (cfg or {}).get("placeholder_hls_ready_mode")
-    return "continue" if value == "continue" else "endlist"
+    return value if value in ("continue", "fmp4", "endlist") else "fmp4"
+
+
+def _hls_mp4_children(data, start, end):
+    """Yield (kind, payload_start, payload_end) for the MP4 boxes in a range."""
+    off = start
+    while off + 8 <= end:
+        size, kind = struct.unpack_from(">I4s", data, off)
+        header = 8
+        if size == 1:
+            if off + 16 > end:
+                return
+            size = struct.unpack_from(">Q", data, off + 8)[0]
+            header = 16
+        elif size == 0:
+            size = end - off
+        if size < header or off + size > end:
+            return
+        yield kind, off + header, off + size
+        off += size
+
+
+def _hls_mp4_parse_init(data):
+    """Return (track info by id, trex default sample durations) from fMP4 init."""
+    tracks = {}
+    defaults = {}
+    for kind, body, end in _hls_mp4_children(data, 0, len(data)):
+        if kind != b"moov":
+            continue
+        for k2, b2, e2 in _hls_mp4_children(data, body, end):
+            if k2 == b"trak":
+                track_id = 0
+                timescale = 0
+                handler = b""
+                for k3, b3, e3 in _hls_mp4_children(data, b2, e2):
+                    if k3 == b"tkhd" and e3 - b3 >= 16:
+                        version = data[b3]
+                        off = b3 + (20 if version == 1 else 12)
+                        if off + 4 <= e3:
+                            track_id = struct.unpack_from(">I", data, off)[0]
+                    elif k3 == b"mdia":
+                        for k4, b4, e4 in _hls_mp4_children(data, b3, e3):
+                            if k4 == b"mdhd" and e4 - b4 >= 16:
+                                version = data[b4]
+                                off = b4 + (20 if version == 1 else 12)
+                                if off + 4 <= e4:
+                                    timescale = struct.unpack_from(">I", data, off)[0]
+                            elif k4 == b"hdlr" and e4 - b4 >= 12:
+                                handler = bytes(data[b4 + 8:b4 + 12])
+                if track_id and timescale:
+                    tracks[track_id] = {"timescale": timescale, "handler": handler}
+            elif k2 == b"mvex":
+                for k3, b3, e3 in _hls_mp4_children(data, b2, e2):
+                    if k3 == b"trex" and e3 - b3 >= 16:
+                        track_id = struct.unpack_from(">I", data, b3 + 4)[0]
+                        defaults[track_id] = struct.unpack_from(">I", data, b3 + 12)[0]
+    return tracks, defaults
+
+
+def _hls_mp4_fragment_duration(moof, tracks, defaults):
+    """Return the video/audio duration in seconds for one fragmented MP4 moof."""
+    if not moof:
+        return 0.0
+    video_duration = 0.0
+    audio_duration = 0.0
+    for kind, body, end in _hls_mp4_children(moof, 0, len(moof)):
+        if kind != b"moof":
+            continue
+        for k2, b2, e2 in _hls_mp4_children(moof, body, end):
+            if k2 != b"traf":
+                continue
+            track_id = 0
+            tfhd_duration = None
+            total_ticks = 0
+            for k3, b3, e3 in _hls_mp4_children(moof, b2, e2):
+                if k3 == b"tfhd" and e3 - b3 >= 8:
+                    flags = int.from_bytes(moof[b3 + 1:b3 + 4], "big")
+                    track_id = struct.unpack_from(">I", moof, b3 + 4)[0]
+                    pos = b3 + 8
+                    if flags & 0x000001:
+                        pos += 8
+                    if flags & 0x000002:
+                        pos += 4
+                    if flags & 0x000008 and pos + 4 <= e3:
+                        tfhd_duration = struct.unpack_from(">I", moof, pos)[0]
+                        pos += 4
+                elif k3 == b"trun" and e3 - b3 >= 8:
+                    flags = int.from_bytes(moof[b3 + 1:b3 + 4], "big")
+                    count = struct.unpack_from(">I", moof, b3 + 4)[0]
+                    pos = b3 + 8
+                    if flags & 0x000001:
+                        pos += 4
+                    if flags & 0x000004:
+                        pos += 4
+                    if flags & 0x000100:
+                        stride = 4 * sum(1 for bit in
+                                         (0x100, 0x200, 0x400, 0x800) if flags & bit)
+                        if stride:
+                            for _ in range(count):
+                                if pos + 4 > e3:
+                                    break
+                                total_ticks += struct.unpack_from(">I", moof, pos)[0]
+                                pos += stride
+                    else:
+                        default = (tfhd_duration if tfhd_duration is not None
+                                   else defaults.get(track_id, 0))
+                        total_ticks += count * int(default or 0)
+            if not track_id:
+                continue
+            info = tracks.get(track_id) or {}
+            timescale = int(info.get("timescale") or 0)
+            if timescale <= 0 or total_ticks <= 0:
+                continue
+            duration = total_ticks / float(timescale)
+            handler = info.get("handler")
+            if handler == b"vide":
+                video_duration = max(video_duration, duration)
+            elif handler == b"soun":
+                audio_duration = max(audio_duration, duration)
+    return max(video_duration, audio_duration)
+
+
+def _hls_mp4_shift_timestamps(data, offset_seconds, tracks):
+    """Add offset_seconds to every track's tfdt inside fragmented MP4 moofs."""
+    if not data or offset_seconds <= 0 or not tracks:
+        return data
+    buf = bytearray(data)
+    for kind, body, end in _hls_mp4_children(buf, 0, len(buf)):
+        if kind != b"moof":
+            continue
+        for k2, b2, e2 in _hls_mp4_children(buf, body, end):
+            if k2 != b"traf":
+                continue
+            track_id = 0
+            tfdt_pos = None
+            tfdt_version = 0
+            for k3, b3, e3 in _hls_mp4_children(buf, b2, e2):
+                if k3 == b"tfhd" and e3 - b3 >= 8:
+                    track_id = struct.unpack_from(">I", buf, b3 + 4)[0]
+                elif k3 == b"tfdt" and e3 - b3 >= 8:
+                    tfdt_pos = b3
+                    tfdt_version = buf[b3]
+            info = tracks.get(track_id) or {}
+            timescale = int(info.get("timescale") or 0)
+            if tfdt_pos is None or timescale <= 0:
+                continue
+            delta = int(round(float(offset_seconds) * timescale))
+            if delta <= 0:
+                continue
+            if tfdt_version == 0:
+                old = struct.unpack_from(">I", buf, tfdt_pos + 4)[0]
+                struct.pack_into(">I", buf, tfdt_pos + 4,
+                                 (old + delta) & 0xFFFFFFFF)
+            else:
+                old = struct.unpack_from(">Q", buf, tfdt_pos + 4)[0]
+                struct.pack_into(">Q", buf, tfdt_pos + 4, old + delta)
+    return bytes(buf)
+
+
+def _hls_write_srt_cue(path, text, duration):
+    safe = str(text or "").replace("\r", " ").replace("\n", " ").strip()
+    if not safe:
+        safe = "正在准备播放"
+    stamp = lambda value: "%02d:%02d:%02d,%03d" % (
+        int(value // 3600), int(value // 60) % 60, int(value) % 60,
+        int(round((value - int(value)) * 1000)))
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("1\n%s --> %s\n%s\n" % (stamp(0.05), stamp(duration), safe))
+
+
+def _hls_mp4_split_fragment(src, init_path, segment_path):
+    """Split an FFmpeg fragmented MP4 into one init section and media bytes."""
+    init_tmp, segment_tmp = init_path + ".tmp", segment_path + ".tmp"
+    in_media = False
+    wrote_media = False
+    try:
+        with open(src, "rb") as inp, open(init_tmp, "wb") as init, open(segment_tmp, "wb") as segment:
+            while True:
+                header = inp.read(8)
+                if not header:
+                    break
+                if len(header) != 8:
+                    raise OSError("truncated MP4 box header")
+                size, kind = struct.unpack(">I4s", header)
+                head = header
+                if size == 1:
+                    ext = inp.read(8)
+                    if len(ext) != 8:
+                        raise OSError("truncated MP4 extended box size")
+                    size = struct.unpack(">Q", ext)[0]
+                    head += ext
+                elif size == 0:
+                    size = os.fstat(inp.fileno()).st_size - inp.tell() + 8
+                if size < len(head):
+                    raise OSError("invalid MP4 box size")
+                if kind == b"moof":
+                    in_media = True
+                if kind == b"mfra":
+                    inp.seek(size - len(head), os.SEEK_CUR)
+                    continue
+                out = segment if in_media else init
+                out.write(head)
+                remaining = size - len(head)
+                while remaining:
+                    block = inp.read(min(1024 * 1024, remaining))
+                    if not block:
+                        raise OSError("truncated MP4 box")
+                    out.write(block)
+                    remaining -= len(block)
+                if in_media:
+                    wrote_media = True
+        if not wrote_media or os.path.getsize(init_tmp) <= 16 or os.path.getsize(segment_tmp) <= 16:
+            raise OSError("fragmented MP4 has no init or media data")
+        if not os.path.exists(init_path):
+            os.replace(init_tmp, init_path)
+        else:
+            os.unlink(init_tmp)
+        os.replace(segment_tmp, segment_path)
+        return True
+    except Exception:
+        for path in (init_tmp, segment_tmp):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        return False
+
+
+def _hls_make_fmp4(source, text, init_path, segment_path, *,
+                   offset=0.0, duration=None, cue_duration=None,
+                   limit_duration=None, source_offset=0.0,
+                   silent_audio=False, timeout=30):
+    """Mux one soft mov_text cue into an fMP4 media segment."""
+    if os.path.isfile(segment_path) and os.path.getsize(segment_path) > 256:
+        return True
+    ff = _find_ffmpeg()
+    if not ff or not os.path.isfile(ff):
+        return False
+    os.makedirs(os.path.dirname(segment_path), exist_ok=True)
+    cue_duration = max(0.25, float(cue_duration or duration or _HLS_SEG_DURATION))
+    cue_duration = min(cue_duration, 6.0)
+    srt_path = segment_path + ".srt"
+    full_path = segment_path + ".full.mp4"
+    init_tmp = init_path + ".tmp"
+    try:
+        _hls_write_srt_cue(srt_path, text, cue_duration)
+        cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin"]
+        if float(source_offset) > 0:
+            # The bundled loop has IDRs at 0s and 3s; input seeking lands on
+            # the second half's keyframe while cue/audio inputs still start at 0.
+            cmd += ["-ss", "%.6f" % max(0.0, float(source_offset))]
+        cmd += ["-i", source]
+        audio_input = None
+        if silent_audio:
+            cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+            audio_input = 1
+        subtitle_input = 2 if silent_audio else 1
+        cmd += ["-f", "srt", "-i", srt_path,
+                "-map", "0:v:0"]
+        if silent_audio:
+            cmd += ["-map", "%d:a:0" % audio_input]
+        else:
+            cmd += ["-map", "0:a:0?"]
+        cmd += ["-map", "%d:s:0" % subtitle_input,
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+                "-ar", "48000", "-ac", "2", "-c:s", "mov_text",
+                "-metadata:s:s:0", "language=zho",
+                "-metadata:s:s:0", "title=播放状态",
+                "-movflags", "+empty_moov+default_base_moof+frag_keyframe+separate_moof"]
+        if limit_duration is not None:
+            limit = max(0.1, float(limit_duration) - _HLS_PLACEHOLDER_HALF_LEAD)
+            cmd += ["-t", "%.6f" % limit]
+        cmd += ["-f", "mp4", full_path]
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=max(1, float(timeout)), check=True, env=_ffmpeg_env(ff))
+        if not _hls_mp4_split_fragment(full_path, init_path, segment_path):
+            return False
+        if float(offset) > 0:
+            try:
+                with open(init_path, "rb") as fh:
+                    tracks, _defaults = _hls_mp4_parse_init(fh.read())
+                with open(segment_path, "rb") as fh:
+                    media = fh.read()
+                shifted = _hls_mp4_shift_timestamps(media, float(offset), tracks)
+                shift_tmp = segment_path + ".shift.tmp"
+                with open(shift_tmp, "wb") as fh:
+                    fh.write(shifted)
+                os.replace(shift_tmp, segment_path)
+            except Exception:
+                try:
+                    os.unlink(segment_path + ".shift.tmp")
+                except OSError:
+                    pass
+                raise
+        return True
+    except Exception as exc:
+        print("[placeholder] fMP4 字幕片段封装失败：%s" % str(exc)[:120], flush=True)
+        return False
+    finally:
+        for path in (srt_path, full_path, init_tmp):
+            if not path:
+                continue
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def _hls_real_fmp4_stream(session, ff, source, probe, rdir, caption, timeout=None):
+    """Stream ffmpeg fragmented MP4 output into init.mp4 + published .m4s files.
+
+    Returns (published_count, ffmpeg_returncode, reason, timed_out). Each
+    moof+mdat fragment is renamed into place and appended to the session as
+    soon as its mdat completes, so the HLS playlist exposes the first fragment
+    before the rest of the episode has been remuxed.
+    """
+    init_path = os.path.join(rdir, "init.mp4")
+    init_tmp = init_path + ".tmp"
+    cue_path = os.path.join(rdir, "cue.srt")
+    total_timeout = float(timeout or _HLS_REAL_TIMEOUT)
+    cue_duration = min(6.0, max(3.0, float(probe.get("duration") or 6.0)))
+    _hls_write_srt_cue(cue_path, caption, cue_duration)
+    cmd = [
+        ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin",
+        "-i", source,
+        "-f", "srt", "-i", cue_path,
+        "-map", "0:v:0", "-map", "0:a:0?", "-map", "1:s:0",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+        "-ar", "48000", "-ac", "2", "-c:s", "mov_text",
+        "-metadata:s:s:0", "language=zho",
+        "-metadata:s:s:0", "title=播放状态",
+    ]
+    if str(probe.get("codec_name") or "") == "hevc":
+        cmd += ["-tag:v", "hvc1"]
+    cmd += [
+        # Start every fragment on a keyframe. Do not add -frag_duration: on
+        # long-GOP sources it cuts mid-GOP fragments that are not decodable on
+        # their own. min_frag_duration only coalesces shorter keyframe cycles.
+        "-movflags", "+empty_moov+default_base_moof+frag_keyframe",
+        "-min_frag_duration", str(int(_HLS_FMP4_MIN_FRAGMENT_SECONDS * 1_000_000)),
+        "-f", "mp4", "-",
+    ]
+    err_path = os.path.join(rdir, "ffmpeg.err")
+    err_fh = open(err_path, "w+", encoding="utf-8", errors="ignore")
+    proc = None
+    init_fh = None
+    seg_fh = None
+    seg_tmp = ""
+    published = 0
+    rc = None
+    reason = ""
+    timed_out = False
+    init_done = False
+    target_limit = int(session.get("playlist_target_duration") or
+                       (_HLS_FMP4_TARGET_DURATION
+                        if str(session.get("ready_mode") or "") == "fmp4" else 0))
+    try:
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=err_fh, bufsize=0, env=_ffmpeg_env(ff))
+        with _HLS_LOCK:
+            session["proc"] = proc
+        fd = proc.stdout.fileno()
+        init_fh = open(init_tmp, "wb")
+        init_mem = bytearray()
+        tracks, defaults = {}, {}
+        media_started = False
+        seg_index = 0
+        seg_moof = bytearray()
+        seg_duration = 0.0
+        first_logged = False
+        box = None
+        buf = bytearray()
+        started = time.monotonic()
+        eof = False
+
+        def drop_segment_file():
+            nonlocal seg_fh, seg_tmp
+            if seg_fh is not None:
+                try:
+                    seg_fh.close()
+                except OSError:
+                    pass
+                seg_fh = None
+            if seg_tmp:
+                try:
+                    os.unlink(seg_tmp)
+                except OSError:
+                    pass
+                seg_tmp = ""
+
+        def finalize_init():
+            nonlocal init_fh, init_done, tracks, defaults
+            if init_fh is not None:
+                try:
+                    init_fh.flush()
+                    init_fh.close()
+                finally:
+                    init_fh = None
+            if init_done:
+                return
+            if os.path.getsize(init_tmp) <= 16:
+                raise OSError("fragmented MP4 init segment is empty")
+            os.replace(init_tmp, init_path)
+            init_done = True
+            tracks, defaults = _hls_mp4_parse_init(bytes(init_mem))
+
+        def begin_box(kind, header, size):
+            nonlocal media_started, seg_fh, seg_tmp, seg_moof, seg_duration
+            payload = size - len(header)
+            if not media_started:
+                if kind == b"moof":
+                    finalize_init()
+                    media_started = True
+                    seg_tmp = os.path.join(rdir, "real_%05d.m4s.tmp" % seg_index)
+                    seg_fh = open(seg_tmp, "wb")
+                    seg_fh.write(header)
+                    seg_moof = bytearray(header)
+                    seg_duration = 0.0
+                    return {"kind": kind, "remaining": payload, "target": "moof"}
+                if kind == b"mfra":
+                    return {"kind": kind, "remaining": payload, "target": "skip"}
+                init_fh.write(header)
+                init_mem.extend(header)
+                return {"kind": kind, "remaining": payload, "target": "init"}
+            if kind == b"moof":
+                drop_segment_file()
+                seg_tmp = os.path.join(rdir, "real_%05d.m4s.tmp" % seg_index)
+                seg_fh = open(seg_tmp, "wb")
+                seg_fh.write(header)
+                seg_moof = bytearray(header)
+                seg_duration = 0.0
+                return {"kind": kind, "remaining": payload, "target": "moof"}
+            if kind == b"mfra":
+                return {"kind": kind, "remaining": payload, "target": "skip"}
+            if seg_fh is not None:
+                seg_fh.write(header)
+                return {"kind": kind, "remaining": payload, "target": "seg"}
+            return {"kind": kind, "remaining": payload, "target": "skip"}
+
+        def write_payload(current, chunk):
+            target = current["target"]
+            if target == "init":
+                init_fh.write(chunk)
+                init_mem.extend(chunk)
+            elif target == "moof":
+                seg_fh.write(chunk)
+                seg_moof.extend(chunk)
+            elif target == "seg":
+                seg_fh.write(chunk)
+
+        def finish_box(current):
+            nonlocal seg_fh, seg_tmp, seg_index, seg_duration, seg_moof
+            nonlocal published, first_logged
+            if current["target"] == "moof":
+                seg_duration = _hls_mp4_fragment_duration(
+                    bytes(seg_moof), tracks, defaults)
+                if (target_limit > 0 and math.isfinite(seg_duration)
+                        and seg_duration > target_limit + 0.01):
+                    raise OSError(
+                        "fragment duration %.3fs exceeds target duration %ds"
+                        % (seg_duration, target_limit))
+                seg_moof = bytearray()
+                return
+            if current["target"] == "seg" and current["kind"] == b"mdat":
+                seg_fh.flush()
+                seg_fh.close()
+                seg_fh = None
+                name = "real_%05d.m4s" % seg_index
+                final_path = os.path.join(rdir, name)
+                os.replace(seg_tmp, final_path)
+                seg_tmp = ""
+                duration = seg_duration
+                if not (math.isfinite(duration) and duration > 0):
+                    duration = _HLS_FMP4_MIN_FRAGMENT_SECONDS
+                duration = max(0.001, float(duration))
+                appended = False
+                with _HLS_LOCK:
+                    segments = session.setdefault("real_segments", [])
+                    if seg_index == len(segments):
+                        segments.append((name, duration))
+                        target_duration = max(1, int(math.ceil(duration)))
+                        session["real_target_duration"] = max(
+                            int(session.get("real_target_duration") or 1),
+                            target_duration)
+                        appended = True
+                if appended:
+                    published += 1
+                if not first_logged:
+                    first_logged = True
+                    print("[placeholder] HLS 真实视频渐进 fMP4 首片已就绪：%s (%.3fs)"
+                          % (name, duration), flush=True)
+                seg_index += 1
+                seg_duration = 0.0
+
+        def consume_available():
+            nonlocal box
+            while True:
+                if box is None:
+                    if len(buf) < 8:
+                        return
+                    size, kind = struct.unpack_from(">I4s", buf, 0)
+                    header_len = 8
+                    if size == 1:
+                        if len(buf) < 16:
+                            return
+                        size = struct.unpack_from(">Q", buf, 8)[0]
+                        header_len = 16
+                    if size < header_len:
+                        raise OSError("invalid fragmented MP4 box size")
+                    header = bytes(buf[:header_len])
+                    del buf[:header_len]
+                    box = begin_box(kind, header, size)
+                    if not box["remaining"]:
+                        current = box
+                        box = None
+                        finish_box(current)
+                        continue
+                take = min(len(buf), box["remaining"])
+                if take:
+                    chunk = bytes(buf[:take])
+                    del buf[:take]
+                    write_payload(box, chunk)
+                    box["remaining"] -= take
+                if box["remaining"]:
+                    return
+                current = box
+                box = None
+                finish_box(current)
+
+        while True:
+            if buf:
+                consume_available()
+            if eof:
+                if buf or box is not None:
+                    raise OSError("truncated fragmented MP4 output")
+                break
+            if time.monotonic() - started > total_timeout:
+                timed_out = True
+                reason = "ffmpeg 渐进封装超时"
+                break
+            ready, _w, _x = select.select([fd], [], [], _HLS_FMP4_POLL_SECONDS)
+            if ready:
+                chunk = os.read(fd, 256 * 1024)
+                if chunk:
+                    buf.extend(chunk)
+                else:
+                    eof = True
+    except Exception as exc:
+        reason = str(exc)[:160]
+    finally:
+        if init_fh is not None:
+            try:
+                init_fh.close()
+            except OSError:
+                pass
+        if not init_done:
+            try:
+                os.unlink(init_tmp)
+            except OSError:
+                pass
+        if seg_fh is not None or seg_tmp:
+            try:
+                if seg_fh is not None:
+                    seg_fh.close()
+                if seg_tmp:
+                    os.unlink(seg_tmp)
+            except OSError:
+                pass
+        if proc is not None:
+            if (timed_out or reason) and proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                rc = proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                rc = proc.wait()
+            except Exception:
+                rc = proc.poll()
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
+        if not reason:
+            try:
+                err_fh.flush()
+                err_fh.seek(0)
+                err = (err_fh.read() or "").strip()
+            except Exception:
+                err = ""
+            if rc != 0:
+                reason = ((err.splitlines()[-1] if err else "")
+                          or ("ffmpeg 退出码 %s" % rc))[:160]
+        try:
+            err_fh.close()
+        except Exception:
+            pass
+        try:
+            os.unlink(cue_path)
+        except OSError:
+            pass
+        with _HLS_LOCK:
+            session["proc"] = None
+    return published, rc, reason, timed_out
 
 
 def _hls_hold_ready(session, now=None, cfg=None):
@@ -689,12 +1322,12 @@ def _hls_cleanup_session_resources(session):
                 proc.terminate()
         except Exception:
             pass
-    rdir = session.get("real_dir")
-    if rdir and os.path.isdir(rdir):
-        try:
-            shutil.rmtree(rdir, ignore_errors=True)
-        except Exception:
-            pass
+    for rdir in (session.get("real_dir"), session.get("ph_dir")):
+        if rdir and os.path.isdir(rdir):
+            try:
+                shutil.rmtree(rdir, ignore_errors=True)
+            except Exception:
+                pass
 
 
 def _hls_cleanup_cache_dirs(now=None):
@@ -704,7 +1337,12 @@ def _hls_cleanup_cache_dirs(now=None):
         if now - _HLS_DIR_CLEAN_AT < _HLS_DIR_CLEAN_INTERVAL:
             return
         _HLS_DIR_CLEAN_AT = now
-        active_dirs = {str(s.get("real_dir") or "") for s in _HLS_SESSIONS.values()}
+        active_dirs = set()
+        for active in _HLS_SESSIONS.values():
+            for key_name in ("real_dir", "ph_dir"):
+                value = str(active.get(key_name) or "")
+                if value:
+                    active_dirs.add(value)
     cdir = _cache_dir()
     try:
         names = os.listdir(cdir)
@@ -802,10 +1440,8 @@ def _hls_frame_rate(value):
 def _hls_probe_source(ff, source, cfg=None, require_placeholder_format=False):
     """Probe whether the real source can be used by the HLS placeholder flow.
 
-    In endlist mode normal H.264 resolution/profile/frame-rate differences are
-    playable by the original path, so only genuinely complex layouts keep the
-    fallback path. In continue mode the real segments are spliced into the
-    placeholder playlist, so the source must match the placeholder format.
+    fMP4 continuation keeps the original H.264/HEVC codec and dimensions.
+    Legacy TS continuation still requires an exact placeholder H.264 match.
     """
     fp = _find_ffprobe(ff)
     if not fp:
@@ -813,7 +1449,7 @@ def _hls_probe_source(ff, source, cfg=None, require_placeholder_format=False):
     try:
         res = subprocess.run(
             [fp, "-v", "error", "-show_entries",
-             "stream=codec_type,codec_name,profile,level,width,height,pix_fmt,avg_frame_rate,r_frame_rate,channels,sample_rate,bit_rate",
+             "format=duration:stream=codec_type,codec_name,profile,level,width,height,pix_fmt,avg_frame_rate,r_frame_rate,channels,sample_rate,bit_rate",
              "-of", "json", source],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             timeout=20, env=_ffmpeg_env(ff))
@@ -837,17 +1473,29 @@ def _hls_probe_source(ff, source, cfg=None, require_placeholder_format=False):
     if subtitle:
         return {"ok": False, "reason": "包含内嵌字幕"}
     stream = video[0]
-    if str(stream.get("codec_name") or "").lower() != "h264":
-        return {"ok": False, "reason": "视频编码不是 H.264"}
+    codec_name = str(stream.get("codec_name") or "").lower()
     rate = (_hls_frame_rate(stream.get("avg_frame_rate"))
             or _hls_frame_rate(stream.get("r_frame_rate")))
-    codec = _hls_h264_codec_string(stream.get("profile"), stream.get("level"))
+    codec = (_hls_h264_codec_string(stream.get("profile"), stream.get("level"))
+             if codec_name == "h264" else "")
     try:
         width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
     except (TypeError, ValueError):
         width, height = 0, 0
-    if not codec or width <= 0 or height <= 0 or rate <= 0:
-        return {"ok": False, "reason": "无法确认 H.264 格式参数"}
+    if not codec_name or width <= 0 or height <= 0 or rate <= 0:
+        return {"ok": False, "reason": "无法确认视频格式参数"}
+    if codec_name == "hevc":
+        codec = "hvc1.1.6.L%d.B0" % int(stream.get("level") or 120)
+    elif codec_name not in ("h264", "hevc"):
+        return {"ok": False, "reason": "当前播放器续播暂不支持 %s 视频编码" % codec_name}
+    if not codec:
+        return {"ok": False, "reason": "无法确认视频编码参数"}
+    try:
+        duration = float((info.get("format") or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        duration = 0
+    if not math.isfinite(duration) or duration <= 0:
+        duration = 0
     if require_placeholder_format:
         expected_width, expected_height = _hls_dimensions(cfg)
         expected_level = _hls_h264_level(expected_width, expected_height)
@@ -865,6 +1513,7 @@ def _hls_probe_source(ff, source, cfg=None, require_placeholder_format=False):
         "height": height, "frame_rate": rate,
         "pixel_format": str(stream.get("pix_fmt") or ""),
         "video_bit_rate": int(stream.get("bit_rate") or 0),
+        "duration": duration, "codec_name": codec_name,
     }
 
 
@@ -1586,8 +2235,11 @@ def _hls_real_worker(session, cfg, real_url, trace):
     - continue: probe strictly, then slice real video to 2s TS segments with
       ffmpeg -c:v copy and continue the placeholder playlist with
       #EXT-X-DISCONTINUITY (original behavior).
-    - endlist (default): probe playability, show the ready subtitle and keep
-      the placeholder playlist alive without #EXT-X-ENDLIST; a fresh playback
+    - fmp4 (default): stream-copy the source video through ffmpeg fragmented MP4
+      output and publish each completed fragment as init.mp4 + N.m4s, then
+      switch at a discontinuity as soon as the first fragment is ready.
+    - endlist: probe playability, show the ready subtitle and keep the
+      placeholder playlist alive without #EXT-X-ENDLIST; a fresh playback
       request uses the original real-video path.
 
     Complex sources or missing ffmpeg/ffprobe keep the fallback behavior:
@@ -1615,21 +2267,22 @@ def _hls_real_worker(session, cfg, real_url, trace):
                 session["real_error"] = reason
                 session["real_done"] = True
                 session["fallback"] = True
-            if mode != "continue":
+            if mode == "endlist":
                 _hls_hold_ready(session, cfg=cfg)
                 print("[placeholder] HLS 复杂片源保持占位提示，等待用户重新点播：%s"
                       % reason[:120], flush=True)
             else:
                 print("[placeholder] HLS 复杂片源结束占位会话：%s" % reason[:120], flush=True)
             return
-        if mode != "continue":
+        if mode == "endlist":
             with _HLS_LOCK:
                 session["real_status"] = "ready"
             _hls_hold_ready(session, cfg=cfg)
             print("[placeholder] HLS 真实视频已就绪，保持占位流等待用户重新点播",
                   flush=True)
             return
-        # continue mode: restore the original 2s TS real-segment continuation.
+        # continue retains the legacy 2s TS path; fmp4 streams the source video
+        # through fragmented MP4 output and publishes each completed fragment.
         with _HLS_LOCK:
             session["real_stream_info"] = dict(probe)
         cdir = _cache_dir()
@@ -1638,15 +2291,52 @@ def _hls_real_worker(session, cfg, real_url, trace):
         with _HLS_LOCK:
             session["real_dir"] = rdir
             session["real_status"] = "packaging"
+        if mode == "fmp4":
+            caption = str(session.get("subtitle_title") or "")
+            caption += ("  " if caption else "") + _HLS_READY_TEXT
+            with _HLS_LOCK:
+                session["real_segment_format"] = "fmp4"
+                session["real_segments"] = []
+                if not session.get("playlist_target_duration"):
+                    session["playlist_target_duration"] = _HLS_FMP4_TARGET_DURATION
+            published, rc, reason, timed_out = _hls_real_fmp4_stream(
+                session, ff, source, probe, rdir, caption,
+                timeout=_HLS_REAL_TIMEOUT)
+            with _HLS_LOCK:
+                session["proc"] = None
+                ok = rc == 0 and published > 0 and not timed_out
+                if ok:
+                    session["real_status"] = "done"
+                    session["real_done"] = True
+                    session["fallback"] = False
+                else:
+                    session["real_status"] = "failed"
+                    session["real_error"] = reason or "渐进 fMP4 分片封装失败"
+                    session["real_reason"] = "真实视频分片失败"
+                    session["real_done"] = True
+                    session["fallback"] = True
+            if ok:
+                print("[placeholder] HLS 真实视频渐进 fMP4 分片完成：共 %d 片"
+                      % published, flush=True)
+            else:
+                print("[placeholder] HLS 真实视频渐进 fMP4 分片失败：%s"
+                      % (reason or ("ffmpeg 退出码 %s" % rc))[:120], flush=True)
+            return
+        segment_type = "mpegts"
+        segment_name = "real_%05d.ts"
+        segment_time = "2"
         cmd = [
             ff, "-y", "-hide_banner", "-loglevel", "error", "-nostdin", "-i", source,
             "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
             "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-            "-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
-            "-hls_segment_type", "mpegts", "-hls_flags", "independent_segments",
-            "-hls_segment_filename", os.path.join(rdir, "real_%05d.ts"),
+            "-f", "hls", "-hls_time", segment_time, "-hls_list_size", "0",
+            "-hls_segment_type", segment_type, "-hls_flags", "independent_segments+temp_file",
+            "-hls_fmp4_init_filename", "init.mp4",
+            "-hls_segment_filename", os.path.join(rdir, segment_name),
             os.path.join(rdir, "real.m3u8"),
         ]
+        with _HLS_LOCK:
+            session["real_segment_format"] = segment_type
         err_path = os.path.join(rdir, "ffmpeg.err")
         err_fh = open(err_path, "w+", encoding="utf-8", errors="ignore")
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_fh,
@@ -1703,10 +2393,10 @@ def _hls_real_worker(session, cfg, real_url, trace):
             session["real_status"] = "failed"
             session["real_error"] = reason
             session["real_reason"] = (
-                "真实视频分片异常" if mode == "continue" else "真实视频就绪检查异常")
+                "真实视频分片异常" if mode in ("continue", "fmp4") else "真实视频就绪检查异常")
             session["real_done"] = True
             session["fallback"] = True
-        if mode != "continue":
+        if mode == "endlist":
             _hls_hold_ready(session, cfg=cfg)
             print("[placeholder] HLS 真实视频处理异常，保持占位提示等待用户重新点播：%s"
                   % reason[:120], flush=True)
@@ -1820,7 +2510,19 @@ def _hls_refresh_status(session, cfg, trace, deadline):
 
 
 def _hls_segment_url(base_path, kind, index, sign_url=None):
-    path = "%s/hls/%s/%d.ts" % (base_path, kind, int(index))
+    parsed = parse_path(base_path)
+    session = _hls_session(parsed) if parsed else None
+    is_fmp4 = False
+    if session:
+        if kind == "ph":
+            is_fmp4 = bool(session.get("inband_subtitles"))
+        elif kind == "real":
+            is_fmp4 = str(session.get("real_segment_format") or "") == "fmp4"
+    if is_fmp4:
+        suffix = "init.mp4" if int(index) < 0 else "%d.m4s" % int(index)
+    else:
+        suffix = "%d.ts" % int(index)
+    path = "%s/hls/%s/%s" % (base_path, kind, suffix)
     return _hls_sign_path(path, sign_url)
 
 
@@ -1836,8 +2538,8 @@ def _hls_sign_path(path, sign_url=None):
 
 
 def _hls_manifest_ended(session, now):
-    """Only continue mode ends; endlist mode holds until playback replay."""
-    if str(session.get("ready_mode") or "endlist") != "continue":
+    """Continuation modes end after real media is packaged; endlist holds."""
+    if str(session.get("ready_mode") or "endlist") == "endlist":
         return False
     if session.get("fallback") or session.get("real_done"):
         return True
@@ -1863,11 +2565,15 @@ def _hls_video_manifest(session, sign_url=None):
     now = time.time()
     with _HLS_LOCK:
         segments = list(session.get("real_segments") or [])
+        real_format = str(session.get("real_segment_format") or "mpegts")
         real_started = bool(session.get("real_started"))
         ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
         started = float(session.get("started") or now)
         target = max(int(math.ceil(_HLS_SEG_DURATION)),
                      int(session.get("real_target_duration") or 1))
+        fixed_target = int(session.get("playlist_target_duration") or 0)
+        if fixed_target:
+            target = max(int(math.ceil(_HLS_SEG_DURATION)), fixed_target)
         base_path = str(session.get("base_path") or "")
         if segments and not real_started:
             session["real_started"] = True
@@ -1890,26 +2596,33 @@ def _hls_video_manifest(session, sign_url=None):
             if wanted > ph_count:
                 ph_count = wanted
                 session["ph_count"] = ph_count
-        if segments:
+        if segments and not fixed_target:
             target = max(target, int(math.ceil(max(d for _n, d in segments))))
         if endlist:
             _hls_mark_endlist_locked(session, now)
     lines = [
         "#EXTM3U",
-        "#EXT-X-VERSION:4",
+        "#EXT-X-VERSION:7" if session.get("inband_subtitles") else
+        ("#EXT-X-VERSION:7" if real_format == "fmp4" and segments else "#EXT-X-VERSION:4"),
         "#EXT-X-PLAYLIST-TYPE:EVENT",
-        "#EXT-X-INDEPENDENT-SEGMENTS",
         "#EXT-X-TARGETDURATION:%d" % target,
         "#EXT-X-MEDIA-SEQUENCE:0",
     ]
+    if not session.get("inband_subtitles"):
+        lines.insert(3, "#EXT-X-INDEPENDENT-SEGMENTS")
+    if session.get("inband_subtitles"):
+        lines.append('#EXT-X-MAP:URI="%s"' % _hls_segment_url(
+            base_path, "ph", -1, sign_url))
     for index in range(ph_count):
-        # Every placeholder URI serves the same cached TS file, with its
-        # PTS/DTS/PCR and continuity counters rebased per segment index, so
-        # the stream advances monotonically without per-segment resets.
+        # Each three-second fMP4 media segment contains video, audio and its
+        # current in-band soft subtitle cue.
         lines.append("#EXTINF:%.3f," % _HLS_SEG_DURATION)
         lines.append(_hls_segment_url(base_path, "ph", index, sign_url))
     if segments:
         lines.append("#EXT-X-DISCONTINUITY")
+        if real_format == "fmp4":
+            lines.append('#EXT-X-MAP:URI="%s"' % _hls_segment_url(
+                base_path, "real", -1, sign_url))
         for index, (_name, duration) in enumerate(segments):
             lines.append("#EXTINF:%.3f," % float(duration))
             lines.append(_hls_segment_url(base_path, "real", index, sign_url))
@@ -1919,6 +2632,31 @@ def _hls_video_manifest(session, sign_url=None):
 
 
 def _hls_manifest(session, sign_url=None):
+    if session.get("inband_subtitles"):
+        with _HLS_LOCK:
+            real_info = (dict(session.get("real_stream_info") or {})
+                         if session.get("real_started") or session.get("real_segments") else {})
+            ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
+            width = int(real_info.get("width") or session.get("width") or 3840)
+            height = int(real_info.get("height") or session.get("height") or 2160)
+            codec = str(real_info.get("codec") or _hls_placeholder_codec(
+                None, static=True))
+            frame_rate = float(real_info.get("frame_rate") or _HLS_FRAME_RATE)
+            audio_streams = int(real_info.get("audio_streams") or 1)
+        codecs = [codec]
+        if audio_streams:
+            codecs.append("mp4a.40.2")
+        codecs.append("tx3g")
+        bandwidth, average_bandwidth = _hls_bandwidths(session, ph_count)
+        attrs = "BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d" % (bandwidth, average_bandwidth)
+        attrs += ',CODECS="%s"' % ",".join(codecs)
+        attrs += ",RESOLUTION=%dx%d" % (width, height)
+        if frame_rate > 0:
+            attrs += ",FRAME-RATE=%.3f" % frame_rate
+        attrs += ",CLOSED-CAPTIONS=NONE"
+        video = _hls_sign_path(str(session.get("base_path") or "") + "/hls/video.m3u8", sign_url)
+        return ("#EXTM3U\n#EXT-X-VERSION:7\n"
+                "#EXT-X-STREAM-INF:%s\n%s\n" % (attrs, video))
     if not session.get("subtitles", True):
         return _hls_video_manifest(session, sign_url)
     with _HLS_LOCK:
@@ -1980,6 +2718,7 @@ def _hls_subtitle_manifest(session, sign_url=None):
         started = float(session.get("started") or now)
         ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
         real_segments = list(session.get("real_segments") or [])
+        real_format = str(session.get("real_segment_format") or "mpegts")
         ph_slots = max(0, int(round(
             ph_count * _HLS_SEG_DURATION / _HLS_SUB_SEG_DURATION)))
         max_slots = max(1, int(round(
@@ -2005,11 +2744,16 @@ def _hls_subtitle_manifest(session, sign_url=None):
                 min(int(max(0, now - started) // _HLS_SUB_SEG_DURATION)
                     + 1 + lookahead_slots, max_slots))
             ph_sub_count = min(ph_slots, elapsed_slots)
-        count = ph_sub_count + len(real_segments)
+        real_sub_count = (2 if real_segments and real_format == "fmp4"
+                          else len(real_segments))
+        count = ph_sub_count + real_sub_count
         session["sub_count"] = count
         target = max(int(math.ceil(_HLS_SUB_SEG_DURATION)),
                      int(session.get("real_target_duration") or 1))
-        if real_segments:
+        fixed_target = int(session.get("playlist_target_duration") or 0)
+        if fixed_target:
+            target = max(target, fixed_target)
+        if real_segments and real_format != "fmp4":
             target = max(target, int(math.ceil(max(
                 float(duration) for _name, duration in real_segments))))
         if ended:
@@ -2022,7 +2766,7 @@ def _hls_subtitle_manifest(session, sign_url=None):
         if i == ph_sub_count and real_segments:
             lines.append("#EXT-X-DISCONTINUITY")
         duration = (float(real_segments[i - ph_sub_count][1])
-                    if i >= ph_sub_count and real_segments
+                    if i >= ph_sub_count and real_segments and real_format != "fmp4"
                     else float(_HLS_SUB_SEG_DURATION))
         lines.extend(("#EXTINF:%.6f," % duration,
                       _hls_sign_path("%s/hls/sub/%d.vtt" % (base, i), sign_url)))
@@ -2040,6 +2784,7 @@ def _hls_subtitle_vtt(session, index):
         title = str(session.get("subtitle_title") or "")
         ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
         real_segments = list(session.get("real_segments") or [])
+        real_format = str(session.get("real_segment_format") or "mpegts")
         ph_ts = str(session.get("ph_ts") or "")
         real_dir = str(session.get("real_dir") or "")
     index = max(0, int(index))
@@ -2050,6 +2795,10 @@ def _hls_subtitle_vtt(session, index):
         mpegts = _hls_placeholder_vtt_pts(ph_ts, index)
     else:
         real_index = index - ph_slots
+        if real_format == "fmp4" and real_index < 2 and real_segments:
+            safe = title + ("  " if title else "") + _HLS_READY_TEXT
+            return hls_utils.webvtt_segment(
+                safe, float(_HLS_SUB_SEG_DURATION), 0)
         if real_index >= len(real_segments):
             duration = float(_HLS_SUB_SEG_DURATION)
             mpegts = 0
@@ -2151,13 +2900,48 @@ def _serve_hls_segment(handler, seg):
         ph_text = str(session.get("ph_text") or "")
         ph_ready = str(session.get("ph_ready_text") or "")
         rdir = session.get("real_dir") or ""
+        ph_dir = session.get("ph_dir") or ""
         segments = list(session.get("real_segments") or [])
+        real_format = str(session.get("real_segment_format") or "mpegts")
+        inband_subtitles = bool(session.get("inband_subtitles"))
     fp = ""
-    if seg["kind"] == "ph":
+    if seg.get("ext") == "mp4" and seg["kind"] == "ph":
+        fp = str(session.get("ph_init") or "")
+    elif seg.get("ext") == "mp4" and seg["kind"] == "real" and real_format == "fmp4":
+        fp = os.path.join(rdir, "init.mp4") if rdir else ""
+    elif seg["kind"] == "ph" and inband_subtitles:
+        index = int(seg["index"])
+        fp = os.path.join(ph_dir, "%d.m4s" % index) if ph_dir else ""
+        if (not fp or not os.path.isfile(fp)) and ph_dir:
+            try:
+                cfg = C.load()
+                _hls_refresh_status(session, cfg, uuid.uuid4().hex[:12],
+                                    time.monotonic() + 1.5)
+            except Exception:
+                pass
+            with _HLS_LOCK:
+                current_status = str(session.get("ph_text") or "正在准备播放")
+                title = str(session.get("subtitle_title") or "")
+            cue = title + ("  " if title else "") + current_status
+            os.makedirs(ph_dir, exist_ok=True)
+            with _HLS_CACHE_LOCK:
+                ok = _hls_make_fmp4(
+                    _hls_placeholder_asset_path(), cue,
+                    str(session.get("ph_init") or os.path.join(ph_dir, "init.mp4")),
+                    fp, offset=index * _HLS_SEG_DURATION,
+                    source_offset=(index % 2) * _HLS_SEG_DURATION,
+                    cue_duration=_HLS_SEG_DURATION,
+                    limit_duration=_HLS_SEG_DURATION, silent_audio=True, timeout=20)
+            if not ok:
+                handler.send_error(503, "placeholder fMP4 segment unavailable")
+                return
+            with _HLS_LOCK:
+                session["ph_ready_text"] = current_status
+    elif seg["kind"] == "ph":
         if (ph_text and ph_text != ph_ready
                 and not session.get("subtitles", True)):
             _hls_kick_placeholder_ts(session, ph_text)
-        fp = ph_ts
+        fp = str(session.get("ph_ts") or ph_ts)
     else:
         index = int(seg["index"])
         if rdir and 0 <= index < len(segments):
@@ -2197,18 +2981,16 @@ def _serve_hls_segment(handler, seg):
         end = min(end, size - 1)
     payload = b""
     if getattr(handler, "command", "") != "HEAD":
-        if seg["kind"] == "ph":
+        if seg["kind"] == "ph" and not inband_subtitles:
             cc_starts = _hls_ph_cc_plan(session, fp, seg["index"])
             payload = _hls_ts_segment_bytes(
                 fp, seg["index"], cc_starts=cc_starts)[start:end + 1]
-        else:
-            with open(fp, "rb") as fh:
-                fh.seek(start)
-                payload = fh.read(end - start + 1)
-        if len(payload) != end - start + 1:
+        if payload and len(payload) != end - start + 1:
             raise OSError("HLS 分片读取不完整")
     handler.send_response(206 if rng else 200)
-    handler.send_header("Content-Type", "video/mp2t")
+    is_mp4 = (seg.get("ext") in ("mp4", "m4s")
+              or (seg["kind"] == "real" and real_format == "fmp4"))
+    handler.send_header("Content-Type", "video/mp4" if is_mp4 else "video/mp2t")
     handler.send_header("Accept-Ranges", "bytes")
     handler.send_header("Content-Length", str(end - start + 1))
     if rng:
@@ -2218,7 +3000,18 @@ def _serve_hls_segment(handler, seg):
     if getattr(handler, "command", "") == "HEAD":
         return
     try:
-        handler.wfile.write(payload)
+        if seg["kind"] == "ph" and not inband_subtitles:
+            handler.wfile.write(payload)
+        else:
+            remaining = end - start + 1
+            with open(fp, "rb") as fh:
+                fh.seek(start)
+                while remaining:
+                    chunk = fh.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise OSError("HLS 分片读取不完整")
+                    handler.wfile.write(chunk)
+                    remaining -= len(chunk)
     except (BrokenPipeError, ConnectionResetError):
         pass
     except Exception as exc:
@@ -2366,20 +3159,34 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
             handler.send_header("Content-Length", "0")
             handler.end_headers()
             return True
-    text = _hls_status_text(info)
-    use_static = bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
-        cfg.get("placeholder_legacy_text_video", False))
-    if not use_static:
-        ts = _hls_cached_placeholder_ts(text, cfg)
-        if not ts:
-            ts = _bounded_call(request_deadline,
-                               lambda: _hls_placeholder_ts(text, cfg=cfg), "")
+    use_inband = _hls_use_static_video(cfg)
+    text = _hls_status_text(info, progress_step=1 if use_inband else None)
+    title = _hls_subtitle_title(work, parsed)
+    ph_dir = ""
+    ph_init = ""
+    ph_ts = ""
+    if use_inband:
+        ph_dir = tempfile.mkdtemp(prefix="hls-ph-", dir=_cache_dir())
+        ph_init = os.path.join(ph_dir, "init.mp4")
+        ph_segment = os.path.join(ph_dir, "0.m4s")
+        caption = (title + ("  " if title else "") + text).replace("\n", " ")
+        remaining = max(1.0, request_deadline - time.monotonic())
+        if not _hls_make_fmp4(
+                _hls_placeholder_asset_path(), caption, ph_init, ph_segment,
+                cue_duration=_HLS_SEG_DURATION, limit_duration=_HLS_SEG_DURATION,
+                silent_audio=True, timeout=remaining):
+            shutil.rmtree(ph_dir, ignore_errors=True)
+            return False
     else:
-        ts = _bounded_call(request_deadline,
-                           lambda: _hls_placeholder_ts("", static=True, cfg=cfg), "")
-    if not ts or not os.path.isfile(ts):
-        return False
+        ph_ts = _hls_cached_placeholder_ts(text, cfg)
+        if not ph_ts:
+            ph_ts = _bounded_call(
+                request_deadline,
+                lambda: _hls_placeholder_ts(text, cfg=cfg), "")
+        if not ph_ts or not os.path.isfile(ph_ts):
+            return False
     session_started = time.time()
+    ready_mode = _hls_ready_mode(cfg)
     session = {
         "key": key,
         "base_path": _hls_base_path(parsed),
@@ -2389,13 +3196,15 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "movie": parsed["movie"],
         "started": session_started,
         "last_seen": session_started,
-        "ph_ts": ts,
+        "ph_ts": ph_ts,
+        "ph_dir": ph_dir,
+        "ph_init": ph_init,
+        "inband_subtitles": bool(use_inband),
         "ph_text": text,
         "subtitle_title": _hls_subtitle_title(work, parsed),
         "width": _hls_dimensions(cfg)[0],
         "height": _hls_dimensions(cfg)[1],
-        "subtitles": bool(cfg.get("placeholder_hls_subtitles", True)) and not bool(
-            cfg.get("placeholder_legacy_text_video", False)),
+        "subtitles": bool(use_inband),
         "ph_ready_text": text,
         "ph_pending_text": "",
         "ph_count": _HLS_INITIAL_SEGMENTS,
@@ -2413,7 +3222,9 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         "proc": None,
         "ready": False,
         "ready_at": 0.0,
-        "ready_mode": _hls_ready_mode(cfg),
+        "ready_mode": ready_mode,
+        "playlist_target_duration": (
+            _HLS_FMP4_TARGET_DURATION if ready_mode == "fmp4" else 0),
     }
     # HEAD must not persist a session: a following GET still needs the
     # playback event and queue trigger. Only GET creates a session.
@@ -2422,6 +3233,8 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
             _HLS_SESSIONS[key] = session
     body = _hls_manifest(session, sign_url)
     _send_hls_manifest(handler, body)
+    if handler.command == "HEAD":
+        _hls_cleanup_session_resources(session)
     return True
 
 
@@ -2449,7 +3262,8 @@ def _serve(handler, path, query, redirect_url, request_started, trace, sign_url=
             session_aux["last_seen"] = time.time()
             need_real_check = session_aux.get("real_status") == "idle"
         need_status = (aux.group(2) == "subs"
-                       or not session_aux.get("subtitles", True))
+                       or not session_aux.get("subtitles", True)
+                       or bool(session_aux.get("inband_subtitles")))
         if need_status or need_real_check:
             try:
                 cfg_aux = timing.timed(trace, "config_load", C.load)

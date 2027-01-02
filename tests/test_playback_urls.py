@@ -73,7 +73,7 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertTrue(placeholder_source["SupportsDirectPlay"])
         self.assertTrue(placeholder_source["SupportsDirectStream"])
         self.assertEqual([(s["Type"], s["Codec"]) for s in placeholder_source["MediaStreams"]],
-                         [("Video", "h264"), ("Audio", "aac")])
+                         [("Video", "h264"), ("Audio", "aac"), ("Subtitle", "webvtt")])
         self.assertEqual((placeholder_source["MediaStreams"][0]["Width"],
                           placeholder_source["MediaStreams"][0]["Height"]), (3840, 2160))
         self.assertEqual(placeholder_source["MediaStreams"][0]["Level"], 51)
@@ -94,6 +94,88 @@ class PlaybackUrlsTest(unittest.TestCase):
         }]}
         self.assertTrue(P.normalize_playback_info(data, cfg))
         self.assertEqual(data["MediaSources"], [real_source])
+
+    def test_hls_placeholder_advertises_senplayer_external_subtitle_stream(self):
+        item_id = "a" * 32
+        source_id = "placeholder-source"
+        source = {"Id": source_id, "Path": INTERNAL + PATH,
+                  "Container": "strm", "MediaStreams": []}
+        data = {"MediaSources": [source]}
+        cfg = dict(CFG, placeholder_hls_subtitles=True)
+
+        self.assertTrue(P.normalize_playback_info(data, cfg, item_id=item_id))
+        subtitle = next(s for s in source["MediaStreams"]
+                        if s["Type"] == "Subtitle")
+        self.assertEqual(subtitle["Codec"], "webvtt")
+        self.assertEqual(subtitle["DeliveryMethod"], "Hls")
+        self.assertEqual(subtitle["DeliveryUrl"], INTERNAL + PATH + "/hls/subs.m3u8")
+        cfg = dict(CFG)
+        self.assertTrue(P.rewrite(data, {"Host": "anifin.example"}, cfg,
+                                  user_id="b" * 32, item_id=item_id))
+        claims = P.claims(subtitle["DeliveryUrl"].split(P.PREFIX, 1)[1], cfg)
+        self.assertEqual(claims[1:], [PATH + "/hls/subs.m3u8", item_id, "b" * 32])
+
+        class Handler:
+            command = "GET"
+            def __init__(self):
+                self.wfile = io.BytesIO()
+                self.headers_out = []
+                self.status = None
+            def send_response(self, status): self.status = status
+            def send_header(self, name, value): self.headers_out.append((name, value))
+            def end_headers(self): pass
+
+        session = {"ph_text": "正在离线下载 42%", "subtitle_title": "测试番剧 第 1 集"}
+        key = P._subtitle_source_key(item_id, source_id, subtitle["Index"])
+        with P._PLACEHOLDER_SUBTITLE_LOCK:
+            P._PLACEHOLDER_SUBTITLE_SOURCES[key] = (PATH, 9999999999)
+        self.addCleanup(P._PLACEHOLDER_SUBTITLE_SOURCES.pop, key, None)
+        handler = Handler()
+        with patch.object(placeholder, "_hls_session", return_value=session):
+            self.assertTrue(P.serve_placeholder_subtitle(
+                handler, item_id, source_id, subtitle["Index"]))
+        self.assertEqual(handler.status, 200)
+        self.assertIn(b"WEBVTT", handler.wfile.getvalue())
+        self.assertIn("42%", handler.wfile.getvalue().decode())
+        for flag in ("real_started", "real_done"):
+            session = {"ph_text": "正在离线下载 42%", "subtitle_title": "测试番剧 第 1 集",
+                       flag: True}
+            ready = Handler()
+            with patch.object(placeholder, "_hls_session", return_value=session):
+                self.assertTrue(P.serve_placeholder_subtitle(
+                    ready, item_id, source_id, subtitle["Index"]))
+            text = ready.wfile.getvalue().decode()
+            self.assertIn(placeholder._HLS_READY_TEXT, text)
+            self.assertNotIn("42%", text)
+
+    def test_jellyfin_standard_subtitle_stream_is_intercepted_by_anifin(self):
+        item_id, source_id, index = "a" * 32, "placeholder-source", "2"
+        handler = SimpleNamespace(
+            path="/jellyfin/Videos/%s/%s/Subtitles/%s/Stream.webvtt" %
+                 (item_id, source_id, index),
+            command="GET")
+        with patch.object(P, "placeholder_subtitle_registered", return_value=True), \
+             patch.object(P, "serve_placeholder_subtitle", return_value=True) as serve, \
+             patch.object(jfproxy, "upstream", return_value=("127.0.0.1", 8096)), \
+             patch.object(direct_stream, "redirect_target", return_value=""), \
+             patch.object(jfproxy, "_playback_identity", return_value="u" * 32):
+            jfproxy.proxy(handler)
+        serve.assert_called_once_with(handler, item_id, source_id, index)
+
+    def test_unauthenticated_placeholder_subtitle_stream_is_rejected(self):
+        item_id, source_id, index = "a" * 32, "placeholder-source", "2"
+        handler = SimpleNamespace(
+            path="/jellyfin/Videos/%s/%s/Subtitles/%s/Stream.webvtt" %
+                 (item_id, source_id, index),
+            command="GET", send_error=MagicMock())
+        with patch.object(P, "placeholder_subtitle_registered", return_value=True), \
+             patch.object(P, "serve_placeholder_subtitle") as serve, \
+             patch.object(jfproxy, "upstream", return_value=("127.0.0.1", 8096)), \
+             patch.object(direct_stream, "redirect_target", return_value=""), \
+             patch.object(jfproxy, "_playback_identity", return_value=""):
+            jfproxy.proxy(handler)
+        serve.assert_not_called()
+        handler.send_error.assert_called_once_with(403)
 
     def test_web_device_profile_marks_placeholder_hls_as_direct_playable(self):
         # Mirrors the direct HLS entries built by jellyfin-web's
@@ -122,7 +204,8 @@ class PlaybackUrlsTest(unittest.TestCase):
                 self.assertFalse(source["SupportsTranscoding"])
                 self.assertNotIn("TranscodingUrl", source)
                 self.assertEqual({(x["Type"], x["Codec"]) for x in source["MediaStreams"]},
-                                 {("Video", "h264"), ("Audio", "aac")})
+                                 {("Video", "h264"), ("Audio", "aac"),
+                                  ("Subtitle", "webvtt")})
 
     def test_m3u8_device_profile_matches_and_keeps_container(self):
         source = {"Path": INTERNAL + PATH, "Container": "strm",
@@ -161,7 +244,8 @@ class PlaybackUrlsTest(unittest.TestCase):
                 self.assertTrue(source["SupportsDirectStream"])
                 self.assertEqual({(stream["Type"], stream["Codec"])
                                   for stream in source["MediaStreams"]},
-                                 {("Video", "h264"), ("Audio", "aac")})
+                                 {("Video", "h264"), ("Audio", "aac"),
+                                  ("Subtitle", "webvtt")})
 
     def test_senplayer_hls_transcoding_profile_accepts_placeholder_hls(self):
         # Captured from SenPlayer on macOS: DirectPlayProfiles omit HLS, while
@@ -189,7 +273,8 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertTrue(source["SupportsDirectStream"])
         self.assertEqual([(stream["Type"], stream["Codec"])
                           for stream in source["MediaStreams"]],
-                         [("Video", "h264"), ("Audio", "aac")])
+                         [("Video", "h264"), ("Audio", "aac"),
+                          ("Subtitle", "webvtt")])
 
     def test_senplayer_hls_profile_rejects_unsupported_codec(self):
         profile = {"DirectPlayProfiles": [{
@@ -338,11 +423,13 @@ class PlaybackUrlsTest(unittest.TestCase):
         data = {"MediaSources": [source]}
         self.assertTrue(P.normalize_playback_info(data, cfg))
         streams = source["MediaStreams"]
-        self.assertEqual(len(streams), 2)
+        self.assertEqual(len(streams), 3)
         self.assertEqual((streams[0]["Profile"], streams[0]["Level"],
                           streams[0]["Width"], streams[0]["Height"]),
                          ("High", 51, 3840, 2160))
         self.assertEqual((streams[1]["Type"], streams[1]["Codec"]), ("Audio", "aac"))
+        self.assertEqual((streams[2]["Type"], streams[2]["Codec"]),
+                         ("Subtitle", "webvtt"))
         # Legacy text mode keeps explicit 640x360 dimensions and Baseline.
         legacy_cfg = dict(cfg, placeholder_hls_subtitles=False)
         legacy_source = {"Path": INTERNAL + PATH, "Container": "strm",
@@ -350,6 +437,7 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertTrue(P.normalize_playback_info(
             {"MediaSources": [legacy_source]}, legacy_cfg))
         legacy_streams = legacy_source["MediaStreams"]
+        self.assertEqual(len(legacy_streams), 2)
         self.assertEqual((legacy_streams[0]["Profile"], legacy_streams[0]["Level"],
                           legacy_streams[0]["Width"], legacy_streams[0]["Height"]),
                          ("Constrained Baseline", 51, 3840, 2160))
@@ -398,7 +486,7 @@ class PlaybackUrlsTest(unittest.TestCase):
                 self.assertEqual(
                     [(s["Type"], s["Codec"])
                      for s in data["MediaSources"][0]["MediaStreams"]],
-                    [("Video", "h264"), ("Audio", "aac")])
+                    [("Video", "h264"), ("Audio", "aac"), ("Subtitle", "webvtt")])
 
     def test_rewrites_nested_sources_using_request_host(self):
         data = {"Items": [{"MediaSources": [{"Path": INTERNAL + PATH},
@@ -496,8 +584,12 @@ class PlaybackUrlsTest(unittest.TestCase):
         paths = [
             PATH + "/hls/video.m3u8",
             PATH + "/hls/subs.m3u8",
+            PATH + "/hls/ph/init.mp4",
+            PATH + "/hls/ph/0.m4s",
             PATH + "/hls/ph/0.ts",
             PATH + "/hls/ph/0.vtt",
+            PATH + "/hls/real/init.mp4",
+            PATH + "/hls/real/12.m4s",
             PATH + "/hls/real/12.ts",
             PATH + "/hls/real/12.vtt",
             PATH + "/hls/sub/2.vtt",
@@ -506,7 +598,7 @@ class PlaybackUrlsTest(unittest.TestCase):
         for path in paths:
             with self.subTest(path=path):
                 self.assertTrue(P.valid_path(path))
-                if path.endswith((".ts", ".vtt")):
+                if path.endswith((".ts", ".m4s", ".vtt", "init.mp4")):
                     self.assertIsNotNone(placeholder.parse_hls_path(path))
                 url = P.signed_url(path, "https://example.test", CFG, now=100)
                 self.assertTrue(url)
@@ -521,6 +613,7 @@ class PlaybackUrlsTest(unittest.TestCase):
             PATH + "/hls/sub/2.ts",
             PATH + "/hls/ph/-1.ts",
             PATH + "/hls/ph/1.ts?x=1",
+            PATH + "/hls/real/other.mp4",
             "/v/placeholder/336d316f770c/S01E01/hls/video.m3u8/../../x",
         ]:
             with self.subTest(path=path):
@@ -867,7 +960,7 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertEqual(stream_source["Container"], "hls")
         self.assertTrue(stream_source["SupportsDirectPlay"])
         self.assertEqual([(s["Type"], s["Codec"]) for s in stream_source["MediaStreams"]],
-                         [("Video", "h264"), ("Audio", "aac")])
+                         [("Video", "h264"), ("Audio", "aac"), ("Subtitle", "webvtt")])
         self.assertTrue(stream_source["Path"].startswith(
             "https://anifin.example" + P.PREFIX))
         unsupported_profile = {"DirectPlayProfiles": [
