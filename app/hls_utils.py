@@ -36,7 +36,7 @@ def gzip_bytes(payload):
 def webvtt_text(value):
     """Normalize generated cue payload text and escape WebVTT/HTML references."""
     lines = str(value or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    text = " ".join(part.strip() for part in lines if part.strip())
+    text = "\n".join(part.strip() for part in lines if part.strip())
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 

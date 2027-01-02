@@ -35,6 +35,19 @@ class CloudCompletionTest(unittest.TestCase):
         self.assertEqual(cfg["tasks"],[])
         self.assertEqual(cfg["history"][0]["status"],"failed")
 
+    def test_completed_status_with_zero_percent_is_not_shown_as_zero(self):
+        c = Mock()
+        c.clouddownload_task_list.return_value = {"tasks": [
+            {"wp_path_id": "123", "status": 2, "percentDone": 0}]}
+        task = {"cloud_destination": {"mount_id": "m", "task_cid": "123"},
+                "progress": 0}
+        with patch.object(V, "cookies", return_value="test"), \
+             patch.object(V.v115, "client", return_value=c), \
+             patch.object(V, "_list_115_files", return_value=[]):
+            self.assertIsNone(V.completed({}, task))
+        self.assertEqual(task["progress"], 99)
+        self.assertNotIn("下载 0%", task["progress_text"])
+
     def test_completed_updates_progress_before_finish(self):
         c = Mock()
         c.clouddownload_task_list.return_value = {"tasks": [

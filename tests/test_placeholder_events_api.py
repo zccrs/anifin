@@ -305,7 +305,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
             self.assertEqual(head.wfile.getvalue(), b"")
             body = gzip.decompress(get.wfile.getvalue()).decode("utf-8")
             self.assertIn("MPEGTS:127920", body)
-            self.assertIn("A&amp;B &lt;tag&gt; next --&gt;", body)
+            self.assertIn("Title\nA&amp;B &lt;tag&gt;\nnext --&gt;", body)
         finally:
             with placeholder._HLS_LOCK:
                 if previous is None:
@@ -619,7 +619,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
         session["ph_text"] = "115 离线下载 53%"
         second = placeholder._hls_subtitle_vtt(session, 1)
         self.assertIn("42%", first)
-        self.assertIn("《葬送的芙莉莲》第 1 集「初始」  115 离线下载 42%", first)
+        self.assertIn("《葬送的芙莉莲》第 1 集「初始」\n115 离线下载 42%", first)
         self.assertIn("53%", second)
         self.assertIn("X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:0", second)
         self.assertIn("00:00:00.000 --> 00:00:03.000", second)
@@ -915,7 +915,7 @@ class PlaceholderHelpersTest(unittest.TestCase):
                               "ph_text": "115 离线下载 53%",
                               "subtitle_title": "《Test》第 1 集「第一集」"}
             cue = placeholder._hls_subtitle_vtt(status_session, 0)
-            self.assertIn("《Test》第 1 集「第一集」  115 离线下载 53%", cue)
+            self.assertIn("《Test》第 1 集「第一集」\n115 离线下载 53%", cue)
 
     def test_hls_real_ffmpeg_continue_slicing_with_generated_source(self):
         ff = placeholder._find_ffmpeg()

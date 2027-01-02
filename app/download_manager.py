@@ -63,6 +63,25 @@ def _byte_count(value):
         return 0
 
 
+def _offline_row_completed(row):
+    """115 marks finished offline tasks as status 2; progress may lag or read 0."""
+    if not isinstance(row, dict):
+        return False
+    if "完成" in str(row.get("status_text") or ""):
+        return True
+    try:
+        status = int(float(row.get("status")))
+        if status == 2:
+            return True
+    except (TypeError, ValueError):
+        pass
+    try:
+        pct = int(float(row.get("percentDone") or 0))
+    except (TypeError, ValueError):
+        pct = 0
+    return max(0, min(100, pct)) >= 100
+
+
 def _cleanup_task_temp(cfg, task, force=True):
     """Best-effort removal of a task's cloud/acceleration temp folder."""
     if not isinstance(task, dict):
@@ -2185,15 +2204,19 @@ def process_legacy_tasks(cfg, tasks, cookies, meta_dir, result, record, log=None
             mn = str(tk.get("match_name"))
             ot = next((x for x in otlist if str(x.get("name") or "") == mn), None) \
                 or next((x for x in otlist if mn and mn[:16] in str(x.get("name") or "")), None)
+        completed = bool(ot and _offline_row_completed(ot))
         if ot:
-            try:
-                tk["progress"] = max(0, min(100, int(ot.get("percentDone") or 0)))
-            except (TypeError, ValueError):
-                tk["progress"] = 0
+            if completed:
+                tk["progress"] = 100
+            else:
+                try:
+                    tk["progress"] = max(0, min(100, int(float(
+                        ot.get("percentDone") or 0))))
+                except (TypeError, ValueError):
+                    tk["progress"] = 0
             tk["progress_text"] = "115 离线下载 %d%%" % tk["progress"]
             tk["cloud_status"] = str(ot.get("status"))
-        if ot and (ot.get("percentDone") == 100 or str(ot.get("status")) == "2"
-                   or "完成" in str(ot.get("status_text", ""))):
+        if ot and completed:
             fid_info = tk.get("_legacy_staged") or E.locate_downloaded(cookies, ot, tk)
             if not fid_info:
                 try:

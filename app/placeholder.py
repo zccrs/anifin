@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 import uuid
 
@@ -72,6 +73,8 @@ _HLS_PREWARM_STARTED = False
 _HLS_PREWARM_DONE = threading.Event()
 _HLS_PTS_CACHE = {}
 _HLS_PTS_LOCK = threading.Lock()
+# Subtitle lines wrap by display columns: full-width CJK glyphs count as 2.
+_HLS_SUBTITLE_WIDTH = 40
 _TRIGGER_LOCK = threading.Lock()
 _TRIGGERED = {}
 _PROMPT_WORK_SLOTS = threading.BoundedSemaphore(8)
@@ -192,7 +195,12 @@ def _task_progress(task):
     if not isinstance(task, dict):
         return ""
     if task.get("progress_text"):
-        return str(task["progress_text"])
+        text = str(task["progress_text"])
+        if "115 离线下载" in text and _hls_percent(text) < 100:
+            if (str(task.get("cloud_status") or "") == "2"
+                    or _hls_percent(task.get("progress")) >= 100):
+                return "115 离线下载 100%"
+        return text
     p = task.get("progress")
     try:
         p = int(p) if p is not None else None
@@ -613,18 +621,57 @@ def _cache_dir():
     return d
 
 
-def _wrap(text, width=20):
+def _char_width(ch):
+    """Display columns for one character: full-width forms count as 2."""
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _display_width(text):
+    return sum(_char_width(ch) for ch in str(text or ""))
+
+
+def _wrap_lines(text, width=40):
+    """Split text into display-width-limited lines, preserving explicit breaks."""
+    width = max(2, int(width))
     out = []
-    for line in str(text).splitlines():
-        line = line.strip()
+    for raw_line in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = raw_line.strip()
         if not line:
             continue
-        while len(line) > width:
-            out.append(line[:width])
-            line = line[width:]
-        if line:
-            out.append(line)
-    return "\n".join(out[:8])
+        buf = []
+        used = 0
+        for ch in line:
+            ch_width = _char_width(ch)
+            if buf and used + ch_width > width:
+                out.append("".join(buf).rstrip())
+                buf = []
+                used = 0
+                if ch.isspace():
+                    continue
+            if not buf and ch.isspace():
+                continue
+            buf.append(ch)
+            used += ch_width
+        if buf:
+            out.append("".join(buf).rstrip())
+    return out
+
+
+def _wrap(text, width=_HLS_SUBTITLE_WIDTH, max_lines=8):
+    out = _wrap_lines(text, width)
+    if max_lines and len(out) > int(max_lines):
+        out = out[:int(max_lines)]
+    return "\n".join(out)
+
+
+def _hls_subtitle_caption(title, status):
+    """Compose the title and status as wrapped multi-line subtitle text."""
+    lines = []
+    for value in (title, status):
+        lines.extend(_wrap_lines(value, _HLS_SUBTITLE_WIDTH))
+    return "\n".join(lines) or "正在准备播放"
 
 
 def _bounded_call(deadline, callback, default=None):
@@ -833,7 +880,7 @@ def _hls_mp4_shift_timestamps(data, offset_seconds, tracks):
 
 
 def _hls_write_srt_cue(path, text, duration):
-    safe = str(text or "").replace("\r", " ").replace("\n", " ").strip()
+    safe = _wrap(text, _HLS_SUBTITLE_WIDTH, max_lines=0)
     if not safe:
         safe = "正在准备播放"
     stamp = lambda value: "%02d:%02d:%02d,%03d" % (
@@ -1609,7 +1656,11 @@ def _hls_task_status_text(task, progress_step=None):
         if "B站直下" in raw:
             return "B站直下 %d%%" % percent(raw)
         if "115 离线下载" in raw:
-            return "115 离线下载 %d%%" % percent(raw)
+            pct = percent(raw)
+            if pct < 100 and (str(task.get("cloud_status") or "") == "2"
+                              or _hls_percent(task.get("progress")) >= 100):
+                pct = 100
+            return "115 离线下载 %d%%" % pct
         if "夸克离线下载中" in raw:
             return "夸克离线下载中 %d%%" % percent(raw)
         if "懒猫下载器下载" in raw:
@@ -2298,8 +2349,8 @@ def _hls_real_worker(session, cfg, real_url, trace):
             session["real_dir"] = rdir
             session["real_status"] = "packaging"
         if use_fmp4:
-            caption = str(session.get("subtitle_title") or "")
-            caption += ("  " if caption else "") + _HLS_READY_TEXT
+            caption = _hls_subtitle_caption(
+                session.get("subtitle_title"), _HLS_READY_TEXT)
             with _HLS_LOCK:
                 session["real_segment_format"] = "fmp4"
                 session["real_segments"] = []
@@ -2806,7 +2857,7 @@ def _hls_subtitle_vtt(session, index):
     else:
         real_index = index - ph_slots
         if real_format == "fmp4" and real_index < 2 and real_segments:
-            safe = title + ("  " if title else "") + _HLS_READY_TEXT
+            safe = _hls_subtitle_caption(title, _HLS_READY_TEXT)
             return hls_utils.webvtt_segment(
                 safe, float(_HLS_SUB_SEG_DURATION), 0)
         if real_index >= len(real_segments):
@@ -2817,7 +2868,7 @@ def _hls_subtitle_vtt(session, index):
             ts_path = os.path.join(
                 real_dir, os.path.basename(str(real_segments[real_index][0])))
             mpegts = _hls_first_video_pts(ts_path)
-    safe = title + ("  " if title else "") + status
+    safe = _hls_subtitle_caption(title, status)
     return hls_utils.webvtt_segment(safe, duration, mpegts)
 
 
@@ -2932,7 +2983,7 @@ def _serve_hls_segment(handler, seg):
             with _HLS_LOCK:
                 current_status = str(session.get("ph_text") or "正在准备播放")
                 title = str(session.get("subtitle_title") or "")
-            cue = title + ("  " if title else "") + current_status
+            cue = _hls_subtitle_caption(title, current_status)
             os.makedirs(ph_dir, exist_ok=True)
             with _HLS_CACHE_LOCK:
                 ok = _hls_make_fmp4(
@@ -3186,7 +3237,7 @@ def _serve_hls(handler, path, parsed, cfg, redirect_url, sign_url,
         ph_dir = tempfile.mkdtemp(prefix="hls-ph-", dir=_cache_dir())
         ph_init = os.path.join(ph_dir, "init.mp4")
         ph_segment = os.path.join(ph_dir, "0.m4s")
-        caption = (title + ("  " if title else "") + text).replace("\n", " ")
+        caption = _hls_subtitle_caption(title, text)
         remaining = max(1.0, request_deadline - time.monotonic())
         if not _hls_make_fmp4(
                 _hls_placeholder_asset_path(), caption, ph_init, ph_segment,

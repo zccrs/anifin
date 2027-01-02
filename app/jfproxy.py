@@ -645,6 +645,8 @@ def _send_status_subtitle(handler, item_id, host, port, headers, vtt=False):
     if status is None:
         handler.send_error(404)
         return
+    import placeholder
+    status = placeholder._wrap(status)
     handler.send_response(200)
     compressed = hls_utils.accepts_gzip(getattr(handler, "headers", {}))
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query)

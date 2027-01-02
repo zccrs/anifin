@@ -537,7 +537,7 @@ def serve_placeholder_subtitle(handler, item_id, media_source_id, stream_index):
         else:
             status = str(session.get("ph_text") or "正在准备播放")
         title = str(session.get("subtitle_title") or "")
-    text = (title + ("  " if title else "") + status).replace("-->", "→")
+    text = placeholder._hls_subtitle_caption(title, status).replace("-->", "→")
     payload = ("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n\n"
                "00:00:00.000 --> 99:59:59.000\n%s\n" % text).encode("utf-8")
     handler.send_response(200)
