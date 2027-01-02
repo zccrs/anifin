@@ -463,6 +463,44 @@ class DetachedSourceRefreshTest(unittest.TestCase):
         self.assertTrue(result["refreshing"])
         self.assertIn("来源刷新", result["message"])
 
+    def test_detached_source_search_timeout_becomes_terminal_failure(self):
+        work = make_work()
+        cfg = {"meta_dir": tempfile.gettempdir(), "follow": [], "tasks": [], "history": []}
+        release = threading.Event()
+        with patch.dict(DM._SOURCE_REFRESH_COOLDOWN, {}, clear=True), \
+             patch.object(DM, "_SOURCE_REFRESH_ACTIVE", set()), \
+             patch.object(DM, "_SOURCE_REFRESH_WAITERS", {}), \
+             patch.object(DM, "_SOURCE_REFRESH_STATE", {}), \
+             patch.object(DM, "SOURCE_REFRESH_SEARCH_TIMEOUT", 0.02), \
+             patch.object(DM, "_engine", return_value=engine), \
+             patch.object(engine, "collect_sources", side_effect=lambda *_a, **_k: release.wait(1) or []):
+            self.assertTrue(DM._refresh_sources_detached(
+                cfg, work["id"], work, 1, 1, fallback=True))
+            deadline = time.monotonic() + 2
+            state = DM.source_refresh_state(work["id"], 1, 1)
+            while state.get("status") == "running" and time.monotonic() < deadline:
+                time.sleep(0.01)
+                state = DM.source_refresh_state(work["id"], 1, 1)
+            self.assertEqual(state.get("status"), "failed")
+            self.assertIn("超时", state.get("error", ""))
+            release.set()
+
+    def test_source_refresh_state_closes_orphaned_and_expires_terminal_rows(self):
+        key = ("orphan", 1, 2)
+        old_running = time.time() - DM.SOURCE_REFRESH_SEARCH_TIMEOUT - 31
+        old_failed = time.time() - DM.SOURCE_REFRESH_STATE_RETENTION - 1
+        DM._SOURCE_REFRESH_STATE[key] = {"status": "running", "updated": old_running}
+        terminal = ("old", 1, 1)
+        DM._SOURCE_REFRESH_STATE[terminal] = {"status": "failed", "updated": old_failed}
+        rows = dict(DM.source_refresh_records())
+        self.assertEqual(rows[key]["status"], "failed")
+        self.assertIn("超时", rows[key]["error"])
+        self.assertNotIn(terminal, rows)
+        # Refresh state is process-local; a restart starts with an empty registry.
+        with DM._SOURCE_REFRESH_LOCK:
+            DM._SOURCE_REFRESH_STATE.clear()
+        self.assertEqual(DM.source_refresh_records(), [])
+
     def test_placeholder_reports_refresh_progress_and_terminal_failure(self):
         work = make_work()
         cfg = {"meta_dir": tempfile.gettempdir(), "tasks": [], "follow": []}
@@ -638,6 +676,12 @@ class DetachedSourceRefreshTest(unittest.TestCase):
             self.assertTrue(DM._refresh_sources_detached(
                 cfg, work["id"], work, 1, 1, fallback=False))
             self.assertTrue(done.wait(2), "detached refresh did not run when monotonic < TTL")
+            key = DM._source_refresh_key(work["id"], 1)
+            for _ in range(200):
+                with DM._SOURCE_REFRESH_LOCK:
+                    if key not in DM._SOURCE_REFRESH_ACTIVE:
+                        break
+                time.sleep(0.01)
             # Immediate second call within TTL is still throttled by cooldown.
             self.assertFalse(DM._refresh_sources_detached(
                 cfg, work["id"], work, 1, 1, fallback=False))

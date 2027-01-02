@@ -3302,7 +3302,7 @@ export default function App() {
                             <span className={'max-w-[45%] break-words text-right ' + (h.status === 'failed' || h.error ? 'text-red-500' : 'opacity-60')}>
                               {(h.status === 'done' && !!h.preexisting) ? '已存在' : h.status === 'done' ? '已完成'
                                 : h.status === 'failed' ? ('失败：' + (h.error || h.warning || h.accel_message || '下载失败'))
-                                : h.status === 'searching' ? '查找片源中…'
+                                : h.status === 'searching' ? (h.source_refresh ? String(h.state || '正在获取视频来源') : '查找片源中…')
                                 : h.status === 'queued' ? (h.state ? String(h.state) : (h.progress != null ? ('已找到片源 ' + h.progress + '%') : '已找到片源，准备下载'))
                                 : (h.warning || h.accel_message || h.state || h.status || '')}
                               {(h.status === 'failed' || h.error) && h.work && h.ep ? (

@@ -2413,6 +2413,35 @@ class H(BaseHTTPRequestHandler):
                 tasks_raw = download_history.annotate_history(cfg.get("tasks") or [], work_index)
                 hist, tasks_view = download_history.completed_view(
                     hist, tasks_raw, keep_active=engine.state_snapshot()["running"])
+                # Playback source refreshes are requests before they become
+                # downloadable tasks, so include their live/failed state here.
+                refresh_rows = []
+                try:
+                    real_keys = {
+                        (str(row.get("work") or ""), str(row.get("season") or 1), str(row.get("ep") or ""))
+                        for row in list(tasks_view or []) + list(hist or [])
+                        if isinstance(row, dict) and row.get("work") and row.get("ep")
+                    }
+                    for (wid, season, ep), state in video_manager.VideoManager(cfg).source_refresh_records():
+                        if state.get("status") not in ("running", "failed"):
+                            continue
+                        if (str(wid), str(season), str(ep)) in real_keys:
+                            continue
+                        row = {"work": str(wid), "work_name": state.get("work_name") or str(wid),
+                               "season": int(season), "ep": int(ep),
+                               "at": state.get("updated") or int(time.time()),
+                               "status": "searching" if state.get("status") == "running" else "failed",
+                               "source_refresh": True}
+                        if state.get("status") == "running":
+                            row["state"] = "正在获取视频来源" + (
+                                f"（{state.get('done', 0)}/{state.get('total')}）" if state.get("total") else "")
+                        else:
+                            row["error"] = state.get("error") or "来源刷新失败"
+                        refresh_rows.append(row)
+                except Exception:
+                    refresh_rows = []
+                hist = sorted(refresh_rows + list(hist or []),
+                              key=lambda row: float(row.get("at") or row.get("added") or 0), reverse=True)[:200]
                 # 下载记录里的 name 只来自下载时的原始文件名，不再从最终 .strm
                 # 路径反查或改写；用户事后移动/改名不影响历史记录。
                 # 老记录补下载类型：从真实 .strm 指向的 /v/<provider>/ 推断
