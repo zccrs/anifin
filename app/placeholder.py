@@ -2039,10 +2039,16 @@ def _hls_compat_real_ts_norm(session, rdir, segments):
     with _HLS_LOCK:
         ph_ts = str(session.get("ph_ts") or "")
         ph_count = int(session.get("ph_count") or _HLS_INITIAL_SEGMENTS)
+        actual = session.get("ph_cc_totals")
+        actual_totals = (
+            {int(pid): int(value) & 0x0f for pid, value in actual.items()}
+            if isinstance(actual, dict) and actual else None)
     ph_meta, _ph_data = _hls_ts_meta(ph_ts) if ph_ts else (None, b"")
     if not first_meta or not ph_meta:
         return None
-    norm_key = (rdir, ph_ts, ph_count, first_name)
+    ph_counts = ph_meta.get("counts") or {}
+    norm_key = (rdir, ph_ts, ph_count, first_name,
+                tuple(sorted((actual_totals or {}).items())))
     with _HLS_LOCK:
         state = session.get("ts_real_norm")
         if isinstance(state, dict) and state.get("key") == norm_key:
@@ -2057,8 +2063,12 @@ def _hls_compat_real_ts_norm(session, rdir, segments):
         target = ph_count * seg_ticks + ph_video_offset - real_video_offset
         delta = target - int(first_meta["min_pts"])
         totals = {
-            pid: (ph_count * int(count)) & 0x0f
-            for pid, count in (ph_meta.get("counts") or {}).items()
+            pid: (
+                int(actual_totals.get(pid, (ph_count * int(count)) & 0x0f))
+                & 0x0f
+                if actual_totals is not None
+                else (ph_count * int(count)) & 0x0f)
+            for pid, count in ph_counts.items()
         }
         state = {"key": norm_key, "delta": delta,
                  "starts": [], "totals": totals}
@@ -2155,9 +2165,10 @@ def _hls_ph_cc_plan(session, path, index):
 def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
     """Return a cached placeholder H.264 + silent AAC TS segment.
 
-    Static mode muxes the bundled 6s 4K H.264 asset directly into a 6s
-    segment (video copied at native dimensions, scaled/re-encoded only for
-    explicit legacy dimensions) with a silent AAC stereo track.
+    Static mode muxes the bundled 6s 4K H.264 asset directly into one 3s
+    segment (72 frames at 24 fps, video copied at native dimensions, scaled
+    or re-encoded only for explicit legacy dimensions) with a silent AAC
+    stereo track.
     """
     text = str(text or "") if static else _hls_status_text(text)
     wrapped = _wrap(text)
@@ -2580,7 +2591,7 @@ def _hls_real_worker(session, cfg, real_url, trace):
             oversize = _oversize_segment(segments)
         if oversize is not None:
             with _HLS_LOCK:
-                session["real_segments"] = []
+                _hls_clear_real_media_locked(session)
                 session["proc"] = None
                 session["real_status"] = "failed"
                 session["real_error"] = (
@@ -2865,9 +2876,10 @@ def _hls_ts_variant_manifest(session, sign_url=None):
                 oversize = False
             if oversize:
                 segments = []
-                session["real_segments"] = []
+                _hls_clear_real_media_locked(session)
                 session["fallback"] = True
                 session["real_done"] = True
+                real_started = False
         if segments and not real_started:
             session["real_started"] = True
             real_started = True
@@ -2909,6 +2921,13 @@ def _hls_ts_variant_manifest(session, sign_url=None):
     if endlist:
         lines.append("#EXT-X-ENDLIST")
     return "\n".join(lines) + "\n"
+
+
+def _hls_clear_real_media_locked(session):
+    """Drop real segments that must no longer be served or ended on."""
+    session["real_segments"] = []
+    session["real_started"] = False
+    session.pop("ts_real_norm", None)
 
 
 def _hls_has_real_media(session):

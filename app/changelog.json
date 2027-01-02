@@ -4,7 +4,7 @@
       "version": "2.1.128",
       "date": "2027-01-02",
       "changes": [
-        "占位状态字幕按显示宽度自动换行（全角字符按 2 列计算，每行上限 40 列），标题与下载状态分行显示；fMP4 内嵌字幕（mov_text/tx3g）、WebVTT 与 legacy 文本分片均保留换行，不再把多行压成一条超长单行。",
+        "占位状态字幕按显示宽度自动换行（全角字符按 2 列计算，每行上限 40 列），标题与下载状态分行显示；WebVTT 与 legacy 文本分片保留换行，不再把多行压成一条超长单行（本版本已移除 fMP4 内嵌 mov_text/tx3g 字幕轨）。",
         "修复 115 离线任务已完成（status=2 或非否定状态文案含「完成」）但 percentDone 仍为 0 时，占位字幕持续显示「115 离线下载 0%」：完成态统一按 100% 记录，等待定位/验证视频时显示已完成状态，不再回退为 0%；status=-1、失败/取消/未完成等否定状态（即使 percentDone=100）与 status=1 且 0% 的下载中任务仍按未完成处理，不再误显示 100% 或完成态。",
         "修复 FFmpeg/mpv/ffprobe 在占位 fMP4 切真实 fMP4 时因同一媒体清单切换 #EXT-X-MAP 导致 H.264 解码错误：对 FFmpeg 系客户端（Icy-MetaData、Lavf/mpv/ffmpeg UA）的 master 提供 TS 兼容变体与 fMP4 占位变体，真实视频以 2 秒 TS 分片经 #EXT-X-DISCONTINUITY 续播，不在同一清单切换 EXT-X-MAP；FFmpeg 请求的 fMP4 init 清理 tkhd enabled 标记使 ffmpeg/ffprobe 选择 TS 变体，mpv 按高带宽选择 TS 变体。浏览器/SenPlayer 仍走单 fMP4 变体。",
         "统一移除 fMP4 片内 mov_text 字幕轨与 master CODECS 的 tx3g 声明（占位与真实 fMP4 仅保留视频/音频轨），避免 hls.js 过滤 fMP4 变体；状态字幕仍按既有方式通过 HLS WebVTT 轨道（subs.m3u8 + 对齐 VTT）及 PlaybackInfo/JF Stream.vtt 状态字幕流保留。",

@@ -3071,6 +3071,40 @@ class PlaceholderServeTest(unittest.TestCase):
             self.assertNotIn("Failed to parse header of NALU", probe.stderr)
             self.assertNotIn("Error submitting packet to decoder", probe.stderr)
 
+    def test_hls_compat_real_ts_norm_uses_actual_placeholder_cc_totals(self):
+        ff = placeholder._find_ffmpeg()
+        if not ff or not os.path.isfile(ff):
+            self.skipTest("ffmpeg unavailable")
+        base = "/v/placeholder/abcdef123456/S01E01"
+        with tempfile.TemporaryDirectory() as tmp:
+            _ff, _key, session = self._compat_session_fixture(tmp, base)
+            rdir = os.path.join(tmp, "real")
+            os.makedirs(rdir)
+            real_path = os.path.join(rdir, "real_00000.ts")
+            Path(real_path).write_bytes(Path(session["ph_ts"]).read_bytes())
+            ph_meta, _data = placeholder._hls_ts_meta(session["ph_ts"])
+            counts = ph_meta.get("counts") or {}
+            self.assertTrue(counts)
+            actual = {
+                pid: (int(count) * 3 + 5) & 0x0f
+                for pid, count in counts.items()
+            }
+            session["ph_cc_totals"] = dict(actual)
+            state = placeholder._hls_compat_real_ts_norm(
+                session, rdir, [("real_00000.ts", 2.0)])
+            self.assertIsNotNone(state)
+            for pid in counts:
+                self.assertEqual(state["totals"][pid], actual[pid] & 0x0f)
+            session["ph_cc_totals"] = {
+                pid: (value + 1) & 0x0f for pid, value in actual.items()
+            }
+            updated = placeholder._hls_compat_real_ts_norm(
+                session, rdir, [("real_00000.ts", 2.0)])
+            self.assertIsNot(updated, state)
+            for pid in counts:
+                self.assertEqual(
+                    updated["totals"][pid], (actual[pid] + 1) & 0x0f)
+
     def test_hls_compat_rejects_long_gop_segment(self):
         ff = placeholder._find_ffmpeg()
         if not ff or not os.path.isfile(ff):
@@ -3091,10 +3125,14 @@ class PlaceholderServeTest(unittest.TestCase):
                 self.skipTest("ffmpeg cannot generate long-GOP source: " +
                               gen.stderr[-200:])
             ff, key, session = self._compat_session_fixture(tmp, base)
+            session["real_started"] = True
+            session["real_segments"] = [("real_00000.ts", 2.0)]
             with placeholder._HLS_LOCK:
                 placeholder._HLS_SESSIONS[key] = session
             self.addCleanup(placeholder._HLS_SESSIONS.pop, key, None)
             self.addCleanup(placeholder._hls_cleanup_session_resources, session)
+            self.assertIn("/hls/real/0.ts",
+                          placeholder._hls_ts_variant_manifest(session))
             with patch.object(placeholder, "_find_ffmpeg", return_value=ff), \
                  patch.object(placeholder, "_hls_source_url", return_value=source), \
                  patch.object(placeholder, "_cache_dir", return_value=tmp):
@@ -3102,6 +3140,7 @@ class PlaceholderServeTest(unittest.TestCase):
                     session, {"placeholder_hls_ready_mode": "fmp4"},
                     source, "integration-compat-long-gop")
             self.assertTrue(session["fallback"])
+            self.assertFalse(session["real_started"])
             self.assertEqual(session["real_segments"], [])
             self.assertIn("超过目标上限", session["real_error"])
             body = placeholder._hls_ts_variant_manifest(session)
@@ -3109,14 +3148,30 @@ class PlaceholderServeTest(unittest.TestCase):
             self.assertNotIn("/hls/real/", body)
             self.assertNotIn("#EXTINF:15.000,", body)
             self.assertNotIn("#EXT-X-ENDLIST", body)
+            sub_body = placeholder._hls_subtitle_manifest(session)
+            self.assertNotIn("#EXT-X-ENDLIST", sub_body)
+            self.assertNotIn("#EXT-X-DISCONTINUITY", sub_body)
+            old_ts_count = body.count("#EXTINF:")
+            old_sub_count = sub_body.count("#EXTINF:")
+            session["started"] -= 12.0
+            self.assertGreater(
+                placeholder._hls_ts_variant_manifest(session).count("#EXTINF:"),
+                old_ts_count)
+            self.assertGreater(
+                placeholder._hls_subtitle_manifest(session).count("#EXTINF:"),
+                old_sub_count)
             # Defensive manifest guard: stale oversize segments are hidden too.
             session["real_segments"] = [("real_00000.ts", 15.0)]
+            session["real_started"] = True
             session["fallback"] = False
             session["real_done"] = False
             body = placeholder._hls_ts_variant_manifest(session)
             self.assertNotIn("/hls/real/", body)
             self.assertNotIn("#EXT-X-ENDLIST", body)
+            self.assertFalse(session["real_started"])
             self.assertTrue(session["fallback"])
+            self.assertNotIn("#EXT-X-ENDLIST",
+                             placeholder._hls_subtitle_manifest(session))
 
     def test_hls_compat_ts_ffmpeg_xerror_across_transition(self):
         ff = placeholder._find_ffmpeg()
