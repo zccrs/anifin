@@ -205,6 +205,83 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertFalse(source["SupportsDirectPlay"])
         self.assertFalse(source["SupportsDirectStream"])
 
+    def test_hls_profile_standard_lists_empty_container_and_case_are_supported(self):
+        cases = [
+            {"DirectPlayProfiles": [{"Container": " HLS , MP4 ", "Type": " video ",
+                                     "VideoCodec": " HEVC, H264 ", "AudioCodec": " AAC,mp3 "}]},
+            {"DirectPlayProfiles": [{"Container": "", "Type": "Video",
+                                     "VideoCodec": None, "AudioCodec": ""}]},
+            {"DirectPlayProfiles": [{"Container": "-mkv", "Type": "Video",
+                                     "VideoCodec": "-hevc", "AudioCodec": "-mp3"}]},
+            {"DirectPlayProfiles": None,
+             "TranscodingProfiles": [{"Protocol": "HLS", "Type": "Video", "Container": " TS ",
+                                       "VideoCodec": "h264", "AudioCodec": "aac"}]},
+            {"DirectPlayProfiles": [],
+             "TranscodingProfiles": [{"Protocol": "hls", "Type": "Video", "Container": None,
+                                       "VideoCodec": None, "AudioCodec": None}]},
+        ]
+        for profile in cases:
+            with self.subTest(profile=profile):
+                source = {"Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": [],
+                          "SupportsDirectPlay": False, "SupportsDirectStream": False}
+                self.assertTrue(P.normalize_playback_info(
+                    {"MediaSources": [source]}, dict(CFG, vod_mode="hls"), profile))
+                self.assertTrue(source["SupportsDirectPlay"])
+
+    def test_codec_and_container_profile_conditions_use_placeholder_stream_parameters(self):
+        accepted = {
+            "DirectPlayProfiles": [{"Container": "hls", "Type": "Video"}],
+            "CodecProfiles": [{"Type": "Video", "Codec": "h264", "Container": "hls",
+                "Conditions": [
+                    {"Property": "VideoProfile", "Condition": "EqualsAny",
+                     "Value": "High|Constrained Baseline"},
+                    {"Property": "VideoLevel", "Condition": "LessThanEqual", "Value": "31"},
+                    {"Property": "Width", "Condition": "GreaterThanEqual", "Value": "1280"},
+                    {"Property": "VideoFramerate", "Condition": "Equals", "Value": "24"}],
+                "ApplyConditions": [{"Property": "Height", "Condition": "GreaterThanEqual",
+                                     "Value": "720", "IsRequired": False}]},
+                {"Type": "VideoAudio", "Codec": "aac", "Container": "hls",
+                 "Conditions": [{"Property": "AudioChannels", "Condition": "LessThanEqual",
+                                 "Value": "2"},
+                                {"Property": "AudioSampleRate", "Condition": "EqualsAny",
+                                 "Value": "44100|48000"}]}],
+            "ContainerProfiles": [{"Type": "Video", "Container": "m3u8,hls",
+                                    "Conditions": [{"Property": "NumStreams",
+                                                    "Condition": "LessThanEqual", "Value": "2"}]}],
+        }
+        rejected = [
+            {"CodecProfiles": [{"Type": "Video", "Codec": "h264", "Conditions": [
+                {"Property": "VideoLevel", "Condition": "GreaterThanEqual", "Value": "32"}]}]},
+            {"CodecProfiles": [{"Type": "VideoAudio", "Codec": "aac", "Conditions": [
+                {"Property": "AudioChannels", "Condition": "LessThanEqual", "Value": "1"}]}]},
+            {"ContainerProfiles": [{"Type": "Video", "Container": "hls", "Conditions": [
+                {"Property": "Height", "Condition": "LessThanEqual", "Value": "480"}]}]},
+        ]
+        for extra, should_match in [(accepted, True), *((item, False) for item in rejected)]:
+            profile = {"DirectPlayProfiles": [{"Container": "hls", "Type": "Video"}], **extra}
+            source = {"Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": [],
+                      "SupportsDirectPlay": True, "SupportsDirectStream": True}
+            P.normalize_playback_info({"MediaSources": [source]},
+                                      dict(CFG, vod_mode="hls", placeholder_video_width=1280,
+                                           placeholder_video_height=720), profile)
+            with self.subTest(profile=profile):
+                self.assertEqual(source["SupportsDirectPlay"], should_match)
+
+    def test_optional_unknown_conditions_and_streaming_bitrate_limit(self):
+        profile = {"DirectPlayProfiles": [{"Container": "hls", "Type": "Video"}],
+                   "CodecProfiles": [{"Type": "Video", "Codec": "h264", "Conditions": [
+                       {"Property": "RefFrames", "Condition": "LessThanEqual", "Value": "4",
+                        "IsRequired": False}]}], "MaxStreamingBitrate": 1500000}
+        source = {"Path": INTERNAL + PATH, "Container": "strm", "MediaStreams": [],
+                  "SupportsDirectPlay": False, "SupportsDirectStream": False}
+        P.normalize_playback_info({"MediaSources": [source]}, dict(CFG, vod_mode="hls"), profile)
+        self.assertTrue(source["SupportsDirectPlay"])
+        source["SupportsDirectPlay"] = source["SupportsDirectStream"] = True
+        profile["MaxStreamingBitrate"] = 1499999
+        P.normalize_playback_info({"MediaSources": [source]}, dict(CFG, vod_mode="hls"), profile)
+        self.assertFalse(source["SupportsDirectPlay"])
+        self.assertFalse(source["SupportsDirectStream"])
+
     def test_unmatched_profiles_clear_upstream_playback_flags(self):
         profiles = [
             {"DirectPlayProfiles": [
