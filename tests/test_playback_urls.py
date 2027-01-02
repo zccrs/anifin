@@ -205,6 +205,28 @@ class PlaybackUrlsTest(unittest.TestCase):
         self.assertFalse(source["SupportsDirectPlay"])
         self.assertFalse(source["SupportsDirectStream"])
 
+    def test_hls_transcoding_profile_rejects_each_missing_required_codec(self):
+        cases = [
+            {"VideoCodec": "hevc,mpeg4", "AudioCodec": "aac"},
+            {"VideoCodec": "h264,mpeg4", "AudioCodec": "mp3,opus"},
+        ]
+        for codecs in cases:
+            with self.subTest(codecs=codecs):
+                profile = {"DirectPlayProfiles": [{
+                    "Container": "mp4,mkv", "Type": "Video",
+                    "VideoCodec": "h264,hevc", "AudioCodec": "aac,mp3",
+                }], "TranscodingProfiles": [{
+                    "Container": "ts", "Type": "Video", "Protocol": "hls",
+                    **codecs,
+                }]}
+                source = {"Path": INTERNAL + PATH, "Container": "strm",
+                          "MediaStreams": [], "SupportsDirectPlay": True,
+                          "SupportsDirectStream": True}
+                P.normalize_playback_info(
+                    {"MediaSources": [source]}, dict(CFG, vod_mode="hls"), profile)
+                self.assertFalse(source["SupportsDirectPlay"])
+                self.assertFalse(source["SupportsDirectStream"])
+
     def test_hls_profile_standard_lists_empty_container_and_case_are_supported(self):
         cases = [
             {"DirectPlayProfiles": [{"Container": " HLS , MP4 ", "Type": " video ",
