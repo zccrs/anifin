@@ -10,6 +10,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import ssl
 import time
@@ -232,6 +233,9 @@ def notify_playback_event(event):
     action = str(event.get("action") or "").strip().lower()
     if not item_id or action not in ("started", "progress", "stopped"):
         return False
+    user_id = str(event.get("user_id") or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", user_id):
+        return False
     cfg = C.load()
     assistant = cfg.get("assistant") or {}
     if assistant.get("share_watch_history") is False:
@@ -272,8 +276,6 @@ def notify_playback_event(event):
             elif event.get("session_id") or age < 300:
                 return False
 
-        jf = cfg.get("jellyfin") or {}
-        user_id = event.get("user_id") or jf.get("user_id") or jf.get("admin_user")
         media = _playback_item(cfg, user_id, item_id)
         title = str(media.get("Name") or event.get("title") or "").strip()
         series = str(media.get("SeriesName") or event.get("series_name") or "").strip()

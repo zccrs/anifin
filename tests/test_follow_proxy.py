@@ -486,23 +486,15 @@ class FollowTests(unittest.TestCase):
 
     def test_assistant_playback_event_dispatches_only_after_jellyfin_accepts(self):
         iid = "e" * 32
-        body = ('{"ItemId":"%s","UserId":"viewer","PlaySessionId":"s1",'
+        body = ('{"ItemId":"%s","PlaySessionId":"s1",'
                 '"PositionTicks":600000000}' % iid).encode()
-
-        class CapturedThread:
-            calls = []
-
-            def __init__(self, target=None, args=(), daemon=None):
-                self.target, self.args = target, args
-
-            def start(self):
-                self.calls.append((self.target, self.args))
 
         for status, expected in ((204, 1), (403, 0)):
             with self.subTest(status=status):
-                CapturedThread.calls = []
+                queued = []
                 handler = ProxyHandler("/jellyfin/Sessions/Playing/Progress", "POST")
                 handler.headers["Content-Length"] = str(len(body))
+                handler.headers["Authorization"] = 'MediaBrowser Token="viewer-token"'
                 handler.rfile = io.BytesIO(body)
                 upstream = ProxyConnection("jf", 8096)
                 upstream.response = ProxyResponse(b"", status=status)
@@ -510,13 +502,16 @@ class FollowTests(unittest.TestCase):
                      patch.object(jfproxy, "upstream", return_value=("jf", 8096)), \
                      patch("danmu_refresh.intercept", return_value=False), \
                      patch("http.client.HTTPConnection", return_value=upstream), \
-                     patch.object(jfproxy.threading, "Thread", CapturedThread):
+                     patch.object(jfproxy, "_queue_assistant_playback",
+                                  side_effect=lambda *args: queued.append(args)):
                     jfproxy.proxy(handler)
-                assistant_calls = [call for call in CapturedThread.calls
-                                   if call[0] is jfproxy._dispatch_assistant_playback]
-                self.assertEqual(len(assistant_calls), expected)
+                self.assertEqual(len(queued), expected)
                 if expected:
-                    self.assertEqual(assistant_calls[0][1][0]["action"], "progress")
+                    event, host, port = queued[0]
+                    self.assertEqual(event["action"], "progress")
+                    self.assertEqual(event["user_id"], "")
+                    self.assertEqual(event["_auth_token"], "viewer-token")
+                    self.assertEqual((host, port), ("jf", 8096))
 
     def test_subtitle_stream_proxies_to_jellyfin_without_wait_intercept(self):
         iid = "d" * 32

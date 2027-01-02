@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import os
+import queue
 import re
 import socket
 import threading
@@ -32,6 +33,12 @@ _STATUS_PTS_CONTEXTS = {}
 _STATUS_PTS_TTL = 1800.0
 _STATUS_PTS_NEGATIVE_TTL = 10.0
 _STATUS_PTS_PROBE_BUDGET = 11.5
+_ASSISTANT_PLAYBACK_QUEUE = queue.Queue(maxsize=128)
+_ASSISTANT_PLAYBACK_QUEUE_LOCK = threading.Lock()
+_ASSISTANT_PLAYBACK_WORKER_STARTED = False
+_PLAYBACK_ID_CACHE = {}
+_PLAYBACK_ID_CACHE_LOCK = threading.Lock()
+_PLAYBACK_ID_CACHE_TTL = 300
 
 
 def set_upstream_base(url):
@@ -222,15 +229,20 @@ def _assistant_playback_event(path, method, body):
         action = "started"
     qs = urllib.parse.parse_qs(route.query)
     user_id = str(fields.get("userid") or (qs.get("UserId") or qs.get("userId") or [""])[0])
-    try:
-        position = max(0, int(fields.get("positionticks") or 0))
-        runtime = max(0, int(fields.get("runtimeticks") or 0))
-    except (TypeError, ValueError):
-        position, runtime = 0, 0
+    def _ticks(value):
+        try:
+            return max(0, int(value or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    paused = fields.get("ispaused")
+    is_paused = (paused is True or paused == 1 or
+                 isinstance(paused, str) and paused.strip().lower() in ("true", "1", "yes"))
     return {"action": action, "item_id": item_id, "user_id": user_id,
             "session_id": str(fields.get("playsessionid") or ""),
-            "position_ticks": position, "runtime_ticks": runtime,
-            "is_paused": bool(fields.get("ispaused")),
+            "position_ticks": _ticks(fields.get("positionticks")),
+            "runtime_ticks": _ticks(fields.get("runtimeticks")),
+            "is_paused": is_paused,
             "title": str(fields.get("itemname") or fields.get("name") or ""),
             "series_name": str(fields.get("seriesname") or ""),
             "season": fields.get("parentindexnumber"), "episode": fields.get("indexnumber")}
@@ -704,22 +716,65 @@ def _dispatch_playback(event):
         print(f"[jfproxy] playback event failed: {str(exc)[:120]}", flush=True)
 
 
-def _dispatch_assistant_playback(event):
+def _dispatch_assistant_playback(event, host, port):
     try:
         import assistant
+        event = dict(event or {})
+        cfg = assistant.C.load()
+        asst = cfg.get("assistant") or {}
+        if (asst.get("share_watch_history") is False or
+                not str(asst.get("endpoint") or "").strip() or
+                not assistant.connection_status(cfg).get("online")):
+            return
+        token = str(event.pop("_auth_token", "") or "")
+        if token:
+            user_id = _playback_user_id(token, host, port)
+            if user_id:
+                event["user_id"] = user_id
+            else:
+                return
+        if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", str(event.get("user_id") or "")):
+            return
         assistant.notify_playback_event(event)
     except Exception as exc:  # noqa: BLE001
         print(f"[jfproxy] assistant playback notification failed: {str(exc)[:120]}", flush=True)
 
 
-def _playback_identity(handler, host, port):
-    """Resolve the Jellyfin identity used to request media sources."""
-    import json
-    import direct_stream
-    query = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query)
-    token = direct_stream._token(handler.headers, query)
+def _assistant_playback_worker():
+    while True:
+        event, host, port = _ASSISTANT_PLAYBACK_QUEUE.get()
+        try:
+            _dispatch_assistant_playback(event, host, port)
+        finally:
+            _ASSISTANT_PLAYBACK_QUEUE.task_done()
+
+
+def _queue_assistant_playback(event, host, port):
+    """Bounded FIFO worker keeps Jellyfin proxy requests from spawning unbounded threads."""
+    global _ASSISTANT_PLAYBACK_WORKER_STARTED
+    try:
+        _ASSISTANT_PLAYBACK_QUEUE.put_nowait((dict(event), host, port))
+    except queue.Full:
+        print("[jfproxy] assistant playback event queue full", flush=True)
+        return False
+    with _ASSISTANT_PLAYBACK_QUEUE_LOCK:
+        if not _ASSISTANT_PLAYBACK_WORKER_STARTED:
+            threading.Thread(target=_assistant_playback_worker, daemon=True,
+                             name="assistant-playback-events").start()
+            _ASSISTANT_PLAYBACK_WORKER_STARTED = True
+    return True
+
+
+def _playback_user_id(token, host, port):
+    """Resolve an authenticated Jellyfin token to its actual user GUID."""
     if not token:
         return ""
+    token_hash = hashlib.sha256(str(token).encode("utf-8")).hexdigest()
+    now = time.time()
+    with _PLAYBACK_ID_CACHE_LOCK:
+        cached = _PLAYBACK_ID_CACHE.get(token_hash)
+        if cached and now - cached[0] < _PLAYBACK_ID_CACHE_TTL:
+            return cached[1]
     conn = http.client.HTTPConnection(host, port, timeout=timing.seconds("direct_seconds"))
     try:
         conn.request("GET", fwd_path("/jellyfin/Users/Me"),
@@ -731,11 +786,28 @@ def _playback_identity(handler, host, port):
         policy = user.get("Policy") or {}
         if policy.get("IsDisabled") or policy.get("EnableMediaPlayback") is False:
             return ""
-        return str(user.get("Id") or "")
+        user_id = str(user.get("Id") or "")
+        if re.fullmatch(r"[0-9a-fA-F-]{32,36}", user_id):
+            with _PLAYBACK_ID_CACHE_LOCK:
+                _PLAYBACK_ID_CACHE[token_hash] = (now, user_id)
+                if len(_PLAYBACK_ID_CACHE) > 1000:
+                    oldest = sorted(_PLAYBACK_ID_CACHE.items(), key=lambda x: x[1][0])[:250]
+                    for key, _ in oldest:
+                        _PLAYBACK_ID_CACHE.pop(key, None)
+            return user_id
+        return ""
     except Exception:
         return ""
     finally:
         conn.close()
+
+
+def _playback_identity(handler, host, port):
+    """Resolve the Jellyfin identity used to request media sources."""
+    import direct_stream
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query)
+    token = direct_stream._token(handler.headers, query)
+    return _playback_user_id(token, host, port)
 
 
 def proxy(handler):
@@ -767,6 +839,9 @@ def proxy(handler):
     length = int(handler.headers.get("Content-Length") or 0)
     body = handler.rfile.read(length) if length else None
     assistant_event = _assistant_playback_event(handler.path, handler.command, body)
+    if assistant_event:
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(handler.path).query)
+        assistant_event["_auth_token"] = direct_stream._token(handler.headers, query)
     headers = {}
     for k, v in handler.headers.items():
         if k.lower() == "x-hc-user-ticket":
@@ -861,8 +936,7 @@ def proxy(handler):
         handler.send_error(502)
         return
     if assistant_event and 200 <= r.status < 300:
-        threading.Thread(target=_dispatch_assistant_playback,
-                         args=(assistant_event,), daemon=True).start()
+        _queue_assistant_playback(assistant_event, host, port)
     if playback_related:
         timing.emit(trace, "jf_headers",
                     (time.perf_counter() - forward_started) * 1000)
