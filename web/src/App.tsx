@@ -3161,7 +3161,7 @@ export default function App() {
                             </div>
                           ) : null}
                         </span>
-                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.done || 0) + ' 条') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? fmtSize(j.freed_bytes) : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
+                        <span className="shrink-0 tabular-nums">{j.kind === 'meta_git' ? ((j.total_works || 0) + ' 部') : j.kind === 'meta_git_cleanup' ? (j.freed_bytes ? fmtSize(j.freed_bytes) : ((j.versions_removed || 0) + ' 版')) : j.kind === 'backfill_history' ? ((j.ok || 0) + '/' + (j.total || 0) + ' 季') : ((j.done || 0) + '/' + (j.total || 0))}</span>
                         <span className="shrink-0">{j.error ? '失败' : j.running ? '运行中' : '完成'}</span>
                       </div>
                     )
