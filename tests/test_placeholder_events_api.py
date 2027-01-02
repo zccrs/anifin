@@ -896,6 +896,139 @@ class PlaceholderHelpersTest(unittest.TestCase):
         self.assertEqual(pes_clocks(seg1),
                          [(3, step + 10000, 1, step)])
 
+    def test_hls_continue_endlist_freezes_placeholder_and_endlist_mode_holds(self):
+        base = "/v/placeholder/abcdef123456/S01E01"
+        now = time.time()
+        seg = placeholder._HLS_SEG_DURATION
+
+        def count_ph(body):
+            return body.count("#EXTINF:%.3f," % seg)
+
+        def remaining_at_ready(body, ready_elapsed):
+            return count_ph(body) * seg - ready_elapsed
+
+        # continue mode: ready freezes ph_count immediately; ENDLIST appears
+        # after the hold and the playlist stays stable.
+        session = {"base_path": base, "started": now - 6.1, "ph_count": 2,
+                   "ready_mode": "continue", "ready": True, "ready_at": now,
+                   "subtitles": True,
+                   "ph_text": "视频已就绪，请重新点击播放",
+                   "ph_ready_text": "视频已就绪，请重新点击播放"}
+        body = placeholder._hls_video_manifest(session)
+        self.assertNotIn("#EXT-X-ENDLIST", body)
+        self.assertEqual(count_ph(body), 2)
+        self.assertLessEqual(remaining_at_ready(body, 6.1), 2 * seg)
+        session["started"] = now - 20.0
+        body = placeholder._hls_video_manifest(session)
+        self.assertEqual(count_ph(body), 2)
+        self.assertNotIn("#EXT-X-ENDLIST", body)
+        session["started"] = now - 6.1
+        session["ready_at"] = now - placeholder._HLS_READY_HOLD_SECONDS - 0.1
+        body = placeholder._hls_video_manifest(session)
+        self.assertIn("#EXT-X-ENDLIST", body)
+        self.assertEqual(count_ph(body), 2)
+        self.assertLessEqual(remaining_at_ready(body, 6.1), 2 * seg)
+        session["started"] = now - 100.0
+        self.assertEqual(placeholder._hls_video_manifest(session), body)
+        subs = placeholder._hls_subtitle_manifest(session)
+        self.assertIn("#EXT-X-ENDLIST", subs)
+        sub_count = subs.count("#EXTINF:1.000000,")
+        self.assertEqual(sub_count, 12)
+        session["started"] = now - 200.0
+        self.assertEqual(
+            placeholder._hls_subtitle_manifest(session).count("#EXTINF:1.000000,"),
+            sub_count)
+        # Worst-case ready right after a segment-boundary growth leaves at
+        # most 12s of published placeholder; early ready also stays <=12s.
+        for started_ago, ph_count, ready_ago, expected in (
+                (6.1, 3, 1.0, 3), (0.1, 2, 0.1, 2)):
+            ready = {"base_path": base, "started": now - started_ago,
+                     "ph_count": ph_count, "ready_mode": "continue",
+                     "ready": True, "ready_at": now - ready_ago,
+                     "subtitles": True}
+            ready_body = placeholder._hls_video_manifest(ready)
+            self.assertEqual(count_ph(ready_body), expected)
+            self.assertLessEqual(
+                remaining_at_ready(ready_body, started_ago), 2 * seg)
+        # continue fallback / real_done immediately emit ENDLIST and never grow.
+        for flag in ("fallback", "real_done"):
+            ended = {"base_path": base, "started": now - 30.0,
+                     "ph_count": 2, "ready_mode": "continue",
+                     flag: True, "subtitles": True}
+            first = placeholder._hls_video_manifest(ended)
+            self.assertIn("#EXT-X-ENDLIST", first)
+            self.assertEqual(count_ph(first), 2)
+            ended["started"] = now - 100.0
+            self.assertEqual(placeholder._hls_video_manifest(ended), first)
+        # Once ENDLIST was served the playlist must never grow again.
+        served = {"base_path": base, "started": now - 100.0,
+                  "ph_count": 2, "endlist_served": True, "subtitles": True}
+        first = placeholder._hls_video_manifest(served)
+        self.assertIn("#EXT-X-ENDLIST", first)
+        self.assertEqual(count_ph(first), 2)
+        # PR #59 endlist hold mode keeps growing the placeholder playlist (so
+        # the spinner and ready prompt stay alive) and never emits ENDLIST.
+        hold = {"base_path": base, "started": now - 30.0, "ph_count": 2,
+                "ready_mode": "endlist", "ready": True,
+                "ready_at": now - placeholder._HLS_READY_HOLD_SECONDS - 1,
+                "subtitles": True}
+        held = placeholder._hls_video_manifest(hold)
+        self.assertNotIn("#EXT-X-ENDLIST", held)
+        self.assertEqual(count_ph(held), 7)
+        self.assertNotIn("#EXT-X-ENDLIST",
+                         placeholder._hls_subtitle_manifest(hold))
+        hold["started"] = now - 36.0
+        self.assertEqual(count_ph(placeholder._hls_video_manifest(hold)), 8)
+        fallback = {"base_path": base, "started": now - 30.0, "ph_count": 2,
+                    "ready_mode": "endlist", "fallback": True, "real_done": True,
+                    "ready": True, "subtitles": True}
+        fallback_body = placeholder._hls_video_manifest(fallback)
+        self.assertNotIn("#EXT-X-ENDLIST", fallback_body)
+        self.assertEqual(count_ph(fallback_body), 7)
+
+    def test_legacy_text_base_switch_keeps_ts_cc_continuous(self):
+        base_path = "/v/placeholder/abcdef123456/S01E01"
+        with tempfile.TemporaryDirectory() as tmp:
+            a = Path(tmp) / "text-a.ts"
+            b = Path(tmp) / "text-b.ts"
+            raw = _synthetic_ts()
+            a.write_bytes(raw)
+            # Different base TS with a different per-PID payload packet count.
+            b.write_bytes(raw + raw[188:376])
+            session = {"ph_ts": str(a), "ph_count": 3, "subtitles": False,
+                       "ph_text": "下载中 10%", "ph_ready_text": "下载中 10%",
+                       "base_path": base_path, "started": time.time()}
+
+            def fetch(index):
+                handler = FakeHandler()
+                with patch.object(placeholder, "_hls_session",
+                                  return_value=session):
+                    placeholder.serve(handler, base_path + "/hls/ph/%d.ts" % index)
+                self.assertEqual(handler.responses, [200])
+                return handler.wfile.getvalue()
+
+            def payload_ccs(blob):
+                out = []
+                for off in range(0, len(blob), 188):
+                    if blob[off] != 0x47:
+                        continue
+                    pid = ((blob[off + 1] & 0x1f) << 8) | blob[off + 2]
+                    if pid == 0x100 and ((blob[off + 3] >> 4) & 1):
+                        out.append(blob[off + 3] & 0x0f)
+                return out
+
+            seg0 = fetch(0)
+            self.assertEqual(payload_ccs(seg0), [0, 1])
+            session["ph_ts"] = str(b)
+            session["ph_text"] = "下载中 50%"
+            session["ph_ready_text"] = "下载中 50%"
+            seg1 = fetch(1)
+            self.assertEqual(payload_ccs(seg1), [2, 3, 4])
+            seg2 = fetch(2)
+            self.assertEqual(payload_ccs(seg2), [5, 6, 7])
+            # Retrying an already planned segment returns the same CC start.
+            self.assertEqual(payload_ccs(fetch(1)), [2, 3, 4])
+
     def test_real_generated_placeholder_ts_rewrites_continuously(self):
         ff = placeholder._find_ffmpeg()
         fp = placeholder._find_ffprobe(ff) if ff else ""

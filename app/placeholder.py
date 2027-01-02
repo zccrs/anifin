@@ -1169,7 +1169,7 @@ def _hls_ts_meta(path):
     return meta, data
 
 
-def _hls_ts_rewrite(data, meta, index):
+def _hls_ts_rewrite(data, meta, index, cc_starts=None):
     """Lay one cached placeholder segment onto a continuous TS timeline.
 
     All placeholder segments share one cached TS file. Rewriting PTS/DTS,
@@ -1186,7 +1186,11 @@ def _hls_ts_rewrite(data, meta, index):
     delta_pts = target - meta["min_pts"]
     delta_pcr = target - meta["min_pcr"]
     counts = meta.get("counts") or {}
-    cc = {pid: (seg_index * count) % 16 for pid, count in counts.items()}
+    if cc_starts is not None:
+        cc = {pid: (int(cc_starts.get(pid, (seg_index * count) % 16)) & 0x0f)
+              for pid, count in counts.items()}
+    else:
+        cc = {pid: (seg_index * count) % 16 for pid, count in counts.items()}
     try:
         for off in range(0, len(out) - _HLS_TS_PACKET_SIZE + 1, _HLS_TS_PACKET_SIZE):
             if out[off] != 0x47:
@@ -1233,9 +1237,54 @@ def _hls_ts_rewrite(data, meta, index):
         return data
 
 
-def _hls_ts_segment_bytes(path, index):
+def _hls_ts_segment_bytes(path, index, cc_starts=None):
     meta, data = _hls_ts_meta(path)
-    return _hls_ts_rewrite(data, meta, index)
+    return _hls_ts_rewrite(data, meta, index, cc_starts=cc_starts)
+
+
+def _hls_ph_cc_plan(session, path, index):
+    """Return per-PID starting continuity counters for a served ph segment.
+
+    The default spinner reuses one file so index*packet_count is enough, but
+    legacy burned-text TS files change packet counts when the status text
+    changes. Track cumulative counts in the session so CC stays continuous
+    across those base-file switches.
+    """
+    if session is None:
+        return None
+    meta, _data = _hls_ts_meta(path)
+    counts = (meta or {}).get("counts") or {}
+    if not counts:
+        return None
+    index = max(0, int(index))
+    with _HLS_LOCK:
+        starts = session.setdefault("ph_cc_starts", {})
+        saved = starts.get(index)
+        if saved is not None:
+            return {pid: saved.get(pid, (index * count) % 16)
+                    for pid, count in counts.items()}
+        next_index = session.get("ph_cc_next")
+        totals = session.get("ph_cc_totals")
+        if next_index is None:
+            if index != 0:
+                return None
+            next_index = 0
+            totals = {}
+        if next_index != index:
+            return None
+        start = {}
+        new_totals = dict(totals)
+        for pid, count in counts.items():
+            current = int(new_totals.get(pid, 0)) & 0x0f
+            start[pid] = current
+            new_totals[pid] = (current + int(count)) & 0x0f
+        starts[index] = dict(start)
+        if len(starts) > 256:
+            for old in sorted(starts)[:-256]:
+                starts.pop(old, None)
+        session["ph_cc_totals"] = new_totals
+        session["ph_cc_next"] = index + 1
+        return start
 
 
 def _hls_placeholder_ts(text, prewarm=False, static=False, cfg=None):
@@ -1801,7 +1850,18 @@ def _hls_video_manifest(session, sign_url=None):
         target = max(int(math.ceil(_HLS_SEG_DURATION)),
                      int(session.get("real_target_duration") or 1))
         base_path = str(session.get("base_path") or "")
-        if not real_started and not segments:
+        if segments and not real_started:
+            session["real_started"] = True
+            real_started = True
+        endlist = (_hls_manifest_ended(session, now)
+                   or bool(session.get("endlist_served")))
+        hold_mode = str(session.get("ready_mode") or "endlist") == "endlist"
+        frozen = bool(
+            endlist or real_started or segments
+            or (not hold_mode and (session.get("ready")
+                                   or session.get("fallback")
+                                   or session.get("real_done"))))
+        if not frozen:
             elapsed = max(0.0, now - started)
             # Keep one placeholder segment ahead of the clock so playlist
             # reloads never race the next segment boundary.
@@ -1811,12 +1871,8 @@ def _hls_video_manifest(session, sign_url=None):
             if wanted > ph_count:
                 ph_count = wanted
                 session["ph_count"] = ph_count
-        if segments and not real_started:
-            session["real_started"] = True
-            real_started = True
         if segments:
             target = max(target, int(math.ceil(max(d for _n, d in segments))))
-        endlist = _hls_manifest_ended(session, now)
         if endlist:
             _hls_mark_endlist_locked(session, now)
     lines = [
@@ -1904,7 +1960,13 @@ def _hls_subtitle_manifest(session, sign_url=None):
             _HLS_MAX_PLACEHOLDER_SEGMENTS * _HLS_SEG_DURATION
             / _HLS_SUB_SEG_DURATION)))
         ended = _hls_manifest_ended(session, now)
-        if real_segments or ended:
+        hold_mode = str(session.get("ready_mode") or "endlist") == "endlist"
+        frozen = bool(
+            ended or session.get("endlist_served")
+            or (not hold_mode and (session.get("ready")
+                                   or session.get("fallback")
+                                   or session.get("real_done"))))
+        if real_segments or frozen:
             ph_sub_count = min(ph_slots, max_slots)
         else:
             # Clients backed by 6s video segments refresh the subtitle
@@ -2117,7 +2179,9 @@ def _serve_hls_segment(handler, seg):
     payload = b""
     if getattr(handler, "command", "") != "HEAD":
         if seg["kind"] == "ph":
-            payload = _hls_ts_segment_bytes(fp, seg["index"])[start:end + 1]
+            cc_starts = _hls_ph_cc_plan(session, fp, seg["index"])
+            payload = _hls_ts_segment_bytes(
+                fp, seg["index"], cc_starts=cc_starts)[start:end + 1]
         else:
             with open(fp, "rb") as fh:
                 fh.seek(start)
